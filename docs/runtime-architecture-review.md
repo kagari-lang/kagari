@@ -1,16 +1,21 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
-**Status:** Architectural review in two passes: the original performance-first
+**Status:** Architectural review in three passes: the original performance-first
 snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
-`SL01`–`SL03`), and a second pass at `68c48f666` focused on architecture,
-execution flows and core data structures (§5). This document records structural
+`SL01`–`SL03`), a second pass at `68c48f666` focused on architecture,
+execution flows and core data structures (§5), and an independent source-first
+review at `c22ba3a6a` (§6). The third pass preserves the existing decision to
+remove VM transfer slicing, but qualifies its scheduling and JIT consequences.
+This document records structural
 findings, measured baselines already captured in
 [performance-baseline.md](performance-baseline.md), cross-cutting language-feature
 trade-offs, and a recommended convergence roadmap. It does not activate an
 implementation phase on its own; adopted work moves into the
 [implementation roadmap](implementation-roadmap.md) and owning plans.
-Factual errors found by the second pass are corrected in place (§1.3, §1.4,
-§2.3, §3.3) and listed in §5.1.
+Factual errors are corrected in place where they would mislead implementation;
+§5.1 records the second-pass corrections and §6.2 records the third-pass
+corrections, including limitations of the proposed simplified reload design.
+§6.4 supersedes the prerequisite ordering in §4.3 and §5.9.
 
 **Methodology & Limits:** Static code audit across `kagari-runtime`,
 `kagari-codegen-cranelift`, `kagari-exec`, `kagari-bytecode`, `kagari-stdlib`,
@@ -23,7 +28,10 @@ parallel full-file deep reads whose claims were re-verified against source
 before acceptance. No new benchmarks were run
 for this review; all speedups or targets mentioned in §4 are engineering
 estimates that must be validated by paired measurements. Quantities in §5 were
-counted from source, not measured.
+counted from source, not measured. The third pass read the core implementations
+before comparing the two review documents, modified no source, and ran no builds,
+tests or benchmarks. §6 labels recorded measurements separately from static
+inferences and proposed semantic changes; its experiments remain unrun.
 
 ---
 
@@ -37,23 +45,26 @@ single-driver actors are all aligned with mature high-performance VMs.
 The performance gap and high code complexity come from **three systemic layers
 built on top of that foundation**:
 
-1. **The runtime does not trust its own bytecode verifier.** Over half of the
-   runtime-side codebase (~47.3k prod LOC) exists to encode, verify, and prove
-   contracts, yet hot execution paths still re-check `ObjKind`, `layout_tag`,
-   `TypeId`, structural `Vec<Ty>` equality, scalar bit validity, and bounds on
-   every operation.
-2. **Trusted standard-library operations cross the untrusted external-FFI
-   boundary.** `Vec`, `HashMap`, `VecDeque`, `String`, `Math`, and `Json` pay
-   full generic FFI validation, global `AtomicU64` CAS, per-call
-   `HashMap<Ty, _>` lookups, `Arc`+`Mutex` roots, OS stack probes, and even
-   `O(N)` transitive GC graph walks (`check_parkable`)—making `arrays` 15.24×
-   and `maps` 36.53× slower than PUC Lua 5.4.9.
-3. **Cranelift JIT/AOT is currently a scalar-only island wrapped in C-ABI FFI.**
-   Because every script call, heap/ref op, and loop back-edge `Poll` bounces
-   through indirect `extern "C"` trampolines with `std::panic::catch_unwind`,
-   `Arc::clone`, and stack-limit checks (and Cranelift `opt_level` defaults to
-   `"none"`), **41 of 47 benchmarks run 2×–5× slower under JIT/AOT than under
-   the interpreter**.
+1. **Static execution facts are not consistently separated from dynamic checks.**
+   The runtime-side footprint includes substantial contract encoding and
+   verification, while execution still reconstructs some fixed layout/type facts.
+   This does not make every check redundant: dynamic indices, actual enum variants,
+   Host borrowing and provider-submitted ownership require separate evidence (§6.2).
+2. **Some internal operations use unnecessarily general Native boundaries.**
+   Collections, reference-returning adapters and JSON expose repeated validation,
+   temporary external roots and graph walks. Plain scalar Math already uses a
+   lighter Bound path; not all stdlib calls incur all of these costs. The recorded
+   `arrays` 15.24× and `maps` 36.53× Lua ratios establish a performance gap, not
+   an isolated causal attribution to any single check.
+3. **Cranelift JIT/AOT computes scalars natively but bridges many other operations.**
+   Calls, managed effects and polls use C-ABI helpers; the Cranelift optimization
+   setting remains `none`. In J06, **41 of 47 workloads are slower than the
+   interpreter; 24 reach at least twice its time**, including one above 5×.
+   Source inspection identifies candidate costs, not their measured CPU shares.
+
+The third pass adds a separate concern: lifetime and preparation choices retain
+historical data/code, hide memory pressure, and scale compilation with more than
+the executable work actually demanded (§6.1).
 
 ### Runtime-Side Production Footprint (`6eb7c931d`)
 
@@ -69,9 +80,11 @@ lines (**88,496 production lines** + 54,886 test lines):
 | Public API, Host store & Task queue | 5,541 | 6.3% | `runtime/api` (3,632), `runtime/host` (1,225), `runtime/task` (684) |
 | Cranelift code generation | **1,693** | **1.9%** | `kagari-codegen-cranelift` |
 
-Over half of the runtime-side complexity budget is spent on cold-path contract
-formalism and cross-version reload machinery—2.7× the entire VM and 28× the
-Cranelift backend.
+This path-classified footprint is larger than the VM and native backend, but it
+also includes ordinary identities, declarations, layouts and executable safety
+validation. It is not a count of removable reload-only code. The raw-line totals
+above and the differently scoped effective-LOC estimates in §5.5 are historical
+observations, not interchangeable measurements or code-removal targets.
 
 ---
 
@@ -97,14 +110,16 @@ From [performance-baseline.md](performance-baseline.md):
     `arithmetic` (2.6× faster than interp / 2.25× faster than Lua), `branches`
     (3.4× / 2.3×), `forms_direct` (3.2×), `switch_dispatch` (5.7× / 2.1×),
     `float_f64_loop` (4.0× / 3.0×), and `nested_loop` (3.1×).
-  - On the remaining **41 of 47 workloads**, JIT/AOT are **2×–5× slower than
-    the interpreter**:
+  - On the remaining **41 of 47 workloads**, JIT/AOT take longer than the
+    interpreter: 17 are below 2×, 23 are between 2× and 5×, and one is above
+    5×. These counts apply to both native routes. Selected examples follow;
+    the final column is a static candidate explanation, not isolated timing.
 
-| Workload | Interpreter | Cranelift JIT | JIT / Interp | Primary Cause |
+| Workload | Interpreter | Cranelift JIT | JIT / Interp | Candidate cost path (static) |
 | :--- | ---: | ---: | ---: | :--- |
 | `calls` | 349.4 µs | 992.4 µs | **2.84× slower** | `native_call` FFI + `catch_unwind` + 2× stack-limit checks |
 | `fibonacci` | 795.4 µs | 2,311.4 µs | **2.91× slower** | Same per-call FFI round-trip on recursion |
-| `call_one_arg_scalar` | 1,262.4 µs | 4,835.7 µs | **3.83× slower** | Per-call FFI dominates 1-op body |
+| `call_one_arg_scalar` | 1,262.4 µs | 4,835.7 µs | **3.83× slower** | Per-call FFI around a 1-op body |
 | `call_multi_arg_ref` | 2,115.3 µs | 10,747.3 µs | **5.08× slower** | 5× `MoveToOutRef` `native_effect` FFI + `native_call` |
 | `struct_field_flat_rw` | 1,881.4 µs | 5,267.0 µs | **2.80× slower** | Every field read/write exits to `native_effect` |
 | `enum_match` | 4,435.0 µs | 13,320.8 µs | **3.00× slower** | `EnumTag` + payload reads exit to `native_effect` |
@@ -135,12 +150,14 @@ From [performance-baseline.md](performance-baseline.md):
    ([`lower/call.rs`](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L92-L164),
    [`vm/jit.rs`](../crates/kagari-runtime/src/vm/jit.rs#L123-L218),
    [`vm/jit/call.rs`](../crates/kagari-runtime/src/vm/jit/call.rs#L25-L219)):
-   Every `CallDirect`, `CallHelper`, `CallClosure`, `CallInterface`, and
-   `CallNative`—including self-recursion and self-tail calls—performs an
-   indirect `extern "C"` call to `native_call` → `std::panic::catch_unwind` →
-   `Arc::clone(frame_lease)` → `poll()` → stack-limit check #1 → `Scratch`
-   frame push → `drive_until_boundary` → `try_run_native` (stack-limit check
-   #2 + `Arc::clone` #2 + `valid_scalar` return check). The stack checks are
+   Calls enter the indirect `extern "C"` `native_call` helper and its panic
+   boundary. An ordinary nested script call then selects and admits its target,
+   pushes a `Scratch` frame and recursively drives it; a native callee adds
+   `try_run_native` entry preparation. This is not one identical path for all
+   calls: a successful certified self-tail restart avoids the child-frame
+   drive, while `CallNative` invokes its adapter instead of a script body.
+   The ordinary native-to-native path includes repeated lease, stack and
+   return preparation. The stack checks are
    TLS-cached limit compares (§5.1), not OS calls; the cost is the FFI
    round-trip, panic scope and spill, not the probe itself.
    - *Mature VMs (Wasmtime, LuaJIT, V8, HotSpot):* JIT-to-JIT calls stay on the
@@ -269,11 +286,14 @@ From [performance-baseline.md](performance-baseline.md):
    iterators) trigger full-heap STW marks + eager full-heap sweeps + linear
    scans of 4 weak `HashMap`s and all `finalizers`, scaling pause time with
    total live actor state.
-2. **Hardware integer division in the inner GC mark loop**
+2. **Dynamic division in page-slot lookup**
    ([`page.rs`](../crates/kagari-runtime/src/heap/page.rs#L65-L74)):
-   `PageHeader::slot_bit` executes `let slot = data / usize::from(self.slot_size);`
-   on every traced pointer. Because `48` is not a power of two, this emits a
-   ~20–40 cycle hardware `div` instruction per edge. Additionally, `MarkCycle`
+   `PageHeader::slot_bit` computes `data / usize::from(self.slot_size)` when
+   looking up a page-backed object's mark bit. The divisor is loaded from the
+   header; changing the size table alone does not establish a shift-based
+   implementation. No instruction latency is established by this source
+   expression. Preserve the 48 B density option until a constant-divisor or
+   explicit-shift experiment justifies its removal (§6.2). `MarkCycle` also
    allocates a brand-new `gray: Vec<GcPtr>` every cycle
    ([`heap.rs`](../crates/kagari-runtime/src/heap.rs#L844)) and `PagePool`
    caches only 7 pages (28 KiB) behind a global `Mutex`.
@@ -311,15 +331,17 @@ From [performance-baseline.md](performance-baseline.md):
 
 ### 3.1 The Architectural Mismatch (Comparison with Mature Runtimes)
 
-Mature managed runtimes separate **three distinct interop tiers**. Kagari
-currently pushes trusted standard-library collections, strings, math, and JSON
-through Tier 3—with more per-call runtime checks than JNI:
+The following conceptual tiers distinguish compiler intrinsics, restricted
+Native leaves and general reentry. Kagari has partial leaf/Bound paths already;
+its collections and reference-producing adapters expose the larger mismatch.
+First-party ownership alone does not prove that an operation cannot allocate,
+reenter, panic or observe mutable Host borrowing (§6.2):
 
 | Tier | V8 | HotSpot JVM + Panama | Lua / LuaJIT | Kagari (`6eb7c931d`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Tier 1: Trusted stdlib / intrinsics** | Torque/CSA + TurboFan intrinsics (`Array.push`, `Map.get`, `Math.sin`) | Pure Java collections inlined by C2 + `@IntrinsicCandidate` | Trace-compiled table/math/string builtins | Missing (only 2 leaf interpreter arms: `str.len` & scalar `[T]::index`; still FFI in JIT) |
-| **Tier 2: Fast leaf native FFI** | `v8::CFunction` Fast API (register ABI, no `HandleScope`) | Panama `critical(true)` | Lua C API flat stack (no locks, no hashing, no allocs) | Missing |
-| **Tier 3: Full safe / reentrant Host FFI** | `FunctionCallbackInfo` + `HandleScope` + `TryCatch` | JNI / standard Panama | `lua_pcall` protected reentry | **All stdlib (`Vec`, `HashMap`, `String`, `Math`, `Json`) + external Host FFI** |
+| **Tier 2: Restricted leaf native FFI** | `v8::CFunction` Fast API restricts JS allocation/reentry | Panama critical downcalls have restricted use | Stack-based C API; allocation/reentry depends on the operation | Partial: scalar Bound Math and selected Runtime leaves; not generally inlined by JIT |
+| **Tier 3: General / reentrant Host FFI** | `FunctionCallbackInfo` and local handle scopes | JNI / general foreign calls | Protected calls and general C callbacks | Generic collections, JSON callbacks, reference-producing adapters and external Host paths, with different costs on each route |
 
 ### 3.2 Concrete Hot-Call Cost Traces
 
@@ -374,19 +396,17 @@ through Tier 3—with more per-call runtime checks than JNI:
 
 ### 3.3 Inherent Safe-Host Costs vs. Avoidable Stdlib Overhead
 
-Only three costs are truly inherent to safe external Host FFI:
-1. Generational handle + `BorrowState` validation on `HostStore` capabilities.
-2. Enforcing non-escaping retention for scoped Host handles—which should be a
-   **static type rule or an `O(1)` 1-bit `MAY_CONTAIN_HOST` flag**, never an
-   `O(N)` transitive graph BFS on every collection operation.
-3. Reentrant stack protection and panic containment at genuinely reentrant
-   external callbacks—using an inline stack-limit compare in generated code.
-   (`stacker`'s limit is already TLS-cached, so only the call overhead
-   remains; Cranelift 0.137's `FunctionParameters::stack_limit` emits the
-   inline form and is currently unused.)
+Important safe-Host obligations include owner/generation validity, dynamic
+borrowing, permitted retention, rooting, reentrant stack protection and panic
+containment. Some can move to a narrower admission boundary; others depend on
+mutable state and cannot follow from bytecode verification alone.
 
-Everything else on `Vec`, `HashMap`, `VecDeque`, `String`, `Math`, and `Json`
-is avoidable boundary overhead.
+A static **HostFree** proof can avoid graph traversal. A mere `MAY_CONTAIN_HOST`
+bit does not encode current borrowing or stay transitively accurate after writes
+through aliases; §6.2 explains the required semantic restrictions. Likewise,
+inline stack checks do not replace the panic boundary required by the current
+non-unwinding C ABI. Remove repeated preparation and overly broad carriers,
+not these obligations without a replacement ownership model.
 
 ---
 
@@ -401,10 +421,15 @@ fall into clear cost tiers:
 | :--- | :--- | :--- | :--- |
 | Static typing & monomorphization | **Negative (big win)** | Medium | **Keep**, and actually trust the verifier by removing redundant runtime re-checks. |
 | Checked `i32`/`i64` arithmetic | **Low** (1–2 instrs) | Low | **Keep**; cheap in both interpreter and optimized Cranelift. |
-| Runtime graph-BFS Host isolation (`check_parkable` / `reject_host_storage`) | **Extreme** (`O(N)`–`O(N^2)`) | High | **Redesign:** replace runtime DFS with static type constraints (forbidding Host handles inside ordinary containers/closures/async frames) or an `O(1)` 1-bit `HAS_HOST` flag. |
+| Runtime graph-BFS Host isolation (`check_parkable` / `reject_host_storage`) | **Extreme** (`O(N)`–`O(N^2)`) | High | **Redesign:** use a maintained static HostFree proof or explicitly prohibit persistent Host capture/storage. A header bit alone does not replace transitive alias and dynamic borrow checks (§6.2). |
 | Always-boxed `Option`/`Result` + eager 128-frame `Err` trace | **Extreme** (7×–19.5× Lua) | Medium | **Redesign:** make `Err` trace capture opt-in/trap-only; unbox `Option`/`Result` via multi-value/register returns in MIR + calling convention. |
-| 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Redesign:** stop hard-slicing every 32 transfers by default (rely on `await` + cooperative cancellation or coarse slices); allow sync callees inside async tasks to execute in JIT. |
-| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | **Very High** (~47k prod LOC) | **Re-evaluate scope:** eliminate `StructureOrigins` side `HashMap` immediately; see [simplified hot-reload design](simplified-hot-reload-design.md) for a flat-table + two-generation alternative. |
+| 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
+| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | **Re-evaluate scope:** remove unneeded instance-generation tracking; evaluate [simplified hot reload](simplified-hot-reload-design.md) only with the data/code lifetime, actor-retirement and ABI constraints in §6.2. |
+
+The transfer-slicing removal decision above is preserved and is not yet an
+implementation claim. Ready `.await` operations need not yield; cancellation is
+termination rather than fairness. Enabling scheduled synchronous JIT callees is
+separate work because the driver currently sets `native: None` (§6.2).
 
 ### 4.2 Compiler / MIR Optimization & Benchmarking Ceiling
 
@@ -413,14 +438,19 @@ performance:
 
 1. **No inter-procedural MIR optimization**
    ([`kagari-mir/src/passes.rs`](../crates/kagari-mir/src/passes.rs#L94-L109)):
-   MIR runs intra-procedural passes only—there is **no function inlining**,
-   **no escape analysis / scalar replacement of aggregates (SROA)**, and **no
-   loop bounds/overflow elimination**. In addition, the bytecode slot allocator
+   MIR runs intra-procedural passes without general function inlining or
+   cross-procedural escape analysis/SROA. Limited constructor/projection
+   elimination already exists (`kagari-mir/src/passes/memory/constructors.rs:66-101`).
+   Inlining ordinary calls also needs a reload-selection policy (§6.2).
+   In addition, the bytecode slot allocator
    ([`slots.rs`](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs#L63-L120))
    reuses `TempId` slots only and pins every `LocalId` permanently, inflating
    frame sizes, zeroing cost, and `ParkedFrame` copies. Startup also decodes,
-   verifies, and **canonically re-encodes** embedded Core+Std `.kbc` bytes
-   (756 KB), accounting for ~42 ms of the ~87 ms `.kbc` cold start.
+   verifies, and **canonically re-encodes** embedded Core+Std `.kbc` bytes.
+   The recorded ~42 ms is bundled installation, not canonical encoding alone:
+   the separate embedded-image probe measured ~7.05 ms decode, ~27.77 ms
+   verification and ~5.85 ms re-encode
+   ([recorded stage breakdown](compact-performance-review.md#6-windows-follow-up-instruction-counts-samples-and-cold-startup)).
 2. **Benchmark coverage gaps**: existing automated gates focus heavily on
    pure-interpreter microbenchmarks vs. PUC Lua 5.4.9. Missing gates include
    JIT/AOT vs. LuaJIT/native Rust, GC pause & allocation throughput on large
@@ -429,24 +459,29 @@ performance:
 
 ### 4.3 Recommended Architectural Convergence Roadmap
 
-To simplify the codebase, establish a fast core first, and layer safe external
-APIs cleanly on top:
+This is the earlier proposed sequence, retained for context rather than an
+active implementation phase. **§6.4 supersedes its prerequisite order**: local
+wins need not wait for global interning, a new object header or two-generation
+reload. The existing transfer-slicing removal decision remains intact.
 
-0. **Step 0 — Representation-layer prerequisites (see §5.2, §5.9)**
+0. **Step 0 — Earlier representation proposals (see §5.2)**
    - Intern `Ty` per image (or globally) and cache each carrier's `T::ty()`;
      make builtin type tokens an array indexed by `BuiltinType`.
-   - Turn the verifier seal into positive, non-`Option` facts consumed by the
-     linker and the JIT, then delete the hot-path re-checks listed in §5.3.
+   - Expose positive facts to internal consumers; classify §5.3 checks before
+     deletion. Dynamic bounds, enum variants, Host state and provider ownership
+     do not follow from the same static proof (§6.2).
    - Add a sub-kind and an inline code pointer to the object header; retire
      three of the four weak side tables (§5.2 R2).
-   - Make page size classes powers of two to remove the mark-loop division.
-   These are prerequisites rather than one more step because they are the
-   common root of the §1.3, §1.4, §2.3 and §3 findings; the per-site cleanups
-   below assume them.
+   - Experiment with explicit shift/constant-divisor slot lookup before changing
+     the size classes; deleting the 48 B class trades density for unmeasured speed.
+   These are not universal prerequisites. Type interning also needs a shared
+   identity/lifetime domain across retained code, not independent per-image
+   pointer equality.
 1. **Step 1 — Trust the verifier & split Tier 1 stdlib from Tier 3 Host FFI**
-   - Remove the `O(N)` `check_parkable` walk from `GenericCtx` returns and lane
-     writes (replace with static type proof / 1-bit `HAS_HOST` flag).
-   - Eliminate global `AtomicU64` in `Scope::new` (use an actor-local `u64`),
+   - Narrow retention checks to actual boundaries using a sound HostFree proof
+     or a deliberately reduced persistent-Host contract, not an unmaintained bit.
+   - Replace the global scope counter only with a noncolliding owner-plus-local
+     identity model that retains the required scope/lane checks (§6.2);
      replace `HashMap<Ty, _>` token/storage lookups with `O(1)` static/indexed
      arrays, and route call-local Native roots through `GcHeap::scoped` instead
      of `RootSlab`.
@@ -457,6 +492,12 @@ APIs cleanly on top:
    - Disable eager 128-frame trace capture on `MakeResultErr`; inline closure
      code pointers into the closure header (removing `CallableTable` `HashMap`
      and per-call `Vec<Ty>` comparison).
+   - Remove VM execution transfer-slicing (`budget`, `yield_after_transfer`,
+     `MAX_TRANSFERS_PER_SLICE = 32`, `drive_bounded`) so async tasks suspend
+     only at explicit `.await`, `dispatch.rs` drops 6 hot-path branches, and
+     sync callees inside scheduled tasks can run on Cranelift JIT; keep
+     `CancellationToken` for loop interruption and `Limits` for stack/heap
+     ceilings, moving browser interruption policy to `kagari-web`.
    - *Primary references:* Lua 5.4 `lapi.c`/`ltable.c`, V8 Fast API.
 2. **Step 2 — Build a real native Cranelift JIT core**
    - Enable Cranelift `opt_level = "speed"`.
@@ -518,7 +559,7 @@ because external notes may quote the old wording:
 
 ### 5.2 Three representation-level root causes
 
-**R1 — The verifier produces negative proofs, not positive facts.**
+**R1 — Fixed execution facts and dynamic obligations need clearer separation.**
 `VerifiedCompactProgram` seals its results behind `Option` accessors
 ([`verify.rs`](../crates/kagari-bytecode/src/verify.rs)), the linker asserts
 them away (≈70 `expect("verified …")` / `unreachable!("verified …")` sites
@@ -535,12 +576,12 @@ re-derive the same facts dynamically:
   back-edge targets and every call site, but only park consumes them; normal
   safepoints NULL-fill and scan whole banks instead.
 
-The code pays both the `unsafe` audit cost (460 `unsafe {}` blocks, 133
-`unsafe fn`, 433 SAFETY comments in non-test `kagari-runtime` code) and the
-defense cost (723 `Result<_, Fault|GcError>` signatures) without collecting
-what either alone should buy. *Mature comparison:* JVM and Wasmtime verify
-once and hand later stages non-optional typed facts; unchecked fast paths
-follow naturally.
+The historical counts (460 `unsafe {}` blocks, 133 `unsafe fn`, 433 SAFETY
+comments and 723 `Result<_, Fault|GcError>` signatures in the surveyed scope)
+identify review surface, not redundant work by themselves. Static receiver
+layout, actual enum variant, dynamic index and Host ownership must be classified
+separately. `Option` accessors accepting arbitrary IDs are valid public lookup
+APIs; internal verified-ID views can be narrower (§6.2).
 
 **R2 — No runtime identity for types and objects.**
 
@@ -578,13 +619,17 @@ follow naturally.
   a byte compare (`BC/artifact.rs:129-133`), and impl identity is recovered by
   bincode-serializing headers to serve as `HashMap` keys
   (`EX/exec_types/named/correspondence.rs:188-217`).
-- Host containment is a runtime graph walk (`check_parkable`, fresh `Vec` +
-  `HashSet` per call, `RT/vm/host.rs:266-310`) instead of a static
-  `MAY_CONTAIN_HOST` bit (§3.3 already proposes the bit).
+- Host containment uses a runtime graph walk (`check_parkable`, fresh `Vec` +
+  `HashSet` per call, `RT/vm/host.rs:266-310`). A maintained HostFree fact or
+  narrower capture/storage semantics could avoid it; one `MAY_CONTAIN_HOST`
+  bit is not an equivalent replacement under mutable aliases (§6.2).
 
 ### 5.3 Repeated-validation map (producer → consumer)
 
-Every row names the guarantee, the re-check, and how often the re-check runs.
+Every row names an earlier candidate guarantee, the check, and its frequency.
+This is a review inventory, **not a deletion checklist**. §6.2 distinguishes
+static redundancy from dynamic obligations; in particular, definite assignment
+does not make dead physical ref slots safe for the current whole-bank collector.
 
 | # | Established fact (producer) | Runtime re-derivation (consumer) | Frequency |
 | :--- | :--- | :--- | :--- |
@@ -613,12 +658,12 @@ Ordered by removability:
    a second time and compares it structurally, always truly; all six callers
    `.expect(...)` the result away. `alloc_payload`, `return_reference`,
    `construct_enum` and `encode_dto` each evaluate `T::ty()` twice.
-2. **The global scope counter** (`RT/vm/native/generic.rs:115-118`): a
-   process-global `AtomicU64` CAS plus an ancestor-chain compare to prove what
-   the `'scope` lifetime brand on `GenericValue`/`LaneId` already proves; the
-   "identities exhausted" arm is unreachable. Every generic call and every
-   `with_temp_scope` (sort, equality, Debug: 1–2 per element) touch this
-   shared cache line.
+2. **The global scope counter** (`RT/vm/native/generic.rs:115-118`) creates
+   shared atomic traffic on generic calls and temporary scopes. It is a candidate
+   for owner-plus-local identity, **not a redundant lifetime proof**: `reborrow`
+   accepts an independently branded input, and same-lifetime lanes can belong
+   to different owners. Preserve scope/owner validation and nonwrapping identity
+   unless the API establishes equivalent guarantees (§6.2).
 3. **`RootSlab` generation and `Retired` state** (`RT/heap/roots.rs:120-130`):
    ids are enqueued only by the last `Arc` drop and recycled only by
    `drain_releases`, so a drained id always names a live entry of its own
@@ -637,9 +682,10 @@ Ordered by removability:
    around its own error type (the `poll!` macro at `RT/vm/dispatch.rs:185-197`,
    the "plain options" comment at `RT/vm/scratch.rs:93`); three pure wrapper
    variants add peeling logic and `Location` clones instead of value.
-8. **The seal is not trusted by its own consumers**: `Option` accessors
-   (`BC/verify.rs:288-427`) force ≈70 assertions downstream; the types carry
-   failure modes that cannot occur (cf. R1).
+8. **Internal verified-ID access could be narrower**: the public `Option`
+   accessors (`BC/verify.rs:288-427`) accept arbitrary IDs and are not inherently
+   wrong. Avoid repeating validated lookups inside execution, without treating
+   assertion counts as a performance measurement (R1, §6.2).
 
 ### 5.5 Additional high-complexity findings beyond §1–§3
 
@@ -655,9 +701,10 @@ Ordered by removability:
   `EX/updates.rs:129-142`), the second with no non-test reader beyond a budget
   charge. `DemandEnvelope` is a monotone union that grows with reload history
   (`EX/updates.rs:234-246`), unlike Erlang's two-generation bound.
-- **JIT bridge structure.** Every vmctx helper wraps `catch_unwind`
-  (`RT/vm/jit.rs:274-290`) although panics can only originate in the five Rust
-  entry points — entry-level containment would suffice. `try_run_native`
+- **JIT bridge structure.** Every general vmctx helper wraps `catch_unwind`
+  (`RT/vm/jit.rs:274-290`). Moving it outside the generated entry is **not safe
+  under the current non-unwinding C ABI**; classify non-panicking leaves instead
+  (§6.2). `try_run_native`
   duplicates admission's stack check and resolves entry/body twice
   (`RT/vm/jit.rs:123-218`). Three fault channels coexist (`Stopped`, negative
   status, `InvalidEntry`); `JIT_STATUS_CANCELLED` is dead outside unit tests.
@@ -684,7 +731,11 @@ Ordered by removability:
   aggregate sized by live refs, a `RootSlab` lease, a `HashMap` remove+insert
   and ≥5 lock pairs — where a tokio-style budget would simply return `Pending`
   in place. A parked-task resume re-runs admission, zero-fill and lease
-  re-cloning (`RT/vm/parking.rs:145-172`).
+  re-cloning (`RT/vm/parking.rs:145-172`). **Decision (§4.1):** remove VM
+  execution transfer-slicing (`budget`, `yield_after_transfer`,
+  `MAX_TRANSFERS_PER_SLICE`, `drive_bounded`) outright rather than tuning slice
+  size; async tasks yield only at explicit `.await`, interruption uses
+  `CancellationToken`, and `kagari-web` handles browser stop in its host layer.
 - **Task state is fragmented.** One lifecycle spans four state machines
   (`Ticket::State`, `Phase`, `TaskOwner`, `WaitKind`) and five mutexes
   (`RT/task.rs:31,95`, `RT/task/ready.rs:15,37`, `RT/vm/driver.rs:237`,
@@ -729,7 +780,7 @@ Ordered by removability:
 | `Ty(Arc<TyData>)`, un-interned; `T::ty()` rebuilds per call; structural equality | Every identity check degrades to tree compare or hash | rustc `TyCtxt` interning (pointer equality); Wasm type indices; JVM constant pool |
 | 8 B `ObjHeader`; closure/Future/error/origin metadata in four weak `HashMap<GcSlot,_>` side tables | Hash lookup + signature compare per closure call; four `retain` walks per GC, each with the `slot_bit` division | Lua closure inlines `proto`; V8 `JSFunction` inlines code; one header sub-tag byte |
 | Five `ObjKind` tail layouts; mixed objects pay `TailHeader` + padding | Per-access kind/shape decoding | One `[refs][scalars]` dual tail with two header length fields |
-| `PageHeader::slot_bit` divides by a runtime stride (48 is not a power of two) | Hardware division per traced edge | Power-of-two classes; shift/mask |
+| `PageHeader::slot_bit` divides by a header-loaded stride | Dynamic division expression; instruction cost not established here | Explicit shift or constant-divisor lookup, evaluated against size-class density |
 | `PreparedInstruction` 12 B per word + 4 B `resolved` | 3–5× memory expansion, cache dilution | Lua 5.4 fixed 4 B instructions; or sparse per-instruction tables |
 | `TypedRoot { Ty, Arc<Lease> }` carries every reference | Call-local refs pay cross-thread lease cost | V8 `Local`/`HandleScope`; JNI local frames |
 | 24 B `CallFrame`, TLS `Scratch` pool, cached `Admission`, overlapping outgoing windows, packed destinations | — | These are correct; keep |
@@ -754,8 +805,8 @@ Ordered by removability:
 Beyond §1.2 and §2.2:
 
 - The verifier itself is real: exact types, definite assignment, liveness and
-  park masks, budgeted and cancellation-aware. Only its output shape is wrong
-  (R1).
+  park masks, budgeted and cancellation-aware. Improve fact consumption and
+  analysis scaling rather than treating verification as inherently wasted (R1).
 - Link-time relocation into instruction words and dense per-body tables
   (function targets, static slots, host fields, numeric sites, aggregate
   sites, interface calls); calls dispatch by stable slot in O(1).
@@ -767,15 +818,483 @@ Beyond §1.2 and §2.2:
 - Single-driver discipline: cross-thread handles only publish; wakers enqueue,
   producers call out of their locks; `Ticket::Notified` coalesces mid-slice
   wakes.
-- Panic containment in the JIT bridge is required (no unwind info for JIT
-  frames), just misplaced at helper granularity.
+- Panic containment must prevent Rust unwinding through the current C/JIT
+  boundary. Removing a boundary needs a non-panicking leaf proof or a complete
+  unwind/cleanup protocol, not merely moving `catch_unwind` outside the entry.
 
 ### 5.9 Sequencing
 
-Step 0 in §4.3 is deliberately ordered: type interning (R2) unblocks the
-signature compares, token lookups and §5.3 row 12 without touching semantics;
-the positive-fact seal (R1) then makes the §5.3 deletions mechanical; the
-header sub-kind retires the side tables and the `slot_bit` division together.
-The tier split (§4.3 Step 1) and the async yield path (§5.5) build on that
-foundation and were previously blocked on exactly these representation
-choices.
+The third pass supersedes the earlier claim that global interning, a new header
+and a positive-fact seal must precede all local work. §6.4 starts with bounded
+experiments and explicit semantic decisions. A closure sub-kind does not itself
+remove page-slot division; type interning does not establish dynamic ownership;
+and removing transfer slicing does not itself enable scheduled JIT execution.
+
+---
+
+## 6. Third-Pass Review (`c22ba3a6a`): Lifetimes, Scaling and Safe Subtraction
+
+This pass independently read the execution, heap, Native, backend and compiler
+paths before comparing §1–§5 and
+[simplified-hot-reload-design.md](simplified-hot-reload-design.md). Its priority is
+a small, fast, understandable core; changing existing language or embedding
+semantics is an option, but must be distinguished from an equivalent optimization.
+
+**Evidence boundary:** “Recorded measurement” means an existing result at its
+stated revision, machine and scope, not a rerun at `c22ba3a6a`. “Static inference”
+means a source-proven mechanism with an unmeasured performance impact. All proposed
+experiments below remain unrun. This review does not activate an implementation
+phase or supersede executable contracts on its own.
+
+### 6.1 New or materially underestimated findings
+
+#### N1 — Historical data and lazy state outlive the code that introduced them
+
+**Static inference; high priority for long-running installations.** Three owners
+must be distinguished:
+
+- **Literal data:** [`StringLiteralPool`](../crates/kagari-runtime/src/heap/strings.rs#L135-L155)
+  inherits every historical literal. The actual successor path clones it in
+  [`code.rs:660–667`](../crates/kagari-runtime/src/code.rs#L660-L667). Each version
+  adding a unique literal can copy the growing set through `Arc::make_mut`;
+  cumulative copying can be quadratic in the number of such versions.
+- **Cold static recipes:** [`Recipe` / `Cell::Cold`](../crates/kagari-runtime/src/vm/statics.rs#L25-L36)
+  owns an `Arc<CodeLease>`; [`append`](../crates/kagari-runtime/src/vm/statics.rs#L105-L118)
+  captures the introducing version. A never-read static can retain all bodies,
+  documents and compiled code in that
+  [`CodeLease`](../crates/kagari-runtime/src/code.rs#L285-L294), without any old
+  closure or task remaining.
+- **Lagging actors and introduction history:** each
+  [`Vm`](../crates/kagari-runtime/src/vm.rs#L358-L385) owns its current image and
+  adopts only on [entry](../crates/kagari-runtime/src/vm.rs#L469-L476).
+  [`Introduction`](../crates/kagari-runtime/src/vm/publication.rs#L108-L138)
+  batches own introducing leases, and their
+  [retirement](../crates/kagari-runtime/src/vm/publication.rs#L255-L272) depends
+  on the oldest subscriber. An idle actor can retain several introduction
+  versions, not just its own image.
+
+**Scenario:** publish versions that each add a unique string and an unread static,
+then release all old callable handles. Code-generation limits alone do not bound
+the retained strings, static state or introduction history.
+
+Do not replace the literal pool with weak references alone:
+[`Literal::slot`](../crates/kagari-runtime/src/heap/strings.rs#L99-L106) returns a
+non-owning pointer which can escape into ordinary heap fields. Separate literal
+data ownership from code ownership, define Cold initializer selection explicitly,
+and define actor adoption/retirement before relying on a two-generation bound.
+
+**Minimum experiment:** repeated publications with unique literals/statics;
+separately keep statics Cold, initialize them, and leave one actor idle. Measure
+retained data/code and pool-copy work after old handles are released.
+
+#### N2 — Managed live bytes omit important pressure sources
+
+**Static inference; high priority.**
+[`allocation accounting`](../crates/kagari-runtime/src/heap.rs#L429-L477) and
+[`post-GC accounting`](../crates/kagari-runtime/src/heap.rs#L770-L796) primarily
+cover object slots, individual blocks, registered Native backing and scoped
+scratch. Error traces, weak/root container capacities, static metadata and shared
+literal/code allocations are not one unified pressure signal.
+
+The existing eager-trace finding understates this interaction:
+[`capture_error_trace` / `capture_source`](../crates/kagari-runtime/src/vm/result.rs#L63-L103)
+allocate frame records and copy URI text. The
+[128-frame / 4096-byte limits](../crates/kagari-runtime/src/vm/result.rs#L15-L16)
+permit roughly **512 KiB of URI bytes for one small Err**, before frame overhead.
+This is an upper-bound calculation, not a measured typical trace size.
+
+This does not violate the documented
+[`Limits::max_heap_bytes`](../crates/kagari-runtime/src/vm.rs#L65-L74), which is
+not a process-RSS limit. It means the field is insufficient as the only service
+memory-pressure model. Recorded JSON formatter measurements already distinguish
+these quantities: record formatting uses about 1.29 MB more peak requested memory
+with the Serde adapter while running faster
+([baseline](performance-baseline.md#sl03-default-serde-codec-replacement-windows-x64)).
+
+Track managed occupancy, committed pages, Runtime metadata and shared installation
+resources separately. Charge shared resources at their owner; avoid responding to
+unreclaimable metadata by repeatedly collecting the script heap. If traces remain,
+share source anchors instead of copying each URI per frame.
+
+**Minimum experiment:** hold the script Err payload constant while varying stack
+depth and URI length; compare managed live bytes, trace allocation and peak
+requested memory before the first collection.
+
+#### N3 — Dense MIR facts constrain scale before optimization can remove work
+
+**Static inference; high priority.**
+[`program.rs:197–221`](../crates/kagari-mir/src/program.rs#L197-L221) performs
+input verification before optimization. For non-`None` optimization,
+[`passes.rs:90–110`](../crates/kagari-mir/src/passes.rs#L90-L110) consumes the
+seal, discards its analysis, optimizes and verifies again. This is two analyses,
+not a claim that both full matrices necessarily coexist at peak.
+
+[`verify/analysis.rs:51–72`](../crates/kagari-mir/src/verify/analysis.rs#L51-L72)
+accounts for three full-width bitsets per point, approximately:
+
+```text
+points × ceil((temps + locals) / 64) × 24 bytes
+```
+
+With roughly 20,000 points and 20,000 slots, the bitsets alone are about 143 MiB,
+above the [64 MiB request-wide budget](../crates/kagari-mir/src/verify/analysis.rs#L15-L20).
+This arithmetic example is not a measured rejection threshold. Low simultaneous
+liveness does not reduce matrix width; dead code can hit the limit before DCE.
+
+Separate pre-optimization legality/suspension evidence from final emission facts;
+use boundary liveness, debug intervals and root information according to their
+actual consumers. Do not delete the first analysis wholesale: suspension safety
+also consumes liveness.
+
+**Minimum experiment:** grow low-live-width straight-line functions and removable
+code, counting input analysis, passes, final analysis and retained bytes separately.
+
+#### N4 — Executable preparation is broader than demand, with repeated lookup and elaboration
+
+**Static inference; medium-high priority.**
+[`Scheduler::process_pending`](../crates/kagari-compiler/src/source/program/scheduler.rs#L138-L158)
+initializes each checked module.
+[`seed`](../crates/kagari-compiler/src/source/lower/lifecycle.rs#L303-L349)
+enqueues non-generic User functions and eligible methods regardless of entry
+reachability or private visibility. This is not eager creation of every generic
+instance; the oversized initial root set is the problem.
+
+Two smaller mechanisms amplify it:
+
+- [`seed`](../crates/kagari-compiler/src/source/lower/lifecycle.rs#L321-L327) and
+  [`lower_function`](../crates/kagari-compiler/src/source/lower/function.rs#L266-L272)
+  linearly search signatures even though
+  [`BodySignatures::function`](../crates/kagari-sema/src/semantic/signatures.rs#L125-L130)
+  already indexes them. Repeated lookups across F functions can become O(F²).
+- [`lower_function:277–286`](../crates/kagari-compiler/src/source/lower/function.rs#L277-L286)
+  repeats `Builder::finish` for different instances of the same checked body.
+  [`Builder`](../crates/kagari-compiler/src/source/elaborate/build.rs#L29-L35)
+  operates on the checked body/catalog before concrete instance lowering.
+  Share that immutable preparation within one compilation and matching environment;
+  retain per-instance MIR/layout selection rather than adding a global cache.
+
+Use executable demand from entry, bindable exports, initialization/interface
+obligations and retained calls. Removing unused executable bodies does not remove
+the need to check declarations or preserve an existing installation's live slots.
+
+**Minimum experiment:** fixed entry plus 32/256 uncalled private functions;
+separately instantiate one large generic body at increasing distinct types.
+Count seeded/final bodies, lookup work, elaborations and stage times.
+
+#### N5 — An unrelated reference slot changes scalar call lowering for the whole body
+
+**Static inference; medium-high priority.**
+[`native/jit.rs:87–98`](../crates/kagari-bytecode/src/native/jit.rs#L87-L98)
+sets `managed_staging` from the entire function's ref slots/outgoing capacity,
+before [reachable-CFG projection](../crates/kagari-bytecode/src/native/jit.rs#L209-L241).
+[`376–390`](../crates/kagari-bytecode/src/native/jit.rs#L376-L390) then changes
+scalar outgoing moves from `Stage` to effects and calls to the banked protocol.
+Each effect constructs a packet and crosses the helper boundary
+([lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs#L45-L92)).
+
+A cold String branch can therefore change the hot scalar-call loop even when that
+branch is never taken. An unreachable Compact block can have the same effect if
+its ref slot remains declared. This does **not** mean a call-free arithmetic loop
+gets an effect on every arithmetic operation.
+
+**Minimum experiment:** paired verified Compact bodies with identical scalar-call
+loops, differing only by a cold/unreachable ref slot. Count `Stage`, `Effect` and
+banked calls before timing. Source-only examples may lose the unused slot earlier.
+
+#### N6 — Historical root capacity and sparse pages set a GC cost floor
+
+**Static inference; medium priority.**
+[`RootSlab::drain_releases`](../crates/kagari-runtime/src/heap/roots.rs#L114-L130)
+recycles entries without shortening the slab;
+[`slots`](../crates/kagari-runtime/src/heap/roots.rs#L152-L156) scans its entire
+historical length. After a root spike, scanning can remain large with one live
+root. `shrink_to_fit` alone cannot fix a large logical length.
+
+[`Page::sweep`](../crates/kagari-runtime/src/heap/page.rs#L192-L208) counts live
+slot bytes, while [`Class::sweep`](../crates/kagari-runtime/src/heap/page.rs#L243-L264)
+only releases fully empty pages. One 16 B survivor can retain a 4096 B page:
+a 256× page-byte/live-slot ratio, **not** a claim of a 256× process quota overrun.
+The allocator already reuses partial pages; it cannot evacuate their last survivor.
+
+Keep stable root IDs with a dense live index; measure committed page bytes and
+occupancy before choosing relocation. Native/raw-address borrowing makes a moving
+collector a separate design, not the first repair for accounting.
+
+**Minimum experiment:** create a root peak then drop to one; fill pages then keep
+one object per page. Count scanned entries, retained pages and collection phases.
+
+#### N7 — UTF-8 success validation is duplicated across two adapter regimes
+
+**Static inference; local, concrete opportunity.**
+[`String::from_utf8`](../library/core/alloc/string.kgr#L122-L126) first calls
+`utf8_error`, then `copy_utf8`. Both scan through `read_chunk` and UTF-8 validation:
+[`Validate`](../crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L60-L74),
+[`CopyUtf8` / `read_chunk`](../crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L99-L147).
+The second pass also uses element-wise generic array/scalar access.
+
+Combine validation and final String construction through a short-lived bulk byte
+view. Preserve first-error offset, incomplete-sequence behavior and cancellation.
+
+A smaller JSON candidate is the in-memory text routed through
+[`BufReader<CancellableRead>`](../crates/kagari-stdlib/src/json/parse.rs#L80-L104).
+[Serde JSON 1.0.154](https://docs.rs/serde_json/1.0.154/serde_json/fn.from_reader.html)
+notes that reader decoding is usually slower than slice/string decoding. That is
+an experiment rationale, not a Kagari speedup measurement: the current reader
+also supplies bounded cancellation polling, which `from_str` would not preserve.
+
+**Minimum experiment:** count bytes read/validated and allocations for ASCII,
+multibyte UTF-8 and a late invalid sequence; measure JSON scan separately from DOM
+projection before changing the parser entry.
+
+### 6.2 Corrections and constraints on the proposed replacements
+
+#### Measurements must not become causal or universal claims
+
+The [J06 table](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot)
+has six native wins and 41 slower workloads: 17 below 2×, 23 at 2–5× and one above
+5× for both JIT and AOT. “41 are all 2–5× slower” is incorrect. Full-native counts
+script frames, not the absence of Rust helpers, providers or GC. The original
+measurement explicitly does not isolate their costs.
+
+The simplified design's [~42 ms attribution](simplified-hot-reload-design.md#1-motivation--design-goal)
+likewise overstates canonical re-encoding. The
+[recorded breakdown](compact-performance-review.md#6-windows-follow-up-instruction-counts-samples-and-cold-startup)
+measures ~42.29 ms bundled installation, with a separate embedded-image probe of
+~7.05 ms decode, ~27.77 ms verification and ~5.85 ms re-encode. These are historical
+stage observations, not additive end-to-end HEAD timings.
+
+Conversely, the unchanged-actor publication lock is already fixed at `c22ba3a6a`.
+[CP-F1](performance-baseline.md#cp-f1-shared-actor-publication-windows-x64)
+records 3.27 → 46.57 M calls/s for the 4096-actor short-tick case. Its steady
+routes use neither publication lock, and its reload waves do not establish a
+universal `RwLock` advantage. Do not schedule this implemented fast path again.
+
+#### Panic containment cannot simply move outside generated code
+
+[`JitCallFn`, `JitEffectFn`, `JitVmCtx`](../crates/kagari-exec/src/jit.rs#L203-L233)
+and [`JitEntryFn`](../crates/kagari-exec/src/jit.rs#L263-L268) use non-unwinding
+`extern "C"`. Runtime
+[catches inside the helper](../crates/kagari-runtime/src/vm/jit.rs#L274-L289)
+and only [resumes unwinding after native return](../crates/kagari-runtime/src/vm/jit.rs#L181-L188).
+
+Moving the catch to the outer entry gives `catch → JIT → C helper → panic`:
+the panic aborts at the non-unwinding boundary rather than reaching that catch.
+See the [Rustonomicon FFI rule](https://doc.rust-lang.org/nomicon/ffi.html#ffi-and-unwinding).
+Changing to `C-unwind` would additionally require platform unwind metadata and
+root/frame cleanup through generated code; it is not a local substitution.
+
+Remove catches only from proven non-panicking leaves, or deliberately choose a
+process-abort failure contract. Neither choice justifies deleting general helper
+containment mechanically.
+
+#### Static type facts are not dynamic index, variant, root or owner facts
+
+The §5.3 inventory mixes different obligations:
+
+- [`aggregate verification`](../crates/kagari-bytecode/src/verify/structure/aggregates.rs#L286-L307)
+  proves nominal type/layout; it does not prove the current enum variant checked
+  in [`read_field`](../crates/kagari-runtime/src/vm/aggregate.rs#L492-L510).
+- [`array_access`](../crates/kagari-runtime/src/vm/arrays.rs#L265-L297) reads a
+  runtime index. Removing bounds checks needs a range proof or explicitly
+  unchecked semantics, not merely a verified element type.
+- [`poll`](../crates/kagari-runtime/src/vm.rs#L854-L857) passes the entire ref
+  bank to [marking](../crates/kagari-runtime/src/heap.rs#L847-L855). Definite
+  assignment of program reads does not make uninitialized/dead physical slots
+  safe to scan. Ref NULL initialization can change only with a matching root map
+  or equivalent valid-slot invariant.
+- Public [`function` / `instructions`](../crates/kagari-bytecode/src/verify.rs#L297-L305)
+  lookups accept arbitrary IDs. Their `Option` result is not evidence of a broken
+  seal. Introduce narrower internal verified-ID access where it removes work.
+
+#### HostFree and scope identity require a complete owner model
+
+A header bit is not a replacement for retention validation. If A points to B,
+then B acquires a Host-capturing closure through another alias, A's old “free” bit
+becomes false evidence. Moreover,
+[`check_retention`](../crates/kagari-runtime/src/host/store.rs#L252-L262) depends
+on current borrowing; the graph can stay identical while its retention permission
+changes. Hidden edges include closure/Future captures, cells, interface receivers
+and Native traced children, not only declared struct fields.
+
+A sound alternative is a maintained static HostFree proof, conservatively handling
+unknown implementations, or a semantic prohibition on persistent Host storage and
+capture. The latter is a substantial but potentially useful simplification.
+
+Likewise, the current scope brand is not a complete dynamic owner proof.
+[`reborrow`](../crates/kagari-runtime/src/vm/native/generic.rs#L213-L218) accepts
+an independently branded value; [`carrier`](../crates/kagari-runtime/src/vm/native/generic.rs#L351-L358)
+rejects unrelated scopes before reading it. Same-lifetime lanes can name different
+objects; [`checked_lane_kind`](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L512-L523)
+also checks the concrete owner. Replace global atomic traffic with a stable heap
+nonce plus nonwrapping local sequence if useful, but preserve these distinctions
+across actor moves, reentry and pooled Scratch reuse.
+
+#### Two generations need a retirement protocol, not a relative role bit
+
+The [two-generation proposal](simplified-hot-reload-design.md#5-lifecycle-of-live-state-closures-async-tasks--two-generation-bound)
+omits N1's Cold recipes, lagging actors and escaped literal data from its owner
+model. A publisher does not own every actor heap mutably; “one GC” cannot
+synchronously prove all old owners absent without an actor acknowledgement policy.
+
+A closure bit meaning “current” before publication cannot continue to mean
+“current” afterward: its old code has become `old`. Use stable physical slots and
+flip the active-slot selector, or store an absolute epoch. Reusing a physical slot
+still needs a complete retirement proof to prevent ABA.
+
+Also, the proposal's statement that closures/Futures created after publication
+belong to current code is too broad:
+[`make_closure`](../crates/kagari-runtime/src/vm/closures.rs#L24-L35) selects the
+creating frame's lease. An old resumed body can create another old-body closure
+after publication. Inline code pointers eliminate a lookup, not code ownership.
+
+Define Cold initializer behavior, actor adoption, cancellation/draining and exact
+code pins before implementing the bound. “At most two published executable
+generations plus bounded staging” is a defensible target; “at most two code images
+ever” and “99% of reloads drain” are unsupported. The proposed ~75% code reduction
+is also unmeasured. [Erlang/OTP 27](https://www.erlang.org/docs/27/system/code_loading.html)
+bounds code per module with explicit process switching/purge behavior, not per
+Kagari installation with shared script objects and lazy statics.
+
+#### A direct entry table is not a complete ABI; private is not exact
+
+[`JitEntryFn`](../crates/kagari-exec/src/jit.rs#L263-L298) does not take a callee
+ID. Current helpers interpret PCs using the
+[active Scratch frame](../crates/kagari-runtime/src/vm/jit.rs#L123-L143).
+A flat pointer table therefore still needs an equivalent callee activation,
+root window, code owner, stack/depth admission and fault body/PC protocol. A
+universal interpreter trampoline also needs to know its target. The proposed
+“3–5 cycle call” is not an established total-call cost.
+
+The proposal also conflates private functions with `CallHelper`.
+[`emission`](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs#L677-L683)
+and [`verification`](../crates/kagari-bytecode/src/catalog.rs#L134-L160) restrict
+exact helpers to generated Hash/equality bodies; other source calls, including
+private functions, use ordinary current dispatch
+([Runtime selection](../crates/kagari-runtime/src/vm/call.rs#L45-L95)).
+
+**Scenario:** v1 `helper()` returns 1; an old closure calls it, and an old async
+body resumes to compute `helper() + 100`. In v2, helper returns 2 and the new async
+tail adds 200. Current semantics require old results 2 and 102. Inlining v1 helper
+would yield 1 and 101; replacing the old resume with v2 would yield 202. Recompiling
+only new callers does not repair still-executable old callers.
+
+General inlining and cross-call escape analysis need current-target guards,
+optimized-old-caller invalidation, or explicitly frozen calls/changed reload
+semantics. Limited intra-procedural constructor elimination already exists in
+[`memory/constructors.rs:66–101`](../crates/kagari-mir/src/passes/memory/constructors.rs#L66-L101);
+“no SROA at all” was inaccurate.
+
+#### Slicing removal and lighter Native paths have distinct prerequisites
+
+The existing decision to remove transfer slicing is retained. Its consequences
+must be explicit: [`await_value`](../crates/kagari-runtime/src/vm/futures.rs#L169-L202)
+can return Ready without yielding, and
+[`CancellationToken::check`](../crates/kagari-base/src/cancellation.rs#L54-L60)
+terminates cancelled work rather than scheduling its peers. CPU-bound code needs
+an actual explicit yield for actor-local fairness. Same-thread host code cannot
+send cancellation until it gets execution time.
+
+Removing the budget does not change
+[`Task::run`'s `native: None`](../crates/kagari-runtime/src/vm/driver.rs#L783-L790).
+Scheduled synchronous native callees need separate capability/admission work;
+resume bodies and debugger-driven execution still need their own eligibility.
+
+Nor does every stdlib operation need the generic protocol. Scalar Math binds
+through [`unary`](../crates/kagari-stdlib/src/math.rs#L112-L159),
+[scalar decoding](../crates/kagari-runtime/src/native/bundled/scalars.rs#L29-L38)
+and [`CompactBinding::scalars`](../crates/kagari-runtime/src/native/bundled/numeric.rs#L26-L41).
+The Arc is prepared at installation, not allocated per call. This route avoids
+generic scope IDs, type-token maps, HostLoans and external roots. `checked_add`
+returns an Option and `overflowing_add` a tuple, so their carrier costs differ.
+Separate paths by allocation, borrowing, reentry and result lifetime, not merely
+“first-party trusted” versus “third-party untrusted”.
+
+Finally, deleting the 48 B size class is not proven to remove dynamic division:
+[`slot_bit`](../crates/kagari-runtime/src/heap/page.rs#L65-L69) reads a runtime
+stride. Explicit shift/constant-divisor representation is the experiment; moving
+48 B objects to 64 B immediately increases that class's slot cost by one third.
+
+### 6.3 Foundation assessment: preserve mechanisms, reduce misplaced ownership
+
+| Preserve | Why / evidence | Subtract or narrow |
+| --- | --- | --- |
+| Split scalar/ref banks and 24 B frames | [`Scratch`](../crates/kagari-runtime/src/vm/scratch.rs#L7-L23), [`CallFrame`](../crates/kagari-runtime/src/vm.rs#L530-L541) give explicit roots and compact execution state | Repeated transport/zeroing where a replacement root and initialization invariant permits it |
+| Sliding outgoing/callee windows | [`CallHandoff`](../crates/kagari-runtime/src/vm/call.rs#L223-L264) avoids repacking ordinary arguments | Native-stack → Scratch → native-stack transport on every nested native call |
+| Verified ownership transfer | [`VerifiedCompactParts` consumption](../crates/kagari-runtime/src/code.rs#L633-L643) avoids a wire round trip | Duplicate preparation before that boundary, not independent external-input safety |
+| Current dispatch separate from exact body ownership | [`ProgramImage` / `CodeLease`](../crates/kagari-runtime/src/code.rs#L285-L346) express two different lifetimes | Relative generation-role bits and whole-code pins used to own unrelated data |
+| Actor snapshots and atomic epoch gate | [`publication.rs:140–180`](../crates/kagari-runtime/src/vm/publication.rs#L140-L180), CP-F1 evidence | Reimplementing a solved steady-state lock problem |
+| Simple precise GC and scoped roots | [`collection`](../crates/kagari-runtime/src/heap.rs#L741-L787), [`scoped root boundary`](../crates/kagari-runtime/src/heap.rs#L902-L905) are a useful baseline | Persistent external leases for call-local values; historical scan floors |
+
+The relevant mature mechanisms are specific, not a promise of matching their
+performance:
+
+- [JNI 25 local/global references](https://docs.oracle.com/en/java/javase/25/docs/specs/jni/design.html#global-and-local-references)
+  separate invocation-local references from explicit long-lived ownership; its
+  array access design also avoids per-element API overhead. Kagari can reuse the
+  lifetime distinction without adopting JNI's unsafe caller contract.
+- [V8 Fast API](https://raw.githubusercontent.com/v8/v8/main/include/v8-fast-api-calls.h)
+  (main branch inspected for this review) restricts JS-heap allocation and JS
+  reentry. It is evidence for capability-based paths, not a universal replacement
+  for allocating collections or JSON callbacks.
+- [rustc MIR optimization](https://rustc-dev-guide.rust-lang.org/mir/optimizations.html)
+  shares generic preparation before monomorphization. Kagari still needs concrete
+  trait/layout selection and its own reload semantics.
+- [OTP 27 code loading](https://www.erlang.org/docs/27/system/code_loading.html)
+  couples two code generations with explicit switching and purge behavior.
+  Its per-module/process assumptions differ from Kagari's installation/heap model.
+
+### 6.4 Shortest convergence path and minimum evidence
+
+This sequence supersedes §4.3/§5.9's universal representation prerequisites.
+It is a recommendation, not a second implementation queue. Adopted scope belongs
+in the existing roadmap/active plan, with its actual validation obligations.
+
+1. **Set the few semantic choices that remove entire mechanisms.** Preserve the
+   decision to remove transfer slicing; define actual explicit yields and loss of
+   automatic fairness. Decide default Err tracing, persistent Host capture,
+   Cold initializer selection and whether any source calls are explicitly frozen.
+   Keep ordinary-current semantics unless deliberately changed. Minimum evidence:
+   old closure/resume results, a Cold static and a Host-retention scenario.
+2. **Take independent low-coupling wins.** Compare Cranelift `none`/`speed`, add
+   a no-pending poll fast path before changing the ABI, isolate N5 staging,
+   use existing signature indexes, and combine UTF-8 validation/construction.
+   Minimum evidence: arithmetic, short calls, cold-ref scalar calls and UTF-8
+   byte/allocation counts; include compile time and emitted text, not only runtime.
+3. **Narrow internal Native lifetimes, then build a real native call ABI.** Use
+   local roots and short bulk loans; prepare fixed descriptors once. Fix the
+   image owner at outer entry, retain compact per-callee activation/root/fault
+   state and avoid recursively driving the whole VM for native-to-native calls.
+   Reload Scratch bases after helpers that can grow it. Minimum evidence: scalar
+   calls, ref returns, mixed-backend fallback, forced GC and callback trap cleanup.
+   This does not require moving GC or global type interning first.
+4. **Separate data/code retention before enforcing two generations.** Address N1's
+   literals, Cold recipes and actor acknowledgements, then define a bound on
+   published executable generations plus staging. Add committed-page accounting,
+   dense root scanning and per-phase GC measurements. Minimum evidence: repeated
+   reload with one lagging actor, escaped literal, Cold static, sparse pages and
+   a root-count spike followed by near-empty steady state.
+5. **Run the compiler/loader scaling track in parallel.** Share matching checked
+   body elaboration, separate pre/post optimization facts, and restrict executable
+   demand without dropping declaration checks. Reuse verified fixed embedded
+   products per process where ownership permits. Separate canonical encoding
+   from reload evidence and from executable safety. Minimum evidence: fixed entry
+   with increasing unused functions, generic instances and low-live-width points;
+   measure decode, verification, encoding, provider installation and linking.
+6. **Only then add the larger optimizations justified by remaining workloads.**
+   General inlining/SROA needs reload guards or frozen semantics. Packed heap
+   layouts need one verified access descriptor. Moving GC needs relocation/pin
+   rules for Native/raw-address loans; incremental marking needs write barriers.
+   Minimum evidence: long-lived heaps with transient allocation, equal-byte chain
+   versus wide graphs, and cross-call aggregates that may escape in a new callee.
+
+Trusted loading is not “header check and no other work”: the linker currently
+consumes [decoded, owner, closure, park and tail-call facts](../crates/kagari-bytecode/src/verify.rs#L274-L283).
+A trusted input can change the safety-check obligation, but still needs those
+facts reconstructed or supplied by a new prepared-product representation.
+Likewise, per-image interning cannot make structurally equal types in different
+live images pointer-equal without a shared identity/lifetime domain.
+
+**Priority rule:** remove repeated transport, incorrect lifetime coupling and
+unnecessary full preparation first. Do not make all useful work wait for a new
+type system, object header, reload model or collector; do not trade the retained
+correctness model for an unmeasured instruction-count promise.
