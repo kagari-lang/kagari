@@ -1,6 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
 
-use crate::heap::storage::native::lanes::{LaneAccess, LaneLayout, check_cancel};
+use crate::heap::storage::native::lanes::{LaneAccess, LaneLayout};
 
 use super::*;
 
@@ -89,7 +89,8 @@ fn wrapped_ref_ring_stages_both_runs_and_releases_popped_edges() {
                 if checks == 3 {
                     cancel.cancel();
                 }
-                check_cancel(&cancel)
+                // This injected copy failure is independent of automatic checks.
+                cancel.check().map_err(|_| LaneError::Cancelled)
             }),
             Err(LaneError::Cancelled)
         );

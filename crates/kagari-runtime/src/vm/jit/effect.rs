@@ -53,7 +53,9 @@ impl Execution<'_> {
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
         match instruction.opcode {
-            Opcode::ReturnRef => self.poll()?,
+            Opcode::ReturnUnit | Opcode::ReturnScalar | Opcode::ReturnRef => {
+                return Err(Fault::InvalidEntry);
+            }
             Opcode::LoadString | Opcode::LoadStringWide => {
                 self.scratch.refs[r(instruction.a())] = body.literal_slot(instruction.index());
             }

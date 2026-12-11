@@ -440,10 +440,19 @@ fall into clear cost tiers:
 | Per-call/loop `poll_pending()` (`CancellationToken` + non-alloc GC check + `Opcode::Poll`) | **High** (3 polls per call: `CallDirect`, entry `Opcode::Poll`, `Return*`, plus every loop back-edge; touches both `Arc<Cancellation>` and `GcHeap`; C-ABI FFI in current JIT) | Moderate | **Decided — Allocation-only GC checks + `#[cfg(feature = "cancellation")]`:** (1) Since each actor heap is single-threaded, remove `heap.collection_due_for(0)` from all non-allocating paths and check GC **only at heap allocation sites**; (2) retire `Opcode::Poll` and `Return*` polling; (3) gate execution-time `CancellationToken` polling behind an opt-in Cargo `#[cfg(feature = "cancellation")]` feature so normal trusted scripts pay **zero** cancellation instructions on loops/calls, while sandbox/timeout hosts and `kagari-web` opt in (checking only loop back-edges and calls via a standalone flag, never mixed with GC checks). |
 | Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | **Re-evaluate scope:** remove unneeded instance-generation tracking; evaluate [simplified hot reload](simplified-hot-reload-design.md) only with the data/code lifetime, actor-retirement and ABI constraints in §6.2. |
 
-The transfer-slicing removal decision above is preserved and is not yet an
-implementation claim. Ready `.await` operations need not yield; cancellation is
-termination rather than fairness. Enabling scheduled synchronous JIT callees is
-separate work because the driver currently sets `native: None` (§6.2).
+The table describes the reviewed baseline, not the current implementation.
+[IP14](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
+tracks transfer-slicing removal; [J07](cranelift-expansion-plan.md#j07--synchronous-jit-in-scheduled-execution-in-progress)
+tracks scheduled synchronous JIT. A ready `.await` need not yield, and cancellation
+is termination rather than fairness.
+
+[IP15](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+tracks the GC/cancellation change. The allocation check takes no token and still
+queries pressure when the unlimited-quota estimate is zero. The native Return
+stores its actual word PC directly; AOT checks one cancellation-mode bit before
+loading the DLL. See the [execution contract](spec/execution.md#opt-in-execution-cancellation)
+for the boundary between active execution, explicit tokens and task lifecycle.
+The table's pre-change operation counts are not measured speedups.
 
 ### 4.2 Compiler / MIR Optimization & Benchmarking Ceiling
 

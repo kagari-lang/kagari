@@ -102,6 +102,20 @@ explicit borrowed receiver, with fresh scoped checking of ownership and access
 at invocation. Installation and invocation errors cannot create a partially
 admitted provider or silently select an unverified alternative.
 
+## Execution cancellation and collection policy
+
+Embedders that need cooperative interruption of active scripts enable the SDK's
+`cancellation` Cargo feature. It is off by default, additive across dependencies,
+and not a per-actor switch or wall-time deadline. Admission, queued/waiting
+retirement, and terminal publication can still reject cancelled work in either
+mode. `NativeCtx::check_cancel` and `GenericCtx::check_cancel` preserve an observed
+nested failure before applying the optional execution check. Explicit use of their
+`cancel()` token is independent.
+
+Opaque roots protect values across managed allocation/backing growth. Releasing a
+root does not itself collect. Do not rely on Native finalizers for prompt cleanup
+during a non-allocating workload. See [execution](execution.md) for both policies.
+
 ## Retained objects and prepared calls
 
 Actor-local opaque roots protect their referenced values across collection. They
@@ -163,7 +177,15 @@ Use an engine without JIT for interpreter-only execution.
 [AOT](aot.md) uses a separate bundle of the verified artifact, per-body manifest
 and trusted platform library. Mount with `AotPolicy::RequireEntry` for a required
 native normal entry, or `AotPolicy::AllowFallback` for a library exporting named
-functions or a program whose entry may interpret.
+functions or a program whose entry may interpret. Its manifest's single
+`cancellation: bool` must match the loader's effective Exec policy before DLL
+loading. Both native backends write their actual Return word PC directly to the
+fixed-layout `ctx.return_pc: usize` (initially `usize::MAX`), not through a
+poll/effect call. Only a successful status permits Runtime to validate a mandatory
+Return origin and read the still-rooted reference result; failure does not consume
+that PC or result. See [JIT return admission](jit.md#runtime-abi-and-safepoints)
+and [AOT policy admission](aot.md#bundle-and-trust-contract). J07 scheduler JIT,
+observer exclusion and AOT fallback selection are unchanged.
 
 ## Debugger API
 
@@ -187,8 +209,11 @@ submit a task or start an entry, then use `drive_ready()`. It drains the ready F
 until all remaining work is waiting or finished; `drive_observed(observer)` uses
 the same policy with pre-instruction observation. Calls and loops do not yield
 automatically, and awaiting an already-ready result continues inline. There is
-no `drive_bounded` API or implicit CPU-fairness guarantee. Cancellation and an
-armed watchdog remain cooperative interruption mechanisms, not scheduling slices.
+no `drive_bounded` API or implicit CPU-fairness guarantee. With `cancellation`
+enabled, token cancellation and an armed watchdog provide cooperative interruption,
+not scheduling slices or hard deadlines. Default-off active execution has no
+interruption guarantee; ingress/lifecycle and queued/waiting retirement still
+check cancellation independently. GC is allocation-driven, not a fairness poll.
 `pending_scalar` and `pending_string` supply detached producer handles whose
 completion wakes the actor's installed waker. Host code observes task outcomes or
 drains bounded task failure events. Shared wait cancellation does not cancel its

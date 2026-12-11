@@ -1,6 +1,7 @@
 use super::linked_compact;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{
         DebugPoint, DriveStatus, DtoRoot, FutureRoot, Limits, ManagedType, NativeRoot, NativeTarget,
@@ -101,7 +102,7 @@ impl ManagedType for SeededRng {
 }
 
 #[test]
-fn cancelled_shuffle_keeps_the_first_swap_and_committed_draw() {
+fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     let cancel = CancellationToken::default();
     let program = linked_compact(
         "shuffle-cancellation.kgr",
@@ -159,11 +160,13 @@ fn cancelled_shuffle_keeps_the_first_swap_and_committed_draw() {
     let outcome = task.outcome().unwrap();
     let error = outcome.result().unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
-
-    let observe = CancellationToken::default();
-    assert_eq!(actor.call(order, (&values,), &observe).unwrap(), 1243);
-    assert_eq!(
-        actor.call(next, (&rng,), &observe).unwrap(),
-        0x61da_6f3d_c380_d507
-    );
+    // Publication discards success in either mode. The committed order and RNG
+    // state distinguish active cancellation from letting shuffle finish.
+    let (digits, word) = if EXECUTION_CANCELLATION {
+        (1243, 0x61da_6f3d_c380_d507)
+    } else {
+        (20143, 0x7eca_04eb_af4a_5eea)
+    };
+    assert_eq!(actor.call(order, (&values,), &cancel).unwrap(), digits);
+    assert_eq!(actor.call(next, (&rng,), &cancel).unwrap(), word);
 }

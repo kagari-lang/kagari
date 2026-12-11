@@ -167,7 +167,6 @@ pub(super) fn lower<'p>(
         if index == function.entry.index() {
             let entry = points.instruction(0).unwrap_or_else(|| points.terminator());
             watches.observe(lower.asm.position(), scope_at(0), entry, cancel)?;
-            lower.asm.op(Opcode::Poll, Operands::None, span)?;
         }
         for (i, instruction) in fusions.instructions(index, block) {
             check_cancel(cancel)?;

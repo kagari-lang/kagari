@@ -37,7 +37,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{program::Origin, word::Opcode};
 use kagari_bytecode::{program::SlotBank, word::ResultSlot};
 use kagari_exec::{
-    decode_limits::MAX_INSTRUCTIONS, exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+    abi::native_call::EXECUTION_CANCELLATION, decode_limits::MAX_INSTRUCTIONS,
+    exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
 };
 use kagari_types::{
     scalar::{BuiltinType, error::ScalarError},
@@ -690,6 +691,7 @@ impl<'a> Execution<'a> {
         closure: Option<GcSlot>,
         arguments: EntryArguments<'_>,
     ) -> Result<(), Fault> {
+        self.heap.check_quarantine()?;
         let image = self.image;
         let lease = retained.as_ref().unwrap_or(&image.code);
         let body = lease.body(index).ok_or(Fault::InvalidEntry)?;
@@ -730,7 +732,7 @@ impl<'a> Execution<'a> {
             self.scratch.images.push(lease);
         }
         self.scratch.frames.push(frame);
-        self.poll()
+        self.check_cancel()
     }
 
     fn write_arguments(
@@ -843,18 +845,14 @@ impl<'a> Execution<'a> {
         }
     }
 
-    fn poll(&mut self) -> Result<(), Fault> {
-        // SAFETY: ingress resolves same-heap roots. The active banks contain
-        // only live refs, including staged values and lineage-leased literals.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, 0) }
+    #[inline]
+    fn check_cancel(&self) -> Result<(), Fault> {
+        check_execution_cancel(self.cancel)
     }
 
-    /// Whether [`Self::poll`] stops or collects here: cancellation requested,
-    /// or the heap predicate due. A hot checkpoint reads this first, because
-    /// `Fault`'s recursive drop glue turns a discarded `Result` into a call.
     #[inline]
-    fn poll_pending(&self) -> bool {
-        self.cancel.check().is_err() || self.heap.collection_due_for(0)
+    fn cancellation_pending(&self) -> bool {
+        EXECUTION_CANCELLATION && self.cancel.check().is_err()
     }
 
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {
@@ -883,16 +881,17 @@ impl Drop for Execution<'_> {
     }
 }
 
+/// Check pressure and admit an upcoming managed allocation or backing growth.
+/// A zero estimate skips quota preflight, not the collector's pacing check.
+///
 /// # Safety
 /// `roots` must cover all live execution edges and satisfy the heap's
 /// collection contract at this safepoint.
 pub(super) unsafe fn poll_heap(
     heap: &mut GcHeap,
     roots: &[GcSlot],
-    cancel: &CancellationToken,
     upcoming_bytes: usize,
 ) -> Result<(), Fault> {
-    cancel.check().map_err(|_| Fault::Cancelled)?;
     if heap.collection_due_for(upcoming_bytes) {
         // SAFETY: the caller established that this is a valid safepoint.
         unsafe { heap.collect(roots) }?;
@@ -901,6 +900,17 @@ pub(super) unsafe fn poll_heap(
         heap.check_allocation(upcoming_bytes)?;
     }
     Ok(())
+}
+
+/// Automatic execution polling is optional; explicit token users and task
+/// lifecycle checks remain independent of this build-time policy.
+#[inline]
+pub(crate) fn check_execution_cancel(cancel: &CancellationToken) -> Result<(), Fault> {
+    if EXECUTION_CANCELLATION {
+        cancel.check().map_err(|_| Fault::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]

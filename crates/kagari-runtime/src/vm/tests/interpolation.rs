@@ -2,6 +2,7 @@ use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
 use kagari_core_source::include_foundation;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_mir::passes::OptLevel;
 
 use crate::heap::storage::StringBuilder;
@@ -265,7 +266,8 @@ fn formatter_poll_and_limit_precede_the_join() {
             }
             .run(render, &[Argument::Ref(&left), Argument::Ref(&right)]);
             assert_idle(&scratch);
-            if !interrupt {
+            assert_eq!(cancel.check().is_err(), interrupt);
+            if !interrupt || !EXECUTION_CANCELLATION && bytes <= 1_048_576 {
                 let Value::Ref(value) = result.unwrap() else {
                     panic!("expected String output")
                 };

@@ -20,8 +20,8 @@ pub(crate) enum RepeatValue {
 
 impl GcHeap {
     /// Fill typed storage without registering a partially initialized object.
-    /// `poll` may collect or abort; it must not reenter or change the roots.
-    /// Its byte estimate is nonzero only just before a large allocation.
+    /// `poll` admits the allocation and may collect; it must not reenter or
+    /// change the roots. `check_cancel` runs during filling and must not collect.
     ///
     /// # Safety
     /// A reference input must satisfy `alloc`'s edge contract and remain
@@ -31,6 +31,7 @@ impl GcHeap {
         value: RepeatValue,
         count: u32,
         mut poll: impl FnMut(&mut Self, usize) -> Result<(), E>,
+        mut check_cancel: impl FnMut() -> Result<(), E>,
     ) -> Result<GcSlot, E> {
         let count = usize::try_from(count).map_err(|_| GcError::LayoutOverflow)?;
         match value {
@@ -56,7 +57,7 @@ impl GcHeap {
         })?;
         for start in (0..count).step_by(REPEAT_CHUNK) {
             pending.append((count - start).min(REPEAT_CHUNK));
-            poll(self, 0)?;
+            check_cancel()?;
         }
         Ok(self.publish_individual(pending.finish())?)
     }

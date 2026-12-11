@@ -10,6 +10,7 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use thiserror::Error;
 
 use crate::{
@@ -376,7 +377,11 @@ impl Drop for Lanes {
 }
 
 fn check_cancel(cancel: &CancellationToken) -> Result<(), LaneError> {
-    cancel.check().map_err(|_| LaneError::Cancelled)
+    if EXECUTION_CANCELLATION && cancel.check().is_err() {
+        Err(LaneError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Metadata and Runtime state live inline. The published wrapper never moves
@@ -963,10 +968,12 @@ mod tests {
             );
             let cancelled = CancellationToken::default();
             cancelled.cancel();
-            assert_eq!(
-                heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, &cancelled),
-                Err(LaneError::Cancelled)
-            );
+            if EXECUTION_CANCELLATION {
+                assert_eq!(
+                    heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, &cancelled),
+                    Err(LaneError::Cancelled)
+                );
+            }
             assert_eq!(heap.live_bytes(), baseline);
             let out = heap.scoped_reserve(1).unwrap();
             heap.read_lane_native::<u32, _>(owner, TAG, None, |data, mut lanes| {
@@ -980,7 +987,12 @@ mod tests {
             assert_eq!(heap.scoped_slot(out), child);
             heap.scoped_truncate(out);
 
-            heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, &cancel)
+            let grow = if EXECUTION_CANCELLATION {
+                &cancel
+            } else {
+                &cancelled
+            };
+            heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, grow)
                 .unwrap();
             let grown = baseline + 6 * (size_of::<u32>() + size_of::<GcSlot>());
             assert_eq!(heap.live_bytes(), grown);

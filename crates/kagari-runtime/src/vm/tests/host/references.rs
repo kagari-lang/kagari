@@ -8,11 +8,14 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Opcode};
-use kagari_exec::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    executable::ExecutableModule,
-    host::{
-        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
     },
 };
 use kagari_source::source::SourceFile;
@@ -193,7 +196,7 @@ impl ReferenceFields {
 }
 
 #[test]
-fn host_string_snapshots_survive_gc_and_cancelled_preparation_does_not_commit() {
+fn host_string_snapshots_survive_gc_and_preparation_cancellation_follows_policy() {
     let cancel = CancellationToken::default();
     let ReferenceFields {
         mut vm,
@@ -201,25 +204,37 @@ fn host_string_snapshots_survive_gc_and_cancelled_preparation_does_not_commit() 
         entries: [read, rename, ..],
         ..
     } = ReferenceFields::new(&cancel);
-    let expected = "界🪶".repeat(1600);
-    let first = root_string(&mut vm, &expected);
+    let first_text = "界🪶".repeat(1600);
+    let first = root_string(&mut vm, &first_text);
     let second = root_string(&mut vm, "cancel");
     let mut state = Holder {
         name: "old".into(),
         peer: None,
     };
-    let failure = vm.run_scoped_host(
+    let result = vm.run_scoped_host(
         &holder,
         &mut state,
         &rename,
         &[Argument::Ref(&first), Argument::Ref(&second)],
         &cancel,
     );
-    let fault = field_fault(&vm.active, failure, Opcode::HostSetFieldRef);
-    assert!(matches!(fault, Fault::Cancelled), "{fault:?}");
+    if EXECUTION_CANCELLATION {
+        let fault = field_fault(&vm.active, result, Opcode::HostSetFieldRef);
+        assert!(matches!(fault, Fault::Cancelled), "{fault:?}");
+    } else {
+        assert!(matches!(result, Ok(Value::Unit)));
+    }
+    assert!(cancel.check().is_err());
+    let expected = if EXECUTION_CANCELLATION {
+        first_text.as_str()
+    } else {
+        "cancel"
+    };
     assert_eq!(state.name, expected);
     assert_idle(vm.dedicated.as_deref().unwrap());
     drop((first, second));
+    // Keep the large snapshot/GC witness even when the small replacement committed.
+    state.name.clone_from(&first_text);
 
     let Value::Ref(result) = vm
         .run_scoped_host(
@@ -239,7 +254,7 @@ fn host_string_snapshots_survive_gc_and_cancelled_preparation_does_not_commit() 
     assert_eq!(result.ty(), &Ty::builtin(BuiltinType::String));
     let slot = vm.heap.root_slot(result.root()).unwrap();
     // SAFETY: the result was resolved to a live root in this heap.
-    assert_eq!(unsafe { vm.heap.string(slot) }, Ok(expected.as_str()));
+    assert_eq!(unsafe { vm.heap.string(slot) }, Ok(first_text.as_str()));
 }
 
 #[test]

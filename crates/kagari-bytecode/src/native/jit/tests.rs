@@ -198,7 +198,6 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     };
     closure.emit(Opcode::CaptureRef, Operands::A { a: 0 });
     closure.emit(Opcode::CaptureScalar, Operands::A { a: 0 });
-    closure.emit(Opcode::Poll, Operands::None);
     closure.emit(Opcode::ReturnScalar, Operands::A { a: 1 });
     fixture.body(closure, captures);
 
@@ -230,14 +229,11 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         .unwrap();
     assert_eq!(closure.param_count, 2);
     assert_eq!(closure.slots, [ValueType::I32, ValueType::I64]);
-    assert_eq!(
-        closure.blocks[0].instructions,
-        [ScalarInstruction::Poll { pc: 2 }]
-    );
+    assert!(closure.blocks[0].instructions.is_empty());
     assert_eq!(
         closure.blocks[0].terminator,
         ScalarTerminator::Return {
-            pc: 3,
+            pc: 2,
             value: Some(1)
         }
     );

@@ -6,6 +6,7 @@ use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, native::bundle, wire::MAX_FILE_BYTES};
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,
@@ -119,6 +120,11 @@ fn verify_deployment(
         BUILD_CONTRACT,
     )
     .map_err(|error| AotError(error.to_string()))?;
+    if manifest.cancellation != EXECUTION_CANCELLATION {
+        return Err(AotError(
+            "bundle execution cancellation policy mismatch".into(),
+        ));
+    }
     let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_FILE_BYTES as u64)?;
     if hash(&bytecode).as_bytes() != &manifest.bytecode_digest {
         return Err(AotError("bundle bytecode digest mismatch".into()));

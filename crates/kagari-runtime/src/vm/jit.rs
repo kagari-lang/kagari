@@ -27,7 +27,7 @@ use kagari_types::{
 use stacker::remaining_stack as probe_remaining_stack;
 
 use crate::{
-    code::{BodyIndex, CodeLease, compiled::NativeTier},
+    code::{BodyIndex, CodeLease, PreparedFunc, compiled::NativeTier},
     compact::jit::BackendCounts,
 };
 
@@ -140,7 +140,6 @@ impl Execution<'_> {
             .compiled
             .entry(frame.body)
             .expect("selected native entry");
-        let body = lease.body(frame.body).expect("selected native body");
         // No slice borrow of either bank crosses the call. The entry loads its
         // prefix before its first helper, after which Scratch may relocate.
         let args = self
@@ -192,29 +191,56 @@ impl Execution<'_> {
             self.advance(pc);
             return Err(scalar_trap(trap));
         }
-        let ty = &body.signature.result;
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
         }
-        if SlotBank::for_value(ty) == SlotBank::Ref {
-            let completed = self.scratch.frames.last().expect("returning native frame");
-            let instruction = body.instruction(completed.word_pc());
-            if instruction.opcode != Opcode::ReturnRef {
-                return Err(Fault::InvalidEntry);
-            }
+        let body = lease.body(frame.body).expect("selected native body");
+        Ok(Some(self.return_from_jit(
+            body,
+            context.return_pc,
+            result,
+        )?))
+    }
+
+    /// Validate a successful native return before reading its rooted result.
+    /// Return is not a cancellation or collection boundary.
+    pub(super) fn return_from_jit(
+        &mut self,
+        body: &PreparedFunc,
+        pc: usize,
+        result: u64,
+    ) -> Result<Returned, Fault> {
+        let frame = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+        let ty = &body.signature.result;
+        // Return origins are mandatory. Their verified keys establish an
+        // instruction start, unlike the repeated records of a Wide return.
+        if body.origin(pc).is_none() {
+            return Err(Fault::InvalidEntry);
+        }
+        let instruction = body.instruction(pc);
+        let expected = if SlotBank::for_value(ty) == SlotBank::Ref {
+            Opcode::ReturnRef
+        } else if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
+            Opcode::ReturnUnit
+        } else {
+            Opcode::ReturnScalar
+        };
+        if instruction.opcode != expected {
+            return Err(Fault::InvalidEntry);
+        }
+        self.advance(pc);
+        if expected == Opcode::ReturnRef {
             let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
-            return Ok(Some(Returned::Ref(slot)));
+            return Ok(Returned::Ref(slot));
         }
         if !valid_scalar(ty, result) {
             return Err(Fault::InvalidEntry);
         }
-        Ok(Some(
-            if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
-                Returned::Unit
-            } else {
-                Returned::Scalar(result)
-            },
-        ))
+        Ok(if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
+            Returned::Unit
+        } else {
+            Returned::Scalar(result)
+        })
     }
 }
 
@@ -302,10 +328,8 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
             PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
             PollSite::ForLoopBackEdge(pc) => (pc, FaultOrigin::ForLoopBackEdge),
         };
-        // A successful Return poll must leave its PC available if cancellation
-        // wins after execution completes but before scheduler publication.
         execution.advance(pc);
-        if let Err(fault) = execution.poll() {
+        if let Err(fault) = execution.check_cancel() {
             *origin = poll_origin;
             return Err(fault);
         }
@@ -334,6 +358,16 @@ unsafe extern "C" fn native_call(
             }
         }
     })
+}
+
+#[cfg(test)]
+pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite) -> i32 {
+    let mut state = Invocation {
+        execution,
+        stopped: None,
+    };
+    // SAFETY: the test supplies a verified PC in its live admitted frame.
+    unsafe { native_poll(ptr::from_mut(&mut state).cast(), site.encode()) }
 }
 
 /// # Safety

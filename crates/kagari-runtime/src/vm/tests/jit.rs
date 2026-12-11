@@ -24,7 +24,7 @@ use kagari_core_source::include_foundation;
 use kagari_exec::{
     abi::{
         native::NativeCodeOwner,
-        native_call::{JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
         representation::ValueType,
     },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
@@ -60,7 +60,7 @@ use crate::{
     compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script},
     vm::{
-        Argument, Fault, Limits, Value, Vm,
+        Argument, Fault, Limits, Returned, Value, Vm,
         debug::DebugTarget,
         driver::{
             DriveStatus,
@@ -72,8 +72,8 @@ use crate::{
 
 use super::{assert_idle, control, core_native, function, parameter};
 
-const POLL_PC: usize = 0;
-const RETURN_PC: usize = 1;
+const ENTRY_PC: usize = 0;
+const RETURN_PC: usize = 0;
 const SHIM_STACK_BYTES: usize = 16 * 1024;
 const INJECTED_COMPILE_ERROR: &str = "injected JIT compile failure";
 
@@ -124,7 +124,7 @@ impl ScalarShim {
 }
 
 // SAFETY: Only install the statically linked shim for the one projected shape
-// it implements. Its sole test effect is to cancel the active token at a poll.
+// it implements. Its sole test effect is to cancel the active token at return.
 unsafe impl JitPreparation for ScalarShim {
     fn prepare(
         &self,
@@ -138,7 +138,7 @@ unsafe impl JitPreparation for ScalarShim {
             param_count: 1,
             outgoing_scalars: 0,
             blocks: vec![ScalarBlock {
-                instructions: vec![ScalarInstruction::Poll { pc: POLL_PC }],
+                instructions: vec![],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
                     value: Some(0),
@@ -164,7 +164,7 @@ unsafe impl JitPreparation for ScalarShim {
             .map(|_| None)
             .collect();
         // SAFETY: The projection check proves the exact one-argument identity
-        // body and its two poll PCs. This shim uses no dynamic stack storage;
+        // body and its return PC. This shim uses no dynamic stack storage;
         // the declared stack bound also covers the test-only token cancellation.
         entries[self.target.index()] =
             Some(unsafe { JitEntry::new(scalar_identity, self.stack_bytes, 0) });
@@ -181,25 +181,17 @@ unsafe impl JitPreparation for ScalarShim {
 
 unsafe extern "C" fn scalar_identity(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
     ABI_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
-    // SAFETY: Runtime admission provides a live context with its poll helper.
-    let ctx = unsafe { &*ctx };
-    // SAFETY: The helper receives its own invocation context and the verified PC.
-    let status = unsafe { (ctx.poll)(ctx.runtime, POLL_PC) };
-    if status != JIT_STATUS_OK {
-        return status;
-    }
+    // SAFETY: Runtime admission provides an exclusive live context.
+    let ctx = unsafe { &mut *ctx };
     if let Some(cancel) = CANCEL_AT_RETURN.with(Cell::take) {
         // This test owns the standalone token and installs no wake subscribers.
         cancel.cancel();
     }
-    // SAFETY: Use the same invocation context and the verified ReturnScalar PC.
-    let status = unsafe { (ctx.poll)(ctx.runtime, RETURN_PC) };
-    if status == JIT_STATUS_OK {
-        // SAFETY: The exact projection has one readable scalar parameter and
-        // admission supplies a separate writable result slot.
-        unsafe { out.write(args.read()) };
-    }
-    status
+    // SAFETY: The exact projection has one readable scalar parameter and
+    // admission supplies a separate writable result slot.
+    unsafe { out.write(args.read()) };
+    ctx.return_pc = RETURN_PC;
+    JIT_STATUS_OK
 }
 
 fn scalar_fixture() -> (CompactProgram, FunctionRef) {
@@ -208,8 +200,6 @@ fn scalar_fixture() -> (CompactProgram, FunctionRef) {
     let index = add_body(&mut draft, "identity", int.clone());
     parameter(&mut draft, index, "value", &int);
     let body = &mut draft.functions[index];
-    // The first poll distinguishes an entry fault from a ReturnScalar fault.
-    emit(body, Opcode::Poll, Operands::None);
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
     (draft, FunctionRef::new(index))
 }
@@ -381,6 +371,7 @@ fn jit_exclusion_fixture(value: i32) -> (CompactProgram, FunctionRef) {
 fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     let cancel = CancellationToken::default();
     let (base, target) = jit_exclusion_fixture(37);
+    let target_identity = base.functions[target.index()].identity.clone();
     let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
     let program = Engine::default()
         .with_jit(backend.clone())
@@ -390,14 +381,46 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     let old_owner = backend.last_owner();
     let mut actor_a = program.runtime(Limits::default());
     let mut actor_b = program.runtime(Limits::default());
-    let interrupted = CancellationToken::default();
-    CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));
-    let Err(error) = actor_a.run_entry(&interrupted) else {
-        panic!("the JIT shim must cancel at the leaf return");
-    };
-    assert!(matches!(error.fault, Fault::Cancelled));
-    let old = error.location().unwrap();
+    let observed = actor_a.start_entry(&cancel).unwrap();
+    let mut leaf_return = None;
+    assert_eq!(
+        actor_a
+            .drive_observed(&mut |point| {
+                assert!(point.is_for(observed.debug_target()));
+                if point.opcode() == Opcode::ReturnScalar
+                    && point
+                        .site(0)
+                        .is_some_and(|site| site.function == &target_identity)
+                {
+                    assert!(leaf_return.replace(point.location(0).unwrap()).is_none());
+                }
+            })
+            .unwrap(),
+        DriveStatus::Idle
+    );
+    assert_eq!(
+        observed
+            .outcome()
+            .unwrap()
+            .result()
+            .unwrap()
+            .scalar::<i32>(),
+        Some(37)
+    );
+    assert_eq!(
+        actor_a.jit_entries(),
+        0,
+        "observed drive interprets the leaf"
+    );
+    drop(observed);
+    let old = leaf_return
+        .as_ref()
+        .expect("observed the target leaf return");
     assert_eq!(old.pc, RETURN_PC);
+    assert_eq!(
+        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(37)
+    );
     assert_eq!(actor_a.jit_entries(), 1);
 
     actor_a.set_jit_exclusions(&[old]).unwrap();
@@ -507,14 +530,54 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     };
     assert!(matches!(error.fault, Fault::NativeStackOverflow));
     let location = error.location.unwrap();
-    assert_eq!((location.body, location.pc), (body, POLL_PC));
+    assert_eq!((location.body, location.pc), (body, ENTRY_PC));
     assert_eq!(vm.jit_entries(), 0);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before);
     assert_vm_idle(&vm, scoped_base);
 }
 
 #[test]
-fn cancellation_at_jit_return_scalar_reports_its_word_pc_and_leaves_no_result() {
+fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
+    let cancel = CancellationToken::default();
+    let mut draft = empty_product("native-return-pc");
+    let int = Ty::builtin(BuiltinType::I32);
+    let index = add_body(&mut draft, "wide_return", int.clone());
+    let body = &mut draft.functions[index];
+    body.scalars = vec![SlotType::Value(int); 257];
+    let load_pc = body.words.len();
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 256, imm: 37 });
+    let return_pc = body.words.len();
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 256 });
+    let end = body.words.len();
+    assert_eq!((load_pc, return_pc, end), (0, 2, 4));
+    let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    vm.with_execution([0, 257], &cancel, |execution| {
+        execution.enter(FunctionRef::new(index), &[]).unwrap();
+        let admitted = *execution.scratch.frames.last().unwrap();
+        let lease = execution.frame_lease(admitted).clone();
+        let body = lease.body(admitted.body).unwrap();
+        for pc in [usize::MAX, end, load_pc, 1, return_pc + 1] {
+            assert!(matches!(
+                execution.return_from_jit(body, pc, 37),
+                Err(Fault::InvalidEntry)
+            ));
+            assert_eq!(*execution.scratch.frames.last().unwrap(), admitted);
+        }
+        assert!(matches!(
+            execution.return_from_jit(body, return_pc, 37).unwrap(),
+            Returned::Scalar(37)
+        ));
+        assert_eq!(
+            execution.scratch.frames.last().unwrap().word_pc(),
+            return_pc
+        );
+    });
+    assert_vm_idle(&vm, 0);
+}
+
+#[test]
+fn native_scalar_return_records_its_pc_without_checking_cancellation() {
     let cancel = CancellationToken::default();
     let (draft, target) = scalar_fixture();
     let identity = draft.functions[target.index()].identity.clone();
@@ -535,14 +598,10 @@ fn cancellation_at_jit_return_scalar_reports_its_word_pc_and_leaves_no_result() 
     CANCEL_AT_RETURN.with(|slot| slot.set(Some(cancel.clone())));
     let result = vm.run(entry, &[Argument::Scalar(37)], &cancel);
     assert!(CANCEL_AT_RETURN.with(Cell::take).is_none());
-    let Err(error) = result else {
-        panic!("cancelled JIT return must not publish a scalar");
-    };
-    assert!(matches!(error.fault, Fault::Cancelled));
-    let location = error.location.unwrap();
-    assert_eq!(location.image_id, image_id);
-    assert_eq!(location.function.as_ref(), &identity);
-    assert_eq!((location.body, location.pc), (body, RETURN_PC));
+    assert!(cancel.check().is_err());
+    assert!(matches!(result.unwrap(), Value::Scalar(37)));
+    assert_eq!(vm.active.image_id(), image_id);
+    assert_eq!(vm.active.body_index(entry), Some(body));
     assert_eq!(vm.jit_entries(), 1);
     assert_eq!(ABI_CALLS.with(Cell::get), abi_before + 1);
     assert_vm_idle(&vm, scoped_base);
@@ -578,10 +637,7 @@ unsafe impl JitPreparation for ForLoopFaultShim {
         if !body.is_some_and(|body| {
             body.param_count == 2
                 && body.slots.starts_with(&[ValueType::I32, ValueType::I32])
-                && matches!(
-                    body.blocks[0].instructions.first(),
-                    Some(ScalarInstruction::Poll { pc: POLL_PC })
-                )
+
                 && body.blocks.iter().any(|block| {
                     matches!(block.terminator, ScalarTerminator::ForLoop { pc, step: 1, .. } if pc == self.pc)
                 })
@@ -608,19 +664,17 @@ unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *
     };
     // SAFETY: Admission supplies the live context and two readable scalar arguments.
     let (ctx, [index, limit]) = unsafe { (&*ctx, args.cast::<[u64; 2]>().read()) };
-    // SAFETY: Both sites use verified word PCs and the helper's own runtime context.
+    // SAFETY: The back edge uses its verified word PC and this invocation's context.
     let poll = |site: PollSite| unsafe { (ctx.poll)(ctx.runtime, site.encode()) };
-    let status = poll(PollSite::Instruction(POLL_PC));
-    if status != JIT_STATUS_OK {
-        return status;
-    }
+
     // The first accumulation (0 + index) cannot overflow. The step can.
     let Some(next) = (index as i32).checked_add(1) else {
         return ScalarTrap::Overflow
             .status(pc)
             .unwrap_or(JIT_STATUS_INVALID_RUNTIME);
     };
-    if next < limit as i32
+    if EXECUTION_CANCELLATION
+        && next < limit as i32
         && let Some(cancel) = cancel_at_edge
     {
         cancel.cancel();
@@ -680,6 +734,11 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         ([1, 30], true, edge_span),
         ([i32::MAX as u64; 2], false, step_span),
     ] {
+        if at_back_edge && !EXECUTION_CANCELLATION {
+            // This shim only models failed first iterations; actual backend
+            // loop tests cover successful non-cancelling back edges.
+            continue;
+        }
         let cancel = CancellationToken::default();
         LOOP_FAULT.with(|slot| slot.set(Some((pc, at_back_edge.then(|| cancel.clone())))));
         let result = vm.run(entry, &args.map(Argument::Scalar), &cancel);
@@ -871,12 +930,9 @@ unsafe impl JitPreparation for BranchIdentityShim {
                 param_count: 1,
                 outgoing_scalars: 0,
                 blocks: vec![ScalarBlock {
-                    instructions: vec![
-                        ScalarInstruction::Poll { pc: 0 },
-                        ScalarInstruction::Copy { dst: 1, src: 0 },
-                    ],
+                    instructions: vec![ScalarInstruction::Copy { dst: 1, src: 0 }],
                     terminator: ScalarTerminator::Return {
-                        pc: 2,
+                        pc: 1,
                         value: Some(1)
                     },
                 }],
@@ -886,7 +942,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
             .map(|_| None)
             .collect();
         // SAFETY: the exact projection above proves the argument and return
-        // contract. The fixed bound covers this shim and its poll helper.
+        // contract. The fixed bound covers this leaf shim.
         entries[self.0.index()] =
             Some(unsafe { JitEntry::new(branch_identity, SHIM_STACK_BYTES, 0) });
         // SAFETY: entries keep verified body order and use statically linked code.
@@ -897,19 +953,13 @@ unsafe impl JitPreparation for BranchIdentityShim {
 unsafe extern "C" fn branch_identity(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
     ABI_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     // SAFETY: admission supplies a live context, one scalar argument and a
-    // disjoint output. Consume ingress before calling either helper.
+    // disjoint output. No return helper is needed.
     unsafe {
         let value = args.read();
-        let ctx = &*ctx;
-        let status = (ctx.poll)(ctx.runtime, PollSite::Instruction(0).encode());
-        if status != JIT_STATUS_OK {
-            return status;
-        }
-        let status = (ctx.poll)(ctx.runtime, PollSite::Instruction(2).encode());
-        if status == JIT_STATUS_OK {
-            out.write(value);
-        }
-        status
+        let ctx = &mut *ctx;
+        out.write(value);
+        ctx.return_pc = 1;
+        JIT_STATUS_OK
     }
 }
 

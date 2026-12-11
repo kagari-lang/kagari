@@ -6,13 +6,14 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::program::SlotBank;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 use crate::{
-    heap::{GcHeap, GcSlot, roots::Root},
+    heap::{GcError, GcHeap, GcSlot, roots::Root},
     task::{
         ready::{TaskId, Ticket},
         scope::{ScopeCapability, SpawnError, scope_type},
@@ -20,7 +21,7 @@ use crate::{
     },
     vm::{
         Execution, Fault, FaultOrigin, Location, TypedRoot, Value, Vm,
-        async_failure::TaskCancellation, valid_scalar,
+        async_failure::TaskCancellation, poll_heap, valid_scalar,
     },
 };
 
@@ -60,6 +61,10 @@ impl Vm {
             .as_ref()
             .ok_or(Fault::InvalidEntry)?
             .validate_scope(scope)?;
+        let upcoming = self.heap.upcoming_tail_bytes(0, 0)?;
+        // SAFETY: this exclusive actor entry has no running banks. All task,
+        // static and externally visible values have registered roots.
+        unsafe { poll_heap(&mut self.heap, &[], upcoming) }?;
         let slot = self.heap.alloc_task_scope(scope.capability())?;
         // SAFETY: the capability was freshly allocated in this actor.
         let root = unsafe { self.heap.root(slot) }?;
@@ -76,7 +81,7 @@ impl Execution<'_> {
         [scope, future]: [GcSlot; 2],
         output: &Ty,
     ) -> Result<Result<Root, SpawnError>, Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         if self.in_static_initializer() {
             return Err(Fault::SuspensionUnavailable);
         }
@@ -97,6 +102,23 @@ impl Execution<'_> {
             self.check_parkable(unsafe { self.heap.refs(slot) }?, false)?;
         }
         let site = self.location(FaultOrigin::Instruction);
+        let runtime = self.tasks.as_deref().expect("validated scope runtime");
+        if runtime.ready.is_closed() {
+            return Ok(Err(SpawnError::DispatchUnavailable));
+        }
+        if runtime.ready.active_count() >= MAX_ACTIVE_TASKS {
+            return Ok(Err(SpawnError::CapacityExceeded));
+        }
+        let task_refs = usize::from(SlotBank::for_value(output) == SlotBank::Ref);
+        let upcoming = self
+            .heap
+            .upcoming_tail_bytes(task_refs, 0)?
+            .checked_add(self.heap.upcoming_tail_bytes(1, 0)?)
+            .ok_or(GcError::LayoutOverflow)?;
+        // SAFETY: the complete running banks retain the scope and cold Future.
+        // Admit Task + Ok as a bounded batch; admission and publication below
+        // must not collect between either allocation and its root registration.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
         let runtime = self.tasks.as_deref_mut().expect("validated scope runtime");
         runtime.admit_script(
             self.heap,
@@ -108,7 +130,8 @@ impl Execution<'_> {
                 site,
             },
             |heap, task| {
-                // SAFETY: `admit_script` roots the fresh Task before preparing Ok.
+                // SAFETY: the batch is admitted and `admit_script` roots the
+                // fresh Task before preparing Ok; no operation here collects.
                 let result = unsafe { heap.alloc(0, &[task], &[]) }?;
                 // SAFETY: no safepoint since the result allocation.
                 Ok(unsafe { heap.root(result) }?)

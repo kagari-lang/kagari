@@ -3,6 +3,7 @@
 use std::{alloc::Layout, cell::Cell, mem::size_of, slice};
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use super::{GcError, GcHeap, storage::Block};
 
@@ -67,7 +68,13 @@ impl GcHeap {
         cancel: &CancellationToken,
         allocate: impl FnOnce(Layout) -> Result<Block, GcError>,
     ) -> Result<IndexScratch, IndexScratchError> {
-        let check_cancel = || cancel.check().map_err(|_| IndexScratchError::Cancelled);
+        let check_cancel = || {
+            if EXECUTION_CANCELLATION && cancel.check().is_err() {
+                Err(IndexScratchError::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
         check_cancel()?;
         self.check_quarantine()?;
         let bytes = layout.bytes();
@@ -144,7 +151,29 @@ mod tests {
             cancel.cancel();
             Ok(block)
         });
-        assert!(matches!(result, Err(IndexScratchError::Cancelled)));
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(result, Err(IndexScratchError::Cancelled)));
+        } else {
+            let scratch = result.unwrap();
+            assert_eq!(scratch.cells().len(), 1024);
+            assert!(scratch.cells().iter().all(|cell| cell.get() == 0));
+            heap.release_index_scratch(scratch);
+        }
+        let mut allocated = false;
+        let admission =
+            heap.alloc_index_scratch_with(IndexScratchLayout::new(1).unwrap(), &cancel, |layout| {
+                allocated = true;
+                Block::new(layout)
+            });
+        assert_eq!(allocated, !EXECUTION_CANCELLATION);
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(admission, Err(IndexScratchError::Cancelled)));
+        } else {
+            let scratch = admission.unwrap();
+            assert_eq!(scratch.cells().len(), 1);
+            assert_eq!(scratch.cells()[0].get(), 0);
+            heap.release_index_scratch(scratch);
+        }
         assert_eq!(heap.live_bytes(), 0);
         assert_eq!(heap.scoped_scratch_bytes, 0);
     }

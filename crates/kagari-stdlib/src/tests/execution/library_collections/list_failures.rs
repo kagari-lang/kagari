@@ -121,7 +121,7 @@ fn vec_nc02_cursor_survives_set_and_reserve_but_not_push() {
 }
 
 #[test]
-fn vec_nc02_sort_keeps_reference_multiset_after_trap_and_cancellation() {
+fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() {
     type Contents = (u64, i32, i32, i32, i32);
     type Effects = (i32, i32, i32);
 
@@ -163,11 +163,18 @@ fn vec_nc02_sort_keeps_reference_multiset_after_trap_and_cancellation() {
             ..Default::default()
         });
         actor.call(start, (), &cancel).unwrap();
-        let error = actor.call(attempt, (should_cancel,), token).unwrap_err();
+        let result = actor.call(attempt, (should_cancel,), token);
         if should_cancel {
-            assert_eq!(error.kind(), RuntimeErrorKind::Cancelled, "{error}");
             assert!(interrupt.check().is_err());
+            #[cfg(feature = "cancellation")]
+            {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind(), RuntimeErrorKind::Cancelled, "{error}");
+            }
+            #[cfg(not(feature = "cancellation"))]
+            result.unwrap();
         } else {
+            let error = result.unwrap_err();
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
             assert_eq!(error.to_string(), "integer division by zero");
         }
@@ -177,15 +184,24 @@ fn vec_nc02_sort_keeps_reference_multiset_after_trap_and_cancellation() {
             .unwrap();
         assert_eq!(len, 4);
         let mut keys = [a, b, c, d];
-        assert_ne!(keys, [3, 1, 2, 0], "no moves before the interruption");
+        assert_ne!(keys, [3, 1, 2, 0], "no committed moves");
+        #[cfg(not(feature = "cancellation"))]
+        if should_cancel {
+            assert_eq!(keys, [0, 1, 2, 3]);
+        }
         keys.sort_unstable();
         assert_eq!(keys, [0, 1, 2, 3]);
         let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let expected = if should_cancel && !cfg!(feature = "cancellation") {
+            (5, 5, 136)
+        } else {
+            (3, 3, 136)
+        };
         assert_eq!(
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
                 .unwrap(),
-            (3, 3, 136)
+            expected
         );
         assert_invalidated(actor.call(read, (), &cancel).unwrap_err());
     }

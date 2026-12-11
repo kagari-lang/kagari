@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+cancellation = ["kagari-codegen/cancellation", "kagari-exec/cancellation"]
+
 [dependencies]
 kagari-codegen.workspace = true
 kagari-exec.workspace = true

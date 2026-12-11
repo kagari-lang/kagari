@@ -191,7 +191,7 @@ impl Execution<'_> {
         slot: u32,
         from_native: bool,
     ) -> Result<(), Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         let Cell::Cold(recipe) = &self.statics.cells[slot as usize] else {
             unreachable!("cold recipe")
         };
@@ -211,7 +211,7 @@ impl Execution<'_> {
             ReturnTo::Static(slot),
             self.limits,
         )?;
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         self.check_reserved_call_stack(&call, from_native)?;
         self.statics.cells[slot as usize] = Cell::Initializing;
         call.enter(self.scratch);

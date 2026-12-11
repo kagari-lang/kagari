@@ -2,6 +2,7 @@ use std::{any::TypeId, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_types::{
     callable::Signature,
     language::binding::option,
@@ -136,8 +137,12 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
 
             let root_count = cx.execution.heap.scoped_base();
             cancel.cancel();
-            for error in [cx.insert::<()>(&owner, lane, 1, &removed).err(), cx.remove::<()>(&owner, lane, 1).err()] {
-                assert!(matches!(error, Some(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+            if EXECUTION_CANCELLATION {
+                for error in [cx.insert::<()>(&owner, lane, 1, &removed).err(), cx.remove::<()>(&owner, lane, 1).err()] {
+                    assert!(matches!(error, Some(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+                }
+            } else {
+                cx.check_cancel()?;
             }
             assert_eq!(cx.execution.heap.scoped_base(), root_count);
             assert_eq!(cx.revision::<()>(&owner)?, 5);

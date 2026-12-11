@@ -6,7 +6,7 @@ use std::fmt::{self, Write};
 use crate::heap::{GcError, GcHeap, GcSlot, storage::StringBuilder};
 
 use super::{
-    CallFrame, Execution, Fault, poll_heap,
+    CallFrame, Execution, Fault, check_execution_cancel, poll_heap,
     text::{compare_utf8, write_debug_string, write_scalar},
 };
 
@@ -27,9 +27,7 @@ impl Execution<'_> {
         if len > MAX_DISPLAY_BYTES {
             return Err(Fault::StringFormatLimit);
         }
-        if len >= COPY_BYTES || self.heap.collection_due() {
-            self.poll()?;
-        }
+        self.check_cancel()?;
         self.scratch.refs[base + dst as usize] = source;
         Ok(())
     }
@@ -75,17 +73,10 @@ impl Execution<'_> {
             return Err(Fault::StringFormatLimit);
         }
         StringBuilder::new_with_poll(len as u32, |upcoming_bytes| {
-            // A small result need not poll unless collection is due or the
-            // allocation would exceed this actor's live-byte limit.
-            if len >= COPY_BYTES
-                || self.heap.collection_due()
-                || self.heap.check_allocation(upcoming_bytes).is_err()
-            {
-                // SAFETY: every input stays in the verified frame; no text
-                // borrowed from this heap crosses the collecting safepoint.
-                unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }?;
-            }
-            Ok::<(), Fault>(())
+            // SAFETY: every input stays in the verified frame; formatting has
+            // finished its heap loans and the output is still Rust-owned.
+            // Even a zero budget must check whether collection is due.
+            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
         })
     }
 
@@ -100,7 +91,7 @@ impl Execution<'_> {
         }
         compare_utf8(a, b, || {
             // Only check cancellation while borrowing immutable string bytes.
-            self.cancel.check().map_err(|_| Fault::Cancelled)
+            self.check_cancel()
         })
         .map(|order| order.is_eq())
     }
@@ -139,7 +130,7 @@ impl Execution<'_> {
     }
 
     fn join_parts(&mut self, parts: GcSlot, separator: Option<GcSlot>) -> Result<GcSlot, Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         // SAFETY: callers keep the parts and any separator in live verified
         // locals throughout both phases. No borrowed tail escapes across a poll.
         let count = unsafe { self.heap.refs(parts) }?.len();
@@ -151,7 +142,7 @@ impl Execution<'_> {
         };
         for index in 0..count {
             if index != 0 && index.is_multiple_of(PART_BATCH) {
-                self.poll()?;
+                self.check_cancel()?;
             }
             let part = self.join_part(parts, index)?;
             len = len
@@ -167,19 +158,21 @@ impl Execution<'_> {
             cancel: self.cancel,
         };
         if let Some(class) = self.heap.page_string_class(len) {
-            input.poll(self.heap, class.bytes)?;
-            // SAFETY: fill only reads rooted parts and polls the same heap.
+            input.poll_allocation(self.heap, class.bytes)?;
+            // SAFETY: the inputs remain rooted after admission. Filling only
+            // borrows the heap and cannot collect the reserved output slot.
             return unsafe {
                 self.heap.build_page_string(class, |heap, builder| {
                     input.fill(heap, |text| builder.push(text))
                 })
             };
         }
-        let mut builder = StringBuilder::new_with_poll(len, |bytes| input.poll(self.heap, bytes))
-            .map_err(|fault| match fault {
-            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
-            fault => fault,
-        })?;
+        let mut builder =
+            StringBuilder::new_with_poll(len, |bytes| input.poll_allocation(self.heap, bytes))
+                .map_err(|fault| match fault {
+                    Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+                    fault => fault,
+                })?;
         input.fill(self.heap, |text| builder.push(text))?;
         Ok(self.heap.finish_string(builder)?)
     }
@@ -206,17 +199,17 @@ struct StringJoin<'a> {
 }
 
 impl StringJoin<'_> {
-    fn poll(&self, heap: &mut GcHeap, upcoming_bytes: usize) -> Result<(), Fault> {
+    fn poll_allocation(&self, heap: &mut GcHeap, upcoming_bytes: usize) -> Result<(), Fault> {
         // SAFETY: verified live locals include the parts and separator, and
         // the root bank covers all other execution edges.
-        unsafe { poll_heap(heap, self.roots, self.cancel, upcoming_bytes) }
+        unsafe { poll_heap(heap, self.roots, upcoming_bytes) }
     }
 
-    fn fill(&self, heap: &mut GcHeap, mut push: impl FnMut(&str)) -> Result<(), Fault> {
+    fn fill(&self, heap: &GcHeap, mut push: impl FnMut(&str)) -> Result<(), Fault> {
         for index in 0..self.count {
             if index != 0 {
                 if index.is_multiple_of(PART_BATCH) {
-                    self.poll(heap, 0)?;
+                    check_execution_cancel(self.cancel)?;
                 }
                 if let Some(separator) = self.separator {
                     self.copy(heap, separator, &mut push)?;
@@ -226,23 +219,23 @@ impl StringJoin<'_> {
             let part = unsafe { heap.refs(self.parts) }?[index];
             self.copy(heap, part, &mut push)?;
         }
-        self.poll(heap, 0)
+        check_execution_cancel(self.cancel)
     }
 
     fn copy(
         &self,
-        heap: &mut GcHeap,
+        heap: &GcHeap,
         source: GcSlot,
         push: &mut impl FnMut(&str),
     ) -> Result<(), Fault> {
         // SAFETY: the source is a rooted separator or a traced array edge.
-        let len = unsafe { heap.string(source) }?.len();
+        // The shared heap loan spans the copy: cancellation cannot collect,
+        // and pushing only initializes the separate, unpublished output.
+        let input = unsafe { heap.string(source) }?;
         let mut offset = 0usize;
-        while offset < len {
-            self.poll(heap, 0)?;
-            // SAFETY: root ownership is unchanged after this safepoint.
-            let input = unsafe { heap.string(source) }?;
-            let end = input.floor_char_boundary(offset.saturating_add(COPY_BYTES).min(len));
+        while offset < input.len() {
+            check_execution_cancel(self.cancel)?;
+            let end = input.floor_char_boundary(offset.saturating_add(COPY_BYTES));
             push(&input[offset..end]);
             offset = end;
         }
@@ -276,7 +269,7 @@ impl FormatBuffer<'_> {
         }
         self.since_poll += text.len();
         if self.since_poll >= COPY_BYTES {
-            self.cancel.check().map_err(|_| Fault::Cancelled)?;
+            check_execution_cancel(self.cancel)?;
             self.since_poll = 0;
         }
         self.text
@@ -300,7 +293,7 @@ mod tests {
             StagedProgram,
             tests::{empty_product, verify},
         },
-        heap::{GcSlot, strings::StringLiteralPool},
+        heap::{GcHeap, GcSlot, storage::StringBuilder, strings::StringLiteralPool},
         vm::{Execution, Fault, GcError, Limits, Scratch, Vm},
     };
 
@@ -318,6 +311,44 @@ mod tests {
                 ));
             }
         });
+    }
+
+    #[test]
+    fn join_copy_keeps_sources_and_unpublished_output_outside_collection() {
+        let cancel = CancellationToken::default();
+        let mut heap = GcHeap::new();
+        heap.set_min_gc_threshold(1);
+        let text = "魏".repeat(super::COPY_BYTES / 3 + 1);
+        let count = super::PART_BATCH + 1;
+        let literal = StringLiteralPool::default().intern(&text).unwrap();
+        let separator = StringLiteralPool::default().intern("|").unwrap();
+        // SAFETY: all parts are protected by the retained literal lease.
+        let parts = unsafe { heap.alloc(0, &vec![literal.slot(); count], &[]) }.unwrap();
+        let roots = [parts];
+        let input = super::StringJoin {
+            parts,
+            separator: Some(separator.slot()),
+            count,
+            roots: &roots,
+            cancel: &cancel,
+        };
+        let expected = vec![text.as_str(); count].join("|");
+        let mut builder = StringBuilder::new(expected.len() as u32).unwrap();
+        let before = heap.live_bytes();
+        assert!(heap.collection_due_for(0));
+        heap.fail_mark_growth = true;
+        input.fill(&heap, |text| builder.push(text)).unwrap();
+        assert!(heap.fail_mark_growth, "copying must not attempt collection");
+        assert_eq!(heap.live_bytes(), before);
+        assert!(matches!(
+            input.poll_allocation(&mut heap, 0),
+            Err(Fault::Heap(GcError::AllocationFailure))
+        ));
+        assert!(!heap.fail_mark_growth);
+        // The failed collection never observed the builder's unpublished storage.
+        let output = heap.finish_string(builder).unwrap();
+        // SAFETY: the finished output is fresh and no allocation poll intervenes.
+        assert_eq!(unsafe { heap.string(output) }.unwrap(), expected);
     }
 
     #[test]

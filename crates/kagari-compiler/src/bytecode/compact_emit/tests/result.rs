@@ -8,7 +8,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::{CompactFunction, CompactProgram},
+    program::{CompactFunction, CompactProgram, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, encode},
@@ -19,7 +19,11 @@ use kagari_exec::{
     native_import::foundation::FoundationNative,
     updates::{CallRequirement, CanonicalOperand, NativeWitness},
 };
-use kagari_mir::{instruction::Instruction, passes::OptLevel, program::VerifiedMirProgram};
+use kagari_mir::{
+    instruction::{Instruction, Terminator},
+    passes::OptLevel,
+    program::{VerifiedMirProgram, updates, verify_program},
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
@@ -32,20 +36,62 @@ use std::sync::Arc;
 const RESULT: &str = include_str!("../../../../tests/fixtures/compact-result.kgr");
 
 #[test]
-fn impossible_formal_is_retained_in_the_signature_without_a_runtime_slot() {
-    let source = "pub fn impossible(value: !, other: i32) -> i32 { value }";
+fn impossible_and_empty_entries_start_at_their_real_terminators() {
+    let source = include_str!("../../../../tests/fixtures/compact-entry.kgr");
     let cancel = CancellationToken::default();
-    let program = emit(&mir(source), &cancel).unwrap();
-    let id = function_id(&program, "impossible");
-    let body = &program.functions[id.index()];
-    assert_eq!(
-        body.signature.params,
-        [BuiltinType::Never, BuiltinType::I32].map(Ty::builtin)
-    );
-    assert_eq!(body.param_counts(), (0, 1));
-    let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    assert!(matches!(verified.instructions(id).unwrap(), [poll, trap]
-        if poll.opcode == Opcode::Poll && trap.opcode == Opcode::Trap));
+    let mut input = mir(source).into_unverified();
+    let empty = input
+        .modules
+        .iter_mut()
+        .flat_map(|module| &mut module.functions)
+        .find(|function| function.name == "empty")
+        .unwrap();
+    // Source lowering can materialize Unit; exercise a genuinely empty MIR block.
+    let [block] = empty.blocks.as_mut_slice() else {
+        panic!("empty function must have one block");
+    };
+    block.instructions.clear();
+    block.instruction_spans.clear();
+    block.instruction_scopes.clear();
+    block.terminator = Some(Terminator::Return(None));
+    empty.temps.clear();
+    empty.semantic.registers.clear();
+    input.update_evidence =
+        updates::refresh(&input.modules, &input.update_evidence, &cancel).unwrap();
+    let mir = verify_program(input, &cancel).unwrap();
+    for level in [OptLevel::None, OptLevel::Release] {
+        let program = emit_with_level(&mir, level, &cancel).unwrap();
+        let id = function_id(&program, "impossible");
+        let body = &program.functions[id.index()];
+        assert_eq!(
+            body.signature.params,
+            [BuiltinType::Never, BuiltinType::I32].map(Ty::builtin)
+        );
+        assert_eq!(body.param_counts(), (0, 1));
+        let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
+        let empty = function_id(verified.program(), "empty");
+        for (id, opcode) in [(id, Opcode::Trap), (empty, Opcode::ReturnUnit)] {
+            let body = verified.function(id).unwrap();
+            let [instruction] = verified.instructions(id).unwrap() else {
+                panic!("entry must contain only its real terminator");
+            };
+            assert_eq!(instruction.opcode, opcode);
+            assert_eq!((instruction.start_pc, instruction.next_pc), (0, 1));
+            let [origin] = body.debug.origins.as_slice() else {
+                panic!("terminator must own the entry origin");
+            };
+            assert_eq!(origin.pc, 0);
+            assert!(matches!(origin.origin, Origin::Source { .. }));
+        }
+        let body = verified.function(empty).unwrap();
+        let value = body
+            .debug
+            .locals
+            .iter()
+            .find(|local| local.name == "value")
+            .unwrap();
+        assert_eq!(value.pcs, 0..1);
+    }
 }
 
 fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {

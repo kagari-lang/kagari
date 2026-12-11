@@ -9,7 +9,6 @@ fn numeric_escape_verifies_exact_types_and_shift_reads_before_publishing_result(
     use BuiltinType::{F32, I8, U8, U16};
     let mut product = fixture(&[I8, U16, U8], &[I8, U16], I8);
     let body = &mut product.functions[0];
-    with_origin(body, Opcode::Poll, Operands::None);
     let shift = |rhs, ty| Operands::Numeric {
         dst: 3,
         lhs: 0,
@@ -42,7 +41,7 @@ fn numeric_escape_verifies_exact_types_and_shift_reads_before_publishing_result(
             "invalid instruction word encoding"
         ))
     );
-    product.functions[0].debug.origins.remove(1);
+    product.functions[0].debug.origins.remove(0);
     assert_eq!(
         check(&product),
         Err(VerifyError::InvalidProduct(
@@ -56,7 +55,6 @@ fn numeric_conversion_rejects_invalid_domains_and_exact_destination_mismatch() {
     use BuiltinType::{Bool, I8, I16};
     let mut product = fixture(&[I16], &[I8], I8);
     let body = &mut product.functions[0];
-    with_origin(body, Opcode::Poll, Operands::None);
     let cast = |target| Operands::Numeric {
         dst: 1,
         lhs: 0,

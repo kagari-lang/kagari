@@ -14,6 +14,7 @@ use kagari_bytecode::{
     word::{Opcode, Operands},
 };
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
@@ -339,8 +340,9 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
                     assert_eq!(nested.index_scratch_get(2)?, 0);
                     nested.index_scratch_set(2, 73)?;
                     // Ballast can disappear only if the closure's allocation sweeps.
-                    nested.execution.heap.alloc_leaf(0, &[0; 128])?;
                     nested.execution.heap.collect_after_next_allocation();
+                    nested.execution.heap.alloc_leaf(0, &[0; 128])?;
+                    assert!(nested.execution.heap.collection_due_for(0));
                     let second = nested.with_temp_value(|call| {
                         assert_eq!(call.index_scratch_get(2)?, 73);
                         call.invoke_closure(&callable, &[&input]).map(Some)
@@ -455,10 +457,24 @@ fn index_scratch_checks_budget_and_refunds_errors_and_unwind() {
             inner.cancel().cancel();
             inner.check_cancel()
         });
-        assert!(matches!(cancelled, Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(cancelled, Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+        } else {
+            cancelled.unwrap();
+        }
         assert_eq!(cx.execution.heap.live_bytes(), 0);
-        let denied = cx.with_index_scratch::<()>(1, |_| panic!("cancelled scope must not run"));
-        assert!(matches!(denied, Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+        let mut entered = false;
+        let next = cx.with_index_scratch(1, |inner| {
+            entered = true;
+            inner.index_scratch_get(0)
+        });
+        assert_eq!(entered, !EXECUTION_CANCELLATION);
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(next, Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
+        } else {
+            assert_eq!(next.unwrap(), 0);
+        }
+        assert_eq!(cx.execution.heap.live_bytes(), 0);
     });
 }
 
@@ -572,8 +588,9 @@ fn string_builder_keeps_loans_rooted_across_growth_and_refunds_unwind() {
                         let source =
                             step.with_string_builder(|nested| nested.append_text(&text))?;
                         let live = step.execution.heap.live_bytes();
-                        step.execution.heap.alloc_leaf(0, &[0; 128])?;
                         step.execution.heap.collect_after_next_allocation();
+                        step.execution.heap.alloc_leaf(0, &[0; 128])?;
+                        assert!(step.execution.heap.collection_due_for(0));
                         step.append_string(&source)?;
                         assert_eq!(step.execution.heap.live_bytes(), live + text.len());
                         Ok(())
@@ -763,7 +780,7 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
                 if !pressure {
                     assert!(matches!(result, Err(Fault::Heap(GcError::LimitExceeded))));
                     assert_eq!(heap.live_bytes(), field_bytes + pair_bytes);
-                } else if interrupt {
+                } else if interrupt && EXECUTION_CANCELLATION {
                     assert!(matches!(result, Err(Fault::Cancelled)));
                     assert!(cancel.check().is_err());
                 } else {
@@ -909,10 +926,16 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
         "the publication callback must not run"
     );
     drop(blocker);
-    assert!(matches!(pull(&alias, &cancel, true), Err(Fault::Cancelled)));
+    let next = if EXECUTION_CANCELLATION {
+        assert!(matches!(pull(&alias, &cancel, true), Err(Fault::Cancelled)));
+        0
+    } else {
+        assert_eq!(pull(&alias, &cancel, true).unwrap(), 0);
+        1
+    };
     let retry = CancellationToken::default();
-    assert_eq!(pull(&alias, &retry, false).unwrap(), 0);
-    assert_eq!(pull(&lease, &retry, false).unwrap(), 1);
+    assert_eq!(pull(&alias, &retry, false).unwrap(), next);
+    assert_eq!(pull(&lease, &retry, false).unwrap(), next + 1);
 }
 
 #[test]

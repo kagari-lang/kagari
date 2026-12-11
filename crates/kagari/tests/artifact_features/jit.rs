@@ -1,12 +1,22 @@
-//! Standalone consumer: link a stripped artifact using the SDK's `jit` feature alone.
+//! Standalone consumer: run a stripped artifact with `jit` and either cancellation policy.
 use kagari::engine::{core_engine, with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use std::{env, fs};
 
 #[test]
 fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
+    let expected_cancellation = env::var("KAGARI_EXPECT_EXECUTION_CANCELLATION")
+        .expect("run check_features.py --jit-only to select the expected execution policy")
+        .parse::<bool>()
+        .expect("expected execution cancellation must be true or false");
+    assert_eq!(
+        EXECUTION_CANCELLATION, expected_cancellation,
+        "the standalone consumer must use the requested SDK execution policy"
+    );
+
     let cancel = CancellationToken::default();
     let path = env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
     let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();

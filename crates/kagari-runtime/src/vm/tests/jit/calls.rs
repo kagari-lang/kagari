@@ -159,7 +159,7 @@ unsafe impl JitPreparation for RetainedCallShim {
 unsafe extern "C" fn retained_select(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
     // SAFETY: Admission supplies a live context and one readable scalar. Read it
     // before either helper can relocate the VM banks.
-    let (ctx, mut value) = unsafe { (&*ctx, args.read()) };
+    let (ctx, mut value) = unsafe { (&mut *ctx, args.read()) };
     loop {
         let mut result = NO_RESULT;
         let exact = [value, MATCH_INPUT as u64];
@@ -194,18 +194,16 @@ unsafe extern "C" fn retained_select(ctx: *mut JitVmCtx, args: *const u64, out: 
 
 unsafe extern "C" fn current_select(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
     // SAFETY: Admission supplies the live context and the one readable scalar.
-    let (ctx, value) = unsafe { (&*ctx, args.read()) };
+    let (ctx, value) = unsafe { (&mut *ctx, args.read()) };
     // SAFETY: This is the verified current return PC and its writable result slot.
     unsafe { return_scalar(ctx, CURRENT_RETURN_PC, u64::from(value == 0), out) }
 }
 
-unsafe fn return_scalar(ctx: &JitVmCtx, pc: usize, result: u64, out: *mut u64) -> i32 {
+unsafe fn return_scalar(ctx: &mut JitVmCtx, pc: usize, result: u64, out: *mut u64) -> i32 {
     // SAFETY: The caller supplies its own context, verified return PC and writable result.
-    let status = unsafe { (ctx.poll)(ctx.runtime, pc) };
-    if status == JIT_STATUS_OK {
-        unsafe { out.write(result) };
-    }
-    status
+    unsafe { out.write(result) };
+    ctx.return_pc = pc;
+    JIT_STATUS_OK
 }
 
 fn fixture(retained: bool) -> CompactProgram {

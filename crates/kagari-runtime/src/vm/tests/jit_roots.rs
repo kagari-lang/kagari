@@ -7,7 +7,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{ABSENT_SCALAR, EffectScalars},
+    jit::{ABSENT_SCALAR, EffectScalars, PollSite},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -19,7 +19,7 @@ use crate::{
     heap::{GcHeap, GcSlot},
     vm::{
         Argument, Limits, Returned, Vm,
-        jit::invoke_effect_for_test,
+        jit::{invoke_effect_for_test, invoke_poll_for_test},
         tests::{assert_idle, interpolation::root_string, parameter},
     },
 };
@@ -188,23 +188,34 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let array = execution.scratch.refs[4];
         assert!(!array.is_null());
 
-        packet.inputs = [ABSENT_SCALAR; 2];
         make_collection_due(execution.heap);
-        // SAFETY: the verified ReturnRef needs no scalar input; the live frame
-        // owns the result in its ref bank through the collection.
-        let status = unsafe { invoke_effect_for_test(execution, callee_return, &mut packet) };
-        assert_eq!(status, JIT_STATUS_OK);
+        let before_return = execution.heap.live_bytes();
+        assert_eq!(
+            invoke_poll_for_test(execution, PollSite::Instruction(callee_return)),
+            JIT_STATUS_OK
+        );
+        assert_eq!(
+            execution.heap.live_bytes(),
+            before_return,
+            "native cancellation helper must not collect"
+        );
+        let lease = execution.frame_lease(callee).clone();
+        let body = lease.body(callee.body).unwrap();
+        let returned = execution.return_from_jit(body, callee_return, 0).unwrap();
+        assert!(matches!(returned, Returned::Ref(slot) if slot == array));
+        assert!(
+            execution.heap.collection_due(),
+            "native return must not collect"
+        );
         assert_eq!(execution.scratch.refs[4], array);
         assert_eq!(
             execution.heap.live_bytes(),
-            retained_bytes,
-            "return poll did not reclaim garbage"
+            before_return,
+            "native return must leave collection to the next allocation"
         );
         let completed = *execution.scratch.frames.last().unwrap();
         assert_eq!(completed.word_pc(), callee_return);
-        let resumed = execution
-            .return_to_caller(completed, Returned::Ref(array))
-            .unwrap();
+        let resumed = execution.return_to_caller(completed, returned).unwrap();
         assert_eq!(resumed.word_pc(), return_pc);
         assert_eq!(execution.scratch.frames.as_slice(), [resumed]);
         assert_eq!(execution.scratch.refs, [replacement, array, null, null]);
@@ -212,12 +223,13 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         assert_eq!(execution.scratch.scalars[0], COUNT);
 
         make_collection_due(execution.heap);
-        execution.poll().unwrap();
+        execution.poll_tail([0, 0]).unwrap();
         assert_eq!(
             execution.heap.live_bytes(),
             retained_bytes,
-            "caller poll lost the return or retained garbage"
+            "allocation checkpoint lost the return or retained garbage"
         );
+        execution.heap.alloc_leaf(0, &[]).unwrap();
         // SAFETY: the restored caller roots the array, whose elements trace
         // the original same-heap string; neither borrow crosses a safepoint.
         let elements = unsafe { execution.heap.refs(array) }.unwrap();

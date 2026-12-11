@@ -1,6 +1,8 @@
 use crate::{compact::jit::BackendCounts, vm::FaultOrigin};
 use std::sync::Arc;
 
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Limits, Opcode, Scratch,
     StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, function,
@@ -80,7 +82,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     assert!(matches!(error.fault, Fault::StackOverflow));
     assert!(!error.location.unwrap().tail_calls_elided);
 
-    // Observation restores the ordinary Call ABI and retains the call poll.
+    // Observation restores the ordinary Call ABI; frame limits remain mandatory.
     for cancel_call in [false, true] {
         let cancel = CancellationToken::default();
         let mut scratch = Scratch::default();
@@ -112,7 +114,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
             panic!("ordinary call must not enter")
         };
         assert!(matches!(
-            (cancel_call, error.fault),
+            (cancel_call && EXECUTION_CANCELLATION, error.fault),
             (true, Fault::Cancelled) | (false, Fault::StackOverflow)
         ));
         assert!(call_seen);

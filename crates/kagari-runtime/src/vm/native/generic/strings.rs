@@ -12,7 +12,7 @@ use crate::{
         string_scratch::StringScratch,
     },
     native::binding::NativeFault,
-    vm::{Execution, Fault},
+    vm::{Execution, Fault, check_execution_cancel},
 };
 
 use super::{
@@ -181,7 +181,7 @@ fn reserve(
 }
 
 fn check_cancel(cancel: &CancellationToken) -> Result<(), NativeFault> {
-    cancel.check().map_err(|_| Fault::Cancelled.into())
+    check_execution_cancel(cancel).map_err(Into::into)
 }
 
 struct BuilderScope<'run, 'vm> {

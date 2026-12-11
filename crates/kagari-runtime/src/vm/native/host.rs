@@ -12,7 +12,7 @@ use crate::{
             Host, HostDeclaration, HostOutput, HostPlan, HostReturnPlan, SharedHost, UniqueHost,
         },
     },
-    vm::{Argument, Execution, Fault, Value},
+    vm::{Argument, Execution, Fault, Value, check_execution_cancel},
 };
 
 use super::NativeCtx;
@@ -164,7 +164,7 @@ fn validate_result(
     plan: &HostReturnPlan,
     result: &NativeOutput,
 ) -> Result<(), Fault> {
-    cancel.check().map_err(|_| Fault::Cancelled)?;
+    check_execution_cancel(cancel)?;
     match (plan, result) {
         (HostReturnPlan::Scalar, NativeOutput::Value(NativeValue::Scalar(_))) => Ok(()),
         (HostReturnPlan::Handle(expected), NativeOutput::Host(handle)) => {
@@ -200,8 +200,7 @@ fn allocate_tuple(execution: &mut Execution<'_>, values: &[NativeOutput]) -> Res
         match value {
             NativeOutput::Value(NativeValue::Scalar(bits)) => scalars.push(*bits),
             NativeOutput::Host(handle) => {
-                execution.poll()?;
-                let slot = execution.heap.alloc_host_handle(*handle)?;
+                let slot = execution.alloc_host_proxy(*handle)?;
                 // SAFETY: the fresh proxy is live and no GC has intervened.
                 roots.push(unsafe { execution.heap.root(slot) }?);
             }

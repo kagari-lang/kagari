@@ -1,4 +1,5 @@
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use crate::heap::{
     GcError, GcHeap, GcSlot,
@@ -117,24 +118,26 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
             Err(LaneError::InvalidValue)
         );
         unchanged(&mut heap);
-        let cancelled = CancellationToken::default();
-        assert_eq!(
-            heap.resize_lane_targets::<(), LaneError>(
-                owner,
-                TAG,
-                None,
-                targets,
-                &cancelled,
-                |mut loan| {
-                    loan.set_u32(0, bucket_capacity - 1, 77)?;
-                    cancelled.cancel();
-                    assert_eq!(loan.check_cancel(), Err(LaneError::Cancelled));
-                    Ok(()) // The transaction also observes cancellation at the commit boundary.
-                }
-            ),
-            Err(LaneError::Cancelled)
-        );
-        unchanged(&mut heap);
+        if EXECUTION_CANCELLATION {
+            let cancelled = CancellationToken::default();
+            assert_eq!(
+                heap.resize_lane_targets::<(), LaneError>(
+                    owner,
+                    TAG,
+                    None,
+                    targets,
+                    &cancelled,
+                    |mut loan| {
+                        loan.set_u32(0, bucket_capacity - 1, 77)?;
+                        cancelled.cancel();
+                        assert_eq!(loan.check_cancel(), Err(LaneError::Cancelled));
+                        Ok(()) // The transaction also observes cancellation at commit.
+                    }
+                ),
+                Err(LaneError::Cancelled)
+            );
+            unchanged(&mut heap);
+        }
 
         heap.resize_lane_targets::<(), LaneError>(
             owner,

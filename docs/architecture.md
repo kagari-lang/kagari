@@ -27,8 +27,12 @@ retain their code while ordinary calls select current implementations.
   [live installations and publication](#live-installations-and-publication).
 - Left-to-right once-only evaluation, checked arithmetic, trap order, completed
   effects and cleanup are preserved across interpreter and native execution.
-- Installed interfaces determine available APIs. Cancellation, VM-byte and
-  Native-stack protection remain; there is no generic permission matrix or execution charging.
+- Installed interfaces determine available APIs. Automatic execution cancellation
+  is opt-in; tokens, lifecycle retirement, VM-byte and Native-stack protection
+  remain independent. There is no generic permission matrix or execution charging.
+- GC pressure is checked only before managed allocation/backing growth with
+  complete roots, not on pure loops, calls, copies or returns. Low-level allocation
+  and root registration never collect.
 
 ## Browser hosting
 
@@ -38,7 +42,10 @@ Its default `source` feature enables virtual-source compilation, while an
 independent no-default-features product loads validated `.kbc` without frontend
 or native/AOT dependencies. SDK `web` is an independent platform capability,
 forwarding the browser measurement clock without changing deterministic script
-inputs. Unsupported native loading reports an explicit capability error.
+inputs. Both source and artifact-only Web products explicitly enable `cancellation`
+on Runtime and Std, and on the SDK when present; this is not the default policy
+for independent native consumers. Unsupported native loading reports an explicit
+capability error. See the [Web feature manifest](../crates/kagari-web/Cargo.toml).
 
 Script integer identities are fixed width on every host. Standard lengths,
 indices and logical counters use `u64`; actual Rust storage positions remain
@@ -49,9 +56,11 @@ in [builtins](spec/builtins.md), not in a separate browser typechecker.
 The adapter owns engine/session, prepared program, owned execution and rooted
 result conversion. A module Worker owns one adapter instance and task-based driving;
 the main thread owns only bounded text/protocol data. The sole browser output
-provider queues text in Rust and never invokes JS during a runtime borrow. Normal
-cancellation/reset uses SDK retirement; fatal failures and hard stop destroy the
-instance without promising destructors or rollback. Generation/sequence checks
+provider queues text in Rust and never invokes JS during a runtime borrow.
+Cancellation/retirement at a responsive lifecycle boundary uses the SDK. Even with
+execution cancellation enabled, messages on that same Worker cannot preempt an
+infinite loop. Playground Stop/Reset terminate and replace the Worker, without
+promising destructors, rollback or unsent-output delivery. Generation/sequence checks
 and response credit prevent old replies or unbounded output from taking over a
 new UI run. Waiting parks; no external async provider is installed.
 
@@ -1468,12 +1477,18 @@ object-safe dynamic interfaces retain exact associated type applications.
 registered identities and access. Rust state is external to the heap. Native apps
 and Host reentry use scoped loans and validate carrier, actor and generation.
 
+GC checks belong to rooted allocation and backing growth. Automatic execution
+cancellation is an independent, default-off Cargo policy, not a per-actor option.
+The [execution specification](spec/execution.md) defines the observable boundaries;
+[Runtime architecture](architecture/runtime.md#execution-policy-and-allocation-boundaries)
+describes their ownership.
+
 An ordinary call selects current code. Created closures and cold Futures, admitted
 frames and queued invocations own the selected body and type environment. Their
 ordinary inner calls select current code after publication. Static values persist
 inside their actor. Compatible updates publish staged executable metadata and run
-no initializers or candidate callbacks. Cancellation is cooperative and does not
-charge execution. Completed operations retain their effects across traps and
+no initializers or candidate callbacks. Execution is not charged. Completed
+operations retain their effects across traps and
 cancellation. See [execution](spec/execution.md), [activation](spec/module-activation.md)
 and [Host interop](spec/host-interop.md).
 
@@ -1643,9 +1658,10 @@ PCs. Cranelift emits an immutable JIT image owned by the verified code lease.
 Runtime selects eligible bodies before entry, including at scalar call sites;
 unsupported callees can interpret. A generated body that has started reports its
 own trap or cancellation and is never restarted by a fallback engine. The
-AOT loader verifies every record of the sparse body table before opening the
-trusted DLL. Both backends enter through the same Runtime admission and call
-boundary. See [backend](spec/codegen-backend.md) and [AOT](spec/aot.md).
+AOT loader verifies the sparse body table and matches the manifest's cancellation
+mode before opening the trusted DLL. Both backends share Runtime admission and
+publish the terminal word PC directly without a Return helper. See the
+[JIT ABI](spec/jit.md#runtime-abi-and-safepoints) and [AOT bundle](spec/aot.md).
 
 ## Contract and common responsibility cleanup
 
@@ -2071,7 +2087,12 @@ removes transfer slicing: `Runtime::drive_ready()` and
 `drive_observed(observer)` drain the ready FIFO to completion or genuine waiting.
 Loops, ordinary calls and ready awaits continue in the active execution; there is
 no execution quantum, arbitrary-PC parking or automatic actor-local CPU fairness.
-Cancellation/GC polls remain, and observation or step matching does not pause a drive.
+Automatic cancellation follows the effective Cargo policy; GC is checked only
+before rooted managed allocation/backing growth. Neither mechanism creates a
+scheduling slice, and observation or step matching does not pause a drive. Default-off
+active execution has no interruption guarantee; enabled cancellation is cooperative,
+not a hard deadline. Ingress/lifecycle and queued/waiting retirement still check
+cancellation independently.
 
 Only an unfinished Await produces a parked running chain. `ParkedChain::capture`
 protects the awaitable, snapshots verified continuation locals and validates the
@@ -2152,8 +2173,9 @@ drives withhold native capability from all tasks, branches and synchronous reent
 AOT scheduling remains interpreted. Neither IP14 nor J07 adds `yield_now` or
 native suspension.
 Playground Stop/Reset terminate and replace the Worker, without promising
-rollback, destructor execution or delivery of unsent output; no shared-memory
-cancellation is added. See the [typed call contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
+rollback, destructor execution or delivery of unsent output; Web's mandatory
+cancellation opt-in cannot make a same-Worker message preempt an infinite loop.
+No shared-memory cancellation is added. See the [typed call contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
 
 `task` owns bounded scope admission, generation-checked identities, readiness
 and terminal reports. `session::dependencies` owns the bounded graph shared by

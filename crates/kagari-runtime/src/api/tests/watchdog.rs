@@ -7,6 +7,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration,
         callable::CallableImplementation,
@@ -26,8 +27,8 @@ use rstest::rstest;
 use crate::{
     api::engine::registration::HostPackage,
     host::HostError,
-    native::bundled::CompactProviders,
-    vm::{Fault, Limits, driver::DriveStatus},
+    native::{binding::NativeFault, bundled::CompactProviders},
+    vm::{ExecutionError, Fault, Limits, driver::DriveStatus},
 };
 
 use super::{compile_fixture, stripped};
@@ -110,23 +111,13 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
                 matches!(actor.drive_ready(), Err(error) if matches!(error.fault, Fault::Cancelled))
             ),
             Activation::Sync => {
-                let error = actor.call(watched, (), cancel).unwrap_err();
-                assert!(matches!(error.fault, Fault::Cancelled));
-                assert_eq!(
-                    error.location.unwrap().function.declaration.name(),
-                    Some("watched")
-                );
+                assert_watched_failure(&actor.call(watched, (), cancel).unwrap_err());
             }
         }
     });
     if let Some(task) = task {
         let outcome = task.outcome().expect("timed-out task was retired");
-        let error = outcome.result().unwrap_err();
-        assert!(matches!(error.fault, Fault::Cancelled));
-        assert_eq!(
-            error.location.as_ref().unwrap().function.declaration.name(),
-            Some("watched")
-        );
+        assert_watched_failure(outcome.result().unwrap_err());
     }
     assert_eq!(*effects.lock().unwrap(), ["started"]);
     assert!(cancel.check().is_ok());
@@ -149,6 +140,21 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     let outcome = cancelled.outcome().unwrap();
     assert!(matches!(outcome.result(), Err(error) if matches!(error.fault, Fault::Cancelled)));
     assert_eq!(next.outcome().unwrap().result().unwrap(), 42);
+}
+
+fn assert_watched_failure(error: &ExecutionError) {
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(error.fault, Fault::Cancelled));
+    } else {
+        let Fault::Native(NativeFault::Host(ref cause)) = error.fault else {
+            panic!("disabled execution checks must preserve the provider failure: {error:?}");
+        };
+        assert_eq!(cause.message(), "discard this provider error on timeout");
+    }
+    assert_eq!(
+        error.location.as_ref().unwrap().function.declaration.name(),
+        Some("watched")
+    );
 }
 
 fn recorder(file: &SourceFile) -> ExecutableModule {

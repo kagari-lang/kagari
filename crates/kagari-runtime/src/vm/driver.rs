@@ -156,7 +156,7 @@ struct QueuedEntry {
     body: BodyIndex,
 }
 
-// A cancellation can win after the Return poll but before terminal publication.
+// Cancellation can win after Return but before terminal publication.
 // Keep the exact location available without materializing a successful trace.
 struct ReturnSite {
     lease: Arc<CodeLease>,
@@ -656,7 +656,7 @@ impl Vm {
                     None::<&mut InstructionObserver<'_>>,
                 ),
             };
-            // Arbitrate before publishing: expiry after the last VM poll must
+            // Arbitrate before publishing: expiry after execution's last check must
             // not publish success or leave this dispatch's continuation parked.
             let expired = watch.is_some_and(Watch::expired);
             let slice = if expired {
@@ -728,6 +728,9 @@ impl Task {
                 fault: Fault::Cancelled,
                 location: phase.location(),
             }));
+        }
+        if let Err(error) = dispatch.heap.check_quarantine() {
+            return SliceOutcome::Terminal(Err(ExecutionError::at(error.into(), phase.location())));
         }
         let (banks, frames, images) = match phase.requirements(dispatch.heap, &vm.active.code) {
             Ok(requirements) => requirements,

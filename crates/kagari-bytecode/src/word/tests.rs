@@ -847,31 +847,25 @@ fn branch_widths_promote_without_changing_the_condition_or_offset() {
 #[test]
 fn scan_reports_logical_starts_and_relative_bases() {
     let words = [
-        CompactOp(0x1c),        // Poll.
-        CompactOp(0x0100),      // Wide A at PC 1.
+        CompactOp(0x0100),      // Wide A at PC 0.
         CompactOp(0x0015),      // JumpIfTrueLong, A low byte = 0.
         CompactOp(5),           // Offset, not MoveScalar.
-        CompactOp(0x0100),      // Wide A at PC 4.
+        CompactOp(0x0100),      // Wide A at PC 3.
         CompactOp(0x1217),      // Switch, A low byte = 0x12, table index = 0.
-        CompactOp(0xfffa_0010), // JumpBack -6.
+        CompactOp(0xfffb_0010), // JumpBack -5.
     ];
     let mut pc = 0;
-    for (start, next, base) in [
-        (0, 1, None),
-        (1, 4, Some(1)),
-        (4, 6, Some(4)),
-        (6, 7, Some(6)),
-    ] {
+    for (start, next, base) in [(0, 3, Some(0)), (3, 5, Some(3)), (5, 6, Some(5))] {
         let decoded = decode_at(&words, pc).unwrap();
         assert_eq!(decoded.start_pc, start);
         assert_eq!(decoded.next_pc, next);
         assert_eq!(decoded.branch_offset_base(), base);
         pc = decoded.next_pc;
     }
-    let branch = decode_at(&words, 1).unwrap();
-    assert_eq!(branch.to_string(), "0001: JumpIfTrueLong cond=256, +5");
+    let branch = decode_at(&words, 0).unwrap();
+    assert_eq!(branch.to_string(), "0000: JumpIfTrueLong cond=256, +5");
     assert_eq!(
         decode_at(&words, pc),
-        Err(DecodeError::MissingInstruction { pc: 7 })
+        Err(DecodeError::MissingInstruction { pc: 6 })
     );
 }

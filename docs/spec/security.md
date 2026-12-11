@@ -49,21 +49,20 @@ admission reason and releases admitted guards during unwind.
 Nonexecuting Host conversion/metadata preparation uses its own default 8 MiB
 source account; it does not consume an idle execution's configured budget.
 Active conversions use that execution's source/account.
-`ExecutionOptions::cancellation`
-provides cooperative cancellation. Nested calls, native callbacks and synchronous
-reentry share the root token and sticky termination state. A handler cannot
-swallow termination, stack exhaustion or allocation failure and resume that root.
-Cleanup always releases frame roots,
-borrow leases and generation retention. A fresh root can execute after cleanup;
-a reused cancelled token continues to reject execution.
+Nested calls, Native callbacks and synchronous reentry share the root token
+and sticky termination state. A handler cannot swallow an observed termination,
+stack exhaustion or allocation failure and resume that root. Cleanup releases
+frame roots, borrow leases and generation retention. A fresh root can execute
+after cleanup; explicit admission checks reject reused cancelled tokens.
 
-The interpreter and supported JIT poll at valid execution boundaries. Long native
-work uses `NativeCall::poll` at appropriate chunks or callbacks. Indivisible
-primitive bulk operations, including primitive slice sorting, complete before the
-next poll. Prepared Host field writes poll after preparation and before guarded
-commit; commit itself does not poll or reenter.
-Cancellation cannot forcibly preempt a blocking Rust callback or guarantee a
-universal wall-time response bound. Host timers may request cancellation.
+The default-off `cancellation` Cargo feature enables cooperative checks during
+VM execution. Long Native work can use `NativeCtx::check_cancel` or
+`GenericCtx::check_cancel` at chunk boundaries. Prepared Host field writes check
+between preparation and guarded commit when enabled; commit itself neither
+checks cancellation nor reenters. Explicit provider token checks and task
+lifecycle cancellation remain independent. Neither mode can forcibly preempt a
+blocking Rust callback or guarantee a wall-time bound. See
+[execution cancellation](execution.md#opt-in-execution-cancellation).
 
 ## Retained validation
 

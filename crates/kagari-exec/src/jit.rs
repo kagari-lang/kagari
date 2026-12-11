@@ -28,9 +28,6 @@ pub struct ScalarBlock {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarInstruction {
-    Poll {
-        pc: usize,
-    },
     Constant {
         dst: u32,
         bits: u64,
@@ -224,12 +221,15 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize, *mut EffectScala
 #[repr(C)]
 pub struct JitVmCtx {
     pub runtime: *mut c_void,
-    /// Receives an encoded `PollSite` and returns the invocation status.
+    /// Checks cancellation only at an encoded loop `PollSite`; never collects.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
     pub call: JitCallFn,
     pub effect: JitEffectFn,
     pub rem_f32: extern "C" fn(f32, f32) -> f32,
     pub rem_f64: extern "C" fn(f64, f64) -> f64,
+    /// Successful entries write the exact body's terminal instruction PC.
+    /// References stay in Runtime's root bank; this field does not publish them.
+    pub return_pc: usize,
 }
 
 impl JitVmCtx {
@@ -246,6 +246,7 @@ impl JitVmCtx {
             effect,
             rem_f32,
             rem_f64,
+            return_pc: usize::MAX,
         }
     }
 }
@@ -264,7 +265,9 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
 /// arguments and results stay in Runtime-owned slots.
 /// The entry consumes its ingress prefix before invoking any runtime helper;
 /// a nested call can relocate that bank. Nonzero statuses leave the result
-/// untouched. The entry may not unwind.
+/// untouched. On success the entry must set `JitVmCtx::return_pc` to the exact
+/// executed ReturnUnit, ReturnScalar or ReturnRef, without invoking a return
+/// helper. The entry may not unwind.
 pub type JitEntryFn = unsafe extern "C" fn(*mut JitVmCtx, *const u64, *mut u64) -> i32;
 
 #[derive(Debug)]

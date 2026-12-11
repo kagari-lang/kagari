@@ -89,7 +89,6 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
         .map(SlotType::Value)
         .collect();
     for (opcode, operands) in [
-        (Opcode::Poll, Operands::None),
         (Opcode::LoadConstWide, Operands::Index { reg: 5, index: 0 }),
         (Opcode::AddI64, Operands::Abc { a: 5, b: 1, c: 5 }),
         (Opcode::LoadImmI, Operands::Imm { dst: 6, imm: -7 }),
@@ -158,20 +157,19 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     assert!(matches!(
         block.terminator,
         ScalarTerminator::Return {
-            pc: 10,
+            pc: 9,
             value: Some(3)
         }
     ));
     assert!(matches!(
         block.instructions.as_slice(),
         [
-            ScalarInstruction::Poll { pc: 0 },
             ScalarInstruction::Constant {
                 dst: 5,
                 bits: I64_BITS
             },
             ScalarInstruction::Numeric {
-                pc: 3,
+                pc: 2,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I64,
                     op: IntegerOp::CheckedAdd
@@ -185,7 +183,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
                 bits: 0xffff_ffff_ffff_fff9
             },
             ScalarInstruction::Numeric {
-                pc: 5,
+                pc: 4,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I32,
                     op: IntegerOp::CheckedSub
@@ -199,7 +197,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
                 bits: NAN_BITS
             },
             ScalarInstruction::Numeric {
-                pc: 7,
+                pc: 6,
                 op: ScalarOperation::Float {
                     domain: FloatType::F64,
                     op: FloatOperation::Mul
@@ -849,7 +847,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
     for (pc, opcode, operands) in [
         (0, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 0 }),
         (1, Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 10 }),
-        (2, Opcode::JumpLong, Operands::Jump { offset: 4 }),
+        (2, Opcode::JumpLong, Operands::Jump { offset: 3 }),
         (
             4,
             Opcode::HashValue,
@@ -859,10 +857,9 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
                 c: HashInput::Scalar(I32).encode().unwrap(),
             },
         ),
-        (5, Opcode::Poll, Operands::None),
-        (6, Opcode::LtI32, Operands::Abc { a: 2, b: 0, c: 1 }),
+        (5, Opcode::LtI32, Operands::Abc { a: 2, b: 0, c: 1 }),
         (
-            7,
+            6,
             Opcode::JumpIfFalseLong,
             Operands::Branch {
                 condition: 2,
@@ -870,7 +867,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
             },
         ),
         (
-            9,
+            8,
             Opcode::JumpIfLtI32,
             Operands::CompareBranch {
                 lhs: 0,
@@ -880,7 +877,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
             },
         ),
         (
-            11,
+            10,
             Opcode::JumpIfLtI32Imm,
             Operands::CompareBranchImm {
                 lhs: 0,
@@ -890,7 +887,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
             },
         ),
         (
-            13,
+            12,
             Opcode::ForLoopI32,
             Operands::ForLoop {
                 index: 0,
@@ -899,14 +896,14 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
                 offset: -7,
             },
         ),
-        (15, Opcode::JumpBackLong, Operands::Jump { offset: -9 }),
-        (17, Opcode::ReturnScalar, Operands::A { a: 0 }),
+        (14, Opcode::JumpBackLong, Operands::Jump { offset: -9 }),
+        (16, Opcode::ReturnScalar, Operands::A { a: 0 }),
     ] {
         assert_eq!(body.words.len(), pc);
         emit(body, opcode, operands);
         if opcode == Opcode::ForLoopI32 {
             body.debug.origins.push(PcOrigin {
-                pc: 14,
+                pc: 13,
                 origin: Origin::Synthetic,
             });
         }
@@ -929,7 +926,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
     ));
     assert!(matches!(
         header.instructions.as_slice(),
-        [ScalarInstruction::Numeric { pc: 6, .. }]
+        [ScalarInstruction::Numeric { pc: 5, .. }]
     ));
     assert!(matches!(
         header.terminator,
@@ -942,7 +939,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
     assert!(matches!(
         ret.terminator,
         ScalarTerminator::Return {
-            pc: 17,
+            pc: 16,
             value: Some(0)
         }
     ));
@@ -972,13 +969,13 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
         back.terminator,
         ScalarTerminator::Jump {
             target: 1,
-            poll: Some(15)
+            poll: Some(14)
         }
     ));
     assert!(matches!(
         step.terminator,
         ScalarTerminator::ForLoop {
-            pc: 13,
+            pc: 12,
             index: 0,
             limit: 1,
             step: -2,
@@ -1011,7 +1008,6 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
         Opcode::LoadConst,
         Operands::Index { reg: 0, index: 0 },
     );
-    emit(body, Opcode::Poll, Operands::None);
     emit(
         body,
         Opcode::ForLoopI64,
@@ -1023,7 +1019,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
         },
     );
     body.debug.origins.push(PcOrigin {
-        pc: 6,
+        pc: 5,
         origin: Origin::Synthetic,
     });
     emit(
@@ -1044,7 +1040,10 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     let [entry, loop_body, exit] = body.blocks.as_slice() else {
         panic!("expected the loop target to split entry");
     };
-    assert_eq!(entry.instructions.len(), 2);
+    assert!(matches!(
+        entry.instructions.as_slice(),
+        [ScalarInstruction::Constant { dst: 256, bits: 7 }]
+    ));
     assert!(matches!(
         entry.terminator,
         ScalarTerminator::Jump {
@@ -1054,12 +1053,12 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     ));
     assert!(matches!(
         loop_body.instructions.as_slice(),
-        [ScalarInstruction::Poll { pc: 3 }]
+        [ScalarInstruction::Constant { dst: 0, bits: 7 }]
     ));
     assert!(matches!(
         loop_body.terminator,
         ScalarTerminator::ForLoop {
-            pc: 4,
+            pc: 3,
             index: 256,
             limit: 0,
             step: 3,
@@ -1070,14 +1069,14 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     assert!(matches!(
         exit.instructions.as_slice(),
         [ScalarInstruction::Call {
-            pc: 7,
+            pc: 6,
             arg_base: 0,
             arg_count: 0,
             result: None,
             self_tail: false,
         }]
     ));
-    assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 9 }));
+    assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));
 }
 
 #[test]

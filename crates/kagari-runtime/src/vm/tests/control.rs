@@ -2,6 +2,7 @@ use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
 use kagari_core_source::include_foundation;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_mir::passes::OptLevel;
 
 use super::{
@@ -54,26 +55,26 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
     let product = compile(OptLevel::Release);
     let (id, identity) = function(&product, "empty_loop");
     let code = product.instructions(id).unwrap();
-    assert_eq!(code[0].opcode, Opcode::Poll);
+    assert_eq!(code[0].opcode, Opcode::JumpBack);
+    assert_eq!(code[0].start_pc, 0);
     let back_edge = code
         .iter()
         .find(|op| op.opcode == Opcode::JumpBack)
         .unwrap();
     assert_eq!(back_edge.operands, Operands::Jump { offset: 0 });
     let back_edge_pc = back_edge.start_pc;
+    if !EXECUTION_CANCELLATION {
+        return; // The shape is checked above; never execute an uncancellable infinite loop.
+    }
     let cancel = CancellationToken::default();
     let image = StagedProgram::link(product, &cancel).unwrap();
     let entry = image.function_ref(&identity).unwrap();
-    let mut saw_poll = false;
     let mut injected = false;
-    let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, opcode| match opcode {
-        Opcode::Poll => saw_poll = true,
-        Opcode::JumpBack => {
-            assert!(saw_poll && !injected);
-            injected = true;
-            cancel.cancel();
-        }
-        _ => {}
+    let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, opcode| {
+        assert_eq!(opcode, Opcode::JumpBack);
+        assert!(!injected);
+        injected = true;
+        cancel.cancel();
     };
     let mut scratch = Scratch::default();
     let Err(error) = (Execution {
@@ -100,6 +101,111 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         (image.image.body_index(entry).unwrap(), back_edge_pc)
     );
     assert_idle(&scratch);
+}
+
+#[test]
+fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
+    for level in [OptLevel::None, OptLevel::Release] {
+        let product = compile(level);
+        let names = [
+            "counted",
+            "counted_wide",
+            "declaring_body",
+            "rotated_literal",
+        ];
+        let identities = names.map(|name| function(&product, name).1);
+        let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
+        let edge = if level == OptLevel::Release {
+            Opcode::ForLoopI32
+        } else {
+            Opcode::JumpBack
+        };
+        let wide_edge = if level == OptLevel::Release {
+            Opcode::ForLoopI64
+        } else {
+            Opcode::JumpBack
+        };
+        let mut cases = vec![
+            (0, vec![1, 4], edge, 6, true),
+            (1, vec![1, 16], wide_edge, 24, true),
+            (2, vec![], Opcode::CallDirect, 42, true),
+            (0, vec![1, 2], Opcode::ReturnScalar, 1, false),
+            (1, vec![1, 8], Opcode::ReturnScalar, 1, false),
+        ];
+        if level == OptLevel::Release {
+            // Unlike `counted`, this latch's exit reaches Return without a
+            // separate backward bytecode transfer through an exit block.
+            cases.push((3, vec![5], edge, 10, false));
+        }
+        for (index, args, boundary, expected, automatic) in cases {
+            let entry = image.function_ref(&identities[index]).unwrap();
+            let entry_body = image.image.body_index(entry).unwrap();
+            let cancel = CancellationToken::default();
+            let mut seen = false;
+            let mut observe = |_: &mut GcHeap, _: &mut Scratch, frame: CallFrame, opcode| {
+                if frame.body == entry_body && opcode == boundary && !seen {
+                    seen = true;
+                    cancel.cancel();
+                }
+            };
+            let mut scratch = Scratch::default();
+            let mut heap = GcHeap::new();
+            heap.set_min_gc_threshold(1);
+            heap.alloc_leaf(0, &[0]).unwrap();
+            let with_ballast = heap.live_bytes();
+            assert!(heap.collection_due_for(0));
+            let result = Execution {
+                native: None,
+                observation: None,
+                tasks: None,
+                image: &image.image,
+                scratch: &mut scratch,
+                heap: &mut heap,
+                statics: &mut StaticCells::default(),
+                limits: Limits::default(),
+                cancel: &cancel,
+                host: None,
+                before_instruction: Some(&mut observe),
+            }
+            .run(
+                entry,
+                &args.into_iter().map(Argument::Scalar).collect::<Vec<_>>(),
+            );
+            assert!(seen);
+            assert_eq!(
+                heap.live_bytes(),
+                with_ballast,
+                "pure execution must not collect"
+            );
+            assert!(
+                cancel.check().is_err(),
+                "explicit token checks remain active"
+            );
+            if automatic && EXECUTION_CANCELLATION {
+                let Err(error) = result else {
+                    panic!("enabled execution checks must cancel at {boundary:?}");
+                };
+                assert!(matches!(error.fault, Fault::Cancelled));
+                let location = error.location.unwrap();
+                assert_eq!(location.body, entry_body);
+                let body = image.image.code.body(location.body).unwrap();
+                assert_eq!(body.instruction(location.pc).opcode, boundary);
+            } else {
+                match result {
+                    Ok(Value::Scalar(value)) => assert_eq!(value, expected),
+                    Ok(_) => panic!(
+                        "{level:?} {} at {boundary:?}: expected scalar",
+                        names[index]
+                    ),
+                    Err(error) => panic!(
+                        "{level:?} {} at {boundary:?}: expected {expected}, got {error:?}",
+                        names[index]
+                    ),
+                }
+            }
+            assert_idle(&scratch);
+        }
+    }
 }
 
 #[test]
@@ -385,6 +491,9 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                 assert_eq!(span, original_spans[width]);
             }
 
+            if !EXECUTION_CANCELLATION {
+                continue;
+            }
             let (fault, opcode, source, slot) = observe_fault(
                 &image.image,
                 function,
@@ -402,19 +511,6 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
                 edge_spans.push(edge_span);
             } else {
                 assert_eq!(edge_span, edge_spans[width]);
-            }
-            if level == OptLevel::Release {
-                let (fault, opcode, _, slot) = observe_fault(
-                    &image.image,
-                    function,
-                    [1, 1 + step],
-                    update,
-                    Some(edge),
-                    committed_index as usize,
-                );
-                assert!(matches!(fault, Fault::Cancelled));
-                assert_ne!(opcode, fused, "a fallthrough loop must not poll");
-                assert_eq!(slot, 1 + step);
             }
         }
     }

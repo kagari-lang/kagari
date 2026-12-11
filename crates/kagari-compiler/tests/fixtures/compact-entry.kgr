@@ -1,0 +1,5 @@
+pub fn impossible(value: !, other: i32) -> i32 {
+    value
+}
+
+pub fn empty(value: i32) {}

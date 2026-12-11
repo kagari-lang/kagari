@@ -66,7 +66,7 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
 }
 
 #[test]
-fn nc04b_array_constructors_bound_quota_and_stop_at_callback_cancellation() {
+fn nc04b_array_constructors_bound_quota_and_apply_callback_cancellation_policy() {
     let cancel = CancellationToken::default();
     let interrupt = CancellationToken::default();
     let stop = interrupt.clone();
@@ -110,9 +110,19 @@ fn nc04b_array_constructors_bound_quota_and_stop_at_callback_cancellation() {
     assert_eq!(limited.call(set, (12, true), &cancel).unwrap(), 12);
     assert_eq!(limited.call(vec, (12,), &cancel).unwrap(), 12);
 
-    let error = limited.call(keys, (3,), &interrupt).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
-    assert_eq!(limited.call(calls, (), &cancel).unwrap(), 3);
+    let result = limited.call(keys, (3,), &interrupt);
+    assert!(interrupt.check().is_err());
+    #[cfg(feature = "cancellation")]
+    {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+        assert_eq!(limited.call(calls, (), &cancel).unwrap(), 3);
+    }
+    #[cfg(not(feature = "cancellation"))]
+    {
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(limited.call(calls, (), &cancel).unwrap(), 8);
+    }
     // Seven distinct keys grow the table; the duplicate still hashes once.
     assert_eq!(limited.call(keys, (0,), &cancel).unwrap(), 7);
     assert_eq!(limited.call(calls, (), &cancel).unwrap(), 8);

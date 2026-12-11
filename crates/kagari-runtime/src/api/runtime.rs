@@ -17,7 +17,7 @@ use crate::{
     scalar::Scalar,
     task::Completion,
     vm::{
-        ExecutionError, Fault, Limits, Location, TypedRoot, Value, Vm,
+        ExecutionError, Fault, Limits, Location, TypedRoot, Value, Vm, check_execution_cancel,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
         dto::types::{DtoDecode, DtoEncode, DtoLimits, DtoReference},
         poll_heap,
@@ -280,21 +280,22 @@ impl Runtime {
         mut text: &str,
         cancel: &CancellationToken,
     ) -> Result<StringRoot, Fault> {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
         let len = u32::try_from(text.len()).map_err(|_| Fault::StringTooLong)?;
         let heap = &mut self.vm.heap;
         let mut builder = StringBuilder::new_with_poll(len, |bytes| {
             // SAFETY: there are no running frames at this exclusive entry.
             // Cold/parked tasks and static cells already have registered roots.
-            unsafe { poll_heap(heap, &[], cancel, bytes) }
+            unsafe { poll_heap(heap, &[], bytes) }
         })?;
         while !text.is_empty() {
-            cancel.check().map_err(|_| Fault::Cancelled)?;
+            check_execution_cancel(cancel)?;
             let split = text.floor_char_boundary(STRING_COPY_BYTES);
             let (chunk, rest) = text.split_at(split);
             builder.push(chunk);
             text = rest;
         }
-        cancel.check().map_err(|_| Fault::Cancelled)?;
+        check_execution_cancel(cancel)?;
         let slot = heap.finish_string(builder)?;
         // SAFETY: the string is live in this heap and no collection intervened.
         let root = unsafe { heap.root(slot) }?;

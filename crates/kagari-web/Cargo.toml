@@ -14,9 +14,9 @@ source = ["dep:kagari", "kagari/stdlib", "dep:kagari-source"]
 [dependencies]
 kagari-base.workspace = true
 kagari-bytecode.workspace = true
-kagari-stdlib.workspace = true
-kagari = { workspace = true, default-features = false, optional = true }
-kagari-runtime.workspace = true
+kagari-stdlib = { workspace = true, features = ["cancellation"] }
+kagari = { workspace = true, default-features = false, optional = true, features = ["cancellation"] }
+kagari-runtime = { workspace = true, features = ["cancellation"] }
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
 serde.workspace = true

@@ -15,7 +15,7 @@ impl Execution<'_> {
         instruction: PreparedInstruction,
         kind: RangeKind,
     ) -> Result<(), Fault> {
-        self.poll()?;
+        self.poll_tail([0, 2])?;
         let scalar = |reg| self.scratch.scalars[frame.scalar_base as usize + reg as usize];
         let endpoints = [
             if kind.has_start() {
@@ -42,7 +42,7 @@ impl Execution<'_> {
         instruction: PreparedInstruction,
         kind: RangeKind,
     ) -> Result<(), Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         let base = frame.ref_base as usize;
         let upper =
             self.scratch.scalars[frame.scalar_base as usize + instruction.c() as usize] != 0;
@@ -63,8 +63,10 @@ impl Execution<'_> {
                 INCLUDED
             };
             let endpoint = if upper { *end } else { *start };
+            self.poll_tail([0, 1])?;
             self.heap.alloc_leaf(tag, &[endpoint])?
         } else {
+            self.poll_tail([0, 0])?;
             self.heap.alloc_leaf(UNBOUNDED, &[])?
         };
         self.scratch.refs[base + instruction.a() as usize] = object;

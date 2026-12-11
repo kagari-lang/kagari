@@ -4,9 +4,10 @@ Run with `uv run python scripts/check_features.py`. Generated manifests and logs
 live under target/; Cargo uses the repository's normal target directory and O1.
 Use --core-only for the Core-only Point comparison, --numeric-only for the
 numeric workload, --standard-only for Std method and installed-binding
-contracts, or --jit-only for source-free Cranelift execution. The full CI
-invocation also runs these source-free checks once.
-Use --boundaries-only to check dependency graphs without compiling anything.
+contracts, or --jit-only for source-free Cranelift execution with cancellation
+both disabled and enabled. The full CI invocation also runs these source-free
+checks once. Web source/artifact cancellation graphs are checked by --jit-only
+and --boundaries-only; the latter does not compile anything.
 """
 from __future__ import annotations
 
@@ -152,6 +153,35 @@ def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: se
     print("Interpreted, AOT-loader-only and source-free JIT normal/build graphs pass", flush=True)
 
 
+def check_web_cancellation_boundaries(output: Path) -> None:
+    frontend = {
+        "kagari", "kagari-core-source", "kagari-std-source", "kagari-source",
+        "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package", "kagari-analyzer",
+        "kagari-compiler", "kagari-mir", "kagari-codegen", "kagari-codegen-cranelift",
+    }
+    for label, features in (("source", ("--features", "source")), ("artifact-only", ())):
+        graph = subprocess.check_output([
+            "cargo", "tree", "--locked", "--offline", "-p", "kagari-web",
+            "--no-default-features", *features, "--target", "wasm32-unknown-unknown",
+            "--edges", "normal,build,features", "--prefix", "none", "--format", "{p}|{f}",
+        ], cwd=ROOT, text=True, timeout=120)
+        (output / f"web-{label}-cancellation-graph.log").write_text(graph)
+        enabled: dict[str, set[str]] = {}
+        for line in graph.splitlines():
+            package, separator, feature_names = line.partition("|")
+            if separator:
+                enabled.setdefault(package.split()[0], set()).update(
+                    feature_names.removesuffix(" (*)").split(","))
+        assert "kagari-web" in enabled, (label, "missing Web graph root")
+        for package in ("kagari-runtime", "kagari-exec"):
+            assert "cancellation" in enabled.get(package, set()), (label, package, "cancellation disabled")
+        if label == "artifact-only":
+            assert not frontend & enabled.keys(), (label, "frontend dependencies", frontend & enabled.keys())
+        else:
+            assert {"kagari", "kagari-compiler", "kagari-source"} <= enabled.keys(), (label, "missing source graph")
+    print("Web source and frontend-free artifact graphs force Runtime/Exec cancellation", flush=True)
+
+
 def check_crate_boundaries(output: Path = OUTPUT) -> None:
     check_shared_layer_boundaries(output)
     check_semantic_feature_boundaries(output)
@@ -221,7 +251,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
     ]
     minimal = mode in {"numeric", "core", "conversions", "standard", "native-enums", "jit"}
     if mode == "jit":
-        lines += ['jit = ["kagari/jit"]']
+        lines += ['jit = ["kagari/jit"]', 'cancellation = ["kagari/cancellation"]']
     if mode == "conversions":
         lines += ['stdlib = ["kagari/stdlib", "dep:kagari-source"]']
     if mode == "native-enums":
@@ -240,7 +270,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
         dependencies.append("kagari-stdlib")
     if mode in {"conversions", "native-enums"}:
         dependencies += ["kagari-exec", "kagari-types", "kagari-source"]
-    if mode == "standard":
+    if mode in {"standard", "jit"}:
         dependencies.append("kagari-exec")
     if not minimal:
         dependencies += [
@@ -312,6 +342,8 @@ def run(mode: str) -> None:
         return
     output = OUTPUT / mode if mode in {"core", "numeric", "conversions", "standard", "native-enums", "async", "jit"} else OUTPUT
     output.mkdir(parents=True, exist_ok=True)
+    if mode in {"boundaries", "jit"}:
+        check_web_cancellation_boundaries(output)
     if mode in {"boundaries", "matrix", "async"}:
         check_crate_boundaries(output)
     if mode == "boundaries":
@@ -375,7 +407,7 @@ def run(mode: str) -> None:
     edges = "normal,build,dev" if mode in dev_graph else "normal,build" if mode in {"numeric", "jit"} else "normal"
     feature_sets = ["", "source", "native", "source,native"]
     if focused:
-        feature_sets = {"mixed": ["", "source"], "jit": ["jit"]}.get(mode, [""])
+        feature_sets = {"mixed": ["", "source"], "jit": ["jit", "jit,cancellation"]}.get(mode, [""])
     for features in feature_sets:
         label = features.replace(",", "-") or "artifact-only"
         args = ["--manifest-path", str(manifest), "--no-default-features"]
@@ -437,12 +469,15 @@ def run(mode: str) -> None:
         else:
             selected = []
 
+        case_env = test_env.copy()
+        if mode == "jit":
+            case_env["KAGARI_EXPECT_EXECUTION_CANCELLATION"] = str("cancellation" in features.split(",")).lower()
         log_path = output / f"{log_label}-tests.log"
         try:
             with log_path.open("w") as log:
                 subprocess.run(
                     ["cargo", "test", "--locked", "--offline", *args, "--target-dir", str(ROOT / "target"), *selected],
-                    cwd=ROOT, env=test_env, stdout=log, stderr=subprocess.STDOUT, check=True,
+                    cwd=ROOT, env=case_env, stdout=log, stderr=subprocess.STDOUT, check=True,
                 )
         except subprocess.CalledProcessError:
             print(log_path.read_text(), file=sys.stderr, flush=True)
@@ -474,7 +509,7 @@ if __name__ == "__main__":
     mode.add_argument("--native-enums-only", dest="mode", action="store_const", const="native-enums",
                       help="verify nested Native enum returns and rejection in the frontend-free consumer")
     mode.add_argument("--jit-only", dest="mode", action="store_const", const="jit",
-                      help="emit a stripped artifact and prove source-free Cranelift execution")
+                      help="verify Web policy graphs and source-free Cranelift execution with cancellation off/on")
     mode.add_argument("--emit-mixed", dest="mode", action="store_const", const="emit-mixed",
                       help="emit the mixed-provider feature fixture before workspace tests")
     mode.add_argument("--mixed-only", dest="mode", action="store_const", const="mixed",

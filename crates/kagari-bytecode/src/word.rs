@@ -19,7 +19,7 @@
 //! | `CallNative` | ref base, scalar base, return register or 0 | `[return kind:8][zero:8][local import:16]` |
 //! | `MakeFuture` | ref capture base, scalar capture base, ref dst | `[2:8][resume FunctionRef:24]` |
 //! | `ReturnRef/Scalar` | return register, 0, 0 | — |
-//! | `ReturnUnit`, `Poll`, `Trap` | 0, 0, 0 | — |
+//! | `ReturnUnit`, `Trap` | 0, 0, 0 | — |
 //! | `JumpIfLtI32`, `JumpIfLtI32Imm` | scalar lhs, scalar rhs or signed `i8`, flags | signed `i32` offset |
 //! | `ForLoopI32/I64` | scalar index, scalar limit, signed `i8` step | signed `i32` offset |
 //! | `Await` | future ref, result register or 0, result kind | — |
@@ -70,6 +70,7 @@
 //! origin at the logical start identifies the checked update. The required
 //! origin at the offset extension identifies the original back-edge poll;
 //! that word is never a branch target.
+//! Tag `0x1c` is reserved and invalid, including after a `Wide` prefix.
 //! A recognized format does not imply executable support.
 //!
 //! Aggregate layouts are indexed in the executing body's owning module. Constructors
@@ -277,7 +278,6 @@ opcodes! {
     ReturnUnit     = 0x19: NoOperands,
     ReturnRef      = 0x1a: A,
     ReturnScalar   = 0x1b: A,
-    Poll           = 0x1c: NoOperands,
     Trap           = 0x1d: NoOperands,
     JumpIfLtI32    = 0x1e: CompareBranch,
     JumpIfLtI32Imm = 0x1f: CompareBranchImm,

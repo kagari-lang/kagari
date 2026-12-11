@@ -61,7 +61,7 @@ impl NativeFn for Validate {
         let mut offset = 0;
         let mut buffer = [0; WORK_BYTES];
         while offset < total {
-            cx.cancel().check().map_err(|_| Fault::Cancelled)?;
+            cx.check_cancel()?;
             match read_chunk(&mut buffer, offset, total, |index| {
                 cx.array_element(&bytes, index)?
                     .ok_or_else(|| Fault::ArrayIndexOutOfBounds.into())

@@ -48,6 +48,7 @@ use kagari_compiler::{
 
 use kagari_bytecode::program::ModuleRef;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{
@@ -404,7 +405,6 @@ fn window_program() -> CompactProgram {
                 target: relay as u32,
             },
         );
-        emit(caller, Opcode::Poll, Operands::None);
     }
     emit(caller, Opcode::ReturnRef, Operands::A { a: 1 });
     let relay = &mut program.functions[relay];
@@ -432,9 +432,24 @@ fn assert_idle(scratch: &Scratch) {
 }
 
 #[test]
-fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
+fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
     let cancel = CancellationToken::default();
-    let image = StagedProgram::link(verify(window_program()), &cancel).unwrap();
+    let mut program = window_program();
+    let array = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    let allocate = add_body(&mut program, "allocate", array.clone());
+    let body = &mut program.functions[allocate];
+    body.refs.push(SlotType::Value(array.clone()));
+    emit(
+        body,
+        Opcode::MakeArrayScalar,
+        Operands::MakeArray {
+            dst: 0,
+            base: 0,
+            count: 0,
+        },
+    );
+    emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    let image = StagedProgram::link(verify(program), &cancel).unwrap();
     let entry = FunctionRef::new(0);
     let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
     let foreign = root_string(&mut GcHeap::new());
@@ -452,8 +467,9 @@ fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
     assert_idle(scratch);
     let [caller_body, relay_body, leaf_body] = [entry, FunctionRef::new(1), FunctionRef::new(2)]
         .map(|slot| image.image.body_index(slot).unwrap());
-    let mut polls = 0;
+    let mut returns = 0;
     let mut moves = 0;
+    let mut returning = false;
     let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         let null = GcSlot::NULL;
         match (frame.body, op) {
@@ -468,33 +484,33 @@ fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
                 assert_eq!(scratch.scalars.len(), 3);
                 assert_eq!(scratch.scalars[0], 71);
                 if moves == 1 {
-                    assert!(
-                        !heap.collection_due(),
-                        "the preceding Poll must have collected"
-                    );
+                    assert!(heap.collection_due(), "call/return must not collect");
                 }
                 moves += 1;
             }
             (function, Opcode::ReturnRef) if function == relay_body => {
-                let previous = if polls == 0 { null } else { expected };
+                let previous = if returns == 0 { null } else { expected };
                 assert_eq!(
                     scratch.refs,
                     [expected, previous, null, expected, null, null]
                 );
                 assert_eq!(scratch.scalars.len(), 5);
                 assert_eq!(scratch.scalars[frame.scalar_base as usize], 71);
-            }
-            (function, Opcode::Poll) if function == caller_body => {
-                assert_eq!(scratch.refs, [expected, expected, null, null]);
-                if polls == 0 {
-                    heap.set_min_gc_threshold(1);
-                    heap.alloc_leaf(2, &[0]).unwrap();
-                    assert!(
-                        heap.collection_due(),
-                        "force GC before the next MoveToOutRef"
-                    );
+                if returns == 0 {
+                    // Inject unrooted garbage without collecting: neither the
+                    // return nor the next call may consume this pending GC.
+                    heap.collect_after_next_allocation();
+                    heap.alloc_leaf(2, &[0; 128]).unwrap();
+                    assert!(heap.collection_due());
                 }
-                polls += 1;
+                returns += 1;
+            }
+            (function, Opcode::ReturnRef) if function == caller_body => {
+                assert_eq!(scratch.refs, [expected, expected, null, null]);
+                assert!(heap.collection_due());
+                assert!(!returning);
+                returning = true;
+                cancel.cancel();
             }
             _ => {}
         }
@@ -513,19 +529,48 @@ fn ref_calls_restore_both_banks_before_gc_and_nonfirst_window_reuse() {
         before_instruction: Some(&mut observe),
     };
     execution.enter(entry, &[Argument::Ref(&value)]).unwrap();
-    // The VM bank, not the input lease, must keep the object alive at the Poll.
+    // Only the VM banks own the input until the return creates an external root.
     drop(value);
     let Value::Ref(result) = execution.run_loop(&mut FaultOrigin::Instruction).unwrap() else {
         panic!("expected exact returned reference");
     };
     drop(execution);
-    assert_eq!((polls, moves), (2, 2));
+    assert_eq!((returns, moves), (2, 2));
+    assert!(returning);
+    assert!(
+        cancel.check().is_err(),
+        "ReturnRef must not poll cancellation"
+    );
+    assert_idle(scratch);
     assert_eq!(result.ty, Ty::builtin(BuiltinType::String));
     assert_eq!(heap.root_slot(&result.root).unwrap(), expected);
-    // SAFETY: the returned lease now owns the root, and there are no VM roots.
-    unsafe { heap.collect(&[]) }.unwrap();
-    // SAFETY: `result` keeps this same-heap slot live.
-    assert_eq!(unsafe { heap.layout_tag(expected) }.unwrap(), 1);
+    assert!(heap.collection_due(), "ReturnRef must not collect");
+    let pending_bytes = heap.live_bytes();
+
+    // This no-argument entry really allocates. It cannot obtain the returned
+    // value through an argument, bank or literal; only `result` keeps it alive.
+    let Value::Ref(allocated) = vm
+        .run(
+            FunctionRef::new(allocate),
+            &[],
+            &CancellationToken::default(),
+        )
+        .unwrap()
+    else {
+        panic!("expected the newly allocated array");
+    };
+    assert_eq!(allocated.ty, array);
+    assert!(
+        vm.heap.live_bytes() < pending_bytes,
+        "the allocation must reclaim garbage"
+    );
+    assert_eq!(vm.heap.root_slot(&result.root).unwrap(), expected);
+    // SAFETY: the independent result root keeps this same-heap leaf alive.
+    unsafe {
+        assert_eq!(vm.heap.layout_tag(expected).unwrap(), 1);
+        assert_eq!(vm.heap.scalars(expected).unwrap(), &[0]);
+    }
+    assert_idle(vm.dedicated.as_deref().unwrap());
 }
 
 #[test]
@@ -619,83 +664,56 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
 }
 
 #[test]
-fn cancellation_stops_at_entry_call_back_edge_poll_and_callee_return() {
-    let mut program = window_program();
-    let loop_body = add_body(&mut program, "back_edge", Ty::builtin(BuiltinType::Unit));
-    parameter(
-        &mut program,
-        loop_body,
-        "value",
-        &Ty::builtin(BuiltinType::String),
-    );
-    let body = &mut program.functions[loop_body];
-    body.scalars
-        .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
-    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 1 });
-    emit(body, Opcode::JumpBack, Operands::Jump { offset: -1 });
-    let verified = verify(program);
-    let caller = FunctionRef::new(0);
-    let relay = FunctionRef::new(1);
-    let loop_body = FunctionRef::new(loop_body);
-    let cases = [
-        (caller, caller, None),
-        (caller, caller, Some(Opcode::CallDirect)),
-        (loop_body, loop_body, Some(Opcode::JumpBack)),
-        (caller, caller, Some(Opcode::Poll)),
-        (caller, relay, Some(Opcode::ReturnRef)),
-    ]
-    .map(|(entry, at, op)| {
-        let pc = verified
-            .instructions(at)
-            .unwrap()
-            .iter()
-            .find(|inst| op.is_none_or(|op| inst.opcode == op))
-            .unwrap()
-            .start_pc;
-        (entry, at, op, pc)
-    });
+fn cancelled_reference_entry_obeys_execution_policy() {
+    let verified = verify(window_program());
+    let entry = FunctionRef::new(0);
+    let pc = verified.instructions(entry).unwrap()[0].start_pc;
     let image = StagedProgram::link(verified, &CancellationToken::default()).unwrap();
     let mut heap = GcHeap::new();
     let value = root_string(&mut heap);
+    let expected = heap.root_slot(value.root()).unwrap();
     let mut scratch = Scratch::default();
-    for (entry, at, op, pc) in cases {
-        let at = image.image.body_index(at).unwrap();
-        let cancel = CancellationToken::default();
-        if op.is_none() {
-            cancel.cancel();
-        }
-        let mut injections = 0;
-        let mut observe = |_: &mut GcHeap, _: &mut Scratch, frame: CallFrame, opcode| {
-            assert!(op.is_some(), "pre-cancelled entry must not dispatch");
-            if frame.body == at && Some(opcode) == op {
-                injections += 1;
-                assert_eq!(injections, 1, "must not reach a cancelled boundary twice");
-                cancel.cancel();
-            }
+    let cancel = CancellationToken::default();
+    cancel.cancel();
+    let mut dispatched = false;
+    let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, _: Opcode| {
+        dispatched = true;
+    };
+    let mut execution = Execution {
+        native: None,
+        observation: None,
+        tasks: None,
+        image: &image.image,
+        scratch: &mut scratch,
+        heap: &mut heap,
+        statics: &mut StaticCells::default(),
+        limits: Limits::default(),
+        cancel: &cancel,
+        host: None,
+        before_instruction: Some(&mut observe),
+    };
+    let result = execution.run(entry, &[Argument::Ref(&value)]);
+    assert_idle(execution.scratch);
+    if EXECUTION_CANCELLATION {
+        let Err(error) = result else {
+            panic!("pre-cancelled entry must fail when execution checks are enabled");
         };
-        let mut execution = Execution {
-            native: None,
-            observation: None,
-            tasks: None,
-            image: &image.image,
-            scratch: &mut scratch,
-            heap: &mut heap,
-            statics: &mut StaticCells::default(),
-            limits: Limits::default(),
-            cancel: &cancel,
-            host: None,
-            before_instruction: Some(&mut observe),
-        };
-        let Err(error) = execution.run(entry, &[Argument::Ref(&value)]) else {
-            panic!("expected cancellation at {op:?}");
-        };
-        assert!(matches!(error.fault, Fault::Cancelled), "{op:?}: {error:?}");
+        assert!(matches!(error.fault, Fault::Cancelled));
         let location = error.location.unwrap();
-        assert_eq!((location.body, location.pc), (at, pc), "{op:?}");
-        assert_idle(execution.scratch);
-        drop(execution);
-        assert_eq!(injections, usize::from(op.is_some()));
+        assert_eq!(
+            (location.body, location.pc),
+            (image.image.body_index(entry).unwrap(), pc)
+        );
+    } else {
+        let Ok(Value::Ref(result)) = result else {
+            panic!("disabled cancellation must allow the finite reference calls");
+        };
+        assert_eq!(execution.heap.root_slot(result.root()).unwrap(), expected);
+        assert_eq!(result.ty(), value.ty());
     }
+    drop(execution);
+    assert_eq!(dispatched, !EXECUTION_CANCELLATION);
+    assert!(cancel.check().is_err());
 }
 
 #[test]

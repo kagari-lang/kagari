@@ -101,8 +101,9 @@ impl ParkedChain {
         let refs = if edges.is_empty() {
             None
         } else {
-            // SAFETY: the banks are still intact, and neither allocation nor
-            // root registration collects. The aggregate owns the parked edges.
+            execution.poll_tail([edges.len(), 0])?;
+            // SAFETY: the banks are still intact through admission, and neither
+            // allocation nor root registration collects. The aggregate owns the edges.
             let aggregate = unsafe { execution.heap.alloc_parked_refs(&edges) }?;
             Some(unsafe { execution.heap.root(aggregate) }?)
         };

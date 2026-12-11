@@ -2113,11 +2113,19 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Runtime execution model review
 
+**Active user-authorized change:** [IP15 allocation-driven GC and opt-in cancellation](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+removes non-allocation GC polling and entry/Return polls, retains the unlimited
+quota zero-estimate path, and makes automatic execution cancellation opt-in.
+The same work owns native return-PC publication and a minimal AOT mode bit.
+Core/Std products were regenerated without a version bump or compatibility bridge.
+The plan records passing focused local validation; exhaustive CI coverage and
+matched performance measurements remain separate.
+
 **Active user-authorized change (2026-12-11):**
 [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
 removes transfer slicing and budgeted drive APIs across Runtime, Bytecode savepoint
-facts, consumers and Playground. Ordinary loops/calls retain cancellation/GC polls
-but no longer park to rotate tasks; genuine pending awaits retain their roots,
+facts, consumers and Playground. Ordinary loops/calls no longer park to rotate
+tasks (IP15 separately changes polling); genuine pending awaits retain their roots,
 leases, cleanup and reload behavior. Playground Stop/Reset replace the Worker.
 The implementation, selected native/Node checks and actual Chrome Worker/UI
 Stop/Reset acceptance pass locally; the existing plan records the commands and

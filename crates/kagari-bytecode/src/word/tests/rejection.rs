@@ -11,6 +11,8 @@ fn malformed_primary_and_wide_encodings_are_rejected() {
 
     let cases: &[(&[u32], DecodeError)] = &[
         (&[0xff], UnknownOpcode { tag: 0xff }),
+        (&[0x1c], UnknownOpcode { tag: 0x1c }),
+        (&[0x0100, 0x1c], UnknownOpcode { tag: 0x1c }),
         (&[0x0100, 0xfe], UnknownOpcode { tag: 0xfe }),
         (
             &[0x0100, 0x2c],
@@ -34,7 +36,7 @@ fn malformed_primary_and_wide_encodings_are_rejected() {
             },
         ),
         (
-            &[0x0100, 0x1c],
+            &[0x0100, 0x19],
             DirtyLane {
                 lane: 'A',
                 wide: true,
@@ -355,9 +357,9 @@ fn emission_limits_are_explicit() {
         Err(EncodeError::PrefixOnly)
     );
     assert_eq!(
-        encode(Opcode::Poll, Operands::A { a: 0 }),
+        encode(Opcode::ReturnUnit, Operands::A { a: 0 }),
         Err(EncodeError::OperandMismatch {
-            opcode: Opcode::Poll
+            opcode: Opcode::ReturnUnit
         })
     );
     assert_eq!(check_function_word_count(MAX_FUNCTION_WORDS), Ok(()));

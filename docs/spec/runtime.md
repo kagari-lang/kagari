@@ -16,11 +16,12 @@ indices and rooting operations require checked host-range and ownership arithmet
 Failures report their own reason and instruction origin. An actor's memory or stack
 exhaustion does not consume another actor's heap, tasks or execution limits.
 
-Execution cancellation is cooperative. Loops, call entries and long Native work
-poll at their documented checkpoints. A watchdog requests termination of its actor.
-The VM unwinds the failed activation's frames, roots and loans, preserving completed
-side effects. Explicit task-driver work bounds limit a call to the driver. See
-[execution](execution.md) and [failure semantics](failure-semantics.md).
+Automatic cancellation during execution is cooperative and requires the
+`cancellation` Cargo feature. Watchdog expiry can request actor interruption but
+cannot force preemption. The VM unwinds a failed activation's frames, roots and
+loans, preserving completed side effects. The task driver runs to quiescence
+without a transfer budget or a fairness guarantee. See [execution](execution.md)
+and [failure semantics](failure-semantics.md).
 
 ## Value model
 

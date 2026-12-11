@@ -6,6 +6,7 @@ use kagari_base::{
 };
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_derive::KagariSchema;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{DtoRoot, DtoSchema, ExecutionError, HostPackage, Program, Runtime, SerdeDto},
     error::RuntimeErrorKind,
@@ -136,17 +137,40 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
     assert_contents(&mut actor);
 
     let cancelled = CancellationToken::default();
-    let error = actor
-        .encode_dto(
-            SerdeDto::<EntrySchema, _>::new(CancelledEntry {
-                key: KEY,
-                cancel: cancelled.clone(),
-            }),
-            Default::default(),
-            &cancelled,
-        )
-        .err()
-        .expect("cancelled encoding must not produce a DTO root");
-    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    let result = actor.encode_dto(
+        SerdeDto::<EntrySchema, _>::new(CancelledEntry {
+            key: KEY,
+            cancel: cancelled.clone(),
+        }),
+        Default::default(),
+        &cancelled,
+    );
     assert_contents(&mut actor);
+    if EXECUTION_CANCELLATION {
+        assert_eq!(
+            result
+                .err()
+                .expect("cancelled encoding produced a DTO root")
+                .kind(),
+            RuntimeErrorKind::Cancelled
+        );
+    } else {
+        let entry = result.expect("disabled cancellation must allow the finite encoding");
+        let write = program
+            .bind::<(DtoRoot<SerdeDto<EntrySchema, CancelledEntry>>,), ()>("write_entry")
+            .unwrap();
+        actor.call(write, (&entry,), &cancel).unwrap();
+        let entry = actor.call(read, (KEY,), &cancel).unwrap();
+        let entry = actor
+            .decode_dto(&entry, Default::default(), &cancel)
+            .unwrap();
+        assert_eq!(
+            entry.map(|entry| entry.0),
+            Some(MapEntry {
+                key: KEY,
+                value: "cancelled update".into()
+            })
+        );
+    }
+    assert!(cancelled.check().is_err());
 }

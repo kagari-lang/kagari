@@ -57,7 +57,21 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
         assert_eq!(body.scalars[1], SlotType::Value(i32_ty.clone()));
         assert!(body.identity.matches_creation(Some(&maker.identity), false));
         let code = verified.instructions(target).unwrap();
-        assert_eq!(instruction(code, Opcode::Poll).start_pc, entry.entry_pc());
+        let first = code
+            .iter()
+            .find(|op| op.start_pc == entry.entry_pc())
+            .unwrap();
+        assert!(!matches!(
+            first.opcode,
+            Opcode::CaptureRef | Opcode::CaptureScalar
+        ));
+        assert_eq!(code[entry.captures().len() - 1].next_pc, first.start_pc);
+        assert!(
+            body.debug
+                .origins
+                .iter()
+                .any(|origin| origin.pc as usize == first.start_pc)
+        );
         assert!(code.iter().any(|op| op.opcode == Opcode::ReadCellScalar));
         assert!(code.iter().any(|op| op.opcode == Opcode::WriteCellScalar));
 

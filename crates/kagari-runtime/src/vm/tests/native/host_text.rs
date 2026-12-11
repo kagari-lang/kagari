@@ -12,12 +12,15 @@ use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     word::Opcode,
 };
-use kagari_exec::declarations::{
-    NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-    executable::ExecutableModule,
-    host::{
-        HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy,
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    declarations::{
+        NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        host::{
+            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
+            HostTypeOwnership, HostTypePolicy,
+        },
     },
 };
 use kagari_source::source::SourceFile;
@@ -140,7 +143,10 @@ fn host_text_sink_lends_live_text_and_preserves_call_boundaries() {
             ("trap", Fault::Native(NativeFault::Host(error))) => {
                 assert_eq!(error.message(), "sink rejected output");
             }
-            ("cancel", Fault::Cancelled) => {}
+            ("cancel", Fault::Cancelled) if EXECUTION_CANCELLATION => {}
+            ("cancel", Fault::Native(NativeFault::Host(error))) if !EXECUTION_CANCELLATION => {
+                assert_eq!(error.message(), "cancellation takes precedence");
+            }
             (_, fault) => panic!("unexpected fault: {fault:?}"),
         }
         let location = error.location.unwrap();

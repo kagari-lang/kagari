@@ -3,6 +3,7 @@ pub(crate) mod loans;
 use std::{any::Any, cell::Cell, marker::PhantomData, mem, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_types::ty::Ty;
 
 use super::{
@@ -369,7 +370,9 @@ impl HostAccess<'_> {
         next: FieldValue,
         cancel: &CancellationToken,
     ) -> Result<(), HostFault> {
-        cancel.check().map_err(|_| HostFault::Cancelled)?;
+        if EXECUTION_CANCELLATION {
+            cancel.check().map_err(|_| HostFault::Cancelled)?;
+        }
         if let FieldValue::Ref(value) = &next {
             self.validate_ref(value, field)?;
         }
@@ -389,7 +392,9 @@ impl HostAccess<'_> {
             }
         };
         let commit = prepare(&*value, next)?;
-        cancel.check().map_err(|_| HostFault::Cancelled)?;
+        if EXECUTION_CANCELLATION {
+            cancel.check().map_err(|_| HostFault::Cancelled)?;
+        }
         commit(value);
         Ok(())
     }

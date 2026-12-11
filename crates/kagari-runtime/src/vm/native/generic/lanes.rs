@@ -327,7 +327,11 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .lane_resize_bytes::<T>(owner.slot, tag, guard, &capacities)
         }
         .map_err(lane_fault)?;
-        poll_allocation(self.execution, upcoming)?;
+        // Exact backing bytes: zero means unchanged capacity or release only,
+        // not the unlimited-quota sentinel used by object allocation estimates.
+        if upcoming != 0 {
+            poll_allocation(self.execution, upcoming)?;
+        }
         // SAFETY: the same rooted owner and guard are live. Staging cannot collect.
         unsafe {
             self.execution.heap.resize_lanes::<T>(
@@ -416,7 +420,10 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .lane_target_bytes::<T>(owner.slot, tag, guard, targets)
         }
         .map_err(lane_fault)?;
-        poll_allocation(self.execution, upcoming)?;
+        // A zero-byte rebuild only edits or releases existing storage.
+        if upcoming != 0 {
+            poll_allocation(self.execution, upcoming)?;
+        }
         // SAFETY: the same rooted owner and guard are live. The closure can
         // access only the checked scalar loan, not the active execution.
         unsafe {

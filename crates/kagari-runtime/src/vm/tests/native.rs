@@ -19,6 +19,7 @@ use kagari_bytecode::{
 };
 
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
@@ -370,9 +371,17 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     let text = linked.function_ref(&text).unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
     let Err(error) = vm.run_named(&run, &[Argument::Scalar((-10_i64) as u64)], &cancel) else {
-        panic!("the post-call poll must observe cancellation");
+        panic!("the Native provider must fail");
     };
-    assert!(matches!(error.fault, Fault::Cancelled));
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(error.fault, Fault::Cancelled));
+    } else {
+        assert!(matches!(
+            error.fault,
+            Fault::Native(NativeFault::Failed("cancelled provider"))
+        ));
+    }
+    assert!(cancel.check().is_err());
     let location = error.location.unwrap();
     assert!(location.origin.is_some());
     assert_eq!(run_body.instruction(location.pc).opcode, Opcode::CallNative);

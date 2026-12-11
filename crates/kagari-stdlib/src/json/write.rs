@@ -6,6 +6,7 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::compact::{
     GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, GenericValue,
     NativeFault,
@@ -318,7 +319,7 @@ struct BoundedOutput<'a> {
 
 impl Write for BoundedOutput<'_> {
     fn write(&mut self, chunk: &[u8]) -> IoResult<usize> {
-        if self.cancel.check().is_err() {
+        if EXECUTION_CANCELLATION && self.cancel.check().is_err() {
             return Err(IoError::other("JSON serialization cancelled"));
         }
         if chunk.len() > self.limit - self.bytes.len() {
@@ -351,7 +352,7 @@ mod tests {
     use super::BoundedOutput;
 
     #[test]
-    fn cancelled_output_does_not_append_or_signal_a_size_violation() {
+    fn output_applies_execution_cancellation_policy_without_a_size_violation() {
         let cancel = CancellationToken::default();
         let mut output = BoundedOutput {
             bytes: Vec::new(),
@@ -361,8 +362,16 @@ mod tests {
         };
         output.write_all(b"[").unwrap();
         cancel.cancel();
-        assert!(output.write_all(b"null]").is_err());
-        assert_eq!(output.bytes, b"[");
+        #[cfg(feature = "cancellation")]
+        {
+            assert!(output.write_all(b"null]").is_err());
+            assert_eq!(output.bytes, b"[");
+        }
+        #[cfg(not(feature = "cancellation"))]
+        {
+            output.write_all(b"null]").unwrap();
+            assert_eq!(output.bytes, b"[null]");
+        }
         assert!(!output.exceeded);
     }
 }

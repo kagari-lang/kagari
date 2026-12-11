@@ -29,7 +29,7 @@ use crate::{
     heap::GcHeap,
     native::binding::NativeBindings,
     vm::{
-        CallFrame, EntryArguments, Execution, Fault, Limits, Scratch, Value, Vm,
+        CallFrame, EntryArguments, Execution, Limits, Scratch, Value, Vm,
         reentry::ScopedReturn,
         tests::{assert_idle, compile, function, parameter},
     },
@@ -453,7 +453,7 @@ fn scoped_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
 }
 
 #[test]
-fn scoped_callback_cancel_and_unwind_leave_the_outer_slot_unpublished() {
+fn scoped_callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     let cancel = CancellationToken::default();
     let product = compile(ARRAYS);
     let make = function(&product, "make_numbers").1;
@@ -500,10 +500,14 @@ fn scoped_callback_cancel_and_unwind_leave_the_outer_slot_unpublished() {
 
         panic_at_return.set(false);
         let result = execution.reenter_scoped(target, args, result_slot);
-        assert!(matches!(result, Err(error) if matches!(error.fault, Fault::Cancelled) && error.location.is_some()));
+        assert!(matches!(result, Ok(ScopedReturn::Ref)));
+        assert!(cancel.check().is_err());
         assert_idle(execution.scratch);
         assert_eq!(execution.scratch.reentry_depth, 0);
-        assert!(execution.heap.scoped_slot(result_slot).is_null());
+        let slot = execution.heap.scoped_slot(result_slot);
+        assert!(!slot.is_null());
+        // SAFETY: the outer scoped result owns the successfully returned array.
+        assert_eq!(unsafe { execution.heap.scalars(slot) }.unwrap(), &[3, 8]);
     });
     assert_eq!(execution.heap.scoped_base(), base);
 }

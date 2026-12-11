@@ -28,7 +28,7 @@ use crate::{
     },
     code::{ClosureTarget, NativeMemberEntry, aggregate::NativeOptionLayout},
     heap::{
-        GcError, GcSlot, InterfaceReceiver,
+        GcError, GcSlot,
         roots::Root,
         storage::{StringBuilder, native::NativePayload},
     },
@@ -117,6 +117,9 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                     epoch: lease.epoch(),
                     callable: execution.body(frame).identity.clone(),
                 };
+                let upcoming = execution.heap.upcoming_future_bytes(2, 0)?;
+                // SAFETY: both inputs and every live frame edge remain in Scratch.
+                unsafe { poll_heap(execution.heap, &execution.scratch.refs, upcoming) }?;
                 // SAFETY: the exact linked constructor operands remain rooted
                 // in the outgoing window, with no collection before rooting.
                 let root = unsafe {
@@ -136,18 +139,23 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 let future = execution.scratch.refs[base + 1];
                 let result = match execution.spawn_script_task([first, future], output)? {
                     Ok(root) => root,
-                    Err(error) => {
+                    Err(error) => execution.with_temp_roots(|execution| {
+                        let payload = execution.heap.scoped_reserve(1)?;
                         let trace = execution.capture_error_trace()?;
+                        execution.poll_tail([0, 0])?;
                         let error = execution.heap.alloc_leaf(error as u16, &[])?;
-                        // SAFETY: no GC takes place between the two allocations
-                        // and rooting. Link proved the exact reporting Err layout.
+                        // SAFETY: register the fresh intermediate before Err admission.
+                        unsafe { execution.heap.scoped_set(payload, error) };
+                        execution.poll_tail([1, 0])?;
+                        // SAFETY: the error is rooted and link proved the reporting Err layout.
                         let result = unsafe {
                             execution
                                 .heap
                                 .alloc_with_error_trace(1, &[error], &[], trace)
                         }?;
-                        unsafe { execution.heap.root(result) }?
-                    }
+                        // SAFETY: no collection since the Err allocation.
+                        unsafe { execution.heap.root(result) }.map_err(Fault::from)
+                    })?,
                 };
                 NativeValue::Ref(result)
             }
@@ -155,9 +163,18 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(NativeOutput::Value(value))
     }
 
-    /// The cooperative cancellation token for this execution.
+    /// The cancellation token for explicit provider-controlled operations.
+    /// Use [`Self::check_cancel`] for automatic checks in long Rust loops.
     pub fn cancel(&self) -> &'vm CancellationToken {
         self.execution.cancel
+    }
+
+    /// Check automatic execution cancellation without collecting or reentering.
+    /// An already observed reentry failure remains sticky even when automatic
+    /// cancellation checks are disabled.
+    pub fn check_cancel(&self) -> Result<(), NativeFault> {
+        self.execution.check_reentry_failure()?;
+        self.execution.check_cancel().map_err(Into::into)
     }
 
     /// Create a cold `Future<String>`. Its first drive invokes `start` once
@@ -191,7 +208,9 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         cancellation: Option<CancellationToken>,
         start: impl FnOnce(Completion) + Send + 'static,
     ) -> Result<PendingNative<T>, NativeFault> {
-        self.execution.poll()?;
+        let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
+        // SAFETY: the Native input banks and registered roots remain live.
+        unsafe { poll_heap(self.execution.heap, &self.execution.scratch.refs, upcoming) }?;
         let pending = PendingFuture::cold(result, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
@@ -204,7 +223,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     pub(crate) fn scalar_pair(&mut self, values: [u64; 2]) -> Result<Root, NativeFault> {
-        self.execution.poll()?;
+        self.execution.poll_tail([0, 2])?;
         let heap = &mut self.execution.heap;
         // SAFETY: this tuple has no reference edges. Allocation and rooting
         // do not collect between creating the tuple and rooting its result.
@@ -299,7 +318,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             return Ok(false);
         }
         for index in 0..left_len {
-            self.cancel().check().map_err(|_| Fault::Cancelled)?;
+            self.execution.check_cancel()?;
             let heap = &self.execution.heap;
             // SAFETY: array lengths cannot change. Read each element afresh:
             // a previous callback can mutate either array. The next entry copies
@@ -345,7 +364,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let receiver = self.execution.heap.root_slot(cursor.root())?;
         let mut accumulator = prepared.initial;
         loop {
-            self.cancel().check().map_err(|_| Fault::Cancelled)?;
+            self.execution.check_cancel()?;
             let Value::Ref(step) = self.invoke_bound(1, &[receiver], &[])? else {
                 unreachable!("linked next returns an Option reference");
             };
@@ -469,7 +488,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let upcoming = heap.upcoming_native_bytes::<T>();
         // SAFETY: the outgoing Native arguments and all other live VM edges
         // are still in Scratch or protected by a registered root.
-        unsafe { poll_heap(heap, &execution.scratch.refs, execution.cancel, upcoming) }?;
+        unsafe { poll_heap(heap, &execution.scratch.refs, upcoming) }?;
         let slot = heap.alloc_native(tag, payload)?;
         // SAFETY: allocation does not collect and this is the fresh slot.
         Ok(unsafe { heap.root(slot) }?)
@@ -589,7 +608,7 @@ impl Execution<'_> {
         frame: CallFrame,
         instruction: PreparedInstruction,
     ) -> Result<(), Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         let result = instruction.direct_result().expect("verified Native result");
         let handoff = self.call_handoff(frame, [instruction.a(), instruction.b()]);
         // The exact body supplies the bank coordinates. The current image
@@ -663,8 +682,8 @@ impl Execution<'_> {
             }
             (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
                 self.scratch.refs[frame.ref_base as usize + dst as usize] = slot;
-                // The destination protects the complete result before collection.
-                self.poll()?;
+                // Publication is non-allocating; only check cancellation here.
+                self.check_cancel()?;
             }
             _ => unreachable!("link proved the adapter result carrier"),
         }
@@ -708,7 +727,7 @@ impl Execution<'_> {
             return Err(Fault::NativeCallback(Arc::clone(error)));
         }
         // Post-call termination wins over a provider's error or result.
-        self.cancel.check().map_err(|_| Fault::Cancelled)
+        self.check_cancel()
     }
 
     pub(super) fn call_native_selected(
@@ -739,7 +758,7 @@ impl Execution<'_> {
         arguments: EntryArguments<'_>,
         publish: impl FnOnce(&mut Self, &PreparedNativeCall, Returned) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         let image = self.image;
         let linked = image.native_call(slot);
         self.with_native_suffix(|execution| {
@@ -792,7 +811,7 @@ impl Execution<'_> {
             (PreparedNativeResult::Host, NativeOutput::Host(handle)) => {
                 // The closed Host call validated this capability before
                 // releasing its loans. No store operation intervenes.
-                Returned::Ref(self.heap.alloc_host_handle(*handle)?)
+                Returned::Ref(self.alloc_host_proxy(*handle)?)
             }
             (PreparedNativeResult::Ref { encoding, vtable }, output) => {
                 let slot = match (encoding, output) {
@@ -809,16 +828,7 @@ impl Execution<'_> {
                     _ => unreachable!("link proved the adapter reference carrier"),
                 };
                 if let Some(table) = vtable {
-                    let upcoming = self.heap.upcoming_tail_bytes(1, 0)?;
-                    if self.heap.collection_due_for(upcoming) {
-                        // SAFETY: the output owns the reference, or materialization
-                        // just allocated it. Keep the receiver rooted through GC.
-                        let _receiver = unsafe { self.heap.root(slot) }?;
-                        // SAFETY: scratch holds the live frames and the local
-                        // root protects the materialized receiver.
-                        unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming) }?;
-                    }
-                    Returned::Ref(self.box_interface(table, InterfaceReceiver::Ref(slot))?)
+                    Returned::Ref(self.box_native_interface(table, slot)?)
                 } else {
                     Returned::Ref(slot)
                 }
@@ -840,23 +850,33 @@ impl Execution<'_> {
         layout: NativeOptionLayout,
         value: Option<&NativeValue>,
     ) -> Result<GcSlot, Fault> {
-        // A provider's managed payload is rooted in `value`; the restored
-        // argument window need not retain it. Poll before forming any raw tail.
-        self.poll()?;
+        self.check_cancel()?;
         let (tag, scalars): (u16, &[_]) = match (value, layout.payload_bank) {
             (None, _) => (layout.none, &[]),
             (Some(NativeValue::Scalar(bits)), SlotBank::Scalar) => {
                 (layout.some, slice::from_ref(bits))
             }
             (Some(value), SlotBank::Ref) => {
-                let slot = self.materialize_native_ref(value)?;
-                // SAFETY: the slot is rooted or a fresh String allocation.
-                // Nothing collects before this tail is allocated and published.
-                self.reject_host_storage(slice::from_ref(&slot))?;
-                return Ok(unsafe { self.heap.alloc(layout.some, slice::from_ref(&slot), &[]) }?);
+                return self.with_temp_roots(|execution| {
+                    let payload = execution.heap.scoped_reserve(1)?;
+                    let slot = execution.materialize_native_ref(value)?;
+                    // SAFETY: the fresh String or retained provider value stays
+                    // live until this non-collecting scoped registration.
+                    unsafe { execution.heap.scoped_set(payload, slot) };
+                    execution.reject_host_storage(slice::from_ref(&slot))?;
+                    execution.poll_tail([1, 0])?;
+                    // SAFETY: the scoped payload survives admission. Scope exit
+                    // cannot collect before the caller publishes the new Option.
+                    Ok(unsafe {
+                        execution
+                            .heap
+                            .alloc(layout.some, slice::from_ref(&slot), &[])
+                    }?)
+                });
             }
             _ => unreachable!("link proved the Option payload bank"),
         };
+        self.poll_tail([0, scalars.len()])?;
         // SAFETY: there are no reference edges, and the caller publishes the
         // initialized result before a collecting safepoint.
         Ok(unsafe { self.heap.alloc(tag, &[], scalars) }?)
@@ -874,17 +894,28 @@ impl Execution<'_> {
                 NativeFault::Failed("scalar Result provider returned an undeclared error").into(),
             );
         }
-        self.poll()?;
         match value {
-            // SAFETY: link checked the canonical Ok tag and scalar payload.
-            Ok(bits) => Ok(unsafe { self.heap.alloc(0, &[], &[bits]) }?),
-            Err(variant) => {
-                let trace = self.capture_error_trace()?;
-                let error = self.heap.alloc_leaf(variant, &[])?;
-                // SAFETY: the fresh fieldless error is live and no GC runs before
-                // publication. Link checked that tag 1 is the reporting Err.
-                Ok(unsafe { self.heap.alloc_with_error_trace(1, &[error], &[], trace) }?)
+            Ok(bits) => {
+                self.poll_tail([0, 1])?;
+                // SAFETY: link checked the canonical Ok tag and scalar payload.
+                Ok(unsafe { self.heap.alloc(0, &[], &[bits]) }?)
             }
+            Err(variant) => self.with_temp_roots(|execution| {
+                let payload = execution.heap.scoped_reserve(1)?;
+                let trace = execution.capture_error_trace()?;
+                execution.poll_tail([0, 0])?;
+                let error = execution.heap.alloc_leaf(variant, &[])?;
+                // SAFETY: protect the fresh error before the Err allocation poll.
+                unsafe { execution.heap.scoped_set(payload, error) };
+                execution.poll_tail([1, 0])?;
+                // SAFETY: link checked tag 1 and the scoped error stays live.
+                // No GC occurs before the caller publishes the returned Result.
+                Ok(unsafe {
+                    execution
+                        .heap
+                        .alloc_with_error_trace(1, &[error], &[], trace)
+                }?)
+            }),
         }
     }
 
@@ -893,7 +924,7 @@ impl Execution<'_> {
         let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: the active bank roots every live frame edge. The Rust
             // String and pending builder are owned, not aliases into the heap.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
         })
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
@@ -901,7 +932,7 @@ impl Execution<'_> {
         })?;
         let mut offset = 0;
         while offset < text.len() {
-            self.poll()?;
+            self.check_cancel()?;
             let end = text.floor_char_boundary(offset.saturating_add(4096).min(text.len()));
             builder.push(&text[offset..end]);
             offset = end;

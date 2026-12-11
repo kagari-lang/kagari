@@ -13,6 +13,7 @@ use kagari_bytecode::{
     word::{Opcode, Operands},
 };
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
@@ -183,12 +184,16 @@ impl HostFn for Drive {
         })?;
         let result = ctx.reenter(producer, (seed,));
         match mode {
-            1 => {
+            1 if EXECUTION_CANCELLATION => {
                 let Err(NativeFault::Execution(error)) = result else {
                     panic!("nested producer did not return an execution error: {result:?}");
                 };
                 assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
                 swallowed.store(true, Ordering::Relaxed);
+                Ok(999)
+            }
+            1 => {
+                assert_eq!(result?, 5);
                 Ok(999)
             }
             2 => panic_any(ProviderPanic(result?)),
@@ -318,18 +323,27 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
 
     let before = actor.jit_entries();
     let attempt = CancellationToken::default();
-    let error = actor.call(run, (&root, 1, -2), &attempt).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
-    assert!(
-        swallowed.load(Ordering::Relaxed),
-        "provider never reached its Ok(999) path"
-    );
+    if EXECUTION_CANCELLATION {
+        let error = actor.call(run, (&root, 1, -2), &attempt).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+        assert!(
+            swallowed.load(Ordering::Relaxed),
+            "provider never reached its Ok(999) path"
+        );
+    } else {
+        assert_eq!(actor.call(run, (&root, 1, -2), &attempt).unwrap(), 997);
+        assert!(!swallowed.load(Ordering::Relaxed));
+    }
     assert_eq!(
         actor.jit_entries() - before,
         2,
         "cancelled producer entered JIT"
     );
-    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 22);
+    let committed_after_attempt = if EXECUTION_CANCELLATION { 22 } else { 999 };
+    assert_eq!(
+        actor.call(committed, (), &cancel).unwrap(),
+        committed_after_attempt
+    );
 
     let before = actor.jit_entries();
     let panic = catch_unwind(AssertUnwindSafe(|| actor.call(run, (&root, 2, 7), &cancel)))
@@ -339,7 +353,10 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         Some(&ProviderPanic(15))
     );
     assert_eq!(actor.jit_entries() - before, 2);
-    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 22);
+    assert_eq!(
+        actor.call(committed, (), &cancel).unwrap(),
+        committed_after_attempt
+    );
 
     // Reacquire the same unique loan; the scheduled route below will also use
     // the full frame limit. Pre-fault Rust payload mutations are not rolled back.

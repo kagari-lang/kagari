@@ -31,6 +31,7 @@ kagari-runtime.workspace = true
 
 [features]
 default = []
+cancellation = ["kagari/cancellation", "kagari-runtime/cancellation", "kagari-stdlib/cancellation"]
 aot = ["kagari/aot-build"]
 jit = ["kagari/jit"]
 

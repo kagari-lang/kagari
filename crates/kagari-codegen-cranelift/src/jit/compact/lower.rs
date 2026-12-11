@@ -8,14 +8,17 @@ use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
     RelocTarget,
-    ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types},
+    ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
-    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
+    abi::{
+        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
+        representation::ValueType,
+    },
     jit::{
         JitVmCtx, PollSite, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
         ScalarTerminator, ScalarTrap,
@@ -39,9 +42,6 @@ pub(crate) fn define(
     let mut context = module.make_context();
     context.func.signature.params.extend([ptr_param; 3]);
     context.func.signature.returns.push(status);
-    let mut poll_sig = module.make_signature();
-    poll_sig.params.extend([ptr_param; 2]); // runtime pointer, encoded poll site
-    poll_sig.returns.push(status);
 
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -59,13 +59,7 @@ pub(crate) fn define(
         vmctx,
         offset_of!(JitVmCtx, runtime) as i32,
     );
-    let poll = builder.ins().load(
-        pointer,
-        MemFlagsData::trusted(),
-        vmctx,
-        offset_of!(JitVmCtx, poll) as i32,
-    );
-    let poll_sig = builder.import_signature(poll_sig);
+
     let calls = CallLowering::new(&mut builder, module, vmctx, body)?;
 
     let mut lower = BodyLowering {
@@ -75,8 +69,6 @@ pub(crate) fn define(
         vmctx,
         pointer,
         runtime,
-        poll,
-        poll_sig,
         calls,
         effects: None,
         out,
@@ -143,8 +135,6 @@ struct BodyLowering<'a> {
     vmctx: ir::Value,
     pointer: ir::Type,
     runtime: ir::Value,
-    poll: ir::Value,
-    poll_sig: ir::SigRef,
     calls: CallLowering,
     effects: Option<EffectLowering>,
     out: ir::Value,
@@ -218,7 +208,6 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {
-            ScalarInstruction::Poll { pc } => self.poll(PollSite::Instruction(pc)),
             ScalarInstruction::Constant { dst, bits } => {
                 let (ty, _) = self.slot(dst)?;
                 if (ty == ValueType::Unit && bits != 0) || (ty == ValueType::Bool && bits > 1) {
@@ -263,7 +252,7 @@ impl BodyLowering<'_> {
         match *terminator {
             ScalarTerminator::Jump { target, poll } => {
                 let target = self.block(target)?;
-                if let Some(pc) = poll {
+                if EXECUTION_CANCELLATION && let Some(pc) = poll {
                     self.poll(PollSite::Instruction(pc));
                 }
                 self.builder.ins().jump(target, &[]);
@@ -291,9 +280,8 @@ impl BodyLowering<'_> {
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::ReturnRef { pc } => {
-                // Runtime polls and records the terminal PC while the result stays rooted.
-                self.effect(pc, [None; 2], None)?;
-                self.return_ok();
+                // The result remains in Runtime's root bank until return admission.
+                self.return_ok(pc);
             }
             ScalarTerminator::Trap { pc } => {
                 let status = self.trap_status(ScalarTrap::Trap, pc)?;
@@ -369,11 +357,15 @@ impl BodyLowering<'_> {
         // The comparison sees the updated index even when the limit aliases it.
         let limit = self.read_as(limit, ty)?;
         let again = self.builder.ins().icmp(IntCC::SignedLessThan, next, limit);
-        let taken = self.builder.create_block();
-        self.builder.ins().brif(again, taken, &[], exit, &[]);
-        self.builder.switch_to_block(taken);
-        self.poll(PollSite::ForLoopBackEdge(pc));
-        self.builder.ins().jump(back, &[]);
+        if EXECUTION_CANCELLATION {
+            let taken = self.builder.create_block();
+            self.builder.ins().brif(again, taken, &[], exit, &[]);
+            self.builder.switch_to_block(taken);
+            self.poll(PollSite::ForLoopBackEdge(pc));
+            self.builder.ins().jump(back, &[]);
+        } else {
+            self.builder.ins().brif(again, back, &[], exit, &[]);
+        }
         Ok(())
     }
 
@@ -400,14 +392,24 @@ impl BodyLowering<'_> {
     }
 
     fn poll(&mut self, site: PollSite) {
+        let mut signature = Signature::new(self.builder.func.signature.call_conv);
+        signature.params.extend([AbiParam::new(self.pointer); 2]);
+        signature.returns.push(AbiParam::new(types::I32));
+        let signature = self.builder.import_signature(signature);
+        let callback = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, poll) as i32,
+        );
         let site = self
             .builder
             .ins()
             .iconst(self.pointer, site.encode() as i64);
-        let call =
-            self.builder
-                .ins()
-                .call_indirect(self.poll_sig, self.poll, &[self.runtime, site]);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, callback, &[self.runtime, site]);
         let status = self.builder.inst_results(call)[0];
         self.check_status(status);
     }
@@ -429,7 +431,6 @@ impl BodyLowering<'_> {
     }
 
     fn return_value(&mut self, pc: usize, value: Option<u32>) -> Result<(), BackendCompileError> {
-        self.poll(PollSite::Instruction(pc));
         if let Some(slot) = value {
             let (ty, value) = self.read(slot)?;
             let bits = self.pack_scalar(ty, value);
@@ -437,11 +438,18 @@ impl BodyLowering<'_> {
                 .ins()
                 .store(MemFlagsData::trusted(), bits, self.out, 0);
         }
-        self.return_ok();
+        self.return_ok(pc);
         Ok(())
     }
 
-    fn return_ok(&mut self) {
+    fn return_ok(&mut self, pc: usize) {
+        let pc = self.builder.ins().iconst(self.pointer, pc as i64);
+        self.builder.ins().store(
+            MemFlagsData::trusted(),
+            pc,
+            self.vmctx,
+            offset_of!(JitVmCtx, return_pc) as i32,
+        );
         let ok = self
             .builder
             .ins()

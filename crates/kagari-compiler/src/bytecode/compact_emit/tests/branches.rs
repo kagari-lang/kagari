@@ -45,7 +45,7 @@ fn authored_mir(level: OptLevel, cancel: &CancellationToken) -> VerifiedMirProgr
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("cmp" | "option" | "default" | "ops")
+                            Some("cmp" | "option" | "default" | "ops" | "iter")
                         ))
                 .then(|| module.clone())
             },

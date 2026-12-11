@@ -3,6 +3,7 @@ use std::sync::Arc;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{NativeDeclaration, executable::ExecutableModule},
     layout::EnumLayout,
 };
@@ -174,10 +175,13 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
     let [number, text] = [number, text].map(|identity| linked.bind_named(&identity).unwrap());
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     let cancelled = CancellationToken::default();
-    assert!(matches!(
-        vm.run_named(&number, &[Argument::Scalar(2)], &cancelled),
-        Err(error) if matches!(error.fault, Fault::Cancelled)
-    ));
+    let result = vm.run_named(&number, &[Argument::Scalar(2)], &cancelled);
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(result, Err(error) if matches!(error.fault, Fault::Cancelled)));
+    } else {
+        assert!(matches!(result, Ok(Value::Scalar(42))));
+    }
+    assert!(cancelled.check().is_err());
     for (mode, expected) in [(1, 42), (0, -1_i64 as u64)] {
         assert!(matches!(
             vm.run_named(&number, &[Argument::Scalar(mode)], &cancel),

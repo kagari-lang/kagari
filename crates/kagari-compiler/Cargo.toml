@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = ["source"]
+cancellation = ["kagari-exec/cancellation"]
 source = ["dep:kagari-source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-core-image"]
 
 [dependencies]

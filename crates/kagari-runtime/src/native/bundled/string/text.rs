@@ -359,8 +359,12 @@ impl<'a> WorkBudget<'a> {
 mod tests {
     use kagari_base::cancellation::CancellationToken;
 
+    use crate::native::bundled::string::poller;
+
+    #[cfg(feature = "cancellation")]
+    use super::Poll;
     use super::{
-        Fault, Poll, WORK_BYTES, affix, char_count, compare, copy, find, find_prepared, get_slice,
+        Fault, WORK_BYTES, affix, char_count, compare, copy, find, find_prepared, get_slice,
         prefix_slots, prepare_prefixes, replace, slice, trim,
     };
     use std::{cell::Cell, cmp::Ordering};
@@ -445,6 +449,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "cancellation")]
     fn long_work_observes_cancellation_after_starting() {
         let long = "é".repeat(WORK_BYTES * 2);
         let padded = "　".repeat(WORK_BYTES) + "ok";
@@ -468,6 +473,7 @@ mod tests {
         assert_interrupted(2, |poll| replace(&long, "é", "", poll));
     }
 
+    #[cfg(feature = "cancellation")]
     fn assert_interrupted<T>(at: usize, work: impl FnOnce(Poll<'_>) -> Result<T, Fault>) {
         let token = CancellationToken::default();
         let mut polls = 0;
@@ -476,10 +482,34 @@ mod tests {
             if polls == at {
                 token.cancel();
             }
-            token.check().map_err(|_| Fault::Cancelled)
+            poller(&token)()
         });
         assert!(matches!(result, Err(Fault::Cancelled)));
         assert_eq!(polls, at);
+    }
+
+    #[test]
+    #[cfg(not(feature = "cancellation"))]
+    fn long_work_finishes_with_an_already_cancelled_execution_token() {
+        let token = CancellationToken::default();
+        token.cancel();
+        let poll = &mut poller(&token);
+        let long = "é".repeat(WORK_BYTES * 2);
+        assert_eq!(char_count(&long, poll).unwrap(), (WORK_BYTES * 2) as u64);
+        assert_eq!(compare(&long, &long, poll).unwrap(), Ordering::Equal);
+        assert_eq!(copy(&long, poll).unwrap(), long);
+        assert_eq!(find(&long, "missing", poll).unwrap(), None);
+        assert!(affix(&long, &long, true, poll).unwrap());
+        assert_eq!(replace(&long, "é", "", poll).unwrap(), "");
+        let padded = "　".repeat(WORK_BYTES) + "ok";
+        assert_eq!(trim(&padded, true, false, poll).unwrap(), "ok");
+        let prefixes = vec![Cell::new(0); prefix_slots(long.len())];
+        prepare_prefixes::<true>(&long, &prefixes, poll).unwrap();
+        assert_eq!(
+            find_prepared::<true>(&long, &long, &prefixes, poll).unwrap(),
+            Some(0)
+        );
+        assert!(token.check().is_err());
     }
 
     #[test]

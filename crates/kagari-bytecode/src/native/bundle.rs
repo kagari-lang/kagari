@@ -556,8 +556,6 @@ mod tests {
                     c: HashInput::Scalar(BuiltinType::I64).encode().unwrap(),
                 },
             );
-        } else {
-            emit(&mut closure, Opcode::Poll, Operands::None);
         }
         emit(&mut closure, Opcode::ReturnScalar, Operands::A { a: 0 });
 

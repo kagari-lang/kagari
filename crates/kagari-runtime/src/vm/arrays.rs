@@ -17,7 +17,7 @@ use super::{
     aggregate::{
         ReflectionAccessError, TailAllocation, check_reflection_type, read_field, read_tail_element,
     },
-    poll_heap,
+    check_execution_cancel, poll_heap,
 };
 
 impl Vm {
@@ -119,7 +119,7 @@ impl TuplePosition {
         let mut offset = 0;
         for (logical, item) in items.iter().enumerate() {
             if logical.is_multiple_of(1024) {
-                cancel.check().map_err(|_| Fault::Cancelled)?;
+                check_execution_cancel(cancel)?;
             }
             let count = &mut counts[match SlotBank::for_value(item) {
                 SlotBank::Ref => 0,
@@ -167,7 +167,7 @@ impl Execution<'_> {
         }
         self.check_parkable(&refs, false)?;
         self.poll_tail(position.counts)?;
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         // SAFETY: unchanged edges stay live through the input tuple; the new
         // edge has its own lease. Allocation and root registration do not collect.
         unsafe {
@@ -216,10 +216,12 @@ impl Execution<'_> {
         // all polls, even when the instruction has a zero count. Checked ingress
         // and the literal pool establish the edge's ownership.
         let object = unsafe {
-            self.heap
-                .repeat_array(value, count, |heap, upcoming_bytes| {
-                    poll_heap(heap, &self.scratch.refs, self.cancel, upcoming_bytes)
-                })
+            self.heap.repeat_array(
+                value,
+                count,
+                |heap, upcoming_bytes| poll_heap(heap, &self.scratch.refs, upcoming_bytes),
+                || check_execution_cancel(self.cancel),
+            )
         }
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
@@ -307,7 +309,7 @@ fn copy_tail<T: Copy>(tail: &[T], cancel: &CancellationToken) -> Result<Vec<T>, 
     copy.try_reserve_exact(tail.len())
         .map_err(|_| Fault::AllocationFailure)?;
     for chunk in tail.chunks(1024) {
-        cancel.check().map_err(|_| Fault::Cancelled)?;
+        check_execution_cancel(cancel)?;
         copy.extend_from_slice(chunk);
     }
     Ok(copy)

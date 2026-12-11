@@ -20,7 +20,7 @@ use super::Vm;
 use super::{
     Execution, Fault, Returned, TypedRoot,
     aggregate::{check_field_tag, read_tail_element},
-    valid_scalar,
+    check_execution_cancel, valid_scalar,
 };
 
 pub(crate) mod derive;
@@ -140,7 +140,7 @@ impl DtoLayout {
             .try_reserve_exact(fields.len())
             .map_err(|_| Fault::AllocationFailure)?;
         for ty in fields {
-            cancel.check().map_err(|_| Fault::Cancelled)?;
+            check_execution_cancel(cancel)?;
             let (bank, offset) = field_position(&mut counts, &ty);
             layout.push(DtoField { ty, bank, offset });
         }
@@ -188,7 +188,7 @@ impl Execution<'_> {
         layout: &DtoLayout,
         receiver: &TypedRoot,
     ) -> Result<Vec<DtoValue>, Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         if receiver.ty() != &layout.ty {
             return Err(Fault::InvalidAggregateLayout);
         }
@@ -209,7 +209,7 @@ impl Execution<'_> {
             .try_reserve_exact(layout.fields.len())
             .map_err(|_| Fault::AllocationFailure)?;
         for field in &layout.fields {
-            self.cancel.check().map_err(|_| Fault::Cancelled)?;
+            self.check_cancel()?;
             // SAFETY: the exact rooted nominal or tuple and count checks above,
             // plus the verified layout, establish every field coordinate.
             let value = unsafe { read_tail_element(self.heap, slot, field.bank, field.offset) }?
@@ -244,7 +244,7 @@ impl Execution<'_> {
         layout: &DtoLayout,
         values: &[DtoValue],
     ) -> Result<TypedRoot, Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         if values.len() != layout.fields.len() {
             return Err(Fault::InvalidAggregateLayout);
         }
@@ -254,7 +254,7 @@ impl Execution<'_> {
             .and_then(|()| scalars.try_reserve_exact(layout.counts[1]))
             .map_err(|_| Fault::AllocationFailure)?;
         for (field, value) in layout.fields.iter().zip(values) {
-            self.cancel.check().map_err(|_| Fault::Cancelled)?;
+            self.check_cancel()?;
             value.check(&field.ty)?;
             match value {
                 DtoValue::Ref(value, _) => refs.push(self.heap.root_slot(value.root())?),

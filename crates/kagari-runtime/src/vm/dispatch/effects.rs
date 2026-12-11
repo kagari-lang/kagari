@@ -162,7 +162,7 @@ impl Execution<'_> {
                 self.upcast_interface(frame, instruction.a(), instruction.b())?;
             }
             Opcode::CallInterface => {
-                self.poll()?;
+                self.check_cancel()?;
                 if let InterfaceDispatch::EnteredScript = self.call_interface(
                     frame,
                     instruction.a(),
@@ -183,7 +183,7 @@ impl Execution<'_> {
                 self.cell(frame, op, instruction.a(), instruction.b())?;
             }
             Opcode::CallHelper => {
-                self.poll()?;
+                self.check_cancel()?;
                 self.call_helper(
                     frame,
                     BodyIndex::new(ext.function_target()),

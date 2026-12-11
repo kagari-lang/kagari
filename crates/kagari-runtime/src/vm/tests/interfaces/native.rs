@@ -15,6 +15,7 @@ use kagari_compiler::{
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation, executable::ExecutableModule,
@@ -428,7 +429,9 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
         assert_eq!((guard.opcode, guard.start_pc), (Opcode::Trap, call.next_pc));
         let mut forged = draft.clone();
         forged.functions[body.index()].words[guard.start_pc] =
-            encode(Opcode::Poll, Operands::None).unwrap().as_words()[0];
+            encode(Opcode::ReturnUnit, Operands::None)
+                .unwrap()
+                .as_words()[0];
         assert_eq!(
             VerifiedCompactProgram::new(forged, &cancel).unwrap_err(),
             VerifyError::InvalidProduct("Never operation lacks its trap continuation"),
@@ -483,7 +486,7 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
             ) else {
                 panic!("Never provider completed successfully");
             };
-            match (interrupt, &failure.fault) {
+            match (interrupt && EXECUTION_CANCELLATION, &failure.fault) {
                 (false, Fault::Native(NativeFault::Failed("meter halted")))
                 | (true, Fault::Cancelled) => {}
                 _ => panic!("unexpected provider fault: {failure:?}"),
@@ -580,7 +583,17 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     let Err(failure) = vm.run_named(&invoke, &args(-1), &interrupt) else {
         panic!("the cancelled Native method completed");
     };
-    assert!(matches!(failure.fault, Fault::Cancelled));
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(failure.fault, Fault::Cancelled));
+    } else {
+        assert!(matches!(
+            failure.fault,
+            Fault::Native(NativeFault::Failed(
+                "provider error must not mask cancellation"
+            ))
+        ));
+    }
+    assert!(interrupt.check().is_err());
     assert!(matches!(
         vm.run_named(&invoke, &args(2), &cancel).unwrap(),
         Value::Scalar(380)

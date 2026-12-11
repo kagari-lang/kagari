@@ -59,8 +59,9 @@ after the shared validator and cached scratch admission succeed. The
 ordinary call path owns exact leases and handles observed calls, faults,
 and capacity growth. Source-free self-tail certificates live on prepared
 direct-call records. An eligible restart keeps its frame and bank bases,
-preserving the call and entry cancellation checkpoints. No execution transfer
-budget or implicit scheduling yield is attached to a call or back edge.
+preserving feature-controlled call cancellation and current-code selection.
+No execution transfer budget, GC pressure query or implicit scheduling yield is
+attached to a call or back edge.
 
 ### Owned task driving
 
@@ -80,6 +81,48 @@ resumes and resumed mid-body PCs remain interpreted. Observed drives disable
 native execution for the whole drive, including branches and synchronous reentry.
 AOT scheduling remains interpreted; neither IP14 nor J07 adds native suspension.
 
+### Execution policy and allocation boundaries
+
+[`kagari_exec::abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs)
+is the sole effective Cargo execution policy. The default-off `cancellation`
+feature is forwarded through SDK, Runtime, compiler, Std and codegen. Enabled VM
+calls, taken back edges and long Native chunks check cancellation cooperatively;
+default-off active execution has no interruption guarantee. Tokens themselves,
+compilation and explicit provider token checks, Host ingress/lifecycle checks,
+queued/waiting and scope retirement, terminal arbitration and sticky nested
+failures remain active. Host borrowing, owner/generation checks and resource limits
+are unchanged. An armed watchdog is not a hard deadline or forced preemption.
+Policy changes checks, not context layouts: fields remain present in both modes.
+
+GC is separate: an allocating owner supplies complete roots before managed
+allocation or backing growth and ends conflicting loans before calling
+[`poll_heap`](../../crates/kagari-runtime/src/vm.rs). Low-level allocation and
+root registration never collect. Unlimited quota retains the zero upcoming-byte
+estimate, but the boundary still calls `collection_due_for(0)`. Non-allocating
+loops, calls, copies and `Return*` never query heap pressure. Return has no automatic
+cancellation check either. Garbage left after the final allocation can persist
+until a later allocating boundary collects or the heap is dropped; pure computation
+promises no prompt Native finalization.
+
+`Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
+mode neutral. JIT/AOT write the actual Return PC directly into the fixed-layout
+`JitVmCtx::return_pc: usize`, initialized to `usize::MAX`, without a poll/effect
+helper. After successful status only, Runtime validates a mandatory Return origin
+as a real instruction start and checks the expected opcode before reading a rooted
+reference result. A failed status never consumes the PC/result. Later scheduler
+terminal arbitration retains this Return location without adding a Return poll.
+See [native return admission](../../crates/kagari-runtime/src/vm/jit.rs).
+
+Cargo features are additive; Web explicitly enables cancellation on Runtime/Std
+in source and artifact-only modes and on the SDK when present. Independent
+consumers must establish default-off behavior and native code without automatic
+cancellation helpers; workspace `--all-targets` feature unification cannot do so.
+Even an opted-in Worker cannot process a cancellation message while stuck in its
+own infinite loop; Playground Stop/Reset terminate and replace it. The
+[execution specification](../spec/execution.md) owns semantics and
+[IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+is the single integration/validation owner; J07 backend selection above is unchanged.
+
 ### Values and roots
 
 Machine scalars and checked reference slots are distinct banks. Each actor grows
@@ -89,11 +132,12 @@ bounded. Runtime-owned aggregates and Native managed payloads expose only their
 verified tracing edges. A boxed `Option<T>` uses the ordinary enum layout and
 retains its payload when present.
 
-Small string joins can reserve a page slot while copying. The collector
-preserves the reserved bit without reading a partial string or charging
-it as live. Publication initializes the header and charges the page
-stride. A bounded actor keeps individual allocation when that stride
-would change checked quota admission. Errors release the reservation.
+Small string joins check allocation pressure with their inputs rooted before
+reserving a page slot. Filling the reserved slot does not collect; long copies
+can check cancellation under the effective policy without a GC pressure query.
+Publication initializes the header and charges the page stride. A bounded actor
+keeps individual allocation when that stride would change checked quota admission.
+Errors release the reservation.
 
 Explicit roots cover live/parked bank prefixes, host-visible managed roots,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
@@ -120,13 +164,15 @@ initialized reference prefix is traced; scalar lanes add no per-item trace
 work. Safe providers cannot extract GC edges, borrow arbitrary traced Rust
 payloads mutably or hide unaccounted backing storage in metadata. Same-lineage
 leased string literals can be stored without copying and outlive a retired
-body lease. Growth checks the combined peak before allocation, stages all
-requested lanes without collecting, and replaces their backing blocks only
+body lease. Growth checks GC pressure with complete roots and admits the combined
+peak before allocation, stages all requested lanes without collecting, and
+replaces their backing blocks only
 after preparation succeeds. Capacity changes do not advance
 logical revisions. Row append validates all fields and advances the revision
 with the commit. A provider can rebuild selected `u32` index lanes and append a
 checked row as one operation. Its staging loan exposes only the owner's checked
-scalar lanes; it can poll cancellation but cannot collect or invoke the VM.
+scalar lanes; it can check feature-controlled cancellation but cannot collect
+or invoke the VM.
 Runtime owns admission and the final commit, not the provider's indexing
 algorithm. Staged failure leaves the prior backing and revision intact;
 backing capacity is charged while live and reclaimed on shrink or sweep.
@@ -136,7 +182,8 @@ types, Host containment (including nested handles) and scoped-loan rules.
 
 `GenericCtx` scopes register temporary edges in the heap's traced root stack.
 The scope releases its suffix, including on unwind. Selected callbacks can
-collect after payload loans end, and reference results are transferred to a
+allocate and collect only at rooted allocation boundaries after payload loans
+end, and reference results are transferred to a
 reserved caller root before the nested frame releases its roots. This handoff
 is not an external `RootSlab` lease. A checked function value uses the same
 scoped handoff: a named function selects the active implementation, while a
@@ -171,7 +218,8 @@ scoped roots. Hash tables keep dense typed rows and scalar bucket heads, links
 and stored hashes. A probe roots the candidate before invoking the selected
 comparison and never holds a payload loan across the call. Rebuild uses stored
 hashes and stages index changes and the incoming row together. Long operations
-poll cancellation without collecting while they hold staged backing loans.
+check feature-controlled cancellation without collecting while they hold staged
+backing loans.
 Cursors retain the collection, index and logical revision, not a pointer into
 a backing allocation. See [collection semantics](../spec/collection-access.md)
 for the observable mutation and reload rules.

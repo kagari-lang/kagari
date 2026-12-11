@@ -54,13 +54,14 @@ impl Runtime {
         payload: T,
         cancel: &CancellationToken,
     ) -> Result<NativeRoot<T>, ExecutionError> {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
         let ty = NativeRoot::<T>::ty();
         let tag = self.vm.native_payload_tag::<T>(&ty)?;
         let heap = &mut self.vm.heap;
         let upcoming = heap.upcoming_native_bytes::<T>();
         // SAFETY: exclusive ingress has no running frames. Each parked frame
         // edge is already registered as a root.
-        unsafe { poll_heap(heap, &[], cancel, upcoming) }?;
+        unsafe { poll_heap(heap, &[], upcoming) }?;
         let slot = heap.alloc_native(tag, payload).map_err(Fault::from)?;
         // SAFETY: no collection can intervene between the allocation and rooting.
         let root = unsafe { heap.root(slot) }.map_err(Fault::from)?;

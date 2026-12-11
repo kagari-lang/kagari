@@ -110,11 +110,22 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     assert_eq!(actor.string(&result).unwrap(), expected(512, &large));
     assert_eq!(actor.call(calls, (), &cancel).unwrap(), 512);
     drop(result);
-    let Err(err) = actor.call(render, (512, 47, &text), &interrupt) else {
-        panic!("cancelled Debug succeeded");
-    };
-    assert_eq!(err.kind(), RuntimeErrorKind::Cancelled);
-    assert_eq!(actor.call(calls, (), &cancel).unwrap(), 47);
+    let result = actor.call(render, (512, 47, &text), &interrupt);
+    assert!(interrupt.check().is_err());
+    #[cfg(feature = "cancellation")]
+    {
+        let err = result.err().expect("cancelled Debug succeeded");
+        assert_eq!(err.kind(), RuntimeErrorKind::Cancelled);
+        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 47);
+    }
+    #[cfg(not(feature = "cancellation"))]
+    {
+        assert_eq!(
+            actor.string(&result.unwrap()).unwrap(),
+            expected(512, &large)
+        );
+        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 512);
+    }
     let result = actor.call(render, (2, 0, &text), &cancel).unwrap();
     assert_eq!(actor.string(&result).unwrap(), expected(2, &large));
 

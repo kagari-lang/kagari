@@ -21,7 +21,6 @@ fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
         let mut program = fixture(&[index_ty, index_ty, Bool], &[], Unit);
         let body = &mut program.functions[0];
         body.max_out_scalars = 1;
-        with_origin(body, Opcode::Poll, Operands::None);
         emit(
             body,
             Opcode::JumpIfTrue,

@@ -6,6 +6,7 @@ use crate::{
         ring::{RingEdit, RingLane},
     },
     native::payload::NativeData,
+    vm::check_execution_cancel,
 };
 
 use super::{GenericCtx, GenericValue, LaneId, LaneRead, NativeFault, Owner, poll_allocation};
@@ -130,6 +131,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         };
         // SAFETY: the checked owner, guard and any input stay live across GC.
         let upcoming = unsafe { self.execution.heap.ring_edit_bytes::<T>(&at, edit) }?;
+        // Unlike object estimates, this is exact even with unlimited quota.
+        // Zero means no backing allocation, so a capacity-preserving edit is not GC.
         if upcoming != 0 {
             poll_allocation(self.execution, upcoming)?;
         }
@@ -137,7 +140,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         // SAFETY: staging borrows the same rooted owner and only polls cancellation.
         Ok(unsafe {
             self.execution.heap.edit_ring::<T>(&at, edit, || {
-                cancel.check().map_err(|_| LaneError::Cancelled)
+                check_execution_cancel(cancel).map_err(|_| LaneError::Cancelled)
             })
         }?)
     }

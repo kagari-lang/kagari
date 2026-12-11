@@ -43,7 +43,7 @@ impl Execution<'_> {
             }
             .map(Some);
         }
-        self.poll()?;
+        self.check_cancel()?;
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
         let target = instruction.extension().function_target();
         let bases = [instruction.a(), instruction.b()];
@@ -129,13 +129,13 @@ impl Execution<'_> {
                 Ok(self.completed_jit_call(caller, result))
             }
             Opcode::CallClosure if args.is_null() => {
-                self.poll()?;
+                self.check_cancel()?;
                 let floor = self.scratch.frames.len();
                 self.call_closure(caller_body, &instruction, true)?;
                 self.finish_jit_child(floor, origin)
             }
             Opcode::CallInterface if args.is_null() => {
-                self.poll()?;
+                self.check_cancel()?;
                 let floor = self.scratch.frames.len();
                 let result = ext.interface_result().ok_or(Fault::InvalidEntry)?;
                 match self.call_interface(

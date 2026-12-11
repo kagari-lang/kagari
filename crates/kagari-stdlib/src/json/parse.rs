@@ -5,6 +5,7 @@
 use std::io::{BufReader, Error as IoError, Read, Result as IoResult};
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::compact::{
     GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, GenericValue,
     NativeFault,
@@ -97,9 +98,11 @@ struct CancellableRead<'a> {
 
 impl Read for CancellableRead<'_> {
     fn read(&mut self, output: &mut [u8]) -> IoResult<usize> {
-        self.cancel
-            .check()
-            .map_err(|_| IoError::other("JSON parsing cancelled"))?;
+        if EXECUTION_CANCELLATION {
+            self.cancel
+                .check()
+                .map_err(|_| IoError::other("JSON parsing cancelled"))?;
+        }
         let len = output.len().min(READ_CHUNK_BYTES);
         self.remaining.read(&mut output[..len])
     }
@@ -303,14 +306,16 @@ fn number_parts(number: &Number) -> Result<(Op, u64), NativeFault> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{ErrorKind, Read};
+    #[cfg(feature = "cancellation")]
+    use std::io::ErrorKind;
+    use std::io::Read;
 
     use kagari_base::cancellation::CancellationToken;
 
     use super::{CancellableRead, READ_CHUNK_BYTES};
 
     #[test]
-    fn reader_bounds_the_chunk_and_stops_on_cancellation() {
+    fn reader_bounds_the_chunk_and_applies_execution_cancellation_policy() {
         let cancel = CancellationToken::default();
         let bytes = [b' '; READ_CHUNK_BYTES + 1];
         let mut reader = CancellableRead {
@@ -320,10 +325,20 @@ mod tests {
         let mut output = [0; READ_CHUNK_BYTES + 1];
         assert_eq!(reader.read(&mut output).unwrap(), READ_CHUNK_BYTES);
         cancel.cancel();
-        assert_eq!(
-            reader.read(&mut output).unwrap_err().kind(),
-            ErrorKind::Other
-        );
-        assert_eq!(reader.remaining, b" ");
+        #[cfg(feature = "cancellation")]
+        {
+            assert_eq!(
+                reader.read(&mut output).unwrap_err().kind(),
+                ErrorKind::Other
+            );
+            assert_eq!(reader.remaining, b" ");
+        }
+        #[cfg(not(feature = "cancellation"))]
+        {
+            assert_eq!(reader.read(&mut output).unwrap(), 1);
+            assert_eq!(output[0], b' ');
+            assert!(reader.remaining.is_empty());
+            assert_eq!(reader.read(&mut output).unwrap(), 0);
+        }
     }
 }

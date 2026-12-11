@@ -5,9 +5,12 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
-    native::NativeStorageLayout,
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
+        native::NativeStorageLayout,
+    },
 };
 use kagari_runtime::{
     compact::{
@@ -156,10 +159,16 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     assert_eq!(trapped.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(trapped.to_string().contains("deliberate scratch trap"));
     let in_native = CancellationToken::default();
-    let Err(error) = actor.call(run, (&input, 64), &in_native) else {
-        panic!("Native return overrode its cancellation");
-    };
-    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    let result = actor.call(run, (&input, 64), &in_native);
+    if EXECUTION_CANCELLATION {
+        let Err(error) = result else {
+            panic!("enabled execution checks must cancel the Native return");
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    } else {
+        assert_eq!(actor.string(&result.unwrap()).unwrap(), "axxx");
+    }
+    assert!(in_native.check().is_err());
     assert_eq!(actor.string(&input).unwrap(), "a");
     for count in [1, 32, 1] {
         let result = actor.call(run, (&input, count), &cancel).unwrap();

@@ -147,14 +147,14 @@ impl Execution<'_> {
         let scalar = frame.scalar_base as usize + value as usize;
         match opcode {
             Opcode::MakeCellRef => {
-                self.poll()?;
+                self.poll_tail([1, 0])?;
                 let payload = self.scratch.refs[reference];
                 self.check_parkable(slice::from_ref(&payload), false)?;
                 // SAFETY: the exact payload is live in the verified ref local.
                 self.scratch.refs[cell] = unsafe { self.heap.alloc(0, &[payload], &[]) }?;
             }
             Opcode::MakeCellScalar => {
-                self.poll()?;
+                self.poll_tail([0, 1])?;
                 self.scratch.refs[cell] =
                     self.heap.alloc_leaf(0, &[self.scratch.scalars[scalar]])?;
             }

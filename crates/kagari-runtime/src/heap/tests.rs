@@ -132,7 +132,7 @@ fn page_string_reservation_survives_collection_and_rolls_back() {
 }
 
 #[test]
-fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
+fn repeated_ref_tail_collects_only_before_filling_and_aborts_without_publication() {
     #[derive(Debug, PartialEq, Eq)]
     enum Abort {
         Cancelled,
@@ -154,35 +154,35 @@ fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
     let allocation_bytes = 8 + count * size_of::<GcSlot>();
     heap.set_min_gc_threshold(baseline + allocation_bytes);
     let mut polls = 0;
-    // SAFETY: every poll roots the original same-heap String. A cancelled
-    // builder has never joined the collector's object list.
+    let mut checks = 0;
+    // SAFETY: the single allocation poll retains the source. Filling only
+    // checks cancellation; a cancelled builder never joins the object list.
     let result = unsafe {
-        heap.repeat_array(RepeatValue::Ref(source), count as u32, |heap, upcoming| {
-            polls += 1;
-            assert_eq!(heap.live_bytes, baseline);
-            assert_eq!(heap.individual.len(), 1);
-            let before_allocation = polls == 1;
-            assert_eq!(
-                upcoming,
-                if before_allocation {
-                    allocation_bytes
-                } else {
-                    0
-                }
-            );
-            assert_eq!(heap.collection_due_for(upcoming), before_allocation);
-            if before_allocation {
+        heap.repeat_array(
+            RepeatValue::Ref(source),
+            count as u32,
+            |heap, upcoming| {
+                polls += 1;
+                assert_eq!(heap.live_bytes, baseline);
+                assert_eq!(heap.individual.len(), 1);
+                assert_eq!(upcoming, allocation_bytes);
+                assert!(heap.collection_due_for(upcoming));
                 heap.collect(&[source])?;
-            }
-            if polls == 4 {
-                Err(Abort::Cancelled)
-            } else {
                 Ok(())
-            }
-        })
+            },
+            || {
+                checks += 1;
+                if checks == 3 {
+                    Err(Abort::Cancelled)
+                } else {
+                    Ok(())
+                }
+            },
+        )
     };
     assert_eq!(result, Err(Abort::Cancelled));
-    assert_eq!(polls, 4);
+    assert_eq!(polls, 1);
+    assert_eq!(checks, 3);
     assert_eq!(heap.live_bytes, baseline);
     assert_eq!(heap.individual.len(), 1);
 
@@ -190,9 +190,12 @@ fn repeated_ref_tail_stays_unpublished_until_the_last_poll_succeeds() {
     // retry fills. The completed array then becomes its only root path.
     unsafe {
         let array = heap
-            .repeat_array(RepeatValue::Ref(source), count as u32, |heap, _| {
-                heap.collect(&[source])
-            })
+            .repeat_array(
+                RepeatValue::Ref(source),
+                count as u32,
+                |heap, _| heap.collect(&[source]),
+                || Ok::<_, GcError>(()),
+            )
             .unwrap();
         heap.collect(&[array]).unwrap();
         assert_eq!(heap.refs(array).unwrap(), vec![source; count]);
@@ -214,14 +217,19 @@ fn repeat_uses_the_full_page_slot_for_each_carrier() {
             let mut polls = 0;
             // SAFETY: neither carrier contains a non-null reference.
             let array = unsafe {
-                heap.repeat_array(value, count, |_, upcoming| {
-                    assert_eq!(upcoming != 0, individual && polls == 0);
-                    polls += 1;
-                    Ok::<_, GcError>(())
-                })
+                heap.repeat_array(
+                    value,
+                    count,
+                    |_, upcoming| {
+                        assert_eq!(upcoming != 0, individual);
+                        polls += 1;
+                        Ok::<_, GcError>(())
+                    },
+                    || Ok::<_, GcError>(()),
+                )
             }
             .unwrap();
-            assert_eq!(polls, if individual { 2 } else { 1 });
+            assert_eq!(polls, 1);
             assert_eq!(!heap.individual.is_empty(), individual);
             // SAFETY: the fresh array is live and collected only after the reads.
             unsafe {
@@ -392,12 +400,16 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
 
 #[test]
 fn claiming_a_cold_future_transfers_captures_and_releases_its_lease() {
-    let mut heap = GcHeap::new();
+    let budget = GcHeap::with_limit(4096);
+    let child_bytes = budget.upcoming_tail_bytes(0, 1).unwrap();
+    let future_bytes = budget.upcoming_future_bytes(1, 1).unwrap();
+    let mut heap = GcHeap::with_limit(child_bytes + future_bytes);
     let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let child = heap.alloc_leaf(0, &[23]).unwrap();
     // SAFETY: allocation does not collect and the child is from this heap.
     let future = unsafe { heap.alloc_script_future(lease, body, &[child], &[71]) }.unwrap();
+    assert_eq!(heap.live_bytes(), child_bytes + future_bytes);
     let alias = future;
     // SAFETY: the Future and child remain live through the first collection.
     // The simulated VM roots the copied capture before claiming. After the
@@ -475,12 +487,14 @@ fn reserving_a_script_future_excludes_aliases_without_discarding_captures() {
 
 #[test]
 fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
-    let mut heap = GcHeap::new();
+    let mut heap = GcHeap::with_limit(4096);
     let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let result = Ty::builtin(BuiltinType::I32);
     let (pending, completion) = PendingFuture::new(result.clone()).unwrap();
+    let pending_bytes = heap.upcoming_future_bytes(0, 0).unwrap();
     let pending = heap.alloc_pending_future(pending).unwrap();
+    assert_eq!(heap.live_bytes(), pending_bytes);
     let (orphan, _orphan_completion) = PendingFuture::new(result).unwrap();
     let orphan = heap.alloc_pending_future(orphan).unwrap();
     let orphan_address = address(orphan);

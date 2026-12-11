@@ -6,6 +6,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use kagari_types::{
     language::binding::future_declaration,
@@ -441,7 +442,7 @@ enum Interruption {
 #[case::handle(Interruption::Task)]
 #[case::cross_thread_scope_drop(Interruption::Scope)]
 #[case::watchdog(Interruption::Watchdog)]
-fn interruption_inside_static_initializer_is_sticky(#[case] source: Interruption) {
+fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source: Interruption) {
     let cancel = CancellationToken::default();
     let product = compile_control(&cancel);
     let (_, counted) = function(&product, "counted");
@@ -506,7 +507,8 @@ fn interruption_inside_static_initializer_is_sticky(#[case] source: Interruption
             thread::scope(|worker| worker.spawn(|| handle.cancel()).join().unwrap());
         }
     };
-    // Cancellation must be observed inside the initializer, not after its return.
+    // Enabled checks fail inside the initializer. Disabled checks let it finish;
+    // the Task still arbitrates an explicit cancellation at publication.
     let SliceOutcome::Terminal(outcome) =
         task.run(&mut vm, false, None, watch.as_ref(), Some(observe))
     else {
@@ -519,6 +521,30 @@ fn interruption_inside_static_initializer_is_sticky(#[case] source: Interruption
     task.finish(&mut vm.heap, vm.tasks.as_deref_mut().unwrap(), outcome);
     drop(task);
     let outcome = handle.outcome().unwrap();
+    if !EXECUTION_CANCELLATION {
+        if watch.is_some() {
+            assert!(matches!(outcome.as_ref(), Ok(Value::Scalar(119))));
+        } else {
+            assert!(
+                matches!(outcome.as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
+            );
+        }
+        // Terminal arbitration still cancels the Task, but the completed
+        // initializer is not poisoned when execution checks are disabled.
+        let future = make_static_reader(&mut vm, &factory, &cancel);
+        let retry = vm.start_task(&future).unwrap();
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+        assert!(matches!(
+            retry.outcome().unwrap().as_ref(),
+            Ok(Value::Scalar(119))
+        ));
+        assert_eq!(sibling.drive_watched(None).unwrap(), DriveStatus::Idle);
+        assert!(matches!(
+            sibling_task.outcome().unwrap().as_ref(),
+            Ok(Value::Scalar(119))
+        ));
+        return;
+    }
     let Err(error) = outcome.as_ref() else {
         panic!("expected cancellation, not successful initialization");
     };
@@ -587,14 +613,15 @@ mod native_return {
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
         native::jit::project,
+        program::SlotType,
         verify::VerifiedCompactProgram,
         word::{Opcode, Operands},
     };
     use kagari_exec::{
-        abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK},
+        abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
         ids::FunctionRef,
         jit::{
-            JitEntry, JitImage, JitVmCtx, PollSite, ScalarBlock, ScalarBody, ScalarInstruction,
+            JitEntry, JitImage, JitVmCtx, ScalarBlock, ScalarBody, ScalarInstruction,
             ScalarTerminator,
         },
     };
@@ -617,7 +644,7 @@ mod native_return {
     impl NativeCodeOwner for ReturnShim {}
 
     // SAFETY: the shim implements only the exact zero-argument Unit body checked
-    // below. Both polls use verified PCs, and no panic crosses its entry ABI.
+    // below. It records the verified return PC, and no panic crosses its entry ABI.
     unsafe impl JitPreparation for ReturnShim {
         fn prepare(
             &self,
@@ -627,18 +654,18 @@ mod native_return {
             let projected = project(product, FunctionRef::new(0), cancel)
                 .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
             let expected = ScalarBody {
-                slots: vec![],
+                slots: vec![ValueType::I32],
                 param_count: 0,
                 outgoing_scalars: 0,
                 blocks: vec![ScalarBlock {
-                    instructions: vec![ScalarInstruction::Poll { pc: 0 }],
+                    instructions: vec![ScalarInstruction::Constant { dst: 0, bits: 7 }],
                     terminator: ScalarTerminator::Return { pc: 1, value: None },
                 }],
             };
             assert_eq!(projected, Some(expected));
             assert_eq!(product.program().functions.len(), 1);
-            // SAFETY: the checked body needs no bank storage, and the shim's
-            // fixed stack bound includes its synchronous poll helper calls.
+            // SAFETY: the constant only writes a dead local. The leaf shim
+            // records the distinct ReturnUnit PC without a helper.
             let entry = unsafe { JitEntry::new(return_unit, 16 * 1024, 0) };
             // SAFETY: the sole entry has the verified body's index and the code
             // is statically linked for the lifetime of this owner.
@@ -647,14 +674,10 @@ mod native_return {
     }
 
     unsafe extern "C" fn return_unit(ctx: *mut JitVmCtx, _: *const u64, _: *mut u64) -> i32 {
-        // SAFETY: Runtime supplies a live invocation and its poll function.
-        let ctx = unsafe { &*ctx };
-        let status = unsafe { (ctx.poll)(ctx.runtime, PollSite::Instruction(0).encode()) };
-        if status != JIT_STATUS_OK {
-            return status;
-        }
-        // SAFETY: word one is the checked ReturnUnit of this exact body.
-        unsafe { (ctx.poll)(ctx.runtime, PollSite::Instruction(1).encode()) }
+        // SAFETY: Runtime supplies an exclusive live invocation.
+        let ctx = unsafe { &mut *ctx };
+        ctx.return_pc = 1;
+        JIT_STATUS_OK
     }
 
     #[test]
@@ -664,7 +687,9 @@ mod native_return {
         let main = add_body(&mut draft, "main", Ty::builtin(BuiltinType::Unit));
         let body = &mut draft.functions[main];
         draft.exports.entry = Some(body.identity.declaration.clone());
-        emit(body, Opcode::Poll, Operands::None);
+        body.scalars
+            .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
+        emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
         emit(body, Opcode::ReturnUnit, Operands::None);
         let jit = JitPreparationConfig {
             backend: Some(Arc::new(ReturnShim)),

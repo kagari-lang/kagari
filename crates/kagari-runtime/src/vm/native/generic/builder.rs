@@ -14,7 +14,7 @@ use crate::{
         binding::{NativeFault, storage::NativeStorageFault},
         payload::NativeData,
     },
-    vm::Fault,
+    vm::{Fault, check_execution_cancel},
 };
 
 use super::{
@@ -79,6 +79,8 @@ impl<'scope> GenericCtx<'scope, '_> {
         // SAFETY: the checked owner remains rooted. The estimate borrows no bytes.
         let next = unsafe { self.execution.heap.u8_append_bytes::<T>(&location, len) }
             .map_err(builder_fault)?;
+        // This exact backing estimate never uses the unlimited-quota sentinel:
+        // zero means the append reuses capacity and must not collect.
         if next != 0 {
             poll_allocation(self.execution, next)?;
         }
@@ -87,7 +89,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         // GcSlots are stable and no text or lane loan survived it.
         unsafe {
             self.execution.heap.append_u8::<T>(&location, source, || {
-                cancel.check().map_err(|_| LaneError::Cancelled)
+                check_execution_cancel(cancel).map_err(|_| LaneError::Cancelled)
             })
         }
         .map_err(builder_fault)
@@ -120,7 +122,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         // String is transferred to the reserved root without another poll.
         let slot = unsafe {
             root.execution.heap.snapshot_u8::<T>(&location, || {
-                cancel.check().map_err(|_| LaneError::Cancelled)
+                check_execution_cancel(cancel).map_err(|_| LaneError::Cancelled)
             })
         }
         .map_err(builder_fault)?;

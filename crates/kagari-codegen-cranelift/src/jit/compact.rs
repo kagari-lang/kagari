@@ -18,8 +18,8 @@ use std::{
 };
 
 // SAFETY: both entry and helper calls use the host C convention. The lowering
-// publishes a result only after a successful return poll, propagates faults as
-// statuses, and bounds each generated frame before admitting the image. The
+// writes the result and terminal PC on success, propagates faults as statuses,
+// and bounds each generated frame before admitting the image. The
 // image owns the finalized code; no runtime or argument pointer is retained.
 unsafe impl CompactJitCompiler for CraneliftBackend {
     fn compile_jit(

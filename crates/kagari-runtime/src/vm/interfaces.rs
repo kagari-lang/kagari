@@ -11,7 +11,6 @@ use crate::{
 use super::{
     CallFrame, Execution, Fault,
     call::{CallPrefix, ScriptCall},
-    poll_heap,
 };
 
 pub(super) enum InterfaceDispatch {
@@ -28,7 +27,6 @@ impl Execution<'_> {
         bank: SlotBank,
         application: u32,
     ) -> Result<(), Fault> {
-        self.poll()?;
         let base = frame.ref_base as usize;
         let receiver = match bank {
             SlotBank::Ref => InterfaceReceiver::Ref(self.scratch.refs[base + receiver as usize]),
@@ -45,10 +43,9 @@ impl Execution<'_> {
         dst: u32,
         source: u32,
     ) -> Result<(), Fault> {
-        self.poll()?;
         let base = frame.ref_base as usize;
         let boxed = self.scratch.refs[base + source as usize];
-        // SAFETY: the verified source local keeps the box live through the poll.
+        // SAFETY: the verified source local keeps the box live.
         let (application, receiver) =
             unsafe { self.heap.interface(boxed) }.ok_or(Fault::InvalidInterface)?;
         let body = self.body(frame);
@@ -76,26 +73,38 @@ impl Execution<'_> {
         application: u32,
         receiver: InterfaceReceiver,
     ) -> Result<(), Fault> {
-        self.check_interface_retention(receiver)?;
-        let (refs, scalars) = receiver.banks();
-        let upcoming = self.heap.upcoming_tail_bytes(refs.len(), scalars.len())?;
-        if upcoming != 0 && self.heap.collection_due_for(upcoming) {
-            // SAFETY: the source local or source interface box keeps the
-            // receiver live across collection. The destination is unpublished.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming) }?;
-        }
-        // SAFETY: allocation cannot collect before the destination is rooted.
-        self.scratch.refs[dst] = unsafe { self.heap.alloc_interface(application, receiver) }?;
+        // SAFETY: the source local is still rooted, and retains its receiver
+        // even during an in-place upcast. Publish only after allocation succeeds.
+        self.scratch.refs[dst] = unsafe { self.box_interface(application, receiver) }?;
         Ok(())
     }
 
-    pub(super) fn box_interface(
+    pub(super) fn box_native_interface(
+        &mut self,
+        application: u32,
+        slot: GcSlot,
+    ) -> Result<GcSlot, Fault> {
+        self.with_temp_roots(|execution| {
+            let root = execution.heap.scoped_reserve(1)?;
+            // SAFETY: the Native result is live; reserving its root cannot collect.
+            unsafe { execution.heap.scoped_set(root, slot) };
+            // SAFETY: the receiver is now rooted through allocation admission.
+            unsafe { execution.box_interface(application, InterfaceReceiver::Ref(slot)) }
+        })
+    }
+
+    /// # Safety
+    /// A reference receiver must stay rooted through allocation admission.
+    unsafe fn box_interface(
         &mut self,
         application: u32,
         receiver: InterfaceReceiver,
     ) -> Result<GcSlot, Fault> {
         self.check_interface_retention(receiver)?;
-        // SAFETY: allocation cannot collect before the destination is rooted.
+        let (refs, scalars) = receiver.banks();
+        self.poll_tail([refs.len(), scalars.len()])?;
+        // SAFETY: the receiver root spans admission and allocation. The caller
+        // publishes the new box before its next allocation safepoint.
         Ok(unsafe { self.heap.alloc_interface(application, receiver) }?)
     }
 

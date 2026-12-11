@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, updates::limits::UpdateError};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
+    updates::limits::UpdateError,
+};
 
 use crate::{
     code::{LinkError, NamedEntry},
@@ -203,18 +206,25 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
         matches!(vm.run_named(&read, &[], &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
     );
     vm.limits = Limits::default();
-    assert!(matches!(observed(&mut vm, &read, &cancel, |_, _, _, op| {
+    let result = observed(&mut vm, &read, &cancel, |_, _, _, op| {
         if op == Opcode::LoadStaticRef {
             cancel.cancel();
         }
-    }), Err(error) if matches!(error.fault, Fault::Cancelled)));
+    });
+    if !EXECUTION_CANCELLATION {
+        assert!(matches!(result, Ok(Value::Scalar(11))));
+        assert!(cancel.check().is_err());
+        assert_eq!(scalar(&mut vm, &read), 11);
+        return;
+    }
+    assert!(matches!(result, Err(error) if matches!(error.fault, Fault::Cancelled)));
     // Either earlier failure becoming sticky would prevent the admitted return
     // from reaching this observer at all.
     let cancel = CancellationToken::default();
     let mut cancelled_inside = false;
     assert!(
         matches!(observed(&mut vm, &read, &cancel, |_, _, frame, op| {
-        if matches!(frame.destination(), ReturnTo::Static(_)) && op == Opcode::ReturnRef {
+        if matches!(frame.destination(), ReturnTo::Static(_)) && op == Opcode::CallDirect {
             cancelled_inside = true;
             cancel.cancel();
         }

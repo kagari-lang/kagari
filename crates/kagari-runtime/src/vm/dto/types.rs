@@ -105,10 +105,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     }
 
     pub(super) fn node(&mut self, depth: usize) -> Result<(), Fault> {
-        self.execution
-            .cancel
-            .check()
-            .map_err(|_| Fault::Cancelled)?;
+        self.execution.check_cancel()?;
         if depth > self.limits.max_depth || self.nodes == self.limits.max_nodes {
             return Err(GcError::LimitExceeded.into());
         }
@@ -117,10 +114,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     }
 
     pub(super) fn string_bytes(&mut self, bytes: usize) -> Result<(), Fault> {
-        self.execution
-            .cancel
-            .check()
-            .map_err(|_| Fault::Cancelled)?;
+        self.execution.check_cancel()?;
         self.string_bytes = self
             .string_bytes
             .checked_add(bytes)
@@ -439,11 +433,7 @@ impl Decode for String {
         // touched the actor. This copy only borrows the heap.
         let mut source = unsafe { scope.execution.heap.string(slot) }?;
         while !source.is_empty() {
-            scope
-                .execution
-                .cancel
-                .check()
-                .map_err(|_| Fault::Cancelled)?;
+            scope.execution.check_cancel()?;
             let (chunk, rest) = source.split_at(source.floor_char_boundary(CHUNK_BYTES));
             text.push_str(chunk);
             source = rest;

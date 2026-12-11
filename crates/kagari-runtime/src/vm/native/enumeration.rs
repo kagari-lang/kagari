@@ -183,10 +183,7 @@ impl<'call> NativeCtx<'call, '_> {
             .variants(ty)
             .map_err(|_| Fault::InvalidAggregateLayout)?;
         for (index, candidate) in variants.iter().enumerate() {
-            self.execution
-                .cancel
-                .check()
-                .map_err(|_| Fault::Cancelled)?;
+            self.execution.check_cancel()?;
             if candidate.declaration.name() == Some(variant.name) {
                 let ordinal = u16::try_from(index).map_err(|_| Fault::InvalidAggregateLayout)?;
                 return Ok((ordinal, variants.len(), candidate));

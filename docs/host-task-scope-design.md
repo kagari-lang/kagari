@@ -11,6 +11,9 @@ safety and native completion. The [embedding contract](spec/embedding-api.md#typ
 owns exact SDK admission, driving and cleanup APIs. The SDK driving section below
 reflects [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress);
 other historical design sketches are not replacement API contracts.
+[IP15](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+is the single owner for allocation-driven GC and opt-in execution cancellation;
+this document adds no separate implementation queue.
 
 ## Script admission
 
@@ -97,15 +100,19 @@ Individual invocation results/errors are read from task outcomes; managed script
 Task failures become events rather than failing an unrelated invocation.
 
 Only an unfinished Await parks a running chain. Loops, ordinary calls and ready
-awaits continue without a quantum or automatic CPU fairness. Cancellation/GC polls
-remain, and observation/step matching is not a pause mechanism. An armed watchdog
-can cancel a drive, but synchronous Native callbacks cannot be forcibly preempted.
+awaits continue without a quantum or automatic CPU fairness. Observation/step
+matching is not a pause mechanism. The default-off
+[`cancellation` feature](spec/execution.md#opt-in-execution-cancellation) enables
+cooperative interruption, not a hard deadline. Neither cancellation nor
+allocation-driven GC creates a scheduling slice.
 J07 allows eligible synchronous JIT calls during unobserved drives in JIT
 installations. Async resumes, whole observed drives and AOT scheduling remain
 interpreted; synchronous reentry inherits that capability. No native suspension,
-`yield_now` or shared-memory browser cancellation is added. Playground
-Stop/Reset terminate and replace the Worker instead of waiting for a CPU-bound
-Worker to process a message.
+`yield_now` or shared-memory browser cancellation is added. Web explicitly enables
+cancellation for Runtime and Std in both source and artifact-only products, and
+for the SDK when present. That cannot make a same-Worker message preempt an infinite
+loop. Playground Stop/Reset still terminate and replace the Worker instead of
+waiting for it to process a message.
 
 An Actor can interleave business messages with notifications that request another
 drive, but a CPU-bound drive does not yield periodically to that mailbox. Re-arm
@@ -169,11 +176,17 @@ borrow scopes, but one heap always has one exclusive execution domain. IO servic
 may run elsewhere and publish owned results. Task scopes do not transfer captured
 values between runtimes or provide script threads.
 
-Installed APIs, checked host borrows, call-depth limits and cooperative cancellation
-remain mandatory. Async bookkeeping limits bound admission/storage; they are not
-instruction charging or heap quotas. Hosts own aggregate IO concurrency, admission
-rates and deadlines. Ordinary nested awaits and structured branches retain parent
-execution controls; independent Tasks use their scope's context.
+Installed API, borrow, ownership and resource checks remain mandatory. Scope
+close still retires owned work at its serialized lifecycle boundary in both
+cancellation modes; it cannot force a nonterminating active drive to return.
+Cancellation can discard an unpublished success without replacing a provider
+failure. Return itself is not a cancellation check; [native Return PC handoff](spec/jit.md#runtime-abi-and-safepoints)
+keeps the location available for terminal arbitration.
+
+Async bookkeeping limits bound admission/storage; they are not instruction charging
+or heap quotas. Hosts own aggregate IO concurrency, admission rates and deadlines;
+a hard stop needs external isolation. Ordinary nested awaits and structured branches
+retain parent execution controls; independent Tasks use their scope's context.
 
 Cold Futures, admitted factories and parked frames retain their selected bodies and
 matching type environments. Compatible reload does not cancel or retarget those

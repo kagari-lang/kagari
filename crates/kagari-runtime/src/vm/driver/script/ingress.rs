@@ -1,6 +1,7 @@
 //! Additional low-level witnesses for scheduler and Task await contracts.
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::program::SlotBank;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     vm::{
         Fault, TypedRoot, Vm,
         driver::{TaskScope, future_output, input::FutureInput},
+        poll_heap,
     },
 };
 
@@ -87,6 +89,12 @@ impl Vm {
         let output = future_output(future.ty()).ok_or(Fault::InvalidEntry)?;
         let slot = self.heap.root_slot(future.root())?;
         let future = FutureInput::validate(&self.heap, slot, output)?;
+        let cancel = CancellationToken::default();
+        let refs = usize::from(SlotBank::for_value(output) == SlotBank::Ref);
+        let upcoming = self.heap.upcoming_tail_bytes(refs, 0)?;
+        // SAFETY: this test helper runs at an idle actor boundary. The input
+        // Future and all other live values have registered external roots.
+        unsafe { poll_heap(&mut self.heap, &[], upcoming) }?;
         runtime
             .admit_script(
                 &mut self.heap,
@@ -94,7 +102,7 @@ impl Vm {
                 ScriptAdmission {
                     scope: &scope.capability(),
                     output,
-                    cancel: &CancellationToken::default(),
+                    cancel: &cancel,
                     site: None,
                 },
                 |heap, task| {

@@ -129,7 +129,7 @@ impl OwnedJoin {
     }
 
     pub(in crate::vm) fn result(&self, execution: &mut Execution<'_>) -> Result<Value, Fault> {
-        execution.cancel.check().map_err(|_| Fault::Cancelled)?;
+        execution.check_cancel()?;
         let outcome = lock(&self.handle.0.publication)
             .outcome
             .take()
@@ -160,6 +160,7 @@ impl OwnedJoin {
             }
         }
         execution.reject_host_storage(&refs[..r])?;
+        execution.poll_tail([r, s])?;
         // SAFETY: both values still own all references, and allocation and
         // publication of the tuple root do not collect.
         let root = unsafe {

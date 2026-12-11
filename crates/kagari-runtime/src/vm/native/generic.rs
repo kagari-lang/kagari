@@ -22,7 +22,7 @@ use kagari_types::{
 use crate::{
     code::aggregate::NativeOptionLayout,
     heap::{
-        GcError, GcSlot, InterfaceReceiver,
+        GcError, GcSlot,
         storage::native::lanes::{LaneError, LaneGuard, LaneValue},
         string_scratch::StringScratch,
     },
@@ -142,14 +142,17 @@ impl<'scope> Scope<'scope> {
 }
 
 impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
-    /// The cancellation token for this execution. Poll it in long Rust loops.
+    /// The cancellation token for explicit provider-controlled operations.
+    /// Use [`Self::check_cancel`] for automatic checks in long Rust loops.
     pub fn cancel(&self) -> &CancellationToken {
         self.execution.cancel
     }
 
-    /// Check for cancellation without collecting or reentering the VM.
+    /// Preserve an observed callback failure, then check automatic cancellation
+    /// without collecting or reentering the VM.
     pub fn check_cancel(&self) -> Result<(), NativeFault> {
-        self.cancel().check().map_err(|_| Fault::Cancelled.into())
+        self.execution.check_reentry_failure()?;
+        self.execution.check_cancel().map_err(Into::into)
     }
 
     /// Fetch a checked argument by its zero-based position in the declaration.
@@ -439,23 +442,13 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                             return Err(type_mismatch().into());
                         };
                         let slot = self.materialize_pair_option(layout, pair, values)?;
-                        self.execution
-                            .cancel
-                            .check()
-                            .map_err(|_| Fault::Cancelled)?;
+                        self.execution.check_cancel()?;
                         slot
                     }
                     _ => return Err(type_mismatch().into()),
                 };
                 if let Some(table) = vtable {
-                    let mut root = PendingRoot::new(self.execution, true)?;
-                    root.set(slot);
-                    let upcoming = root.execution.heap.upcoming_tail_bytes(1, 0)?;
-                    poll_allocation(root.execution, upcoming)?;
-                    Returned::Ref(
-                        root.execution
-                            .box_interface(table, InterfaceReceiver::Ref(slot))?,
-                    )
+                    Returned::Ref(self.execution.box_native_interface(table, slot)?)
                 } else {
                     Returned::Ref(slot)
                 }
@@ -656,14 +649,7 @@ fn lane_fault(error: LaneError) -> NativeFault {
 fn poll_allocation(execution: &mut Execution<'_>, upcoming: usize) -> Result<(), Fault> {
     // SAFETY: the running banks and scoped roots cover all live execution
     // values, and no payload or lane borrow is held across this poll.
-    unsafe {
-        poll_heap(
-            execution.heap,
-            &execution.scratch.refs,
-            execution.cancel,
-            upcoming,
-        )
-    }
+    unsafe { poll_heap(execution.heap, &execution.scratch.refs, upcoming) }
 }
 
 /// One reserved suffix entry. Errors and unwinds do not leave empty entries

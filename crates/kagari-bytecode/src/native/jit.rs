@@ -357,7 +357,6 @@ impl Projection<'_> {
     ) -> Result<Option<ScalarInstruction>, ProjectionError> {
         let pc = instruction.start_pc;
         Ok(Some(match (instruction.opcode, instruction.operands) {
-            (Opcode::Poll, Operands::None) => ScalarInstruction::Poll { pc },
             (Opcode::LoadImmI, Operands::Imm { dst, imm }) => ScalarInstruction::Constant {
                 dst,
                 bits: i64::from(imm) as u64,

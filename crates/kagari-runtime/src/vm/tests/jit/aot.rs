@@ -25,8 +25,8 @@ use super::{CANCEL_AT_RETURN, SHIM_STACK_BYTES, ScalarShim, StaticCode, jit_excl
 const URI: &str = "compact-kernel-aot.kgr";
 const BEFORE: &str = include_str!("../../../../tests/fixtures/compact-kernel-aot-v1.kgr");
 const AFTER: &str = include_str!("../../../../tests/fixtures/compact-kernel-aot-v2.kgr");
-const ENTRY_PC: usize = 0;
-const RETURN_PC: usize = 2;
+
+const RETURN_PC: usize = 1;
 
 unsafe extern "C" fn constant<const BITS: u64>(
     ctx: *mut JitVmCtx,
@@ -34,21 +34,14 @@ unsafe extern "C" fn constant<const BITS: u64>(
     out: *mut u64,
 ) -> i32 {
     // SAFETY: this context is live and belongs to the admitted constant body.
-    let ctx = unsafe { &*ctx };
-    let status = unsafe { (ctx.poll)(ctx.runtime, ENTRY_PC) };
-    if status != JIT_STATUS_OK {
-        return status;
-    }
+    let ctx = unsafe { &mut *ctx };
     if let Some(cancel) = CANCEL_AT_RETURN.with(std::cell::Cell::take) {
         cancel.cancel();
     }
-    // SAFETY: this is the same invocation at the verified return PC.
-    let status = unsafe { (ctx.poll)(ctx.runtime, RETURN_PC) };
-    if status == JIT_STATUS_OK {
-        // SAFETY: Runtime supplied a writable, disjoint scalar return slot.
-        unsafe { out.write(BITS) };
-    }
-    status
+    // SAFETY: Runtime supplied a writable, disjoint scalar return slot.
+    unsafe { out.write(BITS) };
+    ctx.return_pc = RETURN_PC;
+    JIT_STATUS_OK
 }
 
 fn image(
@@ -80,10 +73,7 @@ fn image(
         assert_eq!(
             projected.blocks,
             [ScalarBlock {
-                instructions: vec![
-                    ScalarInstruction::Poll { pc: ENTRY_PC },
-                    ScalarInstruction::Constant { dst: 0, bits }
-                ],
+                instructions: vec![ScalarInstruction::Constant { dst: 0, bits }],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
                     value: Some(0)
@@ -142,14 +132,14 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
 
     let interrupted = CancellationToken::default();
     CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));
-    let Err(error) = actor.run_entry(&interrupted) else {
-        panic!("required AOT entry must poll at return")
-    };
-    assert!(matches!(error.fault, Fault::Cancelled));
-    let location = error.location().unwrap();
-    assert_eq!((location.epoch, location.pc), (0, RETURN_PC));
-    assert!(location.source.is_some());
-    actor.set_jit_exclusions(&[location]).unwrap();
+    assert_eq!(
+        actor.run_entry(&interrupted).unwrap().scalar::<i32>(),
+        Some(42)
+    );
+    assert!(
+        interrupted.check().is_err(),
+        "return must not poll cancellation"
+    );
 
     assert!(matches!(
         program.prepare_update(compile_draft(URI, AFTER, &cancel), &cancel),

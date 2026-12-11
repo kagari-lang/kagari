@@ -584,10 +584,18 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
     let args = [Argument::Ref(&child), Argument::Ref(&other)];
     let bound = rooted(vm.run_named(&bind, &args[..1], &cancel).unwrap());
     let bound_args = [Argument::Ref(&bound), Argument::Scalar(5)];
+    vm.heap.collect_after_next_allocation();
+    vm.heap.alloc_leaf(0, &[0; 128]).unwrap();
+    let with_ballast = vm.heap.live_bytes();
+    assert!(vm.heap.collection_due_for(0));
     assert!(matches!(
         vm.run_named(&evaluate, &args, &cancel).unwrap(),
         Value::Scalar(93)
     ));
+    assert!(
+        vm.heap.live_bytes() < with_ballast,
+        "the upcast must collect"
+    );
     assert!(matches!(
         vm.run_named(&invoke_bound, &bound_args, &cancel).unwrap(),
         Value::Scalar(35)

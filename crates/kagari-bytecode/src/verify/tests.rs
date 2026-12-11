@@ -407,7 +407,6 @@ fn impossible_formal_requires_a_trap_entry_and_cannot_be_supplied_by_a_window() 
     callee.scalars.clear();
     callee.words.clear();
     callee.debug.origins.clear();
-    with_origin(callee, Opcode::Poll, Operands::None);
     with_origin(callee, Opcode::Trap, Operands::None);
     let NamedContract::Function(declaration) =
         &mut program.modules[0].contract.named_declarations[0].contract
@@ -418,7 +417,7 @@ fn impossible_formal_requires_a_trap_entry_and_cannot_be_supplied_by_a_window() 
     check_body(&program, 1).unwrap();
 
     let mut returns = program.clone();
-    returns.functions[1].words[1] = encode(Opcode::ReturnUnit, Operands::None)
+    returns.functions[1].words[0] = encode(Opcode::ReturnUnit, Operands::None)
         .unwrap()
         .as_words()[0];
     assert_eq!(
@@ -796,7 +795,7 @@ fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
         BuiltinType::Unit,
     );
     let body = &mut program.functions[0];
-    with_origin(body, Opcode::Poll, Operands::None);
+    emit(body, Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 });
     let loop_pc = with_origin(
         body,
         Opcode::ForLoopI32,
@@ -855,7 +854,7 @@ fn fused_branches_require_exact_scalar_types_and_initialized_loop_inputs() {
 fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
     let mut program = fixture(&[BuiltinType::I32; 257], &[], BuiltinType::Unit);
     let body = &mut program.functions[0];
-    with_origin(body, Opcode::Poll, Operands::None);
+    emit(body, Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 });
     let lp = with_origin(
         body,
         Opcode::ForLoopI32,
@@ -878,7 +877,7 @@ fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
     assert!(code.iter().all(|op| op.start_pc != ext as usize));
 
     let mut missing = program.clone();
-    missing.functions[0].debug.origins.remove(2);
+    missing.functions[0].debug.origins.remove(1);
     assert_eq!(
         check(&missing),
         Err(VerifyError::InvalidProduct(
@@ -887,7 +886,7 @@ fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
     );
 
     let mut primary = program.clone();
-    primary.functions[0].debug.origins[2].pc = lp + 1;
+    primary.functions[0].debug.origins[1].pc = lp + 1;
     assert_eq!(
         check(&primary),
         Err(VerifyError::InvalidProduct(
@@ -897,7 +896,7 @@ fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
 
     let mut duplicate = program;
     duplicate.functions[0].debug.origins.insert(
-        2,
+        1,
         PcOrigin {
             pc: ext,
             origin: Origin::Synthetic,
@@ -915,12 +914,11 @@ fn wide_loop_requires_exactly_one_origin_at_the_non_executable_extension() {
 fn an_origin_on_another_instruction_extension_is_not_a_back_edge_origin() {
     let mut program = fixture(&[], &[], BuiltinType::Unit);
     let body = &mut program.functions[0];
-    with_origin(body, Opcode::Poll, Operands::None);
-    let jump = with_origin(body, Opcode::JumpBackLong, Operands::Jump { offset: -1 });
+    let jump = with_origin(body, Opcode::JumpBackLong, Operands::Jump { offset: 0 });
     with_origin(body, Opcode::ReturnUnit, Operands::None);
     assert!(check(&program).is_ok());
     program.functions[0].debug.origins.insert(
-        2,
+        1,
         PcOrigin {
             pc: jump + 1,
             origin: Origin::Synthetic,
@@ -1000,7 +998,7 @@ fn i64_comparison_and_loop_do_not_accept_i32_operands() {
         BuiltinType::Unit,
     );
     let body = &mut program.functions[0];
-    with_origin(body, Opcode::Poll, Operands::None);
+    emit(body, Opcode::MoveScalar, Operands::Ab { a: 0, b: 0 });
     let cmp = emit(body, Opcode::LtI64, Operands::Abc { a: 2, b: 0, c: 1 });
     with_origin(body, Opcode::ReturnUnit, Operands::None);
     assert_eq!(
@@ -1009,7 +1007,7 @@ fn i64_comparison_and_loop_do_not_accept_i32_operands() {
     );
     let body = &mut program.functions[0];
     body.words.truncate(cmp as usize);
-    body.debug.origins.truncate(1);
+    body.debug.origins.clear();
     with_origin(
         body,
         Opcode::ForLoopI64,
@@ -1049,13 +1047,15 @@ fn dead_code_still_requires_known_supported_words() {
             ))
         );
     }
-    program.functions[0].words[1] = CompactOp(0xff);
-    assert_eq!(
-        check(&program),
-        Err(VerifyError::InvalidProduct(
-            "invalid instruction word encoding"
-        ))
-    );
+    for tag in [0x1c, 0xff] {
+        program.functions[0].words[1] = CompactOp(tag);
+        assert_eq!(
+            check(&program),
+            Err(VerifyError::InvalidProduct(
+                "invalid instruction word encoding"
+            ))
+        );
+    }
 }
 
 #[test]

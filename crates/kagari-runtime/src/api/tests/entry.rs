@@ -1,4 +1,5 @@
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "cancellation")]
 use kagari_bytecode::word::Opcode;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::binding::result, scalar::BuiltinType, ty::Ty};
@@ -22,7 +23,9 @@ use super::{compile, compile_fixture, stripped};
 
 const SCALAR_URI: &str = "compact-kernel-entry-scalar.kgr";
 const SCALAR: &str = include_str!("../../../tests/fixtures/compact-kernel-entry-scalar.kgr");
+#[cfg(feature = "cancellation")]
 const LOOP_URI: &str = "compact-kernel-entry-loop.kgr";
+#[cfg(feature = "cancellation")]
 const LOOP: &str = include_str!("../../../tests/fixtures/compact-kernel-entry-loop.kgr");
 const RESULT_URI: &str = "compact-kernel-entry-result.kgr";
 const RESULT: &str = include_str!("../../../tests/fixtures/compact-kernel-entry-result.kgr");
@@ -111,6 +114,7 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
     assert_eq!(runtime.run_entry(&cancel).unwrap().scalar::<i32>(), Some(4));
 }
 
+#[cfg(feature = "cancellation")]
 #[test]
 fn running_entry_observes_local_or_forwarded_cancellation_and_owner_drop() {
     let cancel = CancellationToken::default();

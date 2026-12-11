@@ -19,7 +19,7 @@ use Opcode::{
     HostSetFieldRef, HostSetFieldScalar, Jump, JumpBack, JumpBackLong, JumpIfFalse,
     JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst, LoadConstWide, LoadImmI,
     LtI32, LtI64, MakeFuture, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32,
-    MulI32Imm, Poll, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Switch, Trap,
+    MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Switch, Trap,
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_exec::{
@@ -658,7 +658,6 @@ impl Checker<'_, '_> {
                 control = Control::Stop;
                 origin = true;
             }
-            (Poll, Operands::None) => origin = true,
             (Trap, Operands::None) => {
                 control = Control::Stop;
                 origin = true;
@@ -669,7 +668,7 @@ impl Checker<'_, '_> {
                 ));
             }
         }
-        // Even a conditional back edge may park, so every arrival must be clean.
+        // A taken back edge can collect or cancel, so every arrival must be clean.
         if matches!(control, Control::BackEdge { .. }) {
             effect.window = Window::Clean("dirty outgoing window at back edge");
         }

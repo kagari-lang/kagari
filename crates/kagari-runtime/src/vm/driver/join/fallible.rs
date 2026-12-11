@@ -4,9 +4,9 @@ use kagari_bytecode::program::SlotBank;
 use kagari_types::ty::Ty;
 
 use crate::{
-    heap::{GcHeap, GcSlot},
+    heap::{GcError, GcHeap, GcSlot},
     task::pair::{PairPlan, result_parameters},
-    vm::{Fault, TypedRoot, Value},
+    vm::{Fault, TypedRoot, Value, poll_heap},
 };
 
 // Independent verification fixes Core Result's two ordinals and substituted
@@ -76,6 +76,14 @@ impl TryJoin {
                 _ => return Err(Fault::InvalidAggregateLayout),
             }
         }
+        let upcoming = heap
+            .upcoming_tail_bytes(ref_count, scalar_count)?
+            .checked_add(heap.upcoming_tail_bytes(1, 0)?)
+            .ok_or(GcError::LayoutOverflow)?;
+        // SAFETY: this scheduler publication has no running banks. Both input
+        // Results and all other suspended values have registered roots. Admit
+        // the exact two-object batch, then publish without an intervening GC.
+        unsafe { poll_heap(heap, &[], upcoming) }?;
         // SAFETY: the rooted input Results already admitted these payloads to
         // enum storage; adding a transparent tuple preserves that constraint.
         // Both bounded allocations and rooting run without a safepoint.

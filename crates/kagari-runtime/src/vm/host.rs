@@ -13,7 +13,8 @@ use crate::{
 };
 
 use super::{
-    Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm, poll_heap,
+    Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm,
+    check_execution_cancel, poll_heap,
     scratch::{Loan, Scratch},
 };
 
@@ -125,6 +126,10 @@ impl Vm {
 }
 
 fn root_proxy(heap: &mut GcHeap, handle: HostHandle, expected: &Ty) -> Result<TypedRoot, Fault> {
+    let upcoming = heap.upcoming_host_handle_bytes();
+    // SAFETY: this exclusive actor entry has no active banks. Arguments and
+    // suspended tasks retain registered roots; the capability is Rust-owned.
+    unsafe { poll_heap(heap, &[], upcoming) }?;
     let slot = heap.alloc_host_handle(handle)?;
     // SAFETY: the fresh proxy is live and no safepoint has occurred.
     let root = unsafe { heap.root(slot) }?;
@@ -153,7 +158,7 @@ fn snapshot_ref(
                     .map_err(|_| Fault::AllocationFailure)?;
                 let mut offset = 0;
                 while offset < source.len() {
-                    cancel.check().map_err(|_| Fault::Cancelled)?;
+                    check_execution_cancel(cancel)?;
                     let end = source.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
                     text.push_str(&source[offset..end]);
                     offset = end;
@@ -172,6 +177,14 @@ fn write_fault(error: HostFault) -> Fault {
 }
 
 impl Execution<'_> {
+    pub(super) fn alloc_host_proxy(&mut self, handle: HostHandle) -> Result<GcSlot, Fault> {
+        let upcoming = self.heap.upcoming_host_handle_bytes();
+        // SAFETY: all live managed inputs are in the active banks or registered
+        // roots. The validated capability does not borrow the managed heap.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        Ok(self.heap.alloc_host_handle(handle)?)
+    }
+
     pub(super) fn host_field(
         &mut self,
         frame: CallFrame,
@@ -180,7 +193,7 @@ impl Execution<'_> {
         value: u32,
         field: u32,
     ) -> Result<(), Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         let ref_base = frame.ref_base as usize;
         let slot = self.scratch.refs[ref_base + receiver as usize];
         // SAFETY: the exact, initialized receiver is rooted in its frame.
@@ -194,7 +207,7 @@ impl Execution<'_> {
         match op {
             Opcode::HostGetFieldScalar => {
                 let bits = access.get_scalar(handle, field)?;
-                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                self.check_cancel()?;
                 self.scratch.scalars[frame.scalar_base as usize + value as usize] = bits;
             }
             Opcode::HostSetFieldScalar => {
@@ -205,12 +218,12 @@ impl Execution<'_> {
             }
             Opcode::HostGetFieldRef => {
                 let result = access.get_ref(handle, field)?;
-                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                self.check_cancel()?;
                 let slot = match result {
                     HostRefValue::String(text) => self.materialize_host_string(&text)?,
-                    HostRefValue::Handle(handle) => self.heap.alloc_host_handle(handle)?,
+                    HostRefValue::Handle(handle) => self.alloc_host_proxy(handle)?,
                 };
-                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                self.check_cancel()?;
                 // No safepoint occurs between allocation and publication.
                 self.scratch.refs[ref_base + value as usize] = slot;
             }
@@ -232,7 +245,7 @@ impl Execution<'_> {
         let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: all live managed operands are in the active banks; the
             // returned String and its pending builder are both Rust-owned.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
         })
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
@@ -240,7 +253,7 @@ impl Execution<'_> {
         })?;
         let mut offset = 0;
         while offset < text.len() {
-            self.poll()?;
+            self.check_cancel()?;
             let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
             builder.push(&text[offset..end]);
             offset = end;
@@ -273,7 +286,7 @@ impl Execution<'_> {
             .map_err(|_| Fault::AllocationFailure)?;
         work.extend_from_slice(roots);
         while let Some(slot) = work.pop() {
-            self.cancel.check().map_err(|_| Fault::Cancelled)?;
+            self.check_cancel()?;
             if slot.is_null() || seen.contains(&slot) {
                 continue;
             }
@@ -334,7 +347,7 @@ impl Execution<'_> {
         pending: &mut Vec<&'a [GcSlot]>,
         seen: &mut HashSet<GcSlot>,
     ) -> Result<(), Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         // SAFETY: callers supply rooted operands. Following immutable tuple
         // fields does not collect, reenter, or inspect opaque object payloads.
         if unsafe { self.heap.host_handle(slot) }.is_some() {

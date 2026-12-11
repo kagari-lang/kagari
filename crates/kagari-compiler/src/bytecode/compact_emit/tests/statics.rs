@@ -164,9 +164,16 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
         },
     )
     .unwrap();
-    assert_eq!(code[0].opcode, Opcode::Poll);
-    assert_eq!(load.start_pc, code[0].next_pc);
-    body.words[..load.start_pc].copy_from_slice(stage.as_words());
+    assert_eq!(load.start_pc, 0);
+    let prefix = stage.as_words();
+    body.words.splice(..0, prefix.iter().copied());
+    for origin in &mut body.debug.origins {
+        origin.pc += prefix.len() as u32;
+    }
+    for local in &mut body.debug.locals {
+        local.pcs.start += prefix.len() as u32;
+        local.pcs.end += prefix.len() as u32;
+    }
     assert_eq!(
         admission_error(dirty_window),
         VerifyError::InvalidProduct("dirty outgoing window at static access")

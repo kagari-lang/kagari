@@ -39,6 +39,14 @@ It removes transfer slicing and its public budget API while retaining cancellati
 real Await continuations, cleanup and current-call reload selection. Scheduled
 synchronous JIT and a new explicit `yield_now` API remain separate, unactivated work.
 
+On 2026-12-11 the user authorized **IP15: allocation-driven GC and opt-in
+execution cancellation**. Keep the unlimited-quota zero-estimate fast path;
+collect only at rooted managed allocation/backing-growth boundaries. Remove the
+entry Poll opcode and Return polling. Default trusted execution has no automatic
+loop/call cancellation checks; the `cancellation` feature opts in. Compilation,
+task lifecycle and explicit provider token checks remain separate. JIT/AOT return
+PC publication and one AOT cancellation-mode bit are part of the same finite cut.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating
@@ -565,6 +573,61 @@ mismatches on `host/overview` and `host/ownership`, and removed source links
 `crates/kagari/src/runtime.rs` on `host/reload`. These are outside the Playground
 change and were not modified. A passing Playground run is not a passing whole-site
 content check. Full site acceptance remains with its existing documentation owner.
+
+### IP15 — Allocation-driven GC and opt-in cancellation (in progress)
+
+**Scope and invariants:** preserve `upcoming_tail_bytes() == 0` for unlimited
+quota, but call the allocation GC check even for that zero estimate. Fill missing
+allocation checks for proxy, Future, Task, park, join and Native wrappers while
+all input/intermediate roots are live. Bottom-level allocators and root
+registration still never collect. Non-allocating loops, calls, copies and returns
+must not query heap pressure or run GC. `poll_heap` takes no cancellation token.
+Interpreter interface boxing uses the live operand bank; only a Native temporary
+needs a scoped root. Allocation batches that publish atomically admit their
+combined peak before allocating, without GC between unrooted outputs.
+
+Retire `Opcode::Poll` without renumbering other opcodes. Default execution omits
+automatic cancellation checks; an opt-in Cargo feature forwards one shared Exec
+policy to Runtime and code generators. Do not disable `CancellationToken` itself,
+compilation cancellation, queued/waiting retirement, sticky reentry failures,
+Host borrowing, object validation or allocation limits. Return is no longer a
+cancellation checkpoint. Native code publishes the actual return PC directly in
+its invocation context, including reference returns. AOT manifests carry one
+`cancellation: bool` checked before DLL loading; preserve version identifiers and
+invalidate obsolete products instead of introducing compatibility readers or a
+new build-fingerprint framework.
+
+**Validation plan:** regenerate Core then Std because old images contain Poll;
+exercise small, distinct allocation/GC-root and native return scenarios. Verify
+both default and opt-in cancellation execution using isolated consumers to avoid
+Cargo feature unification by the Web dependency. Web explicitly enables
+cancellation for source and artifact-only modes. Native lowering checks must
+prove default loop/return code has no cancellation helper calls and both modes
+preserve exact fault/result PCs. AOT rejects mode mismatches before loading.
+Run focused tests plus workspace Clippy, structure, formatting and diff checks;
+full workspace and exhaustive backend/platform matrices remain CI-only. No
+speedup is claimed without a separate matched measurement.
+
+**Local evidence (Windows, x86-64):** implementation and Core/Std regeneration
+are in the worktree. The selected checks below passed; no phase-owned build or
+focused test failure is carried. In the fused loop witness the `counted` source
+exit still executes a separate `JumpBack` due to block layout; the single-iteration
+`rotated_literal` route reaches Return without another cancellation checkpoint.
+The shuffle witness uses `Task::cancel()` after admission and distinguishes both
+policies by committed swaps/RNG state, not by whether success is published.
+
+| Boundary | Commands and result |
+| --- | --- |
+| Runtime GC/Host/cancellation/parking | `cargo test -p kagari-runtime [--features cancellation] --lib --no-fail-fast -- vm::tests::control vm::native vm::driver::tests api::tests::watchdog api::tests::entry vm::tests::async_execution vm::tests::host vm::strings::tests heap::` (126 default-off; 140 opt-in with `vm::tests::jit` also selected). After the interface root refinement, both modes passed 22 focused cases (`vm::tests::interfaces vm::tests::control cancelled_reference_entry_obeys_execution_policy index_scratch_checks_budget index_scratch_admission`). The final storage-only rerun (`heap::index_scratch heap::storage::native::lanes`) passed 14 in each mode. |
+| Compiler and wire verification | `cargo test -p kagari-compiler --lib --no-fail-fast -- impossible_and_empty_entries real_induction_tail loop_poll_origin source_match_and_compare` (4; the origin fixture now includes `core::ops`'s `core::iter` dependency); `cargo test -p kagari-bytecode --lib --no-fail-fast -- verify::tests word::tests::rejection` (42). `cargo run -p kagari --example generate_standard_image -- --check` and `kg fmt --check --newline lf crates/kagari-compiler/tests/fixtures/compact-entry.kgr` passed. |
+| Generated native code and source-free admission | `cargo test -p kagari-codegen-cranelift [--features cancellation] --lib --no-fail-fast -- jit::compact::tests` (10 each); `uv run --locked python scripts/check_features.py --jit-only` (both standalone JIT consumers and both Web production feature graphs). SDK `compact_jit` and `async_facade` samples cover Host reentry, retained code, a cold static and parked siblings. |
+| AOT | The SDK `callee_metadata_is_rejected` test with `aot-load` passed in both modes; opposite manifest bits reject before DLL loading. `uv run --locked python scripts/check_aot.py` executed a source-free Windows bundle with two actual AOT frames and verified overflow diagnostic parity. |
+| Std and Web | Std JSON/constructor/sort/shuffle cancellation samples passed in both modes, and the default warmed scalar/array-read allocation witness passed. `node site/scripts/wasm-products.mjs` rebuilt both WASM modes; `node site/scripts/wasm-worker.mjs --case wasm-infinite-stop-reset-recovery` passed on Chrome 158. This validates Worker replacement, not same-Worker preemption. |
+| Quality gates | Repository structure, Rust formatting, workspace all-target Clippy, and `git diff --check` passed. The feature-check script's three Python unit tests also passed. |
+
+Full workspace tests and exhaustive feature, browser and platform coverage remain
+CI-only. No paired performance measurement was taken for this cut; do not infer a
+speedup from removed checks or instruction count alone.
 
 ## Verification and performance acceptance
 

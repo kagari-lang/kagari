@@ -22,7 +22,7 @@ impl Execution<'_> {
         source: u32,
         input: HashInput,
     ) -> Result<(), Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         let hash = match input {
             HashInput::Scalar(ty) => {
                 let bits = self.scratch.scalars[frame.scalar_base as usize + source as usize];
@@ -41,7 +41,7 @@ impl Execution<'_> {
                 self.hash_tuple(tuple, self.body(frame).hash_plan(source))?
             }
         };
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         self.scratch.scalars[frame.scalar_base as usize + dst as usize] = hash;
         Ok(())
     }
@@ -51,7 +51,7 @@ impl Execution<'_> {
         let mut hasher = structural(plan.0.len());
         for (position, atom) in plan.0.iter().enumerate() {
             if position.is_multiple_of(1024) {
-                self.cancel.check().map_err(|_| Fault::Cancelled)?;
+                self.check_cancel()?;
             }
             while frames.last().is_some_and(|frame| frame.end == position) {
                 frames.pop();

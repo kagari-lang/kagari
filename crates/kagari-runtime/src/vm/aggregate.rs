@@ -208,7 +208,7 @@ impl Vm {
             Returned::Ref(slot) if SlotBank::for_value(ty) == SlotBank::Ref => {
                 self.with_execution([0, 0], cancel, |execution| {
                     execution.check_parkable(slice::from_ref(&slot), false)?;
-                    execution.cancel.check().map_err(|_| Fault::Cancelled)?;
+                    execution.check_cancel()?;
                     // SAFETY: retention checking cannot collect or run script.
                     let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
                     Ok(Value::Ref(TypedRoot {
@@ -261,7 +261,7 @@ impl Execution<'_> {
     pub(super) fn poll_tail(&mut self, [refs, scalars]: [usize; 2]) -> Result<(), Fault> {
         let upcoming = self.heap.upcoming_tail_bytes(refs, scalars)?;
         // SAFETY: the entire outgoing window is still rooted until publication.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming) }
+        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }
     }
 
     pub(super) fn allocate_tail(
@@ -401,7 +401,7 @@ impl Execution<'_> {
         if let Returned::Ref(slot) = value {
             self.check_parkable(slice::from_ref(&slot), false)?;
         }
-        self.cancel.check().map_err(|_| Fault::Cancelled)
+        self.check_cancel()
     }
 
     // Both operands must be live, and offset must name the exact mutable field

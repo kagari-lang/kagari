@@ -28,6 +28,7 @@ use kagari_base::{
 };
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
@@ -478,26 +479,28 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
             );
             assert_eq!(effects.lock().unwrap().len(), iteration);
 
-            let task = actor.submit(forever, (), &cancel).unwrap();
-            let target = task.debug_target();
-            let mut steps = 0;
-            assert_eq!(
-                actor
-                    .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
-                        assert!(point.is_for(target));
-                        steps += 1;
-                        if steps == 20 {
-                            task.cancel();
-                        }
-                    })
-                    .unwrap(),
-                DriveStatus::Idle
-            );
-            assert!(steps >= 20, "cancellation must reach the running loop");
-            assert_eq!(
-                task.outcome().unwrap().result().unwrap_err().kind(),
-                RuntimeErrorKind::Cancelled
-            );
+            if EXECUTION_CANCELLATION {
+                let task = actor.submit(forever, (), &cancel).unwrap();
+                let target = task.debug_target();
+                let mut steps = 0;
+                assert_eq!(
+                    actor
+                        .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
+                            assert!(point.is_for(target));
+                            steps += 1;
+                            if steps == 20 {
+                                task.cancel();
+                            }
+                        })
+                        .unwrap(),
+                    DriveStatus::Idle
+                );
+                assert!(steps >= 20, "cancellation must reach the running loop");
+                assert_eq!(
+                    task.outcome().unwrap().result().unwrap_err().kind(),
+                    RuntimeErrorKind::Cancelled
+                );
+            }
             assert_eq!(actor.call(healthy, (), &cancel).unwrap(), 42);
         }
         assert!(

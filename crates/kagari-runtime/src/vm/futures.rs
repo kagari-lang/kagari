@@ -120,6 +120,10 @@ impl Vm {
             arguments: vec![pending.result().clone()],
             associated_types: Default::default(),
         });
+        let upcoming = self.heap.upcoming_future_bytes(0, 0)?;
+        // SAFETY: this exclusive actor entry has no running banks; suspended
+        // tasks, statics and externally visible values have registered roots.
+        unsafe { poll_heap(&mut self.heap, &[], upcoming) }?;
         let slot = self.heap.alloc_pending_future(pending)?;
         // SAFETY: the allocation is fresh and no safepoint has intervened.
         let root = unsafe { self.heap.root(slot) }?;
@@ -135,12 +139,15 @@ impl Execution<'_> {
         bases: [u32; 2],
         target: BodyIndex,
     ) -> Result<(), Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         let lease = self.frame_lease(frame).clone();
         let body = lease.body(target).expect("linked Future body");
         let r = frame.ref_base as usize + bases[0] as usize;
         let s = frame.scalar_base as usize + bases[1] as usize;
         let [ref_count, scalar_count] = future_input_counts(body);
+        let upcoming = self.heap.upcoming_future_bytes(ref_count, scalar_count)?;
+        // SAFETY: the capture window and all active frame edges remain in Scratch.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
         let refs = &self.scratch.refs[r..r + ref_count];
         let scalars = &self.scratch.scalars[s..s + scalar_count];
         self.check_parkable(refs, false)?;
@@ -152,12 +159,12 @@ impl Execution<'_> {
 
     pub(super) fn enter_future(&mut self, slot: GcSlot) -> Result<(), Fault> {
         debug_assert!(self.scratch.frames.is_empty());
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         // SAFETY: scheduler admission retained and reserved a same-actor Future.
         let (lease, target) =
             unsafe { self.heap.queued_script_future(slot) }.ok_or(Fault::FutureClaimed)?;
         self.call_future(None, slot, lease, target, ResultSlot::Unit)?;
-        self.poll()
+        self.check_cancel()
     }
 
     pub(super) fn await_value(
@@ -166,7 +173,7 @@ impl Execution<'_> {
         operand: u32,
         result: ResultSlot,
     ) -> Result<Await, Fault> {
-        self.poll()?;
+        self.check_cancel()?;
         if self.in_static_initializer() {
             return Err(Fault::SuspensionUnavailable);
         }
@@ -239,7 +246,7 @@ impl Execution<'_> {
             ReturnTo::Caller(result),
             self.limits,
         )?;
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         call.enter(self.scratch);
         // SAFETY: the leased body and both capture banks now belong to Scratch.
         unsafe { self.heap.claim_script_future(slot) };
@@ -247,7 +254,7 @@ impl Execution<'_> {
     }
 
     pub(super) fn resume_await(&mut self, pending: &PendingAwait) -> Result<(), Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         let frame = *self.scratch.frames.last().expect("awaiting frame");
         match &pending.kind {
             WaitKind::External(external) => {
@@ -282,7 +289,7 @@ impl Execution<'_> {
         result: ResultSlot,
         outcome: TaskResult,
     ) -> Result<(), Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         match (result, outcome) {
             (ResultSlot::Unit, TaskResult::Unit) => {}
             (ResultSlot::Scalar(dst), TaskResult::Scalar(bits)) => {
@@ -307,7 +314,7 @@ impl Execution<'_> {
         result: ResultSlot,
         outcome: PendingOutcome,
     ) -> Result<(), Fault> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         match (result, outcome) {
             (_, PendingOutcome::Cancelled) => return Err(Fault::Cancelled),
             (_, PendingOutcome::HostFailure(error)) => {
@@ -332,7 +339,7 @@ impl Execution<'_> {
         let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: the running (possibly just restored) banks hold all live
             // frame edges. The Rust text and builder do not borrow the heap.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, self.cancel, upcoming_bytes) }
+            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
         })
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
@@ -340,12 +347,12 @@ impl Execution<'_> {
         })?;
         let mut offset = 0;
         while offset < text.len() {
-            self.poll()?;
+            self.check_cancel()?;
             let end = text.floor_char_boundary(offset.saturating_add(STRING_COPY_BYTES));
             builder.push(&text[offset..end]);
             offset = end;
         }
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         Ok(self.heap.finish_string(builder)?)
     }
 }

@@ -492,7 +492,11 @@ mod source {
             );
             assert_eq!(&SCALARS[span.start as usize..span.end as usize], text);
         }
-        assert_eq!(instructions[0].opcode, Opcode::Poll);
+        assert!(matches!(
+            instructions[0].opcode,
+            Opcode::LoadConst | Opcode::LoadImmI
+        ));
+        assert_eq!(instructions[0].start_pc, 0);
         assert!(
             matches!(main.debug.origins.first(), Some(entry) if entry.pc == 0 && matches!(entry.origin, Origin::Source { .. }))
         );
@@ -875,13 +879,21 @@ fn relaxation_promotes_cascading_wide_branch_and_keeps_prefix_origin() {
     asm.transfer(near, Some(300), origin);
     asm.transfer(far, None, Span::default());
     for _ in 0..32764 {
-        asm.op(Opcode::Poll, Operands::None, Span::default())
-            .unwrap();
+        asm.op(
+            Opcode::LoadImmI,
+            Operands::Imm { dst: 0, imm: 0 },
+            Span::default(),
+        )
+        .unwrap();
     }
     asm.bind(near);
     for _ in 0..3 {
-        asm.op(Opcode::Poll, Operands::None, Span::default())
-            .unwrap();
+        asm.op(
+            Opcode::LoadImmI,
+            Operands::Imm { dst: 0, imm: 0 },
+            Span::default(),
+        )
+        .unwrap();
     }
     asm.bind(far);
     asm.transfer(head, None, Span::default());
@@ -906,7 +918,7 @@ fn relaxation_promotes_cascading_wide_branch_and_keeps_prefix_origin() {
             offset: 32769
         }
     );
-    assert_eq!(decode_at(&words, 32769).unwrap().opcode, Opcode::Poll);
+    assert_eq!(decode_at(&words, 32769).unwrap().opcode, Opcode::LoadImmI);
     assert_eq!(jump.opcode, Opcode::JumpLong);
     assert_eq!(jump.operands, Operands::Jump { offset: 32769 });
     let back = decode_at(&words, 32772).unwrap();

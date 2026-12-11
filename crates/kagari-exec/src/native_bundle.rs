@@ -1,7 +1,10 @@
 //! Address-free metadata for a baseline Windows x64 Compact native image.
 
 use crate::{
-    abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    },
     decode_limits,
 };
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -47,6 +50,8 @@ pub struct NativeBundleManifest {
     pub helper_abi: String,
     #[serde(deserialize_with = "contract_string")]
     pub target: String,
+    /// Execution cancellation policy of the native-code producer.
+    pub cancellation: bool,
     pub bytecode_digest: [u8; 32],
     pub image_digest: [u8; 32],
     #[serde(deserialize_with = "decode_limits::functions")]
@@ -64,6 +69,7 @@ impl NativeBundleManifest {
             runtime_abi: KAGARI_RUNTIME_ABI_VERSION.into(),
             helper_abi: KAGARI_RUNTIME_HELPER_ABI_VERSION.into(),
             target: TARGET.into(),
+            cancellation: EXECUTION_CANCELLATION,
             bytecode_digest,
             image_digest: [0; 32],
             bodies,

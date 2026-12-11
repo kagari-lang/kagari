@@ -63,11 +63,24 @@ address is persisted in the bundle, and no code is selected merely because a
 replacement reuses a body index. The SDK does not compile on load or prepare a
 JIT successor for an AOT installation.
 
+## Execution policy and return handoff
+
+AOT shares the [native ABI](jit.md#runtime-abi-and-safepoints), including direct
+publication of the actual Return word PC and Runtime validation before reading a
+rooted reference result. It also shares the [execution policy](execution.md):
+allocation-driven collection and default-off cooperative `cancellation`.
+The bytecode is mode neutral; the generated DLL is not.
+
 ## Bundle and trust contract
 
 A bundle contains `program.kbc`, `program.dll` and `native.kgm`. The manifest has
 format/build and runtime/helper ABI identifiers, the fixed target, BLAKE3
-hashes of the exact bytecode and DLL, and a strictly ordered sparse body table.
+hashes of the exact bytecode and DLL, a `cancellation: bool`, and a strictly
+ordered sparse body table. This single policy field records the producer's
+effective `EXECUTION_CANCELLATION` value. The loader must match it against its own
+effective value and reject a mismatch before opening the DLL, even if its hashes
+and other metadata are valid. See the [manifest owner](../../crates/kagari-exec/src/native_bundle.rs)
+and [pre-load policy check](../../crates/kagari/src/aot/compact.rs).
 Each record names a program-wide function slot, owning module, entry word PC,
 reported machine stack bound and emitted text size. Export names are derived
 from the function slots (`kagari_compact_<function>`). The loader bounds reads
@@ -92,8 +105,9 @@ The SDK loader and producer check the format, ABI and build fingerprint. The
 fingerprint hashes normalized sources, Cargo manifests and the workspace
 lockfile that define the executable/compiler/runtime/SDK contract. Ordinary
 changes invalidate disposable development bundles rather than requiring an ABI
-identifier bump. Building the AOT SDK currently needs the workspace checkout
-for those hash inputs. Loader-only builds do not compile or link the compiler
+identifier bump. Old Poll-bearing images and native products must be regenerated,
+not accepted as legacy inputs. Building the AOT SDK currently needs the workspace
+checkout for the fingerprint inputs. Loader-only builds do not compile or link the compiler
 crates; deployed binaries need no checkout. Registry publication will require
 an explicit packaged fingerprint contract.
 

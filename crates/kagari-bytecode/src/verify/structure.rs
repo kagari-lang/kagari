@@ -66,8 +66,7 @@ pub(super) fn verify_function<'a>(
     if function.signature.params.iter().any(Ty::is_never) {
         let entry = decoded.partition_point(|instruction| instruction.start_pc < entry_pc);
         require(
-            matches!(&decoded[entry..], [poll, trap]
-                if poll.opcode == Opcode::Poll && trap.opcode == Opcode::Trap),
+            matches!(&decoded[entry..], [trap] if trap.opcode == Opcode::Trap),
             "uninhabited entry must trap without a body",
         )?;
     }

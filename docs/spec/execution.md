@@ -18,18 +18,87 @@ its roots, frame suffix and any scoped borrow. See
 [failure semantics](failure-semantics.md#modification-guarantees).
 
 Operations preserve exact numeric width, checked overflow and release behavior.
-The interpreter checks cancellation cooperatively at loop polls, calls and
-checkpoints of long Native operations. The actor watchdog, heap pressure and
-call/scratch depth limits have distinct failures. Operations do not charge a
-logical instruction or mutation tariff. Cancellation across a callback or resumed
-continuation releases only the owned execution and borrow scope.
+The actor watchdog, heap pressure and call/scratch depth limits have distinct
+failures. Operations do not charge a logical instruction or mutation tariff.
+Cancellation across a callback or resumed continuation releases only the owned
+execution and borrow scope.
+
+### Allocation-driven collection
+
+Runtime checks GC pressure only before managed allocation or backing growth, with
+all live inputs, intermediates and execution edges rooted and conflicting payload
+loans ended. The allocation owner establishes this boundary; low-level allocators
+and root registration never collect. The same rule covers VM aggregates, Host
+proxies, Futures, Tasks, parked state, structured composition and Native wrappers
+and backing storage. Copying or registering an existing reference is not a GC
+checkpoint. Loops, calls and `Return*` do not query heap pressure or collect by
+themselves; an allocation performed by a callee still uses its allocation boundary.
+
+Unlimited heap quota preserves the `upcoming_tail_bytes() == 0` fast path. Zero is
+an admission estimate, not permission to skip pacing: the allocation boundary
+still calls `collection_due_for(0)`. Bounded quotas retain checked allocation and
+peak backing-growth admission. See the [heap pressure check](../../crates/kagari-runtime/src/vm.rs)
+and [heap accounting](../../crates/kagari-runtime/src/heap.rs).
+
+For example, if an allocation creates an object that becomes unreachable before a
+pure arithmetic loop, the loop and its eventual return do not trigger collection.
+Garbage left after the last allocation may remain until a later allocating
+boundary actually collects, or until heap destruction. Native finalizers have no
+prompt-execution guarantee during pure computation; cancellation checkpoints do
+not provide one either.
+
+### Opt-in execution cancellation
+
+The sole effective Cargo execution policy is `kagari-exec`'s
+[`abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs).
+The `cancellation` feature is off by default and is forwarded through the SDK,
+Runtime, compiler, Std and codegen crates to that shared policy. With it enabled,
+VM calls, taken backward bytecode transfers and bounded chunks of long Native
+operations check cancellation cooperatively, independently of GC and allocation
+checks. The fused loop instruction checks only on a taken edge. A separate
+`JumpBack` to a lower word PC is still a check, even if compiler block layout
+makes it part of a source-level loop exit. Without the feature, a running script
+is not guaranteed to observe cancellation or an armed watchdog. Neither mode supplies a
+hard deadline or forced preemption of a Native callback.
+
+This policy does not disable `kagari-base::CancellationToken`. Compilation and
+explicit provider token checks remain active, as do Host ingress/lifecycle checks,
+queued/waiting cancellation and retirement, scope retirement and terminal result
+arbitration. An observed nested execution failure remains sticky even when a
+provider returns success. Host borrowing, owner/generation validation, roots and
+heap/call/scratch/native-stack limits remain enforced in both modes. Host ingress
+or lifecycle code may therefore reject cancelled work even in a default-off build;
+this is not a guarantee that active pure computation can be interrupted.
+
+`Opcode::Poll` is permanently retired; its tag is not reused and other opcodes
+are not renumbered. Verified bytecode is cancellation-mode neutral: both modes use
+the same call/back-edge operations, not different Poll-bearing products.
+`Return*` has no automatic cancellation or GC check. Lifecycle arbitration before
+terminal publication is separate from executing Return and can still reject an
+otherwise successful result.
+
+Cargo features are additive. Any dependency enabling `cancellation` enables the
+shared policy for that resolved Exec instance; a consumer cannot turn it off with
+its own `--no-default-features`. Verify default-off behavior and generated-code
+absence of automatic checks with an independent consumer outside workspace/dev
+feature unification. A workspace `--all-targets` build is not evidence of a
+zero-check default path.
+
+The [Web manifest](../../crates/kagari-web/Cargo.toml) explicitly enables
+`cancellation` on Runtime and Std in both source and artifact-only products, and
+on the SDK when present. This does not let a message on the same Worker preempt an
+infinite loop: that Worker cannot process the message while executing it.
+Playground Stop/Reset still terminate and replace the Worker.
+
+[IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+is the single implementation and validation owner for this contract.
 
 ### Scalar self-tail replacement
 
 The implementation can reuse the current frame for a verified self-tail call.
 Replacement preserves the identity and argument evaluation, publishes the
 outgoing values in the required order, and observes the call boundary's
-cancellation and code selection rules. Other live code owners, roots and parked
+feature-controlled cancellation and code selection rules. Other live code owners, roots and parked
 activations keep their exact contexts.
 
 ### Semantic origins
@@ -74,13 +143,16 @@ completion, failure or an unfinished Future await. Ordinary calls, loop back
 edges and already-ready awaits do not yield or snapshot the stack. There is no
 transfer budget or budgeted drive API, and no automatic CPU fairness between
 tasks or structured branches. A nonterminating ready task can keep a drive from
-returning; hosts use the cancellation token or an armed watchdog from another
-execution agent when interruption is required.
+returning. With `cancellation` enabled, another execution agent can request
+cooperative interruption through the token or an armed watchdog; default-off
+active execution has no such guarantee. Hosts needing a hard stop must use an
+external isolation boundary.
 
 A detached completion producer can publish a value or failure and wake a waiting
 driver. The producer's completion state does not itself run script or mutate
-actor-owned objects. Cancellation/GC checks remain at their execution checkpoints;
-removing scheduling slices does not remove these checks.
+actor-owned objects. Automatic cancellation follows the effective Cargo policy;
+GC remains allocation-driven. Neither mechanism creates a scheduling slice, and
+Return is not a checkpoint for either mechanism.
 
 A parked continuation belongs to a real unfinished await and retains only its
 selected executable and live state. The awaited operand remains rooted independently

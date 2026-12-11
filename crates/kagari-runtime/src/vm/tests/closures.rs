@@ -1,7 +1,7 @@
 use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
-use kagari_exec::exec_types::ConcreteFunctionIdentity;
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity};
 
 use crate::code::{LinkError, NamedEntry};
 
@@ -212,7 +212,16 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
             before_instruction: Some(&mut interrupt),
         };
         execution.enter(call_slot, &args).unwrap();
-        let Err(error) = execution.run_loop(&mut FaultOrigin::Instruction) else {
+        let result = execution.run_loop(&mut FaultOrigin::Instruction);
+        if cancelled && !EXECUTION_CANCELLATION {
+            assert!(matches!(result, Ok(Value::Scalar(25))));
+            assert!(cancel.check().is_err());
+            drop(execution);
+            assert!(before.is_some());
+            assert_idle(&scratch);
+            continue;
+        }
+        let Err(error) = result else {
             panic!("dynamic call must not enter")
         };
         assert!(matches!(

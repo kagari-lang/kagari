@@ -13,6 +13,7 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         executable::ExecutableModule,
@@ -340,7 +341,7 @@ fn host_interface_box_retains_only_durable_receivers() {
 }
 
 #[test]
-fn scoped_script_cancelled_in_preparation_keeps_the_prior_host_write() {
+fn scoped_script_preparation_cancellation_obeys_execution_policy() {
     let cancel = CancellationToken::default();
     let authored = AuthoredHost::compile(&cancel);
     let verified = authored.verify(&cancel);
@@ -363,29 +364,36 @@ fn scoped_script_cancelled_in_preparation_keeps_the_prior_host_write() {
     let update = linked.bind_named(&update).unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
     let mut hp = 10_i32;
-    let Err(error) = vm.run_scoped_host(
+    let result = vm.run_scoped_host(
         &schema,
         &mut hp,
         &update,
         &[Argument::Scalar(20), Argument::Scalar(89)],
         &cancel,
-    ) else {
-        panic!("the second Host write must trap before commit");
-    };
-    assert!(matches!(error.fault, Fault::Cancelled));
-    let location = error.location.unwrap();
-    assert_eq!(location.body, linked.image.body_index(slot).unwrap());
-    assert_eq!(
-        linked
-            .image
-            .function(slot)
-            .unwrap()
-            .instruction(location.pc)
-            .opcode,
-        Opcode::HostSetFieldScalar
     );
+    if EXECUTION_CANCELLATION {
+        let Err(error) = result else {
+            panic!("the second Host write must be cancelled before commit");
+        };
+        assert!(matches!(error.fault, Fault::Cancelled));
+        let location = error.location.unwrap();
+        assert_eq!(location.body, linked.image.body_index(slot).unwrap());
+        assert_eq!(
+            linked
+                .image
+                .function(slot)
+                .unwrap()
+                .instruction(location.pc)
+                .opcode,
+            Opcode::HostSetFieldScalar
+        );
+    } else {
+        assert!(matches!(result, Ok(Value::Scalar(89))));
+    }
+    assert!(cancel.check().is_err());
     assert_eq!(*prepared.lock().unwrap(), [(10, 20), (20, 89)]);
-    assert_eq!(hp, 20);
+    let previous = if EXECUTION_CANCELLATION { 20 } else { 89 };
+    assert_eq!(hp, previous);
 
     assert!(matches!(
         vm.run_scoped_host(
@@ -401,7 +409,7 @@ fn scoped_script_cancelled_in_preparation_keeps_the_prior_host_write() {
     assert_eq!(hp, 40);
     assert_eq!(
         *prepared.lock().unwrap(),
-        [(10, 20), (20, 89), (20, 30), (30, 40)]
+        [(10, 20), (20, 89), (previous, 30), (30, 40)]
     );
 }
 

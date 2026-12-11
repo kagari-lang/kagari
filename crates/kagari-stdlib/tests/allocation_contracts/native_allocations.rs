@@ -58,8 +58,8 @@ impl NativeFn for Sum {
         let len = cx.array_len(&values)?;
         let mut total = 0;
         for index in 0..len {
-            if index % 1024 == 0 && cx.cancel().check().is_err() {
-                return Err(NativeFault::Failed("cancelled array reduction"));
+            if index % 1024 == 0 {
+                cx.check_cancel()?;
             }
             total += cx.array_element(&values, index)?.expect("in bounds");
         }

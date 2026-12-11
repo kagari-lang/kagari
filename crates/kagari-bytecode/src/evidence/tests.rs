@@ -11,7 +11,7 @@ use crate::{
     },
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
-    word::{Opcode, Operands, ResultSlot, encode},
+    word::{CompactOp, Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -215,6 +215,29 @@ fn canonical_body_ignores_table_renumbering_and_word_width_but_not_payload() {
     assert_eq!(program.update_evidence.bodies[0].instructions, preserved);
     let bytes = wire::encode(&program, &cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+
+    let mut reserved = program.clone();
+    reserved.functions[0].words[0] = CompactOp(0x1c);
+    let bytes = wire::encode(&reserved, &cancel).unwrap();
+    let mut reserved = wire::decode(&bytes, &cancel).unwrap();
+    assert_eq!(reserved.functions[0].words[0], CompactOp(0x1c));
+    assert_eq!(
+        VerifiedCompactProgram::new(reserved.clone(), &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("invalid instruction word encoding")
+    );
+    let actual = reserved.update_evidence.bodies[0]
+        .actual_instructions
+        .clone();
+    assert_eq!(
+        project_evidence(&mut reserved, &cancel),
+        Err(VerifyError::InvalidProduct(
+            "compact evidence instruction encoding"
+        ))
+    );
+    assert_eq!(
+        reserved.update_evidence.bodies[0].actual_instructions,
+        actual
+    );
 
     program.modules[0].constants.swap(0, 1);
     load_and_branch(&mut program.functions[0], 1, true);

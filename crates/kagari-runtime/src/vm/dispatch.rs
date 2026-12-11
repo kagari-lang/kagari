@@ -7,8 +7,8 @@ use std::sync::Arc;
 use kagari_bytecode::word::Opcode::{
     self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong, JumpIfFalse,
     JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst, LoadConstWide, LoadImmI,
-    LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32, MulI32Imm, Poll,
-    ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
+    LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32, MulI32Imm, ReturnRef,
+    ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
 };
 use kagari_bytecode::word::ResultSlot;
 use kagari_exec::{ids::FunctionRef, numeric_exec::payload::float_binary};
@@ -131,7 +131,7 @@ impl Execution<'_> {
             loop {
                 // Scalar operations and branches keep the cursor in `pc`. It is
                 // published for observation, frame transfer, parking, and
-                // faults; the back-edge GC poll scans the banks without it.
+                // faults; optional back-edge cancellation needs no heap scan.
                 // An observer may reenter, so the record is fetched after it
                 // and no operand is live across its call.
                 if let Some(debug) = &mut debug {
@@ -183,11 +183,9 @@ impl Execution<'_> {
                 // ordinary path leaves no `Result` temporary to drop.
                 macro_rules! poll {
                     ($on_fault:expr) => {
-                        if self.poll_pending() {
-                            if let Err(fault) = self.poll() {
-                                $on_fault;
-                                return Err(fault);
-                            }
+                        if self.cancellation_pending() {
+                            $on_fault;
+                            return Err(Fault::Cancelled);
                         }
                     };
                 }
@@ -462,7 +460,6 @@ impl Execution<'_> {
                     }
                     ReturnUnit | ReturnScalar | ReturnRef => {
                         self.advance(pc);
-                        poll!({});
                         let returned = match op {
                             ReturnUnit => Returned::Unit,
                             ReturnScalar => {
@@ -540,10 +537,7 @@ impl Execution<'_> {
                             }
                         }
                     }
-                    Poll => {
-                        self.advance(pc);
-                        poll!({});
-                    }
+
                     Trap => {
                         self.advance(pc);
                         return Err(Fault::Trap);
@@ -721,7 +715,6 @@ pub(crate) fn supports(opcode: Opcode) -> bool {
             | Opcode::ReturnUnit
             | Opcode::ReturnRef
             | Opcode::ReturnScalar
-            | Opcode::Poll
             | Opcode::Trap
     )
 }

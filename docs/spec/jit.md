@@ -19,25 +19,51 @@ See the [backend contract](codegen-backend.md).
 
 ## Runtime ABI and safepoints
 
-JIT and AOT reuse interpreter ingress, logical frame admission and the entry poll. Generated code
-keeps explicit polls, polls on Compact back edges, and polls at return before
-publishing results. Polls publish their actual word PC even on success so that
-cancellation winning before scheduler result publication reports the return site.
-In a fused `ForLoop`, a checked step commits before the
-branch test; only a taken back edge polls. Step overflow and back-edge poll
-failure retain distinct source origins at the same logical word PC. Numeric
-traps retain the interpreter's fault kind and word PC. At scalar-only sites a
-native caller passes the call-site word PC and a native-stack scalar snapshot.
-For calls in bodies with reference slots or outgoing reference windows, Runtime
-stages both banks in its rooted frame storage. Runtime resolves the target and
-checks the shared logical call windows before committing a child frame. Each
-native entry also checks thread stack headroom independently of VM limits.
+JIT and AOT reuse interpreter ingress and logical frame admission, not an entry
+Poll opcode. `Opcode::Poll` is permanently retired, and verified bytecode remains
+cancellation-mode neutral. Runtime and native producers use only
+[`kagari_exec::abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs)
+as their effective Cargo policy. The default-off `cancellation` feature is
+forwarded through the SDK/Runtime/codegen stack. When enabled, calls and taken
+Compact back edges check cancellation; the native poll helper never checks GC.
+In a fused `ForLoop`, a checked step commits before the branch test; only a taken
+back edge can check cancellation. Step overflow and back-edge cancellation retain
+distinct source origins at the same logical word PC. Numeric traps retain the
+interpreter's fault kind and word PC.
+
+Every invocation has a fixed-layout
+[`JitVmCtx`](../../crates/kagari-exec/src/jit.rs) with `return_pc: usize` initialized
+to `usize::MAX`. Generated `Return*` writes the actual terminal word PC directly
+to `ctx.return_pc` and returns success, without calling a poll or effect helper.
+Runtime consumes that PC only after successful status and after excluding a
+sticky helper failure. It requires a mandatory Return origin identifying a real
+instruction start in the selected body, verifies the return opcode against the
+result bank/type, then reads a reference result from the still-rooted Runtime
+bank. An extension word of a Wide Return is not a valid return PC. Failure status
+never consumes `return_pc` or publishes a result. This records the actual Return
+for later scheduler terminal arbitration without making Return an automatic
+cancellation or GC checkpoint. All context fields, including the poll hook and
+`return_pc`, exist in both feature modes; the feature does not change their layout.
+See [native ingress and return validation](../../crates/kagari-runtime/src/vm/jit.rs)
+and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
+
+At scalar-only call sites a native caller passes the call-site word PC and a
+native-stack scalar snapshot. For calls in bodies with reference slots or
+outgoing reference windows, Runtime stages both banks in its rooted frame
+storage. Runtime resolves the target and checks the shared logical call windows
+before committing a child frame. Each native entry also checks thread stack
+headroom independently of VM limits.
 
 References never travel through the scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. Heap operations reuse Runtime's
 existing helpers with the same roots, Host checks and fault origins; only their
-scalar inputs and outputs cross the native helper boundary. A failure retains
+scalar inputs and outputs cross the native helper boundary. GC checks occur only
+before managed allocation/backing growth with complete roots, including when the
+unlimited-quota estimate is zero (`collection_due_for(0)`). Pure loops, calls,
+copies and returns do not query heap pressure. Garbage from the final allocation
+can survive until a later collecting allocation or heap destruction; pure
+computation does not promise prompt finalization. A failure retains
 the originating frame and word PC. Native providers use the interpreter's
 binding and reentry checks; a terminal nested fault wins over a provider's
 return value. A Rust provider panic resumes unwinding only after control is
@@ -59,6 +85,18 @@ policy. This change does not enable JIT on the browser target or add a new nativ
 image/body locations. It neither pins code nor affects a replacement image or
 another actor. It does not change the link-time `require_jit_entry` policy or
 provide mid-frame debugger inspection.
+
+The default-off policy does not disable tokens, preparation cancellation,
+explicit provider token checks, Host ingress/lifecycle cancellation, queued/waiting
+or scope retirement, sticky failures, borrowing or limits. Active execution without
+the feature need not interrupt; enabled execution is cooperative, not a hard
+deadline. Cargo features are additive: use independent consumers to verify both
+effective modes and default generated code without cancellation helpers; workspace
+`--all-targets` unification cannot establish the default-off path. These policies
+are owned by [execution](execution.md#opt-in-execution-cancellation), with integration
+and validation tracked only in [IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress).
+J07's synchronous scheduler capability, observed-drive exclusion and AOT fallback
+selection above are unchanged.
 
 ## Code lifetime and reload
 

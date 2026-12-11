@@ -11,6 +11,7 @@ mod tests;
 use std::cmp::Ordering;
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use crate::{
     native::binding::{
@@ -272,5 +273,10 @@ impl NativeFn for Replace {
 fn poller(cancel: &CancellationToken) -> impl FnMut() -> Result<(), Fault> + '_ {
     // The borrowed strings live in the outgoing reference bank. Poll only the
     // token here, never a collecting safepoint while a heap string is lent out.
-    || cancel.check().map_err(|_| Fault::Cancelled)
+    || {
+        if EXECUTION_CANCELLATION {
+            cancel.check().map_err(|_| Fault::Cancelled)?;
+        }
+        Ok(())
+    }
 }

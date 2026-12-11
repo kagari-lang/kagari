@@ -68,7 +68,7 @@ impl Execution<'_> {
         receiver: GcSlot,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         // SAFETY: the exact function-typed Native argument is still rooted in
         // the outer outgoing bank. No bank or heap borrow spans the callback.
         let target = match unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)? {
@@ -126,7 +126,7 @@ impl Execution<'_> {
         matches_signature: impl FnOnce(&Signature) -> bool,
         result_slot: Option<usize>,
     ) -> Result<ScopedReturn, ExecutionError> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         // SAFETY: the receiver stays in its caller's live root scope.
         let resolved =
             unsafe { resolve_closure(self.image, self.heap, receiver, matches_signature) }?;
@@ -190,7 +190,7 @@ impl Execution<'_> {
         arguments: EntryArguments<'_>,
         run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
     ) -> Result<R, ExecutionError> {
-        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.check_cancel()?;
         let target = match target {
             ClosureTarget::Named(slot) => Callable::Named(slot),
             ClosureTarget::Exact(body) => Callable::Generated {

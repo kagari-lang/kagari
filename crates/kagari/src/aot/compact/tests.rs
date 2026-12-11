@@ -12,6 +12,7 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     native_bundle::{BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest},
 };
@@ -103,6 +104,19 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         let error = unsafe { super::AotBundle::load(&directory.0, &cancel) }.unwrap_err();
         assert!(error.0.starts_with("open Compact DLL:"), "{error}");
     }
+
+    assert_eq!(manifest.cancellation, EXECUTION_CANCELLATION);
+    manifest.cancellation = !EXECUTION_CANCELLATION;
+    write_manifest(&directory.0, &manifest);
+    let error = verify_deployment(&directory.0, &cancel).unwrap_err();
+    assert_eq!(error.0, "bundle execution cancellation policy mismatch");
+    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    {
+        // SAFETY: a matching digest of an inert image must not reach the loader.
+        let public_error = unsafe { super::AotBundle::load(&directory.0, &cancel) }.unwrap_err();
+        assert_eq!(public_error.0, error.0);
+    }
+    manifest.cancellation = EXECUTION_CANCELLATION;
 
     let callee = manifest
         .bodies

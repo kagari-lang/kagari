@@ -509,6 +509,21 @@ impl GcHeap {
         Ok(self.upcoming_object_bytes(layout))
     }
 
+    pub(super) fn upcoming_host_handle_bytes(&self) -> usize {
+        self.upcoming_object_bytes(HOST_PROXY_LAYOUT)
+    }
+
+    pub(super) fn upcoming_future_bytes(
+        &self,
+        refs: usize,
+        scalars: usize,
+    ) -> Result<usize, GcError> {
+        if self.max_live_bytes == usize::MAX {
+            return Ok(0);
+        }
+        Ok(self.upcoming_object_bytes(ObjectLayout::future(refs, scalars)?.complete()))
+    }
+
     fn upcoming_object_bytes(&self, layout: Layout) -> usize {
         if self.max_live_bytes == usize::MAX {
             return 0;
@@ -623,7 +638,7 @@ impl GcHeap {
         self.roots.resolve(root)
     }
 
-    fn check_quarantine(&self) -> Result<(), GcError> {
+    pub(super) fn check_quarantine(&self) -> Result<(), GcError> {
         if self.quarantined {
             return Err(GcError::NativeFinalizerPanicked);
         }
@@ -701,6 +716,7 @@ impl GcHeap {
         self.next_threshold = self.live_bytes.saturating_add(1);
     }
 
+    #[cfg(test)]
     pub(super) fn collection_due(&self) -> bool {
         self.collection_due_for(0)
     }

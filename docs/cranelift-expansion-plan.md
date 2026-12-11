@@ -175,6 +175,10 @@ semantics contract** with the interpreter:
 
 ### 4.2 `JitVmCtx` & Conservative v1 ABI
 
+This section describes the original J01–J03 rollout. For the current
+allocation-only GC, optional cancellation and direct Return PC handoff, see the
+[JIT ABI contract](spec/jit.md#runtime-abi-and-safepoints).
+
 `JitVmCtx` lives on the stack of `Execution::run_jit` (single-actor,
 non-`Sync`). Shared Runtime ingress owns `J01` admission and the entry poll.
 The context carries one poll hook in `J01`; expand the helper contract when
