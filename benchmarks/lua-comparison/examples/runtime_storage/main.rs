@@ -1,6 +1,7 @@
 //! Compact image sharing and retained-body probes.
 //! The diagnostic build counts allocation requests instead of timing sharing.
 
+mod publication;
 mod reload;
 mod sharing;
 
@@ -62,11 +63,17 @@ fn run() -> Result<(), &'static str> {
             reload::run(check);
             Ok(())
         }
+        Some("--publication") => {
+            if cfg!(feature = "diagnostics") && !check {
+                return Err("build without diagnostics to time publication");
+            }
+            publication::run(&args.collect::<Vec<_>>(), check)
+        }
         None => {
             Err("the original Vec-backed workload is deferred to NC; select --reload or --sharing")
         }
         _ => Err(
-            "expected [--check] --reload or [--check] --sharing RUNTIMES FUNCTIONS shared|fresh bytecode",
+            "expected [--check] --reload, --publication ACTORS WORKERS, or --sharing RUNTIMES FUNCTIONS shared|fresh bytecode",
         ),
     }
 }

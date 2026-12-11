@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     mem,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 #[cfg(test)]
@@ -20,7 +23,10 @@ use crate::{
 use super::{Fault, statics::StaticCells};
 
 /// Execution captures one committed view and never locks at call sites.
-pub(crate) struct SharedProgram(Mutex<Publication>);
+pub(crate) struct SharedProgram {
+    published_epoch: AtomicU64,
+    publication: Mutex<Publication>,
+}
 
 struct Publication {
     current: StagedProgram,
@@ -41,7 +47,7 @@ impl Drop for Introduction {
     fn drop(&mut self) {
         if let Some(shared) = self.retirement_probe.as_ref().and_then(Weak::upgrade) {
             assert!(
-                shared.0.try_lock().is_ok(),
+                shared.publication.try_lock().is_ok(),
                 "retired batch dropped under the publication lock"
             );
         }
@@ -50,15 +56,20 @@ impl Drop for Introduction {
 
 impl SharedProgram {
     pub(crate) fn new(current: StagedProgram) -> Self {
-        Self(Mutex::new(Publication {
-            current,
-            subscribers: BTreeMap::new(),
-            introduced: VecDeque::new(),
-        }))
+        Self {
+            published_epoch: AtomicU64::new(current.image.epoch()),
+            publication: Mutex::new(Publication {
+                current,
+                subscribers: BTreeMap::new(),
+                introduced: VecDeque::new(),
+            }),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Publication> {
-        self.0.lock().expect("compact publication lock poisoned")
+        self.publication
+            .lock()
+            .expect("compact publication lock poisoned")
     }
 
     #[cfg(test)]
@@ -127,6 +138,11 @@ impl SharedProgram {
             state.introduced.push_back(introduction.clone());
         }
         let previous = mem::replace(&mut state.current, candidate);
+        // Publish after committing the image and history, and before another
+        // writer can advance the epoch. Readers with a matching epoch already
+        // own their image and do not access Publication.
+        self.published_epoch
+            .store(state.current.image.epoch(), Ordering::Release);
         drop(state);
         drop(previous);
         Ok(())
@@ -159,6 +175,11 @@ struct Adoption {
 }
 
 impl Subscription {
+    /// Whether the actor can keep its already owned image on entry.
+    pub(super) fn is_current(&self) -> bool {
+        self.shared.published_epoch.load(Ordering::Acquire) == self.epoch
+    }
+
     pub(super) fn advance(
         &mut self,
         active: &Arc<ProgramImage>,
@@ -345,5 +366,20 @@ mod tests {
             Ok(Value::Scalar(31))
         ));
         assert!(Arc::ptr_eq(&vm.active, &c));
+
+        // A new actor can already own the current image without having any
+        // static recipes or roots yet. The matching-epoch path must install
+        // them, and a failed first reservation must be retryable.
+        let mut late = Vm::actor(shared, Limits::default());
+        assert!(late.subscription.as_ref().unwrap().is_current());
+        late.statics.fail_root_reserve = true;
+        assert!(matches!(late.adopt(), Err(Fault::AllocationFailure)));
+        assert_eq!(late.statics.len(), 0);
+        late.statics.fail_root_reserve = false;
+        assert!(matches!(
+            late.run_named(&read, &[], &cancel),
+            Ok(Value::Scalar(31))
+        ));
+        assert!(Arc::ptr_eq(&late.active, &c));
     }
 }

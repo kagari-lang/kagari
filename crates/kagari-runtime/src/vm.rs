@@ -467,12 +467,14 @@ impl Vm {
     }
 
     fn adopt(&mut self) -> Result<(), Fault> {
-        if let Some(subscription) = &mut self.subscription {
-            self.active = subscription.advance(&self.active, &mut self.statics, &mut self.heap)?;
-        } else {
-            self.statics.install_initial(&mut self.heap, &self.active)?;
+        match &mut self.subscription {
+            Some(subscription) if !subscription.is_current() => {
+                self.active =
+                    subscription.advance(&self.active, &mut self.statics, &mut self.heap)?;
+                Ok(())
+            }
+            _ => self.statics.install_initial(&mut self.heap, &self.active),
         }
-        Ok(())
     }
 
     fn run_current(

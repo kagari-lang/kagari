@@ -45,6 +45,83 @@ holds the preceding bytecode steps and arithmetic machine-code attribution.
 improvement before it. Earlier i7 measurements below remain revision-specific
 evidence.
 
+## CP-F1 shared actor publication, Windows x64
+
+The [publication probe](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
+compares `83bd4c89f`'s locked entry with two builds using the same epoch fast
+path and the same workload. In the `RwLock` build, `committed`, `bind_export`
+and adoption capture take shared read guards. Publication, registration,
+adoption commit and retirement take exclusive write guards. There is no lock
+upgrade and no other intentional change from the atomic epoch `Mutex` build.
+The comparison variant is not a runtime feature.
+
+This is a read-mostly entry check, not a new reclamation scheme. The Linux 6.2
+[RCU design](https://docs.kernel.org/6.2/RCU/whatisRCU.html) similarly separates
+read-side access from update and reclamation. Kagari instead already owns
+images with `Arc` and tracks subscriber epochs for pending static recipes. It
+does not use an RCU grace period or dereference atomically published pointers.
+The [Rust atomic ordering contract](https://doc.rust-lang.org/1.100.0/std/sync/atomic/enum.Ordering.html)
+supports the release store of the committed epoch and acquire load on actor
+entry. Rust's [standard reader-writer lock](https://doc.rust-lang.org/1.100.0/std/sync/struct.RwLock.html)
+leaves reader/writer priority to the platform, so lock choice needs data from
+the deployment OS.
+
+Windows 11 x64 10.0.26300, i9-12900K (16 cores, 24 logical processors), rustc
+1.100.0 (`0ef1bc386`, `x86_64-pc-windows-msvc`, LLVM 23.1.5), ordinary workspace
+release profile with default build parallelism and a warmed executable run.
+Timings exclude Cargo, compilation and linking, candidate preparation and
+actor startup. Only the Compact interpreter runs. Worker threads use the OS
+scheduler without affinity overrides. One shared program is exercised by
+1,024 actors on eight workers and 4,096 on sixteen. For each population run
+fresh processes in all six orders of the three binaries. Each process discards
+two warmups and samples seven 128-tick sweeps, seven code-only publications,
+and seven static additions. Do not combine setups across variants in one process.
+
+The post-publication wave is released after publishing, intentionally making
+many actors enter on the old epoch together. Its end-to-end elapsed time ends
+when all actors finish their first tick. Per-call p99 measures `Runtime::call`
+on each worker and excludes the worker's wait to start. Publisher work occurs
+while the workers are idle and includes drop work outside the lock. This tests
+adoption contention, not publisher latency during an actively running game tick,
+or game-loop latency with network traffic and real player logic.
+
+Each row below takes the median of six fresh-process medians. Steady throughput
+divides the calls in one sweep by that aggregate elapsed time. Reload p99 is
+computed per wave before that aggregation, not pooled across processes.
+
+| Actors / workers | Publication variant | Steady, M calls/s | Code-only wave, ms | Code-only p99, µs | New-static wave, ms | New-static p99, µs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,024 / 8 | Old locked entry | 3.88 | 0.735 | 19.8 | 0.800 | 24.3 |
+| 1,024 / 8 | Epoch + `Mutex` | 30.60 | 0.654 | 17.8 | 0.794 | 20.3 |
+| 1,024 / 8 | Epoch + `RwLock` | 34.16 | 0.652 | 19.0 | 0.840 | 19.7 |
+| 4,096 / 16 | Old locked entry | 3.27 | 2.294 | 66.0 | 2.916 | 79.4 |
+| 4,096 / 16 | Epoch + `Mutex` | 46.57 | 2.283 | 63.3 | 2.723 | 74.3 |
+| 4,096 / 16 | Epoch + `RwLock` | 46.10 | 2.623 | 61.1 | 2.985 | 65.9 |
+
+At 4,096 actors the retained fast path changes the steady median sweep from
+160.49 ms to 11.26 ms (14.3× throughput for this short tick). The six process
+medians span 130.44–164.38 ms for the old path, 11.00–16.43 ms for epoch +
+`Mutex`, and 10.94–12.21 ms for epoch + `RwLock`. The two epoch variants use
+neither lock in the measured steady route. The steady difference at 1,024
+actors is therefore not evidence of a reader-lock benefit.
+
+At 4,096 actors `Mutex` wins the entire post-publish wave in all six paired
+process comparisons for both reload cases. `RwLock` does have a lower
+individual-call median p99 in both cases, but a higher median call latency
+(4.65 vs 1.85 µs code-only, 6.05 vs 3.40 µs new-static), and the p99 ranges
+overlap (`Mutex` 58.6–77.9 vs `RwLock` 55.4–99.5 µs code-only, 67.7–76.0
+vs 58.2–84.4 µs new-static). The 1,024-actor reload comparisons are mixed.
+Keep the `Mutex` for the shorter whole-population tick here. A game using a
+different scheduler or OS, or optimizing individual p99 instead of a shared
+tick, should compare the cold path in that environment before switching locks.
+
+All timed calls checked the per-actor counter and current code or static result.
+The local contract set passed six Runtime tests for publication, static recipes
+and reserve/retry ownership, and four SDK tests for retained calls, queued and
+parked tasks across publication. Structure, Rust formatting, workspace all-target
+Clippy, fixture formatting and diff checks pass. Full workspace tests and other
+platforms remain CI scope.
+
 ## SL03 native JSON parse probe, Windows x64
 
 This disposable experiment compared the shipped [SL03 parser](../library/std/std/json.kgr)

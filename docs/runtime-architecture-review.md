@@ -209,9 +209,10 @@ From [performance-baseline.md](performance-baseline.md):
    [`scratch.rs`](../crates/kagari-runtime/src/vm/scratch.rs#L122-L162)):
    3 polls per call (caller, callee entry, return), 10-field `Scratch::admits`
    check, per-call scalar zero-fill loop, and double ref `NULL`-fill (entry +
-   return). Also, `Subscription::advance`
+   return). The original actor-entry path also called `Subscription::advance`
    ([`publication.rs`](../crates/kagari-runtime/src/vm/publication.rs#L162-L192))
-   locks a `Mutex` on every actor entry instead of an atomic epoch fast check.
+   under a shared publication `Mutex` on every entry. CP-F1 moved unchanged
+   actors to an [atomic epoch check](architecture/runtime/reload.md#actor-entry-and-the-published-epoch).
 5. **Eager 128-frame stack trace on every `MakeResultErr` (`result_chain` 19.5×
    Lua)** ([`result.rs`](../crates/kagari-runtime/src/vm/result.rs#L22-L88)):
    Every `Err` construction walks up to 128 frames, binary-searches debug

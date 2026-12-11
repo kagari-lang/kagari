@@ -959,7 +959,20 @@ cargo build --release --locked -p kagari-lua-benchmark --example runtime_storage
 target/release/examples/runtime_storage --sharing 32 32 shared bytecode
 target/release/examples/runtime_storage --sharing 32 32 fresh bytecode
 target/release/examples/runtime_storage --reload
+target/release/examples/runtime_storage --publication 1024 8
+target/release/examples/runtime_storage --publication 4096 16
 ```
+
+The publication probe runs equally sized groups of persistent actors on worker
+threads. All actors share one installation and reuse one typed tick handle. It
+checks each actor's static counter and the current helper result on every call.
+The steady control times 128 ticks per actor. Successive reloads change only the
+helper body, then add one static per publication and read it from the helper.
+Each reload row reports the synchronized post-publication tick wave, its call
+latency percentiles, and a separate publishing time while workers are idle.
+Candidate checks and preparation, actor startup, and percentile sorting are not
+timed. Each phase discards two warmups and prints seven samples as CSV. Use
+`--check --publication 32 4` to validate the three paths without timing claims.
 
 The sharing arguments select 1–128 actors and 0, 32 or 128 extra functions.
 Zero selects the fixed scalar control. The other sizes add public functions to

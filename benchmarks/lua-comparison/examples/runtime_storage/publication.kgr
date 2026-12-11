@@ -1,0 +1,10 @@
+static var TICKS: i32 = 0;
+
+fn bonus() -> i32 {
+    0
+}
+
+pub fn tick() -> i32 {
+    TICKS += 1;
+    TICKS + bonus()
+}

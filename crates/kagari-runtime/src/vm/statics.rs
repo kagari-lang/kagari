@@ -59,6 +59,9 @@ impl StaticCells {
         image: &ProgramImage,
     ) -> Result<(), Fault> {
         let count = image.static_bindings().len();
+        if self.len() == count {
+            return Ok(());
+        }
         self.reserve(heap, count)?;
         self.append_initial(image);
         self.commit_roots(heap, count);

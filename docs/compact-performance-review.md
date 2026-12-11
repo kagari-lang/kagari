@@ -446,15 +446,12 @@ committing to implementation complexity.
 
 ### 4.3 Native Boundary, Strings, Closures, Interfaces & Reload (`vm/`, `native/`)
 
-1. **`SharedProgram` global `Mutex<Publication>` + `Arc<ProgramImage>` clone on every actor entry:**
-   - **Location:** [vm.rs](../crates/kagari-runtime/src/vm.rs#L466-L473),
-     [vm/publication.rs](../crates/kagari-runtime/src/vm/publication.rs#L162-L192).
-   - Every outer entry on a `SharedProgram` actor acquires `Mutex<Publication>`
-     and clones/drops `Arc<ProgramImage>` even with zero reloads.
-   - **Candidate fix:** Store a `published_epoch: AtomicU64` on `SharedProgram`
-     and short-circuit `Subscription::advance` when `published.load(Acquire) ==
-     self.epoch` (no `ArcSwap` needed—each actor already caches its `active`
-     image and cold reloads still need `Mutex` for `subscribers`/`introduced`).
+1. **CP-F1: Shared actor entry no longer locks an unchanged publication.**
+   The former entry captured and cloned the image under the publication mutex
+   even with no reload. The actor now checks the committed epoch and reuses its
+   owned image on a match. Cold adoption still captures one coherent image and
+   introduction history, and commits the subscriber registration separately
+   from the actor-local reserve. See [actor entry and the published epoch](architecture/runtime/reload.md#actor-entry-and-the-published-epoch).
 2. **External `Root` churn + `T::ty()` reconstruction + `ManagedStorage` `HashMap` lookup in `NativeCtx`:**
    - **Location:** [vm/native.rs](../crates/kagari-runtime/src/vm/native.rs#L369-L380),
      [vm/native.rs](../crates/kagari-runtime/src/vm/native.rs#L480-L496),
@@ -609,7 +606,7 @@ measurement harness** so gains and regressions are cleanly attributed:
 
 | Checkpoint | Scope (Investigation Items — Do Not Bundle as One Patch) | Required Microbenchmark | Mandatory Safety / Correctness Gates |
 | :--- | :--- | :--- | :--- |
-| **CP-F1: `SharedProgram` `AtomicU64` epoch** | Lock-free steady-state `Subscription::advance` (`published_epoch.load(Acquire) == self.epoch`) | Multi-actor concurrent `SharedProgram` entry bench | Reload adoption visibility across actors, `Introduction` retirement outside publication lock |
+| **CP-F1: `SharedProgram` `AtomicU64` epoch** | Implemented. Matching actor entry neither acquires the publication lock nor clones the image. Retain `Mutex` on the cold path. | [1,024/4,096-actor comparison](performance-baseline.md#cp-f1-shared-actor-publication-windows-x64) | Reload adoption visibility across actors, `Introduction` retirement outside publication lock |
 | **CP-F2: Zero-alloc Host setters & safe leaf skip** | Single erased Host setter (preserving `set_field` pre-commit cancel check); leaf-only skip strictly excluding Host proxies & Native objects with custom traced edges (no generic `MAY_CONTAIN_HOST` bit); if hoisting `HostFields`, index via frame's `CodeLease` (not actor's current `ProgramImage`) | Dedicated Host get/set + closure/struct-allocation bench | Prepare failure, cancel, and borrow conflict never commit; cell-alias Host retention, Native custom-trace & cross-store `check_authority` tests stay green; retained historical frames resolve their own `CodeLease` fields |
 | **CP-G1: Heap page strings, division-free mark & inline struct epochs** | Small strings in `Classes`, reciprocal `slot_bit` in `PageHeader` padding, inline `epoch <= 65534` in `ObjHeader.layout_tag`, `display_string`/`string_equal` fast paths (split per sub-item when implementing) | Dedicated GC mark/sweep, string-churn & post-reload struct bench | Strict-provenance Miri on `heap::page`/`heap::storage`; >1 and >65534 reload epoch tests; `MAX_DISPLAY_BYTES` & chunked cancel bounds |
 | **CP-G2 (ISA change): `StrConcatN` temporary array removal** | Coordinated emitter + verifier + VM update removing `StrConcatN`'s temporary GC array with explicit fragment GC rooting | Dedicated multi-part string-concat bench | Bytecode verifier negative/positive tests, GC triggered mid-concatenation, exact origin preservation |
@@ -1193,8 +1190,8 @@ first and then aggregate—never subtract two global medians.
      proving exact physical overlap across non-zero arg bases, zero-ref args,
      and parked/resumed frames.
 3. **Track C (§4 runtime subsystem candidates):**
-   - Remains deferred behind dedicated microbenchmarks (`SharedProgram`
-     `AtomicU64` epoch, Host zero-alloc setters & safe leaf skip,
+   - Apart from CP-F1, remains deferred behind dedicated microbenchmarks
+     (Host zero-alloc setters & safe leaf skip,
      `CodeLease`-indexed `HostFields`, small page strings, reciprocal
      `slot_bit`, inline struct epochs, `NativeCtx` link-time tags, `ReadyQueue`
      single lock).
