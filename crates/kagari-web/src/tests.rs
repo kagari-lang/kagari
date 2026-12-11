@@ -37,13 +37,9 @@ pub(crate) fn artifact(text: &str, retain_source: bool) -> Vec<u8> {
 }
 
 pub(crate) fn finish(browser: &mut BrowserSession) -> Value {
-    for _ in 0..64 {
-        let driven = response(browser.drive(1000));
-        if driven["status"] != "runnable" {
-            return driven;
-        }
-    }
-    panic!("fixture did not finish within 64 slices");
+    let driven = response(browser.drive());
+    assert_eq!(driven["status"], "complete", "{driven}");
+    driven
 }
 
 pub(crate) fn assert_printed(terminal: &Value) {

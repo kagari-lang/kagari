@@ -10,6 +10,16 @@ pub async fn update_after_wait(player: Player, pending: Future<i32>) -> i32 {
     player.hp
 }
 
+pub async fn watch_only(player: Player, marker: i32, pending: Future<i32>) -> i32 {
+    pending.await;
+    marker
+}
+
+pub async fn watch_program_live(player: Player, marker: i32, pending: Future<i32>) -> i32 {
+    pending.await;
+    player.hp
+}
+
 pub fn make_swap(player: Player) -> fn(Player) -> i32 {
     var held = player;
     |next: Player| {

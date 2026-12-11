@@ -41,7 +41,6 @@ impl Execution<'_> {
         &mut self,
         floor: usize,
         fault_origin: &mut FaultOrigin,
-        budget: &mut Option<usize>,
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
     ) -> Result<RunOutcome, Fault> {
@@ -49,7 +48,6 @@ impl Execution<'_> {
             floor,
             ReturnBoundary::External,
             fault_origin,
-            budget,
             debug,
             fresh_frame,
         )? {
@@ -58,7 +56,6 @@ impl Execution<'_> {
                 self.finish(frame, returned).map(RunOutcome::Complete)
             }
             RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
-            RunOutcome::Yielded { fresh_frame } => Ok(RunOutcome::Yielded { fresh_frame }),
         }
     }
 
@@ -69,13 +66,12 @@ impl Execution<'_> {
         floor: usize,
         boundary: ReturnBoundary,
         fault_origin: &mut FaultOrigin,
-        budget: &mut Option<usize>,
         mut debug: Option<DebugDispatch<'_, '_>>,
         mut fresh_frame: bool,
     ) -> Result<RunOutcome<Returned>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled();
         let observing = self.observation.is_some();
-        // Reloading a frame after a return or a slice does not make it fresh.
+        // Reloading a frame after a return or an await does not make it fresh.
         'frame: loop {
             if fresh_frame {
                 fresh_frame = false;
@@ -287,10 +283,6 @@ impl Execution<'_> {
                     JumpBack | JumpBackLong => {
                         poll!({ self.advance(pc) });
                         pc = target(pc, instruction.relative_offset());
-                        if self.yield_after_transfer(budget) {
-                            self.advance(pc);
-                            return Ok(RunOutcome::Yielded { fresh_frame: false });
-                        }
                         continue;
                     }
                     JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
@@ -336,10 +328,6 @@ impl Execution<'_> {
                                 *fault_origin = FaultOrigin::ForLoopBackEdge;
                             });
                             pc = target(pc, instruction.relative_offset());
-                            if self.yield_after_transfer(budget) {
-                                self.advance(pc);
-                                return Ok(RunOutcome::Yielded { fresh_frame: false });
-                            }
                             continue;
                         }
                     }
@@ -360,9 +348,6 @@ impl Execution<'_> {
                             && let Some(entry) =
                                 self.restart_self_tail(current!(), body, slot, bases[1])
                         {
-                            if self.yield_after_transfer(budget) {
-                                return Ok(RunOutcome::Yielded { fresh_frame: false });
-                            }
                             pc = entry;
                             continue;
                         }
@@ -448,9 +433,6 @@ impl Execution<'_> {
                                 entered
                             }
                         };
-                        if self.yield_after_transfer(budget) {
-                            return Ok(RunOutcome::Yielded { fresh_frame: true });
-                        }
                         if fresh_frame || entered.image != 0 {
                             continue 'frame;
                         }
@@ -468,9 +450,6 @@ impl Execution<'_> {
                         if !entered_in_loop {
                             self.call_closure(body, instruction, false)?;
                             fresh_frame = native_enabled || observing;
-                        }
-                        if self.yield_after_transfer(budget) {
-                            return Ok(RunOutcome::Yielded { fresh_frame: true });
                         }
                         if !entered_in_loop {
                             continue 'frame;
@@ -594,9 +573,6 @@ impl Execution<'_> {
                                 continue 'frame;
                             }
                             FrameEffect::EnteredFrame => {
-                                if self.yield_after_transfer(budget) {
-                                    return Ok(RunOutcome::Yielded { fresh_frame: true });
-                                }
                                 fresh_frame = native_enabled || observing;
                                 continue 'frame;
                             }
@@ -632,15 +608,6 @@ impl Execution<'_> {
     fn remainder_fault(&mut self, error: ScalarError, pc: usize) -> Fault {
         self.advance(pc);
         scalar_fault(error)
-    }
-
-    #[inline]
-    fn yield_after_transfer(&self, budget: &mut Option<usize>) -> bool {
-        let Some(remaining) = budget else {
-            return false;
-        };
-        *remaining = remaining.saturating_sub(1);
-        *remaining == 0 && !self.in_static_initializer()
     }
 }
 

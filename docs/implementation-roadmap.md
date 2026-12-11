@@ -386,11 +386,10 @@ acceptance and pending CI. `J06` replaces the separate single-entry ABI with
 multi-body Windows AOT and adds the [47-workload comparison](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot).
 
 JIT synchronous frames never suspend (zero OSR/deoptimization). Backend
-eligibility (`allow_jit`) is tracked separately from local transfer `budget`
-and inherited by synchronous reentry: unobserved top-level `Runtime::call` /
-`run_entry` (and reentry entered from them) enable JIT, while all
-scheduler-sliced tasks (`drive_ready` and `drive_bounded`, including
-`kagari-web`, and reentry entered from them) stay on the interpreter in v1.
+eligibility is inherited by synchronous reentry: unobserved top-level
+`Runtime::call` / `run_entry` enable JIT, while scheduler-driven tasks
+(`drive_ready`, including `kagari-web`, and reentry entered from them) stay on
+the interpreter in v1. IP14 removes transfer budgets, not this backend boundary.
 Native acceptance requires observed per-frame native execution, separately
 identified runtime helpers/mixed callees, source-free `.kbc` inputs,
 GC/reentry/panic containment, cancellation, and pinned `v1 → v2` reload
@@ -1869,7 +1868,8 @@ normal scope Tasks retire internally. Borrowed Call drop cleans local descendant
 without another poll; ticket drop requests cancellation through runtime driving.
 No public Driver, mandatory executor, compatibility Runtime alias or parallel heap
 execution was added. Explicit backend-owned staging remains for tooling, low-level
-contracts and the browser's sliced ordinary-main protocol, not normal SDK calls.
+contracts, not normal SDK calls. IP14 replaces the browser's sliced ordinary-main
+protocol with unbudgeted driving and Worker termination for Stop/Reset.
 
 The [core Future declaration](../library/core/core/future.kgr) now ships as authored
 source; Runtime supplies storage and checks the compiled declaration before
@@ -2109,6 +2109,19 @@ require a concrete task; implemented foundations are not prerequisites to replay
 ## Open review and documentation work
 
 ### Runtime execution model review
+
+**Active user-authorized change (2026-12-11):**
+[IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
+removes transfer slicing and budgeted drive APIs across Runtime, Bytecode savepoint
+facts, consumers and Playground. Ordinary loops/calls retain cancellation/GC polls
+but no longer park to rotate tasks; genuine pending awaits retain their roots,
+leases, cleanup and reload behavior. Playground Stop/Reset replace the Worker.
+Scheduled synchronous JIT, explicit `yield_now` and shared-memory browser
+cancellation are deferred. The existing plan owns progress and selected validation.
+The implementation and selected native/Node checks pass locally, including workspace
+Clippy. Real-browser acceptance remains pending because the matching wasm-bindgen
+CLI and refreshed products are unavailable locally; full matrices remain CI scope.
+No measured speedup or final browser acceptance is claimed.
 
 Runtime/Host/GC refactor RR00-RR06 is implemented and locally accepted. Current
 contracts are transferred to the [Runtime architecture](architecture/runtime.md),

@@ -1,5 +1,5 @@
 //! Structured composition of two verified Futures. Branches
-//! share the normal FIFO and transfer budget, but have no host Task handles.
+//! share the normal ready FIFO, but have no host Task handles.
 
 mod fallible;
 pub(crate) mod owned;
@@ -171,13 +171,7 @@ impl Drop for BranchDispatch<'_> {
 }
 
 impl BranchAddress {
-    pub(super) fn run(
-        self,
-        vm: &mut Vm,
-        task: &mut Task,
-        budget: &mut Option<usize>,
-        watch: Option<&Watch>,
-    ) -> SliceOutcome {
+    pub(super) fn run(self, vm: &mut Vm, task: &mut Task, watch: Option<&Watch>) -> SliceOutcome {
         let mut dispatch = BranchDispatch {
             vm,
             task,
@@ -185,7 +179,6 @@ impl BranchAddress {
         };
         let slice = dispatch.task.run(
             dispatch.vm,
-            budget,
             None,
             watch,
             #[cfg(test)]
@@ -382,9 +375,6 @@ impl TaskRuntime {
         } = self.joins.remove(&group).expect("live group closes once");
         for id in ids {
             if let Some(mut task) = self.tasks.remove(&id) {
-                if self.selected == Some(id) {
-                    self.selected = None;
-                }
                 task.retire(heap, self);
             }
         }

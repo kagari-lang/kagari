@@ -1,0 +1,9 @@
+use core::future::Future;
+
+pub async fn wait(pending: Future<i32>) -> i32 {
+    pending.await
+}
+
+fn main() -> i32 {
+    42
+}

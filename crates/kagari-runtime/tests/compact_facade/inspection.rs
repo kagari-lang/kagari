@@ -43,7 +43,7 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
     let target = task.debug_target();
     let mut awaiting = None;
     let status = actor
-        .drive_observed(32, &mut |point: &mut DebugPoint<'_, '_>| {
+        .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
             assert!(point.is_for(target));
             if point.opcode() == Opcode::Await {
                 let site = point.site(0).unwrap();
@@ -98,7 +98,7 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
     let mut step = Step::new(target, StepMode::Over { frame_count: 1 });
     let mut stopped_at = None;
     let final_status = actor
-        .drive_observed(32, &mut |point| {
+        .drive_observed(&mut |point| {
             if step.observe(point) {
                 assert!(stopped_at.replace(point.location(0).unwrap()).is_none());
             }

@@ -1,7 +1,7 @@
-import { LIMITS, VERSION, byteLength, validEvent, validateSlice, validateSource } from './protocol.js';
+import { LIMITS, VERSION, byteLength, emptyResponse, validEvent, validateSource } from './protocol.js';
 
 /** Browser execution client (no DOM/rendering):
- * new PlaygroundClient({ onEvent, slice = 1000, workerURL, productURL }).
+ * new PlaygroundClient({ onEvent, workerURL, productURL }).
  * URLs are trusted application assets, never editor/script input. Defaults put
  * worker.js beside this module and source/kagari_web.js beside playground/.
  * Construction is lazy: no Worker or WASM download until run/reset/hardStop.
@@ -13,16 +13,17 @@ import { LIMITS, VERSION, byteLength, validEvent, validateSlice, validateSource 
  *
  * onEvent(event) receives progress/result/reset/fatal/stopped/disposed. It may
  * return a Promise: the next worker response waits for it, NOT execution/cleanup.
- * Do not await run/reset from inside onEvent (that would hold their response ACK).
+ * Do not await the active run inside onEvent (that would hold its response ACK).
+ * Stop/Reset do not wait for observers; avoid recursively issuing lifecycle calls.
  * A throwing/rejecting observer retires the Worker and settles the run as fatal.
  * Progress/output are deltas; output_truncated is sticky for the entire run.
  * The terminal event contains only the remaining output, not a repeated transcript.
  *
- * cancel(): boolean, idempotent cooperative request, run resolves after cleanup.
- * reset(): Promise<event>, coalesced; cancels/drives an active run, then resets.
- *   Admission stays closed until reset completes. Run still receives cancellation.
+ * reset(): Promise<event>, immediately terminates/replaces the Worker, settles an
+ *   active run as stopped and reports local idle. Never waits for Worker cleanup.
  * hardStop(): event, immediately terminates/replaces Worker and settles outstanding
- *   operations as stopped. No destructors, rollback or external cleanup promised.
+ *   operations as stopped. Neither operation promises destructors or rollback.
+ * Output is visible only after drive returns; termination discards unsent output.
  * dispose(): event, idempotent hard termination with no replacement; final.
  * Fatal faults terminate before notifying; the next run lazily uses a fresh Worker.
  * Read-only busy/disposed/workerGeneration/runGeneration support UI state and
@@ -32,22 +33,19 @@ import { LIMITS, VERSION, byteLength, validEvent, validateSlice, validateSource 
  */
 export class PlaygroundClient {
   #onEvent;
-  #slice;
   #workerURL;
   #productURL;
   #worker;
   #generation = 1;
   #runGeneration = 0;
   #active;
-  #reset;
   #disposed = false;
   #disposedEvent;
 
-  constructor({ onEvent = () => {}, slice = LIMITS.defaultSlice,
+  constructor({ onEvent = () => {},
     workerURL = new URL('./worker.js', import.meta.url),
     productURL = new URL('../source/kagari_web.js', import.meta.url) } = {}) {
     if (typeof onEvent !== 'function') throw new TypeError('onEvent must be a function');
-    this.#slice = validateSlice(slice);
     this.#onEvent = onEvent;
     this.#workerURL = new URL(workerURL, import.meta.url);
     this.#productURL = new URL(productURL, import.meta.url).href;
@@ -56,7 +54,7 @@ export class PlaygroundClient {
 
   get workerGeneration() { return this.#generation; }
   get runGeneration() { return this.#runGeneration; }
-  get busy() { return Boolean(this.#active || this.#reset); }
+  get busy() { return Boolean(this.#active); }
   get disposed() { return this.#disposed; }
 
   #assertLive() {
@@ -85,13 +83,13 @@ export class PlaygroundClient {
       runGeneration: this.#active.id, ...extra });
   }
 
-  #begin(type, extra = {}) {
+  #begin(extra) {
     const id = ++this.#runGeneration;
     if (!Number.isSafeInteger(id)) throw new Error('Run generation exhausted; create a new client');
     let resolve;
     const promise = new Promise((accept) => { resolve = accept; });
-    this.#active = { id, kind: type, resolve, promise, sequence: 0, receiving: false, cancelled: false, bytes: 0, messages: 0, truncated: false };
-    try { this.#ensureWorker(); this.#post(type, extra); }
+    this.#active = { id, resolve, sequence: 0, receiving: false, bytes: 0, messages: 0, truncated: false };
+    try { this.#ensureWorker(); this.#post('run', extra); }
     catch (error) { this.#retire('fatal', String(error.message ?? error).slice(0, 1000)); }
     return promise;
   }
@@ -100,37 +98,17 @@ export class PlaygroundClient {
     this.#assertLive();
     if (this.busy) throw new Error('PlaygroundClient is busy; no run queue is installed');
     validateSource(source);
-    return this.#begin('run', { source, slice: this.#slice, productURL: this.#productURL });
-  }
-
-  cancel() {
-    this.#assertLive();
-    if (!this.#active || this.#active.cancelled) return false;
-    this.#active.cancelled = true;
-    try { this.#post('cancel'); }
-    catch (error) { this.#retire('fatal', String(error.message ?? error).slice(0, 1000)); }
-    return true;
+    return this.#begin({ source, productURL: this.#productURL });
   }
 
   reset() {
     this.#assertLive();
-    if (this.#reset) return this.#reset.promise;
-    const generation = this.#generation;
-    let resolve;
-    const promise = new Promise((accept) => { resolve = accept; });
-    const reset = { promise, resolve };
-    this.#reset = reset;
-    const previous = this.#active?.promise;
-    if (this.#active) this.cancel();
-    void (async () => {
-      if (previous) await previous;
-      if (this.#reset !== reset || generation !== this.#generation) return;
-      const event = await this.#begin('reset');
-      if (this.#reset !== reset) return;
-      this.#reset = undefined;
-      resolve(event);
-    })();
-    return promise;
+    const retired = this.#retire('stopped', 'Worker terminated for reset; unsent output discarded', false);
+    try { this.#ensureWorker(); }
+    catch (error) { return Promise.resolve(this.#retire('fatal', String(error.message ?? error).slice(0, 1000))); }
+    const event = { ...retired, type: 'reset', response: emptyResponse('idle') };
+    this.#notify(event);
+    return Promise.resolve(event);
   }
 
   async #receive(event) {
@@ -140,8 +118,8 @@ export class PlaygroundClient {
     if (Number.isSafeInteger(event.sequence) && event.sequence > 0 && event.sequence <= active.sequence) return;
     if (!validEvent(event)) { this.#retire('fatal', 'Malformed Worker response'); return; }
     if (event.type === 'fatal') { this.#retire('fatal', event.message); return; }
-    if ((active.kind === 'reset') !== (event.type === 'reset') || active.receiving || event.sequence !== active.sequence + 1) {
-      this.#retire('fatal', 'Worker violated request kind/response credit/sequence');
+    if (active.receiving || event.sequence !== active.sequence + 1) {
+      this.#retire('fatal', 'Worker violated response credit/sequence');
       return;
     }
     active.bytes += event.response.output.reduce((sum, item) => sum + byteLength(item), 0);
@@ -174,22 +152,21 @@ export class PlaygroundClient {
     this.#worker = undefined;
     this.#generation += 1;
     const active = this.#active;
-    const reset = this.#reset;
     this.#active = undefined;
-    this.#reset = undefined;
     active?.resolve(event);
-    reset?.resolve(event);
     // Lifecycle notifications do not hold an ACK. A broken observer cannot prevent
     // termination or create an unhandled rejection by also rejecting this notice.
-    if (notify) {
-      try { Promise.resolve(this.#onEvent(event)).catch(() => {}); } catch { /* Already retired. */ }
-    }
+    if (notify) this.#notify(event);
     return event;
+  }
+
+  #notify(event) {
+    try { Promise.resolve(this.#onEvent(event)).catch(() => {}); } catch { /* Already retired. */ }
   }
 
   hardStop() {
     this.#assertLive();
-    const event = this.#retire('stopped', 'Worker terminated; completed effects are not rolled back');
+    const event = this.#retire('stopped', 'Worker terminated; unsent output discarded, completed effects not rolled back');
     try { this.#ensureWorker(); }
     catch (error) { this.#retire('fatal', String(error.message ?? error).slice(0, 1000)); }
     return event;

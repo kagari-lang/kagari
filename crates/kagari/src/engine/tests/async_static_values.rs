@@ -92,7 +92,8 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
 
     let future = actor.submit(await_future, (), &cancel).unwrap();
     let task = actor.submit(await_task, (), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(0).unwrap(), DriveStatus::Runnable);
+    assert!(future.outcome().is_none());
+    assert!(task.outcome().is_none());
     assert_eq!(actor.call(requests, (), &cancel).unwrap(), 0);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(actor.call(requests, (), &cancel).unwrap(), 2020);

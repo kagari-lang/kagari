@@ -20,7 +20,7 @@ export async function runWorkerTests({ executablePath, selectedCase } = {}) {
   const report = { startedAt: new Date().toISOString(), node: process.version, platform: process.platform,
     selectedCases: workerCases.filter((name) => !selectedCase || name === selectedCase), launchAttempts: [], checks: [],
     limits: ['Local Chrome/Chromium only; full backend/platform CI and WB05 UI acceptance remain separate.',
-      'Waiting/non-yielding compile/fatal faults use explicitly labelled test-only wrappers around the actual adapter.',
+      'Real infinite WASM drive uses a boundary-only observer; Waiting/import/compile/fatal setup cases use labelled test wrappers.',
       'No external async providers, arbitrary script JS callbacks, Worker RPC or WASM threads.',
       'No exact browser GC/loan counters or panic-unwind claims; SDK owns normal cleanup.'] };
   const save = async () => { report.elapsedMs = Date.now() - started; await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`); };
@@ -47,7 +47,7 @@ export async function runWorkerTests({ executablePath, selectedCase } = {}) {
       report.inputs[path] = sha256(bytes);
       if (path.startsWith('site/src/playground/')) snapshot.files.set(`playground/${path.split('/').at(-1)}`, bytes);
     }
-    for (const kind of ['compile-block', 'fatal-drive', 'waiting', 'malformed-response', 'stale-replies']) snapshot.files.set(`fixtures/${kind}.js`, Buffer.from(workerFixture(kind)));
+    for (const kind of ['compile-block', 'import-block', 'drive-boundary', 'fatal-drive', 'waiting', 'malformed-response', 'stale-replies']) snapshot.files.set(`fixtures/${kind}.js`, Buffer.from(workerFixture(kind)));
     await check('pure-node-protocol-client-contracts', async () => {
       const result = await runCommand(process.execPath, ['--test', 'site/scripts/wasm-worker.test.mjs'], { timeout: 20_000 });
       await writeFile(join(directory, 'node-tests.txt'), result.stdout + result.stderr);

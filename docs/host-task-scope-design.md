@@ -2,15 +2,22 @@
 
 A synchronous script handler can admit independent async business work and return
 before it starts. A host-owned Task scope controls that work's lifetime; the shared
-Runtime scheduler executes it only when the host polls Runtime or awaits a driving
-Call. An Actor mailbox is one integration, not a language or VM dependency.
+Runtime scheduler executes it only when the host calls `drive_ready()` or
+`drive_observed(observer)`. An Actor mailbox is one integration, not a language
+or VM dependency.
 
 [Async execution](async-execution-design.md) owns Future/Task semantics, suspension
 safety and native completion. The [embedding contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)
-owns exact SDK call, poll and shutdown APIs. This document owns scope admission,
-host notification integration and scope lifetime.
+owns exact SDK admission, driving and cleanup APIs. The SDK driving section below
+reflects [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress);
+other historical design sketches are not replacement API contracts.
 
 ## Script admission
+
+This earlier factory-admission sketch is retained as design context, not as a
+current API example. Current scope admission accepts an already-created cold
+Future; the [embedding contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)
+owns that surface. The SDK driving section below uses the implemented Runtime API.
 
 ```text
 fn handle(tasks: TaskScope, id: i32) -> bool {
@@ -45,8 +52,8 @@ Task; prior argument/handler effects are not rolled back.
 | Value or owner | Contract |
 | --- | --- |
 | Cold Future | Runtime-local, one-shot computation retaining captures and pinned code; creation starts no body or IO |
-| `TaskScopeOwner` | Host control of an Open/Closing/Closed scope; close/drop requests cancellation |
-| Typed `TaskScope` | Cloneable, rooted capability from `scope.handle()`; does not keep a closed/dropped owner open or grant driver access |
+| Host `TaskScope` | `scope.close(&mut runtime)` retires active work on its actor; drop requests cancellation |
+| `TaskScopeRoot` | Rooted capability from `scope.handle(&mut runtime)`; does not keep a closed/dropped owner open or grant driver access |
 | Script `Task<T>` | Shared observation/cancellation handle; dropping it does not cancel admitted work |
 | Runtime scheduler | Owns readiness, execution selection, terminal retirement and bounded failure events |
 | Host Waker | Requests another host turn; carries no authority to access the heap or execute script |
@@ -65,43 +72,59 @@ and admission slots retire independently of retained Task handles.
 
 ## SDK setup and host driving
 
-Create the SDK runtime with its default `ExecutionContext`, load a program, then use:
+Create an actor with `program.runtime(Default::default())`, then use:
 
-- `runtime.create_task_scope(&loaded)` or
-  `create_task_scope_with_context(&loaded, &context)` -> `Result<TaskScopeOwner, RuntimeError>`.
-- `runtime.function::<(TaskScope, ...), R>(&loaded, name)` to bind the handler.
-  `TaskScope` here is `kagari_runtime::task::value::TaskScope`; pass `scope.handle()`
-  as an ordinary typed argument. The outer tuple represents the argument list.
-- `runtime.call(&handler, arguments)` for the synchronous handler.
-- `runtime.poll(&mut Context<'_>)` on host notification for continued background work.
+- `runtime.task_scope()` to create a host-owned `TaskScope`, and
+  `scope.handle(&mut runtime)?` for its script-facing `TaskScopeRoot`.
+- `program.bind::<(TaskScopeRoot,), R>(name)` to bind a synchronous handler;
+  pass the rooted scope as an ordinary typed argument. The outer tuple is the
+  argument list.
+- `runtime.call(handler, (&scope_handle,), cancel)` for that handler.
+- `runtime.drive_ready()` on a tick or host notification to advance queued work,
+  or `runtime.drive_observed(observer)` for the same policy with observation.
+- `runtime.set_task_waker(waker)` to arm a one-shot host notification before
+  sleeping; registration rechecks already queued readiness.
 
 The [runnable async_tasks host](../crates/kagari/examples/async_tasks/host.rs)
 implements this sequence, including a capacity-one coalescing mailbox and two
 independent native providers. Its artifact consumer needs no source frontend.
 
-`Runtime::poll` performs one bounded shared turn across managed Tasks, submitted
-invocations and structured branches. It returns Pending while open, including when
-idle; Ready(Ok(())) means closed, not temporarily idle. Ready(Err(_)) reports terminal
-runtime failure after cleanup. Individual invocation errors reach their Call/ticket;
-ordinary Task failures become events rather than failing an unrelated invocation.
-Native callbacks remain cooperative and can overrun a quantum.
+Both drive APIs drain the shared ready FIFO across managed Tasks, submitted
+invocations and structured branches. `DriveStatus::Idle` means no active work
+remains, not that Runtime is closed; `Waiting` means work is parked with nothing
+currently ready. A racing wake can leave `Runnable` work for another drive.
+Individual invocation results/errors are read from task outcomes; managed script
+Task failures become events rather than failing an unrelated invocation.
 
-An Actor can interleave business messages with notifications that request one
-Runtime poll. Register its Waker before waiting for messages and preserve durable
-notification delivery. A full capacity-one mailbox may coalesce a duplicate wake
-because a turn is already requested. Waker cannot report channel disconnection:
-the application must detect loss of its driver and explicitly close Runtime rather
-than silently discard the only notification. Runtime stores readiness/result data;
+Only an unfinished Await parks a running chain. Loops, ordinary calls and ready
+awaits continue without a quantum or automatic CPU fairness. Cancellation/GC polls
+remain, and observation/step matching is not a pause mechanism. An armed watchdog
+can cancel a drive, but synchronous Native callbacks cannot be forcibly preempted.
+Scheduled execution remains interpreter-only (`native: None`); IP14 does not
+enable JIT, add `yield_now` or add shared-memory browser cancellation. Playground
+Stop/Reset terminate and replace the Worker instead of waiting for a CPU-bound
+Worker to process a message.
+
+An Actor can interleave business messages with notifications that request another
+drive, but a CPU-bound drive does not yield periodically to that mailbox. Re-arm
+its one-shot Waker before waiting for messages and preserve durable notification
+delivery. A full capacity-one mailbox may coalesce a duplicate wake because a turn
+is already requested. Waker cannot report channel disconnection: the application
+must detect loss of its driver and close owned scopes or drop Runtime rather than
+silently discard the only notification. Runtime stores readiness/result data;
 the mailbox is not result storage. Completion threads never resume script.
 
-For a request whose whole result may be awaited, `call_async(...)?` returns a
-borrowed driving `Call`: awaiting it needs no second pump and also advances shared
-work. Its exclusive borrow prevents other direct Runtime access until released.
-An Actor that must keep receiving business messages should instead use
-`submit_async(...)?` and keep polling Runtime. The returned `PendingCall` only
-receives a result; polling that ticket cannot drive its producer. A direct Call
-restores any external Waker registration when it completes or drops, notifying
-remaining work. There is no implicit background thread after the Call finishes.
+For a typed async request, bind with `program.bind_async::<A, R>(name)` and call
+`runtime.submit(function, arguments, cancel)?`. Submission evaluates the factory
+once and queues its cold Future; it does not run the resume body. The returned
+`Task<R>` exposes `outcome()` and `cancel()` but does not drive Runtime. Alternatively,
+`create_future` returns an unqueued Future for `scope.spawn(&mut runtime, &future)`.
+`start_entry(cancel)` admits an entry without running it and returns an `EntryTask`.
+Drive explicitly, then inspect `task.outcome()` and `outcome.result()`; actor
+idleness is not the result of any particular invocation. There is no
+`Runtime::poll`, `call_async`, `submit_async`, borrowed driving `Call` or implicit
+background executor. A Rust async adapter must arrange the same explicit driving
+and wake lifecycle.
 
 ## Completion, reporting and shutdown
 
@@ -112,7 +135,7 @@ or late completion cannot restart an operation. Operation identities include
 runtime ownership and slot generations; reincarnated scopes cannot accept old work.
 
 `runtime.take_task_event() -> Option<TaskEvent>` drains detached managed-Task
-failures from `kagari_runtime::scheduler::tasks`:
+failures:
 
 - `TaskEvent::Failed` carries task/scope identities, spawn origin and `TaskFailure`,
   including cancellation cause and original dependency-failure provenance.
@@ -123,19 +146,19 @@ detector. Business Err is a successful output, not a failure event. There is no 
 result stream here: retain a script Task or use typed invocation results when the host
 needs output. Ignoring events never blocks terminal retirement or admission-slot reuse.
 
-`scope.close()` requests cancellation and rejects new admission; `scope.is_closed()`
-acknowledges completed local cleanup. Continue polling Runtime until cleanup, or use
-`runtime.close()` to synchronously stop all admission and retire local work. Dropping
-the scope owner requests the same lifecycle transition; retained capabilities cannot
-reopen it. Runtime close is idempotent and does not execute script bodies or wait for
-remote cancellation acknowledgement. Cleanup faults quarantine while draining other
-owners; already completed result values remain available.
+`scope.close(&mut runtime)` rejects further admission and synchronously retires
+active work in that scope on its owning actor, without running script bodies or
+waiting for remote cancellation acknowledgement. Dropping the scope owner instead
+requests cancellation; continue driving or drop Runtime for cleanup. Retained
+capabilities cannot reopen the scope, and completed result values remain available.
+There is no separate `runtime.close()` or `scope.is_closed()` SDK API.
 
-Dropping an unfinished borrowed Call synchronously retires its invocation and
-structured descendants even without a later poll. Dropping or cancelling a
-PendingCall only requests cancellation; Runtime polling, close or destruction must
-perform cleanup. Neither action cancels independent scope Tasks. Remote effects
-already completed are not rolled back.
+`Task::cancel()` requests cancellation through driving; dropping its result handle
+alone is not cancellation. Dropping an `EntryTask` requests cancellation, not
+synchronous cleanup. These actions do not cancel independent scope Tasks. Remote
+effects already completed are not rolled back. Playground Worker termination is a
+separate host boundary and promises neither destructor execution nor delivery of
+unsent output.
 
 ## Threading, policy and reload
 
@@ -161,14 +184,9 @@ serialized by publication.
 
 ## Backend integration boundary
 
-Core runtime manual scopes and `Vm::{start, start_future, drive, drive_task}` remain
-available for backend tooling and low-level contract tests, not as normal SDK aliases.
-Manual scopes use checked `ReadyNotice`/`TaskDispatcher`, `ready_tasks`,
-`take_task_report` and explicit retirement draining. Their dispatcher can report
-DispatchUnavailable and their report consumption controls record retirement.
-Managed SDK scopes instead join Runtime's scheduler and retire automatically; they
-do not accept a replacement per-Task dispatcher. Do not mix the two ownership models.
-
-A backend `OwnedExecution` token's drop requests retirement, rather than promising
-the SDK Call's synchronous cleanup. Both paths reuse the same guarded runtime
-retirement and interpreter; neither introduces a second execution implementation.
+The SDK delegates to the private VM driver for the same checked admission,
+ready FIFO, await continuation and retirement paths. There is no parallel public
+manual-scope dispatcher or sliced-execution driver to integrate. Host adapters
+should use the Runtime APIs above rather than reproduce execution or cleanup.
+The [Runtime architecture](architecture/runtime.md) owns those implementation
+boundaries.

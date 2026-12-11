@@ -7,7 +7,7 @@ use kagari_base::{
 use kagari_bytecode::{
     program::ModuleRef,
     program::{CompactProgram, SlotBank, SlotType},
-    verify::{ParkKind, VerifiedCompactProgram},
+    verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
 use kagari_compiler::{
@@ -105,7 +105,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         })
         .find_map(|(pc, opcode)| (opcode == Opcode::Await).then_some(pc))
         .unwrap();
-    let park = resume.park(pc, ParkKind::Continuation).unwrap();
+    let park = resume.park(pc).unwrap();
     let watched = |name| {
         let local = resume
             .debug_locals()

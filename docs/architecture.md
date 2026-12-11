@@ -2065,42 +2065,38 @@ crate is needed.
 
 ## Owned interpreter activation
 
-Runtime session storage owns both synchronous and independently parked frame stacks.
-An owned execution token requests cancellation/retirement without keeping a Runtime
-borrow. `session::owned` validates entry/activation identity and drains abandoned
-records; `frame::owned` admits only safe slice exits, retaining live cursor
-values while excluding mutation/host/native borrows. Call depth is parked/restored
-per root. Operand windows can be released out of order and compact their backing
-banks without changing live generational identities.
+Runtime owns active frame stacks and independently parked await continuations.
+[IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
+removes transfer slicing: `Runtime::drive_ready()` and
+`drive_observed(observer)` drain the ready FIFO to completion or genuine waiting.
+Loops, ordinary calls and ready awaits continue in the active execution; there is
+no execution quantum, arbitrary-PC parking or automatic actor-local CPU fairness.
+Cancellation/GC polls remain, and observation or step matching does not pause a drive.
 
-`ExecutionStack::try_park_ready` takes `&mut Option<ExecutionStack>` and proves and
-consumes the activation as one runtime-owned transition. Decline leaves it runnable;
-errors retain it for diagnostic admission and cleanup, not continued execution.
-Commit sets the parked flag before publishing readiness and notifying the host,
-with no script, conversion, mutation or callback between proof and commit.
-`park_waiting` strictly proves fresh post-poll state and consumes only a valid
-pending activation; it never writes readiness, preserving racing completion and
-cancellation notifications. Internal `can_park` remains admission machinery for
-independent future/factory/wait checks, not a transferable permit or public query
-followed by another ready proof.
+Only an unfinished Await produces a parked running chain. `ParkedChain::capture`
+protects the awaitable, snapshots verified continuation locals and validates the
+retained graph before committing `Phase::Waiting`. Capture failure leaves the
+running chain intact for fault cleanup, not continued execution. Readiness and
+cancellation notifications remain durable across wait registration and parking.
+Call depth, exact code leases and live values are restored without letting a dead
+slot overwrite another frame's live overlapping slot.
 
-`GcHeap::with_async_values` holds one collection guard and operation-local
-`collector::Visited` traversal across sequential frame root batches. Frame-local
-checks and graph errors retain their order; every root and emitted Value is checked
-before object-identity deduplication, including differently tagged aliases. Native
-trace hooks remain guarded against mutation/reentry; trace failures and quarantine
-are not ordinary decline. Traversal scratch ends with the operation. Capture,
-submission and post-poll checks remain independent, and later transitions recheck
-mutable aliases rather than cache safety. See the [parking contract](spec/execution.md#owned-interpreter-driving)
-and [RL02 evidence](performance-baseline.md#rl02-transition-owned-parking-2026-10-23).
+Parking checks the retained program graph together across frames and aliases;
+optional debugger-only roots are admitted separately. Native trace hooks remain
+guarded against mutation/reentry. Traversal scratch ends with the operation, and
+later retention transitions recheck mutable aliases rather than cache safety.
+See the [parking contract](spec/execution.md#owned-interpreter-driving).
+The [RL02 evidence](performance-baseline.md#rl02-transition-owned-parking-2026-10-23)
+records the earlier transition-owned parking experiment, not a current slicing
+requirement.
 
-Runtime `execution::owned` supplies start/drive orchestration over its private executor. The
-cursor yields after the requested instruction interval; the executor defers the
-exit through non-suspendable synchronous operations. Native bodies cannot be forcibly
+Runtime's private driver supplies admission and await-only execution orchestration.
+Synchronous Native/Host reentry cannot suspend, and Native bodies cannot be forcibly
 preempted. Completion roots its output and releases frames; a wake requests host
-attention without entering script. `native::future` and `frame::waiting` connect
-typed cold producers to durable completion reservations. A session owns its pending consumer/destination; Runtime
-returns Waiting and resumes the same PC after checked driver-side conversion.
+attention without entering script. Typed cold producers use durable completion
+reservations. A parked wait owns its pending consumer/destination; after checked
+driver-side conversion, execution resumes at the saved destination without
+re-running Await.
 Heap Future state is claimed once, so aliases cannot repeat submission. Ordinary
 entry and native installation reject resume bodies. MIR Await lowers into the same
 instruction; both MIR and bytecode independently check initialized live values,
@@ -2109,8 +2105,8 @@ retains computed await liveness, which physical allocation maps to retained mana
 locations. The runtime discards dead slots before its resource check, preserving
 live aliases and debugger-visible locals. These facts are rebuilt after decoding,
 never trusted from an artifact flag. The foundation owns `core::future::Future<T>`;
-Runtime's `execution::call` exposes borrowed driving calls and nonborrowing result
-receivers over the shared scheduler, using typed `RuntimeError` diagnostics. Per-execution cancellation is separate
+Runtime's `submit` returns a typed `Task` whose outcome does not drive the
+shared scheduler. Per-execution cancellation is separate
 from the host's shared context signal. Native preparation rejects resume bodies
 before invoking a backend. Source async functions and explicit async closures lower
 to ordinary factories plus private resume functions. An async block shares capture
@@ -2130,29 +2126,31 @@ Runtime destruction uses this path for standalone owners as well as Tasks. These
 boundaries preserve reservations and roots without retrying failed host cleanup;
 see the [completion contract](spec/host-interop.md#completion-transport-foundation).
 
-The low-level VM `start_future` entry explicitly queues one Future layer. Ordinary calls
+Admitting a cold Future explicitly queues one Future layer. Ordinary calls
 return cold values, including Future-valued outputs without flattening. Nested
 script awaits push owned resume frames; native waits also work directly as a root
 without an artificial script caller. Deferred for-body waits retain the selected iterator value and its traced state.
 Custom iterator calls resume through ordinary checked dispatch; Runtime imposes no
 container-specific revision or structural-edit policy. Cancellation and owner
-retirement release all frame roots and generic leases. Backend owned tokens request
-retirement on drop; the SDK's borrowed Call has the stronger synchronous cleanup
-contract described below.
+retirement release all frame roots and generic leases. Task result handles do not
+drive cleanup; the SDK uses explicit task cancellation and actor-owned scope close,
+as described below.
 
-The SDK `Runtime` binds typed `AsyncFunction`/member descriptors through existing
-native callable owners. `frame::factory::QueuedFactory` retains checked pinned or
-interface dispatch targets and rooted arguments; admission converts under the owned
-session but does not run the factory. `TypeArgument` retains the exact lexical
-`Future<R>` output scope. Completion conversion runs before session retirement and
-publication follows cleanup. A driving `Call` exclusively borrows the SDK runtime,
-advances the common scheduler and synchronously retires its invocation/descendants
-on drop. `PendingCall` owns only synchronized result and cancellation state; its
-poll never drives script. `scheduler::wake` preserves the external driver route
-while a Call temporarily borrows it. The normal SDK scope API joins this scheduler,
-which retires admission records and buffers bounded failure events automatically.
-Low-level manual scopes and sliced execution remain runtime/VM tooling APIs, not
-SDK forwarding entrypoints. See the [typed call contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
+The SDK binds typed `AsyncFunc` handles through `Program::bind_async`.
+`Runtime::submit` evaluates the factory once and queues its cold Future;
+`create_future` evaluates without queueing, and `TaskScope::spawn` admits that
+already-created Future. `start_entry` queues an entry without executing its body.
+Completion publication follows cleanup. `Task::outcome()` and
+`EntryTask::outcome()` inspect results without driving script; `Task::cancel`
+requests retirement, while `scope.close(&mut runtime)` retires that scope's work
+on its owning actor. `set_task_waker` arms a one-shot host notification and
+rechecks queued readiness. There is no borrowed driving Call or result-ticket
+poll API. The scheduler retires admission records and buffers bounded failure
+events automatically. Scheduled execution still uses `native: None`, including
+synchronous callees: IP14 does not enable JIT or add `yield_now`.
+Playground Stop/Reset terminate and replace the Worker, without promising
+rollback, destructor execution or delivery of unsent output; no shared-memory
+cancellation is added. See the [typed call contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
 
 `task` owns bounded scope admission, generation-checked identities, readiness
 and terminal reports. `session::dependencies` owns the bounded graph shared by
@@ -2167,9 +2165,10 @@ the serialized driver drains cleanup even when IO or its dispatcher never replie
 `session::group` owns fixed-pair cold composition admission, internal owned branch
 executions, rooted outputs and leaf-first descendant cleanup. A group wait is
 registered while the parent is active, but branch sessions are reserved/claimed
-only after it parks. The scheduler rotates group work alongside invocations and
-Tasks; VM branch activations use the same owned executor and shared granted-quanta
-budget. There are no public per-branch Tasks, tickets or failure reports.
+only after it parks. Group work shares the ready FIFO with invocations and
+Tasks; each selected branch runs until completion or a genuine unfinished await,
+not for a granted quantum. There are no public per-branch Tasks, tickets or
+failure reports.
 `native::composition::PairContext` exposes checked type/variant and rooted aggregate
 operations, not interpreter entry. Runtime binds `core::task`'s join/try_join
 normal-output policy and owns claims, readiness, termination precedence and

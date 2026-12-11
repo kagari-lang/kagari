@@ -1,4 +1,4 @@
-//! Synchronous observations of a host-owned root during a bounded drive.
+//! Synchronous observations of a host-owned root while driving ready work.
 //! Observing a point does not suspend the VM or create another continuation.
 
 use std::slice;

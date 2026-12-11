@@ -57,36 +57,36 @@ function publishLater(run) {
   run.flushTimer = setTimeout(() => guarded(run, () => flush(run)), LIMITS.flushMilliseconds);
 }
 
-function finish(run, type) {
+function finish(run) {
   clearTimeout(run.driveTimer);
   run.driveTimer = undefined;
   // Ordinary script/compile errors still retire owners through the normal SDK path.
-  // Reset failure is visible, not swallowed; it is not a fatal WASM exception.
+  // Cleanup failure is visible, not swallowed; it is not a fatal WASM exception.
   const cleanup = parseResponse(run.session.reset());
   if (!['idle', 'error'].includes(cleanup.status)) throw new Error('Unexpected cleanup state');
   run.output.append(cleanup);
-  if (type === 'reset' || cleanup.status === 'error') run.response = { ...cleanup, output: [] };
+  if (cleanup.status === 'error') run.response = { ...cleanup, output: [] };
   run.session.free();
   run.session = undefined;
-  run.terminal = type;
+  run.terminal = 'result';
   run.dirty = true;
   flush(run);
 }
 
 function scheduleDrive(run) {
   if (!current(run) || run.terminal || run.driveTimer !== undefined) return;
-  // A real task, not a self-replenishing Promise chain: stop messages get a turn.
+  // Scheduling is not preemption: a non-returning drive blocks this Worker.
+  // The main thread owns Stop/Reset via termination, never a queued cancel.
   run.driveTimer = setTimeout(() => guarded(run, () => {
     run.driveTimer = undefined;
     const before = run.response.status;
     const messages = run.output.messages;
     const truncated = run.output.truncated;
-    const response = absorb(run, run.session.drive(run.slice), ['runnable', 'waiting', 'complete', 'error']);
-    if (['complete', 'error'].includes(response.status)) { finish(run, 'result'); return; }
+    const response = absorb(run, run.session.drive(), ['runnable', 'waiting', 'complete', 'error']);
+    if (['complete', 'error'].includes(response.status)) { finish(run); return; }
     if (messages !== run.output.messages || truncated !== run.output.truncated || before !== response.status) publishLater(run);
     if (response.status === 'runnable') scheduleDrive(run);
     // Waiting parks indefinitely. No external providers/wake callbacks are installed.
-    // Cancellation is the only current wake and schedules the same guarded task.
   }), 0);
 }
 
@@ -103,16 +103,10 @@ async function start(run, message) {
     const module = await modulePromise;
     if (!current(run)) return;
     run.session = new module.BrowserSession();
-    if (run.cancelled) {
-      run.response = emptyResponse('error');
-      run.response.error = { code: 'KG_RUNTIME_CANCELLED', severity: 'error', message: 'Cancelled before compilation', truncated: false };
-      finish(run, 'result');
-      return;
-    }
     const compiled = absorb(run, run.session.compile(message.source), ['ready', 'error']);
-    if (compiled.status === 'error') { finish(run, 'result'); return; }
+    if (compiled.status === 'error') { finish(run); return; }
     const started = absorb(run, run.session.start(), ['runnable', 'error']);
-    if (started.status === 'error') { finish(run, 'result'); return; }
+    if (started.status === 'error') { finish(run); return; }
     run.dirty = true;
     flush(run);
     scheduleDrive(run);
@@ -123,19 +117,14 @@ self.addEventListener('message', ({ data: message }) => {
   // Malformed/stale/busy messages are dropped without replies (no rejection flood).
   if (invalid || !validCommand(message)) return;
   if (generation !== undefined && message.workerGeneration !== generation) return;
-  if (message.type === 'run' || message.type === 'reset') {
+  if (message.type === 'run') {
     if (active || message.runGeneration <= lastRun) return;
     generation ??= message.workerGeneration;
     lastRun = message.runGeneration;
-    const run = { id: lastRun, slice: message.slice, sequence: 0, output: new OutputBudget(),
-      response: emptyResponse('idle'), cancelled: false };
+    const run = { id: lastRun, sequence: 0, output: new OutputBudget(),
+      response: emptyResponse('idle') };
     active = run;
-    if (message.type === 'reset') {
-      // No active owner survives a terminal ACK; idle reset needs no WASM init.
-      run.terminal = 'reset';
-      run.dirty = true;
-      guarded(run, () => flush(run));
-    } else void start(run, message);
+    void start(run, message);
     return;
   }
   const run = active;
@@ -147,9 +136,7 @@ self.addEventListener('message', ({ data: message }) => {
       if (run.terminal && !run.dirty) { active = undefined; return; }
       if (run.terminal) flush(run);
       else if (run.dirty) publishLater(run);
-    } else if (message.type === 'cancel' && !run.cancelled && !run.terminal) {
-      run.cancelled = true;
-      if (run.session) { run.session.cancel(); scheduleDrive(run); }
+
     }
   });
 });

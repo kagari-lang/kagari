@@ -34,16 +34,16 @@ fn try_join_packs_success_in_input_order_after_right_finishes_first() {
     let (right, complete_right) = right_branch(&mut vm, &right, &payload, false, &cancel);
     let pair = vm.start_try_join(ColdJoin::new([&left, &right])).unwrap();
     drop((left, right, payload));
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(complete_right.complete_string("ready".into()).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(pair.outcome().is_none());
     // SAFETY: the waiting chain and completed branch output are registered;
     // the group is the only owner of the right branch's returned array.
     unsafe { vm.heap.collect(&[]) }.unwrap();
 
     assert!(complete_left.complete(Value::Scalar(40)).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     let output = pair.outcome().unwrap();
     drop(pair);
     // SAFETY: the cached outcome is the only root of the packed Result.
@@ -76,7 +76,7 @@ fn try_join_retires_only_owned_work_before_publishing(#[case] cancel_parent: boo
     let independent_task = vm.start_task(&independent).unwrap();
     let pair = vm.start_try_join(ColdJoin::new([&owned, &right])).unwrap();
     drop((owned, independent, right));
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
 
     assert!(
         complete_right
@@ -87,7 +87,7 @@ fn try_join_retires_only_owned_work_before_publishing(#[case] cancel_parent: boo
         pair.cancel();
     }
     // Left would also return Err, but the parent must not wait for it to finish.
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(!complete_owned.complete(Value::Scalar(0)).unwrap());
     assert!(independent_task.outcome().is_none());
     assert_eq!(read_first(&mut vm, &read_box, &effects, &cancel), 0);
@@ -109,7 +109,7 @@ fn try_join_retires_only_owned_work_before_publishing(#[case] cancel_parent: boo
     }
 
     assert!(complete_independent.complete(Value::Scalar(5)).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(matches!(
         independent_task.outcome().unwrap().as_ref(),
         Ok(Value::Ref(_))
@@ -130,9 +130,9 @@ fn try_join_releases_an_earlier_success_when_the_other_branch_fails() {
     let (right, complete_right) = right_branch(&mut vm, &right, &payload, false, &cancel);
     let pair = vm.start_try_join(ColdJoin::new([&left, &right])).unwrap();
     drop((left, right, payload));
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(complete_right.complete_string("ready".into()).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     // SAFETY: no collection has reclaimed this slot. The group holds the only
     // remaining root path to the already-completed branch's boxed success.
     unsafe {
@@ -143,7 +143,7 @@ fn try_join_releases_an_earlier_success_when_the_other_branch_fails() {
     assert!(pair.outcome().is_none());
 
     assert!(complete_left.complete(Value::Scalar(0)).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     // SAFETY: the first collection kept the slot alive, and pacing is disabled.
     unsafe {
         vm.heap
@@ -173,15 +173,15 @@ fn try_join_rejects_mismatched_errors_before_claiming_either_future() {
         vm.start_try_join(ColdJoin::new([&left, &right])),
         Err(Fault::InvalidEntry)
     ));
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
 
     // The same operands are still cold. Plain join observes the right Err as
     // data and does not end or retire the pending left branch.
     let pair = vm.start_join(ColdJoin::new([&left, &right])).unwrap();
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(pair.outcome().is_none());
     assert!(complete_left.complete(Value::Scalar(6)).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     let outcome = pair.outcome().unwrap();
     let Ok(JoinValue::Pair([Value::Ref(left), Value::Ref(right)])) = outcome.as_ref() else {
         panic!("plain join returns both Result values");

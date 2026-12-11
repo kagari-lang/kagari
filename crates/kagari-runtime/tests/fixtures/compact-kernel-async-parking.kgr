@@ -1,0 +1,23 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+async fn narrow(seed: i32, pending: Future<i32>) -> i32 {
+    val delta = pending.await;
+    seed + delta
+}
+
+fn sum_wide(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32) -> i32 {
+    a + b + c + d + e + f + g + h
+}
+
+pub async fn wide_caller(seed: i32, pending: Future<i32>) -> i32 {
+    val first = narrow(seed, pending).await;
+    sum_wide(first, 2, 3, 4, 5, 6, 7, 8)
+}
+
+pub async fn watched(pending: Future<i32>, text: String, count: i32) -> i32 {
+    pending.await;
+    val not_here = count;
+    not_here
+}

@@ -144,7 +144,7 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     let task = actor.submit(scoped, (&handle, 41), cancel).unwrap();
-    assert_eq!(actor.drive_bounded(256).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 43);
 }
 

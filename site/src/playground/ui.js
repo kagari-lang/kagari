@@ -5,8 +5,7 @@ export function mountPlayground(root) {
   const find = (selector) => root.querySelector(selector);
   const editor = find('[data-source]');
   const runButton = find('[data-action="run"]');
-  const cancelButton = find('[data-action="cancel"]');
-  const stopButton = find('[data-action="hard-stop"]');
+  const stopButton = find('[data-action="stop"]');
   const resetButton = find('[data-action="reset"]');
   const status = find('[data-status]');
   const output = find('[data-output]');
@@ -24,7 +23,6 @@ export function mountPlayground(root) {
     phase = next;
     root.dataset.state = next;
     runButton.disabled = next !== 'idle' || oversized;
-    cancelButton.disabled = !['loading', 'running'].includes(next);
     stopButton.disabled = next === 'idle' && !client;
     resetButton.disabled = next === 'resetting';
   }
@@ -121,7 +119,10 @@ export function mountPlayground(root) {
         result.textContent = event.message;
         status.textContent = 'Fatal Worker or WASM failure. The instance was destroyed; Run will create a fresh one.';
       } else if (event.type === 'stopped') {
-        status.textContent = 'Hard stopped. The old instance was destroyed; completed effects were not rolled back.';
+        status.textContent = 'Stopped. The Worker was destroyed; unsent output was discarded and completed effects were not rolled back.';
+      } else if (event.type === 'reset') {
+        clearDisplay();
+        status.textContent = 'Reset complete. Source kept; Worker replaced and displayed results cleared.';
       } else if (event.type === 'disposed') {
         status.textContent = 'Instance released. Run will create a fresh one.';
       }
@@ -137,23 +138,15 @@ export function mountPlayground(root) {
       }
       return;
     }
-    if (event.type === 'reset' && response.status === 'idle') {
-      clearDisplay();
-      status.textContent = 'Reset complete. Source kept; runtime state and displayed results cleared.';
-      return;
-    }
     renderDiagnostics(response);
     if (response.error) {
       result.textContent = `${response.error.code}: ${response.error.message}${response.error.truncated ? '\nError text truncated.' : ''}`;
-      status.textContent = response.error.code === 'KG_RUNTIME_CANCELLED'
-        ? 'Cancelled with normal cleanup. Completed effects are retained.'
-        : 'Operation failed. See diagnostics and result.';
+      status.textContent = 'Operation failed. See diagnostics and result.';
     } else {
       // Tagged integer strings stay strings; do not convert i64/u64 through Number.
       result.textContent = response.result === null ? 'No returned value.' : JSON.stringify(response.result, null, 2);
       status.textContent = 'Run complete.';
     }
-    if (phase === 'resetting' && event.type === 'result') status.textContent = 'Resetting runtime state…';
   }
 
   function showFailure(error) {
@@ -181,7 +174,7 @@ export function mountPlayground(root) {
         client = new PlaygroundClient({ onEvent });
       }
       setPhase('running');
-      status.textContent = 'Compiling and running… Compilation cannot be cooperatively interrupted.';
+      status.textContent = 'Compiling and running… Stop or Reset replaces the Worker.';
       await client.run(submittedSource);
     } catch (error) {
       if (current === operation) showFailure(error);
@@ -190,20 +183,7 @@ export function mountPlayground(root) {
     }
   }
 
-  function cancel() {
-    if (phase === 'loading') {
-      ++operation;
-      setPhase('idle');
-      status.textContent = 'Cancelled before execution. No Worker was started.';
-    } else if (phase === 'running') {
-      // Set this before cancel: posting can synchronously report a fatal fault.
-      setPhase('cancelling');
-      status.textContent = 'Cancellation requested. Waiting for a yield; use Hard stop if compilation or a native call does not return.';
-      client.cancel();
-    }
-  }
-
-  function hardStop() {
+  function stop() {
     ++operation;
     if (client) client.hardStop();
     else status.textContent = 'Stopped before execution. No Worker was started.';
@@ -216,11 +196,11 @@ export function mountPlayground(root) {
     if (!client) {
       clearDisplay();
       setPhase('idle');
-      status.textContent = 'Display reset. Source kept; the compiler has not been started.';
+      status.textContent = 'Reset complete. Source kept; the compiler has not been started.';
       return;
     }
     setPhase('resetting');
-    status.textContent = 'Reset requested. Waiting for cooperative cleanup; use Hard stop if it cannot finish.';
+    status.textContent = 'Replacing Worker and clearing results…';
     try {
       await client.reset();
     } catch (error) {
@@ -238,8 +218,7 @@ export function mountPlayground(root) {
     }
   });
   runButton.addEventListener('click', () => { void run(); });
-  cancelButton.addEventListener('click', cancel);
-  stopButton.addEventListener('click', hardStop);
+  stopButton.addEventListener('click', stop);
   resetButton.addEventListener('click', () => { void reset(); });
   window.addEventListener('pagehide', () => {
     ++operation;

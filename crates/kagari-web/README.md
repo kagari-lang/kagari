@@ -41,8 +41,8 @@ After `await init(...)` from the generated ES module:
 | `compile(source: string): string` | Source feature only. Compile `memory://main.kgr`, validate, load; status `ready` or `error`. |
 | `load_artifact(bytes: Uint8Array): string` | Decode, validate, load; status `ready` or `error`. |
 | `start(): string` | Queue the verified zero-argument entry; status `runnable` or `error`. No body executes yet. |
-| `drive(slice: number): string` | Integer `u32`, 1 through 100000; status `runnable`, `waiting`, `complete`, or `error`. |
-| `cancel(): void` | Request cancellation; keep driving to receive `KG_RUNTIME_CANCELLED`. Idle is a no-op. |
+| `drive(): string` | Call `Runtime::drive_ready()` without a transfer budget; status `runnable`, `waiting`, `complete`, or `error`. Runs ready work to quiescence and may never return. |
+| `cancel(): void` | Low-level cancellation of queued or genuinely waiting work; drive again to receive `KG_RUNTIME_CANCELLED`. Idle is a no-op. Cannot interrupt a call already executing in this Worker. |
 | `reset(): string` | Request cancellation, retire the actor's queued and parked work, and release its program; status `idle`. |
 | `drain_output(): string` | Drain without driving; status `output`. |
 | `free(): void` | wasm-bindgen destructor; retires the actor and releases its roots. |
@@ -58,7 +58,10 @@ Every JSON response drains pending output, including error/reset responses.
 one message, subject to the output limits. `print` does not add a newline;
 `println` adds `\n` to the same message and counts it against the byte limits.
 There is no arbitrary JS callback registration: the Rust callback copies bounded
-text into an `Arc<Mutex<...>>` queue; JS sees it only after runtime borrows end.
+text into an `Arc<Mutex<...>>` queue. Execution output reaches JS only after
+`drive()` returns. An infinite loop that prints before or during the loop does not
+stream output. Terminating its Worker discards all unsent output, including output
+waiting for response credit; already displayed text is not rolled back.
 For example:
 
 ```text
@@ -85,8 +88,7 @@ owner are released. No recursive serialization or script formatting methods run.
 
 `error` is null or `{code, severity:"error", message, truncated}`. SDK errors retain
 SDK codes; adapter errors use `WEB_*` (e.g. `WEB_BUSY`, `WEB_SOURCE_LIMIT`,
-`WEB_ARTIFACT_DECODE`, `WEB_ARTIFACT_VALIDATION`, `WEB_NO_PROGRAM`, `WEB_NO_RUN`,
-`WEB_SLICE_LIMIT`). An unsuccessful compile/load leaves the previous program intact.
+`WEB_ARTIFACT_DECODE`, `WEB_ARTIFACT_VALIDATION`, `WEB_NO_PROGRAM`, `WEB_NO_RUN`). An unsuccessful compile/load leaves the previous program intact.
 An active run rejects compile/load/start rather than replacing or running concurrently.
 Terminal script errors release the active owner; driver API errors retain it for reset.
 
@@ -110,18 +112,21 @@ start is byte 28, UTF-16 offset 26, line 1, character 19.
   bytes. At most 32 diagnostics, each with 8 labels and 8 notes. Truncation is visible.
 - No adapter work queue: calls are synchronous, with one active run. The Worker
   must bound its inbound queue and cumulative displayed output; drain limits are
-  not a total-run output quota. Reject invalid JS slice numbers before calling:
-  wasm-bindgen's `u32` ABI coerces JS numbers, it does not validate their integrality.
+  not a total-run output quota. There is no transfer-budget parameter or validation.
 - Fresh source sessions bound retained source history. Input/response limits are
   not hard compiler/heap quotas (the JS-to-WASM copy also precedes Rust admission).
-- Yield `runnable` through later browser tasks, not an endless Promise microtask
-  chain. No external async providers are installed; `waiting` is reported without
-  a JS wake callback. Cancellation/reset remains available; future async providers
-  need an owned wake protocol rather than busy polling or reentrant JS callbacks.
-- Reset requests cooperative cancellation and drops the actor. A Rust panic,
-  fatal WASM fault or unrecoverable allocation failure requires terminating and
-  replacing the Worker/instance. Hard termination does not run cleanup or roll back
-  completed effects. Compilation and long native operations are not preemptible.
+- Schedule a drive as a browser task, not an endless Promise microtask chain.
+  Scheduling does not make synchronous execution preemptible: an infinite drive
+  blocks the Worker's message loop. No external async providers are installed;
+  `waiting` parks without a JS wake callback. Future providers need an owned wake
+  protocol rather than busy polling or reentrant JS callbacks.
+- Low-level `BrowserSession.reset()` drops the actor when callable. The site does
+  not wait for this call during execution: both Stop and Reset terminate and replace
+  the Worker from the main thread, including during compilation/import. A Rust panic,
+  fatal WASM fault or unrecoverable allocation failure also requires replacement.
+  Termination does not guarantee destructors or external cleanup, cannot roll back
+  completed effects, and loses unsent output. No `yield_now`, shared-memory interrupt
+  or JIT is part of this adapter.
 - Runtime measurements use locked `web-time 1.1.0` and require browser
   `Performance.now()`. Clock precision/sleep behavior is browser-dependent; script
   deterministic time/random inputs remain SDK defaults, not ambient JS inputs.
@@ -135,26 +140,38 @@ Trusted application code may override `workerURL` and `productURL`.
 
 - `run(source)` rejects invalid/busy admission synchronously, otherwise returns a
   terminal-event Promise. There is one run and no queued work.
-- `cancel()` requests cooperative cancellation once. `reset()` coalesces requests,
-  waits for cancellation/cleanup, then returns idle. `hardStop()` destroys and
-  replaces the Worker immediately; `dispose()` destroys it permanently.
+- There is no client `cancel()` method or soft-cancel command. `hardStop()` is the
+  UI's **Stop** operation: terminate and replace the Worker immediately, settling
+  any active run as `stopped`. `reset()` does the same, then returns an already
+  resolved Promise with a local `reset`/`idle` event; the UI clears results and
+  retains source. Neither waits for a Worker reply or observer-held ACK.
+  `dispose()` destroys the Worker permanently.
 - `onEvent` receives `progress`, `result`, `reset`, `fatal`, `stopped`, `disposed`.
+  `reset`, `stopped`, `fatal` and `disposed` retirement notifications are local
+  sequence-zero events; `progress`/`result` use Worker response credit.
   Output is a delta, including terminal output. Render text as text and retain
   tagged integer strings. Asynchronous observers hold response credit, not runtime
-  cleanup; never await `run` or `reset` inside an observer.
+  cleanup; never await the active `run` inside an observer. Stop/Reset do not wait
+  for observers; lifecycle observers must not recursively issue lifecycle calls.
 - Worker/run generations and ordered response acknowledgements reject stale
   replies. Deferred UI work must recheck generations before rendering. Fatal
   faults retire the instance before notification; the next run uses a fresh one.
-- Drives use browser tasks, not a microtask spin. Waiting parks until cancellation;
-  there is no external async provider or wake callback. Cumulative run output is
+- Drives use browser tasks, not a microtask spin; they are not transfer-sliced.
+  Waiting parks until replacement; there is no external async provider or wake
+  callback. Cumulative run output is
   limited to 256 messages / 64 KiB, with sticky visible truncation. Only one
   unacknowledged response is allowed; saturated progress cannot flood the UI.
 
 Run `node site/scripts/wasm-worker.mjs` for focused Node and real-browser lifecycle
-coverage. Waiting, non-yielding compilation and fatal-fault cases use explicitly
-labelled test-only adapter wrappers, not production fault hooks. These cases do
-not claim panic unwinding or exact browser GC/loan counters; existing SDK tests
-own normal root, loan, reentry and pinned-generation cleanup contracts.
+coverage. Infinite-execution cases call the actual WASM `drive()` with a real
+infinite script; a boundary-only wrapper reports entry/return without replacing
+execution, and the tests do not wait for print output. Waiting, blocked import,
+non-yielding compilation and fatal-fault setup cases use explicitly labelled
+test-only wrappers, not production fault hooks or evidence of infinite WASM work.
+These cases do not claim panic unwinding or exact browser GC/loan counters;
+native adapter tests cover queued cancellation, real pending-future cancellation,
+entry outcome versus actor Waiting, and reset retirement. Existing SDK tests own
+normal root, loan, reentry and pinned-generation cleanup contracts.
 
 ## Reproducible products and focused validation
 
@@ -198,7 +215,7 @@ cargo test -p kagari-web --lib tests::generate_browser_artifact -- --exact
 
 It writes **`target/fixtures/browser-basic.kbc`**, after validating and executing
 it natively through this adapter. Load its bytes in the artifact-only browser
-product, call `start()`, and `drive(1000)` until terminal. Expected output is
+product, call `start()`, and `drive()` until terminal. Expected output is
 `["artifact hello 😀","one line\n"]`; expected result is
 `{"tag":"u64","value":"18446744073709551615"}`. The same bounded `std::io` sink
 handles both calls, with no additional external provider.

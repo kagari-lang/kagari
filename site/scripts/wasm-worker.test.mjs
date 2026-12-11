@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PlaygroundClient } from '../src/playground/client.js';
-import { LIMITS, VERSION, OutputBudget, byteLength, emptyResponse, parseResponse, validCommand, validEvent, validateSlice, validateSource } from '../src/playground/protocol.js';
+import { LIMITS, VERSION, OutputBudget, byteLength, emptyResponse, parseResponse, validCommand, validEvent, validateSource } from '../src/playground/protocol.js';
 
-const command = (extra = {}) => ({ version: VERSION, workerGeneration: 1, runGeneration: 1, type: 'run', source: 'fn main() {}', slice: 100, productURL: 'http://localhost/source.js', ...extra });
+const command = (extra = {}) => ({ version: VERSION, workerGeneration: 1, runGeneration: 1, type: 'run', source: 'fn main() {}', productURL: 'http://localhost/source.js', ...extra });
 const event = (type = 'result', extra = {}) => ({ version: VERSION, workerGeneration: 1, runGeneration: 1, sequence: 1, type, response: emptyResponse(type === 'progress' ? 'runnable' : 'complete'), ...extra });
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -28,18 +28,14 @@ async function withWorkers(action) {
   finally { globalThis.Worker = previous; }
 }
 
-test('UTF-8 admission and slice validation precede the u32 ABI', () => {
-  for (const slice of [0, -1, 0.5, NaN, Infinity, -Infinity, 100001, 2 ** 32 + 1, '1', null, undefined]) {
-    assert.throws(() => validateSlice(slice), RangeError);
-    assert.equal(validCommand(command({ slice })), false);
-  }
-  for (const slice of [1, LIMITS.defaultSlice, LIMITS.maxSlice]) assert.equal(validateSlice(slice), slice);
+test('UTF-8 admission validates source before posting to WASM', () => {
+  assert.equal(validCommand(command()), true);
   const boundary = '😀'.repeat(LIMITS.sourceBytes / 4);
   assert.equal(validateSource(boundary), boundary);
   assert.throws(() => validateSource(`${boundary}a`), RangeError);
   assert.throws(() => validateSource('x'.repeat(LIMITS.sourceBytes + 1)), RangeError);
   assert.throws(() => validateSource({}), TypeError);
-  for (const value of [null, [], {}, command({ version: 2 }), command({ runGeneration: 0 }), command({ type: 'wake' }), command({ source: 1 })]) assert.equal(validCommand(value), false);
+  for (const value of [null, [], {}, command({ version: 2 }), command({ runGeneration: 0 }), command({ type: 'wake' }), command({ type: 'cancel' }), command({ type: 'reset' }), command({ source: 1 })]) assert.equal(validCommand(value), false);
 });
 
 test('cumulative output counts UTF-8 across drains and keeps a bounded prefix', () => {
@@ -83,7 +79,7 @@ test('adapter/event validation rejects malformed envelopes and unbounded fields'
   }
 });
 
-test('client has no caller queue, coalesces cancellation, and ACKs after observer', async () => withWorkers(async () => {
+test('client has no caller queue and ACKs after observer', async () => withWorkers(async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   const seen = [];
@@ -94,12 +90,10 @@ test('client has no caller queue, coalesces cancellation, and ACKs after observe
   const worker = FakeWorker.instances[0];
   for (let index = 0; index < 100; index += 1) assert.throws(() => client.run('fn main() {}'), /busy/u);
   assert.equal(worker.sent.length, 1);
-  assert.equal(client.cancel(), true);
-  assert.equal(client.cancel(), false);
-  assert.equal(worker.sent.length, 2);
+
   worker.emit(event());
   await tick();
-  assert.equal(worker.sent.length, 2, 'observer holds response credit');
+  assert.equal(worker.sent.length, 1, 'observer holds response credit');
   release();
   assert.equal((await result).type, 'result');
   assert.equal(worker.sent.at(-1).type, 'ack');
@@ -108,20 +102,28 @@ test('client has no caller queue, coalesces cancellation, and ACKs after observe
   client.dispose();
 }));
 
-test('reset holds admission across cancellation then idle handshake', async () => withWorkers(async () => {
-  const client = new PlaygroundClient();
+test('reset replaces a busy Worker without a reply, then admits a fresh run', async () => withWorkers(async () => {
+  const seen = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const client = new PlaygroundClient({ onEvent: (value) => { seen.push(value); if (value.type === 'progress') return gate; } });
   const run = client.run('fn main() { loop {} }');
   const worker = FakeWorker.instances[0];
+  worker.emit(event('progress'));
   const reset = client.reset();
-  assert.equal(client.reset(), reset);
-  assert.throws(() => client.run(''), /busy/u);
-  worker.emit(event());
-  await run;
-  await tick();
-  assert.deepEqual(worker.sent.map((item) => item.type), ['run', 'cancel', 'ack', 'reset']);
-  worker.emit(event('reset', { runGeneration: 2, response: emptyResponse('idle') }));
-  assert.equal((await reset).type, 'reset');
+  assert.equal(worker.terminated, true);
+  assert.deepEqual(worker.sent.map((item) => item.type), ['run']);
+  assert.equal((await run).type, 'stopped');
+  assert.equal((await reset).response.status, 'idle');
+  assert.deepEqual(seen.map((item) => item.type), ['progress', 'reset']);
   assert.equal(client.busy, false);
+  const next = client.run('fn main() {}');
+  release();
+  await tick();
+  assert.equal(worker.sent.length, 1, 'retired observer must not ACK');
+  assert.equal(FakeWorker.instances[1].sent.length, 1, 'retired observer must not wake fresh Worker');
+  FakeWorker.instances[1].emit(event('result', { workerGeneration: 2, runGeneration: 2 }));
+  assert.equal((await next).type, 'result');
   client.dispose();
 }));
 
@@ -133,10 +135,8 @@ test('hard stop invalidates old replies and async observer continuations', async
   const first = client.run('fn main() {}');
   const old = FakeWorker.instances[0];
   old.emit(event('progress'));
-  const reset = client.reset();
   client.hardStop();
   assert.equal((await first).type, 'stopped');
-  assert.equal((await reset).type, 'stopped');
   assert.equal(old.terminated, true);
   const next = client.run('fn main() {}');
   const fresh = FakeWorker.instances[1];

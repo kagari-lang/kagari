@@ -4,7 +4,7 @@ mod result;
 mod tests;
 
 use crate::{
-    ARTIFACT_BYTES, MAX_SLICE,
+    ARTIFACT_BYTES,
     output::{self, Output},
     protocol::{Response, WebError},
 };
@@ -125,15 +125,12 @@ impl Session {
         self.respond(response)
     }
 
-    pub(super) fn drive(&mut self, slice: u32) -> String {
-        if slice == 0 || slice > MAX_SLICE {
-            return self.reject("WEB_SLICE_LIMIT", "slice must be in 1..=100000");
-        }
+    pub(super) fn drive(&mut self) -> String {
         let Some(task) = &self.active else {
             return self.reject("WEB_NO_RUN", "start a run first");
         };
         let runtime = self.runtime.as_mut().expect("active entry owns an actor");
-        let status = runtime.drive_bounded(slice as usize);
+        let status = runtime.drive_ready();
         // Actor readiness describes all tasks; it cannot tell us how this entry ended.
         let response = if let Some(outcome) = task.outcome() {
             self.active.take();

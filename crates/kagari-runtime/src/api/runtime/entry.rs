@@ -33,7 +33,7 @@ impl Runtime {
     }
 
     /// Admit an interpreted entry without executing it. Drive the actor with
-    /// `drive_bounded` and inspect the task for completion, not actor idleness.
+    /// `drive_ready` and inspect the task for completion, not actor idleness.
     /// Required AOT entries must use `run_entry` instead.
     pub fn start_entry(&mut self, cancel: &CancellationToken) -> Result<EntryTask, ExecutionError> {
         let (handle, ty) = self.vm.start_entry(cancel)?;

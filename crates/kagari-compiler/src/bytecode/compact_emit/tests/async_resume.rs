@@ -8,7 +8,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactProgram, SlotBank, SlotType},
-    verify::{ParkKind, VerifiedCompactProgram},
+    verify::VerifiedCompactProgram,
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
 };
@@ -193,9 +193,7 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
             .park_liveness(resume_id)
             .unwrap()
             .iter()
-            .find(|entry| {
-                entry.pc == await_op.start_pc as u32 && entry.kind == ParkKind::Continuation
-            })
+            .find(|entry| entry.pc == await_op.start_pc as u32)
             .unwrap();
         assert!(marked(mask.ref_mask(), count.slot));
         assert!(!marked(mask.watch_mask(), count.slot));

@@ -32,6 +32,13 @@ reproduction commands. [Architecture](architecture.md#runtime-model) and the
 [execution specification](spec/execution.md) own current behavior. Proposed models
 below are not implemented contracts.
 
+On 2026-12-11 the user authorized **IP14: await-only driving** from the
+[runtime review](runtime-architecture-review.md#64-shortest-convergence-path-and-minimum-evidence).
+This is an explicit execution-policy change, not another IP13 micro-optimization.
+It removes transfer slicing and its public budget API while retaining cancellation,
+real Await continuations, cleanup and current-call reload selection. Scheduled
+synchronous JIT and a new explicit `yield_now` API remain separate, unactivated work.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating
@@ -458,6 +465,90 @@ call, return, frame, lease, self-tail, debugger-step, watch, parking and resume
 contracts passing. IE05 and IE06 wait for decisions D3 and D2, IE02 for its
 proof inventory, and the codegen items IE08-IE14 for the
 [bytecode plan](bytecode-optimization-plan.md) owners.
+
+### IP14 — Await-only driving (in progress)
+
+**Authorized scope:** remove VM transfer budgets, `RunOutcome::Yielded`,
+`Phase::Runnable`, scheduler dispatch credits and `drive_bounded`. Drive the ready
+FIFO to quiescence; suspend only on unfinished Future awaits, not ordinary calls,
+loop back edges or completed awaits. Preserve GC/cancellation polls, fault PCs,
+result publication ordering, stable reload selection and current interpreter-only
+scheduled execution. Keep observer/Step matching observational.
+
+**Ownership and migration:**
+
+- Runtime owns execution/driver simplification, await-only root snapshots and
+  `drive_ready` / unbudgeted `drive_observed`. Bytecode removes entry/back-edge
+  park maps and `ParkKind`, retaining call/Await continuation liveness and all
+  typed flow/window validation. No serialized ABI/version change is required.
+- Replace slicing-dependent lifecycle arrangements with real pending inputs or
+  deterministic cancellation observers. Retire pure slicing/fairness tests, not
+  their source-free, root, reload or cleanup assertions.
+- BrowserSession uses unbudgeted `drive()`. Playground Stop/Reset terminate and
+  replace the existing Worker; do not rely on a message reaching a CPU-bound
+  Worker. No destructor/rollback or unsent-output guarantee is made for termination.
+- No automatic actor-local CPU fairness, native suspension, new `yield_now`,
+  shared-memory browser cancellation or changes to compile/decode resource budgets.
+
+**Primary mechanism reference:** [Rust Future polling](https://doc.rust-lang.org/std/future/trait.Future.html#tymethod.poll)
+separates Ready from Pending and uses notifications for another poll; it does not
+preempt an executing computation. Kagari parks an explicit, precise-rooted VM
+continuation rather than a Rust async frame. The browser uses its existing Worker
+termination boundary, not a replacement VM execution counter.
+
+**Selected validation:** start with Bytecode park/async verification and Runtime
+async, Host retention, entry/watchdog, JIT-root and source-free boundary filters.
+Sample impacted SDK async/reload, Std shuffle cancellation and Web/session tests;
+run site protocol tests and real Worker Stop/Reset checks when the local WASM
+product/toolchain is available. These cover distinct changed mechanisms, not a
+full-workspace test matrix. Format changed ordinary `.kgr` fixtures with `kg fmt`.
+Implementation acceptance also requires structure checks, Rust formatting,
+workspace all-target Clippy and `git diff --check`; full-workspace tests and
+exhaustive feature/backend/platform matrices remain CI-only.
+
+**Progress (2026-12-11):** implementation and selected local native acceptance are
+complete; real-browser and full CI acceptance remain pending. No measured speedup
+is claimed. Production has no transfer-budget or budget-yield path, and no new
+scheduler JIT capability. `ParkKind` and slice-only entry/back-edge facts are gone;
+call/Await masks and typed flow/window validation remain.
+
+The lifecycle tests now use actual pending inputs or deterministic observers.
+The partial-mutation GC case retains its `index == 1`, two collections, final
+payload and Err-origin checks. Its old `ForLoopI32` shape assertion failed after
+adding an Await inside the loop; it was removed because it tested the old slicing
+trigger, not the retained GC contract. Existing compiler `branches` and Runtime
+`control` cases remain the loop-fusion owners. The corrected case passes.
+
+Selected local evidence (workspace profiles/default parallelism):
+
+| Command / selection | Result |
+| --- | --- |
+| `cargo test -p kagari-runtime --lib vm::tests::async_execution --no-fail-fast` | 25 passed initially; the one fixture-shape failure above passed on its focused rerun |
+| Runtime library filters `vm::driver::tests`, `api::tests`, `vm::tests::host` | 12, 12 and 12 passed |
+| Runtime library filters `jit_root_windows`, `aot_fallback_scheduler`, `native::bundled::task_tests`, `renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base`, `task::ready::tests` | 1, 1, 8, 1 and 2 passed |
+| `cargo test -p kagari-runtime --test core_calls compact_facade --no-fail-fast` | 11 passed, including source-free roots and reload |
+| `cargo test -p kagari-bytecode --lib park --no-fail-fast`; separate `async_resume_evidence_requires_a_surviving_construction_and_exact_captures` filter | 4 and 1 passed |
+| `cargo test -p kagari-web --lib`; `cargo test -p kagari-web --no-default-features --lib` | 11 and 8 passed; source and artifact-only adapter paths |
+| `cargo test -p kagari --test async_execution`; `--test async_facade`; library filter `persistent_static_future_and_task_keep_old_code_but_observe_shared_state` | 2, 7 and 2 passed |
+| `cargo test -p kagari --test artifact_features source_free_authored_future_runs_without_providers --no-fail-fast` | 1 passed |
+| `cargo test -p kagari --features jit --test compact_jit reference_calls_preserve_aliases_and_leaf_traps_across_both_routes --no-fail-fast` | 1 passed with actual Cranelift execution, not scheduler JIT |
+| Std library filter `cancelled_shuffle_keeps_the_first_swap_and_committed_draw`; compiler filter `named_async_factories_preserve_dual_banks_and_resume_watches` | 1 and 1 passed |
+| `node --test site/scripts/wasm-worker.test.mjs site/scripts/wasm-products.test.mjs` | 11 passed; one Unix-only process-group case skipped on Windows |
+| `uv run --locked scripts/check_structure.py`; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `git diff --check` | Passed; no new structure exceptions |
+
+All six changed/new ordinary `.kgr` fixtures were formatted with the existing
+`target/debug/kg.exe fmt`; their formatting is checked again before handoff.
+No `.kbc` format bump or fixture regeneration is needed for nonserialized park
+facts. Browser products do need rebuilding before their new no-argument `drive`
+ABI can be exercised.
+
+**Remaining validation:** the machine has `wasm32-unknown-unknown` but no matching
+wasm-bindgen CLI on PATH or under `target/wasm-tools/bin`, and no current
+`target/wasm-browser/products.json`. No tool installation or browser-product build
+was performed. Therefore real WASM Stop/Reset recovery and the UI browser runner
+are unrun, not passed; updated tests exercise actual infinite WASM execution once
+products are rebuilt. Full workspace tests/exhaustive feature and platform matrices
+remain CI-only. The unavailable browser gate keeps IP14 final acceptance open.
 
 ## Verification and performance acceptance
 

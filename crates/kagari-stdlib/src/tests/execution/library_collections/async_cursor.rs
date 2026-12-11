@@ -1,7 +1,10 @@
 use super::linked_compact;
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
 use kagari_runtime::{
-    compact::{DriveStatus, DtoRoot, FutureRoot, Limits, ManagedType, NativeRoot, NativeTarget},
+    compact::{
+        DebugPoint, DriveStatus, DtoRoot, FutureRoot, Limits, ManagedType, NativeRoot, NativeTarget,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -40,7 +43,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
             .submit(read, (&input, 41, edit.is_some()), &cancel)
             .unwrap();
         drop(input);
-        assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
         assert!(actor.parked_location(task.debug_target(), 0).is_some());
         if let Some(edit) = edit {
             assert!(actor.call(edit, (41,), &cancel).unwrap());
@@ -58,7 +61,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         assert!(task.outcome().is_none());
 
         assert!(done.complete(7).unwrap());
-        assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
         assert!(actor.parked_location(task.debug_target(), 0).is_none());
         let outcome = task.outcome().unwrap();
         match expected {
@@ -125,25 +128,34 @@ fn cancelled_shuffle_keeps_the_first_swap_and_committed_draw() {
     let rng = actor.call(make_rng, (), &cancel).unwrap();
     let task = actor.submit(shuffle, (&rng, &values), &cancel).unwrap();
 
-    // Observe the first completed swap at a real scheduler boundary, not a
-    // synthetic cancellation hook inside the library implementation.
+    // Observation is pre-instruction: cancel at the point after the first
+    // Native swap returns, without adding a yield to the library algorithm.
+    let mut swapping = false;
     let mut observed = false;
-    for _ in 0..64 {
-        assert_eq!(actor.drive_bounded(1).unwrap(), DriveStatus::Runnable);
-        assert!(task.outcome().is_none());
-        let digits = actor.call(order, (&values,), &cancel).unwrap();
-        if digits != 1234 {
-            assert_eq!(digits, 1243);
-            observed = true;
-            break;
-        }
-    }
+    assert_eq!(
+        actor
+            .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
+                assert!(point.is_for(task.debug_target()));
+                if observed {
+                    return;
+                }
+                if swapping {
+                    task.cancel();
+                    observed = true;
+                } else if point.opcode() == Opcode::CallNative
+                    && point.site(0).unwrap().function.declaration.name() == Some("shuffle")
+                    && point.watch(0, "remaining").unwrap().scalar::<u64>() == Some(4)
+                {
+                    swapping = true;
+                }
+            })
+            .unwrap(),
+        DriveStatus::Idle
+    );
     assert!(
         observed,
-        "no completed swap before the first shuffle finished"
+        "the first shuffle swap must complete before cancellation"
     );
-    task.cancel();
-    assert_eq!(actor.drive_bounded(64).unwrap(), DriveStatus::Idle);
     let outcome = task.outcome().unwrap();
     let error = outcome.result().unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);

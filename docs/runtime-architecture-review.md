@@ -1,5 +1,18 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **Implementation status (2026-12-11):** This is a historical architectural
+> review, not the current driving contract. [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
+> has removed transfer slicing and budgeted drive APIs. Selected native/Node
+> validation passes; real-browser acceptance remains pending. `Runtime::drive_ready()`
+> and `drive_observed(observer)` drain
+> ready work, parking only on unfinished awaits. Loops, calls and ready awaits
+> do not yield, and no automatic CPU fairness is promised. Scheduler execution
+> still uses `native: None`: scheduled JIT eligibility and `yield_now` remain
+> unimplemented. Playground Stop/Reset terminate and replace the Worker; IP14
+> adds no `SharedArrayBuffer` cancellation. Proposals and measurements below
+> retain their historical context and are not evidence that those follow-ups
+> shipped or that full browser/CI acceptance has passed.
+
 **Status:** Architectural review in three passes: the original performance-first
 snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
 `SL01`–`SL03`), a second pass at `68c48f666` focused on architecture,

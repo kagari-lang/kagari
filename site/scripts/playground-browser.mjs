@@ -27,7 +27,7 @@ const text = (page, name) => page.locator(`${playground} [data-${name}]`).textCo
 async function idle(page) {
   await page.waitForFunction((selector) => document.querySelector(selector)?.dataset.state === 'idle', playground);
   assert(await button(page, 'run').isEnabled(), 'Idle Run must be enabled');
-  assert(await button(page, 'cancel').isDisabled(), 'Idle Cancel must be disabled');
+  assert.equal(await button(page, 'cancel').count(), 0, 'No cooperative Cancel control');
   assert(await button(page, 'reset').isEnabled(), 'Idle Reset must be enabled');
 }
 
@@ -55,10 +55,17 @@ async function success(page, value = { tag: 'i32', value: '42' }) {
 async function liveLoop(page, activation = 'click') {
   await page.locator(sourceSelector).fill(loopSource);
   await button(page, 'run')[activation]();
-  await page.waitForFunction((selector) => document.querySelector(`${selector} [data-output]`)?.textContent === 'before stop 😀\n', playground);
+  await page.waitForFunction((selector) => {
+    const root = document.querySelector(selector);
+    return root?.dataset.state === 'running' && root.dataset.event === 'progress';
+  }, playground);
+  // Ready means compilation/admission finished, not that print can flush. The
+  // separate Worker boundary case establishes actual non-returning WASM entry.
+  await page.waitForTimeout(100);
+  assert.equal(await text(page, 'output'), '', 'No output flush while drive is blocked');
   assert.equal(await page.locator(playground).getAttribute('data-state'), 'running');
   assert(await button(page, 'run').isDisabled());
-  for (const action of ['cancel', 'hard-stop', 'reset']) assert(await button(page, action).isEnabled(), `Live ${action} disabled`);
+  for (const action of ['stop', 'reset']) assert(await button(page, action).isEnabled(), `Live ${action} disabled`);
 }
 
 async function assertReset(page, source) {
@@ -110,16 +117,16 @@ async function measureAdapter(source) {
     const executeStarted = performance.now();
     let response = JSON.parse(session.start());
     check(response.status === 'runnable', `Start failed: ${JSON.stringify(response)}`);
-    let slices = 0;
-    while (response.status === 'runnable' && slices < 1000) {
-      response = JSON.parse(session.drive(1000));
-      slices += 1;
+    let drives = 0;
+    while (response.status === 'runnable' && drives < 1000) {
+      response = JSON.parse(session.drive());
+      drives += 1;
       check(response.output.length === 0, 'Measurement workload must not print');
     }
     const executionMs = performance.now() - executeStarted;
     check(response.status === 'complete', `Execution failed: ${JSON.stringify(response)}`);
     check(response.result?.tag === 'i32' && response.result.value === '499500', 'Wrong measured result');
-    return { initializationMs, sessionConstructionMs, compilationMs, executionMs, slices, result: response.result };
+    return { initializationMs, sessionConstructionMs, compilationMs, executionMs, drives, result: response.result };
   } finally { session.free(); }
 }
 
@@ -137,7 +144,7 @@ async function main({ executablePath, samples }) {
       source: measurementSource, expectedResult: { tag: 'i32', value: '499500' }, sampleCount: samples,
       initialization: 'performance.now around dynamic source-adapter import plus await default(): local JS/WASM fetch, module evaluation and WASM initialization; excludes BrowserSession construction (reported separately).',
       compilation: 'Synchronous BrowserSession.compile(source) including adapter serialization; response JSON decoding excluded.',
-      execution: 'BrowserSession.start plus drive(1000) until complete, including JS bridge/JSON decoding and slice loop; excludes compilation, UI, Worker messaging and scheduling delays.',
+      execution: 'BrowserSession.start plus drive() until complete, including JS bridge/JSON decoding; excludes compilation, UI, Worker messaging and scheduling delays.',
       cache: 'Fresh context and BrowserSession per sample; routing disables HTTP cache and server sends no-store. Same browser process after UI tests; OS filesystem and browser/WASM code caches uncontrolled, not claimed cold. No discarded warmup samples.',
       parallelism: 'Sequential browser cases/samples. Product Cargo recipe uses default parallelism unless provenance environment overrides it (recorded below).',
       limitations: 'Small explicit workload, observational timings only; no speedup, release-profile, cross-browser or benchmark claims.',
@@ -250,7 +257,7 @@ async function main({ executablePath, samples }) {
       assert.equal(await page.locator(playground).count(), 0);
       const guideRequests = item.network.length;
       await openPlayground(page);
-      assert(await button(page, 'hard-stop').isDisabled());
+      assert(await button(page, 'stop').isDisabled());
       await button(page, 'reset').click();
       assert.match(await text(page, 'status'), /compiler has not been started/u);
       assert.equal(item.workers.length, 0, 'No Worker before Run');
@@ -300,42 +307,71 @@ async function main({ executablePath, samples }) {
       return { selection, maximumU64: '18446744073709551615', textSafePrint: printed, workers: item.workers.length };
     });
 
-    await browserCheck('cancel-hard-stop-restart-reset', async (page, item) => {
+    await browserCheck('stop-reset-during-client-import', async (page, item) => {
+      const pattern = '**/wasm/playground/client.js';
+      for (const action of ['stop', 'reset']) {
+        await openPlayground(page);
+        let release;
+        let requested;
+        const gate = new Promise((resolve) => { release = resolve; });
+        const request = new Promise((resolve) => { requested = resolve; });
+        await page.route(pattern, async (route) => {
+          requested();
+          await gate;
+          await route.continue();
+        });
+        try {
+          await page.locator(sourceSelector).fill(simpleSource);
+          await button(page, 'run').click();
+          await request;
+          await button(page, action).click();
+          await idle(page);
+          if (action === 'reset') await assertReset(page, simpleSource);
+          else assert.match(await text(page, 'status'), /Stopped before execution/u);
+          const loaded = page.waitForResponse((response) => response.url().endsWith('/wasm/playground/client.js'));
+          release();
+          await loaded;
+          await page.waitForTimeout(100);
+          assert.equal(item.workers.length, action === 'stop' ? 0 : 1, 'Retired import must not start a Worker');
+          await run(page, simpleSource);
+          await success(page);
+        } finally {
+          release();
+          await page.unroute(pattern);
+        }
+      }
+      return { delayedClientImports: 2, stopAndResetRecovery: true };
+    });
+
+    await browserCheck('stop-restart-reset', async (page, item) => {
       await openPlayground(page);
       await liveLoop(page);
       const generation = await page.locator(playground).getAttribute('data-worker-generation');
       await page.locator(sourceSelector).focus();
-      for (const action of ['cancel', 'hard-stop', 'reset']) {
+      for (const action of ['stop', 'reset']) {
         await page.keyboard.press('Tab');
         assert(await button(page, action).evaluate((element) => document.activeElement === element), `Keyboard cannot reach ${action}`);
       }
-      await button(page, 'cancel').press('Space');
+      await button(page, 'stop').press('Space');
       await idle(page);
-      assert.match(await text(page, 'status'), /Cancelled with normal cleanup/u);
-      assert.match(await text(page, 'result'), /KG_RUNTIME_CANCELLED/u);
-      assert.equal(await text(page, 'output'), 'before stop 😀\n');
-      await run(page, simpleSource);
-      await success(page);
-      assert.equal(await page.locator(playground).getAttribute('data-worker-generation'), generation);
-      assert.equal(item.workers.length, 1, 'Cancel must reuse healthy Worker');
-      await liveLoop(page);
-      await button(page, 'hard-stop').press('Enter');
-      await idle(page);
-      assert.match(await text(page, 'status'), /Hard stopped/u);
-      assert.equal(await text(page, 'output'), 'before stop 😀\n');
+      assert.match(await text(page, 'status'), /Stopped\./u);
+      assert.equal(await text(page, 'output'), '', 'Unsent prints are discarded');
       await run(page, simpleSource);
       await success(page);
       assert.notEqual(await page.locator(playground).getAttribute('data-worker-generation'), generation);
-      assert.equal(item.workers.length, 2, 'Hard stop must create a fresh Worker on next Run');
+      assert.equal(item.workers.length, 2, 'Stop must create a fresh Worker');
       await liveLoop(page);
       await button(page, 'reset').press('Enter');
       await assertReset(page, loopSource);
       await run(page, simpleSource);
       await success(page);
+      assert.equal(item.workers.length, 3, 'Active Reset must replace Worker');
       await button(page, 'reset').click();
       await assertReset(page, simpleSource);
-      assert.equal(item.workers.length, 2, 'Reset must not destroy healthy Worker');
-      return { workers: item.workers.length, initialGeneration: generation, finalGeneration: await page.locator(playground).getAttribute('data-worker-generation'), cancelledEffects: 'before stop 😀\n', activeAndIdleReset: true };
+      await run(page, simpleSource);
+      await success(page);
+      assert.equal(item.workers.length, 4, 'Idle Reset also replaces Worker');
+      return { workers: item.workers.length, initialGeneration: generation, finalGeneration: await page.locator(playground).getAttribute('data-worker-generation'), discardedOutput: true, activeAndIdleReset: true };
     });
 
     await browserCheck('bounded-output-visible-truncation', async (page) => {
@@ -368,13 +404,9 @@ async function main({ executablePath, samples }) {
       await run(page, simpleSource, 'tap');
       await success(page);
       await liveLoop(page, 'tap');
-      await button(page, 'cancel').tap();
+      await button(page, 'stop').tap();
       await idle(page);
-      assert.match(await text(page, 'result'), /KG_RUNTIME_CANCELLED/u);
-      await liveLoop(page, 'tap');
-      await button(page, 'hard-stop').tap();
-      await idle(page);
-      assert.match(await text(page, 'status'), /Hard stopped/u);
+      assert.match(await text(page, 'status'), /Stopped\./u);
       await run(page, simpleSource, 'tap');
       await success(page);
       await button(page, 'reset').tap();
@@ -405,7 +437,7 @@ async function main({ executablePath, samples }) {
       try { await bounded(cleanup, 8_000, `${name} teardown`); }
       catch (error) { (report.teardownErrors ??= []).push(`${name}: ${error.message}`); }
     }
-    const expectedChecks = 7 + samples;
+    const expectedChecks = 8 + samples;
     report.status = !report.error && !report.teardownErrors && report.checks.length === expectedChecks && report.checks.every((item) => item.status === 'passed') ? 'passed' : 'failed';
     await save();
     console.log(`Playground browser acceptance ${report.status}: ${reportPath}`);

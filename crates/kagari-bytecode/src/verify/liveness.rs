@@ -1,6 +1,6 @@
 use super::{
-    Budget, ParkKind, ParkLiveness, VerifyError, charge,
-    flow::{Cfg, Control, Step},
+    Budget, ParkLiveness, VerifyError, charge,
+    flow::{Cfg, Step},
     origins::Watches,
 };
 use crate::word::{DecodedInstruction, Opcode};
@@ -14,13 +14,11 @@ struct Block {
     // Program demand followed by Watch demand (the latter only if watches exist).
     live_out: Box<[u64]>,
     parks: Range<usize>,
-    back_target: bool,
     queued: bool,
 }
 
 pub(super) fn derive(
     ref_count: usize,
-    entry_pc: usize,
     decoded: &[DecodedInstruction],
     steps: &[Step],
     flow: &Cfg,
@@ -30,20 +28,7 @@ pub(super) fn derive(
     let width = ref_count.div_ceil(64);
     let watch_width = if watches.is_empty() { 0 } else { width };
     let mut blocks: Vec<Block> = (0..flow.block_count()).map(|_| Block::default()).collect();
-    for (_, range, _) in flow.blocks() {
-        budget.work(1)?;
-        if let Control::BackEdge { target, .. } = steps[range.end - 1].control {
-            blocks[flow.block_index(target)].back_target = true;
-        }
-    }
-    let mut parks = collect_parks(
-        [width, watch_width],
-        entry_pc,
-        decoded,
-        flow,
-        &mut blocks,
-        budget,
-    )?;
+    let mut parks = collect_parks([width, watch_width], decoded, flow, &mut blocks, budget)?;
     if width == 0 {
         return Ok(parks.into_boxed_slice());
     }
@@ -116,7 +101,6 @@ pub(super) fn derive(
 
 fn collect_parks(
     widths: [usize; 2],
-    entry_pc: usize,
     decoded: &[DecodedInstruction],
     flow: &Cfg,
     blocks: &mut [Block],
@@ -129,20 +113,11 @@ fn collect_parks(
         for index in range.clone() {
             budget.work(1)?;
             let instruction = &decoded[index];
-            if instruction.start_pc == entry_pc || (index == range.start && block.back_target) {
-                push_park(&mut parks, instruction, ParkKind::Before, widths, budget)?;
-            }
             if matches!(
                 instruction.opcode,
                 Opcode::Await | Opcode::CallDirect | Opcode::CallClosure | Opcode::CallInterface
             ) {
-                push_park(
-                    &mut parks,
-                    instruction,
-                    ParkKind::Continuation,
-                    widths,
-                    budget,
-                )?;
+                push_park(&mut parks, instruction, widths, budget)?;
             }
         }
         block.parks = start..parks.len();
@@ -153,7 +128,6 @@ fn collect_parks(
 fn push_park(
     parks: &mut Vec<ParkLiveness>,
     instruction: &DecodedInstruction,
-    kind: ParkKind,
     [width, watch_width]: [usize; 2],
     budget: &mut Budget<'_>,
 ) -> Result<(), VerifyError> {
@@ -162,7 +136,6 @@ fn push_park(
     budget.work(words)?;
     parks.push(ParkLiveness {
         pc: instruction.start_pc as u32,
-        kind,
         refs: vec![0; width].into_boxed_slice(),
         watched: vec![0; watch_width].into_boxed_slice(),
     });
@@ -209,13 +182,11 @@ fn visit_block(
                 bits & tail_mask
             };
         }
-        if let Some(park) =
-            parks.next_if(|park| park.pc == pc && park.kind == ParkKind::Continuation)
-        {
+        if let Some(park) = parks.next_if(|park| park.pc == pc) {
             save(park, refs, watched_refs, budget)?;
         }
-        // Include instruction inputs only when it will still execute. An
-        // admitted callee or pending awaitable owns inputs to an in-flight op.
+        // Propagate inputs to earlier savepoints, not the in-flight snapshot:
+        // the admitted callee or pending awaitable owns this operation's inputs.
         for slot in effect
             .reads
             .into_iter()
@@ -223,9 +194,6 @@ fn visit_block(
             .filter(|&slot| (slot as usize) < ref_count)
         {
             set(refs, slot, true);
-        }
-        if let Some(park) = parks.next_if(|park| park.pc == pc && park.kind == ParkKind::Before) {
-            save(park, refs, watched_refs, budget)?;
         }
     }
     debug_assert!(parks.next().is_none());

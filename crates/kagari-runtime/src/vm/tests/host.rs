@@ -6,34 +6,32 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{
-    program::SlotBank,
-    verify::{ParkKind, VerifiedCompactProgram},
-    wire,
-    word::Opcode,
-};
+use kagari_bytecode::{program::SlotBank, verify::VerifiedCompactProgram, wire, word::Opcode};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    executable::ExecutableModule,
-    host::{
-        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+use kagari_exec::{
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
     },
+    exec_types::GeneratedEntry,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
-    code::{Bindings, LinkError, NamedEntry, ProgramImage, StagedProgram},
+    code::{Bindings, BodyIndex, LinkError, NamedEntry, ProgramImage, StagedProgram},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
-        Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Limits, Location,
-        RunOutcome, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
+        Argument, CallFrame, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Limits,
+        Location, RunOutcome, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
         scratch::Scratch,
     },
 };
@@ -408,21 +406,32 @@ fn scoped_script_cancelled_in_preparation_keeps_the_prior_host_write() {
 }
 
 #[test]
-fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention() {
+fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
     let cancel = CancellationToken::default();
-    let authored = AuthoredHost::compile(&cancel);
+    let authored = retention_fixture(&cancel);
     let verified = authored.verify(&cancel);
-    let cases = [("watch_only", false), ("watch_program_live", true)]
-        .map(|(name, live)| (function(&verified, name).1, live));
+    let cases = [("watch_only", false), ("watch_program_live", true)].map(|(name, live)| {
+        let factory = function(&verified, name).1;
+        let resume = verified
+            .program()
+            .functions
+            .iter()
+            .position(|body| {
+                matches!(body.identity.generated.as_deref(),
+                Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory)
+            })
+            .unwrap();
+        (BodyIndex::new(u32::try_from(resume).unwrap()), live)
+    });
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});
     let linked =
         StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let durable = vm.insert_host(&schema, 12_i32).unwrap();
+    let durable = vm.host_root(durable, schema.ty()).unwrap();
 
-    // Scope the real Rust loan at the save boundary: no Future or task is
-    // allowed to capture it just to set up this test.
-    for (identity, program_live) in cases {
-        let entry = linked.function_ref(&identity).unwrap();
+    for (entry, program_live) in cases {
+        let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let mut hp = 12_i32;
         vm.host
             .as_mut()
@@ -430,13 +439,26 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
             .scope_host(&schema, &mut hp, |access, scoped| {
                 let handle = access.admit_scoped(&scoped, schema.ty()).unwrap();
                 let slot = vm.heap.alloc_host_handle(handle).unwrap();
-                // SAFETY: this freshly allocated proxy belongs to the actor heap.
-                let root = unsafe { vm.heap.root(slot) }.unwrap();
-                let proxy = TypedRoot {
-                    ty: schema.ty().clone(),
-                    root,
-                };
+                // SAFETY: the live scope owns this freshly allocated same-actor proxy.
+                let _root = unsafe { vm.heap.root(slot) }.unwrap();
                 let mut scratch = Scratch::default();
+                let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
+                    if op == Opcode::Await {
+                        let body = linked.image.code.body(frame.body).unwrap();
+                        let local = body
+                            .debug_locals()
+                            .iter()
+                            .find(|local| {
+                                local.name == "player"
+                                    && local.bank == SlotBank::Ref
+                                    && local.pcs.contains(&frame.pc)
+                            })
+                            .expect("Host parameter is visible at Await");
+                        // Normal entry uses a durable Host. Inject the real scoped loan
+                        // only at Await, so capture (not Future creation) owns rejection.
+                        scratch.refs[frame.ref_base as usize + usize::from(local.slot)] = slot;
+                    }
+                };
                 let mut execution = Execution {
                     native: None,
                     observation: None,
@@ -448,43 +470,48 @@ fn scoped_host_at_a_back_edge_is_omitted_for_watch_but_rejects_program_retention
                     limits: vm.limits,
                     cancel: &cancel,
                     host: Some(access),
-                    before_instruction: None,
+                    before_instruction: Some(&mut observe),
                 };
                 execution
-                    .enter(
+                    .enter_body(
                         entry,
-                        &[
-                            Argument::Ref(&proxy),
+                        None,
+                        None,
+                        EntryArguments::Ingress(&[
+                            Argument::Ref(&durable),
                             Argument::Scalar(37),
-                            Argument::Scalar(1),
-                        ],
+                            Argument::Ref(&gate),
+                        ]),
                     )
                     .unwrap();
-                assert!(matches!(
-                    execution
-                        .drive_loop(&mut FaultOrigin::Instruction, &mut Some(1))
-                        .unwrap(),
-                    RunOutcome::Yielded { .. }
-                ));
-
-                let pc = execution.scratch.frames.last().unwrap().pc;
-                let body = linked.image.function(entry).unwrap();
+                let RunOutcome::Waiting(pending) =
+                    execution.drive_loop(&mut FaultOrigin::Instruction).unwrap()
+                else {
+                    panic!("the incomplete Future must reach the Await boundary");
+                };
+                let frame = *execution.scratch.frames.last().unwrap();
+                let body = linked.image.code.body(frame.body).unwrap();
+                assert_eq!(body.instruction(frame.word_pc()).opcode, Opcode::Await);
                 let local = body
                     .debug_locals()
                     .iter()
                     .find(|local| {
                         local.name == "player"
                             && local.bank == SlotBank::Ref
-                            && local.pcs.contains(&pc)
+                            && local.pcs.contains(&frame.pc)
                     })
-                    .expect("Host parameter is visible at the saved PC");
+                    .unwrap();
                 let index = usize::from(local.slot);
+                assert_eq!(
+                    execution.scratch.refs[frame.ref_base as usize + index],
+                    slot
+                );
                 let set = |mask: &[u64]| mask[index / 64] & (1 << (index % 64)) != 0;
-                let park = body.park(pc, ParkKind::Before).unwrap();
+                let park = body.park(frame.pc).unwrap();
                 assert_eq!(set(park.watch_mask()), !program_live);
                 assert_eq!(set(park.ref_mask()), program_live);
 
-                let captured = ParkedChain::capture(&mut execution, None);
+                let captured = ParkedChain::capture(&mut execution, pending.slot);
                 if program_live {
                     assert!(matches!(
                         captured,
@@ -650,12 +677,12 @@ fn durable_host_survives_cold_future_and_pending_await_without_an_external_root(
     unsafe { vm.heap.collect(&[]) }.unwrap();
     let task = vm.start_task(&future).unwrap();
     drop(future);
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(task.outcome().is_none());
     // SAFETY: the chain is parked and registered with the heap; Scratch is idle.
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert!(completion.complete(Value::Scalar(7)).unwrap());
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     let outcome = task.outcome().expect("resumed task result");
     assert!(
         matches!(outcome.as_ref(), Ok(Value::Scalar(20))),

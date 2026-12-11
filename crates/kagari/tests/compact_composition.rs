@@ -402,7 +402,7 @@ fn bundled_sdk_integrates_file_project_and_exact_memory_entry() {
     let mut runtime = program.runtime(Limits::default());
     let entry = runtime.start_entry(&cancel).unwrap();
     assert!(entry.outcome().is_none());
-    assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(
         entry.outcome().unwrap().result().unwrap().scalar::<i32>(),
         Some(42)
@@ -481,17 +481,19 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
             let task = actor.submit(forever, (), &cancel).unwrap();
             let target = task.debug_target();
             let mut steps = 0;
-            actor
-                .drive_observed(64, &mut |point: &mut DebugPoint<'_, '_>| {
-                    assert!(point.is_for(target));
-                    steps += 1;
-                    if steps == 20 {
-                        task.cancel();
-                    }
-                })
-                .unwrap();
+            assert_eq!(
+                actor
+                    .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
+                        assert!(point.is_for(target));
+                        steps += 1;
+                        if steps == 20 {
+                            task.cancel();
+                        }
+                    })
+                    .unwrap(),
+                DriveStatus::Idle
+            );
             assert!(steps >= 20, "cancellation must reach the running loop");
-            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             assert_eq!(
                 task.outcome().unwrap().result().unwrap_err().kind(),
                 RuntimeErrorKind::Cancelled

@@ -9,7 +9,7 @@ use crate::{
         CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank,
         SlotType, TypedConstant,
     },
-    verify::{ParkKind, VerifiedCompactProgram, VerifyError},
+    verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands, ResultSlot, encode},
 };
@@ -438,14 +438,10 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         SlotType::Cell(output.clone())
     );
     let parks = verified.park_liveness(resume_id).unwrap();
-    let expected = [
-        (0, ParkKind::Before, 0b001, 0),
-        (await_pc, ParkKind::Continuation, 0b110, 0b001),
-        (call_pc, ParkKind::Continuation, 0b010, 0),
-    ];
+    let expected = [(await_pc, 0b110, 0b001), (call_pc, 0b010, 0)];
     assert_eq!(parks.len(), expected.len());
-    for (park, (pc, kind, refs, watches)) in parks.iter().zip(expected) {
-        assert_eq!((park.pc, park.kind), (pc, kind));
+    for (park, (pc, refs, watches)) in parks.iter().zip(expected) {
+        assert_eq!(park.pc, pc);
         assert_eq!(park.ref_mask(), &[refs]);
         assert_eq!(park.watch_mask(), &[watches]);
     }
@@ -453,10 +449,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     let entry = verified.closure_entry(closure_id).unwrap();
     assert_eq!(entry.captures(), &[SlotType::Cell(output)]);
     assert_eq!(entry.entry_pc(), 1);
-    let parks = verified.park_liveness(closure_id).unwrap();
-    assert_eq!(parks.len(), 1);
-    assert_eq!((parks[0].pc, parks[0].kind), (1, ParkKind::Before));
-    assert_eq!(parks[0].ref_mask(), &[1]);
+    assert!(verified.park_liveness(closure_id).unwrap().is_empty());
 
     let evidence = &verified.program().update_evidence;
     assert_eq!(evidence.targets.len(), 1);

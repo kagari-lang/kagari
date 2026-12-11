@@ -60,9 +60,9 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
         vm.start_task(&cold).unwrap()
     };
     let abandoned = enqueue(&mut vm);
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     abandoned.cancel();
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(
         matches!(abandoned.outcome().unwrap().as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
     );
@@ -71,10 +71,10 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
     // There were no other Task waiters when cancellation detached the first.
     // Now two genuine script awaits park concurrently on that same producer.
     let peers = [enqueue(&mut vm), enqueue(&mut vm)];
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(peers.iter().all(|waiter| waiter.outcome().is_none()));
     assert!(completion.complete(Value::Scalar(41)).unwrap());
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     for waiter in peers {
         let outcome = waiter.outcome().unwrap();
         let Ok(Value::Ref(root)) = outcome.as_ref() else {
@@ -93,7 +93,7 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
     }
     .unwrap();
     let late = enqueue(&mut vm);
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     let outcome = late.outcome().unwrap();
     let Ok(Value::Ref(root)) = outcome.as_ref() else {
         panic!("expected cached output")
@@ -124,16 +124,16 @@ fn script_task_waiters_observe_cached_failure_from_the_producer() {
             vm.start_task(&cold).unwrap()
         };
         let first = enqueue(&mut vm);
-        assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         if cancelled {
             vm.close_task_scope(&scope).unwrap();
             assert!(!completion.complete(Value::Scalar(1)).unwrap());
         } else {
             assert!(completion.complete(Value::Scalar(1)).unwrap());
         }
-        assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
         let late = enqueue(&mut vm);
-        assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
         let first = first.outcome().unwrap();
         let late = late.outcome().unwrap();
         let (Err(first), Err(late)) = (first.as_ref(), late.as_ref()) else {
@@ -203,7 +203,7 @@ fn script_task_wait_rejects_dependency_cycles_and_transfers_unit_and_scalars() {
     let task = vm.start_script_task(&scope, &cold).unwrap();
     let cold = run_root(&mut vm, &observe_unit, &[Argument::Ref(&task)], &cancel);
     let unit = vm.start_task(&cold).unwrap();
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(
         matches!(cycle.outcome().unwrap().as_ref(), Err(error) if matches!(&error.fault, Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::TaskWaitCycle)))
     );

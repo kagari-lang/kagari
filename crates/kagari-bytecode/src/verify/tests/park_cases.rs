@@ -1,7 +1,7 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
     program::{DebugLocal, Origin, PcOrigin, SlotBank, SlotType},
-    verify::{ParkKind, VerifyError},
+    verify::VerifyError,
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_exec::exec_types::named::NamedContract;
@@ -22,7 +22,7 @@ fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
         let body = &mut program.functions[0];
         body.max_out_scalars = 1;
         with_origin(body, Opcode::Poll, Operands::None);
-        let target = emit(
+        emit(
             body,
             Opcode::JumpIfTrue,
             Operands::Branch {
@@ -66,12 +66,9 @@ fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
                 .unwrap()
                 .as_words()[0];
         let parks = check_body(&program, 0).unwrap().park_liveness;
-        assert_eq!(
-            parks
-                .iter()
-                .map(|park| (park.pc, park.kind))
-                .collect::<Vec<_>>(),
-            [(0, ParkKind::Before), (target, ParkKind::Before)]
+        assert!(
+            parks.is_empty(),
+            "back edges are not continuation savepoints"
         );
     }
 }
@@ -131,20 +128,11 @@ fn sync_call_continuation_excludes_transferred_input_and_overwritten_result() {
     .collect();
 
     let caller = check_body(&program, 0).unwrap().park_liveness;
-    assert_eq!(caller.len(), 2);
-    assert_eq!((caller[0].pc, caller[0].kind), (0, ParkKind::Before));
-    assert_eq!(caller[0].ref_mask(), &[0b00101]);
+    assert_eq!(caller.len(), 1);
+    assert_eq!(caller[0].pc, call);
+    assert_eq!(caller[0].ref_mask(), &[0b00100]);
     assert_eq!(caller[0].watch_mask(), &[0b10010]);
-    assert_eq!(
-        (caller[1].pc, caller[1].kind),
-        (call, ParkKind::Continuation)
-    );
-    assert_eq!(caller[1].ref_mask(), &[0b00100]);
-    assert_eq!(caller[1].watch_mask(), &[0b10010]);
 
     let callee = check_body(&program, 1).unwrap().park_liveness;
-    assert_eq!(callee.len(), 1);
-    assert_eq!((callee[0].pc, callee[0].kind), (0, ParkKind::Before));
-    assert_eq!(callee[0].ref_mask(), &[1]);
-    assert!(callee[0].watch_mask().is_empty());
+    assert!(callee.is_empty());
 }

@@ -1137,7 +1137,14 @@ Portable metadata identifies the checked Future and Task roles, native producers
 and private resume-body signatures, output type and suspension capability. Await
 encodes operand and typed destination; the following PC resumes only after output
 initialization. Independent verification derives initialized live slots, rejects
-direct resume-body calls and non-suspendable resources, and permits rooted cursors. Runtime also checks actual reachable mutable/host state.
+direct resume-body calls and non-suspendable resources, and permits rooted cursors.
+Runtime also checks actual reachable mutable/host state.
+
+Derived `ParkLiveness` records are indexed by call/Await word PC and describe the
+continuation after input transfer, excluding overwritten destinations. They are
+not serialized in `.kbc`. Function entries and back-edge targets no longer carry
+slice-resumption records: execution does not suspend there. Removing these records
+does not relax definite assignment, outgoing-window or cancellation checks.
 
 MakeFuture records a local private resume target, all captured arguments and the
 nominal Future type. Verification requires exact physical/semantic capture types,

@@ -8,7 +8,7 @@ use kagari_bytecode::{
     wire,
     word::CompactOp,
 };
-use kagari_runtime::compact::DriveStatus;
+use kagari_runtime::compact::{DriveStatus, FutureRoot};
 use kagari_stdlib::portable;
 use serde_json::{Value, json};
 
@@ -130,12 +130,12 @@ fn compact_artifact_does_not_supply_missing_provider() {
 }
 
 #[test]
-fn compact_entry_yields_cancels_and_reset_discards_queued_work() {
+fn compact_queued_entry_cancels_and_reset_discards_queued_work() {
     let bytes = artifact(LOOP, false);
     let mut browser = BrowserSession::new().unwrap();
     assert_eq!(response(browser.start())["error"]["code"], "WEB_NO_PROGRAM");
     browser.cancel();
-    assert_eq!(response(browser.drive(1))["error"]["code"], "WEB_NO_RUN");
+    assert_eq!(response(browser.drive())["error"]["code"], "WEB_NO_RUN");
     let oversized = vec![0; ARTIFACT_BYTES + 1];
     assert_eq!(
         response(browser.load_artifact(&oversized))["error"]["code"],
@@ -143,18 +143,7 @@ fn compact_entry_yields_cancels_and_reset_discards_queued_work() {
     );
     assert_eq!(response(browser.load_artifact(&bytes))["status"], "ready");
     assert_eq!(response(browser.start())["status"], "runnable");
-    for slice in [0, 100_001] {
-        assert_eq!(
-            response(browser.drive(slice))["error"]["code"],
-            "WEB_SLICE_LIMIT"
-        );
-    }
-    let first = response(browser.drive(1));
-    assert_eq!(first["status"], "runnable");
-    assert_eq!(first["output"], json!([]));
-    let running = response(browser.drive(1000));
-    assert_eq!(running["status"], "runnable");
-    assert_eq!(running["output"], json!(["before spin\n"]));
+
     assert_eq!(response(browser.start())["error"]["code"], "WEB_BUSY");
     assert_eq!(
         response(browser.load_artifact(&[]))["error"]["code"],
@@ -162,8 +151,16 @@ fn compact_entry_yields_cancels_and_reset_discards_queued_work() {
     );
     #[cfg(feature = "source")]
     assert_eq!(response(browser.compile(UNIT))["error"]["code"], "WEB_BUSY");
-    // Admit another real task directly to the actor so readiness cannot stand
-    // in for the browser entry's outcome. The public adapter still admits one run.
+    // Never drive this infinite entry before cancelling: drive is synchronous.
+    browser.cancel();
+    let terminal = response(browser.drive());
+    assert_eq!(
+        terminal["error"]["code"], "KG_RUNTIME_CANCELLED",
+        "{terminal}"
+    );
+    assert_eq!(terminal["result"], Value::Null);
+    assert_eq!(terminal["output"], json!([]));
+    assert_eq!(response(browser.start())["status"], "runnable");
     let other = browser
         .session
         .runtime
@@ -171,25 +168,6 @@ fn compact_entry_yields_cancels_and_reset_discards_queued_work() {
         .unwrap()
         .start_entry(&CancellationToken::default())
         .unwrap();
-    browser.cancel();
-    let terminal = response(browser.drive(1000));
-    assert_eq!(
-        terminal["error"]["code"], "KG_RUNTIME_CANCELLED",
-        "{terminal}"
-    );
-    assert_eq!(terminal["result"], Value::Null);
-    assert!(other.outcome().is_none());
-    assert_eq!(
-        browser
-            .session
-            .runtime
-            .as_mut()
-            .unwrap()
-            .drive_bounded(0)
-            .unwrap(),
-        DriveStatus::Runnable
-    );
-    assert_eq!(response(browser.start())["status"], "runnable");
     let reset = response(browser.reset());
     assert_eq!(reset["status"], "idle");
     assert_eq!(reset["output"], json!([]));
@@ -199,8 +177,70 @@ fn compact_entry_yields_cancels_and_reset_discards_queued_work() {
         "KG_RUNTIME_CANCELLED"
     );
     assert_eq!(response(browser.start())["error"]["code"], "WEB_NO_PROGRAM");
-    assert_eq!(response(browser.drive(1))["error"]["code"], "WEB_NO_RUN");
+    assert_eq!(response(browser.drive())["error"]["code"], "WEB_NO_RUN");
     assert_eq!(response(browser.load_artifact(&bytes))["status"], "ready");
+}
+
+#[test]
+fn entry_outcome_is_independent_of_a_real_waiting_task() {
+    let cancel = CancellationToken::default();
+    let bytes = artifact(
+        include_str!("../../tests/fixtures/compact-waiting.kgr"),
+        false,
+    );
+    let verified = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts()
+        .0;
+    let mut browser = BrowserSession::new().unwrap();
+    let program = browser.session.engine.link(verified, &cancel).unwrap();
+    let wait = program
+        .bind_async::<(FutureRoot<i32>,), i32>("wait")
+        .unwrap();
+    let mut runtime = program.runtime(Default::default());
+    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let waiter = runtime.submit(wait, (&pending,), &cancel).unwrap();
+    drop(pending);
+    browser.session.runtime = Some(runtime);
+    assert_eq!(response(browser.start())["status"], "runnable");
+    let terminal = response(browser.drive());
+    assert_eq!(terminal["status"], "complete", "{terminal}");
+    assert_eq!(terminal["result"], json!({"tag":"i32", "value":"42"}));
+    assert_eq!(
+        browser
+            .session
+            .runtime
+            .as_mut()
+            .unwrap()
+            .drive_ready()
+            .unwrap(),
+        DriveStatus::Waiting
+    );
+    assert!(waiter.outcome().is_none());
+    assert_eq!(response(browser.start())["status"], "runnable");
+    browser.cancel();
+    let cancelled = response(browser.drive());
+    assert_eq!(cancelled["error"]["code"], "KG_RUNTIME_CANCELLED");
+    let runtime = browser.session.runtime.as_mut().unwrap();
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Waiting);
+    waiter.cancel();
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(
+        waiter.outcome().unwrap().result().unwrap_err().code(),
+        "KG_RUNTIME_CANCELLED"
+    );
+    assert!(!complete.complete(7).unwrap());
+
+    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let retired = runtime.submit(wait, (&pending,), &cancel).unwrap();
+    drop(pending);
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert_eq!(response(browser.reset())["status"], "idle");
+    assert_eq!(
+        retired.outcome().unwrap().result().unwrap_err().code(),
+        "KG_RUNTIME_CANCELLED"
+    );
+    assert!(!complete.complete(9).unwrap());
 }
 
 #[cfg(feature = "source")]

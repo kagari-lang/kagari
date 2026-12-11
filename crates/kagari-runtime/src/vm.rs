@@ -636,8 +636,6 @@ type InstructionObserver<'a> = dyn FnMut(&mut GcHeap, &mut Scratch, CallFrame, O
 enum RunOutcome<T = Value> {
     Complete(T),
     Waiting(PendingAwait),
-    // A transfer can yield after pushing its callee but before it runs.
-    Yielded { fresh_frame: bool },
 }
 
 struct Execution<'a> {
@@ -650,7 +648,7 @@ struct Execution<'a> {
     host: Option<HostAccess<'a>>,
     tasks: Option<&'a mut driver::TaskRuntime>,
     // Only synchronous activations can enter native code. Reentry carries
-    // this capability; a new local transfer budget cannot grant it.
+    // this capability; scheduled activations do not acquire it.
     native: Option<&'a mut ActorNative>,
     observation: Option<&'a mut BackendCounts>,
     #[cfg(test)]
@@ -672,7 +670,7 @@ impl<'a> Execution<'a> {
             self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
             error
         });
-        // There are no script handlers in this slice: every exit releases both
+        // There are no script handlers in this invocation: every exit releases both
         // top-level banks, after capturing the fault location or rooting the result.
         self.scratch.clear();
         result
@@ -789,21 +787,15 @@ impl<'a> Execution<'a> {
     }
 
     fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        match self.drive_from(floor, fault_origin, &mut None, None, true)? {
+        match self.drive_from(floor, fault_origin, None, true)? {
             RunOutcome::Complete(value) => Ok(value),
-            RunOutcome::Waiting(_) | RunOutcome::Yielded { .. } => {
-                Err(Fault::SuspensionUnavailable)
-            }
+            RunOutcome::Waiting(_) => Err(Fault::SuspensionUnavailable),
         }
     }
 
     #[cfg(test)]
-    fn drive_loop(
-        &mut self,
-        fault_origin: &mut FaultOrigin,
-        budget: &mut Option<usize>,
-    ) -> Result<RunOutcome, Fault> {
-        self.drive_from(0, fault_origin, budget, None, true)
+    fn drive_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<RunOutcome, Fault> {
+        self.drive_from(0, fault_origin, None, true)
     }
 
     fn in_static_initializer(&self) -> bool {

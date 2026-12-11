@@ -53,7 +53,6 @@ use crate::{
     },
 };
 
-const MAX_TRANSFERS_PER_SLICE: usize = 32;
 const MAX_ACTIVE_TASKS: usize = 256;
 
 /// Readiness after a drive; inspect the task itself for its terminal outcome.
@@ -75,7 +74,6 @@ pub(super) struct TaskRuntime {
     scope_authority: Arc<()>,
     tasks: HashMap<TaskId, Task>,
     joins: HashMap<TaskId, JoinGroup>,
-    selected: Option<TaskId>,
     next_id: TaskId,
     next_scope_id: u64,
     events: TaskEvents,
@@ -178,10 +176,6 @@ enum Phase {
     Cold(ColdFuture),
     Endpoint(Endpoint),
     Pair(PairPhase),
-    Runnable {
-        chain: ParkedChain,
-        fresh_frame: bool,
-    },
     Waiting {
         chain: ParkedChain,
         wait: ParkedWait,
@@ -439,9 +433,6 @@ impl TaskRuntime {
         }
         for id in &members[..count] {
             let mut task = self.tasks.remove(id).expect("scope member still active");
-            if self.selected == Some(*id) {
-                self.selected = None;
-            }
             let location = task.phase.as_ref().and_then(Phase::location);
             task.finish(
                 heap,
@@ -452,26 +443,8 @@ impl TaskRuntime {
         Ok(())
     }
 
-    fn select(&mut self, budget: &mut Option<usize>) -> Option<TaskId> {
-        debug_assert_ne!(*budget, Some(0));
-        if let Some(selected) = self.selected.take() {
-            return Some(selected);
-        }
-        let id = self.ready.pop()?;
-        if let Some(remaining) = budget {
-            *remaining -= 1;
-            if *remaining == 0 {
-                // The switch was paid for, but no script transfer was granted.
-                // Save just the ticket; a stream of one-unit drives still progresses.
-                self.selected = Some(id);
-                return None;
-            }
-        }
-        Some(id)
-    }
-
     fn status(&self) -> DriveStatus {
-        if self.selected.is_some() || self.ready.has_ready() {
+        if self.ready.has_ready() {
             DriveStatus::Runnable
         } else if self.tasks.is_empty() {
             DriveStatus::Idle
@@ -626,37 +599,25 @@ impl Vm {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn drive_bounded(&mut self, budget: usize) -> Result<DriveStatus, Fault> {
-        self.drive_watched(Some(budget), None)
-    }
-
-    pub(crate) fn drive_watched(
-        &mut self,
-        budget: Option<usize>,
-        watch: Option<&Watch>,
-    ) -> Result<DriveStatus, Fault> {
-        self.drive(budget, None, watch)
+    pub(crate) fn drive_watched(&mut self, watch: Option<&Watch>) -> Result<DriveStatus, Fault> {
+        self.drive(None, watch)
     }
 
     /// Observe host-owned script roots in this drive only. Observation does not
     /// change the FIFO, run code on wake, or add scheduler suspension points.
     pub(crate) fn drive_observed(
         &mut self,
-        budget: usize,
         observer: &mut Observer<'_>,
         watch: Option<&Watch>,
     ) -> Result<DriveStatus, Fault> {
-        self.drive(Some(budget), Some(observer), watch)
+        self.drive(Some(observer), watch)
     }
 
-    /// Charge each dispatch and share the remaining transfer budget with the
-    /// interpreter. At most one small grant goes to a task before FIFO rotation.
-    /// A dispatch using the last unit reserves that turn for the next drive
-    /// without running script. Non-yielding initializers may overrun.
+    /// Drain the ready FIFO until no task is ready. Each dispatch runs to
+    /// completion or a real wait; polls remain cancellation/GC checkpoints,
+    /// not scheduler yields.
     fn drive(
         &mut self,
-        mut budget: Option<usize>,
         mut observer: Option<&mut Observer<'_>>,
         watch: Option<&Watch>,
     ) -> Result<DriveStatus, Fault> {
@@ -667,31 +628,24 @@ impl Vm {
             return Ok(DriveStatus::Idle);
         };
         let status = tasks.status();
-        if budget == Some(0) || status != DriveStatus::Runnable {
+        if status != DriveStatus::Runnable {
             return Ok(status);
         }
         self.adopt()?;
-        while budget != Some(0) {
+        loop {
             if watch.is_some_and(Watch::expired) {
                 return Err(Fault::Cancelled);
             }
             let tasks = self.tasks.as_mut().expect("initialized scheduler");
-            let Some(id) = tasks.select(&mut budget) else {
+            let Some(id) = tasks.ready.pop() else {
                 break;
             };
             let mut task = tasks.tasks.remove(&id).expect("ready task has an owner");
 
-            let grant = budget.map_or(MAX_TRANSFERS_PER_SLICE, |budget| {
-                budget.min(MAX_TRANSFERS_PER_SLICE)
-            });
-            let mut transfers = Some(grant);
             let slice = match &task.owner {
-                TaskOwner::Branch(branch) => {
-                    branch.address.run(self, &mut task, &mut transfers, watch)
-                }
+                TaskOwner::Branch(branch) => branch.address.run(self, &mut task, watch),
                 TaskOwner::Host { .. } | TaskOwner::Script(_) => task.run(
                     self,
-                    &mut transfers,
                     observer.as_deref_mut(),
                     watch,
                     #[cfg(test)]
@@ -708,7 +662,6 @@ impl Vm {
             };
             match slice {
                 SliceOutcome::Parked(phase) => {
-                    let runnable = matches!(phase, Phase::Runnable { .. });
                     let ticket = task.ticket.clone();
                     task.phase = Some(phase);
                     self.tasks
@@ -716,7 +669,7 @@ impl Vm {
                         .expect("initialized scheduler")
                         .tasks
                         .insert(id, task);
-                    ticket.park(runnable);
+                    ticket.park();
                 }
                 SliceOutcome::Terminal(outcome) => match &task.owner {
                     TaskOwner::Host { .. } | TaskOwner::Script(_) => task.finish(
@@ -735,9 +688,6 @@ impl Vm {
             if expired {
                 return Err(Fault::Cancelled);
             }
-            if let Some(remaining) = &mut budget {
-                *remaining -= grant - transfers.expect("bounded execution grant");
-            }
         }
         Ok(self.tasks.as_ref().expect("initialized scheduler").status())
     }
@@ -747,12 +697,11 @@ impl Task {
     fn run(
         &mut self,
         vm: &mut Vm,
-        budget: &mut Option<usize>,
         observer: Option<&mut Observer<'_>>,
         watch: Option<&Watch>,
         #[cfg(test)] mut observe: Option<impl FnMut(&mut GcHeap, &mut Scratch, CallFrame, Opcode)>,
     ) -> SliceOutcome {
-        let phase = self.phase.take().expect("task dispatched once per slice");
+        let phase = self.phase.take().expect("task dispatched once per turn");
         let cancel = ExecutionCancel::new(self.cancel_token(), watch);
         let phase = match phase {
             Phase::Endpoint(endpoint) => return endpoint.drive(vm, cancel.token(), &self.ticket),
@@ -768,7 +717,7 @@ impl Task {
         let phase = dispatch
             .phase
             .as_ref()
-            .expect("task dispatched once per slice");
+            .expect("task dispatched once per turn");
         if cancel.check().is_err() {
             return SliceOutcome::Terminal(Err(ExecutionError {
                 fault: Fault::Cancelled,
@@ -807,11 +756,7 @@ impl Task {
         }
         // Stack edges have a running owner again. In particular, remove the
         // wait subscription before executing any further bytecode.
-        let fresh_frame = match phase {
-            Phase::Entry(_) | Phase::Cold(_) => true,
-            Phase::Runnable { fresh_frame, .. } => *fresh_frame,
-            _ => false,
-        };
+        let fresh_frame = matches!(phase, Phase::Entry(_) | Phase::Cold(_));
         drop(dispatch.phase.take());
         let debug = match (&self.owner, observer) {
             (TaskOwner::Host { handle, .. }, Some(observer)) => Some(DebugDispatch {
@@ -820,7 +765,7 @@ impl Task {
             }),
             _ => None,
         };
-        let next = match execution.drive_from(0, &mut origin, budget, debug, fresh_frame) {
+        let next = match execution.drive_from(0, &mut origin, debug, fresh_frame) {
             Ok(RunOutcome::Complete(value)) => {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");
@@ -836,8 +781,6 @@ impl Task {
                 return SliceOutcome::Terminal(Ok(value));
             }
             Ok(RunOutcome::Waiting(pending)) => self.wait(&mut execution, pending),
-            Ok(RunOutcome::Yielded { fresh_frame }) => ParkedChain::capture(&mut execution, None)
-                .map(|chain| Phase::Runnable { chain, fresh_frame }),
             Err(fault) => {
                 return SliceOutcome::Terminal(Err(execution_error(
                     &mut execution,
@@ -869,10 +812,6 @@ impl Task {
             Phase::Endpoint(_) | Phase::Pair(_) => {
                 unreachable!("frameless Future uses its control path")
             }
-            Phase::Runnable { chain, .. } => {
-                chain.restore(execution)?;
-                execution.cancel.check().map_err(|_| Fault::Cancelled)
-            }
             Phase::Waiting { chain, wait } => {
                 chain.restore(execution)?;
                 execution.cancel.check().map_err(|_| Fault::Cancelled)?;
@@ -894,7 +833,7 @@ impl Task {
                 .ok_or(Fault::InvalidEntry)?
                 .check_dependency(self.ticket.id(), producer)?;
         }
-        let chain = ParkedChain::capture(execution, Some(pending.slot))?;
+        let chain = ParkedChain::capture(execution, pending.slot)?;
         // Group admission reserves the parent registration before claiming the
         // two inputs; a simple wait instead registers its own latch here.
         pending.admit_pair(
@@ -1064,9 +1003,7 @@ impl Phase {
             }
             Self::Cold(future) => future.requirements(heap, current),
             Self::Endpoint(_) | Self::Pair(_) => unreachable!("no frame reservation"),
-            Self::Runnable { chain, .. } | Self::Waiting { chain, .. } => {
-                Ok(chain.requirements(current))
-            }
+            Self::Waiting { chain, .. } => Ok(chain.requirements(current)),
         }
     }
 
@@ -1098,7 +1035,7 @@ impl Phase {
         match self {
             Self::Entry(entry) => Some(Location::entry(&entry.lease, entry.body)),
             Self::Cold(_) | Self::Endpoint(_) | Self::Pair(_) => None,
-            Self::Runnable { chain, .. } | Self::Waiting { chain, .. } => chain.location(0),
+            Self::Waiting { chain, .. } => chain.location(0),
         }
     }
 }
@@ -1111,7 +1048,7 @@ fn parked_chain<'a>(
         matches!(&task.owner, TaskOwner::Host { handle: owner, .. } if owner.same_task(handle))
     })?;
     match task.phase.as_ref()? {
-        Phase::Runnable { chain, .. } | Phase::Waiting { chain, .. } => Some(chain),
+        Phase::Waiting { chain, .. } => Some(chain),
         Phase::Entry(_) | Phase::Cold(_) | Phase::Endpoint(_) | Phase::Pair(_) => None,
     }
 }

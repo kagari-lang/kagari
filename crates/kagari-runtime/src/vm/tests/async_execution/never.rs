@@ -94,7 +94,7 @@ fn never_await_preserves_the_producer_trap_across_parking() {
         &cancel,
     );
     let normal = vm.start_task(&cold).unwrap();
-    assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert_scalar_outcome(&normal, 42);
     drop(unused);
 
@@ -114,14 +114,14 @@ fn never_await_preserves_the_producer_trap_across_parking() {
             )
         };
         let waiting = vm.start_task(&cold).unwrap();
-        assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         assert!(waiting.outcome().is_none());
         assert!(matches!(
             vm.run_named(&marker, &[], &cancel),
             Ok(Value::Scalar(31))
         ));
         assert!(completion.complete(Value::Scalar(0)).unwrap());
-        assert_eq!(vm.drive_bounded(128).unwrap(), DriveStatus::Idle);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
         let outcome = waiting.outcome().unwrap();
         let Err(error) = outcome.as_ref() else {
             panic!("Never await completed normally");

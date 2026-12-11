@@ -33,19 +33,19 @@ fn compact_debugger_restores_a_shadowed_watch_only_reference_across_await() {
         let task = vm.start_task(&future).unwrap();
         drop((first, second, future));
 
-        assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         // SAFETY: both arrays are debug-only, Scratch is idle, and the parked chain owns its roots.
         unsafe { vm.heap.collect(&[]) }.unwrap();
         assert_watched(&mut vm, &task, 22);
 
         assert!(finish_first.complete(Value::Scalar(3)).unwrap());
-        assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         // SAFETY: the second await has parked the chain again.
         unsafe { vm.heap.collect(&[]) }.unwrap();
         assert_watched(&mut vm, &task, 11);
 
         assert!(finish_second.complete(Value::Scalar(4)).unwrap());
-        assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
         assert_scalar_outcome(&task, 7);
     }
 }

@@ -314,7 +314,7 @@ mod tests {
         let ticket = ready.admit(1).unwrap();
         assert_eq!(ready.pop(), Some(1));
         let _registration = pending.wait().register(&ticket).unwrap();
-        ticket.park(false);
+        ticket.park();
         assert!(!ready.has_ready());
 
         thread::spawn(move || drop(completion)).join().unwrap();

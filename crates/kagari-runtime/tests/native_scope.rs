@@ -139,7 +139,7 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     let surviving = actor.submit(queued, (&input, 1), &cancel).unwrap();
     drop(input);
     cancelled.cancel();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let cancelled = cancelled.outcome().unwrap();
     let Err(error) = cancelled.result() else {
         panic!("cancelled task produced a String");

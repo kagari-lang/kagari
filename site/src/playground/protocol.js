@@ -11,8 +11,6 @@ export const LIMITS = Object.freeze({
   // bounded locations, and worst-case six-character JSON escapes per text byte.
   responseCharacters: 24 * 1024 * 1024,
   urlBytes: 4096,
-  maxSlice: 100_000,
-  defaultSlice: 1_000,
   flushMilliseconds: 32,
 });
 export const VERSION = 1;
@@ -21,13 +19,6 @@ export const byteLength = (text) => encoder.encode(text).length;
 export const isGeneration = (value) => Number.isSafeInteger(value) && value > 0;
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, bytes) => typeof value === 'string' && value.length <= bytes && byteLength(value) <= bytes;
-
-export function validateSlice(slice) {
-  if (!Number.isInteger(slice) || slice <= 0 || slice > LIMITS.maxSlice) {
-    throw new RangeError(`slice must be a positive finite integer <= ${LIMITS.maxSlice}`);
-  }
-  return slice;
-}
 
 /** Check length before encoding, so an already oversized caller string is not copied. */
 export function validateSource(source) {
@@ -42,9 +33,8 @@ export function validCommand(value) {
   if (!record(value) || value.version !== VERSION || !isGeneration(value.workerGeneration)
       || !isGeneration(value.runGeneration)) return false;
   if (value.type === 'ack') return isGeneration(value.sequence);
-  if (['cancel', 'reset'].includes(value.type)) return true;
   if (value.type !== 'run' || !text(value.productURL, LIMITS.urlBytes)) return false;
-  try { validateSlice(value.slice); validateSource(value.source); return true; }
+  try { validateSource(value.source); return true; }
   catch { return false; }
 }
 
@@ -105,7 +95,7 @@ export function validEvent(value) {
   if (!validResponse(value.response)) return false;
   return value.type === 'progress' ? ['runnable', 'waiting'].includes(value.response.status)
     : value.type === 'result' ? ['complete', 'error'].includes(value.response.status)
-      : value.type === 'reset' && ['idle', 'error'].includes(value.response.status);
+      : false;
 }
 
 export function emptyResponse(status) {

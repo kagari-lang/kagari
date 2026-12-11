@@ -116,12 +116,24 @@ Raw Worker/client/protocol modules are deployed beside `wasm/source/` bindings.
 No npm-installed browser runtime or third-party editor is needed.
 
 The [adapter/Worker contract](../crates/kagari-web/README.md#worker-client) owns
-scheduling, generations, output credit and cancellation. UI renders text, preserves
+scheduling, generations, output credit and termination. UI renders text, preserves
 integer strings, and selects diagnostic UTF-16 ranges only for the submitted source
 snapshot. Textarea newline normalization happens before submission. Editing disables
 stale locations. Reset keeps source; leaving the page disposes the Worker. Source
-is not uploaded or persisted by the application. Hard stop destroys the instance;
-it does not promise destructors, cleanup of external resources or rollback.
+is not uploaded or persisted by the application. **Stop** calls the client's
+`hardStop()`; **Reset** also terminates/replaces the Worker immediately, then clears
+displayed results. There is no normal Cancel button, client method or soft-cancel
+command. Neither operation waits for Worker messages, runtime cleanup or an
+observer-held ACK, including during compilation/import. Termination does not
+promise destructors, cleanup of external resources or rollback.
+
+`BrowserSession.drive()` calls `Runtime::drive_ready()` with no transfer budget.
+The Worker posts execution output only after that synchronous call returns; an
+infinite script's prints never appear, and termination loses unsent output. Ready
+admission, request identities, generation/sequence guards, ACK backpressure and
+bounded output/diagnostics remain. There is no `yield_now`, SAB interrupt or JIT.
+The low-level Rust adapter still supports cancellation when queued or genuinely
+waiting, but that is not a main-thread interruption mechanism.
 
 After building/checking the exact output, run from this directory:
 
@@ -132,14 +144,25 @@ node scripts/wasm-worker.mjs
 
 The Playground harness owns its bounded server/browser, validates `/kagari/` URLs,
 blocks external traffic, and covers lazy downloads, real execution, diagnostic
-selection, text-safe output, repeated runs, cancel/reset/hard stop, keyboard/mobile
+selection, text-safe output, repeated runs, Stop/Reset, delayed client-import
+retirement, keyboard/mobile
 controls and truncation. It also records separate adapter initialization,
 construction, source compilation and execution timings plus raw/gzip/Brotli sizes.
 Reports under `../target/site-playground-browser/` are disposable; meaningful
 measurements and limitations belong in maintained documentation, not only reports.
 Worker tests separately own backpressure, malformed/stale protocol and fatal
-recovery; labelled wrappers do not prove Rust panic unwinding. Neither runner is
-an exhaustive browser/platform matrix or live Pages acceptance.
+recovery. Infinite execution uses actual WASM with a boundary-only entry/return
+observer, not a fake compiler loop or print-based progress. Labelled Waiting,
+blocked import/compile and fatal wrappers cover setup/parking contracts only;
+they do not prove Rust panic unwinding. Native adapter tests cover real pending
+futures and actor retirement. Neither runner is an exhaustive browser/platform
+matrix or live Pages acceptance.
+
+For the no-transfer-slicing change, local validation is limited to lightweight
+Node contracts and source/diff checks. Rust compilation/tests, regenerated WASM
+products, the Worker browser suite and the built-site UI suite must be run by the
+integrator after the coordinated runtime change; previous browser measurements
+below do not validate this interface.
 
 ### Measured development baseline
 
@@ -159,7 +182,8 @@ Each file was compressed separately using Node zlib gzip level 9 / Brotli qualit
 5, then summed. Declarations and fixtures are excluded. These are compressed-byte
 estimates, **not** observed HTTP transfer sizes or a guarantee of Pages encoding.
 
-Workload (result `i32 "499500"`, ten `drive(1000)` slices):
+Historical workload (result `i32 "499500"`, measured with the former bounded
+driver, not the current no-argument `drive()`):
 
 ```text
 fn main() -> i32 { var sum = 0; for i in 0..1000 { sum += i; } sum }

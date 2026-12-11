@@ -126,9 +126,7 @@ pub(super) fn verify_function<'a>(
             .map(|slot| slot as u32),
         budget,
     )?;
-    let park_liveness = liveness::derive(
-        ref_count, entry_pc, &decoded, &steps, &flow, &watches, budget,
-    )?;
+    let park_liveness = liveness::derive(ref_count, &decoded, &steps, &flow, &watches, budget)?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     Ok(VerifiedBody {
         decoded,

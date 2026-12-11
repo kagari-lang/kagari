@@ -1,4 +1,5 @@
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
 use kagari_source::source::SourceFile;
 use kagari_types::{language::binding::result, scalar::BuiltinType, ty::Ty};
 
@@ -43,7 +44,7 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
     assert!(
         matches!(library.start_entry(&cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
-    assert_eq!(library.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(library.drive_ready().unwrap(), DriveStatus::Idle);
 
     let program = engine.link(stripped(draft, &cancel), &cancel).unwrap();
     assert!(matches!(
@@ -56,7 +57,6 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
     assert_eq!(sync.scalar::<u32>(), None);
     let task = runtime.start_entry(&cancel).unwrap();
     assert!(task.outcome().is_none());
-    assert_eq!(runtime.drive_bounded(0).unwrap(), DriveStatus::Runnable);
     let done = finish(&mut runtime, &task);
     assert_eq!(done.result().unwrap().scalar::<i32>(), Some(12));
 }
@@ -112,44 +112,87 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
 }
 
 #[test]
-fn bounded_entry_yields_and_local_or_forwarded_cancellation_retires_it() {
+fn running_entry_observes_local_or_forwarded_cancellation_and_owner_drop() {
     let cancel = CancellationToken::default();
     let program = Engine::default()
         .link(stripped(compile(LOOP_URI, LOOP, &cancel), &cancel), &cancel)
         .unwrap();
     let mut runtime = program.runtime(Limits::default());
     let local = runtime.start_entry(&cancel).unwrap();
-    local.cancel();
-    let outcome = finish(&mut runtime, &local);
-    let error = outcome.result().err().unwrap();
-    assert!(matches!(error.fault, Fault::Cancelled));
+    let mut local_edge = None;
     assert_eq!(
-        error.location.as_ref().unwrap().function.declaration.name(),
-        Some("main")
+        runtime
+            .drive_observed(&mut |point| {
+                if matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong) {
+                    assert!(local_edge.replace(point.location(0).unwrap()).is_none());
+                    local.cancel();
+                }
+            })
+            .unwrap(),
+        DriveStatus::Idle
     );
-    assert!(cancel.check().is_ok());
-
-    let running = runtime.start_entry(&cancel).unwrap();
-    // More than enough budget to enter the loop, but not to run indefinitely.
-    assert_eq!(runtime.drive_bounded(4).unwrap(), DriveStatus::Runnable);
-    assert!(running.outcome().is_none());
-    cancel.cancel();
-    let outcome = finish(&mut runtime, &running);
+    let outcome = local.outcome().expect("cancelled running entry retired");
     let error = outcome.result().err().unwrap();
     assert!(matches!(error.fault, Fault::Cancelled));
     assert_eq!(
         error.location.as_ref().unwrap().function.declaration.name(),
         Some("spin")
     );
-    assert_eq!(runtime.drive_bounded(0).unwrap(), DriveStatus::Idle);
+    assert_eq!(error.location.as_ref().unwrap().pc, local_edge.unwrap().pc);
+    assert!(cancel.check().is_ok());
+
+    let running = runtime.start_entry(&cancel).unwrap();
+    let mut forwarded_edge = None;
+    assert_eq!(
+        runtime
+            .drive_observed(&mut |point| {
+                if matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong) {
+                    assert!(forwarded_edge.replace(point.location(0).unwrap()).is_none());
+                    cancel.cancel();
+                }
+            })
+            .unwrap(),
+        DriveStatus::Idle
+    );
+    let outcome = running
+        .outcome()
+        .expect("forwarded cancellation retired entry");
+    let error = outcome.result().err().unwrap();
+    assert!(matches!(error.fault, Fault::Cancelled));
+    assert_eq!(
+        error.location.as_ref().unwrap().function.declaration.name(),
+        Some("spin")
+    );
+    assert_eq!(
+        error.location.as_ref().unwrap().pc,
+        forwarded_edge.unwrap().pc
+    );
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert!(
         matches!(runtime.run_entry(&cancel), Err(error) if matches!(error.fault, Fault::Cancelled) && error.location.is_none())
     );
 
-    let abandoned = runtime.start_entry(&CancellationToken::default()).unwrap();
-    assert_eq!(runtime.drive_bounded(4).unwrap(), DriveStatus::Runnable);
-    drop(abandoned);
-    assert_eq!(runtime.drive_bounded(4).unwrap(), DriveStatus::Idle);
+    let mut abandoned = Some(runtime.start_entry(&CancellationToken::default()).unwrap());
+    let mut dropped_at_back_edge = false;
+    assert_eq!(
+        runtime
+            .drive_observed(&mut |point| {
+                if matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong) {
+                    assert!(!dropped_at_back_edge);
+                    assert_eq!(
+                        point.location(0).unwrap().function.declaration.name(),
+                        Some("spin")
+                    );
+                    dropped_at_back_edge = true;
+                    drop(abandoned.take().unwrap());
+                }
+            })
+            .unwrap(),
+        DriveStatus::Idle
+    );
+    assert!(dropped_at_back_edge);
+    assert!(abandoned.is_none());
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
 }
 
 #[test]
@@ -221,12 +264,6 @@ fn returned_err_keeps_the_payload_lease_and_propagated_constructor_trace() {
 }
 
 fn finish(runtime: &mut Runtime, task: &EntryTask) -> EntryOutcome {
-    for _ in 0..64 {
-        let status = runtime.drive_bounded(2).unwrap();
-        if let Some(outcome) = task.outcome() {
-            return outcome;
-        }
-        assert_eq!(status, DriveStatus::Runnable);
-    }
-    panic!("entry did not reach a terminal state after 64 slices");
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
+    task.outcome().expect("entry reached a terminal state")
 }

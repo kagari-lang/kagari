@@ -24,13 +24,16 @@ impl Read for Label {
     }
 }
 
-pub async fn assemble(wait: Future<i32>, fail: bool) -> Result<i32, String> {
+pub async fn assemble(wait: Future<i32>, after_swap: Future<()>, fail: bool) -> Result<i32, String> {
     val label = Label { text: "seed" };
     val view: Read = label;
     val parts = ["a", "b", "c"];
     val limit = wait.await;
     var index = 0;
     loop {
+        if index == 1 {
+            after_swap.await;
+        }
         val previous = label.text;
         label.text = parts[index];
         parts[index] = previous;

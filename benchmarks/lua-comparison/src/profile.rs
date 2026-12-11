@@ -55,7 +55,10 @@ pub(super) fn count_entry(actor: &mut Runtime, expected: i32) {
         let opcode = point.opcode();
         counts[opcode as usize].get_or_insert((opcode, 0)).1 += 1;
     };
-    while let DriveStatus::Runnable = actor.drive_observed(100_000, &mut observer).unwrap() {}
+    assert_eq!(
+        actor.drive_observed(&mut observer).unwrap(),
+        DriveStatus::Idle
+    );
     let result = task.outcome().expect("terminal entry outcome");
     assert_eq!(result.result().unwrap().scalar::<i32>(), Some(expected));
     let mut collected: Vec<_> = counts.into_iter().flatten().collect();

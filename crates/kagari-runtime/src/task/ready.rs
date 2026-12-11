@@ -123,14 +123,14 @@ impl Ticket {
         self.id
     }
 
-    /// A notification during a slice becomes visible only after the new task
-    /// state is installed. Budget yields go to the FIFO tail even without one.
-    pub(crate) fn park(self: &Arc<Self>, runnable: bool) {
+    /// A notification during a dispatch becomes visible only after the new
+    /// waiting state is installed. Repeated notifications enqueue it only once.
+    pub(crate) fn park(self: &Arc<Self>) {
         let queue = self.queue.upgrade().expect("actor owns active ticket");
         let mut queue = lock(&queue);
         let mut state = lock(&self.state);
         debug_assert!(matches!(*state, State::Running | State::Notified));
-        if runnable || *state == State::Notified {
+        if *state == State::Notified {
             *state = State::Queued;
             queue.tasks.push_back(self.clone());
         } else {
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(ready.pop(), Some(1));
         let registration = wait.register(&first).unwrap();
         first.wake_by_ref();
-        first.park(false);
+        first.park();
         assert_eq!(ready.pop(), Some(2));
         second.retire();
         assert_eq!(ready.pop(), Some(1));
@@ -235,7 +235,7 @@ mod tests {
             let ticket = ready.admit(id).unwrap();
             assert_eq!(ready.pop(), Some(id));
             registrations.push(wait.register(&ticket).unwrap());
-            ticket.park(false);
+            ticket.park();
             if id == 1 {
                 // This waiter went away without completing the shared Future.
                 drop(registrations.pop());

@@ -71,7 +71,7 @@ const cases = [
   { name: 'source-gc-repeated-rooted-results', mode: 'source', kind: 'gc', sourceFile: 'fixtures/wasm-browser/source-gc-repeated-rooted-results.kgr' },
   { name: 'source-unicode-crlf-diagnostics', mode: 'source', kind: 'diagnostics' },
   { name: 'source-removed-names-and-suffixes', mode: 'source', kind: 'removed' },
-  { name: 'source-sliced-cancel-reset', mode: 'source', kind: 'cancel' },
+  { name: 'source-queued-cancel-reset', mode: 'source', kind: 'cancel' },
   { name: 'source-input-output-bounds', mode: 'source', kind: 'bounds' },
   { name: 'artifact-native-product', mode: 'artifact', kind: 'artifact', result: { tag: 'u64', value: '18446744073709551615' }, output: ['artifact hello 😀', 'one line\n'] },
   { name: 'artifact-corruption-and-admission', mode: 'artifact', kind: 'corruption' },
@@ -124,7 +124,7 @@ async function browserCase(test) {
     timings.compilationMs.push(performance.now() - started);
     return expectStatus(result, 'ready', 'compile');
   }
-  async function finish({ start = true, slice = 1000 } = {}) {
+  async function finish({ start = true } = {}) {
     step('start/drive');
     const started = performance.now();
     const output = [];
@@ -138,17 +138,17 @@ async function browserCase(test) {
     }
     if (start) collect(expectStatus(response(session.start(), 'start'), 'runnable', 'start'));
     for (let count = 0; count < 500; count++) {
-      const value = response(session.drive(slice), 'drive');
+      const value = response(session.drive(), 'drive');
       collect(value);
       if (value.status !== 'runnable') {
         check(value.status === 'complete' || value.status === 'error', `Unexpected ${value.status}; no async providers installed`);
         timings.executionMs.push(performance.now() - started);
-        return { ...value, output, output_truncated: truncated, slices: count + 1 };
+        return { ...value, output, output_truncated: truncated, drives: count + 1 };
       }
       // Browser tasks, not an endlessly replenished microtask queue.
       await new Promise((accept) => setTimeout(accept, 0));
     }
-    throw new Error('Finite case exceeded 500 drive slices');
+    throw new Error('Finite case exceeded 500 drives');
   }
   let evidence = {};
   if (test.kind === 'execute' || test.kind === 'trap') {
@@ -162,7 +162,7 @@ async function browserCase(test) {
       equal(result.error.truncated, false, 'index diagnostic must be complete');
       equal(result.error.message, 'array index out of bounds', 'index fault message');
       equal(result.result, null, 'trap has no success result');
-      const retired = response(session.drive(1), 'drive after trap');
+      const retired = response(session.drive(), 'drive after trap');
       equal(retired.error?.code, 'WEB_NO_RUN', 'trap retires execution rather than continuing after invalid access');
       equal(retired.output, [], 'no post-trap effects');
     } else {
@@ -173,7 +173,7 @@ async function browserCase(test) {
   } else if (test.kind === 'gc') {
     compile(test.source);
     for (let run = 0; run < 4; run++) {
-      const result = expectStatus(await finish({ slice: 10000 }), 'complete', 'allocation stress');
+      const result = expectStatus(await finish(), 'complete', 'allocation stress');
       equal(result.result, { tag: 'string', value: 'rooted 😀', truncated: false }, 'retained string across allocations/repeated calls');
       equal(result.output, [], 'GC case output');
     }
@@ -200,18 +200,13 @@ async function browserCase(test) {
     }
   } else if (test.kind === 'cancel') {
     compile('use std::io::print; fn main() { print("before cancellation"); loop {} }');
-    const output = [];
-    equal(response(session.start(), 'start').status, 'runnable', 'loop start');
-    const slice = response(session.drive(100), 'loop slice');
-    equal(slice.status, 'runnable', 'loop yields');
-    output.push(...slice.output);
+    equal(response(session.start(), 'start').status, 'runnable', 'loop queued');
     equal(response(session.start(), 'busy').error.code, 'WEB_BUSY', 'exclusive execution');
     await new Promise((accept) => setTimeout(accept, 0));
     session.cancel();
     const cancelled = await finish({ start: false });
     equal(cancelled.error?.code, 'KG_RUNTIME_CANCELLED', 'cooperative cancellation');
-    output.push(...cancelled.output);
-    equal(output, ['before cancellation'], 'completed effects survive cancellation');
+    equal(cancelled.output, [], 'queued cancellation executes no body or output');
     equal(response(session.start(), 'restart').status, 'runnable', 'restart cancelled program');
     equal(response(session.reset(), 'active reset').status, 'idle', 'active reset');
     equal(response(session.start(), 'no program').error.code, 'WEB_NO_PROGRAM', 'reset unloads program');
@@ -222,14 +217,14 @@ async function browserCase(test) {
     // UTF-8 bytes, not JS UTF-16 length; no compiler invocation should occur.
     equal(response(session.compile('😀'.repeat(65537)), 'source limit').error?.code, 'WEB_SOURCE_LIMIT', 'source byte bound');
     compile('use std::io::print; fn main() { var i = 0; while i < 300 { print("x"); i += 1; } }');
-    const count = expectStatus(await finish({ slice: 100000 }), 'complete', 'output count bound');
+    const count = expectStatus(await finish(), 'complete', 'output count bound');
     equal(count.output.length, 256, 'bounded message count');
     check(count.output.every((text) => text === 'x'), 'Output contents changed');
     equal(count.output_truncated, true, 'visible count truncation');
     equal(response(session.drain_output(), 'empty drain').output, [], 'drain is destructive');
     const half = '😀'.repeat(512);
     compile(`use std::io::print; fn main() { val half = "${half}"; val text = "{half}{half}😀"; var i = 0; while i < 20 { print(text); i += 1; } }`);
-    const bytes = expectStatus(await finish({ slice: 100000 }), 'complete', 'output byte bound');
+    const bytes = expectStatus(await finish(), 'complete', 'output byte bound');
     equal(bytes.output.length, 16, '64 KiB aggregate output');
     check(bytes.output.every((text) => text === '😀'.repeat(1024)), '4 KiB per-message UTF-8 truncation');
     equal(bytes.output_truncated, true, 'visible byte truncation');
@@ -380,7 +375,7 @@ async function main(explicitPath, mode) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   try {
-    if (args.length === 1 && args[0] === '--help') console.log(`${usage}\nRequires current products; never builds, installs browsers, or uses dist.\nRuns installed Playwright with managed Chromium or installed Chrome/Edge.\nEach case: 25s, 500 slices; runner: 180s plus bounded process-tree teardown.\nReports/screenshots: ../target/wasm-browser/reports/.`);
+    if (args.length === 1 && args[0] === '--help') console.log(`${usage}\nRequires current products; never builds, installs browsers, or uses dist.\nRuns installed Playwright with managed Chromium or installed Chrome/Edge.\nEach case: 25s, at most 500 returned drives; runner: 180s plus bounded process-tree teardown.\nReports/screenshots: ../target/wasm-browser/reports/.`);
     else {
       const child = args[0] === '--internal-child';
       const options = child ? args.slice(1) : args;

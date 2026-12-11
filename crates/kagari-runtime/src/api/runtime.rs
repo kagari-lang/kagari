@@ -89,7 +89,7 @@ impl Runtime {
 
     /// Arm the next script call or drive. The host schedules `expire` on its
     /// own timer/worker. This replaces any unused arm; no request survives the
-    /// activation, even when it yields or finds no runnable work.
+    /// activation, even when it finds no runnable work.
     pub fn arm_watchdog(&mut self) -> Watchdog {
         let (watch, endpoint) = Watch::arm();
         self.watchdog = Some(watch);
@@ -194,19 +194,12 @@ impl Runtime {
         self.vm.take_task_event()
     }
 
-    /// Drive ready work with a budget for dispatches and interpreter transfers.
-    /// Zero only observes readiness. Non-yielding work may overrun the budget.
-    pub fn drive_bounded(&mut self, budget: usize) -> Result<DriveStatus, ExecutionError> {
-        self.vm
-            .drive_watched(Some(budget), self.watchdog.take().as_ref())
-            .map_err(Into::into)
-    }
-
-    /// Run ready work to quiescence without a host-yield budget. An armed
-    /// watchdog can stop the drive while leaving other queued work intact.
+    /// Run ready work until it completes or waits for an unfinished Future.
+    /// Loops and calls do not yield automatically; a ready await continues inline.
+    /// An armed watchdog can stop the drive while leaving other queued work intact.
     pub fn drive_ready(&mut self) -> Result<DriveStatus, ExecutionError> {
         self.vm
-            .drive_watched(None, self.watchdog.take().as_ref())
+            .drive_watched(self.watchdog.take().as_ref())
             .map_err(Into::into)
     }
 

@@ -34,23 +34,24 @@ deferred [native execution API boundary review](implementation-roadmap.md#deferr
      `kagari-mir`, `kagari-sema`, `kagari-source`).
    - Keep the existing scalar AOT ABI untouched until `J06`, then replace it as
      one coherent mount-protocol cutover.
-2. **Outer backend eligibility (`allow_jit`) is separate from local `budget`:**
-   - Do **not** use `budget.is_none()` as the JIT gate: scheduler slices pass
-     `Some(MAX_TRANSFERS_PER_SLICE)` ([driver.rs:677-680](../crates/kagari-runtime/src/vm/driver.rs#L677-L680)),
-     but synchronous Native reentry from inside a slice calls
-     `drive_scoped(..., &mut None, ...)` ([reentry.rs:142-164](../crates/kagari-runtime/src/vm/reentry.rs#L142-L164)).
-   - Track outer execution backend eligibility (`allow_jit: bool`) separately
-     from local transfer `budget`:
-     - Top-level synchronous host entries (`Runtime::call`, `run_entry`,
-       unobserved) set `allow_jit = true`;
-     - Scheduler-driven tasks (`drive_ready`, `drive_bounded`, including
-       `kagari-web`) set `allow_jit = false`;
+2. **Outer backend eligibility remains separate from scheduling policy:**
+   - [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
+     removes transfer budgets and `drive_bounded`; it does not enable scheduled
+     JIT execution. The earlier `allow_jit` distinction remains:
+     - Unobserved top-level synchronous host entries (`Runtime::call`,
+       `run_entry`) may use JIT;
+     - Scheduler-driven tasks (`drive_ready()`, `drive_observed(observer)`,
+       including `kagari-web`) remain interpreter-only. The current
+       [driver](../crates/kagari-runtime/src/vm/driver.rs) constructs their
+       execution with `native: None`;
      - Synchronous Host/Native reentry **inherits the outer execution's
-       `allow_jit`** (and still never suspends).
-   - **JIT synchronous frames never suspend** (zero OSR/deoptimization); all
-     scheduler-sliced tasks stay on the interpreter in v1, preserving task
-     rotation fairness and `kagari-web` single-Worker cancellation without
-     `SharedArrayBuffer` / COOP / COEP.
+       backend eligibility** (and still never suspends).
+   - **JIT synchronous frames never suspend** (zero OSR/deoptimization).
+     Scheduled execution parks only on unfinished awaits; loops, ordinary calls
+     and ready awaits continue without slicing or automatic CPU fairness.
+     Playground Stop/Reset terminate and replace the Worker; they do not rely
+     on VM quanta. IP14 adds neither `yield_now` nor `SharedArrayBuffer`
+     cancellation. Removing slicing does not itself admit JIT in the scheduler.
 3. **Reuse Runtime admission & poll first; defer unmeasured fast paths:**
    - `J01` reuses Runtime's existing shared admission (`reserve_chain`) and
      `poll` directly rather than inventing a second limit ledger, a combined
@@ -79,8 +80,8 @@ deferred [native execution API boundary review](implementation-roadmap.md#deferr
         a supported scalar entry!). Under hybrid policy, unsupported bodies are
         marked interpreter-only (`None`); if the **explicitly requested entry**
         itself is unsupported under `native-required`, reject before any script
-        effects (never silent fallback). Scheduler slices and their reentry
-        still execute on the interpreter.
+        effects (never silent fallback). Scheduler-driven tasks and their
+        synchronous reentry still execute on the interpreter.
      2. *Compiler error or cancellation:* abort preparation, do **not** publish,
         leave active image untouched;
      3. *Stale publish:* discard candidate `StagedProgram` and its `JitImage`,
@@ -138,7 +139,7 @@ semantics contract** with the interpreter:
 | **1. Host entry** (`Runtime::call`, `run_entry`) | Active adopted image on this actor (`self.adopt()` before entry); sets `allow_jit = true` when unobserved | Poll at entry; shared Runtime admission (`reserve_chain` covering both banks, frames, retained leases, committed `Limits.bytes`) **plus** explicit machine-stack safety bound | `Return*` polls **before** reading/publishing result; host exit runs `check_parkable` and creates public `Value::Ref` root only when crossing out to Rust host | Frame records `(lease_id, body_index, word_pc)`; failure/cancel pops entry suffix, releases roots, preserves exact `Location` & `FaultOrigin` |
 | **2. Ordinary script call** (`CallDirect`) | Active adopted image's current target for `stable_slot` (even when caller is a retained older `CodeLease`!); inherits `allow_jit` | **Caller polls at call PC first**, then invokes shared Runtime admission (exact overlapping dual-bank ends + frame & lease counts, even for scalar leaf functions) + machine-stack bound before committing callee frame | `Return*` polls **before** reading/publishing result; returns via **internal call-return mode** directly into caller's protected destination (NO host-exit `check_parkable`, NO public `RootSlab` root—scalars via `(status, i64)`, references via protected slots!) | Frame records `(target_lease_id, body_index, word_pc)`; caller frame keeps call PC; admission failure commits zero partial frame; fault pops callee suffix |
 | **3. Exact-lease helper call** (`CallHelper`) | **Caller's own exact `CodeLease`** (never active installation's `dispatch`!); inherits `allow_jit` | Same poll-then-admit order via shared Runtime admission; resolves helper `BodyIndex` in caller's `CodeLease::jit` (or interpreter on that exact `CodeLease`) | Same internal call-return mode (no host-exit escape check) | Frame records `(caller_lease_id, helper_body_index, word_pc)` so a retained `v1` body calling its `v1` helper executes `v1` |
-| **4. Synchronous Host/Native reentry** | **Preserves outer adopted image** (never adopts mid-call); **inherits outer `allow_jit`** (so scheduler-slice reentry stays on interpreter!) | Checks outer remaining limits + machine-stack headroom; opens isolated nested frame suffix without touching outer frames, roots, or Host loans | Returns cleanly across reentry boundary; outer caller reloads any cached `Scratch.refs` pointer on return | **Three rules:** (a) *Cleanup:* clean only nested suffix & inner roots/borrows; (b) *Terminal faults:* `Cancelled`, `StackOverflow`, `AllocationFailure`, etc. override a Native provider returning `Ok(...)` (outer result slot unpublished); (c) *Panics:* `catch_unwind` inside every `extern "C"` helper → return panic status → `resume_unwind` only after returning to Rust (see [`Invocation::helper`](../crates/kagari-runtime/src/vm/jit.rs#L274-L290)) |
+| **4. Synchronous Host/Native reentry** | **Preserves outer adopted image** (never adopts mid-call); **inherits outer `allow_jit`** (so scheduler-driven reentry stays on interpreter!) | Checks outer remaining limits + machine-stack headroom; opens isolated nested frame suffix without touching outer frames, roots, or Host loans | Returns cleanly across reentry boundary; outer caller reloads any cached `Scratch.refs` pointer on return | **Three rules:** (a) *Cleanup:* clean only nested suffix & inner roots/borrows; (b) *Terminal faults:* `Cancelled`, `StackOverflow`, `AllocationFailure`, etc. override a Native provider returning `Ok(...)` (outer result slot unpublished); (c) *Panics:* `catch_unwind` inside every `extern "C"` helper → return panic status → `resume_unwind` only after returning to Rust (see [`Invocation::helper`](../crates/kagari-runtime/src/vm/jit.rs#L274-L290)) |
 
 ## 4. Core Data Structures, Execution Eligibility & Reload Compilation
 
@@ -221,8 +222,8 @@ reference handoff, no multi-body AOT:
   successor preparation for **both** `prepare_update` and
   `prepare_update_with`), keeping stable public handles and leaving old scalar
   AOT untouched until `J06`.
-- Implement outer `allow_jit` eligibility (separate from local `budget`,
-  inherited by synchronous reentry), shared Runtime admission (`reserve_chain`)
+- Implement outer backend eligibility (inherited by synchronous reentry,
+  independent of scheduling policy), shared Runtime admission (`reserve_chain`)
   and `poll` reuse, explicit machine-stack safety bound + Windows
   `probestack_strategy = inline`, `catch_unwind` panic-containment trampoline,
   and straight-line parameterized scalar lowering (`Unit`, `Bool`, `i32`,
@@ -247,7 +248,7 @@ reference handoff, no multi-body AOT:
   - **`allow_jit` inheritance without `J05` marshaling:** route via
     **interpreted outer `CallNative` → Rust provider → reenters the same
     JIT-eligible scalar callback**, once from a synchronous Host entry (`JIT`)
-    and once from a scheduler slice (`Interpreter`), asserting actual backend
+    and once from a scheduler-driven task (`Interpreter`), asserting actual backend
     on both.
 
 ### J02 — Complete Scalar Operations & Control Flow
@@ -304,7 +305,8 @@ or scalar layout model is needed.
   `Fault::NativeStackOverflow` cleanly; scalar `JIT → Interp → JIT` passes;
   **same public handle runs `v1` JIT → publish `v2` runs `v2` JIT → rejected
   update keeps running `v2` JIT** (asserting actual JIT each time); `kagari-web`
-  and `drive_ready` task-fairness tests remain green.
+  and `drive_ready` lifecycle, cancellation and failure-delivery tests remain green
+  under the IP14 await-only contract (no automatic CPU-fairness requirement).
 
 ### J04 — Internal Reference Return, Rooted Ref Windows, Literals, `Result` Origins & Heap Helpers
 
@@ -403,8 +405,9 @@ or scalar layout model is needed.
   accesses & wide register-passing tuning:** evaluate only after `J03`/`J04`
   measurements prove their overhead is material.
 - **Tiered hotness-based / background JIT compilation & non-Windows AOT loaders.**
-- **Scheduler-sliced `async` tasks & OSR deoptimization** (`allow_jit = false`
-  for `drive_ready` / `drive_bounded` in v1).
+- **JIT for scheduler-driven tasks & OSR deoptimization:** `drive_ready()` and
+  `drive_observed(observer)` remain interpreter-only (`native: None`), including
+  their synchronous callees. IP14's removal of slicing does not change this gate.
 - **Cross-function inlining, speculative devirtualization & enum/Option/Result unboxing**
   ([enum-layout-design.md](enum-layout-design.md)).
 

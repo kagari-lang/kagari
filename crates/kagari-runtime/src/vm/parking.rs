@@ -3,7 +3,7 @@
 
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::{program::SlotBank, verify::ParkKind};
+use kagari_bytecode::program::SlotBank;
 
 use crate::{
     code::CodeLease,
@@ -21,7 +21,7 @@ pub(super) struct ParkedChain {
     top_ends: [usize; 2],
     // These registrations cover every collection path, not only scheduler polls.
     _refs: Option<Root>,
-    _awaited: Option<Root>,
+    _awaited: Root,
 }
 
 struct ParkedFrame {
@@ -38,12 +38,9 @@ struct ParkedRef {
 }
 
 impl ParkedChain {
-    /// Snapshot without modifying Scratch. Until the caller commits the wait
-    /// or requeues the task, any error leaves the running chain intact.
-    pub(super) fn capture(
-        execution: &mut Execution<'_>,
-        awaited: Option<GcSlot>,
-    ) -> Result<Self, Fault> {
+    /// Snapshot a real await without modifying Scratch. Until the caller
+    /// commits the wait, any error leaves the running chain intact.
+    pub(super) fn capture(execution: &mut Execution<'_>, awaited: GcSlot) -> Result<Self, Fault> {
         let count = execution.scratch.frames.len();
         assert!(count != 0, "park requires a running frame");
         assert!(
@@ -56,23 +53,16 @@ impl ParkedChain {
         );
         // SAFETY: the operand was taken from the active chain. Root it before
         // considering its local slot dead, independent of the Await mask.
-        let awaited_root = awaited
-            .map(|slot| unsafe { execution.heap.root(slot) })
-            .transpose()?;
+        let awaited_root = unsafe { execution.heap.root(awaited) }?;
         let mut frames = Vec::new();
         reserve(&mut frames, count)?;
         let mut max_ends = [0, 0];
         let mut top_ends = [0, 0];
-        for (index, &frame) in execution.scratch.frames.iter().enumerate() {
-            let kind = if index + 1 == count && awaited.is_none() {
-                ParkKind::Before
-            } else {
-                ParkKind::Continuation
-            };
+        for &frame in &execution.scratch.frames {
             top_ends = frame.bank_ends(execution.body(frame))?;
             max_ends[0] = max_ends[0].max(top_ends[0]);
             max_ends[1] = max_ends[1].max(top_ends[1]);
-            frames.push(ParkedFrame::snapshot(execution, frame, kind)?);
+            frames.push(ParkedFrame::snapshot(execution, frame)?);
         }
         let mut edges = Vec::new();
         for frame in &frames {
@@ -85,18 +75,12 @@ impl ParkedChain {
                     .map(|value| value.slot),
             );
         }
-        if let Some(slot) = awaited {
-            reserve(&mut edges, 1)?;
-            edges.push(slot);
-        }
+        reserve(&mut edges, 1)?;
+        edges.push(awaited);
         // Program edges are checked together so the retention walk can share
         // visitation across frames and aliases. Watch-only edges are optional.
-        if !edges.is_empty() {
-            execution.check_parkable(&edges, false)?;
-        }
-        if awaited.is_some() {
-            edges.pop();
-        }
+        execution.check_parkable(&edges, false)?;
+        edges.pop();
         for frame in &mut frames {
             reserve(&mut edges, frame.refs.len())?;
             let mut kept = 0;
@@ -216,13 +200,11 @@ impl ParkedFrame {
         }
     }
 
-    fn snapshot(
-        execution: &Execution<'_>,
-        mut frame: CallFrame,
-        kind: ParkKind,
-    ) -> Result<Self, Fault> {
+    fn snapshot(execution: &Execution<'_>, mut frame: CallFrame) -> Result<Self, Fault> {
         let body = execution.body(frame);
-        let mask = body.park(frame.pc, kind).expect("verified park savepoint");
+        let mask = body
+            .park(frame.pc)
+            .expect("verified continuation savepoint");
         let base = frame.ref_base as usize;
         let watch_mask = mask.watch_mask();
         let mut refs = Vec::new();

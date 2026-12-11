@@ -163,8 +163,9 @@ functions or a program whose entry may interpret.
 
 ## Debugger API
 
-An actor can attach or replace its observer and inspect scoped paused frames
-using debug targets. Observations stay bound to the executing body's verified
+An actor can observe pre-instruction points with `drive_observed(observer)` and
+inspect await-parked frames using debug targets. Observing or matching a `Step`
+does not pause a drive. Observations stay bound to the executing body's verified
 locations and source availability. A source-free program can provide positions,
 stack frames and runtime state from its verified metadata.
 
@@ -178,7 +179,12 @@ not run script on the producer thread or grant access to actor-local objects.
 ## Typed async calls, scheduling and native waits
 
 `bind_async` verifies the async output type. An actor can create a cold Future,
-submit a task or start an entry, then use `drive_ready` or `drive_bounded`.
+submit a task or start an entry, then use `drive_ready()`. It drains the ready FIFO
+until all remaining work is waiting or finished; `drive_observed(observer)` uses
+the same policy with pre-instruction observation. Calls and loops do not yield
+automatically, and awaiting an already-ready result continues inline. There is
+no `drive_bounded` API or implicit CPU-fairness guarantee. Cancellation and an
+armed watchdog remain cooperative interruption mechanisms, not scheduling slices.
 `pending_scalar` and `pending_string` supply detached producer handles whose
 completion wakes the actor's installed waker. Host code observes task outcomes or
 drains bounded task failure events. Shared wait cancellation does not cancel its

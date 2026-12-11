@@ -196,7 +196,7 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
     let stopped = actor.submit(submit, (&handle, true), &cancel).unwrap();
     assert!(success.outcome().is_none());
     assert!(stopped.outcome().is_none());
-    assert_eq!(actor.drive_bounded(1024).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(success.outcome().unwrap().result().unwrap(), 42);
     let stopped = stopped.outcome().unwrap();
     let failure = stopped.result().unwrap_err();
@@ -205,7 +205,7 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
         failure.to_string(),
         "Task dependency terminated: compact execution cancelled"
     );
-    assert_eq!(actor.drive_bounded(1024).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     scope.close(&mut actor).unwrap();
 }
 

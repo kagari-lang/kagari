@@ -1,18 +1,19 @@
 export const workerCases = [
-  'cooperative-loop-reset-effects',
+  'wasm-infinite-stop-reset-recovery',
   'diagnostics-lossless-results-trap-order',
   'cumulative-output-message-and-byte-bounds',
-  'response-backpressure-cancellation',
+  'response-backpressure',
   'worker-admission-stale-generations',
   'client-drops-retired-and-duplicate-replies',
-  'waiting-parks-and-cancel-wakes',
-  'hard-stop-nonyielding-compile',
+  'waiting-parks-and-reset-replaces',
+  'stop-reset-nonyielding-compile-setup',
+  'stop-reset-pending-import-setup',
   'fatal-drive-fresh-instance',
   'malformed-adapter-fresh-instance',
 ];
 
 // Serialized into a real Chrome page; production modules/Worker/WASM are fetched
-// from the self-owned immutable server. No production test hooks or page-side WASM.
+// from the self-owned immutable server. Boundary wrappers never replace execution.
 export async function workerCase(name) {
   const { PlaygroundClient } = await import('/kagari/wasm/playground/client.js');
   const { LIMITS, VERSION, byteLength } = await import('/kagari/wasm/playground/protocol.js');
@@ -31,6 +32,16 @@ export async function workerCase(name) {
   const clients = [];
   const workers = [];
   const events = [];
+  const boundaries = [];
+  const NativeWorker = window.Worker;
+  window.Worker = class extends NativeWorker {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message', ({ data }) => {
+        if (data?.fixtureBoundary) boundaries.push(data);
+      });
+    }
+  };
   window.wb04Trace = [];
   const trace = (event) => {
     if (window.wb04Trace.length < 80) window.wb04Trace.push({ type: event.type, worker: event.workerGeneration, run: event.runGeneration, sequence: event.sequence,
@@ -48,42 +59,41 @@ export async function workerCase(name) {
     equal(event.response.result, { tag: 'i32', value }, 'owned result');
   };
   try {
-    if (name === 'cooperative-loop-reset-effects') {
-      const client = make({ slice: 100 });
+    if (name === 'wasm-infinite-stop-reset-recovery') {
+      const client = make({ workerURL: '/kagari/wasm/fixtures/drive-boundary.js' });
       const source = 'use std::io::print; fn main() { val retained = ["rooted 😀"]; print(retained[0]); while !retained[0].is_empty() {} }';
       let ticks = 0;
       const timer = setInterval(() => { ticks += 1; }, 5);
       try {
-        const run = client.run(source);
-        let busy = 0;
-        for (let index = 0; index < 100; index += 1) {
-          try { client.run('fn main() {}'); } catch (error) { if (/busy/u.test(error.message)) busy += 1; }
+        for (const action of ['stop', 'reset']) {
+          boundaries.length = 0;
+          events.length = 0;
+          const generation = client.workerGeneration;
+          const run = client.run(source);
+          let busy = 0;
+          for (let index = 0; index < 100; index += 1) {
+            try { client.run('fn main() {}'); } catch (error) { if (/busy/u.test(error.message)) busy += 1; }
+          }
+          equal(busy, 100, 'bounded admission before posting');
+          await until(() => boundaries.some((item) => item.fixtureBoundary === 'drive-entered'), 'real WASM drive entry');
+          const before = ticks;
+          await delay(100);
+          check(ticks - before >= 3, 'main event loop remains responsive during WASM execution');
+          check(!boundaries.some((item) => item.fixtureBoundary === 'drive-returned'), 'actual infinite WASM drive must not return');
+          equal(output(), [], 'prints cannot flush while drive is executing');
+          if (action === 'stop') client.hardStop();
+          else equal((await client.reset()).response.status, 'idle', 'reset returns without a worker reply');
+          equal((await run).type, 'stopped', 'termination settles the active run');
+          equal(client.workerGeneration, generation + 1, 'termination replaces Worker');
+          assertResult(await client.run('fn main() -> i32 { val values = [40, 2]; values[0] + values[1] }'));
+          equal(output(), [], 'terminated output cannot leak into fresh run');
         }
-        equal(busy, 100, 'bounded admission before posting');
-        await until(() => output().includes('rooted 😀'), 'loop reaches retained root');
-        await delay(60);
-        check(ticks >= 3, 'main event loop remains responsive');
-        check(client.cancel(), 'first cancel accepted');
-        check(!client.cancel(), 'duplicate cancel coalesced');
-        const cancelled = await run;
-        equal(cancelled.response.error.code, 'KG_RUNTIME_CANCELLED', 'driver terminal cancellation');
-        equal(output(), ['rooted 😀'], 'completed effects exactly once');
-        const generation = client.workerGeneration;
-        for (let index = 0; index < 3; index += 1) assertResult(await client.run('fn main() -> i32 { val values = [40, 2]; values[0] + values[1] }'));
-        equal(client.workerGeneration, generation, 'normal cancellation reuses healthy WASM instance');
-        const active = client.run(source);
-        await until(() => output().length === 2, 'second live loop');
-        const reset = client.reset();
-        equal(client.reset() === reset, true, 'reset coalesced');
-        equal((await active).response.error.code, 'KG_RUNTIME_CANCELLED', 'reset drives cancellation to terminal');
-        equal((await reset).response.status, 'idle', 'reset acknowledgement');
-        assertResult(await client.run('fn main() -> i32 { 42 }'));
-        return { mainTaskTicks: ticks, busyRejected: busy, cancellation: cancelled.response.error.code, sameWorkerRecovery: true,
-          boundary: 'Live retained array/String cancelled through real SDK; exact root/loan counts are not exported by BrowserSession.' };
+        return { mainTaskTicks: ticks, realWasmDrive: true, stopAndResetRecovery: true, output: [],
+          boundary: 'Wrapper signals entry, then calls the original WASM drive with the real infinite program. No synthetic loop or print-based progress oracle; termination does not establish Rust destructor cleanup.' };
       } finally { clearInterval(timer); }
     }
     if (name === 'diagnostics-lossless-results-trap-order') {
-      const client = make({ slice: 100 });
+      const client = make();
       const diagnostic = await client.run('// 😀\r\nfn main() -> i32 { missing }');
       equal(diagnostic.response.status, 'error', 'compile error');
       const location = diagnostic.response.diagnostics[0].location;
@@ -99,13 +109,12 @@ export async function workerCase(name) {
       return { location, wide: wide.response.result, trap: trapped.response.error, output: output() };
     }
     if (name === 'cumulative-output-message-and-byte-bounds') {
-      const client = make({ slice: 100 });
+      const client = make();
       const count = await client.run('use std::io::print; fn main() { var i = 0; while i < 300 { print("x"); i += 1; } }');
       equal(count.response.status, 'complete', 'count workload completes');
-      equal(output().length, LIMITS.outputMessages, 'cumulative messages across small slices');
+      equal(output().length, LIMITS.outputMessages, 'bounded messages after drive returns');
       check(output().every((text) => text === 'x'), 'count output contents');
       equal(count.response.output_truncated, true, 'visible count truncation');
-      const countEvents = events.length;
       events.length = 0;
       const half = '😀'.repeat(512);
       const bytes = await client.run(`use std::io::print; fn main() { val half = "${half}"; val text = "{half}{half}😀"; var i = 0; while i < 20 { print(text); i += 1; } }`);
@@ -120,74 +129,58 @@ export async function workerCase(name) {
       let rejected = false;
       try { client.run('😀'.repeat(65537)); } catch (error) { rejected = error instanceof RangeError; }
       check(rejected, 'UTF-8 oversize admission');
-      return { cumulativeMessages: LIMITS.outputMessages, cumulativeBytes: LIMITS.outputBytes, countEvents, sourceCap: LIMITS.sourceBytes };
+      return { cumulativeMessages: LIMITS.outputMessages, cumulativeBytes: LIMITS.outputBytes, sourceCap: LIMITS.sourceBytes };
     }
-    if (name === 'response-backpressure-cancellation') {
+    if (name === 'response-backpressure') {
       let release;
       const gate = new Promise((resolve) => { release = resolve; });
-      const client = make({ slice: 1000, onEvent: (event) => {
+      const client = make({ onEvent: (event) => {
         events.push(event); trace(event);
         if (event.type === 'progress') return gate;
       } });
-      const run = client.run('use std::io::print; fn main() { loop { print("effect"); } }');
+      const run = client.run('use std::io::print; fn main() { var i = 0; while i < 300 { print("effect"); i += 1; } }');
       await until(() => events.length === 1, 'first response holds credit');
       await delay(350);
-      equal(events.length, 1, 'no flood while response consumer is blocked');
-      client.cancel();
-      await delay(100);
-      equal(events.length, 1, 'terminal also waits for response credit');
+      equal(events.length, 1, 'terminal output waits for response credit');
       release();
       const terminal = await run;
-      equal(terminal.response.error.code, 'KG_RUNTIME_CANCELLED', 'cleanup ran despite blocked observer');
-      check(output().length > 0 && output().length <= LIMITS.outputMessages, 'execution proceeded under bounded output');
+      equal(terminal.response.status, 'complete', 'finite execution finishes under backpressure');
+      equal(output().length, LIMITS.outputMessages, 'bounded terminal output');
       equal(terminal.response.output_truncated, true, 'flood is visibly truncated');
       equal(events.length, 2, 'one progress and one terminal only');
       assertResult(await client.run('fn main() -> i32 { 42 }'));
-      // With credit flowing, saturated output must also become quiet instead of
-      // emitting empty per-slice/per-timer progress forever.
-      events.length = 0;
-      const flood = client.run('use std::io::print; fn main() { loop { print("effect"); } }');
-      await until(() => events.some((event) => event.response?.output_truncated), 'run quota reached');
-      const saturated = events.length;
-      await delay(150);
-      equal(events.length, saturated, 'no redundant progress after saturation');
-      client.cancel();
-      equal((await flood).response.error.code, 'KG_RUNTIME_CANCELLED', 'saturated run remains cancellable');
-      return { heldResponseMilliseconds: 450, responsesBeforeRelease: 1, saturatedResponses: saturated, outputMessages: output().length, cancellation: terminal.response.error.code };
+      return { heldResponseMilliseconds: 350, responsesBeforeRelease: 1, outputMessages: LIMITS.outputMessages };
     }
     if (name === 'worker-admission-stale-generations') {
       const worker = new Worker('/kagari/wasm/playground/worker.js', { type: 'module' });
       workers.push(worker);
       worker.onmessage = ({ data }) => { events.push(data); trace(data); };
       const message = (type, extra = {}) => ({ version: VERSION, workerGeneration: 7, runGeneration: 11, type, ...extra });
-      const run = message('run', { source: 'fn main() { loop {} }', slice: 100, productURL: new URL('/kagari/wasm/source/kagari_web.js', location.href).href });
-      for (const malformed of [null, {}, { ...run, version: 99 }, ...[NaN, Infinity, 0, -1, 1.5, 100001, 4294967297].map((slice) => ({ ...run, slice })), { ...run, source: '😀'.repeat(65537) }]) worker.postMessage(malformed);
+      const run = message('run', { source: 'fn main() -> i32 { 42 }', productURL: new URL('/kagari/wasm/source/kagari_web.js', location.href).href });
+      const malformed = [null, {}, { ...run, version: 99 }, { ...run, source: '😀'.repeat(65537) }, { ...run, source: 1 }, message('cancel'), message('reset')];
+      for (const item of malformed) worker.postMessage(item);
       worker.postMessage(run);
       await until(() => events.length === 1, 'valid run after malformed traffic');
       equal(events[0].response.status, 'runnable', 'invalid messages did not create a run');
       worker.postMessage({ ...run, runGeneration: 12, source: 'fn main() -> i32 { 99 }' });
-      worker.postMessage(message('cancel', { workerGeneration: 6 }));
-      worker.postMessage(message('cancel', { runGeneration: 10 }));
+      worker.postMessage(message('ack', { workerGeneration: 6, sequence: 1 }));
+      worker.postMessage(message('ack', { runGeneration: 10, sequence: 1 }));
       worker.postMessage(message('ack', { sequence: 999 }));
       worker.postMessage(message('wake'));
       await delay(100);
-      equal(events.length, 1, 'busy/stale/malformed messages produce no reply flood');
-      worker.postMessage(message('cancel'));
-      await delay(50);
-      equal(events.length, 1, 'incorrect ACK cannot grant credit');
+      equal(events.length, 1, 'busy/stale/malformed messages cannot grant credit or flood replies');
       worker.postMessage(message('ack', { sequence: 1 }));
-      await until(() => events.length === 2, 'cancel terminal after correct credit');
-      equal(events[1].response.error.code, 'KG_RUNTIME_CANCELLED', 'valid cancellation');
+      await until(() => events.length === 2, 'terminal after correct credit');
+      assertResult(events[1]);
       worker.postMessage(message('ack', { sequence: 2 }));
-      worker.postMessage({ ...run, runGeneration: 12, source: 'fn main() -> i32 { 42 }' });
-      worker.postMessage(message('cancel'));
+      worker.postMessage({ ...run, runGeneration: 12 });
       worker.postMessage(message('ack', { sequence: 2 }));
       await until(() => events.length === 3, 'next generation runnable');
       equal(events[2].runGeneration, 12, 'new run identity');
       worker.postMessage(message('ack', { runGeneration: 12, sequence: 1 }));
       await until(() => events.length === 4, 'next generation complete');
       assertResult(events[3]);
-      return { malformedMessages: 11, staleAndBusyDropped: true, nextRun: events[3].response.result };
+      return { malformedMessages: malformed.length, staleAndBusyDropped: true, nextRun: events[3].response.result };
     }
     if (name === 'client-drops-retired-and-duplicate-replies') {
       const client = make({ workerURL: '/kagari/wasm/fixtures/stale-replies.js' });
@@ -202,38 +195,32 @@ export async function workerCase(name) {
         [[1, 1, 1], [1, 1, 2], [1, 2, 1], [1, 2, 2], [2, 3, 1], [2, 3, 2]], 'only current identities reach consumer');
       return { delivered: replies.length, injectedRetiredOrDuplicate: replies.length * 3, recoveredGeneration: client.workerGeneration };
     }
-    if (name === 'waiting-parks-and-cancel-wakes') {
+    if (name === 'waiting-parks-and-reset-replaces') {
       const client = make({ workerURL: '/kagari/wasm/fixtures/waiting.js' });
-      const run = client.run('fn main() { loop {} }');
+      const run = client.run('fn main() -> i32 { 42 }');
       await until(() => events.some((event) => event.response?.status === 'waiting'), 'controlled Waiting boundary');
       const parkedCount = events.length;
       await delay(200);
       equal(events.length, parkedCount, 'Waiting does not busy-poll or publish progress');
-      client.cancel();
-      const cancelled = await run;
-      equal(cancelled.response.error.code, 'KG_RUNTIME_CANCELLED', 'cancellation wakes real drive for cleanup');
-      client.hardStop();
+      equal((await client.reset()).response.status, 'idle', 'reset replaces parked worker');
+      equal((await run).type, 'stopped', 'parked run is terminated, not cooperatively cancelled');
       assertResult(await client.run('fn main() -> i32 { 42 }'));
-      return { fixture: 'Adapter drive reports Waiting; repeat polling throws. No actual external providers installed.', parkedMilliseconds: 200, cancellation: cancelled.response.error.code };
+      return { fixture: 'Adapter reports Waiting; repeat polling throws. Real pending-future cancellation is covered natively; no external browser providers installed.', parkedMilliseconds: 200 };
     }
-    if (name === 'hard-stop-nonyielding-compile') {
-      const client = make({ workerURL: '/kagari/wasm/fixtures/compile-block.js' });
-      const blocked = client.run('fn main() -> i32 { 42 }');
-      await until(() => events.some((event) => event.type === 'progress'), 'fixture entered synchronous compile boundary');
-      let ticks = 0;
-      const timer = setInterval(() => { ticks += 1; }, 5);
-      try {
-        const reset = client.reset();
-        await delay(100);
-        check(client.busy, 'normal cancellation/reset cannot interrupt synchronous compile');
-        check(ticks >= 3, 'compile does not freeze main thread');
-        const stopped = client.hardStop();
-        equal((await blocked).type, 'stopped', 'run settles on hard termination');
-        equal((await reset).type, 'stopped', 'pending reset settles on hard termination');
+    if (name === 'stop-reset-nonyielding-compile-setup' || name === 'stop-reset-pending-import-setup') {
+      const kind = name.includes('compile') ? 'compile-block' : 'import-block';
+      for (const action of ['stop', 'reset']) {
+        const client = make({ workerURL: `/kagari/wasm/fixtures/${kind}.js` });
+        boundaries.length = 0;
+        const blocked = client.run('fn main() -> i32 { 42 }');
+        await until(() => boundaries.some((item) => item.fixtureBoundary === kind), 'controlled setup boundary');
+        if (action === 'stop') client.hardStop();
+        else equal((await client.reset()).response.status, 'idle', 'setup reset does not await soft cancellation');
+        equal((await blocked).type, 'stopped', 'setup run settles on termination');
         assertResult(await client.run('fn main() -> i32 { 42 }'));
-        equal(client.workerGeneration, stopped.workerGeneration + 1, 'fresh Worker generation');
-        return { fixture: 'Test-only BrowserSession.compile wrapper blocks synchronously before invoking compiler; generation 2 uses real compiler.', mainTaskTicks: ticks, retiredGeneration: stopped.workerGeneration, recoveredGeneration: client.workerGeneration };
-      } finally { clearInterval(timer); }
+        equal(client.workerGeneration, 2, 'fresh Worker generation');
+      }
+      return { fixture: `${kind}: setup-only stand-in, not evidence of infinite WASM execution`, stopAndResetRecovery: true };
     }
     if (name === 'fatal-drive-fresh-instance' || name === 'malformed-adapter-fresh-instance') {
       const fixture = name === 'fatal-drive-fresh-instance' ? 'fatal-drive' : 'malformed-response';
@@ -249,5 +236,6 @@ export async function workerCase(name) {
   } finally {
     for (const client of clients) client.dispose();
     for (const worker of workers) worker.terminate();
+    window.Worker = NativeWorker;
   }
 }

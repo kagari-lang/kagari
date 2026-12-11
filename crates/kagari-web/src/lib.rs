@@ -13,7 +13,6 @@ use wasm_bindgen::prelude::wasm_bindgen;
 const ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(feature = "source")]
 const SOURCE_BYTES: usize = 256 * 1024;
-const MAX_SLICE: u32 = 100_000;
 
 /// One runtime and at most one active root, confined to its owning browser Worker.
 /// Ordinary errors are JSON; construction errors throw a bounded JSON string in JS.
@@ -52,12 +51,13 @@ impl BrowserSession {
         self.session.start()
     }
 
-    /// Drive with a budget of 1..=100000; the caller owns event-loop scheduling.
-    pub fn drive(&mut self, slice: u32) -> String {
-        self.session.drive(slice)
+    /// Drive ready work to quiescence. Non-returning code blocks the owning Worker.
+    pub fn drive(&mut self) -> String {
+        self.session.drive()
     }
 
-    /// Request cooperative cancellation; continue driving to observe termination.
+    /// Cancel queued or parked work; drive again to observe termination.
+    /// This cannot interrupt a synchronous call already executing in this Worker.
     pub fn cancel(&mut self) {
         self.session.cancel();
     }

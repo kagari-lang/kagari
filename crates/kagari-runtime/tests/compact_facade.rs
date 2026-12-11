@@ -48,12 +48,9 @@ fn verified_product_runs_through_the_compact_facade() {
     );
 
     let task = sibling.start_entry(&cancel).unwrap();
-    assert_eq!(sibling.drive_bounded(0).unwrap(), DriveStatus::Runnable);
     assert!(task.outcome().is_none());
     cancel.cancel();
-    assert_eq!(sibling.drive_bounded(1).unwrap(), DriveStatus::Runnable);
-    assert!(task.outcome().is_none());
-    assert_eq!(sibling.drive_bounded(1).unwrap(), DriveStatus::Idle);
+    assert_eq!(sibling.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = task.outcome().unwrap();
     let error = outcome.result().err().expect("cancelled entry");
     assert_eq!(error.code(), "KG_RUNTIME_CANCELLED");

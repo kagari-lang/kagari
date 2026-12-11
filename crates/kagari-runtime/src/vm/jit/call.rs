@@ -200,19 +200,13 @@ impl Execution<'_> {
         floor: usize,
         origin: &mut FaultOrigin,
     ) -> Result<Returned, Fault> {
-        let returned = match self.drive_until_boundary(
-            floor,
-            ReturnBoundary::Internal,
-            origin,
-            &mut None,
-            None,
-            true,
-        )? {
-            RunOutcome::Complete(returned) => returned,
-            RunOutcome::Waiting(_) | RunOutcome::Yielded { .. } => {
-                return Err(Fault::SuspensionUnavailable);
-            }
-        };
+        let returned =
+            match self.drive_until_boundary(floor, ReturnBoundary::Internal, origin, None, true)? {
+                RunOutcome::Complete(returned) => returned,
+                RunOutcome::Waiting(_) => {
+                    return Err(Fault::SuspensionUnavailable);
+                }
+            };
         let frame = *self.scratch.frames.last().expect("completed callee");
         self.return_to_caller(frame, returned)?;
         Ok(returned)

@@ -472,8 +472,8 @@ impl CompactProviders {
         let scope = actor.task_scope();
         let handle = scope.handle(&mut actor)?;
         let task = actor.submit(function, (&handle,), cancel)?;
-        if actor.drive_bounded(256)? != DriveStatus::Idle {
-            return Err("bundled Task probe did not finish within its drive budget".into());
+        if actor.drive_ready()? != DriveStatus::Idle {
+            return Err("bundled Task probe is waiting for external completion".into());
         }
         task.outcome()
             .ok_or("bundled Task probe has no outcome")?

@@ -29,7 +29,9 @@ fn main() -> u64 {
 
 Replace the editor's contents with this complete example to try output. `print`
 leaves the message unchanged; `std::io::println` includes a newline in the same
-message. The Output panel displays messages on separate lines.
+message. The Output panel displays messages on separate lines **only after the
+runtime's `drive()` call returns**. Printing before an infinite loop does not flush
+anything to the page; stopping the Worker loses that unsent output.
 
 Results use tagged values: this program returns a `u64` with the decimal string
 `"18446744073709551615"`, without losing precision through a JavaScript number.
@@ -41,17 +43,18 @@ disables old location buttons until you run again.
 
 ## Execution boundaries
 
-- **Cancel** is cooperative. It preserves completed side effects and lets the
-  runtime perform normal cleanup when execution yields. Synchronous compilation
-  and long native calls cannot be interrupted by cooperative cancellation.
-- **Hard stop** terminates and replaces the Worker, destroying its WASM instance.
-  It is not rollback and cannot promise destructors or cleanup callbacks. The
-  next run starts with fresh runtime state.
-- **Reset** waits for cooperative cancellation if needed, then clears runtime
-  state and displayed results without changing your source. Before the first run,
-  it only clears the display and does not load the compiler.
+- **Stop** terminates and replaces the Worker from the main thread, even during
+  compilation, loading or a non-returning script. It does not send a soft-cancel
+  request or wait for execution to yield. The next run uses fresh runtime state.
+- **Reset** also terminates and replaces the Worker, then clears displayed results
+  without changing your source. Before the first run, it only clears the display
+  and does not load the compiler.
+- Neither operation promises destructors or cleanup callbacks, or rolls back
+  completed effects. Both discard output not yet sent to the page. Runtime work
+  is not split into transfer-budget slices; the Worker cannot process messages
+  while a synchronous `drive()` is still executing.
 - A fatal Worker or WASM failure invalidates that instance. Run again to create a
-  fresh one; ordinary language errors do not require hard stop.
+  fresh one; ordinary language errors do not require Worker replacement.
 - Source is limited to **256 KiB of UTF-8**. Output is limited to **256 messages /
   64 KiB per run**, and **4 KiB per message**. Truncation is visible and does not
   stop execution. Diagnostics and returned strings are bounded separately.

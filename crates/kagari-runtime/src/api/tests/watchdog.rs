@@ -38,13 +38,11 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 const DEADLINE: Duration = Duration::from_millis(10);
 
 enum Activation {
-    Bounded,
     Ready,
     Sync,
 }
 
 #[rstest]
-#[case::bounded(Activation::Bounded)]
 #[case::ready(Activation::Ready)]
 #[case::sync(Activation::Sync)]
 fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activation) {
@@ -108,11 +106,6 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
             finished.send(()).unwrap();
         });
         match activation {
-            Activation::Bounded => {
-                assert!(
-                    matches!(actor.drive_bounded(64), Err(error) if matches!(error.fault, Fault::Cancelled))
-                )
-            }
             Activation::Ready => assert!(
                 matches!(actor.drive_ready(), Err(error) if matches!(error.fault, Fault::Cancelled))
             ),
@@ -139,7 +132,7 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     assert!(cancel.check().is_ok());
     assert!(queued.outcome().is_none());
 
-    // Reuse the same actor without an arm. A completed/yielded drive's late
+    // Reuse the same actor without an arm. A completed drive's late
     // timer must also be unable to cancel a subsequent, freshly armed drive.
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 42);
@@ -147,13 +140,15 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     cancelled.cancel();
     let queued = actor.submit(healthy, (), &cancel).unwrap();
     let stale = actor.arm_watchdog();
-    assert_eq!(actor.drive_bounded(1).unwrap(), DriveStatus::Runnable);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(queued.outcome().unwrap().result().unwrap(), 42);
+    let next = actor.submit(healthy, (), &cancel).unwrap();
     let _current = actor.arm_watchdog();
     stale.expire();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = cancelled.outcome().unwrap();
     assert!(matches!(outcome.result(), Err(error) if matches!(error.fault, Fault::Cancelled)));
-    assert_eq!(queued.outcome().unwrap().result().unwrap(), 42);
+    assert_eq!(next.outcome().unwrap().result().unwrap(), 42);
 }
 
 fn recorder(file: &SourceFile) -> ExecutableModule {

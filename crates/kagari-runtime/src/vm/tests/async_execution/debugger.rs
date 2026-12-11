@@ -8,7 +8,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::vm::{
     Argument, Limits, Value, Vm,
-    debug::{DebugPoint, DebugTarget, Observer, Step, StepMode},
+    debug::{DebugPoint, DebugTarget, Step, StepMode},
     driver::DriveStatus,
     publication::SharedProgram,
 };
@@ -65,17 +65,11 @@ fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() 
             assert!(point.watch(0, "watched").unwrap().ty().is_none());
         }
     };
-    for budget in 0..=1 {
-        let status = vm
-            .drive_observed(
-                budget,
-                &mut |_| panic!("no script transfer was granted"),
-                None,
-            )
-            .unwrap();
-        assert_eq!(status, DriveStatus::Runnable);
-    }
-    assert_eq!(drive(&mut vm, &mut first), DriveStatus::Waiting);
+
+    assert_eq!(
+        vm.drive_observed(&mut first, None).unwrap(),
+        DriveStatus::Waiting
+    );
     let [left_await, right_await] = awaiting.map(Option::unwrap);
     for (task, observed, tag) in [(&left, &left_await, 11), (&right, &right_await, 22)] {
         let saved = vm.parked_location(task, 0).unwrap();
@@ -186,11 +180,17 @@ fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() 
         }
     };
     assert!(right_done.complete(Value::Scalar(5)).unwrap());
-    assert_eq!(drive(&mut vm, &mut replacement), DriveStatus::Waiting);
+    assert_eq!(
+        vm.drive_observed(&mut replacement, None).unwrap(),
+        DriveStatus::Waiting
+    );
     assert_scalar_outcome(&right, 2105);
     assert!(left.outcome().is_none());
     assert!(left_done.complete(Value::Scalar(7)).unwrap());
-    assert_eq!(drive(&mut vm, &mut replacement), DriveStatus::Idle);
+    assert_eq!(
+        vm.drive_observed(&mut replacement, None).unwrap(),
+        DriveStatus::Idle
+    );
     assert_scalar_outcome(&left, 2107);
     assert!(entered && returned);
     let stepped = stepped.expect("right must not consume left's pending step");
@@ -216,14 +216,4 @@ fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() 
     assert_eq!(slot, watched_slot);
     // SAFETY: the verified [i32] local is the array built by the fixture.
     assert_eq!(unsafe { vm.heap.scalars(slot) }.unwrap(), &[11, 37]);
-}
-
-fn drive(vm: &mut Vm, observer: &mut Observer<'_>) -> DriveStatus {
-    for _ in 0..32 {
-        let status = vm.drive_observed(1, observer, None).unwrap();
-        if status != DriveStatus::Runnable {
-            return status;
-        }
-    }
-    panic!("bounded driver did not settle");
 }

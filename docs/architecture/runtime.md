@@ -59,7 +59,24 @@ after the shared validator and cached scratch admission succeed. The
 ordinary call path owns exact leases and handles observed calls, faults,
 and capacity growth. Source-free self-tail certificates live on prepared
 direct-call records. An eligible restart keeps its frame and bank bases,
-preserving the call and entry checkpoints and transfer budget.
+preserving the call and entry cancellation checkpoints. No execution transfer
+budget or implicit scheduling yield is attached to a call or back edge.
+
+### Owned task driving
+
+`drive_ready()` and `drive_observed(observer)` drain the actor's ready FIFO.
+A dispatch runs until completion, failure or an unfinished await; only the latter
+captures a `ParkedChain`. Bytecode supplies continuation masks at call/Await PCs,
+not slice-resumption masks at entries and back edges. The awaited operand has its
+own root while saved live values and exact code leases belong to the chain.
+
+The scheduler has no paid-but-unexecuted dispatch slot or budget-yield phase.
+Completion notifications still coalesce through `Queued/Running/Notified` tickets;
+a notification arriving during execution queues the task after its waiting state
+is installed. Cancellation, watchdog arbitration, scope/group cleanup and terminal
+publication retain their separate responsibilities. Scheduled execution remains
+interpreter-only; removing slicing does not introduce native suspension or enable
+scheduled synchronous JIT calls.
 
 ### Values and roots
 

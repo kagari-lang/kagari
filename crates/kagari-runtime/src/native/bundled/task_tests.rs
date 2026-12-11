@@ -234,7 +234,7 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let (other_gate, other_complete) = actor.pending_scalar::<i32>().unwrap();
     let observer = actor.submit(wait, (&handle, &gate), &cancel).unwrap();
     let stopped = actor.submit(stop, (&handle, &other_gate), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let outcome = stopped.outcome().unwrap();
     let stopped = outcome.result().unwrap_err();
     assert_eq!(stopped.kind(), RuntimeErrorKind::Cancelled);
@@ -242,7 +242,7 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
         Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::Cancelled)));
     assert!(observer.outcome().is_none());
     assert!(complete.complete(41).unwrap());
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(observer.outcome().unwrap().result().unwrap(), 42);
     drop(other_complete);
 
@@ -252,7 +252,7 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let input = actor.root_string("managed 🦀", &cancel).unwrap();
     let result = actor.submit(managed, (&handle, &input), &cancel).unwrap();
     drop(input);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let output = result.outcome().unwrap().result().unwrap();
     assert_eq!(actor.string(&output).unwrap(), "managed 🦀");
 }
@@ -273,19 +273,19 @@ fn compact_spawn_transfers_an_external_future_and_cancel_retires_its_wait() {
         let waiter = actor
             .submit(endpoint, (&handle, &gate, &trigger), &cancel)
             .unwrap();
-        assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+        assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
         assert!(release.complete(stop).unwrap());
         if stop {
-            assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             assert!(!complete.complete(42).unwrap());
             assert!(
                 matches!(&waiter.outcome().unwrap().result().unwrap_err().fault,
                 Fault::TaskDependency(cause) if matches!(cause.original.fault, Fault::Cancelled))
             );
         } else {
-            assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
             assert!(complete.complete(42).unwrap());
-            assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             assert_eq!(waiter.outcome().unwrap().result().unwrap(), 42);
         }
     }
@@ -330,13 +330,13 @@ fn compact_spawn_checks_actor_evaluation_order_and_leaves_rejected_futures_cold(
     }
     let rejected = rejected.expect("bounded queue rejects excess work");
     scope.close(&mut actor).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(actor.call(ordering, (&handle, 8), &cancel).unwrap(), 91);
     assert_eq!(actor.call(start, (&handle, &rejected), &cancel).unwrap(), 1);
     let next_scope = actor.task_scope();
     let next = next_scope.handle(&mut actor).unwrap();
     assert_eq!(actor.call(start, (&next, &rejected), &cancel).unwrap(), 0);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert!(
         matches!(actor.call(start, (&next, &rejected), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
     );

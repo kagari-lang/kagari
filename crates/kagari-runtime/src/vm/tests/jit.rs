@@ -865,7 +865,7 @@ fn native_provider_reentry_inherits_sync_but_not_scheduler_jit_capability() {
     vm.start_backend_observation();
     let (task, _) = vm.start_entry(&cancel).unwrap();
     assert!(task.outcome().is_none());
-    assert_eq!(vm.drive_bounded(16).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(matches!(
         task.outcome().unwrap().as_ref(),
         Ok(Value::Scalar(37))

@@ -6,7 +6,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
-    compact::{DebugPoint, DriveStatus, FutureRoot, Program, Runtime, Step, StepMode, StringRoot},
+    compact::{DebugPoint, DriveStatus, FutureRoot, Program, Step, StepMode, StringRoot},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -47,7 +47,7 @@ fn join_claims_both_branches_together_and_retains_input_order() {
     let mut actor = program.runtime(Default::default());
     let (input, done) = actor.pending_scalar::<i32>().unwrap();
     let duplicate = actor.submit(ordered, (&input, &input), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = duplicate.outcome().unwrap();
     let error = outcome.result().unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
@@ -55,20 +55,20 @@ fn join_claims_both_branches_together_and_retains_input_order() {
     assert!(error.location().is_some());
 
     let unchanged = actor.submit(take, (&input,), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(done.complete(42).unwrap());
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(unchanged.outcome().unwrap().result().unwrap(), 42);
 
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
     let task = actor.submit(ordered, (&left, &right), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(right_done.complete(2).unwrap());
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(task.outcome().is_none());
     assert!(left_done.complete(1).unwrap());
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 102);
 }
 
@@ -86,9 +86,9 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
     let failed = actor.submit(failed_pair, (&left, &right), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(right_done.complete(1).unwrap());
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let value = failed.outcome().unwrap().result().unwrap();
     assert_eq!(actor.string(&value).unwrap(), "right branch failed");
     assert!(
@@ -99,9 +99,9 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
     let cancelled = actor.submit(ordered, (&left, &right), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     cancelled.cancel();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(
         cancelled.outcome().unwrap().result().unwrap_err().kind(),
         RuntimeErrorKind::Cancelled
@@ -130,7 +130,6 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     let queued = first_actor.submit(work, (&input, 11), &cancel).unwrap();
     assert!(done.complete(7).unwrap());
     assert!(queued.outcome().is_none());
-    assert_eq!(first_actor.drive_bounded(0).unwrap(), DriveStatus::Runnable);
 
     let checked = session
         .check_file_replacement(&first, DEBUG_URI.into(), V2.into(), &cancel)
@@ -145,23 +144,13 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     let (input, done) = second_actor.pending_scalar::<i32>().unwrap();
     let fresh = second_actor.submit(work, (&input, 22), &cancel).unwrap();
     assert!(done.complete(7).unwrap());
-    assert_eq!(first_actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
-    assert_eq!(second_actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(second_actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 2107);
     assert_eq!(fresh.outcome().unwrap().result().unwrap(), 2507);
     assert_eq!(detached.call(helper, (7,), &cancel).unwrap(), 17);
     assert_eq!(first_actor.call(helper, (7,), &cancel).unwrap(), 2007);
     assert_eq!(second_actor.call(helper, (7,), &cancel).unwrap(), 2007);
-}
-
-fn observed(actor: &mut Runtime, observer: &mut dyn FnMut(&mut DebugPoint<'_, '_>)) -> DriveStatus {
-    for _ in 0..32 {
-        let status = actor.drive_observed(8, observer).unwrap();
-        if status != DriveStatus::Runnable {
-            return status;
-        }
-    }
-    panic!("observed actor did not settle within 256 transfers");
 }
 
 #[rstest]
@@ -187,18 +176,20 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
     });
     let mut awaiting = [None, None];
     assert_eq!(
-        observed(&mut actor, &mut |point| {
-            if point.opcode() == Opcode::Await {
-                let index = usize::from(point.is_for(right.debug_target()));
-                assert!(point.is_for([left.debug_target(), right.debug_target()][index]));
-                assert!(
-                    awaiting[index]
-                        .replace(point.location(0).unwrap())
-                        .is_none()
-                );
-                assert!(point.watch(0, "reply").unwrap().ty().is_none());
-            }
-        }),
+        actor
+            .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
+                if point.opcode() == Opcode::Await {
+                    let index = usize::from(point.is_for(right.debug_target()));
+                    assert!(point.is_for([left.debug_target(), right.debug_target()][index]));
+                    assert!(
+                        awaiting[index]
+                            .replace(point.location(0).unwrap())
+                            .is_none()
+                    );
+                    assert!(point.watch(0, "reply").unwrap().ty().is_none());
+                }
+            })
+            .unwrap(),
         DriveStatus::Waiting
     );
     let locations = awaiting.map(Option::unwrap);
@@ -263,14 +254,14 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
     };
     assert!(right_done.complete(5).unwrap());
     assert_eq!(
-        observed(&mut actor, &mut replace_observer),
+        actor.drive_observed(&mut replace_observer).unwrap(),
         DriveStatus::Waiting
     );
     assert!(left.outcome().is_none());
     assert_eq!(right.outcome().unwrap().result().unwrap(), 2105);
     assert!(left_done.complete(7).unwrap());
     assert_eq!(
-        observed(&mut actor, &mut replace_observer),
+        actor.drive_observed(&mut replace_observer).unwrap(),
         DriveStatus::Idle
     );
     assert_eq!(left.outcome().unwrap().result().unwrap(), 2107);

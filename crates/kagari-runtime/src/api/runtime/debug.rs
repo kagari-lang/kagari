@@ -15,15 +15,14 @@ use crate::{
 use super::{Runtime, Task, entry::EntryTask, reflection::IndexedRoot};
 
 impl Runtime {
-    /// Observe host-owned roots during this bounded drive. The observer sees
-    /// pre-instruction points; observing or matching a step does not pause the drive.
+    /// Observe host-owned roots while driving ready work to completion or waiting.
+    /// The observer sees pre-instruction points; matching a step does not pause the drive.
     pub fn drive_observed(
         &mut self,
-        budget: usize,
         observer: &mut dyn FnMut(&mut DebugPoint<'_, '_>),
     ) -> Result<DriveStatus, ExecutionError> {
         self.vm
-            .drive_observed(budget, observer, self.watchdog.take().as_ref())
+            .drive_observed(observer, self.watchdog.take().as_ref())
             .map_err(Into::into)
     }
 

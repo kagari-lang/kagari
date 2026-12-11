@@ -174,7 +174,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
 }
 
 #[test]
-fn aot_fallback_scheduler_counts_only_first_execution_across_slices() {
+fn aot_fallback_scheduler_interprets_each_entered_frame() {
     let cancel = CancellationToken::default();
     let (draft, leaf) = jit_exclusion_fixture(37);
     let verified = VerifiedCompactProgram::new(draft, &cancel).unwrap();
@@ -203,18 +203,7 @@ fn aot_fallback_scheduler_counts_only_first_execution_across_slices() {
     );
 
     actor.start_backend_observation();
-    assert_eq!(actor.drive_bounded(2).unwrap(), DriveStatus::Runnable);
-    assert!(task.outcome().is_none());
-    assert_eq!(
-        actor.take_backend_observation(),
-        Some(BackendCounts {
-            interpreted: 1,
-            ..BackendCounts::default()
-        })
-    );
-
-    actor.start_backend_observation();
-    assert_eq!(actor.drive_bounded(2).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(
         task.outcome().unwrap().result().unwrap().scalar::<i32>(),
         Some(37)
@@ -222,7 +211,7 @@ fn aot_fallback_scheduler_counts_only_first_execution_across_slices() {
     assert_eq!(
         actor.take_backend_observation(),
         Some(BackendCounts {
-            interpreted: 1,
+            interpreted: 2,
             ..BackendCounts::default()
         })
     );

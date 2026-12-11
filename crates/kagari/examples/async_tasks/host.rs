@@ -31,14 +31,7 @@ impl Wake for Notify {
 
 fn turn(runtime: &mut Runtime, io: &FakeIo, ready: &Receiver<()>) -> HostResult<DriveStatus> {
     ready.recv_timeout(Duration::from_secs(2))?;
-    // Runnable work needs another turn without waiting for an external event.
-    for _ in 0..32 {
-        let status = io.drive(|| runtime.drive_bounded(32))?;
-        if status != DriveStatus::Runnable {
-            return Ok(status);
-        }
-    }
-    Err("demo exceeded the work allowed per event".into())
+    Ok(io.drive(|| runtime.drive_ready())?)
 }
 
 pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> {

@@ -69,13 +69,23 @@ executed generated body is never restarted through another backend.
 
 `Runtime::call` and `run_entry` drive synchronous entries. `submit` and
 `start_entry` admit owned invocations that progress through the actor's driver.
-`drive_ready` consumes ready work. `drive_bounded` bounds the work of a host drive
-request. A detached completion producer can publish a value or failure and wake
-a waiting driver. The producer's completion state does not itself run script or
-mutate actor-owned objects.
+`drive_ready` drains the ready FIFO until no task is ready. A task runs until
+completion, failure or an unfinished Future await. Ordinary calls, loop back
+edges and already-ready awaits do not yield or snapshot the stack. There is no
+transfer budget or budgeted drive API, and no automatic CPU fairness between
+tasks or structured branches. A nonterminating ready task can keep a drive from
+returning; hosts use the cancellation token or an armed watchdog from another
+execution agent when interruption is required.
 
-A parked continuation retains only its selected executable and live state. It
-preserves the cancellation token and relevant producer or await provenance.
+A detached completion producer can publish a value or failure and wake a waiting
+driver. The producer's completion state does not itself run script or mutate
+actor-owned objects. Cancellation/GC checks remain at their execution checkpoints;
+removing scheduling slices does not remove these checks.
+
+A parked continuation belongs to a real unfinished await and retains only its
+selected executable and live state. The awaited operand remains rooted independently
+of its local's continuation liveness. It preserves the cancellation token and
+relevant producer or await provenance.
 Resumption validates the continuation's actor domain. Host reentry is synchronous
 and opens an isolated nested frame suffix while protecting outer roots and loans.
 
@@ -91,9 +101,11 @@ borrow authority or bypass visibility.
 ## Structured two-input composition
 
 `join` and `try_join` claim input Futures as one operation. Their results retain
-left/right input order independently of completion order. An early failure or
+left/right input order independently of completion order. An observed early failure or
 cancellation releases or cancels work according to its ownership and drains the
-corresponding continuations. A waiter on a shared Task can cancel its own wait
+corresponding continuations. Branches cooperate at unfinished awaits: a CPU-bound
+first branch can delay starting another branch, and an unstarted branch cannot
+report a failure or cancel its peer. A waiter on a shared Task can cancel its own wait
 while the independently owned producer and other waiters remain live.
 
 Failed tasks expose their cached producer failure and bounded crossed await

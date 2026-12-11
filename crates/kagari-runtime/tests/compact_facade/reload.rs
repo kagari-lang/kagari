@@ -4,8 +4,8 @@ use kagari_source::source::SourceFile;
 
 use crate::compact_fixture::{compile_fixture, stripped_product};
 
-const URI: &str = "compact-kernel-async-budget.kgr";
-const SOURCE: &str = include_str!("../fixtures/compact-kernel-async-budget.kgr");
+const URI: &str = "compact-kernel-async-control.kgr";
+const SOURCE: &str = include_str!("../fixtures/compact-kernel-async-control.kgr");
 
 #[test]
 fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
@@ -34,7 +34,6 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     let mut sibling = shared.runtime(Limits::default());
     let queued = first.submit(task_entry, (2, 6), &cancel).unwrap();
     assert!(queued.outcome().is_none());
-    assert_eq!(first.drive_bounded(0).unwrap(), DriveStatus::Runnable);
 
     let different_lineage = link().into_shared();
     let foreign = different_lineage
@@ -64,13 +63,13 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     let new = sibling.submit(task_entry, (2, 6), &cancel).unwrap();
     let cancelled = sibling.submit(current_entry, (2, 6), &cancel).unwrap();
     cancelled.cancel();
-    assert_eq!(sibling.drive_bounded(256).unwrap(), DriveStatus::Idle);
+    assert_eq!(sibling.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(new.outcome().unwrap().result().unwrap(), 2046);
     assert_eq!(
         cancelled.outcome().unwrap().result().unwrap_err().code(),
         "KG_RUNTIME_CANCELLED"
     );
-    assert_eq!(first.drive_bounded(256).unwrap(), DriveStatus::Idle);
+    assert_eq!(first.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 1046);
 
     assert_eq!(frozen.call(wide, (2,), &cancel).unwrap(), 38);

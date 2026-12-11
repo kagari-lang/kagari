@@ -1724,8 +1724,22 @@ explicit `TaskScope` lifetimes** ([async-execution-design.md](async-execution-de
 for an embedded scripting language (zero script data races, no concurrent GC
 coordination, executor-agnostic integration with Tokio, game loops, or actors).
 
-However, the current async surface and driver layers can be streamlined
-significantly without sacrificing any semantic or safety guarantee:
+**IP14 supersedes the former driving proposal:** The former transfer-budget
+and bounded-yield proposal in this section and its validation gate are superseded
+by [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress).
+Removal is implemented and under integration validation, not a claim that all
+acceptance gates have passed. `Runtime::drive_ready()` and
+`drive_observed(observer)` drain ready work; only unfinished awaits park a running
+chain. Loops, ordinary calls and ready awaits do not yield, and there is no
+automatic actor-local CPU fairness. Cancellation/GC polls remain. Scheduled
+execution still uses `native: None`; enabling JIT, adding `yield_now` and
+shared-memory browser cancellation are outside IP14. Playground Stop/Reset
+terminate and replace the Worker, without rollback or destructor guarantees.
+
+The other surface and provider sketches below record the original design
+proposals; they are not additional current Runtime APIs. Current ownership and
+API details belong to [Runtime architecture](architecture/runtime.md) and the
+[embedding contract](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
 
 ### 7.1 Script Surface Simplification
 
@@ -1796,39 +1810,34 @@ fn http_get(
 - Conversion of `T` into GC objects happens exclusively on the owning VM thread
   when the host drives `Runtime`.
 
-### 7.3 Two Host Driving Modes (Retiring the 5-Concept Driver Maze)
+### 7.3 Current Host Driving (IP14)
 
-Replace `Call` + `PendingCall` + always-`Pending` `Runtime::poll` + mandatory
-`TaskEvent` polling with two direct host driving modes:
+The host admits work with `Runtime::submit` or `start_entry`, then calls
+`drive_ready()` or `drive_observed(observer)`. Both return `DriveStatus` for the
+actor; completion and errors for an individual invocation are read from its
+`Task::outcome()` or `EntryTask::outcome()`. Observation and step matching do not
+pause the drive. There is no `drive_bounded`, borrowing `Call`, `Runtime::poll`
+or `drive_scope` API.
 
-1. **Synchronous tick / actor mailbox mode (zero `std::task::Waker` ceremony):**
-   ```text
-   rt.set_wake_hook(move || mailbox.notify_runtime_ready()); // optional 1-line Actor hook
-   let status = rt.drive_ready()?;              // runs ready tasks until blocked/done (pair with Watchdog)
-   // Or bounded host-yield driving (coarse safepoint-transfer budget, never per-instruction slicing):
-   let status = rt.drive_bounded(10_000)?;      // yields pure-script loops/tail-calls to host (native-reentry loops terminate via InterruptFlag/Watchdog)
-   // Optional detached failure callback: rt.on_task_error(|err| ...);
-   ```
-2. **Rust `async` / Tokio mode (standard `.await`):**
-   ```text
-   let score: i32 = rt.async_func::<(i32,), i32>("fetch_score")?.call(&mut rt, (42,)).await?;
-   // Or drive a whole scope until idle/closed:
-   rt.drive_scope(&scope).await?;
-   ```
+For a tick loop, drive explicitly and inspect outcomes and task events. For an
+actor or Rust async executor, use `set_task_waker(waker)` to request another host
+turn, re-arming the one-shot notification before sleeping. Registration rechecks
+queued readiness; a wake never executes script. The host owns any executor
+adapter and must not assume that a CPU-bound drive returns periodically. An
+armed watchdog can cancel a drive; it is not a scheduling quantum.
 
-### 7.4 VM Execution: Sync Fast Path, Frame Spill/Resume, Bounded Yield, and Per-Task Cancellation
+### 7.4 VM Execution: Sync Fast Path, Await-Only Spill/Resume, and Per-Task Cancellation
 
 - **Synchronous fast path on `Op::Await`:** Awaiting a `Cold` script
   `FutureObj` pushes its frame directly onto `VmScratch` and runs inside
   `run_loop`. If it completes without hitting an unfinished external IO wait,
   **zero suspension and zero slot copying occur**. Awaiting an already-completed
   `Task<T>` copies its cached output directly.
-- **Single unified scratch-release invariant (both `Op::Await` suspension and
-  budget yield):** Before `VmScratch` is ever handed back to the host or
-  reused by another task, the **entire active script call chain** of the
-  running execution (e.g., `async A → await B → await IO`, or
-  `async A → sync B → sync C` hitting a budget yield) must be owned by a
-  GC-traced parked state preserving every frame's `pc`, `ret_slot`, pinned
+- **Await-only scratch-release invariant:** When an unfinished `Op::Await`
+  suspends execution, before `VmScratch` is handed back to the host or reused
+  by another task, the **entire active script call chain** (e.g.,
+  `async A → await B → await IO`) must be owned by a GC-traced parked state
+  preserving every frame's `pc`, `ret_slot`, pinned
   `*const PreparedFunc`, and GC roots, **and** all active frames/resources must
   be parkable (zero active synchronous Rust Native/Host reentry frames,
   `RefMut`, `HostMut`, or container mutation guards):
@@ -1851,23 +1860,14 @@ Replace `Call` + `PendingCall` + always-`Pending` `Runtime::poll` + mandatory
     another frame (restore frames into non-overlapping contiguous `(refs,
     scalars)` slices recomputing `r_base`/`s_base`, or merge by physical slot
     so live slots win), write the await result, and re-enter `run_loop`.
-  - **On coarse execution-budget exhaustion (`drive_bounded(budget)` — explicit
-    scheduling contract change from per-instruction `Bounded(&mut usize)`;
-    update [execution.md](spec/execution.md) on activation):** A single coarse
-    transfer budget is decremented on **every taken backward jump** (whether
-    `JumpBack` or fused `ForLoopI32`/`ForLoopI64` — fused loops decrement
-    exactly once per taken back-edge, and decrementing budget is distinct from
-    merely reading `safepoint_flag`), **`TailCallSelf`, script call entries,
-    and task-dispatch switches** (0 overhead for ordinary synchronous calls).
-    Exhausting the budget sets `YIELD_REQUESTED` in `safepoint_flag`: at a
-    parkable pure-script safepoint, `TaskRuntime` applies the exact same
-    live-snapshot → parkability-check → commit (`Runnable`) parking protocol
-    for the entire active call chain (`[A, B, C]`), returns `VmScratch`, and
-    yields to the host. During synchronous Rust reentry or active
-    borrow/mutation guards, yield is deferred until returning to the outermost
-    pure-script boundary (infinite loops inside native synchronous reentry are
-    non-parkable and terminate via `InterruptFlag` / Watchdog rather than
-    budget yield).
+  - **No transfer-budget exit:** Back edges, fused loops, `TailCallSelf`,
+    ordinary calls and dispatch switches neither debit an execution budget nor
+    request parking. A ready await continues inline. For example,
+    `async A → sync B → sync C` runs until completion, a fault or cancellation;
+    it does not save `[A, B, C]` merely to rotate tasks. Cancellation/GC polls
+    remain, and synchronous Native/Host reentry remains non-suspendable.
+    `Phase::Runnable` and budget-triggered stack snapshots are removed, not
+    deferred scheduling requirements.
 - **Per-task cancellation & three mandatory arbitration checkpoints:**
   Cancelling a specific `Task A` (e.g., an RPC timeout while `Task B` is
   actively running) sets `TaskSlot[A].cancelled = true`, propagates cancellation
@@ -2083,11 +2083,16 @@ enforces five automated verification gates:
    `A` → dropping the host root + GC reclaims the dead array while keeping
    `B`'s overlapping parameter `x` intact and another task reuses `VmScratch`,
    and resuming observes `42` in `x` and executes both `B`'s and `A`'s
-   post-`await` effects exactly once; and (f) `drive_bounded` yielding from
-   `async A -> sync B -> sync C` (and fused 2-word `ForLoopI32` /
-   `TailCallSelf`), plus cancellation arriving during a synchronous
-   `native_work()` or queued `Completer` preventing any subsequent script
-   mutation (`state.done = true` / `mark()`).
+   post-`await` effects exactly once; and (f) **IP14 await-only driving**:
+   `async A -> sync B -> sync C`, fused loops, `TailCallSelf` and ready awaits
+   continue without scheduler parking; a genuinely unfinished await retains
+   the chain and resumes with once-only effects. Cancellation arriving during
+   a synchronous `native_work()` or a queued completion must still prevent
+   subsequent script mutation (`state.done = true` / `mark()`). The former
+   `drive_bounded`/budget-yield gate is superseded, not pending. Scheduled
+   execution and its synchronous reentry must remain interpreter-only; browser
+   Stop/Reset validation exercises Worker termination, not slice-based message
+   handling. Actual IP14 validation status belongs to its active plan.
 
 ## 9. Semantic Invariants That Must Remain Intact
 
@@ -2112,8 +2117,9 @@ boundaries:
    the overlapping-window-safe live-value snapshot per
    `PreparedFunc::park_liveness` (never clearing a shared physical slot still
    live in another covering frame), (3) validate parkability against that
-   live-value graph and active execution resources, and (4) commit `Waiting` /
-   `Runnable` and release `VmScratch`. On resume, restore frames without letting
+   live-value graph and active execution resources, and (4) commit `Waiting`
+   for an unfinished await and release `VmScratch`. There is no budget-driven
+   `Runnable` parked-chain state. On resume, restore frames without letting
    any frame's cleared dead slot overwrite another frame's live value (e.g.,
    non-overlapping layout with recomputed `(s_base, r_base)`, or live-wins
    physical-slot merge).

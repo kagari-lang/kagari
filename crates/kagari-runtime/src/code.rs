@@ -23,8 +23,8 @@ use kagari_bytecode::{
         SlotType, TypedConstant,
     },
     verify::{
-        ClosureEntry, ParkKind, ParkLiveness, SelfTailCall, VerifiedCompactParts,
-        VerifiedCompactProgram, VerifyError,
+        ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
+        VerifyError,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -1283,13 +1283,10 @@ impl PreparedFunc {
         self.switches[table as usize].offset(selector)
     }
 
-    /// Verified liveness for a savepoint, or `None` if no such site is certified.
+    /// Verified continuation liveness, or `None` if no such site is certified.
     /// The PC is the logical instruction start, including any `Wide` prefix.
-    pub(super) fn park(&self, pc: u32, kind: ParkKind) -> Option<&ParkLiveness> {
-        let index = self
-            .parks
-            .binary_search_by_key(&(pc, kind), |park| (park.pc, park.kind))
-            .ok()?;
+    pub(super) fn park(&self, pc: u32) -> Option<&ParkLiveness> {
+        let index = self.parks.binary_search_by_key(&pc, |park| park.pc).ok()?;
         Some(&self.parks[index])
     }
 

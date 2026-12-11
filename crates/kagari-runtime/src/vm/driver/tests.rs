@@ -5,11 +5,7 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    program::ConstantOperand,
-    program::{DebugLocal, SlotBank, SlotType, TypedConstant},
-    word::{Opcode, Operands},
-};
+use kagari_bytecode::word::Opcode;
 
 use kagari_types::{
     language::binding::future_declaration,
@@ -21,16 +17,17 @@ use rstest::rstest;
 use crate::{
     code::{
         NamedEntry, StagedProgram,
-        tests::{add_body, calling_product, emit, empty_product, i32_constant, verify},
+        tests::{add_body, calling_product, empty_product, i32_constant, verify},
     },
-    heap::GcHeap,
+    heap::{GcHeap, storage::StringBuilder},
     vm::{
-        CallFrame, Execution, Fault, FaultOrigin, InstructionObserver, Limits, ReturnTo,
-        RunOutcome, TypedRoot, Value, Vm,
-        parking::ParkedChain,
+        Argument, CallFrame, Fault, InstructionObserver, Limits, ReturnTo, TypedRoot, Value, Vm,
         publication::SharedProgram,
         scratch::Scratch,
-        tests::{async_execution::compile_budget, function, link_core_fixture},
+        tests::{
+            async_execution::{compile_control, compile_parking},
+            function, link_core_fixture,
+        },
         watchdog::Watch,
     },
 };
@@ -87,27 +84,7 @@ fn reservation_future(vm: &mut Vm) -> TypedRoot {
 }
 
 #[test]
-fn a_one_unit_drive_banks_the_switch_without_starving_the_selected_task() {
-    let mut runtime = TaskRuntime::default();
-    let first = runtime.ready.admit(1).unwrap();
-    let second = runtime.ready.admit(2).unwrap();
-    let mut budget = Some(1);
-    assert_eq!(runtime.select(&mut budget), None);
-    assert_eq!(budget, Some(0));
-    assert_eq!(runtime.status(), DriveStatus::Runnable);
-
-    budget = Some(1);
-    assert_eq!(runtime.select(&mut budget), Some(1));
-    assert_eq!(budget, Some(1));
-    first.park(true);
-    budget = Some(2);
-    assert_eq!(runtime.select(&mut budget), Some(2));
-    assert_eq!(budget, Some(1));
-    second.retire();
-}
-
-#[test]
-fn closing_scope_clears_selected_and_queued_work_but_keeps_siblings_and_cached_aliases() {
+fn closing_scope_clears_queued_work_but_keeps_siblings_and_cached_aliases() {
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(verify(empty_product("scope-close")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
@@ -126,27 +103,25 @@ fn closing_scope_clears_selected_and_queued_work_but_keeps_siblings_and_cached_a
     let original = completed.outcome().unwrap();
     drop(completed);
 
-    let selected = runtime
+    let owned = runtime
         .admit(cold_key(heap), origin.clone(), Some(&owner))
         .unwrap();
     let survivor = runtime
         .admit(cold_key(heap), origin.clone(), Some(&sibling))
         .unwrap();
     let queued = runtime.admit(cold_key(heap), origin, Some(&owner)).unwrap();
-    assert!(runtime.select(&mut Some(1)).is_none());
-    assert!(runtime.selected.is_some());
+    assert_eq!(runtime.status(), DriveStatus::Runnable);
     let mut foreign = TaskRuntime::default();
     assert!(matches!(
         foreign.close_scope(&owner, heap),
         Err(Fault::InvalidEntry)
     ));
-    assert!(selected.outcome().is_none());
+    assert!(owned.outcome().is_none());
 
     vm.close_task_scope(&owner).unwrap();
     let runtime = vm.tasks.as_mut().unwrap();
-    assert!(runtime.selected.is_none());
     assert_eq!(runtime.tasks.len(), 1);
-    for task in [selected, queued] {
+    for task in [owned, queued] {
         assert!(
             matches!(task.outcome().unwrap().as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
         );
@@ -162,7 +137,7 @@ fn closing_scope_clears_selected_and_queued_work_but_keeps_siblings_and_cached_a
     let runtime = vm.tasks.as_mut().unwrap();
     assert_eq!(runtime.status(), DriveStatus::Runnable);
     let id = runtime.ready.pop().unwrap();
-    runtime.tasks[&id].ticket.park(false);
+    runtime.tasks[&id].ticket.park();
     assert_eq!(runtime.status(), DriveStatus::Waiting);
     drop(sibling);
     assert_eq!(runtime.ready.pop(), Some(id));
@@ -222,20 +197,20 @@ fn pair_admission_does_not_claim_an_operand_on_alias_or_consumed_peer() {
     let right = reservation_future(&mut vm);
     let duplicate = ColdJoin::new([&left, &left]);
     let consumed_peer = ColdJoin::new([&left, &right]);
-    assert_eq!(vm.drive_bounded(0).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(matches!(vm.start_join(duplicate), Err(Fault::InvalidEntry)));
 
     // Admitting an operand after constructing the pair is legal. Starting the
     // pair only after it has run must fail without reserving the other input.
     let task = vm.start_task(&right).unwrap();
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(matches!(task.outcome().unwrap().as_ref(), Ok(Value::Unit)));
     assert!(matches!(
         vm.start_join(consumed_peer),
         Err(Fault::InvalidEntry)
     ));
     let remaining = vm.start_task(&left).unwrap();
-    assert_eq!(vm.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(matches!(
         remaining.outcome().unwrap().as_ref(),
         Ok(Value::Unit)
@@ -243,14 +218,14 @@ fn pair_admission_does_not_claim_an_operand_on_alias_or_consumed_peer() {
 }
 
 #[test]
-fn dropping_join_owner_retires_selected_and_queued_claims() {
+fn dropping_join_owner_retires_queued_claims() {
     let mut vm = reservation_vm();
     let futures = [(), ()].map(|()| reservation_future(&mut vm));
     let joined = vm.start_join(ColdJoin::new(futures.each_ref())).unwrap();
-    // Bank one branch's dispatch without entering either Future.
-    assert_eq!(vm.drive_bounded(1).unwrap(), DriveStatus::Runnable);
+    // Drop ownership before either queued Future is entered.
+    assert!(joined.outcome().is_none());
     drop(joined);
-    assert_eq!(vm.drive_bounded(1).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     for future in futures {
         let slot = vm.heap.root_slot(future.root()).unwrap();
         // SAFETY: the original root outlives the reservation and lookup.
@@ -277,7 +252,7 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
     );
     assert!(matches!(vm.start_task(&future), Err(Fault::InvalidEntry)));
     task.cancel();
-    assert_eq!(vm.drive_bounded(2).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(
         matches!(task.outcome().unwrap().as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
     );
@@ -296,93 +271,42 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
 #[test]
 fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
     let cancel = CancellationToken::default();
-    let mut product = empty_product("parked-watch");
-    let entry = add_body(&mut product, "main", Ty::builtin(BuiltinType::Unit));
-    let body = &mut product.functions[entry];
-    product.exports.entry = Some(body.identity.declaration.clone());
-    product.modules[0].constants.push(TypedConstant {
-        ty: BuiltinType::String,
-        value: ConstantOperand::Str("saved".into()),
-    });
-    body.scalars
-        .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
-    body.refs
-        .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
-    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 37 });
-    emit(
-        body,
-        Opcode::LoadStringWide,
-        Operands::Index { reg: 0, index: 0 },
-    );
-    let head = body.words.len() as u32;
-    emit(body, Opcode::Poll, Operands::None);
-    let back = body.words.len() as u32;
-    emit(
-        body,
-        Opcode::JumpBack,
-        Operands::Jump {
-            offset: i64::from(head) - i64::from(back),
-        },
-    );
-    let end = body.words.len() as u32;
-    body.debug.locals.extend([
-        DebugLocal {
-            name: "count".into(),
-            bank: SlotBank::Scalar,
-            slot: 0,
-            pcs: head..end,
-        },
-        DebugLocal {
-            name: "text".into(),
-            bank: SlotBank::Ref,
-            slot: 0,
-            pcs: head..end,
-        },
-        DebugLocal {
-            name: "not_here".into(),
-            bank: SlotBank::Scalar,
-            slot: 0,
-            pcs: back..end,
-        },
-    ]);
-    let staged = StagedProgram::link(verify(product), &cancel).unwrap();
+    let staged = link_core_fixture(compile_parking(&cancel), &cancel);
+    let watched = staged.bind_export("watched").unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
-    let entry = vm.active.entry().unwrap();
     let owner = vm.open_task_scope();
-    let mut scratch = Scratch::default();
-    let mut execution = Execution {
-        native: None,
-        observation: None,
-        tasks: None,
-        image: &vm.active,
-        scratch: &mut scratch,
-        heap: &mut vm.heap,
-        statics: &mut vm.statics,
-        limits: vm.limits,
-        cancel: &cancel,
-        host: None,
-        before_instruction: None,
+    let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+    let mut builder = StringBuilder::new(5).unwrap();
+    builder.push("saved");
+    let text = vm.heap.finish_string(builder).unwrap();
+    // SAFETY: this dynamic string is fresh and belongs to this actor.
+    let text = TypedRoot {
+        ty: Ty::builtin(BuiltinType::String),
+        root: unsafe { vm.heap.root(text) }.unwrap(),
     };
-    execution.enter(entry, &[]).unwrap();
-    assert!(matches!(
-        execution.drive_loop(&mut FaultOrigin::Instruction, &mut Some(1)),
-        Ok(RunOutcome::Yielded { .. })
-    ));
-    let chain = ParkedChain::capture(&mut execution, None).unwrap();
-    drop(execution);
-
-    let runtime = vm.tasks.as_mut().unwrap();
-    let task = runtime
-        .admit(cold_key(&mut vm.heap), test_origin(), Some(&owner))
-        .unwrap();
-    let id = runtime.ready.pop().unwrap();
-    let slot = runtime.tasks.get_mut(&id).unwrap();
-
-    slot.phase = Some(Phase::Runnable {
-        chain,
-        fresh_frame: false,
-    });
-    slot.ticket.park(true);
+    let Value::Ref(future) = vm
+        .run_named(
+            &watched,
+            &[
+                Argument::Ref(&gate),
+                Argument::Ref(&text),
+                Argument::Scalar(37),
+            ],
+            &cancel,
+        )
+        .unwrap()
+    else {
+        panic!("expected the cold watch fixture");
+    };
+    let task = vm.start_scoped_task(&owner, &future).unwrap();
+    drop((gate, text, future));
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
+    assert!(task.outcome().is_none());
+    let location = vm.parked_location(&task, 0).unwrap();
+    let body = vm.active.code.body(location.body).unwrap();
+    assert_eq!(body.instruction(location.pc).opcode, Opcode::Await);
+    // SAFETY: the parked chain is the only owner of the dynamic watch value.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
     assert_eq!(
         vm.watch_parked(&task, 0, "count").unwrap().scalar::<i32>(),
         Some(37)
@@ -403,8 +327,10 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
         .clone();
     vm.close_task_scope(&owner).unwrap();
     assert!(vm.watch_parked(&task, 0, "text").unwrap().ty().is_none());
+    // SAFETY: the watch root alone keeps the dynamic string after scope close.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
     let saved = vm.heap.root_slot(&root).unwrap();
-    // SAFETY: the independently acquired root keeps the literal readable.
+    // SAFETY: the independently acquired root keeps the string readable.
     assert_eq!(unsafe { vm.heap.string(saved) }, Ok("saved"));
 }
 
@@ -419,7 +345,7 @@ fn terminal_result_root_survives_collection_only_through_cached_aliases() {
     let waiter = ready.admit(1).unwrap();
     assert_eq!(ready.pop(), Some(1));
     let _registration = task.wait().register(&waiter).unwrap();
-    waiter.park(false);
+    waiter.park();
     let alias = task.clone();
     task.publish(Ok(Value::Ref(TypedRoot {
         ty: Ty::builtin(BuiltinType::I32),
@@ -467,13 +393,9 @@ fn scope_drop_only_cancels_success_not_yet_published() {
     let mut completed = take_next_task(&mut vm);
     let mut terminal = take_next_task(&mut vm);
     let mut run = |task: &mut Task| {
-        let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) = task.run(
-            &mut vm,
-            &mut Some(2),
-            None,
-            None,
-            None::<&mut InstructionObserver<'_>>,
-        ) else {
+        let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) =
+            task.run(&mut vm, None, None, None::<&mut InstructionObserver<'_>>)
+        else {
             panic!("expected terminal success before publication");
         };
         outcome
@@ -502,7 +424,7 @@ fn scope_drop_only_cancels_success_not_yet_published() {
     assert_eq!(location.function, unpublished.admission_origin().callable);
     let body = vm.active.code.body(location.body).unwrap();
     assert_eq!(body.instruction(location.pc).opcode, Opcode::ReturnUnit);
-    assert_eq!(vm.drive_bounded(2).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
 }
 
 enum Interruption {
@@ -515,9 +437,9 @@ enum Interruption {
 #[case::handle(Interruption::Task)]
 #[case::cross_thread_scope_drop(Interruption::Scope)]
 #[case::watchdog(Interruption::Watchdog)]
-fn interruption_during_a_non_yielding_static_initializer_is_sticky(#[case] source: Interruption) {
+fn interruption_inside_static_initializer_is_sticky(#[case] source: Interruption) {
     let cancel = CancellationToken::default();
-    let product = compile_budget(&cancel);
+    let product = compile_control(&cancel);
     let (_, counted) = function(&product, "counted");
     let staged = link_core_fixture(product, &cancel);
     let counted = staged
@@ -580,19 +502,15 @@ fn interruption_during_a_non_yielding_static_initializer_is_sticky(#[case] sourc
             thread::scope(|worker| worker.spawn(|| handle.cancel()).join().unwrap());
         }
     };
-    // The initializer's call to counted consumes the only transfer. It must
-    // see cancellation at the back edge without returning to the scheduler.
-    let mut budget = Some(1);
-    let SliceOutcome::Terminal(outcome) =
-        task.run(&mut vm, &mut budget, None, watch.as_ref(), Some(observe))
+    // Cancellation must be observed inside the initializer, not after its return.
+    let SliceOutcome::Terminal(outcome) = task.run(&mut vm, None, watch.as_ref(), Some(observe))
     else {
         panic!("initializer must not park");
     };
-    assert_eq!(budget, Some(0));
     if watch.is_some() {
         assert!(handle.check().is_ok());
     }
-    let (slot, pc) = checkpoint.expect("did not reach the bounded loop back edge");
+    let (slot, pc) = checkpoint.expect("did not reach the initializer loop back edge");
     task.finish(&mut vm.heap, vm.tasks.as_deref_mut().unwrap(), outcome);
     drop(task);
     let outcome = handle.outcome().unwrap();
@@ -605,7 +523,7 @@ fn interruption_during_a_non_yielding_static_initializer_is_sticky(#[case] sourc
 
     let future = make_static_reader(&mut vm, &factory, &cancel);
     let retry = vm.start_task(&future).unwrap();
-    assert_eq!(vm.drive_bounded(2).unwrap(), DriveStatus::Idle);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     let outcome = retry.outcome().unwrap();
     let Err(error) = outcome.as_ref() else {
         panic!("initializer failure must remain sticky");
@@ -625,7 +543,7 @@ fn interruption_during_a_non_yielding_static_initializer_is_sticky(#[case] sourc
         (location.image_id, counted, pc)
     );
 
-    assert_eq!(sibling.drive_bounded(2).unwrap(), DriveStatus::Idle);
+    assert_eq!(sibling.drive_watched(None).unwrap(), DriveStatus::Idle);
     assert!(matches!(
         sibling_task.outcome().unwrap().as_ref(),
         Ok(Value::Scalar(119))

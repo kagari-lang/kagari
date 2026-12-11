@@ -127,7 +127,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     let first = actor.submit(receive, (&input,), &cancel).unwrap();
     drop(input);
     assert!(requests.try_recv().is_err(), "admission performs no drive");
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let (value, complete) = requests.try_recv().unwrap();
     assert_eq!(value, 21);
     assert!(
@@ -140,9 +140,9 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     let shared = actor.pending_string_waiter(&complete).unwrap();
     let peer = actor.submit(scoped, (&handle, &shared), &cancel).unwrap();
     drop(shared);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     first.cancel();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(
         first.outcome().unwrap().result().err().unwrap().kind(),
         RuntimeErrorKind::Cancelled
@@ -163,10 +163,10 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
         peer.outcome().is_none(),
         "host notification does not enter the actor"
     );
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let text = peer.outcome().unwrap().result().unwrap();
     assert_eq!(actor.string(&text).unwrap(), "one reply 🦀");
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 1);
     assert_eq!(wake.0.load(Ordering::SeqCst), 1);
     assert!(requests.try_recv().is_err());
@@ -189,11 +189,11 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
     let mut actor = program.runtime(Default::default());
     let input = actor.call(cold, (4,), &cancel).unwrap();
     let running = actor.submit(receive, (&input,), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let (_, complete) = requests.try_recv().unwrap();
     assert!(complete.fail(HostError::new("request failed")));
     assert!(!complete.fail(HostError::new("late failure")));
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = running.outcome().unwrap();
     let error = outcome.result().err().unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);

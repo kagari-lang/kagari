@@ -54,6 +54,7 @@ impl Fixture {
 
     fn retire(&mut self, roots: &mut Vec<Option<Parked>>, order: &[usize], cancel: bool) -> i64 {
         let mut checksum = 0;
+        let mut status = DriveStatus::Idle;
         for &index in order {
             let Parked { task, input } = roots[index].take().unwrap();
             if cancel {
@@ -61,7 +62,7 @@ impl Fixture {
             } else {
                 assert!(input.complete(index as i32 + 1).unwrap());
             }
-            self.runtime.drive_ready().unwrap();
+            status = self.runtime.drive_ready().unwrap();
             let outcome = task.outcome().expect("terminal control outcome");
             if cancel {
                 assert_eq!(
@@ -76,7 +77,7 @@ impl Fixture {
             }
         }
         roots.clear();
-        assert_eq!(self.runtime.drive_bounded(0).unwrap(), DriveStatus::Idle);
+        assert_eq!(status, DriveStatus::Idle);
         checksum
     }
 }

@@ -47,7 +47,7 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
         .create_future(delayed, (&pending, false), &cancel)
         .unwrap();
     drop(pending);
-    assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     let mut sibling = program.runtime(Limits::default());
     let foreign = sibling.task_scope();
     assert!(matches!(
@@ -65,7 +65,7 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
         Err(error) if matches!(error.fault, Fault::InvalidEntry)
     ));
     drop(cold);
-    assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Waiting);
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Waiting);
 
     let armed = Arc::new(WakeCount::default());
     runtime.set_task_waker(Waker::from(armed.clone()));
@@ -84,7 +84,7 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
     let late = Arc::new(WakeCount::default());
     runtime.set_task_waker(Waker::from(late.clone()));
     assert_eq!(late.0.load(Ordering::Relaxed), 1);
-    assert_eq!(runtime.drive_bounded(64).unwrap(), DriveStatus::Idle);
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     scope.close(&mut runtime).unwrap();
     assert_eq!(task.outcome().unwrap().result().unwrap(), 115);
 }

@@ -664,17 +664,19 @@ retirement and wakes the host; cleanup is performed by the next owner-thread dri
 or explicit drain, with runtime destruction as the final backstop. Scope-owned
 Tasks retain their execution owner independently of script handles.
 
-Backend VM `start` validates a pinned entry and owned arguments and returns this
-owner without executing script. `drive` grants short-lived activation and returns
-`Runnable`, `Waiting` or `Complete(Result<rooted output, execution failure>)`.
-These are backend primitives, not SDK aliases; the SDK composes them through typed
-calls and shared Runtime polling. Slice is a positive
-instruction interval, not a work quota or native preemption guarantee. Slice exits
-occur only at safe boundaries. Synchronous execute uses the same storage and runs
-to completion without host-visible slices. Ordinary synchronous reentry joins the
-current root; recursive drive and independent-root start/drive during an activation
-are rejected. Internal checked scope admission remains possible during a handler.
-Candidate entry keeps its existing isolated synchronous activation rules.
+Admission retains the selected entry and arguments without executing the body.
+The current `Runtime::drive_ready()` drains the ready FIFO to completion or genuine
+waiting; `drive_observed(observer)` applies the same policy with scoped observation.
+There is no transfer-slicing budget or arbitrary-PC suspension. Ordinary calls,
+loop back edges and completed awaits continue in the active execution. Synchronous
+reentry retains its isolated nested frame suffix and cannot suspend.
+
+An unfinished await saves a precise continuation, its awaited operand and exact
+code leases. Cancellation and watchdog checks can terminate active execution but
+do not rotate CPU-bound work automatically. Hosts requiring interruption must make
+the cancellation signal available independently of the blocked driver. Playground
+Stop/Reset instead terminate and replace its Worker; this is not graceful Runtime
+cancellation.
 
 Execution, scope and operation IDs contain runtime owner, slot and generation.
 Backend manual-scope ready notices also identify the execution incarnation;
@@ -695,7 +697,7 @@ only the execution and its dependency waiters.
 | Future / Claimed | completion or failure | Terminal; release input/frame/operation state after moving the result into the caller. |
 | Future / Cold | becomes unreachable | GC releases captured values and code pins; no external work started. |
 | Execution / Queued or Runnable | drive | Running, after identity/cancellation validation. |
-| Execution / Running | safe slice exit or incomplete await | Runnable or Waiting; retain owned stack and live cursor values. |
+| Execution / Running | incomplete await | Waiting; retain the selected frames, awaited operand and live values. |
 | Execution / Waiting | authorized completion or target terminal | Runnable; publication does not enter VM. |
 | Execution / nonterminal | cancellation | Runnable for cleanup, then terminal Cancelled; no remote reply required. |
 | Task / Queued | first drive | Invoke admitted factory once, drive its one returned Future; factory failure is Task failure. |

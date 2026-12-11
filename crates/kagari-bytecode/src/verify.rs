@@ -102,21 +102,11 @@ fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
     }
 }
 
-/// When a parked frame resumes relative to the instruction at its savepoint PC.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ParkKind {
-    /// Execute this instruction next: function entry or a taken back-edge target.
-    Before,
-    /// Finish a pending call or `Await` without executing the instruction again.
-    Continuation,
-}
-
-/// Reference-local liveness at a verified savepoint.
+/// Reference-local liveness while a verified call or `Await` is in flight.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParkLiveness {
     /// Function-relative word PC of the instruction start (including a `Wide` prefix).
     pub pc: u32,
-    pub kind: ParkKind,
     refs: Box<[u64]>,
     watched: Box<[u64]>,
 }
@@ -212,8 +202,8 @@ pub struct VerifiedCompactParts {
     pub vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     /// Capture layouts indexed by program-wide `FunctionRef`.
     pub closures: Vec<Option<ClosureEntry>>,
-    /// Savepoints indexed by program-wide `FunctionRef`. Every verified body has
-    /// a slice sorted by `(pc, kind)`, including synchronous bodies.
+    /// Continuation savepoints indexed by program-wide `FunctionRef`.
+    /// Every verified body has a slice sorted by PC, including synchronous bodies.
     pub park_liveness: Vec<Box<[ParkLiveness]>>,
     /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
@@ -419,9 +409,8 @@ impl VerifiedCompactProgram {
         self.function(function)?.interface_calls.get(index as usize)
     }
 
-    /// Derived masks sorted by `(pc, kind)`, with `Before` preceding `Continuation`
-    /// at a shared PC. Unreachable sites have empty live sets. Returns `None`
-    /// for unknown function IDs.
+    /// Derived continuation masks sorted by PC. Unreachable call/await sites
+    /// have empty live sets. Returns `None` for unknown function IDs.
     pub fn park_liveness(&self, function: FunctionRef) -> Option<&[ParkLiveness]> {
         self.park_liveness.get(function.index()).map(Box::as_ref)
     }

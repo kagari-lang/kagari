@@ -18,8 +18,7 @@ use crate::{
     },
     heap::{GcHeap, GcSlot},
     vm::{
-        Argument, FaultOrigin, Limits, Returned, RunOutcome, Vm,
-        dispatch::ReturnBoundary,
+        Argument, Limits, Returned, Vm,
         jit::invoke_effect_for_test,
         tests::{assert_idle, interpolation::root_string, parameter},
     },
@@ -104,7 +103,6 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let input = root_string(&mut vm, "dynamic 🦀");
     let input_slot = vm.heap.root_slot(&input.root).unwrap();
     vm.with_execution([4, 3], &cancel, |execution| {
-        let mut origin = FaultOrigin::Instruction;
         let null = GcSlot::NULL;
         execution
             .enter(
@@ -114,21 +112,38 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             .unwrap();
         drop(input);
 
-        // Stop at the real call transfer with both staged arguments admitted.
+        // Stage the verified call's inputs and admit its callee directly.
         // No attempt is made to enter machine code or bypass its stack guard.
-        assert!(matches!(
-            execution
-                .drive_until_boundary(
-                    0,
-                    ReturnBoundary::Internal,
-                    &mut origin,
-                    &mut Some(1),
-                    None,
-                    true
-                )
-                .unwrap(),
-            RunOutcome::Yielded { .. }
-        ));
+        let caller = *execution.scratch.frames.last().unwrap();
+        let image = execution.image;
+        let body = image.code.body(caller.body).unwrap();
+        let call_pc = body
+            .packed_instructions()
+            .scan(body.entry_pc, |pc, op| {
+                let start = *pc;
+                *pc = op.next_pc(*pc as usize) as u32;
+                Some((start, op.opcode))
+            })
+            .find_map(|(pc, opcode)| (opcode == Opcode::CallDirect).then_some(pc))
+            .unwrap();
+        let replacement = body.literal_slot(0);
+        execution.scratch.refs[3] = input_slot;
+        execution.scratch.scalars[2] = COUNT;
+        execution.scratch.refs[0] = replacement;
+        let caller = execution.scratch.frames.last_mut().unwrap();
+        caller.pc = call_pc;
+        let caller = *caller;
+        let body = image.code.body(caller.body).unwrap();
+        let call = body.instruction(call_pc as usize);
+        execution
+            .call(
+                caller,
+                body,
+                repeat_ref,
+                [call.a(), call.b()],
+                ResultSlot::Ref(1),
+            )
+            .unwrap();
         let [caller, callee] = execution.scratch.frames.as_slice() else {
             panic!("expected the suspended caller and admitted callee");
         };

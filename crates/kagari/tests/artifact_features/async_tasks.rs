@@ -60,17 +60,10 @@ fn source_free_authored_future_runs_without_providers() {
     let mut runtime = program.runtime(Default::default());
     let run = program.bind_async::<(), i32>("run").unwrap();
     let task = runtime.submit(run, (), &cancel).unwrap();
-    let mut yields = 0;
-    for _ in 0..1000 {
-        match runtime.drive_bounded(1).unwrap() {
-            DriveStatus::Runnable => yields += 1,
-            DriveStatus::Idle => break,
-            DriveStatus::Waiting => panic!("a script-only Future has no external wait"),
-        }
-    }
-    assert!(yields > 1);
+    assert!(task.outcome().is_none(), "admission performs no drive");
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 42);
-    assert_eq!(runtime.drive_bounded(1).unwrap(), DriveStatus::Idle);
+    assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
 }
 
 #[cfg(any(feature = "stdlib", not(feature = "source")))]

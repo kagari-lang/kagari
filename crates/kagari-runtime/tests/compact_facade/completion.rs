@@ -67,9 +67,9 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
     drop(input);
     let abandoned = scope.spawn(&mut actor, &cold).unwrap();
     drop(cold);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     abandoned.cancel();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let cancelled = abandoned.outcome().unwrap();
     assert_eq!(
         cancelled.result().err().unwrap().code(),
@@ -82,7 +82,7 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
         let input = actor.pending_string_waiter(&complete).unwrap();
         actor.submit(receive, (&input,), &cancel).unwrap()
     });
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let wake = Arc::new(WakeCount::default());
     actor.set_task_waker(Waker::from(wake.clone()));
     assert_eq!(wake.count(), 0);
@@ -100,7 +100,7 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
     assert_eq!(wake.count(), 1);
     assert!(peers.iter().all(|peer| peer.outcome().is_none()));
     assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 0);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 2);
     for peer in peers {
         let result = peer.outcome().unwrap().result().unwrap();
@@ -110,7 +110,7 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
     let late_input = actor.pending_string_waiter(&complete).unwrap();
     drop(complete);
     let late = actor.submit(receive, (&late_input,), &cancel).unwrap();
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let result = late.outcome().unwrap().result().unwrap();
     assert_eq!(actor.string(&result).unwrap(), text);
     assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 3);
@@ -128,13 +128,13 @@ fn dropping_string_producer_cancels_wait_but_producer_does_not_keep_actor_alive(
     let (input, complete) = actor.pending_string().unwrap();
     let task = actor.submit(receive, (&input,), &cancel).unwrap();
     drop(input);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let wake = Arc::new(WakeCount::default());
     actor.set_task_waker(Waker::from(wake.clone()));
     thread::spawn(move || drop(complete)).join().unwrap();
     assert_eq!(wake.count(), 1);
     assert!(task.outcome().is_none());
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Idle);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(
         task.outcome().unwrap().result().err().unwrap().code(),
         "KG_RUNTIME_CANCELLED"
@@ -143,7 +143,7 @@ fn dropping_string_producer_cancels_wait_but_producer_does_not_keep_actor_alive(
     let (input, complete) = actor.pending_string().unwrap();
     let task = actor.submit(receive, (&input,), &cancel).unwrap();
     drop(input);
-    assert_eq!(actor.drive_bounded(128).unwrap(), DriveStatus::Waiting);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let wake = Arc::new(WakeCount::default());
     let armed = Arc::downgrade(&wake);
     actor.set_task_waker(Waker::from(wake));
