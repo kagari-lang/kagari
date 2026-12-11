@@ -62,9 +62,12 @@ below; the public Pages site has not been activated by this work.
 - [Repository and architecture review](review.md): unresolved findings and native
   expansion requirements, with historical measurements linked at their owner.
 - [Runtime, GC, JIT & host boundary review](runtime-architecture-review.md):
-  performance-first architectural review at `6eb7c931d` covering the interpreter,
-  Cranelift JIT/AOT FFI boundary, GC/heap layouts, stdlib/host interop tiers,
-  language-feature cost trade-offs and a 4-step convergence roadmap.
+  two-pass architectural review (performance-first pass at `6eb7c931d`; second
+  pass at `68c48f666` adding root causes, a repeated-validation map and
+  over-defense findings) covering the interpreter, Cranelift JIT/AOT FFI
+  boundary, GC/heap layouts, stdlib/host interop tiers, language-feature cost
+  trade-offs and a convergence roadmap with representation-layer
+  prerequisites.
 
 ## Active and queued work
 
