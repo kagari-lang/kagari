@@ -2144,7 +2144,12 @@ identified an open generic binder mismatch. The
 covers registration, linked calls, bound collection storage and shared
 Core and Std inventories. Use the [provider guide](native-registration.md)
 for the current SDK and the [performance controls](stdlib-expansion-plan.md#final-native-measurements)
-when evaluating further execution changes.
+when evaluating further execution changes. The
+[collection execution review](runtime-architecture-review.md#10-collection-execution-costs-after-the-native-migration)
+traces array lowering, Vec entry cost and nested hash protocols.
+The [collection execution results](stdlib-expansion-plan.md#collection-execution-work)
+cover builtin subscripts, linked prefix operations, probe scans and verified
+scalar callbacks.
 
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation

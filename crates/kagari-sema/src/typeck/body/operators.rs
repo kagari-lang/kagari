@@ -221,6 +221,17 @@ impl BodyChecker<'_> {
             return Ty::unknown();
         };
         if completes {
+            // A builtin integer subscript reads the same fixed storage that
+            // assignment writes. Keep protocol selection for other key types
+            // and for elements that may be Never. Those have no result slot
+            // and must still evaluate the index and trap on an empty array.
+            if let TyKind::Array(element) = receiver_ty.kind()
+                && index_ty.is_integer()
+                && element.is_concrete()
+                && !element.is_never()
+            {
+                return (**element).clone();
+            }
             if let Some(mut requested) = self.aggregates.language_trait(Protocol::Index) {
                 requested.arguments.push(index_ty.clone());
                 if let Some(result) =

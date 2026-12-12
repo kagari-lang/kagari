@@ -105,19 +105,7 @@ pub fn intrinsic_output(interface: &NominalTy, receiver: &Ty) -> Option<Ty> {
     }
     if kind == Protocol::Index
         && let TyKind::Array(element) = receiver.kind()
-        && matches!(
-            interface.single_argument().map(Ty::kind),
-            Some(TyKind::Builtin(
-                BuiltinType::I8
-                    | BuiltinType::I16
-                    | BuiltinType::I32
-                    | BuiltinType::I64
-                    | BuiltinType::U8
-                    | BuiltinType::U16
-                    | BuiltinType::U32
-                    | BuiltinType::U64
-            ))
-        )
+        && interface.single_argument().is_some_and(Ty::is_integer)
     {
         return Some((**element).clone());
     }

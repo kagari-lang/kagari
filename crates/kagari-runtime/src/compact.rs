@@ -45,7 +45,9 @@ pub use crate::{
         generic::{GenericAdapter, GenericParam, GenericResult},
     },
     vm::native::generic::{
-        GenericCtx, GenericOutput, GenericValue, callbacks::GenericCallback, lanes::BoundStorage,
+        GenericCtx, GenericOutput, GenericValue,
+        callbacks::GenericCallback,
+        lanes::{BoundStorage, LaneScan},
         nominal::GenericVariant,
     },
 };

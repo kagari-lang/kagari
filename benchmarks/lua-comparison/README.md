@@ -127,7 +127,13 @@ The original workloads execute private `main` as the verified Compact entry.
 Numeric and source-form workloads bind named public exports through `TypedFunc`.
 The profiler counts Compact opcodes in a separate observed task drive after the
 sampling window. For a named export, an entry wrapper calls that export during
-the counting pass.
+the counting pass. The observer covers the outer drive and its ordinary
+script calls. A synchronous Native callback can start a nested drive
+without this observer. For example, the [collection review](../../docs/runtime-architecture-review.md#101-count-the-same-work)
+accounts separately for 14,000 additional dispatches in the maps workload
+at `15d8fb28c`. The [collection changes](../../docs/stdlib-expansion-plan.md#collection-execution-work)
+allow the unobserved interpreter to evaluate these exact integer protocols
+directly. Count selected calls separately from instruction dispatches.
 
 The strict `--source-forms` suite measures eleven workloads: direct, helper,
 concrete generic, interface, captured cell, field, byte state, native,

@@ -347,8 +347,10 @@ or scalar layout model is needed.
   `result_chain` (verifying original `Err` `Location` preservation, not just
   checksum!), `call_multi_arg_ref`, and **scoped Host reference return across
   `JIT → Interp → JIT`** pass with asserted JIT execution. The unchanged
-  `byte_state` benchmark emits two `CallNative` array reads in its hot loop;
-  move its native execution gate to `J05` rather than special-case those imports.
+  `byte_state` benchmark originally emitted two Native reads in its hot loop.
+  Since [builtin subscript lowering](stdlib-expansion-plan.md#collection-execution-work),
+  J05 checks scalar array reads and writes there and retains a separate
+  `native_call` check for Native staging.
 
 ### J05 — Closures, Interfaces, Native Marshaling, Statics, Panic & Host Reentry
 

@@ -169,9 +169,18 @@ cursor with exactly the declared item type.
 
 Standard collection lengths and capacities use `u64`. List interface indices use
 `u64`; unsuffixed literals receive that context. Nominal Vec indexing uses its
-checked Index<u64> implementation. Builtin array indexing accepts the existing
-integer index types; user-defined Index implementations retain their declared
-parameter types. Storage access checks bounds before conversion to a machine
+checked Index<u64> implementation.
+
+For `a: [T]` with concrete `T` other than `!`, `a[i]` with a builtin integer
+index reads storage directly, just as assignment writes it. Evaluate the
+receiver and index once in order and check bounds. Even for `u64` this does
+not select a replaceable Index provider or introduce Native call cancellation
+points. Loop polls still apply. Explicit `a.index(i)`, non-integer keys and
+protocol calls through bounds or interfaces keep method selection. The
+checker keeps its existing resolution for unresolved element types and
+`[!]`, where a read must evaluate its index before failing.
+
+Storage access checks bounds before conversion to a machine
 position; large indices must not wrap to a smaller valid position. Allocation
 sizes are subject to [machine and resource boundaries](runtime.md#machine-and-resource-boundaries).
 Out-of-bounds `get`/`remove` return None; invalid indexing, `set` and `insert` trap.

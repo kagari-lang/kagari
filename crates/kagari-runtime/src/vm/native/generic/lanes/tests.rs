@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::ControlFlow, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
@@ -259,6 +259,37 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                 let [stored, index] = cx.read_pair(&owner, [(row, 0), (rebuilt, capacity - 1)])?;
                 assert_eq!(number(&cx, &stored)?, 45);
                 assert_eq!(cx.read_scalar::<u32>(&index)?, 7);
+                cx.with_probe(&owner, |probe| {
+                    let roots = probe.execution.heap.scoped_base();
+                    // The selected coordinate is checked against the destination
+                    // lane, even when it is valid in the scanned index lane.
+                    assert!(matches!(
+                        probe.scan_prefix(&owner, row, |lanes| {
+                            Ok(ControlFlow::<(), _>::Continue((
+                                lanes.len(rebuilt)? - 1,
+                                (),
+                            )))
+                        }),
+                        Err(NativeFault::Heap(GcError::InvalidIndex))
+                    ));
+                    assert_eq!(probe.execution.heap.scoped_base(), roots);
+                    let scan = probe.scan_prefix(&owner, row, |lanes| {
+                        let last = lanes.len(rebuilt)? - 1;
+                        assert!(matches!(
+                            lanes.scalar::<i32>(rebuilt, last),
+                            Err(NativeFault::Failed(_))
+                        ));
+                        assert_eq!(lanes.scalar::<u32>(rebuilt, last)?, 7);
+                        Ok(ControlFlow::<(), _>::Continue((0, last)))
+                    })?;
+                    let ControlFlow::Continue((value, last)) = scan else {
+                        panic!("expected a selected reference")
+                    };
+                    assert_eq!(last, capacity - 1);
+                    assert_eq!(probe.execution.heap.scoped_base(), roots + 1);
+                    assert_eq!(number(probe, &value)?, 45);
+                    Ok(())
+                })?;
                 cx.resize_rebuild_u32_and_push_row(
                     &owner,
                     &[(rebuilt, 0), (row, 2)],

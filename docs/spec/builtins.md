@@ -662,8 +662,11 @@ from the receiver. `&&`/`||` remain bool-only short-circuit operators.
 ## Read-only indexing protocol
 
 `core::ops::Index<Key>` declares `type Output` and `fn index(self, key: Key) ->
-Self::Output`. `container[i]` and `container.index(i)` use the selected method.
-Arrays supply builtin integer indexing; Tuple indexing retains its specialized rules. No Map/String indexing is added by this checkpoint.
+Self::Output`. Protocol subscripts and explicit `container.index(i)` calls use
+the selected method. For a [builtin array](collection-access.md) with a
+concrete element type other than `!`, a builtin integer subscript accesses the
+array directly, including when the index has type `u64`. Tuple indexing retains
+its specialized rules. Map and String do not supply indexing here.
 Returned values obey ordinary value semantics. A returned Struct shares its
 object identity: `container[i].field = value` requires a writable field but no
 container setter or writeback. A custom getter runs once during target preparation,

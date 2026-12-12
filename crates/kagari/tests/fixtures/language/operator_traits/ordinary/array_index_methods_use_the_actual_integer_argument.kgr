@@ -1,5 +1,23 @@
+use core::ops::Index;
+
+struct Key {
+    val slot: u64
+}
+
+impl Index<Key> for [i32] {
+    type Output = bool;
+
+    fn index(self, key: Key) -> bool {
+        self[key.slot] == 42
+    }
+}
+
 fn main() -> i32 {
     val a = [42];
     val zero = a.len() - a.len();
-    a.index(zero)
+    if a[Key { slot: zero }] {
+        a.index(zero)
+    } else {
+        0
+    }
 }

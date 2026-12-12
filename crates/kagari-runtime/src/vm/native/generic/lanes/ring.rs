@@ -22,7 +22,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<usize, NativeFault> {
         let owner = self.owner::<T>(owner)?;
         self.lane_kind(owner, lane, true)?;
-        self.read_lanes::<T, _>(owner, |_, views| views.ring_len(lane))
+        self.read_lanes::<T, _>(owner, |_, views| Ok(views.ring_len(lane)?))
     }
 
     /// Current logical revision. Capacity changes do not advance it.

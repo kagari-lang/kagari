@@ -1,8 +1,9 @@
 //! Scoped storage bindings and non-collecting access to Native payloads.
 
-use std::{array, marker::PhantomData, slice};
+use std::{array, marker::PhantomData, ops::ControlFlow, slice};
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_types::ty::TyKind;
 
 use crate::{
     compact::LaneRebuild,
@@ -20,11 +21,13 @@ use crate::{
         },
         payload::NativeData,
     },
+    scalar::Scalar,
+    vm::check_execution_cancel,
 };
 
 use super::{
     GenericCtx, GenericValue, PendingRoot, Scope, ValueData, check_payload, lane_fault,
-    poll_allocation,
+    poll_allocation, type_mismatch,
 };
 
 mod dense;
@@ -54,6 +57,59 @@ impl<'scope, T: NativeData> BoundStorage<'scope, T> {
 struct Owner<'a> {
     slot: GcSlot,
     storage: &'a PreparedStorage,
+}
+
+/// Read-only prefix lanes of one rooted owner during a non-reentrant scan.
+/// Only scalar data can be copied out while the heap is borrowed.
+pub struct LaneScan<'a> {
+    views: LaneViews<'a>,
+    storage: &'a PreparedStorage,
+    cancel: &'a CancellationToken,
+}
+
+impl LaneScan<'_> {
+    fn check_prefix(&self, lane: usize) -> Result<(), NativeFault> {
+        let kind = self.views.kind(lane)?;
+        if self.storage.layouts.get(lane) != Some(&LaneLayout::Prefix(kind)) {
+            return Err(LaneError::InvalidValue.into());
+        }
+        Ok(())
+    }
+
+    /// Number of initialized values in the prefix.
+    pub fn len(&self, lane: usize) -> Result<usize, NativeFault> {
+        self.check_prefix(lane)?;
+        Ok(self.views.len(lane)?)
+    }
+
+    /// Number of values this prefix can hold without growth.
+    pub fn capacity(&self, lane: usize) -> Result<usize, NativeFault> {
+        self.check_prefix(lane)?;
+        Ok(self.views.capacity(lane)?)
+    }
+
+    /// Decode an initialized scalar of the exact declared type.
+    pub fn scalar<S: Scalar>(&self, lane: usize, index: usize) -> Result<S, NativeFault> {
+        self.check_prefix(lane)?;
+        if !matches!(self.storage.lanes[lane].kind(), TyKind::Builtin(b) if *b == S::TYPE) {
+            return Err(type_mismatch());
+        }
+        let bits = match self
+            .views
+            .lookup(lane, index)?
+            .ok_or(GcError::InvalidIndex)?
+        {
+            LaneEntry::Unit => 0,
+            LaneEntry::Scalar(bits) => bits,
+            LaneEntry::Ref(_) => return Err(type_mismatch()),
+        };
+        S::decode(bits).ok_or(NativeFault::InvalidScalar)
+    }
+
+    /// Poll long scans without collecting or entering the VM.
+    pub fn check_cancel(&self) -> Result<(), NativeFault> {
+        check_execution_cancel(self.cancel).map_err(Into::into)
+    }
 }
 
 impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
@@ -108,7 +164,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<usize, NativeFault> {
         let owner = self.owner::<T>(owner)?;
         let index = self.lane_index(owner, lane)?;
-        self.read_lanes::<T, _>(owner, |_, views| views.len(index))
+        self.read_lanes::<T, _>(owner, |_, views| Ok(views.len(index)?))
     }
 
     /// Number of values the lane can hold without growing.
@@ -119,7 +175,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<usize, NativeFault> {
         let owner = self.owner::<T>(owner)?;
         let index = self.lane_index(owner, lane)?;
-        self.read_lanes::<T, _>(owner, |_, views| views.capacity(index))
+        self.read_lanes::<T, _>(owner, |_, views| Ok(views.capacity(index)?))
     }
 
     /// Current logical revision, independent of capacity changes.
@@ -161,6 +217,48 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<[GenericValue<'scope>; 2], NativeFault> {
         self.lookup_fields(owner, fields, false)?
             .ok_or_else(|| GcError::InvalidIndex.into())
+    }
+
+    /// Scan prefix lanes under one read loan. `Break` returns a result with
+    /// no new roots. `Continue((index, state))` selects one initialized value
+    /// from `lane` for further processing after the loan. References are rooted
+    /// in this scope before control returns. Invalid positions and shapes fail.
+    pub fn scan_prefix<T: NativeData, B, C>(
+        &mut self,
+        owner: &BoundStorage<'_, T>,
+        lane: usize,
+        scan: impl FnOnce(&LaneScan<'_>) -> Result<ControlFlow<B, (usize, C)>, NativeFault>,
+    ) -> Result<ControlFlow<B, (GenericValue<'scope>, C)>, NativeFault> {
+        let owner = self.owner(owner)?;
+        let kind = self.lane_kind(owner, lane, false)?;
+        let cancel = self.execution.cancel;
+        let selection = self.read_lanes::<T, _>(owner, |_, views| {
+            if views.kind(lane)? != kind {
+                return Err(LaneError::InvalidValue.into());
+            }
+            let reader = LaneScan {
+                views,
+                storage: owner.storage,
+                cancel,
+            };
+            Ok(match scan(&reader)? {
+                ControlFlow::Break(done) => ControlFlow::Break(done),
+                ControlFlow::Continue((index, state)) => {
+                    let entry = reader
+                        .views
+                        .lookup(lane, index)?
+                        .ok_or(GcError::InvalidIndex)?;
+                    ControlFlow::Continue((entry, state))
+                }
+            })
+        })?;
+        Ok(match selection {
+            ControlFlow::Break(done) => ControlFlow::Break(done),
+            ControlFlow::Continue((entry, state)) => {
+                let [value] = self.publish_fields(owner, [lane], [entry])?;
+                ControlFlow::Continue((value, state))
+            }
+        })
     }
 
     /// Read a prefix lane. A missing element returns `None` without reserving
@@ -206,7 +304,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                     views.kind(lane)?
                 };
                 if actual != kind {
-                    return Err(LaneError::InvalidValue);
+                    return Err(LaneError::InvalidValue.into());
                 }
                 let value = if ring {
                     views.ring_lookup(lane, row)?
@@ -223,6 +321,16 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         let Some(entries) = entries else {
             return Ok(None);
         };
+        self.publish_fields(owner, fields.map(|(lane, _)| lane), entries)
+            .map(Some)
+    }
+
+    fn publish_fields<const N: usize>(
+        &mut self,
+        owner: Owner<'_>,
+        lanes: [usize; N],
+        entries: [LaneEntry; N],
+    ) -> Result<[GenericValue<'scope>; N], NativeFault> {
         // The rooted owner keeps every field live. Validate all inputs and
         // reserve every destination together, so a failed read retains nothing.
         let mut refs = 0;
@@ -239,7 +347,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         } else {
             self.execution.heap.scoped_reserve(refs)?
         };
-        Ok(Some(array::from_fn(|i| {
+        Ok(array::from_fn(|i| {
             let carrier = match entries[i] {
                 LaneEntry::Unit => LaneValue::Unit,
                 LaneEntry::Scalar(bits) => LaneValue::Scalar(bits),
@@ -255,9 +363,9 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             };
             self.mint(ValueData {
                 carrier,
-                token: owner.storage.tokens[fields[i].0],
+                token: owner.storage.tokens[lanes[i]],
             })
-        })))
+        }))
     }
 
     /// Remove the last element after rooting it in this scope. An empty lane
@@ -412,13 +520,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             return Ok(false);
         }
         let value = self.check_lane_input(owner, lane, value)?;
-        self.edit_lanes::<T, _>(owner, |_, mut views| {
-            if element >= views.len(lane)? {
-                return Ok(false);
-            }
-            views.set(lane, element, value)?;
-            Ok(true)
-        })
+        self.edit_lanes::<T, _>(owner, |_, mut views| views.replace(lane, element, value))
     }
 
     /// Swap two initialized elements within one lane.
@@ -682,7 +784,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     fn read_lanes<T: NativeData, R>(
         &mut self,
         owner: Owner<'_>,
-        read: impl FnOnce(&T, LaneViews<'_>) -> Result<R, LaneError>,
+        read: impl FnOnce(&T, LaneViews<'_>) -> Result<R, NativeFault>,
     ) -> Result<R, NativeFault> {
         let guard = self.scope.guard(owner.slot);
         // SAFETY: scope checking proved the owner root is still live. The
@@ -692,8 +794,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .heap
                 .read_lane_native(owner.slot, owner.storage.tag, guard, read)
         }
-        .and_then(|result| result)
-        .map_err(lane_fault)
+        .map_err(lane_fault)?
     }
 
     fn edit_lanes<T: NativeData, R>(

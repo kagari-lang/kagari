@@ -674,6 +674,255 @@ matrices remain CI work.
   Kagari has script callbacks, aliases and separate index lanes. Only the
   short-lived probe result transfers. No borrowed bucket survives a callback.
 
+### Collection execution controls
+
+The [execution review](runtime-architecture-review.md#10-collection-execution-costs-after-the-native-migration)
+examines the completed migration at `15d8fb28c`. These controls predate the
+[implementation](#collection-execution-work). Use the [pilot machine and build](#pilot-measurements)
+with the same Release libraries, cache, Cargo parallelism and features.
+A temporary driver followed the [pilot](../benchmarks/lua-comparison/examples/native_pilot/main.rs)
+using a single verified and linked module, typed `(i32,) -> i32` handles
+and mlua closures. Time only single-threaded interpreter calls. Use nine
+fresh processes, three warmups and eleven samples per case, reversing
+case and engine order between rounds and alternating the starting engine
+between processes. Check each result after timing. Report medians of
+process medians and within-process ratios. Binding and setup differ from
+the original entry harness. These are same-build controls, independent of
+the earlier before/after timings.
+
+Start from the two benchmark `run(n)` functions. For sequences add a
+variant with `reserve(n as u64)` after construction. For fixed arrays use
+`val values: [i32] = [0; 2000]` and replace push by assignment to the
+current index. Use the same subscript expression for all four accesses
+in each variant. Pass 2000 for sequences and 1000 for maps. Lua uses the
+original closures. Count instructions separately through a main wrapper
+as in the [profiler](../benchmarks/lua-comparison/src/profile.rs).
+
+| Sequence or table | Dispatches | Median µs | Time / Lua [min, max] |
+| --- | ---: | ---: | ---: |
+| Lua sequence | 42,012 | 74.8 | 1 |
+| Fixed, `i` | 28,016 | 82.2 | 1.099 [1.037, 1.136] |
+| Fixed, `i as i64` | 36,016 | 153.9 | 2.076 [1.938, 2.115] |
+| Fixed, `i as u64` | 44,016 | 193.0 | 2.576 [2.456, 2.662] |
+| Vec | 54,015 | 590.8 | 8.048 [7.662, 8.523] |
+| Lua map | 24,012 | 72.0 | 1 |
+| HashMap including nested helpers | 66,016 | 1,818.2 | 25.374 [24.808, 25.681] |
+
+Reserved Vec took 593.4 µs. The paired ordinary/reserved ratio was 0.995
+[0.968, 1.046]. Fixed length changes allocation, growth and checks, so it
+cannot substitute for the Vec benchmark. The i64 control adds 8,000
+conversions with the same aggregate opcodes. The u64 case retains 8,000
+conversions but changes their target and adds 8,000 outgoing moves for
+the selected read calls. The difference cannot be assigned solely to
+dispatch. The signed-index result also shows that fewer interpreter
+dispatches need not mean a shorter execution time.
+
+For the isolated read control, prefill a fixed array, Vec and map with
+`i % 97` for i from 0 through 999 before timing. Load the static receiver
+once. Sum 1000 hits in an i32 while loop, using `17*i+1` for map keys and
+the original match with a −1 fallback for get. Check 46995. For contains,
+sum one on a hit and zero otherwise. Use the original keys for hits and
+`17*i+2` for misses. Check 1000 and 0. The table reports µs per pass.
+
+| Read route | Median µs |
+| --- | ---: |
+| Lua sequence / map | 9.0 / 15.4 |
+| Fixed i32 / converted i64 / converted u64 | 11.1 / 20.2 / 30.4 |
+| Vec index / get with match, converted u64 | 78.0 / 112.3 |
+| Map contains miss / hit / get with match | 245.6 / 404.2 / 475.8 |
+
+The hit path includes equality and key access. The miss path visits a
+different set of buckets. Even contains on hits costs most of the time
+of get. Neither difference isolates one function.
+
+**Boundary samples.** In a separate instrumented Release copy, repeat
+the original `--check --interpreter-only` entry with one timer site enabled
+per block. Warm up three times. Sample every 131st occurrence over 131
+entries per block and assert every checksum. The period is coprime to
+each event count, covering each ordinal once. Alternate block order over
+seven processes per workload. Record wall time and an adjacent empty
+`Instant::now().elapsed()` pair. The estimates below are medians of the
+sample sums minus those empty pairs in µs per entry. Intervals are
+inclusive, overlap and have timer, code layout and branch overhead.
+
+| Interval | Vec | Map |
+| --- | ---: | ---: |
+| Instrumented entry with timers off | 628 | 1,917 |
+| invoke_native | 463 | 1,785 |
+| Provider body inside invoke_generic | 294 | 1,736 |
+| invoke_selected for Hash / PartialEq | — | 413 / 232 |
+| reenter_scoped inside those callbacks | — | 481 |
+| materialize_option | — | 28 |
+
+For example, selected Hash calls ranged from 403 to 525 µs and equality
+from 210 to 300 µs. Option timing is particularly uncertain (74 µs raw
+median against 49 µs of empty timers). It excludes payload extraction and
+subsequent GC. The callback evidence and independent storage counts justify
+investigating both mechanisms. Neither is a predicted speedup.
+
+PUC Lua 5.4.9 [integer lookup](https://www.lua.org/source/5.4/lvm.h.html#luaV_fastgeti)
+keeps the common slot access inside the VM and defers table misses to
+[table code](https://www.lua.org/source/5.4/ltable.c.html#luaH_getint).
+Kagari has replaceable providers and exact generic types. OpenJDK 21 build
+35 [identifies eligible operations](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/classfile/vmIntrinsics.cpp#L676-L709)
+by holder, method, signature and flags. A Kagari proof also needs the
+selected implementation and its lifetime. The baseline investigation
+introduced no shortcut. Local validation covered the two entry oracles, opcode counts,
+storage model, control checksums, links and diff. No CI matrix was run
+for this documentation-only review.
+
+### Collection execution work
+
+The [review](runtime-architecture-review.md#104-recommended-order) uses
+`15d8fb28c` as the baseline. Like Lua's direct integer access, builtin
+subscripts use the VM's storage operations. The provider and protocol
+cases require stronger proof, closer to HotSpot's intrinsic recognition
+[above](#collection-execution-controls). Kagari can also run verified
+source-free code and retain earlier bodies across reload.
+
+1. For `a: [i32]`, `a[i as u64]` now emits a conversion and a checked
+   `ArrayGetScalar`. The [checker](../crates/kagari-sema/src/typeck/body/operators.rs)
+   assigns [builtin semantics](spec/collection-access.md) before protocol
+   selection. This changes newly compiled code. Such reads no longer
+   import a replaceable Index implementation or poll at Native entry and
+   exit. Loop polls remain. Existing call instructions still invoke their
+   providers. Explicit methods, user keys, unresolved elements and `[!]`
+   retain their resolution. No ABI or image version change.
+2. For `v: Vec<i32>`, the same syntax still calls the installed method. Std
+   [declares](native-registration.md) a prefix read or replacement. Link
+   proves the exact element, receiver shape and schema. Only non-unit
+   scalars borrow the live argument window through one non-collecting
+   access. The same heap operations check guards and bounds. References
+   and unit retain the scoped route. Growth cannot borrow this window.
+3. Std owns bucket selection and chain traversal. A checked scan lends
+   the owner once, selects one candidate and ends the loan before equality.
+   The candidate remains rooted and the guard stays active. Unequal keys
+   with identical hashes resume at the next link under a new loan.
+4. The [closed protocol proof](../crates/kagari-runtime/src/code/protocol.rs)
+   checks the generated identity, receiver, signature, operands and exact
+   return of a scalar HashValue or EqI32. The proof lives on that immutable
+   linked body. Only exact selected calls in an unobserved interpreter use it.
+   Preserve entry checks, stack capacity, depth, fault locations, cancellation
+   and hash semantics. User code, JIT and observed execution retain normal
+   invocation. In a separate seven-pair i32 protocol experiment, maps went
+   from 1,945.6 to 1,565.4 µs, paired 1.248× [0.917, 1.897], faster in six.
+   Do not multiply this diagnostic ratio by the combined results.
+
+**Count checks.** Repeat [the separate counting pass](runtime-architecture-review.md#101-count-the-same-work)
+and count direct evaluations at scoped reentry as well as nested drives.
+For the fixed-array control use the same main wrapper and opcode observer.
+
+| Per entry | Before | After |
+| --- | ---: | ---: |
+| Fixed u64 dispatches | 44,016 | 36,016 |
+| Vec dispatches / Native calls | 54,015 / 8,001 | 54,015 / 8,001 |
+| Vec scoped calls / temporary roots published | 8,001 / 8,001 | 2,001 / 2,001 |
+| Vec scalar prefix calls / storage visits | 0 / 8,012 | 6,000 / 8,012 |
+| Map dispatches including nested drives | 66,016 | 52,016 |
+| Map selected calls / nested drives | 7,000 / 7,000 | 7,000 / 0 |
+| Map read / edit loans | 19,866 / 4,009 | 6,000 / 4,009 |
+| Map probe guards / Some results | 4,000 / 2,000 | 4,000 / 2,000 |
+
+Fixed u64 retains 8,000 conversions and now has 4,000 reads and 4,000
+writes by aggregate opcode. Vec still stages 18,000 collection arguments
+and performs 6,000 conversions. Its constructor and 2,000 pushes use scopes.
+Map matches the predicted 4,000 scans + 2,000 value reads + 4,009 edits.
+The 4,000 hashes and 3,000 comparisons still execute. No full-hash collision
+requires a second scan here. Neither counted workload collected.
+
+**Execution.** Repeat the [pilot commands and sampling](#pilot-measurements)
+against `15d8fb28c` with uninstrumented Release binaries. The first
+unrestricted run gave 595.4 → 365.6 µs for arrays and 1,839.4 → 1,291.1 µs
+for maps, paired 1.629× and 1.427×, faster in all seven pairs. A separate
+nine-pair control saw even the unchanged Lua map vary up to 1.96× between
+builds. Repeating the Native pilot with the starting order reversed also
+gave wide ranges (JSON parse 0.591–1.299×).
+
+For the tables below pin only the measurement process trees to logical
+CPU 2 (Windows affinity mask 4) on the same i9-12900K. Keep the default
+build parallelism and warmed caches. Times are µs per entry unless marked
+otherwise. Speed is the median of paired before/after ratios. The Lua column
+uses candidate/Lua within each process. The Lua time itself can change
+across linked binaries (67.5 vs 76.7 µs for arrays), so use paired Kagari
+times for the speedup. All output checks passed.
+
+| Original workload, seven pairs | Before | After | Speed [min, max] | After / Lua |
+| --- | ---: | ---: | ---: | ---: |
+| arrays (Vec) | 601.3 | 371.8 | 1.595 [1.577, 1.651] | 4.830 |
+| maps (HashMap) | 1,827.1 | 1,276.9 | 1.428 [1.423, 1.452] | 17.604 |
+| forms_byte_state | 770.2 | 688.5 | 1.118 [1.104, 1.190] | 5.098 |
+| forms_host_callback | 125.6 | 127.6 | 0.999 [0.983, 1.393] | 0.759 |
+| math_gcd | 1,093.0 | 1,093.3 | 1.000 [0.993, 1.037] | — |
+| math_lerp | 680.4 | 684.5 | 1.001 [0.974, 1.071] | — |
+| vec_sort_by | 356.8 | 355.1 | 1.016 [0.977, 1.095] | — |
+| json_parse | 249.1 | 256.8 | 0.988 [0.913, 1.086] | — |
+| json_stringify | 82.9 | 80.3 | 1.036 [1.004, 1.117] | — |
+
+The first three won all seven pairs. Separately, Native pilot compile took
+373.7 → 364.5 ms and verify/link 59.0 → 62.3 ms. Paired ranges 0.950–1.071×
+and 0.815–1.032× both cross parity. No setup or general Native gain is claimed.
+
+Repeat the [controls](#collection-execution-controls) in nine pairs with
+alternating build order. Reverse the starting engine on pairs 3, 4, 7 and 8.
+
+| Control | Before | After | Speed [min, max] |
+| --- | ---: | ---: | ---: |
+| Fixed i32 | 82.0 | 74.3 | 1.096 [1.060, 1.118] |
+| Fixed converted i64 | 154.6 | 144.1 | 1.077 [1.048, 1.145] |
+| Fixed converted u64 | 196.6 | 145.8 | 1.356 [1.293, 1.397] |
+| Fixed u64 subscript, 1,000 reads | 31.0 | 20.5 | 1.515 [1.464, 1.558] |
+| Vec subscript, 1,000 reads | 76.9 | 39.1 | 1.962 [1.870, 2.245] |
+| Vec get with match | 112.0 | 102.7 | 1.093 [1.047, 1.130] |
+| Map contains miss | 245.0 | 197.2 | 1.240 [1.225, 1.251] |
+| Map contains hit | 407.7 | 248.9 | 1.636 [1.535, 1.660] |
+| Map get with match | 476.6 | 303.2 | 1.563 [1.520, 1.606] |
+| Vec length, 1,000 reads | 55.8 | 62.7 | 0.889 [0.844, 0.911] |
+| Map length, 1,000 reads | 50.3 | 56.1 | 0.899 [0.886, 0.905] |
+
+The fixed u64/i64 ratio is now 1.015 [0.981, 1.040]. The i32 and i64
+controls improved despite unchanged lowering, so a timing difference alone
+cannot price an opcode. Fixed u64/i32 is 1.955, Vec/fixed u64 is 2.530
+and ordinary/reserved Vec is 1.007. Map get/contains on hits is 1.217.
+The probe and invocation cost survives even without a returned Option.
+
+**Remaining costs.** The length controls load the prefilled static
+receiver once, then add `values.len() as i32` on every iteration. Both
+regressed in all nine pairs. In a separate driver with only these two
+loops at 20,000 iterations (sum 20,000,000), alternating order, nine pairs
+on CPU 2, Vec rose from 57.3 to 62.8 ns per iteration and Map from 51.1
+to 56.2 ns. These include the loop and conversion. Both still use a plain
+adapter, scoped receiver and `cx.len`. Neither performs indexing, a probe
+or a protocol callback. Isolate shared Native dispatch, scope setup and
+code layout before changing the API. The extra cost is reproducible here
+but its attribution is open. Do not add collection-specific length aliases.
+
+For the main workloads, compare Vec's 54,015 and Map's 52,016 dispatches
+with Lua's 42,012 and 24,012. The 1.29× and 2.17× instruction ratios alone
+cannot explain the time ratios. Prioritize measuring the remaining cost
+inside each of 4,001 scoped Map calls, including 7,000 selections with
+argument checks, logical stack admission, guard and value publication.
+Keep authorization with Runtime and chain policy with Std. Separate these
+from the 10,000 outer argument moves and two match paths. For Vec measure
+the 2,000 scoped pushes separately from argument staging and casts. Keep
+growth checks and real allocation polls. No general loop, cast or Option
+rewrite is included.
+
+**Local verification.** Scoped semantic and SDK fixtures covered explicit
+and custom Index methods, builtin integer reads, empty Never arrays, bounds,
+trap order and stripped artifacts. Runtime and Std covered exact scalar
+domains, guard failure and release, reference roots, collisions, callback
+order, reload, cancellation, quota, cursor validity, JSON and sorting.
+The protocol test changes a verified operand despite a matching helper label
+and checks stack and reentry limits. Six focused lane tests ran under
+strict-provenance Miri. The initial JIT source-form failure expected an
+obsolete Native read in `byte_state`. The test now requires aggregate read
+and write, still checks Native staging on `native_call`, and passes its
+independent checksum and JIT entry checks. Host reentry and retained closure
+samples passed. Core/Std image comparison, standard artifact and dependency
+boundary checks, fixture formatting, structure, workspace formatting, Clippy
+and diff checks passed. No carried build errors. JIT timings, workspace
+tests and exhaustive platform or feature matrices were not run.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:

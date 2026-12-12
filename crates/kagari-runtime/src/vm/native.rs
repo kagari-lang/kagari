@@ -671,6 +671,9 @@ impl Execution<'_> {
         // Only installed leaves that cannot reenter, allocate, or produce a
         // reference can avoid the general adapter protocol.
         let leaf = match (&linked.invoker, linked.result) {
+            (NativeInvoker::ScalarIndex(index), _) => {
+                return self.invoke_scalar_index(index, bases, handoff, publish);
+            }
             (NativeInvoker::Generic(prepared), _) => {
                 return self.with_temp_roots(|execution| {
                     execution.invoke_generic(linked, prepared, bases, handoff, publish)

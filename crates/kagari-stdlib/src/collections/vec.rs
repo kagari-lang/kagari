@@ -27,7 +27,8 @@ const ITEM: GenericParam = GenericParam::TypeParam(0);
 const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
 const BOOL: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool));
 const OPTIONAL_ITEM: GenericResult = GenericResult::Option(ITEM);
-const BOUNDS: NativeFault = NativeFault::Failed("Vec index out of bounds");
+const INDEX_ERROR: &str = "Vec index out of bounds";
+const BOUNDS: NativeFault = NativeFault::Failed(INDEX_ERROR);
 const CAPACITY: NativeFault = NativeFault::Failed("Vec capacity does not fit the machine");
 
 pub(super) fn register(m: &mut NativeModule) {
@@ -211,14 +212,7 @@ fn get() -> GenericAdapter {
 }
 
 fn index() -> GenericAdapter {
-    GenericAdapter::plain(&[VEC, U64], GenericResult::Value(ITEM), |cx| {
-        let values = VecRef::argument(cx, 0)?;
-        let index = cx.scalar_arg(1)?;
-        values
-            .get(cx, index)?
-            .map(GenericOutput::Value)
-            .ok_or(BOUNDS)
-    })
+    GenericAdapter::prefix_index(&[VEC, U64], ITEM, INDEX_ERROR)
 }
 
 fn push<const FLUENT: bool>() -> GenericAdapter {
@@ -251,15 +245,7 @@ fn pop() -> GenericAdapter {
 }
 
 fn set() -> GenericAdapter {
-    GenericAdapter::plain(&[VEC, U64, ITEM], UNIT, |cx| {
-        let values = VecRef::argument(cx, 0)?;
-        let index = usize::try_from(cx.scalar_arg::<u64>(1)?).map_err(|_| BOUNDS)?;
-        let value = cx.arg(2)?;
-        if !cx.replace(&values.owner, ITEMS, index, &value)? {
-            return Err(BOUNDS);
-        }
-        cx.scalar(()).map(GenericOutput::Value)
-    })
+    GenericAdapter::prefix_set(&[VEC, U64, ITEM], INDEX_ERROR)
 }
 
 fn swap() -> GenericAdapter {

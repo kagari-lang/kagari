@@ -27,13 +27,14 @@ use kagari_types::{
 
 use crate::{
     code::{
-        Bindings, CodeLease, StagedProgram,
+        Bindings, BodyIndex, ClosureTarget, CodeLease, StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
     heap::GcSlot,
     vm::{
         Argument, CallFrame, EntryArguments, Fault, FaultOrigin, Limits, SharedProgram, Value, Vm,
+        reentry::ScopedReturn,
     },
 };
 
@@ -302,6 +303,55 @@ fn add_exact_helper(draft: &mut CompactProgram) {
     body.scalars.push(SlotType::Value(flag));
     emit(body, Opcode::EqI32, Operands::Abc { a: 2, b: 0, c: 1 });
     emit(body, Opcode::ReturnScalar, Operands::A { a: 2 });
+}
+
+#[test]
+fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operands() {
+    let cancel = CancellationToken::default();
+    let exact = ClosureTarget::Exact(BodyIndex::new(EXACT_HELPER as u32));
+    let args = EntryArguments::Selected {
+        refs: &[],
+        scalars: &[7, 8],
+    };
+    let linked = StagedProgram::link(verify(fixture(true)), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    vm.with_execution([0, 0], &cancel, |execution| {
+        // The unused reference slot in the helper still consumes stack budget.
+        let limits = execution.limits;
+        execution.limits.bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
+        assert!(matches!(
+            execution.reenter_scoped(exact, args, None),
+            Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
+        ));
+        execution.limits = limits;
+        execution.scratch.reentry_depth = u8::MAX;
+        assert!(matches!(
+            execution.reenter_scoped(exact, args, None),
+            Err(error) if matches!(error.fault, Fault::NativeStackOverflow) && error.location.is_none()
+        ));
+        execution.scratch.reentry_depth = 0;
+        assert!(matches!(
+            execution.reenter_scoped(exact, args, None),
+            Ok(ScopedReturn::Scalar(0))
+        ));
+        assert_eq!(execution.scratch.reentry_depth, 0);
+    });
+
+    // Same generated identity and signature, different legal operand.
+    let mut draft = fixture(true);
+    let body = &mut draft.functions[EXACT_HELPER];
+    body.words.clear();
+    body.debug.origins.clear();
+    emit(body, Opcode::EqI32, Operands::Abc { a: 2, b: 0, c: 0 });
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 2 });
+    let linked = StagedProgram::link(verify(draft), &cancel).unwrap();
+    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    vm.with_execution([0, 0], &cancel, |execution| {
+        assert!(matches!(
+            execution.reenter_scoped(exact, args, None),
+            Ok(ScopedReturn::Scalar(1))
+        ));
+    });
 }
 
 #[test]

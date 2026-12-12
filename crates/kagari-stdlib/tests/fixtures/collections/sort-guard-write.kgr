@@ -9,6 +9,12 @@ pub fn guard_index_write() {
     );
 }
 
+pub fn guard_index_read() {
+    start();
+    val alias: Vec<i32> = VALUES;
+    VALUES.retain(|item| alias[0] == item);
+}
+
 pub fn guard_retain_get() {
     start();
     val alias: Vec<i32> = VALUES;

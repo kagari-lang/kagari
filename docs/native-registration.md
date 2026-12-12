@@ -154,7 +154,17 @@ both source preparation and portable linking.
   passes `GenericAdapter::plain` to the same method. Parameter indices
   name the original declaration's binders, including inside managed types,
   arrays, callbacks and optional results.
-- [Vec](../crates/kagari-stdlib/src/collections/vec/sort.rs) uses
+- [Vec indexing](../crates/kagari-stdlib/src/collections/vec.rs) declares
+  `GenericAdapter::prefix_index(&[VEC, U64], ITEM, INDEX_ERROR)` and
+  `GenericAdapter::prefix_set(&[VEC, U64, ITEM], INDEX_ERROR)`. These
+  require unit metadata and one initialized prefix of exactly `ITEM`.
+  Replacement traps outside the live prefix and does not change length
+  or revision. Runtime chooses the scalar or scoped path at link.
+- [Hash probes](../crates/kagari-stdlib/src/collections/hash/table.rs) call
+  `cx.scan_prefix` with a key lane and a closure. Use `ControlFlow::Break`
+  to finish without a key or `Continue` to select a row and carry probe
+  state. Invoke equality with the scoped key after the scan returns.
+- [Vec sorting](../crates/kagari-stdlib/src/collections/vec/sort.rs) uses
   `GenericAdapter::plain` with explicit element and callback relationships.
   `cx.callback_arg(1)?` resolves the comparator once. Each call checks the
   arguments and returns a scoped `Ordering`. Only the actual comparator

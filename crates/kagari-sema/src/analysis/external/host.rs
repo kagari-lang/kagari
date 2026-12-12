@@ -172,7 +172,7 @@ fn source_host_async_closure_retains_capture_and_await_types() {
 }
 
 #[test]
-fn indexing_a_host_array_field_selects_the_array_protocol_not_the_host_owner() {
+fn host_array_fields_distinguish_builtin_subscripts_from_explicit_index_calls() {
     let (snapshot, root) = analyze(
         include_str!("../../../tests/fixtures/analysis/external/host_client.kgr"),
         true,
@@ -188,23 +188,26 @@ fn indexing_a_host_array_field_selects_the_array_protocol_not_the_host_owner() {
         file.analyze(&Default::default()).unwrap().diagnostics()
     );
     snapshot.check_program(root, &Default::default()).unwrap();
-    let (site, receiver) = facts
-        .lowered
-        .module
-        .nodes
+    let nodes = &facts.lowered.module.nodes;
+    let (site, receiver, index) = nodes
         .expressions()
         .find_map(|(id, expr)| match expr.kind {
-            ExprKind::Index { receiver, .. } => Some((id, receiver)),
+            ExprKind::Index { receiver, index } => Some((id, receiver, index)),
             _ => None,
         })
         .unwrap();
     let types = facts.typed.type_table();
     let scores = types.expr_field(receiver).unwrap();
     assert_eq!(scores.name().expect("named declaration"), "scores");
-    let call = types
-        .call_resolution(site)
-        .expect("ordinary array index application");
-    assert_eq!(call.receiver, Some(receiver));
+    assert_eq!(types.expr_type(index), Some(Ty::builtin(BuiltinType::U64)));
+    assert_eq!(types.expr_type(site), Some(Ty::builtin(BuiltinType::I32)));
+    assert!(types.call_resolution(site).is_none());
+    let (method, _) = nodes
+        .expressions()
+        .find(|(_, expr)| matches!(expr.kind, ExprKind::Call { .. }))
+        .unwrap();
+    let call = types.call_resolution(method).expect("explicit array index");
+    assert_eq!(types.expr_field(call.receiver.unwrap()), Some(scores));
     assert!(
         matches!(call.target, CallTarget::TraitMethod { interface, .. } if Some(interface.declaration.clone()) == Some(Protocol::Index.definition()))
     );

@@ -728,7 +728,8 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         &cancel,
     );
     opcode_pc(&product, "native_call", Opcode::CallNative);
-    opcode_pc(&product, "byte_state", Opcode::CallNative);
+    opcode_pc(&product, "byte_state", Opcode::ArrayGetScalar);
+    opcode_pc(&product, "byte_state", Opcode::ArraySetScalar);
     let (engine, ()) = HostPackage::install_with_providers(
         portable::installation(
             portable::InstallationOptions {

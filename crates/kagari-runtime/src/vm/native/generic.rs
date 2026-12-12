@@ -43,6 +43,7 @@ mod arrays;
 mod builder;
 pub(crate) mod callbacks;
 pub(crate) mod cursor;
+mod indexed;
 pub(crate) mod lanes;
 pub(crate) mod nominal;
 mod scratch;

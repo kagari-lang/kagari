@@ -60,7 +60,7 @@ use self::{
 };
 use super::{
     array::{ArrayOperation, PreparedArray},
-    generic::{GenericAdapter, PreparedGenericCall},
+    generic::{GenericAdapter, PreparedGenericCall, indexed::ScalarIndex},
     reduction::{PreparedReduction, Reduction},
     task::{PreparedTaskOperation, TaskOperation},
 };
@@ -269,6 +269,7 @@ pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
     Bound(Arc<BoundThunk>),
     Generic(Arc<PreparedGenericCall>),
+    ScalarIndex(Arc<ScalarIndex>),
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
     Array(PreparedArray),
@@ -283,6 +284,7 @@ impl fmt::Debug for NativeInvoker {
             Self::Plain(_) => "Plain",
             Self::Bound(_) => "Bound",
             Self::Generic(_) => "Generic",
+            Self::ScalarIndex(_) => "ScalarIndex",
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",
             Self::Array(_) => "Array",
@@ -303,7 +305,9 @@ impl NativeInvoker {
             Self::Plain(invoke) => invoke(cx, next),
             Self::HostHandles(adapter) => adapter.invoke(cx, next),
             Self::Bound(invoke) => invoke(cx, next),
-            Self::Generic(_) => unreachable!("generic invocation requires scoped materialization"),
+            Self::Generic(_) | Self::ScalarIndex(_) => {
+                unreachable!("managed invocation owns its argument window")
+            }
             Self::Array(array) => cx.array_operation(*array, next),
             Self::StringLength => cx
                 .string_at(next[0])
@@ -555,7 +559,7 @@ impl Adapter {
             }
             Self::Generic(adapter) if !has_host_policy => {
                 let (prepared, encoding) = adapter.prepare(import, storage, aggregates, cancel)?;
-                Ok((NativeInvoker::Generic(Arc::new(prepared)), encoding))
+                Ok((prepared.into_invoker(storage)?, encoding))
             }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
                 let (prepared, encoding) = operation

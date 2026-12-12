@@ -89,6 +89,7 @@ fn vec_nc02_exclusive_edit_rejects_aliases_and_cursor_reads() {
         "guard_nested",
         "guard_push",
         "guard_index_write",
+        "guard_index_read",
         "guard_retain_get",
         "guard_retain_set",
     ] {

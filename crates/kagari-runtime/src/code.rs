@@ -57,6 +57,7 @@ use self::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
     native::{AdmittedNatives, NativeAdmission, NativeDispatch, NativeSlots, NativeTargets},
+    protocol::ScalarProtocol,
     reload::{ReloadFacts, ReloadPlan},
     statics::{StaticReloadEvidence, StaticSlots},
 };
@@ -80,6 +81,7 @@ pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
 mod native;
+pub(super) mod protocol;
 pub(crate) mod reflection;
 mod reload;
 mod statics;
@@ -944,6 +946,7 @@ pub(super) struct PreparedFunc {
     pub(super) identity: Arc<ConcreteFunctionIdentity>,
     pub(super) entry_pc: u32,
     pub(super) is_async: bool,
+    pub(super) scalar_protocol: Option<ScalarProtocol>,
     /// One resolved record per word of the verified body. Every word of an
     /// instruction repeats that instruction, so a word PC indexes directly and
     /// all word-PC identities of the wire body are unchanged.
@@ -1164,6 +1167,7 @@ impl PreparedFunc {
             instructions[candidate.call_pc].certify_self_tail();
         }
         Ok(Self {
+            scalar_protocol: ScalarProtocol::link(&body, facts.decoded),
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
             max_out_refs: body.max_out_refs.into(),

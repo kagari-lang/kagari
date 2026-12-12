@@ -1,6 +1,10 @@
 //! Shared Map and Set operations over Runtime-owned lanes.
 
-use kagari_runtime::compact::{BoundStorage, GenericCtx, GenericValue, NativeFault, Scalar};
+use std::ops::ControlFlow;
+
+use kagari_runtime::compact::{
+    BoundStorage, GenericCtx, GenericValue, LaneScan, NativeFault, Scalar,
+};
 
 use super::index::{
     ChainPosition, HASH, HEAD, KEY, LinkWrite, NEXT, POLL_CHUNK, PREV, Row, VALUE, append_links,
@@ -32,9 +36,19 @@ pub(super) struct Hit {
 
 pub(super) struct Vacancy {
     hash: i64,
-    buckets: usize,
-    bucket: usize,
-    chain: Option<(Row, Row)>,
+    row: Row,
+    target: AppendTarget,
+}
+
+enum AppendTarget {
+    Existing {
+        bucket: usize,
+        chain: Option<(Row, Row)>,
+    },
+    Rebuild {
+        buckets: usize,
+        capacity: usize,
+    },
 }
 
 impl Probe {
@@ -201,56 +215,33 @@ impl<'a> Table<'a> {
         key: &GenericValue<'_>,
         hash: i64,
     ) -> Result<Probe, NativeFault> {
-        let buckets = cx.len(&self.owner, HEAD)?;
-        if buckets == 0 {
-            return Ok(Probe::Vacant(Vacancy {
-                hash,
-                buckets,
-                bucket: 0,
-                chain: None,
-            }));
-        }
-        let bucket = bucket_for(hash, buckets);
-        let Some(head) = self.head(cx, bucket)? else {
-            return Ok(Probe::Vacant(Vacancy {
-                hash,
-                buckets,
-                bucket,
-                chain: None,
-            }));
-        };
-        let mut row = head;
-        let mut visited: usize = 0;
+        let mut after = None;
+        let mut visited = 0;
         loop {
-            if visited.is_multiple_of(POLL_CHUNK) {
-                cx.check_cancel()?;
+            let step = cx.with_temp_scope(|candidate| {
+                let selection = candidate.scan_prefix(&self.owner, KEY, |lanes| {
+                    scan(lanes, hash, after, &mut visited)
+                })?;
+                let (stored, hit) = match selection {
+                    ControlFlow::Break(entry) => {
+                        return Ok(ControlFlow::Break(Probe::Vacant(entry)));
+                    }
+                    ControlFlow::Continue(pair) => pair,
+                };
+                // The key is rooted and the loan has ended. Only the probe guard
+                // survives reentry. An unequal key resumes at its outgoing link.
+                let key = candidate.reborrow(key)?;
+                let equal = candidate.invoke_selected(EQ_CALLBACK, &[&key, &stored])?;
+                if candidate.read_scalar::<bool>(&equal)? {
+                    Ok(ControlFlow::Break(Probe::Hit(hit)))
+                } else {
+                    Ok(ControlFlow::Continue(hit))
+                }
+            })?;
+            match step {
+                ControlFlow::Break(result) => return Ok(result),
+                ControlFlow::Continue(rejected) => after = Some(rejected),
             }
-            if self.scalar_at::<i64>(cx, HASH, row.0)? == hash
-                && cx.with_temp_scope(|candidate| {
-                    let key = candidate.reborrow(key)?;
-                    let stored = self.key(candidate, row)?;
-                    let equal = candidate.invoke_selected(EQ_CALLBACK, &[&key, &stored])?;
-                    candidate.read_scalar::<bool>(&equal)
-                })?
-            {
-                return Ok(Probe::Hit(Hit {
-                    row,
-                    bucket,
-                    head,
-                    buckets,
-                }));
-            }
-            let next = self.neighbor(cx, NEXT, row)?;
-            if next == head {
-                return Ok(Probe::Vacant(Vacancy {
-                    hash,
-                    buckets,
-                    bucket,
-                    chain: Some((head, row)),
-                }));
-            }
-            row = next;
-            visited += 1;
         }
     }
 
@@ -260,20 +251,16 @@ impl<'a> Table<'a> {
         entry: Vacancy,
         fields: [(usize, &GenericValue<'_>); N],
     ) -> Result<(), NativeFault> {
-        let Vacancy {
-            hash,
-            buckets,
-            bucket,
-            chain,
-        } = entry;
-        let row = Row(self.len(cx)?);
-        if row.0 < row_capacity(buckets) {
-            let links = encode_links(append_links(bucket, chain, row));
-            return cx.push_indexed_row(&self.owner, fields, &links);
-        }
-
+        let Vacancy { hash, row, target } = entry;
+        let (buckets, capacity) = match target {
+            AppendTarget::Existing { bucket, chain } => {
+                let links = encode_links(append_links(bucket, chain, row));
+                return cx.push_indexed_row(&self.owner, fields, &links);
+            }
+            AppendTarget::Rebuild { buckets, capacity } => (buckets, capacity),
+        };
         let new_buckets = if buckets == 0 {
-            cx.capacity(&self.owner, HEAD)?.max(INITIAL_BUCKETS)
+            capacity.max(INITIAL_BUCKETS)
         } else {
             buckets.checked_mul(2).ok_or(CAPACITY)?
         };
@@ -347,10 +334,6 @@ impl<'a> Table<'a> {
         cx.read_scalar(&value)
     }
 
-    fn head(&self, cx: &mut GenericCtx<'_, '_>, bucket: usize) -> Result<Option<Row>, NativeFault> {
-        self.scalar_at(cx, HEAD, bucket).map(Row::decode)
-    }
-
     fn neighbor(
         &self,
         cx: &mut GenericCtx<'_, '_>,
@@ -374,6 +357,68 @@ impl<'a> Table<'a> {
             next: self.neighbor(cx, NEXT, row)?,
         })
     }
+}
+
+fn scan(
+    lanes: &LaneScan<'_>,
+    hash: i64,
+    after: Option<Hit>,
+    visited: &mut usize,
+) -> Result<ControlFlow<Vacancy, (usize, Hit)>, NativeFault> {
+    let (buckets, bucket, head, mut previous) = match after {
+        Some(hit) => (hit.buckets, hit.bucket, Some(hit.head), Some(hit.row)),
+        None => {
+            let buckets = lanes.len(HEAD)?;
+            if buckets == 0 {
+                (0, 0, None, None)
+            } else {
+                let bucket = bucket_for(hash, buckets);
+                let head = Row::decode(lanes.scalar(HEAD, bucket)?);
+                (buckets, bucket, head, None)
+            }
+        }
+    };
+    if let Some(head) = head {
+        loop {
+            let row = if let Some(last) = previous {
+                let next = decode_neighbor(lanes.scalar(NEXT, last.0)?)?;
+                if next == head {
+                    break;
+                }
+                next
+            } else {
+                head
+            };
+            if visited.is_multiple_of(POLL_CHUNK) {
+                lanes.check_cancel()?;
+            }
+            *visited += 1;
+            if lanes.scalar::<i64>(HASH, row.0)? == hash {
+                let hit = Hit {
+                    row,
+                    buckets,
+                    bucket,
+                    head,
+                };
+                return Ok(ControlFlow::Continue((row.0, hit)));
+            }
+            previous = Some(row);
+        }
+    }
+
+    let row = Row(lanes.len(KEY)?);
+    let target = if row.0 < row_capacity(buckets) {
+        AppendTarget::Existing {
+            bucket,
+            chain: head.zip(previous),
+        }
+    } else {
+        AppendTarget::Rebuild {
+            buckets,
+            capacity: lanes.capacity(HEAD)?,
+        }
+    };
+    Ok(ControlFlow::Break(Vacancy { hash, row, target }))
 }
 
 fn encode_links<const N: usize>(

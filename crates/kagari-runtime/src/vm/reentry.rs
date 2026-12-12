@@ -9,14 +9,14 @@ use kagari_exec::ids::FunctionRef;
 use kagari_types::callable::Signature;
 
 use crate::{
-    code::{BodyIndex, ClosureTarget, CodeLease, NamedEntry},
-    heap::{GcError, GcSlot, callables::Callable},
+    code::{BodyIndex, ClosureTarget, CodeLease, NamedEntry, protocol::ScalarProtocol},
+    heap::{GcError, GcSlot},
     native::binding::NativeFault,
 };
 
 use super::{
-    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Returned, RunOutcome,
-    Value,
+    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Location, Returned,
+    RunOutcome, Value,
     closures::resolve_closure,
     dispatch::ReturnBoundary,
     statics::{abandoned_initializer, initializer_failure},
@@ -71,16 +71,11 @@ impl Execution<'_> {
         self.check_cancel()?;
         // SAFETY: the exact function-typed Native argument is still rooted in
         // the outer outgoing bank. No bank or heap borrow spans the callback.
-        let target = match unsafe { self.heap.callable(receiver) }.ok_or(Fault::InvalidCallable)? {
-            Callable::Named(slot) => Callable::Named(slot),
-            Callable::Generated { lease, body } => Callable::Generated {
-                lease: Arc::clone(lease),
-                body,
-            },
-        };
-        self.reenter_target(
-            target,
-            Some(receiver),
+        let resolved = unsafe { resolve_closure(self.image, self.heap, receiver, |_| true) }?;
+        self.reenter_admitted(
+            resolved.index,
+            resolved.retained.cloned(),
+            resolved.body.closure_captures.is_some().then_some(receiver),
             EntryArguments::Ingress(arguments),
             Self::run_from,
         )
@@ -111,9 +106,39 @@ impl Execution<'_> {
         arguments: EntryArguments<'_>,
         result_slot: Option<usize>,
     ) -> Result<ScopedReturn, ExecutionError> {
+        if let ClosureTarget::Exact(index) = target
+            && let EntryArguments::Selected { refs: [], scalars } = arguments
+            && let Some(body) = self.image.code.body(index)
+            && let Some(operation) = body.scalar_protocol
+            && self.can_elide_protocol_frame()
+        {
+            // Keep call and stack admission in order. The proven operation cannot
+            // call out, collect, suspend or observe the frame, so it need not
+            // publish the banks or extend the active reentry chain.
+            self.check_cancel()?;
+            Reentry::check(self)?;
+            self.heap.check_quarantine().map_err(Fault::from)?;
+            self.reserve_entry(index, body, false, scalars.len())?;
+            let value = self.check_cancel().and_then(|()| match operation {
+                ScalarProtocol::Hash(ty) => self.hash_scalar(ty, scalars[0]),
+                ScalarProtocol::EqI32 => Ok(u64::from(scalars[0] as i32 == scalars[1] as i32)),
+            });
+            // Entry and the only fallible instruction share the first PC.
+            return value.map(ScopedReturn::Scalar).map_err(|fault| {
+                ExecutionError::at(fault, Some(Location::entry(&self.image.code, index)))
+            });
+        }
         self.reenter_selected(target, arguments, |execution, floor, origin| {
             execution.drive_scoped(floor, origin, result_slot)
         })
+    }
+
+    fn can_elide_protocol_frame(&self) -> bool {
+        #[cfg(test)]
+        if self.before_instruction.is_some() {
+            return false;
+        }
+        !self.native_enabled() && self.observation.is_none()
     }
 
     /// # Safety
@@ -207,41 +232,13 @@ impl Execution<'_> {
         run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
     ) -> Result<R, ExecutionError> {
         self.check_cancel()?;
-        let target = match target {
-            ClosureTarget::Named(slot) => Callable::Named(slot),
-            ClosureTarget::Exact(body) => Callable::Generated {
-                lease: Arc::clone(&self.image.code),
-                body,
-            },
-        };
-        self.reenter_target(target, None, arguments, run)
-    }
-
-    fn reenter_target<R>(
-        &mut self,
-        target: Callable<Arc<CodeLease>>,
-        receiver: Option<GcSlot>,
-        arguments: EntryArguments<'_>,
-        run: impl FnOnce(&mut Self, usize, &mut FaultOrigin) -> Result<R, Fault>,
-    ) -> Result<R, ExecutionError> {
-        let (index, retained, receiver) = match target {
-            Callable::Named(slot) => (
-                self.image.body_index(slot).ok_or(Fault::InvalidCallable)?,
-                None,
-                None,
-            ),
-            Callable::Generated { lease, body } => {
-                if lease.lineage_id() != self.image.code.lineage_id() {
-                    return Err(Fault::InvalidCallable.into());
-                }
-                (
-                    body,
-                    (lease.image_id() != self.image.image_id()).then_some(lease),
-                    receiver,
-                )
+        let index = match target {
+            ClosureTarget::Named(slot) => {
+                self.image.body_index(slot).ok_or(Fault::InvalidCallable)?
             }
+            ClosureTarget::Exact(body) => body,
         };
-        self.reenter_admitted(index, retained, receiver, arguments, run)
+        self.reenter_admitted(index, None, None, arguments, run)
     }
 
     fn reenter_admitted<R>(
@@ -319,13 +316,19 @@ struct Reentry<'run, 'vm> {
 }
 
 impl<'run, 'vm> Reentry<'run, 'vm> {
-    fn new(execution: &'run mut Execution<'vm>) -> Result<Self, Fault> {
-        let scratch = &mut execution.scratch;
+    fn check(execution: &Execution<'_>) -> Result<(), Fault> {
+        let scratch = &execution.scratch;
         // The VM frame budget does not account for recursively entered Rust
         // stack frames. The depth ceiling also applies on Wasm and Miri.
         if scratch.reentry_depth >= MAX_REENTRY_DEPTH || !has_rust_stack() {
             return Err(Fault::NativeStackOverflow);
         }
+        Ok(())
+    }
+
+    fn new(execution: &'run mut Execution<'vm>) -> Result<Self, Fault> {
+        Self::check(execution)?;
+        let scratch = &mut execution.scratch;
         scratch.reentry_depth += 1;
         Ok(Self {
             refs: scratch.refs.len(),

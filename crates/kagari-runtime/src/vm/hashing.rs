@@ -6,6 +6,7 @@ use std::{
 
 use kagari_bytecode::word::hashing::HashInput;
 use kagari_exec::abi::representation::{ValueType, builtin_representation};
+use kagari_types::scalar::BuiltinType;
 
 use crate::{
     code::hashing::{HashAtom, HashPlan},
@@ -15,6 +16,21 @@ use crate::{
 use super::{CallFrame, Execution, Fault};
 
 impl Execution<'_> {
+    pub(super) fn hash_scalar(&self, ty: BuiltinType, bits: u64) -> Result<u64, Fault> {
+        self.checked_hash(|| {
+            let part = Part::scalar(builtin_representation(ty), bits)
+                .ok_or(Fault::InvalidAggregateLayout)?;
+            Ok(single(part))
+        })
+    }
+
+    fn checked_hash(&self, compute: impl FnOnce() -> Result<u64, Fault>) -> Result<u64, Fault> {
+        self.check_cancel()?;
+        let hash = compute()?;
+        self.check_cancel()?;
+        Ok(hash)
+    }
+
     pub(super) fn hash_value(
         &mut self,
         frame: CallFrame,
@@ -22,26 +38,22 @@ impl Execution<'_> {
         source: u32,
         input: HashInput,
     ) -> Result<(), Fault> {
-        self.check_cancel()?;
         let hash = match input {
             HashInput::Scalar(ty) => {
                 let bits = self.scratch.scalars[frame.scalar_base as usize + source as usize];
-                let part = Part::scalar(builtin_representation(ty), bits)
-                    .ok_or(Fault::InvalidAggregateLayout)?;
-                single(part)
+                self.hash_scalar(ty, bits)?
             }
-            HashInput::String => {
+            HashInput::String => self.checked_hash(|| {
                 let text = self.scratch.refs[frame.ref_base as usize + source as usize];
                 // SAFETY: the verified String local stays rooted and this operation does not collect.
                 let text = unsafe { self.heap.string(text) }?;
-                single(Part::Str(Cow::Borrowed(text)))
-            }
-            HashInput::Tuple => {
+                Ok(single(Part::Str(Cow::Borrowed(text))))
+            })?,
+            HashInput::Tuple => self.checked_hash(|| {
                 let tuple = self.scratch.refs[frame.ref_base as usize + source as usize];
-                self.hash_tuple(tuple, self.body(frame).hash_plan(source))?
-            }
+                self.hash_tuple(tuple, self.body(frame).hash_plan(source))
+            })?,
         };
-        self.check_cancel()?;
         self.scratch.scalars[frame.scalar_base as usize + dst as usize] = hash;
         Ok(())
     }

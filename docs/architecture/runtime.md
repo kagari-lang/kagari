@@ -202,6 +202,27 @@ HashMap reads a key and value from two lanes at the same position. Both
 values are checked before reserving their roots together. The loan ends
 before any script callback runs.
 
+A provider can declare a single-lane prefix read or replacement. Link checks
+the exact element token, unit metadata, layout and callable schema. A
+non-unit scalar instance borrows live argument coordinates through one
+non-collecting operation. The heap still checks the storage tag, guard,
+lane and bounds. The VM restores the call window and checks cancellation
+before publishing the result. References and unit use scoped access, which
+keeps bounds ahead of retention errors. Growth stays with the provider.
+
+A prefix scan lends a read view to Std for a non-reentrant part of a probe.
+Std owns bucket arithmetic, link traversal and the decision to resume.
+Runtime checks each read and makes a selected key available as a scoped
+value before equality can run. Only the probe guard spans that call.
+
+For a selected exact protocol, the [linker](../../crates/kagari-runtime/src/code/protocol.rs)
+can prove a closed scalar hash or i32 equality from the entire verified
+two-instruction body. The proof belongs to that immutable body. It grants
+no authority over a named target or a replacement. The unobserved
+interpreter can evaluate that operation after ordinary argument, reentry,
+stack and cancellation checks without mounting a nested frame. Observed
+execution, native execution and general callbacks keep the full route.
+
 The heap owns exact-width packed scalar or pointer-width traced reference
 lanes alongside fixed, recursively edge-free `NativeData` metadata. Only the
 live elements are traced, including both runs of a wrapped reference ring.

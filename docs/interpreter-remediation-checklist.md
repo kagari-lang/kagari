@@ -611,6 +611,12 @@ call 0.620, reference array 0.934, 45 passing execution rows.
 
 #### IE13 — Lower sealed reads to opcodes
 
+**Scope update.** [Builtin array subscripts](stdlib-expansion-plan.md#collection-execution-work)
+now lower directly in the checker for concrete non-Never elements with builtin
+integer indices. This retires the `byte_state` part of the original proposal
+below. Explicit Index calls still select their provider. String length remains
+a separate decision.
+
 - **Problem.** An array `Index` read and `String.len` are `CallNative` sites with
   staged argument moves. P0.2 and P0.3 added two leaf cases inside the generic
   Native route ([native.rs](../crates/kagari-runtime/src/vm/native.rs#L613-L636)).

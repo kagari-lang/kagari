@@ -583,20 +583,20 @@ impl LaneViews<'_> {
             .into_value(self.scoped, out)
     }
 
-    pub(crate) fn set(
+    pub(crate) fn replace(
         &mut self,
         lane: usize,
         index: usize,
         value: LaneValue,
-    ) -> Result<(), LaneError> {
+    ) -> Result<bool, LaneError> {
         let lane = Self::lane_mut(&mut self.access, lane)?;
         if index >= lane.len {
-            return Err(GcError::InvalidIndex.into());
+            return Ok(false);
         }
         let entry = lane.prepare(value, self.scoped)?;
         // SAFETY: the entry matches this lane and the index is initialized.
         unsafe { lane.write_prepared(index, entry) };
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn push(&mut self, lane: usize, value: LaneValue) -> Result<(), LaneError> {
@@ -1115,7 +1115,7 @@ mod tests {
             heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
                 lanes.push(0, LaneValue::Ref(out)).unwrap();
                 assert_eq!(
-                    lanes.set(0, 0, LaneValue::Scalar(0)),
+                    lanes.replace(0, 0, LaneValue::Scalar(0)),
                     Err(LaneError::InvalidValue)
                 );
             })

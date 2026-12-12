@@ -1,5 +1,10 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **Collection costs (2026-12-12).** [§10](#10-collection-execution-costs-after-the-native-migration)
+> compares equivalent logical operations, nested VM drives and storage access
+> at `15d8fb28c`. See the [implementation and new measurements](stdlib-expansion-plan.md#collection-execution-work)
+> for the four changes since that baseline.
+
 > **Sixth pass (2026-12-12).** [§9](#9-native-api-and-collection-storage-after-the-pilot)
 > reviews the completed pilot, the open declaration matcher, scoped calls
 > and storage. It supersedes the ordering in §8.4.
@@ -2453,3 +2458,192 @@ remain observable costs. The controls without Host values cannot justify
 skipping [Host containment](../crates/kagari-runtime/src/vm/host.rs).
 Use [collection semantics](spec/collection-access.md) when investigating
 remaining timing differences.
+
+## 10. Collection execution costs after the Native migration
+
+At `15d8fb28c`, both engines perform **four logical collection operations
+per element** in both workloads. The measured gap is mostly inside those
+operations. The [timing controls and sampling method](stdlib-expansion-plan.md#collection-execution-controls)
+separate execution from setup. The conclusions below concern the interpreter
+with the installed Core and Std and these particular integer inputs.
+
+### 10.1 Count the same work
+
+The [Vec program](../benchmarks/lua-comparison/workloads/arrays.kgr) appends,
+reads and replaces, then reads again to sum. The [map program](../benchmarks/lua-comparison/workloads/maps.kgr)
+inserts distinct keys, looks up and overwrites each key, then looks it up
+again. The [Lua sequence](../benchmarks/lua-comparison/workloads/arrays.lua)
+uses one-based integer keys. The [Lua map](../benchmarks/lua-comparison/workloads/maps.lua)
+uses the same `17*i+1` keys as Kagari. The results are 286670 and 47995.
+
+For the sequence an idealized mutable buffer needs two element reads, two
+writes, one length extension and the required position and capacity checks per
+element, plus occasional growth. The update may share an address only if no
+alias can change its meaning between read and write. For the map, keep the two
+source lookups and both insertions independent. With perfect distribution
+and one bucket per key there are four bucket selections, three successful
+key comparisons and one initial miss per element. A checked Kagari table must
+honor four Hash selections and three equality selections in this example.
+Arbitrary callbacks make merging the lookup and overwrite observably wrong.
+Each get also has a present/absent result. These models count logical work,
+without prescribing an instruction sequence or a number of clock cycles.
+
+| Dynamic VM dispatches | Fill | Update | Sum | Fixed | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lua sequence, n = 2000 | 6n | 9n | 6n | 12 | 42,012 |
+| Kagari Vec | 5n | 16n − 1 | 6n | 16 | 54,015 |
+| Lua map, n = 1000 | 7n | 9n | 8n | 12 | 24,012 |
+| Kagari map, outer drive | 11n − 1 | 22n − 1 | 19n − 1 | 19 | 52,016 |
+| Kagari map, nested helpers only | 2n | 8n | 4n | 0 | 14,000 |
+| Kagari map, combined | 13n − 1 | 30n − 1 | 23n − 1 | 19 | 66,016 |
+
+These formulas describe the measured loop shapes for positive n. Fixed work
+includes entry and loop setup or exit. The ratio of dispatch counts is 1.29
+for sequences and 2.75 for maps. One Compact `CallNative` may execute a
+provider, drive additional bytecode and allocate a result. One Lua table
+opcode can handle a hit or perform a resize. Storage visits, allocations
+and VM dispatches overlap and cannot be added together.
+
+For independent reproduction use the [benchmark driver](../benchmarks/lua-comparison/README.md)
+with `--interpreter-only --profile=arrays` and `--profile=maps` separately.
+The observer sees the outer drive. In an isolated count build, bracket one
+`run_entry` with counters using `--check --interpreter-only --workload=maps`
+or `--workload=arrays`. Count each [dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
+by body identity, word PC and opcode across **all** drives. Split the loops
+at their back edges. The [nested drive](../crates/kagari-runtime/src/vm/reentry.rs)
+passes no observer. Its generated closed i32 protocol helpers explain the
+entire 14,000 difference. Verify roots at scoped reservation and publication,
+objects at heap storage reservation, and collection visits as in the
+[storage controls](stdlib-expansion-plan.md#final-collection-controls).
+
+For Lua 5.4.9 the instruction hook agreed with a separate count immediately
+after each [VM fetch](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute)
+in a copy of the vendored source (lua-src 551.0.2, MSVC x64 /O2,
+LUA_COMPAT_5_3). Count only the fourth invocation of the initialized closure.
+Arithmetic on these integers skips the metamethod instruction, comparisons
+consume their branch and table creation consumes its extra word. Count direct
+array positions at [luaV_fastgeti](https://www.lua.org/source/5.4/lvm.h.html#luaV_fastgeti)
+and iterations of the node loop in [luaH_getint](https://www.lua.org/source/5.4/ltable.c.html#luaH_getint).
+Keep retries after growth and reinsertion separate from the initial access.
+
+### 10.2 Sequence access
+
+Lua resolves 7,988 of 8,000 positions directly in the array part. Twelve
+growth boundaries require another lookup. All 2,000 initial writes to
+empty slots enter the finish-set path. None invokes a metamethod.
+Vec already performs almost one storage visit per access (8,012 including
+12 retries). Reserving capacity up front made little difference.
+
+Consider just `sum + values[i as u64]`. For Vec the script converts the
+index, stages the receiver and index, and calls the [Index provider](../crates/kagari-stdlib/src/collections/vec.rs).
+The [generic entry](../crates/kagari-runtime/src/vm/native/generic.rs)
+checks arguments, creates a scope, roots the receiver, binds storage,
+reads through a short checked loan, validates the result and unwinds the
+scope. The full program performs 18,000 outgoing argument moves for
+collection operations, 6,000 conversions, 8,001 generic calls including
+the constructor, and 8,001 temporary root publications. It allocates
+one 64-byte managed owner plus backing storage. No collection ran in the
+counted entry. The update also lacks the fused loop step seen in the
+other two loops.
+
+Even fixed arrays have two read routes. The [type checker](../crates/kagari-sema/src/typeck/body/operators.rs)
+first tries the declared [Index<u64>](../library/core/core/array.kgr).
+[Lowering](../crates/kagari-compiler/src/source/lower/expr/aggregates.rs)
+honors that selection. With i32 or i64 indices, the same array uses
+aggregate indexing. With u64 indices the 4,000 reads stage arguments and
+reach the [scalar array leaf](../crates/kagari-runtime/src/vm/native.rs)
+by `CallNative`. All 4,000 writes use `ArraySetScalar`. This asymmetry
+survives even though the leaf already avoids the generic adapter.
+The cast controls separate the two costs.
+
+### 10.3 Hash table access
+
+A hit with a matching head needs the bucket count, head entry, stored
+hash, key and value. The [Std probe](../crates/kagari-stdlib/src/collections/hash/table.rs)
+acquires five separate read loans for these fields. A miss may follow
+additional links. Each [loan](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+resolves the rooted owner and guard and enters checked heap access.
+The probe guard permits reads and rejects aliased writes across callbacks.
+A guard is distinct from a heap loan.
+
+| Phase, 1000 keys | Reads | Edits including admission | Hash | PartialEq | Some |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First insert | 4,150 | 2,009 | 1,000 | 0 | 0 |
+| Two successful get passes | 11,144 | 0 | 2,000 | 2,000 | 2,000 |
+| Overwrite | 4,572 | 2,000 | 1,000 | 1,000 | 0 |
+| Total | 19,866 | 4,009 | 4,000 | 3,000 | 2,000 |
+
+The phase split is an independent model checked against aggregate counters.
+Use [the runtime hash](../crates/kagari-runtime/src/vm/hashing.rs) on a
+single i32 part and [Std bucket selection](../crates/kagari-stdlib/src/collections/hash/index.rs).
+Grow from 8 to 2048 buckets at three-quarter occupancy, reusing stored
+hashes. Nine rebuilds relocate 1,530 old rows under staging loans. There
+are no full-hash collisions. First insertion scans 575 occupied candidates.
+At the final size the counts of buckets of lengths 0 through 4 are
+1280, 583, 145, 33 and 7. Each complete hit pass therefore skips
+`sum(length * (length - 1) / 2) = 286` candidates. Each skip reads HASH
+and NEXT. The excess is `2 * (575 + 3 * 286) = 2866`, only 12% of visits.
+Even eliminating those skips leaves 21,009 visits. The 4,000 guard entries
+and growth estimates and resizes are separate. The two workloads each
+publish one temporary receiver root per operation plus one constructor
+root. Neither leases an external root.
+
+Lua resolves key 1 in the array part after insertion. The other initial
+hash searches, including the first insertion of key 1, inspect 5,452
+nodes across 3,997 searches, counting empty and dummy nodes. All 2,997
+existing hash-key hits find the first node. Twelve resizes cause 1,023
+hash reinserts and 12 retries, adding 1,421 node checks. Of 1,842 total
+chain steps, 1,841 occur at 256 hash nodes where the integer hash modulus
+is 255 and the stride is 17. These are workload-specific probe counts.
+Lua handles integer keys within the table implementation.
+
+Kagari stages 10,000 callback arguments for 7,000 [selected calls](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs).
+Each enters a nested execution, checks stack and depth, runs either
+`HashValue` or `EqI32` followed by `ReturnScalar`, and restores the frame
+and banks. Staging fits inline. Both get passes produce 2,000 boxed
+`Some(i32)` values in total, each 16 bytes in the managed heap, plus
+one 64-byte map owner and separate backing. No GC ran in the counted
+entry. The allocation count alone cannot explain the measured gap.
+
+### 10.4 Recommended order
+
+This is the original order at `15d8fb28c`. The [follow-up](stdlib-expansion-plan.md#collection-execution-work)
+records the chosen boundaries and compares measured counts with these estimates.
+
+1. **Resolve builtin array reads consistently.** First verify when a
+   selected Core scalar Index operation is provably identical to checked
+   aggregate access. Use the checked identity and installed provider at
+   the owning compiler or link boundary. Preserve ordinary call selection
+   if that proof is missing. Compare i32, i64 and u64 forms including
+   negative and oversized indices, error order, cancellation and retained
+   code. Keep the generic Index contract for user methods.
+2. **Give simple storage operations a narrower execution contract.**
+   Prototype scalar Vec index and replacement using the same checked
+   storage kernels. A call that cannot allocate, retain references or
+   reenter can consume live outgoing coordinates and publish a scalar or
+   unit before window retirement. Preserve guard, bounds, type and owner
+   checks. Std defines the operation. Runtime owns the scoped access.
+   Treat growth, GC, Host values and fluent reference returns separately.
+   Measure read, write and the complete Vec loop before extending it.
+3. **Keep table policy in Std and change the unit of access.** Allow a
+   bounded read loan during the part of the probe that cannot reenter.
+   Read bucket metadata, follow mismatched hashes and protect a candidate
+   before releasing the loan for equality. Preserve the probe guard,
+   cancellation polls, original key, revision and commit order. With these
+   keys a model with one scan per probe, a separate value read after each
+   successful get and all current edit admissions costs
+   `4000 + 2000 + 4009 = 10009` visits. This is a design estimate.
+   Full-hash collisions with unequal keys require resuming after callbacks.
+4. **Separate generated protocol operations from arbitrary callbacks.**
+   Evaluate direct execution only for verified, exact builtin witnesses
+   using the shared hash and equality semantics. Establish trusted evidence
+   for source-free inputs and specify observable depth, stack faults,
+   tracing, cancellation and reload first. A generated label or scalar
+   representation alone cannot establish equivalence. User-defined keys
+   still require the current [selected methods](spec/collection-access.md#stored-key-protocols-across-reload).
+   Recheck collisions, retained tables across reload, aliasing and traps.
+
+Repeat timing and counts after each change. Preserve the original workloads.
+The controls give little reason to redesign growth, change the hash function
+or remove observable Option allocations first. Reassess match lowering and
+boxing later with quota, identity and trap-order evidence.

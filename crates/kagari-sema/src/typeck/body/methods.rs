@@ -605,8 +605,8 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
-        // Arrays support every builtin integer index type. Method selection must
-        // apply Index to the actual argument, just like bracket expressions.
+        // Explicit array methods select Index for the actual argument even
+        // when the corresponding integer subscript uses builtin storage.
         if matches!((receiver_ty).kind(), TyKind::Array(_)) && name == "index" && args.len() == 1 {
             let index_ty = self.infer_expr_type(args.get(0).expect("one argument"), env);
             let protocol = Protocol::Index;
