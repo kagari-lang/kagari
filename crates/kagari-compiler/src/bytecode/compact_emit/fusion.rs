@@ -59,9 +59,10 @@ enum Sequence {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CompareRhs {
-    Value(MirValue),
-    Immediate(i8),
+pub(super) enum Comparison {
+    Less(MirValue),
+    LessImmediate(i8),
+    Equal(MirValue),
 }
 
 pub(super) enum LoopLimit {
@@ -72,7 +73,8 @@ pub(super) enum LoopLimit {
 pub(super) enum TailKind {
     Compare {
         lhs: MirValue,
-        rhs: CompareRhs,
+        rhs: Comparison,
+        invert: bool,
     },
     Switch {
         selector: MirValue,
@@ -98,11 +100,11 @@ pub(super) struct Tail {
 impl Tail {
     pub(super) fn inputs(&self) -> [Option<MirValue>; 2] {
         match self.kind {
-            TailKind::Compare { lhs, rhs } => [
+            TailKind::Compare { lhs, rhs, .. } => [
                 Some(lhs),
                 match rhs {
-                    CompareRhs::Value(rhs) => Some(rhs),
-                    CompareRhs::Immediate(_) => None,
+                    Comparison::Less(rhs) | Comparison::Equal(rhs) => Some(rhs),
+                    Comparison::LessImmediate(_) => None,
                 },
             ],
             TailKind::Switch { selector, .. } => [Some(selector), None],

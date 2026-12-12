@@ -38,10 +38,13 @@ enum Instruction {
 #[derive(Clone, Copy)]
 pub(super) enum Relative {
     Compare {
+        opcode: Opcode,
+        invert: bool,
         lhs: u32,
         rhs: u32,
     },
     CompareImm {
+        invert: bool,
         lhs: u32,
         imm: i8,
     },
@@ -57,21 +60,26 @@ pub(super) enum Relative {
 impl Relative {
     fn form(self, offset: i64) -> (Opcode, Operands) {
         match self {
-            Self::Compare { lhs, rhs } => (
-                Opcode::JumpIfLtI32,
+            Self::Compare {
+                opcode,
+                invert,
+                lhs,
+                rhs,
+            } => (
+                opcode,
                 Operands::CompareBranch {
                     lhs,
                     rhs,
-                    invert: true,
+                    invert,
                     offset,
                 },
             ),
-            Self::CompareImm { lhs, imm } => (
+            Self::CompareImm { invert, lhs, imm } => (
                 Opcode::JumpIfLtI32Imm,
                 Operands::CompareBranchImm {
                     lhs,
                     imm: i32::from(imm),
-                    invert: true,
+                    invert,
                     offset,
                 },
             ),

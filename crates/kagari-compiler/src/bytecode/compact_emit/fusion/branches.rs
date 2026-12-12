@@ -1,7 +1,7 @@
-use super::{CompareRhs, Tail, TailKind, loops};
+use super::{Comparison, Tail, TailKind, loops};
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::operations::BinaryOp;
+use kagari_exec::operations::{BinaryOp, UnaryOp};
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},
     ids::BlockId,
@@ -148,49 +148,91 @@ fn literal_test(
     })
 }
 
+/// Strip one private boolean negation while keeping branch polarity explicit.
+/// Callers check scope over the entire selected tail.
+pub(super) fn condition<'a>(
+    function: &MirFunction,
+    uses: &[u8],
+    block: &'a BasicBlock,
+    cond: MirValue,
+) -> Option<(&'a [Instruction], MirValue, bool)> {
+    if !sole_use(uses, cond) || !exact(function, cond, BuiltinType::Bool) {
+        return None;
+    }
+    let all = block.instructions.as_slice();
+    if let [
+        prefix @ ..,
+        Instruction::Unary {
+            dst,
+            op: UnaryOp::Not,
+            operand,
+        },
+    ] = all
+        && *dst == cond
+        && sole_use(uses, *operand)
+        && exact(function, *operand, BuiltinType::Bool)
+    {
+        return Some((prefix, *operand, true));
+    }
+    Some((all, cond, false))
+}
+
 fn compare(function: &MirFunction, uses: &[u8], block: &BasicBlock) -> Option<Tail> {
     let &Terminator::Branch { cond, .. } = block.terminator.as_ref()? else {
         return None;
     };
-    let &[.., Instruction::Binary { dst, op, lhs, rhs }] = block.instructions.as_slice() else {
+    let (instructions, test, negated) = condition(function, uses, block, cond)?;
+    let &[ref prefix @ .., Instruction::Binary { dst, op, lhs, rhs }] = instructions else {
         return None;
     };
     let (lhs, rhs) = match op {
-        BinaryOp::Lt => (lhs, rhs),
+        BinaryOp::Lt | BinaryOp::Eq => (lhs, rhs),
         BinaryOp::Gt => (rhs, lhs),
         _ => return None,
     };
-    let mut start = block.instructions.len() - 1;
-    if cond != dst
-        || !sole_use(uses, dst)
+    let mut start = prefix.len();
+    if test != dst
         || !same_scope(block, start)
-        || !exact(function, dst, BuiltinType::Bool)
         || !exact(function, lhs, BuiltinType::I32)
         || !exact(function, rhs, BuiltinType::I32)
     {
         return None;
     }
-    let mut operand = CompareRhs::Value(rhs);
-    if let [
-        ..,
-        Instruction::LoadConst {
-            dst: literal,
-            constant: Constant::I32(value),
-        },
-        _,
-    ] = block.instructions.as_slice()
-        && *literal == rhs
-        && rhs != lhs
-        && sole_use(uses, rhs)
-        && same_scope(block, start - 1)
-        && let Ok(imm) = i8::try_from(*value)
-    {
-        start -= 1;
-        operand = CompareRhs::Immediate(imm);
+    let comparison = if op == BinaryOp::Eq {
+        Comparison::Equal
+    } else {
+        Comparison::Less
+    };
+    let mut operand = comparison(rhs);
+    if rhs != lhs && sole_use(uses, rhs) && start > 0 && same_scope(block, start - 1) {
+        match prefix.last()? {
+            Instruction::LoadConst {
+                dst,
+                constant: Constant::I32(value),
+            } if *dst == rhs
+                && op != BinaryOp::Eq
+                && let Ok(imm) = i8::try_from(*value) =>
+            {
+                start -= 1;
+                operand = Comparison::LessImmediate(imm);
+            }
+            Instruction::Move { dst, src }
+                if *dst == rhs && exact(function, *src, BuiltinType::I32) =>
+            {
+                start -= 1;
+                operand = comparison(*src);
+            }
+            _ => {}
+        }
     }
+    // The assembler targets the original false successor.
     Some(Tail {
         start,
-        kind: TailKind::Compare { lhs, rhs: operand },
+        kind: TailKind::Compare {
+            lhs,
+            rhs: operand,
+            invert: !negated,
+        },
     })
 }
 

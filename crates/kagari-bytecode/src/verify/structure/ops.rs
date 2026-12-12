@@ -276,7 +276,7 @@ impl Checker<'_, '_> {
                 control = Control::Branch(self.forward_target(pc, offset)?);
             }
             (
-                Opcode::JumpIfLtI32,
+                Opcode::JumpIfLtI32 | Opcode::JumpIfEqI32,
                 Operands::CompareBranch {
                     lhs, rhs, offset, ..
                 },
@@ -290,7 +290,7 @@ impl Checker<'_, '_> {
                 control = Control::Branch(self.forward_target(pc, offset)?);
             }
             (
-                Opcode::ForLoopI32 | Opcode::ForLoopI64,
+                _,
                 Operands::ForLoop {
                     index,
                     limit,
@@ -303,11 +303,9 @@ impl Checker<'_, '_> {
                     "ForLoop requires distinct index and limit slots",
                 )?;
                 require(offset < 0, "ForLoop requires a backward target")?;
-                let ty = if opcode == Opcode::ForLoopI32 {
-                    BuiltinType::I32
-                } else {
-                    BuiltinType::I64
-                };
+                let (ty, _) = opcode
+                    .loop_control()
+                    .ok_or(VerifyError::InvalidProduct("invalid loop opcode"))?;
                 let index = layout.scalar(index, ty)?;
                 effect.reads[0] = Some(index);
                 effect.reads[1] = Some(layout.scalar(limit, ty)?);

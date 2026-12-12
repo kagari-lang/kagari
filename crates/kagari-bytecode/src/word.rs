@@ -21,8 +21,8 @@
 //! | `MakeFuture` | ref capture base, scalar capture base, ref dst | `[2:8][resume FunctionRef:24]` |
 //! | `ReturnRef/Scalar` | return register, 0, 0 | — |
 //! | `ReturnUnit`, `Trap` | 0, 0, 0 | — |
-//! | `JumpIfLtI32`, `JumpIfLtI32Imm` | scalar lhs, scalar rhs or signed `i8`, flags | signed `i32` offset |
-//! | `ForLoopI32/I64` | scalar index, scalar limit, signed `i8` step | signed `i32` offset |
+//! | `JumpIfEqI32`, `JumpIfLtI32`, `JumpIfLtI32Imm` | scalar lhs, scalar rhs or signed `i8`, flags | signed `i32` offset |
+//! | `ForLoopI32/I64`, `ForLoopNeI32/I64` | scalar index, scalar limit, signed `i8` step | signed `i32` offset |
 //! | `Await` | future ref, result register or 0, result kind | — |
 //! | `HostGetFieldScalar/Ref`, `HostSetFieldScalar/Ref` | receiver ref, value dst (get) or src (set) in the opcode's bank, 0 | `[0:16][field table index:16]` |
 //! | `MakeStruct`, `MakeEnum` | ref base, scalar base, ref dst | `[0 or variant:16][layout:16]` |
@@ -58,15 +58,16 @@
 //! return/result kind is `0` Unit, `1` Scalar, `2` Ref; Unit leaves its register
 //! lane unused. Only a signature can determine which `CallDirect` argument or
 //! `MakeFuture` capture bases are unused. Compare-branch flags are `0` for branch
-//! on true (`lhs < rhs`), `1` for branch on false, and all other values are reserved.
+//! on true (`lhs < rhs` or `lhs == rhs`), `1` for branch on false, and all other values are reserved.
 //! `Jump` and `JumpLong` are strictly forward and do not poll. `JumpBack` and
 //! `JumpBackLong` take non-positive offsets (including a self-loop) and always
 //! poll before the transfer. Conditional branches and `Switch` target only
 //! forward instruction starts. `Switch` matches discrete scalar values only.
-//! `ForLoopI32` and `ForLoopI64` check `index + sign_extend(step)` in their
+//! All counted loops check `index + sign_extend(step)` in their
 //! signed width and trap without writing on overflow. On success they commit
 //! `index` before comparing the new value with the
-//! distinct `limit` slot. If the new index is less than the limit, poll before
+//! distinct `limit` slot. `ForLoop` tests signed less-than and `ForLoopNe`
+//! tests inequality, even if the step skipped the limit. If true, poll before
 //! taking the strictly backward transfer; otherwise fall through. The required
 //! origin at the logical start identifies the checked update. The required
 //! origin at the offset extension identifies the original back-edge poll;
@@ -143,6 +144,7 @@
 //! See [`encode`] for width selection and [`decode_at`] for scanning boundaries.
 
 use crate::program::SlotBank;
+use kagari_exec::operations::LoopPredicate;
 use kagari_types::{range::RangeKind, scalar::BuiltinType};
 use std::fmt;
 use thiserror::Error;
@@ -357,9 +359,24 @@ opcodes! {
     CallHelper           = 0x68: Call,
     RemI32Imm            = 0x69: AluImm32,
     NumericBinaryImm     = 0x6a: NumericImm,
+    ForLoopNeI32         = 0x6b: Loop,
+    ForLoopNeI64         = 0x6c: Loop,
+    JumpIfEqI32          = 0x6d: CompareBranch,
 }
 
 impl Opcode {
+    /// The exact update width and continuation test of a counted loop.
+    #[inline]
+    pub fn loop_control(self) -> Option<(BuiltinType, LoopPredicate)> {
+        Some(match self {
+            Self::ForLoopI32 => (BuiltinType::I32, LoopPredicate::Less),
+            Self::ForLoopI64 => (BuiltinType::I64, LoopPredicate::Less),
+            Self::ForLoopNeI32 => (BuiltinType::I32, LoopPredicate::NotEqual),
+            Self::ForLoopNeI64 => (BuiltinType::I64, LoopPredicate::NotEqual),
+            _ => return None,
+        })
+    }
+
     pub(super) fn is_static_access(self) -> bool {
         matches!(
             self,

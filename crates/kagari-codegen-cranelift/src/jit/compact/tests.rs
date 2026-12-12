@@ -21,6 +21,7 @@ use kagari_exec::{
         ScalarTrap,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
+    operations::LoopPredicate,
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
@@ -485,6 +486,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                     ScalarBlock {
                         instructions: vec![],
                         terminator: ForLoop {
+                            predicate: LoopPredicate::Less,
                             pc: 4,
                             index: 0,
                             limit: 1,
@@ -510,6 +512,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                     ScalarBlock {
                         instructions: vec![],
                         terminator: ForLoop {
+                            predicate: LoopPredicate::Less,
                             pc: 8,
                             index: 0,
                             limit: 0,

@@ -62,3 +62,13 @@ pub fn counted_wide(start: i64, limit: i64) -> i64 {
     }
     total
 }
+
+pub fn until_equal(start: i32, limit: i32) -> i32 {
+    var index = start;
+    var count = 0;
+    while index != limit {
+        count += 1;
+        index += 2;
+    }
+    count
+}

@@ -38,6 +38,13 @@ pub enum BinaryOp {
     OrOr,
 }
 
+/// Predicate on a counted loop's committed index and its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopPredicate {
+    Less,
+    NotEqual,
+}
+
 /// Validate endpoint presence and physical types using the range's semantic type.
 pub fn range_operands_valid(ty: &Ty, start: Option<ValueType>, end: Option<ValueType>) -> bool {
     let TyKind::Range(item, kind) = ty.kind() else {

@@ -2224,6 +2224,7 @@ diagnostic metadata independent of executable leases and script roots.
 Resolve presentation on inspection, even after reload. Measure capture,
 forwarding, inspection and reclamation separately. Compare handled and
 stored errors, same-type and converting propagation, and the Option control.
+
 ### P0–P5 interpreter investigation (active 2026-12-13)
 
 The user authorized sequential experiments and commits for the measured
@@ -2252,6 +2253,80 @@ matched positive loop and unsafe counterexamples. Keep setup totals for
 the original suite within 1.05 and avoid increasing runtime record size.
 Inspect the checked MIR before selecting a transformation. Keep the
 ordinal, cancellation and evaluation obligations above.
+
+The Release MIR contains builtin equality followed by boolean negation.
+The selector can consume a private negation and use the original branch
+polarity. The bytecode owns the signed width and exact predicate, including
+the JIT projection. A checked step from `MAX-2` by two skips `MAX-1` and
+must attempt the next step, which traps at the update. Both engines now
+exercise that witness, a zero-trip guard and a reachable sentinel. Back
+edges still poll only after committing a successful step.
+
+Selecting only this induction tail changed dispatch counts from
+55,011/65,011/65,011 to 25,012/65,011/35,012 (control/casts/bits).
+The casts body binds `byte`. Inspection of the sealed Release MIR showed
+the increment in lexical scope 4 and the copied guard in scope 3.
+Preserve this boundary as in the G8 audit. A forward i32 comparison
+can consume its own single-use negation and adjacent private operand
+copy within scope 3. The increment and polling jump remain separate.
+The final counts were 25,010/50,009/35,010. No record layout, ABI
+identifier, benchmark fixture, numeric check or cancellation policy changed.
+The cost suite's source comment predates this selection. Its casts delta
+now includes different control flow and cannot isolate conversion cost.
+
+| Workload | Baseline → candidate µs | Paired ratio [min, max] | Candidate / Lua |
+| --- | ---: | ---: | ---: |
+| cost_numeric_control | 184.21 → 84.12 | 0.457 [0.454, 0.462] | 1.103 |
+| cost_numeric_casts | 232.42 → 179.71 | 0.773 [0.770, 0.784] | 2.342 |
+| cost_numeric_bits | 220.29 → 120.42 | 0.547 [0.546, 0.548] | 1.550 |
+| cost_call_inline | 83.17 → 83.88 | 1.009 [0.967, 1.013] | 1.096 |
+| branches | 1,211.21 → 1,043.04 | 0.861 [0.851, 0.881] | 1.284 |
+| arithmetic | 504.62 → 497.71 | 0.987 [0.967, 0.996] | 1.291 |
+
+All three targets improved in seven of seven pairs. The two matched
+recurrences now have similar execution time. The original arithmetic
+body already had a fused tail. Its small change does not establish
+an arithmetic speedup from the new predicates. Original setup was
+1.004 [0.999, 1.008]. The interpreter still trails Lua on both original
+arithmetic and branches. Investigate the dispatch dependency in P1.
+
+**Accepted.** All 59 execution medians (7 original, 11 forms, 12 cost,
+29 micro) met their gates. This includes Native regression controls.
+The small entry route ranged from 0.797 to 1.245 despite a 0.913 median,
+so it supplies no reliable speedup claim. The micro `option_chain` and
+`result_chain` ratios to Lua remain 6.12 and 17.95 respectively. No
+diagnostic work was removed.
+
+Reproduce using the environment above, `--interpreter-only` and the
+benchmark procedure, once per original, forms, cost and micro selector.
+Freeze the clean docs-only revision `01dd4f697` (18.2 s cached build,
+same code as `5c0a775a8`). The candidate used the same workspace Release
+profile and a cached 17.3 s build after a separate count build. Reuse
+the SHA-checked executable across selectors. Use
+`scripts/check_benchmark.py` with `--target cost_numeric_control=0.90`,
+`--target cost_numeric_casts=0.90` and `--target cost_numeric_bits=0.90`
+for cost. Sum all original Kagari non-execution phases per process
+before dividing matched setup totals. Separately use
+`--cost-breakdown --profile=cost_numeric_casts` and the other two names
+on each executable for counts.
+
+Focused local validation exercised wire framing, admission, liveness,
+watch boundaries, update and poll origins, checked overflow and both
+execution backends. The following checks passed (18 library tests plus
+one dual-backend integration, 1,638 Rust files, zero structural violations).
+No visibility expansion outside the owning contracts, new re-exports,
+source imports in executable code or new size exceptions. Workspace tests
+and platform, feature and backend matrices remain CI-only.
+
+```text
+cargo test --no-fail-fast -p kagari-bytecode -p kagari-runtime -p kagari-compiler --features kagari-runtime/cancellation --lib -- switch_compare_and_induction source_free_product_preserves pending_fusion_formats loop fused_branches_require induction_overflow bytecode::compact_emit::tests::branches
+cargo test -p kagari --features jit --test compact_jit scalar_cfg_reaches_switch_arms_returns_and_loop_exits
+target/debug/kg fmt --check crates/kagari/tests/fixtures/embedding/jit/scalar-cfg.kgr
+uv run --locked scripts/check_structure.py
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+git diff --check
+```
 
 ## Verification and performance acceptance
 

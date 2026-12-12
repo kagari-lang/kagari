@@ -11,8 +11,8 @@ use kagari_bytecode::word::Opcode::{
     ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
 };
 use kagari_bytecode::word::ResultSlot;
-use kagari_exec::ids::FunctionRef;
-use kagari_types::scalar::error::ScalarError;
+use kagari_exec::{ids::FunctionRef, operations::LoopPredicate};
+use kagari_types::scalar::{BuiltinType, error::ScalarError};
 
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
@@ -279,6 +279,13 @@ impl Execution<'_> {
                             continue;
                         }
                     }
+                    Opcode::JumpIfEqI32 => {
+                        let equal = scalars!(instruction.a()) == scalars!(instruction.b());
+                        if equal != (instruction.flags_c() != 0) {
+                            pc = instruction.branch_target();
+                            continue;
+                        }
+                    }
                     Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm => {
                         let rhs = if op == Opcode::JumpIfLtI32 {
                             scalars!(instruction.b()) as i32
@@ -291,12 +298,16 @@ impl Execution<'_> {
                             continue;
                         }
                     }
-                    Opcode::ForLoopI32 | Opcode::ForLoopI64 => {
+                    Opcode::ForLoopI32
+                    | Opcode::ForLoopI64
+                    | Opcode::ForLoopNeI32
+                    | Opcode::ForLoopNeI64 => {
+                        let (width, predicate) = op.loop_control().expect("counted loop");
                         // The checked update commits before the edge is tested.
                         let index = s!(instruction.a());
                         let step = instruction.signed_c();
                         let bank = &mut self.scratch.scalars;
-                        let next = if op == Opcode::ForLoopI32 {
+                        let next = if width == BuiltinType::I32 {
                             (bank[index] as i32)
                                 .checked_add(step)
                                 .map(|value| value as u64)
@@ -309,7 +320,12 @@ impl Execution<'_> {
                             return Err(self.scalar_overflow(pc));
                         };
                         bank[index] = next;
-                        if (next as i64) < (bank[s!(instruction.b())] as i64) {
+                        let limit = bank[s!(instruction.b())];
+                        let again = match predicate {
+                            LoopPredicate::Less => (next as i64) < (limit as i64),
+                            LoopPredicate::NotEqual => next != limit,
+                        };
+                        if again {
                             poll!({
                                 self.advance(pc);
                                 *fault_origin = FaultOrigin::ForLoopBackEdge;
@@ -676,10 +692,13 @@ pub(crate) fn supports(opcode: Opcode) -> bool {
             | Opcode::JumpIfTrueLong
             | Opcode::JumpIfFalse
             | Opcode::JumpIfFalseLong
+            | Opcode::JumpIfEqI32
             | Opcode::JumpIfLtI32
             | Opcode::JumpIfLtI32Imm
             | Opcode::ForLoopI32
             | Opcode::ForLoopI64
+            | Opcode::ForLoopNeI32
+            | Opcode::ForLoopNeI64
             | Opcode::Switch
             | Opcode::CallDirect
             | Opcode::CallHelper

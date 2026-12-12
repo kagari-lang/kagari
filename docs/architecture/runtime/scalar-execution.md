@@ -71,7 +71,14 @@ typed-local operations can share scalar slots when checked source
 semantics permit the same load/store lifetime. The emitter preserves snapshots and
 commits when an expression can observe a previous value. Counted-loop rotation
 preserves the exact checked increment and branch positions, including the
-optional cancellation check on a taken back-edge.
+optional cancellation check on a taken back-edge. A release branch can
+consume a single-use builtin boolean negation and invert its test.
+An i32 equality can branch directly. Signed i32 and i64 induction
+tails preserve either `<` or `!=` on the committed index. For example,
+stepping from 1 by 2 skips 6 and must continue under `!=`. If a local
+goes out of scope between update and condition, the emitter keeps
+them separate and can still select the comparison in its own scope.
+The interpreter and compiled projection use the same predicate.
 
 An initialized integer lane contains the full 64-bit canonical carrier of
 its exact verified type. Signed values are sign-extended and unsigned

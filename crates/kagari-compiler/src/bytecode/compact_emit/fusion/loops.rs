@@ -1,11 +1,11 @@
 use super::{
     LoopLimit, Tail, TailKind,
-    branches::{exact, forward, same_scope},
+    branches::{condition, exact, forward, same_scope},
 };
 use crate::bytecode::compact_emit::{EmitError, check_cancel};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
-use kagari_exec::operations::BinaryOp;
+use kagari_exec::operations::{BinaryOp, LoopPredicate};
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},
     ids::{BlockId, LocalId},
@@ -132,12 +132,13 @@ impl Induction {
         block: &BasicBlock,
         uses: &[u8],
         literals: &[Option<(BuiltinType, i64)>],
-        condition: MirValue,
+        cond: MirValue,
     ) -> Option<Self> {
-        let (before_compare, operands) = block.instructions.split_last()?;
+        let (instructions, comparison, negated) = condition(function, uses, block, cond)?;
+        let (before_compare, operands) = instructions.split_last()?;
         let Instruction::Binary {
             dst,
-            op: BinaryOp::Lt,
+            op,
             lhs: observed,
             rhs: bound,
         } = *before_compare
@@ -145,10 +146,13 @@ impl Induction {
             return None;
         };
         let (limit_op, prefix) = operands.split_last()?;
-        if dst != condition
-            || limit_op.output() != Some(bound)
-            || !exact(function, dst, BuiltinType::Bool)
-        {
+        // Preserve != even when the step skips the limit.
+        let predicate = match (op, negated) {
+            (BinaryOp::Lt, false) => LoopPredicate::Less,
+            (BinaryOp::Eq, true) => LoopPredicate::NotEqual,
+            _ => return None,
+        };
+        if dst != comparison || limit_op.output() != Some(bound) {
             return None;
         }
         // Local forwarding can rewrite the compare's input and leave behind
@@ -201,9 +205,11 @@ impl Induction {
             Instruction::Move { dst, src } if dst == rhs => literals[src.temp.index()]?,
             _ => return None,
         };
-        let opcode = match scalar {
-            BuiltinType::I32 => Opcode::ForLoopI32,
-            BuiltinType::I64 => Opcode::ForLoopI64,
+        let opcode = match (scalar, predicate) {
+            (BuiltinType::I32, LoopPredicate::Less) => Opcode::ForLoopI32,
+            (BuiltinType::I64, LoopPredicate::Less) => Opcode::ForLoopI64,
+            (BuiltinType::I32, LoopPredicate::NotEqual) => Opcode::ForLoopNeI32,
+            (BuiltinType::I64, LoopPredicate::NotEqual) => Opcode::ForLoopNeI64,
             _ => return None,
         };
         match op {
@@ -245,7 +251,7 @@ impl Induction {
             || !matches!(function.local_type(*index), Some(MirTy::Value(ty)) if *ty.kind() == TyKind::Builtin(scalar))
             || !same_scope(block, start)
             || reloaded.is_some() && uses[observed.temp.index()] != 1
-            || [(rhs, 1), (sum, sum_uses), (bound, 1), (condition, 1)]
+            || [(rhs, 1), (sum, sum_uses), (bound, 1)]
                 .into_iter()
                 .any(|(value, count)| uses[value.temp.index()] != count)
         {

@@ -5,6 +5,7 @@ use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
     decode_limits::MAX_INSTRUCTIONS,
     numeric_exec::payload::operation::ScalarOperation,
+    operations::LoopPredicate,
 };
 
 /// One projected synchronous body. Only scalar locals are represented here;
@@ -80,6 +81,7 @@ pub enum ScalarOperand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarCondition {
     Truthy(u32),
+    EqualI32 { lhs: u32, rhs: u32 },
     LessI32 { lhs: u32, rhs: ScalarOperand },
 }
 
@@ -101,6 +103,7 @@ pub enum ScalarTerminator {
         default: usize,
     },
     ForLoop {
+        predicate: LoopPredicate,
         pc: usize,
         index: u32,
         limit: u32,

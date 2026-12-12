@@ -276,7 +276,7 @@ impl Projection<'_> {
                 offset,
             )?,
             (
-                Opcode::JumpIfLtI32,
+                op @ (Opcode::JumpIfLtI32 | Opcode::JumpIfEqI32),
                 Operands::CompareBranch {
                     lhs,
                     rhs,
@@ -284,9 +284,13 @@ impl Projection<'_> {
                     offset,
                 },
             ) => branch(
-                ScalarCondition::LessI32 {
-                    lhs,
-                    rhs: ScalarOperand::Slot(rhs),
+                if op == Opcode::JumpIfEqI32 {
+                    ScalarCondition::EqualI32 { lhs, rhs }
+                } else {
+                    ScalarCondition::LessI32 {
+                        lhs,
+                        rhs: ScalarOperand::Slot(rhs),
+                    }
                 },
                 invert,
                 offset,
@@ -308,7 +312,7 @@ impl Projection<'_> {
                 offset,
             )?,
             (
-                Opcode::ForLoopI32 | Opcode::ForLoopI64,
+                opcode,
                 Operands::ForLoop {
                     index,
                     limit,
@@ -316,6 +320,10 @@ impl Projection<'_> {
                     offset,
                 },
             ) => ScalarTerminator::ForLoop {
+                predicate: opcode
+                    .loop_control()
+                    .ok_or(ProjectionError::Function(self.id))?
+                    .1,
                 pc,
                 index,
                 limit,

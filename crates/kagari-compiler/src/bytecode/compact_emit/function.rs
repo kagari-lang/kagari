@@ -17,7 +17,7 @@ use crate::bytecode::compact_emit::{
     check_cancel, check_limit,
     debug::Watches,
     function_error,
-    fusion::{CompareRhs, Fusions, LoopLimit, Selected, TailKind},
+    fusion::{Comparison, Fusions, LoopLimit, Selected, TailKind},
     liveness::intervals,
     metadata::{Links, ModuleTables, Origins, signature},
     slots::{EdgeCopy, Slot, Slots},
@@ -994,14 +994,23 @@ impl Lowering<'_, '_> {
                 } else {
                     self.asm.label()
                 };
-                if let Some(TailKind::Compare { lhs, rhs }) = tail {
+                if let Some(TailKind::Compare { lhs, rhs, invert }) = tail {
                     let lhs = self.slots.value(*lhs).index;
+                    let invert = *invert;
                     let branch = match *rhs {
-                        CompareRhs::Value(rhs) => Relative::Compare {
+                        Comparison::Equal(rhs) => Relative::Compare {
+                            opcode: Opcode::JumpIfEqI32,
+                            invert,
                             lhs,
                             rhs: self.slots.value(rhs).index,
                         },
-                        CompareRhs::Immediate(imm) => Relative::CompareImm { lhs, imm },
+                        Comparison::Less(rhs) => Relative::Compare {
+                            opcode: Opcode::JumpIfLtI32,
+                            invert,
+                            lhs,
+                            rhs: self.slots.value(rhs).index,
+                        },
+                        Comparison::LessImmediate(imm) => Relative::CompareImm { lhs, imm, invert },
                     };
                     self.asm.relative(branch, else_edge, span)?;
                 } else {

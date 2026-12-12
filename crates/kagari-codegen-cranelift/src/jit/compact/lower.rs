@@ -23,6 +23,7 @@ use kagari_exec::{
         JitVmCtx, PollSite, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
         ScalarTerminator, ScalarTrap,
     },
+    operations::LoopPredicate,
 };
 use std::mem::{offset_of, size_of};
 
@@ -268,6 +269,7 @@ impl BodyLowering<'_> {
                 default,
             } => self.switch(slot, cases, default, cancel)?,
             ScalarTerminator::ForLoop {
+                predicate,
                 pc,
                 index,
                 limit,
@@ -276,7 +278,7 @@ impl BodyLowering<'_> {
                 exit,
             } => {
                 let (back, exit) = (self.block(back)?, self.block(exit)?);
-                self.for_loop(pc, index, limit, step, back, exit)?;
+                self.for_loop(pc, index, limit, step, predicate, [back, exit])?;
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::ReturnRef { pc } => {
@@ -299,6 +301,11 @@ impl BodyLowering<'_> {
                     return Err(internal_error("Compact JIT truth test requires Bool"));
                 }
                 Ok(value)
+            }
+            ScalarCondition::EqualI32 { lhs, rhs } => {
+                let lhs = self.read_as(lhs, ValueType::I32)?;
+                let rhs = self.read_as(rhs, ValueType::I32)?;
+                Ok(self.builder.ins().icmp(IntCC::Equal, lhs, rhs))
             }
             ScalarCondition::LessI32 { lhs, rhs } => {
                 let lhs = self.read_as(lhs, ValueType::I32)?;
@@ -343,8 +350,8 @@ impl BodyLowering<'_> {
         index: u32,
         limit: u32,
         step: i32,
-        back: ir::Block,
-        exit: ir::Block,
+        predicate: LoopPredicate,
+        [back, exit]: [ir::Block; 2],
     ) -> Result<(), BackendCompileError> {
         let (ty, value) = self.read(index)?;
         if !matches!(ty, ValueType::I32 | ValueType::I64) {
@@ -356,7 +363,11 @@ impl BodyLowering<'_> {
         self.write(index, ty, next)?;
         // The comparison sees the updated index even when the limit aliases it.
         let limit = self.read_as(limit, ty)?;
-        let again = self.builder.ins().icmp(IntCC::SignedLessThan, next, limit);
+        let condition = match predicate {
+            LoopPredicate::Less => IntCC::SignedLessThan,
+            LoopPredicate::NotEqual => IntCC::NotEqual,
+        };
+        let again = self.builder.ins().icmp(condition, next, limit);
         if EXECUTION_CANCELLATION {
             let taken = self.builder.create_block();
             self.builder.ins().brif(again, taken, &[], exit, &[]);

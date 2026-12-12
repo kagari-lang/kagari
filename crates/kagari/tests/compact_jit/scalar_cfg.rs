@@ -269,6 +269,8 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
     opcode_pc(&product, "step_until", Opcode::JumpIfLtI32);
     opcode_pc(&product, "step_until", Opcode::JumpBack);
     opcode_pc(&product, "counted", Opcode::ForLoopI32);
+    opcode_pc(&product, "until_equal", Opcode::JumpIfEqI32);
+    let until_pc = opcode_pc(&product, "until_equal", Opcode::ForLoopNeI32);
     let wide_step_pc = opcode_pc(&product, "counted_wide", Opcode::ForLoopI64);
     let mut backends = Backends::link(product, cancel);
 
@@ -289,6 +291,13 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
     }
     backends.returns("step_until", (1i32, 6i32, 2i32), 7i32);
     backends.returns("counted", (3i32, 6i32), 12i32);
+    backends.returns("until_equal", (2i32, 8i32), 3i32);
+    backends.returns("until_equal", (8i32, 8i32), 0i32);
+    assert_eq!(
+        backends.traps::<_, i32>("until_equal", (i32::MAX - 2, i32::MAX - 1), OVERFLOW),
+        until_pc,
+        "skipping the sentinel continues to the next checked increment"
+    );
     backends.returns("counted_wide", (2i64, 22i64), 27i64);
     assert_eq!(
         backends.traps::<_, i64>("counted_wide", (i64::MAX, i64::MAX), OVERFLOW),

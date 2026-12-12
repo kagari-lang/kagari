@@ -24,6 +24,7 @@ use kagari_exec::{
         NumericConversion,
         payload::operation::{FloatType, ScalarOperation, ShiftKind},
     },
+    operations::LoopPredicate,
     updates::BodyClassification,
 };
 use kagari_types::{
@@ -966,6 +967,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
     assert!(matches!(
         step.terminator,
         ScalarTerminator::ForLoop {
+            predicate: LoopPredicate::Less,
             pc: 12,
             index: 0,
             limit: 1,
@@ -1049,6 +1051,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     assert!(matches!(
         loop_body.terminator,
         ScalarTerminator::ForLoop {
+            predicate: LoopPredicate::Less,
             pc: 3,
             index: 256,
             limit: 0,

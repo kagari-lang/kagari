@@ -768,6 +768,8 @@ fn pending_fusion_formats_keep_immediates_and_flags_out_of_wide() {
     for (opcode, tag, step, byte) in [
         (Opcode::ForLoopI32, 0x20, -128, 0x80),
         (Opcode::ForLoopI64, 0x21, 127, 0x7f),
+        (Opcode::ForLoopNeI32, 0x6b, 1, 1),
+        (Opcode::ForLoopNeI64, 0x6c, -1, 0xff),
     ] {
         golden(
             opcode,

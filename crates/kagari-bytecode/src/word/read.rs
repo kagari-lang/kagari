@@ -419,8 +419,6 @@ impl PreparedInstruction {
 }
 
 pub(super) fn for_loop_back_edge_origin_pc(opcode: Opcode, next_pc: usize) -> Option<usize> {
-    match opcode {
-        Opcode::ForLoopI32 | Opcode::ForLoopI64 => next_pc.checked_sub(1),
-        _ => None,
-    }
+    opcode.loop_control()?;
+    next_pc.checked_sub(1)
 }
