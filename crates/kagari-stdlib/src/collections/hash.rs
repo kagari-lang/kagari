@@ -192,9 +192,7 @@ fn get() -> GenericAdapter {
         |cx| {
             let table = Table::new(cx, MAP)?;
             let key = cx.arg(1)?;
-            let hit = table.probe(cx, &key)?.hit();
-            let value = hit.map(|hit| table.value(cx, hit.row)).transpose()?;
-            Ok(GenericOutput::Option(value))
+            table.lookup(cx, &key).map(GenericOutput::Option)
         },
     )
 }

@@ -1247,6 +1247,468 @@ controls and run scoped alias, GC, paired-read and Miri tests. Keep Map
 protocol entry as a separate question. Its callback body is sampled
 even on misses. Scope ID traffic alone cannot explain the Map gap.
 
+### Map costs against Lua at bc5f75928
+
+**Decision.** First move the existing scalar protocol proof up to callback
+argument preparation. Then test a short, checked multi-field read for the
+same proven case. Keep table policy in Std. The largest demonstrated
+savings come from changing how often one probe crosses the runtime
+boundary. Changing the collision strategy has weaker evidence. This is
+an analysis of interpreter costs. All variants below ran in disposable
+builds and none changes the production contract.
+
+#### Matched inputs and timings
+
+Use [maps.kgr](../benchmarks/lua-comparison/workloads/maps.kgr) and
+[maps.lua](../benchmarks/lua-comparison/workloads/maps.lua) with n = 1,000.
+Insert `i * 17 + 1` with value `i % 97`, then get and replace with value
+plus one, then read and sum. Each language returns 47,995. Split out
+independent loops on a prefilled table for reads (46,995), contains
+(1,000 hits), misses (`i * 17 + 2`, zero hits) and overwrites with the
+original values. Build publishes a fresh table. Recheck the sum after
+build and overwrite. The arithmetic control sums the keys. These loops
+have different result and setup work and cannot be added together.
+
+Use `cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark`
+and the [pilot configuration](#pilot-measurements) on Windows 11 Pro
+26300, i9-12900K, 24 logical CPUs, Rust/Cargo 1.100.0 x64 MSVC, warm
+build caches and default Cargo parallelism. Link a typed opt-level 3
+driver against the Release libraries. Pin one timing thread to CPU 2.
+Run the interpreter with automatic cancellation off and no JIT execution.
+Use vendored Lua 5.4.9 via mlua 0.12.2. Prepare scripts, verify, link and
+bind before timing, check each result outside the clock. Rotate cases and
+alternate engines across nine blocks in one process, three warmups then
+eleven timed calls per case per block. Report medians of block medians
+in µs and median paired ratios. The separate LuaJIT x64 MSVC control
+(`luajit-src 210.7.4+c6ffc14`, `-joff`, verify `jit.status()` is false)
+uses the same loops with QueryPerformanceCounter and separate processes.
+Its host boundary differs.
+
+| Workload | Kagari | Lua 5.4.9 | K/Lua | LuaJIT interpreter |
+| --- | ---: | ---: | ---: | ---: |
+| Full, 4,000 operations | 1179.3 | 62.3 | 18.93× | 75.3 |
+| Get, match and sum | 290.8 | 13.2 | 22.05× | 15.8 |
+| Contains hit | 227.4 | 12.3 | 18.46× | 15.7 |
+| Contains miss | 180.3 | 13.3 | 13.58× | 15.1 |
+| Build | 328.6 | 32.8 | 10.02× | 34.0 |
+| Overwrite | 258.2 | 11.5 | 22.45× | 16.5 |
+| Arithmetic | 15.8 | 6.7 | 2.36× | 4.7 |
+
+A fresh process repeated the full ratio at 19.16×. The earlier
+[seven process pairs](#native-provider-boundary-review) gave 15.924×.
+Linkage, driver and warm state differ. Use within-driver comparisons.
+A miss here needs neither equality nor a result object. Overwrite needs
+no growth. Both remain expensive, which rules out either allocation
+of `Some` or rehashing as a sufficient explanation.
+
+**Key distribution.** Change only the multiplier for the full and read
+loops. Reconstruct Lua integer chains after insertion and verify lookups
+against `luaH_getint`. Count hash nodes visited by 1,000 successful reads.
+
+| Stride | Lua array hits | First node hits | Nodes visited | Max chain visited | Full K / Lua µs | Read K / Lua µs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,000 | 0 | 0 | 0 | 1183.7 / 38.5 | 290.7 / 10.8 |
+| 3 | 1 | 341 | 1,974 | 3 | 1183.0 / 64.4 | 288.8 / 13.5 |
+| 17 | 1 | 999 | 999 | 1 | 1179.3 / 62.3 | 290.8 / 13.2 |
+| 31 | 1 | 33 | 15,624 | 31 | 1211.0 / 149.1 | 293.2 / 37.5 |
+
+With 1,024 hash slots Lua uses modulus 1,023 for these positive integers.
+17 is coprime to 1,023 and 31 divides it. The original favors Lua but
+even the deliberate long-chain case leaves an 8.1× full gap. This
+distribution effect depends on the table size, runtime and keys.
+
+#### From one lookup to machine code
+
+For `values.get(key)` with a present i32 key, the
+[Lua 5.4.9 VM](https://www.lua.org/source/5.4/lvm.c.html) dispatches
+GETTABLE and calls [luaH_getint](https://www.lua.org/source/5.4/ltable.c.html#luaH_getint).
+This leaf checks the array, computes the integer bucket and checks a
+24-byte node. In the matched MSVC image its first-node hit includes
+`idiv` at +0x5d, address calculation at +0x73/+0x77 and tag/key checks
+at +0x80/+0x86. About 29 static x64 instructions run in the leaf and
+about 83 including dispatch and GETTABLE, or 89 for existing SETTABLE.
+Exclude key arithmetic and the caller loop. These are path counts, not
+retired instructions. Match 162/166 and 12,736/13,568 bytes respectively
+for the leaf and `luaV_execute` after excluding relocations using the
+[COFF method](performance-baseline.md). LuaJIT c6ffc14 likewise separates
+[VM array access](https://github.com/LuaJIT/LuaJIT/blob/c6ffc14/src/vm_x64.dasc#L3872-L3912)
+and [table lookup](https://github.com/LuaJIT/LuaJIT/blob/c6ffc14/src/lj_tab.c#L378-L422).
+
+Kagari enters generic Native, admits the receiver and invokes Hash.
+[Std](../crates/kagari-stdlib/src/collections/hash/table.rs) scans cached
+hashes and copies out the matching candidate. Equality runs after the
+loan ends. A hit reads the value and builds `Some` for the caller.
+Two costs survive even for compiler-proven i32 operations.
+
+1. The [verifier](../crates/kagari-runtime/src/code/protocol.rs) recognizes
+   an exact closed scalar operation followed by return. Today
+   [callback preparation](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+   checks carriers, stages both banks and sets up return handling before
+   [reentry](../crates/kagari-runtime/src/vm/reentry.rs) consumes the proof.
+   These small banks fit inline. The 7,000 entries below cause zero nested
+   interpreter drives. The cost is still paid to enter and leave each one.
+2. In the Release scan, typed u32/i64 loads call `check_prefix`, then
+   calculate the field descriptor again (stride 0x58) and check shape,
+   bounds and kind in [lane access](../crates/kagari-runtime/src/vm/native/generic/lanes.rs).
+   One logical lookup crosses multiple scopes and loans. A cached bucket
+   hash alone cannot eliminate this work.
+
+Count separately from timing. Lua's count hook at interval one sees
+24,012 instructions including three wrapper instructions, 2,000 GETTABLE
+and 2,000 SETTABLE. Kagari dispatches 52,016 bytecodes including 4,000
+outgoing reference moves and 6,001 scalar moves. The 2.17× dispatch ratio
+ignores the work behind 4,001 Native entries including construction.
+The full run has 4,000 Hash and 3,000 Eq entries, 4,000 guards, 8,001
+scopes, 46,001 carrier accesses, 14,001 overlapping `checked_value`
+calls, 6,000 read loans, 4,009 edit accesses including admission and
+commit, and 2,000 materialized `Some` results. No GC ran in this count.
+
+Replaying the [i32 hash](../crates/kagari-runtime/src/vm/hashing.rs)
+and Std bucket calculation gives 2,048 buckets, 768 occupied and no
+distinct equal full hashes among the hit and miss keys. Growth rebuilds
+1,530 rows. One hit pass inspects 1,286 cached hashes, one miss pass 467.
+The full workload visits 3,999 heads, 4,433 hashes, 1,433 next links and
+3,000 candidate keys excluding rebuilds.
+
+With the [same PC sampling window](#native-field-reads-in-release-machine-code),
+Lua spends 1,379/3,774 samples in `luaH_getint` for the full workload,
+1,489/3,760 for reads and 2,835/3,755 for stride 31 reads. The earlier
+Kagari full run has 10.2% in interpreter drive and 7.2% in
+`invoke_callback`, with the latter at 11.3% for contains hits and 7.4%
+for misses. Exclusive shares omit callees and code inlined elsewhere.
+Use controlled substitutions to estimate the scope of changes.
+
+#### Isolated substitutions and next work
+
+Use three arms in one Release executable, all six orders three times,
+fresh prefill per arm, rotating cases, same warmup and timing protocol.
+A uses the current path. B passes one or two scalars on the stack
+directly to `reenter_scoped` for the actual selected bodies, keeping call
+and stack admission, guards, table and result handling. Q keeps B writes.
+For reads Q validates arguments, receiver and layouts, runs the selected
+Hash and reads the table fields under one checked loan without generic
+callback scopes. Only copied scalars survive the loan. The selected Eq
+still runs after release. Get still builds and checks a real Option.
+
+| Workload, µs | A | B | Q | Paired A/Q |
+| --- | ---: | ---: | ---: | ---: |
+| Full | 1213.9 | 987.8 | 803.1 | 1.51× |
+| Get, match and sum | 292.3 | 231.8 | 131.4 | 2.23× |
+| Contains hit | 228.6 | 169.8 | 95.5 | 2.40× |
+| Contains miss | 179.6 | 141.0 | 76.0 | 2.37× |
+| Build | 339.5 | 300.5 | 296.8 | — |
+| Overwrite | 265.3 | 205.9 | 206.2 | — |
+
+B won 17/18 full blocks. Q won all 18 against A for full and get,
+including noisy blocks. At strides 1, 3 and 31, paired full A/Q ranged
+from 1.49× to 1.52×. Q combines several changes. It copies a tentative
+value before Eq and assumes valid payloads, exact pure scalar witnesses,
+no distinct full-hash collisions and successful callbacks. It cannot
+establish production trap order, alias safety or recovery. Do not ship it.
+
+A separate exploratory run rotating and reversing ten arms over 20
+blocks measured 1,200.7 µs full and 294.3 µs get for the ordinary path,
+985.1 and 232.9 with B. Even combining a short read, bypassed protocol
+admission, simplified writes and identity hashing gave 537.3 and 79.1.
+That changes semantics and distribution. It gives no safe speedup target
+or bound on future designs.
+
+**Storage control.** In native Rust opt-level 3 on the same CPU use nine
+fresh processes, three warmups, eleven samples of 64 calls each, checked
+sums and `black_box`. For 1,000 reads on the prefilled keys, safe dense
+slices reproducing the head/next/cached hash scan take 14.16 µs.
+[hashbrown 0.17.1](https://github.com/rust-lang/hashbrown/blob/v0.17.1/src/raw.rs#L2007-L2045)
+takes 11.81 µs with the same slice of one tagged i32 part and
+`DefaultHasher`. Hashing alone takes 10.94 µs. Raw i32 with the same
+hasher takes 4.94 µs in hashbrown. Neither table pays VM, GC or provider
+costs. These controls cannot price a production table swap. A short
+hashbrown tag match would still need full-hash validation before any
+observable Eq. [OpenJDK 17.0.7 HashMap](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/java.base/share/classes/java/util/HashMap.java#L565-L585)
+checks cached hashes first. Its identity shortcut and tree ordering do
+not establish Kagari callback semantics.
+
+**Implementation priorities.**
+
+1. Let the image own the existing proof and Runtime consume it before
+   generic staging for an eligible selected body. Keep ordinary reload
+   selection, retained targets, observation checks, cancellation, stack
+   limits and [sticky callback failures](spec/value-semantics.md#callback-failure-boundary).
+   Fall back before effects. Never skip a user Hash or Eq based on key
+   type alone.
+2. Let Runtime prepare checked field access once per short loan. Keep
+   bucket selection, collision order and results in Std. Preserve owner,
+   layout, generation, prefix and bounds checks. No references cross
+   reentry. Admit Eq only when due, preserve value access and trap order,
+   and retain the general path for observable callbacks. Verify collisions,
+   aliases, GC, depth exhaustion, cancellation, reload and scoped borrows
+   including Miri before repeating the matched runs and disassembly.
+3. Measure writes and Option materialization again. Preserve early edit
+   admission, growth and commit order under the
+   [collection contract](spec/collection-access.md). Keep get and insert
+   independently observable. Defer table replacement, hash changes and
+   compiler work on nonescaping results until the remaining costs justify
+   them. No evidence here warrants an unchecked provider API or a Map
+   opcode in the interpreter.
+
+#### P0 and P1 implementation
+
+P0 consumes the active image's exact scalar proof before generic argument
+staging. Only selected, eligible script bodies use the fixed scalar
+arguments. Named, observed and native routes retain general reentry.
+P1 adds [guarded prefix search](architecture/runtime.md) to the generic
+provider interface. Std supplies the two selected callback positions,
+candidate traversal and projected fields. There is no VM notion of a
+bucket or a Map. For `get(7)` on i32 keys, Runtime verifies both operations
+and the query before invoking either. It executes Hash, scans, admits Eq
+for each candidate in order and only then reads a matching value. A
+single checked heap loan excludes mutation throughout. Stack admission
+may grow Scratch independently. The unchanged rooted receiver holds
+references until publication. General callbacks instead run under a
+probe guard with the heap loan released. This preserves observable effects
+without repeating a callback on fallback. The field reader also borrows
+its checked view. Hashing, storage layout, edit admission, commit and
+Option representation are unchanged.
+
+**Production comparison.** Use the matched interpreter driver and machine
+above. Compare frozen `bc5f75928`, the intermediate P0 build and the final
+P0 + P1 build in all six process orders. Each fresh process alternates
+Kagari and Lua over nine blocks with three warmups and eleven timed calls.
+Take medians over samples, then blocks, then processes. Ratios pair the
+old and final Kagari processes in each order. All six pairs improved on
+each Map case. The intermediate binary predates the split of stack
+admission from heap access. Its timings illustrate the stages and cannot
+price individual instructions.
+
+| Workload, µs | Before | P0 | P0 + P1 | Before / final | Lua with final |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full | 1190.8 | 1051.8 | 830.0 | 1.44× | 70.0 |
+| Get, match and sum | 292.8 | 254.6 | 185.5 | 1.57× | 15.7 |
+| Contains hit | 232.3 | 191.4 | 132.8 | 1.74× | 14.8 |
+| Contains miss | 180.4 | 160.1 | 117.9 | 1.53× | 14.8 |
+| Build | 328.9 | 307.8 | 265.5 | 1.24× | 35.3 |
+| Overwrite | 259.7 | 220.0 | 170.0 | 1.53× | 12.8 |
+| Arithmetic | 16.0 | 16.0 | 16.1 | 0.99× | 8.6 |
+
+Lua itself moved from 63.45 to 69.95 µs for full and from 13.15 to
+15.7 µs for reads across linked drivers. The final paired full ratio
+is 11.85× against its own Lua, or roughly 13.1× using the original
+Lua median. Compare Kagari times directly to measure improvement.
+
+With strides 1, 3 and 31 the full paired speedups were 1.45×, 1.45×
+and 1.44× respectively. The same distribution sensitivity remains on
+the Lua side.
+
+**Original benchmark and controls.** Repeat the
+[seven-pair pilot](#native-provider-boundary-review) on the frozen and
+final binaries with `--interpreter-only --workload=maps`. The stock
+workload fell from 1,211.1 to 821.8 µs (1.468× paired, range 1.440–1.507,
+7/7 faster). Lua medians were 75.1 and 72.7 µs. The within-binary
+Kagari/Lua ratios were 16.17× and 11.41×. The separate stock arrays
+control took 369.5 and 361.5 µs. In the Native pilot, JSON stringify
+fell from 80.3 to 77.6 µs (7/7), parse from 243.6 to 236.2 µs (6/7)
+and Vec sort from 349.6 to 339.9 µs (7/7). Source compilation took
+342 and 343 ms and verification/linking 57 ms in both. These comparisons
+do not isolate the effect of the borrowed view.
+
+The nine-pair mixed collection controls showed weaker results outside
+search. Vec optional get took 106.7 and 101.1 µs (7/9 faster), but Vec
+subscript rose from 37.6 to 39.8 µs and array read from 19.9 to 21.7 µs.
+Map length rose from 30.9 to 32.9 µs per 1,000 calls. A separate
+20,000-call length loop summing 1,000 each time confirmed 31.8 to
+33.1 ns per Map call (9/9 slower). Vec length was mixed at 32.1 and
+33.1 ns (4/9 faster). These paths bypass predicate search. The compiled
+length adapters shared the same 474 bytes outside seven address operands
+in a 502-byte body in both length binaries. The Map and Vec copies
+cannot be distinguished by those bytes alone. Check dispatch, callees
+and code layout before attributing the regression to any one change.
+
+**Machine code and limits.** In the final MSVC driver, match linker map
+starts with `llvm-objdump -d --x86-asm-syntax=intel`. The one-output
+specialization of `search_prefix` calls the borrowed path at +0x3b7.
+The guarded fallback still has a separate `Scope::new` at +0x563.
+The borrowed read calls `ScalarEntry::call` for preparation, then the
+candidate scan calls it for equality. The scalar entrance checks depth,
+calls `remaining_stack` at +0x39 and `Scratch::reserve` at +0x162.
+It retains a comparison and `sete` for Eq. The separate `invoke_selected`
+branches to the general callback or the scalar entrance, with no
+`invoke_callback` on the proven route. These offsets describe this
+binary only.
+
+The earlier 131.4 µs experimental read depended on weaker preconditions,
+an earlier projection and a shorter outer Native path. Production retains
+generic invocation, scoped receiver binding, checked projection after
+equality, root publication and real Option allocation. The [follow-up profile](#where-the-remaining-map-time-goes)
+separates these costs as far as the compiled call stacks permit.
+
+**Local validation.** With cancellation enabled, 15 Runtime unit tests
+covered admission, different verified operands, reentry, GC, storage and
+guard cleanup. Ten Std hash tests covered source-free execution, collision
+order, failures, quotas, aliases and reload. Two external provider tests
+and three actual JIT tests covered publication, callbacks and cancellation.
+Seven strict-provenance Miri tests on `x86_64-unknown-linux-gnu` sampled
+scoped values, rebuild, guards and projection. Strengthened the existing
+rebuild case to reject a candidate with no output row before accepting a
+valid reference, and fail an invalid second field without publishing roots.
+Miri exercises the loan and projection, not the complete benchmark.
+Structure, formatting, workspace all-target Clippy with warnings denied,
+document links and diff checks passed. The full workspace tests and
+exhaustive feature and platform matrices remain CI work.
+
+#### Where the remaining Map time goes
+
+**Attribution.** Use the same unmodified Release executable, machine,
+features, single CPU and warm cache as the [stock comparison](#p0-and-p1-implementation).
+Run `kagari-lua-benchmark --interpreter-only --profile=maps`. The profile
+window excludes compilation, linking and opcode observation. Adapt the
+[Windows sampler](../scripts/profile_lua_comparison.py) to unwind the
+benchmark thread with DbgHelp `StackWalk64` at each sample. Use the same
+0.28–0.62 ms jitter, independent seeds and three 10-second windows after
+three warmups. Match the current PC and caller return addresses minus
+one to PE unwind ranges, verified symbols and matching Release COFF
+sections as [above](#native-field-reads-in-release-machine-code).
+
+There were 15,698 stack samples (5,331, 5,117 and 5,250) with no sampling
+errors. Assign each sample once to its most specific identified region.
+Keep unresolved leaves with their identified callers (5.4% of leaves
+unresolved). Scale the shares by the separate unsampled 821.8 µs median.
+Stack walking pauses the thread. The sampled run's elapsed time is
+unsuitable for throughput. An independent PC-only pass of 11,867 samples
+gave 15.4% exclusive in the interpreter loop and 5.5% in
+`call_linked_native`, close to 14.8% and 5.8% with unwinding.
+
+| Disjoint region | Share of Kagari | Approx. µs per full run |
+| --- | ---: | ---: |
+| Interpreter and effects outside Native | 18.3% | 150 |
+| Native entry and exit excluding provider and materialization | 9.8% | 80 |
+| Materializing and checking results including Option | 5.4% | 45 |
+| Provider work outside search and commit, including edit admission | 10.9% | 90 |
+| Search setup, checked loan, candidate handling and projection excluding protocols and scan | 19.2% | 158 |
+| Scalar protocol calls including hash computation | 11.3% | 93 |
+| Std bucket and chain scan including typed lane reads | 9.6% | 79 |
+| Insertion and overwrite commit including growth | 15.3% | 126 |
+| Other | 0.2% | 1 |
+
+Numbers are rounded and describe Kagari time, not the difference from
+Lua. Inlining and code layout limit attribution. The 81.5% under
+`Execution::call_native` includes the provider and its callees. Only
+9.8% remains there after separating provider work and result handling.
+The 40.1% under [search](../crates/kagari-runtime/src/vm/native/generic/lanes/search.rs)
+splits into preparation and selection (19.2%), scalar protocols (11.3%)
+and scan (9.6%). Within those regions, `scalar_search` took 2.8% of
+all samples, `hashing::single` 4.6% and typed scalar reads under scan
+6.0%. Each exact operation still pays logical call admission. Equality
+including admission took 2.8%. The scalar leaf avoids nested execution.
+
+Within commit, growth and rebuilding took 6.8% of all samples and indexed
+row push 6.7%, including 3.7% checking row inputs. Early edit admission
+took another 2.5% in the provider. A separate overwrite-only stack sample
+(1,926 PCs) put just 5.6% in commit and 46.5% in search. Optimizing the
+final store alone cannot address the main overwrite cost.
+
+**Phase controls.** In a separately linked typed driver using the same
+Release libraries, run the original three loops as separate functions
+on one published table in order, then run the intact benchmark. Use
+seven fresh processes with five alternating engine blocks, three warmups
+and eleven timed calls per case. Take successive medians. Check the
+1,000-element size after build and update and 47,995 after summation.
+Extra size returns and the shared binding differ from locals in the
+intact loop. This driver has its own Lua baseline.
+
+| Phase, µs | Kagari | Lua 5.4.9 | Difference |
+| --- | ---: | ---: | ---: |
+| Insert 1,000 fresh keys | 267.8 | 33.8 | 234.0 |
+| Read, increment and overwrite 1,000 values | 368.9 | 17.3 | 351.6 |
+| Read and sum the updated values | 191.3 | 13.1 | 178.2 |
+| Intact control | 833.8 | 64.0 | 769.8 |
+
+The middle loop accounts for about 46% of the sum of the three phase
+differences. One key calculation feeds two independent searches. Each
+enters [generic Native](../crates/kagari-runtime/src/vm/native/generic.rs),
+binds storage, selects eligible operations, hashes and compares. The
+first returns a real Option to the interpreter. The second checks write
+access before probing and commits after the successful comparison.
+Lua also looks up the key twice. Its integer table instructions operate
+on VM values directly, with 999 of 1,000 keys at the first hash node.
+
+Repeating the fill after `clear` at retained capacity cost 213.6 µs
+against 267.8 µs fresh. The paired median difference of 54.2 µs agrees
+in scale with the growth samples, though clearing and publication differ.
+On a restored table (sum 46,995), contains took 136.2 µs, get with
+`Some(_)` mapped to one took 172.5 µs and extracting and summing the
+values took 191.3 µs. The paired differences of 35.7 and 20.2 µs include
+projection, control flow and consumption. The Option allocator alone
+accounts for about 2.3% of full samples. These controls are overlapping
+comparisons, not additive savings.
+
+**Next decision.** Measure how much query preparation the linked Native
+call can own for the lifetime of the selected image, and how much
+receiver and argument validation can be reused within one invocation.
+Keep caller-specific observations, scopes, guards, bounds, admission and
+mutation order dynamic. Measure growth and push separately from overwrites.
+Neither the profile nor the phase controls justify reusing a probe across
+ordinary calls or skipping a user protocol.
+
+#### Lua table instructions and Native calls
+
+The [stock Lua workload](../benchmarks/lua-comparison/workloads/maps.lua)
+uses an ordinary Lua 5.4.9 table without a metatable. The opcode trace
+has 2,000 [GETTABLE and 2,000 SETTABLE](https://www.lua.org/source/5.4/lopcodes.h.html#OP_GETTABLE)
+and no per-operation CALL. The [integer fast path](https://www.lua.org/source/5.4/lvm.h.html#luaV_fastgeti)
+accesses the array or calls the VM's internal table helper. A helper
+compiled from C does not imply a [Lua C function call](https://www.lua.org/source/5.4/ldo.c.html#precallC).
+Kagari uses 4,001 Native calls including construction. The 11.41×
+[stock result](#p0-and-p1-implementation) measures the cost of the
+idiomatic programs. It cannot measure the relative price of their Native
+interfaces.
+
+**Same-driver controls.** Use the same post-P1 Release libraries and
+[typed interpreter inputs](#matched-inputs-and-timings) as above. Run
+six arms in one executable on CPU 2, with one Lua state per Lua arm.
+Keep the loops, nil checks, keys and values identical. Bind callable
+pairs to locals outside the loop. Replace every indexed read with
+`get(values, key)` and every write with `put(values, key, value)`.
+Discard the returned table. The controls use the following bindings.
+
+- Lua base [rawget and rawset](https://www.lua.org/source/5.4/lbaselib.c.html#luaB_rawget)
+  are registered C functions. Bypassing metamethods here preserves the
+  behavior of these plain tables.
+- Register Rust `lua_CFunction` callbacks with `create_c_function`. Check
+  table and integer arguments, call `lua_geti` or `lua_seti` and return
+  the value or table. These still use Lua's built-in storage.
+- Register safe mlua 0.12.2 `create_function` callbacks using `Table`,
+  i32 arguments, `get::<Option<i32>>` and `set`. Separately replace
+  construction with `create_any_userdata` holding a Rust
+  `std::collections::HashMap<i32, i32>` and use checked shared and
+  mutable borrows per callback. The latter changes storage and hashing.
+  Its backing allocations are outside Lua's managed storage accounting.
+
+A separate call-hook pass counted zero C calls for direct indexing,
+4,000 per table-wrapper run and 4,001 for userdata including construction.
+Disable hooks for timing. Use 12 fresh processes, six rotating blocks
+per process, reversing arm order on alternate processes and rotating
+cases. Take successive medians of 11 timed calls after three warmups,
+blocks and processes. Verify 47,995 for full, 46,995 for reads and
+recheck contents after fill and overwrite. The first four arms share
+Lua table semantics for these keys. All times are µs per invocation.
+
+| Route | Full | Get and sum | Fresh fill | Overwrite | Paired Kagari / route, full |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lua table instructions | 64.70 | 12.97 | 34.25 | 11.65 | 13.49× |
+| Lua rawget / rawset | 142.27 | 33.10 | 51.42 | 33.65 | 6.14× |
+| Lua checked C API functions | 144.75 | 33.12 | 53.45 | 33.15 | 6.02× |
+| Lua safe mlua functions on table | 397.70 | 94.25 | 119.95 | 99.83 | 2.19× |
+| Lua safe mlua functions on Rust userdata | 387.45 | 91.78 | 114.58 | 97.35 | 2.25× |
+| Kagari Std HashMap | 872.85 | 192.82 | 281.25 | 189.53 | 1.00× |
+
+A separate five-arm link without userdata gave 11.85×, 5.91×, 5.80×
+and 2.02× respectively over ten processes. Keep ratios within a link.
+Changing Lua's access path adds about 19–20 ns per operation for the
+C API controls and 83 ns for the safe table binding in the six-arm run.
+These differences include call preparation, conversions and API access.
+The safe paths compare different rooting, error, quota, hash, result and
+reload contracts. None of these ratios isolates an ABI cost. Track the
+idiomatic and callback comparisons independently.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:

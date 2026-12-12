@@ -200,51 +200,38 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'_, '_>,
         key: &GenericValue<'_>,
     ) -> Result<Probe, NativeFault> {
-        cx.with_probe(&self.owner, |probe| {
-            let hash_value = probe.invoke_selected(HASH_CALLBACK, &[key])?;
-            let hash = probe.read_scalar(&hash_value)?;
-            let mut visited = 0;
-            // The probe already owns a temporary root suffix. Its first candidate
-            // stays live there until the guard drops. Only a full-hash collision
-            // needs another attempt, with a fresh suffix to bound reference roots.
-            let mut step = self.find(probe, key, hash, None, &mut visited)?;
-            let result = loop {
-                match step {
-                    ControlFlow::Break(result) => break result,
-                    ControlFlow::Continue(rejected) => {
-                        step = probe.with_temp_scope(|candidate| {
-                            self.find(candidate, key, hash, Some(rejected), &mut visited)
-                        })?;
-                    }
-                }
-            };
-            probe.check_cancel()?;
-            Ok(result)
+        Ok(match self.search(cx, key, [])? {
+            ControlFlow::Break(entry) => Probe::Vacant(entry),
+            ControlFlow::Continue((hit, [])) => Probe::Hit(hit),
         })
     }
 
-    fn find(
+    pub(super) fn lookup<'scope>(
         &self,
-        cx: &mut GenericCtx<'_, '_>,
+        cx: &mut GenericCtx<'scope, '_>,
         key: &GenericValue<'_>,
-        hash: i64,
-        after: Option<Hit>,
-        visited: &mut usize,
-    ) -> Result<ControlFlow<Probe, Hit>, NativeFault> {
-        let selection =
-            cx.scan_prefix(&self.owner, KEY, |lanes| scan(lanes, hash, after, visited))?;
-        let (stored, hit) = match selection {
-            ControlFlow::Break(entry) => return Ok(ControlFlow::Break(Probe::Vacant(entry))),
-            ControlFlow::Continue(pair) => pair,
-        };
-        // The read loan ends before equality. An unequal key resumes at its outgoing link.
-        let key = cx.reborrow(key)?;
-        let equal = cx.invoke_selected(EQ_CALLBACK, &[&key, &stored])?;
-        Ok(if cx.read_scalar::<bool>(&equal)? {
-            ControlFlow::Break(Probe::Hit(hit))
-        } else {
-            ControlFlow::Continue(hit)
+    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        Ok(match self.search(cx, key, [VALUE])? {
+            ControlFlow::Break(_) => None,
+            ControlFlow::Continue((_, [value])) => Some(value),
         })
+    }
+
+    fn search<'scope, const N: usize>(
+        &self,
+        cx: &mut GenericCtx<'scope, '_>,
+        key: &GenericValue<'_>,
+        fields: [usize; N],
+    ) -> Result<ControlFlow<Vacancy, (Hit, [GenericValue<'scope>; N])>, NativeFault> {
+        let mut visited = 0;
+        cx.search_prefix(
+            &self.owner,
+            key,
+            (HASH_CALLBACK, EQ_CALLBACK),
+            KEY,
+            fields,
+            |lanes, hash, after| scan(lanes, hash, after, &mut visited),
+        )
     }
 
     fn append_row<const N: usize>(

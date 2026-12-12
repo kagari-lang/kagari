@@ -2154,7 +2154,13 @@ cover the shared safe borrow for Std and external providers, consolidated
 dispatch, collision scopes and the experiment with trusted field access.
 The [machine-code comparison](stdlib-expansion-plan.md#native-field-reads-in-release-machine-code)
 supports borrowing the checked field view for Vec get and JSON serialization.
-Production verification and Map protocol cost analysis remain open.
+The [Map implementation](stdlib-expansion-plan.md#p0-and-p1-implementation)
+uses exact protocol proofs before argument staging and a short checked
+read for eligible searches. The [remaining cost profile](stdlib-expansion-plan.md#where-the-remaining-map-time-goes)
+prioritizes repeated query preparation across reads and writes, then
+growth and row insertion separately from overwrite. Investigate
+the length-loop regression separately from predicate search, with Vec
+and array reads as dispatch controls.
 
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation

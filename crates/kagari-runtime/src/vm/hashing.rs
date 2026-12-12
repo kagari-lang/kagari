@@ -4,6 +4,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::hashing::HashInput;
 use kagari_exec::abi::representation::{ValueType, builtin_representation};
 use kagari_types::scalar::BuiltinType;
@@ -13,24 +14,31 @@ use crate::{
     heap::GcSlot,
 };
 
-use super::{CallFrame, Execution, Fault};
+use super::{CallFrame, Execution, Fault, check_execution_cancel};
+
+pub(super) fn hash_scalar(
+    cancel: &CancellationToken,
+    ty: BuiltinType,
+    bits: u64,
+) -> Result<u64, Fault> {
+    checked_hash(cancel, || {
+        let part =
+            Part::scalar(builtin_representation(ty), bits).ok_or(Fault::InvalidAggregateLayout)?;
+        Ok(single(part))
+    })
+}
+
+fn checked_hash(
+    cancel: &CancellationToken,
+    compute: impl FnOnce() -> Result<u64, Fault>,
+) -> Result<u64, Fault> {
+    check_execution_cancel(cancel)?;
+    let hash = compute()?;
+    check_execution_cancel(cancel)?;
+    Ok(hash)
+}
 
 impl Execution<'_> {
-    pub(super) fn hash_scalar(&self, ty: BuiltinType, bits: u64) -> Result<u64, Fault> {
-        self.checked_hash(|| {
-            let part = Part::scalar(builtin_representation(ty), bits)
-                .ok_or(Fault::InvalidAggregateLayout)?;
-            Ok(single(part))
-        })
-    }
-
-    fn checked_hash(&self, compute: impl FnOnce() -> Result<u64, Fault>) -> Result<u64, Fault> {
-        self.check_cancel()?;
-        let hash = compute()?;
-        self.check_cancel()?;
-        Ok(hash)
-    }
-
     pub(super) fn hash_value(
         &mut self,
         frame: CallFrame,
@@ -41,15 +49,15 @@ impl Execution<'_> {
         let hash = match input {
             HashInput::Scalar(ty) => {
                 let bits = self.scratch.scalars[frame.scalar_base as usize + source as usize];
-                self.hash_scalar(ty, bits)?
+                hash_scalar(self.cancel, ty, bits)?
             }
-            HashInput::String => self.checked_hash(|| {
+            HashInput::String => checked_hash(self.cancel, || {
                 let text = self.scratch.refs[frame.ref_base as usize + source as usize];
                 // SAFETY: the verified String local stays rooted and this operation does not collect.
                 let text = unsafe { self.heap.string(text) }?;
                 Ok(single(Part::Str(Cow::Borrowed(text))))
             })?,
-            HashInput::Tuple => self.checked_hash(|| {
+            HashInput::Tuple => checked_hash(self.cancel, || {
                 let tuple = self.scratch.refs[frame.ref_base as usize + source as usize];
                 self.hash_tuple(tuple, self.body(frame).hash_plan(source))
             })?,

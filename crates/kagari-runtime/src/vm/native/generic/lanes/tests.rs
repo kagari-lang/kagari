@@ -18,7 +18,7 @@ use crate::{
     },
     heap::{
         GcError, GcHeap, GcSlot,
-        storage::native::lanes::{LaneKind, LaneLayout, LaneValue},
+        storage::native::lanes::{LaneEntry, LaneKind, LaneLayout, LaneValue},
     },
     native::{
         binding::{
@@ -282,6 +282,33 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                         assert_eq!(lanes.scalar::<u32>(rebuilt, last)?, 7);
                         Ok(ControlFlow::<(), _>::Continue((0, last)))
                     })?;
+                        // The rejected index has no reference row. Only the
+                        // accepted candidate may project a reference.
+                        let result = lanes.select_fields(
+                            rebuilt,
+                            [row],
+                            |after| {
+                                Ok(match after {
+                                    None => ControlFlow::Continue((last, last)),
+                                    Some(index) if index == last => ControlFlow::Continue((0, 0)),
+                                    Some(_) => ControlFlow::Break(()),
+                                })
+                            },
+                            |bits| Ok(bits == 0),
+                        )?;
+                        assert!(matches!(
+                            result,
+                            ControlFlow::Continue((0, [LaneEntry::Ref(_)]))
+                        ));
+                        assert!(matches!(
+                            lanes.select_fields(
+                                rebuilt,
+                                [row, usize::MAX],
+                                |_| Ok(ControlFlow::<(), _>::Continue((0, ()))),
+                                |_| Ok(true),
+                            ),
+                            Err(NativeFault::Heap(GcError::InvalidIndex))
+                        ));
                     let ControlFlow::Continue((value, last)) = scan else {
                         panic!("expected a selected reference")
                     };

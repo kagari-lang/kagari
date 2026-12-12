@@ -11,6 +11,7 @@ use crate::{
         GcError, GcSlot,
         storage::native::lanes::{
             LaneEntry, LaneError, LaneGuardMode, LaneKind, LaneLayout, LaneValue, LaneViews,
+            Prefix,
             resize::{RebuildLanes, ResizeTarget},
         },
     },
@@ -32,6 +33,7 @@ use super::{
 
 mod dense;
 mod ring;
+mod search;
 
 /// A checked payload layout and a rooted owner, without a live heap loan.
 /// Positions are local to this storage. Each operation checks its lane shape,
@@ -62,43 +64,39 @@ struct Owner<'a> {
 /// Read-only prefix lanes of one rooted owner during a non-reentrant scan.
 /// Only scalar data can be copied out while the heap is borrowed.
 pub struct LaneScan<'a> {
-    views: LaneViews<'a>,
+    views: &'a LaneViews<'a>,
     storage: &'a PreparedStorage,
     cancel: &'a CancellationToken,
 }
 
 impl LaneScan<'_> {
-    fn check_prefix(&self, lane: usize) -> Result<(), NativeFault> {
-        let kind = self.views.kind(lane)?;
+    #[inline]
+    fn prefix(&self, lane: usize) -> Result<Prefix<'_>, NativeFault> {
+        let prefix = self.views.prefix(lane)?;
+        let kind = prefix.kind();
         if self.storage.layouts.get(lane) != Some(&LaneLayout::Prefix(kind)) {
             return Err(LaneError::InvalidValue.into());
         }
-        Ok(())
+        Ok(prefix)
     }
 
     /// Number of initialized values in the prefix.
     pub fn len(&self, lane: usize) -> Result<usize, NativeFault> {
-        self.check_prefix(lane)?;
-        Ok(self.views.len(lane)?)
+        Ok(self.prefix(lane)?.len())
     }
 
     /// Number of values this prefix can hold without growth.
     pub fn capacity(&self, lane: usize) -> Result<usize, NativeFault> {
-        self.check_prefix(lane)?;
-        Ok(self.views.capacity(lane)?)
+        Ok(self.prefix(lane)?.capacity())
     }
 
     /// Decode an initialized scalar of the exact declared type.
     pub fn scalar<S: Scalar>(&self, lane: usize, index: usize) -> Result<S, NativeFault> {
-        self.check_prefix(lane)?;
+        let prefix = self.prefix(lane)?;
         if !matches!(self.storage.lanes[lane].kind(), TyKind::Builtin(b) if *b == S::TYPE) {
             return Err(type_mismatch());
         }
-        let bits = match self
-            .views
-            .lookup(lane, index)?
-            .ok_or(GcError::InvalidIndex)?
-        {
+        let bits = match prefix.lookup(index).ok_or(GcError::InvalidIndex)? {
             LaneEntry::Unit => 0,
             LaneEntry::Scalar(bits) => bits,
             LaneEntry::Ref(_) => return Err(type_mismatch()),
@@ -299,6 +297,11 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<Option<[GenericValue<'scope>; N]>, NativeFault> {
         let owner = self.owner(owner)?;
         let lanes = fields.map(|(lane, _)| lane);
+        if N == 0 {
+            return self
+                .publish_fields(owner, lanes, [LaneEntry::Unit; N])
+                .map(Some);
+        }
         let entries = self.read_fields::<T, _, N>(owner, lanes, ring, |views| {
             let mut entries = [LaneEntry::Unit; N];
             for (entry, (lane, row)) in entries.iter_mut().zip(fields) {
@@ -327,7 +330,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         owner: Owner<'_>,
         lanes: [usize; N],
         ring: bool,
-        read: impl FnOnce(LaneViews<'_>) -> Result<R, NativeFault>,
+        read: impl FnOnce(&LaneViews<'_>) -> Result<R, NativeFault>,
     ) -> Result<R, NativeFault> {
         let mut kinds = [LaneKind::Unit; N];
         for (kind, lane) in kinds.iter_mut().zip(lanes) {
@@ -344,7 +347,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                     return Err(LaneError::InvalidValue.into());
                 }
             }
-            read(views)
+            read(&views)
         })
     }
 

@@ -656,6 +656,36 @@ struct Execution<'a> {
     before_instruction: Option<&'a mut InstructionObserver<'a>>,
 }
 
+impl Scratch {
+    /// Admit the logical frame before publishing its banks or evaluating a
+    /// non-reentrant scalar leaf. Both paths reserve the same stack capacity.
+    fn reserve_entry(
+        &mut self,
+        limits: Limits,
+        index: BodyIndex,
+        body: &PreparedFunc,
+        retain: bool,
+        arity: usize,
+    ) -> Result<(CallFrame, [usize; 2]), Fault> {
+        if body.signature.params.len() != arity
+            || arity != body.ref_param_count + body.scalar_param_count
+        {
+            return Err(Fault::InvalidEntry);
+        }
+        let [rbase, sbase] = [self.refs.len(), self.scalars.len()];
+        let frame = CallFrame::new(
+            index,
+            body.entry_pc,
+            self.image_index(retain)?,
+            [rbase, sbase],
+            ReturnTo::Caller(ResultSlot::Unit),
+        )?;
+        let [refs, scalars] = frame.bank_ends(body)?;
+        self.reserve(refs, scalars, retain, limits)?;
+        Ok((frame, [refs, scalars]))
+    }
+}
+
 impl<'a> Execution<'a> {
     fn run(
         &mut self,
@@ -684,33 +714,6 @@ impl<'a> Execution<'a> {
         self.enter_body(index, None, None, EntryArguments::Ingress(arguments))
     }
 
-    /// Admit the logical frame before publishing its banks or evaluating a
-    /// non-reentrant scalar leaf. Both paths reserve the same stack capacity.
-    fn reserve_entry(
-        &mut self,
-        index: BodyIndex,
-        body: &PreparedFunc,
-        retain: bool,
-        arity: usize,
-    ) -> Result<(CallFrame, [usize; 2]), Fault> {
-        if body.signature.params.len() != arity
-            || arity != body.ref_param_count + body.scalar_param_count
-        {
-            return Err(Fault::InvalidEntry);
-        }
-        let [rbase, sbase] = [self.scratch.refs.len(), self.scratch.scalars.len()];
-        let frame = CallFrame::new(
-            index,
-            body.entry_pc,
-            self.scratch.image_index(retain)?,
-            [rbase, sbase],
-            ReturnTo::Caller(ResultSlot::Unit),
-        )?;
-        let [refs, scalars] = frame.bank_ends(body)?;
-        self.scratch.reserve(refs, scalars, retain, self.limits)?;
-        Ok((frame, [refs, scalars]))
-    }
-
     fn enter_body(
         &mut self,
         index: BodyIndex,
@@ -722,8 +725,13 @@ impl<'a> Execution<'a> {
         let image = self.image;
         let lease = retained.as_ref().unwrap_or(&image.code);
         let body = lease.body(index).ok_or(Fault::InvalidEntry)?;
-        let (frame, [refs, scalars]) =
-            self.reserve_entry(index, body, retained.is_some(), arguments.len())?;
+        let (frame, [refs, scalars]) = self.scratch.reserve_entry(
+            self.limits,
+            index,
+            body,
+            retained.is_some(),
+            arguments.len(),
+        )?;
         self.scratch.refs.resize(refs, GcSlot::NULL);
         self.scratch.scalars.resize(scalars, 0);
         let mut r = frame.ref_base as usize;

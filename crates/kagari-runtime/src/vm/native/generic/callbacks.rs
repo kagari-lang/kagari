@@ -10,10 +10,10 @@ use crate::{
         binding::{NativeFault, PreparedCallback},
         generic::PreparedCallbackSignature,
     },
-    vm::{EntryArguments, ExecutionError, Fault, Returned, reentry::ScopedReturn},
+    vm::{EntryArguments, ExecutionError, Fault, Returned, Scratch, reentry::ScopedReturn},
 };
 
-use super::{GenericCtx, GenericValue, PendingRoot, ValueData, capture};
+use super::{GenericCtx, GenericValue, PendingRoot, ValueData, capture, type_mismatch};
 
 #[derive(Clone, Copy)]
 enum Callback {
@@ -62,6 +62,36 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             .callbacks
             .get(index)
             .ok_or(Fault::InvalidCallable)?;
+        if let PreparedCallback::Script(body) = target
+            && let Some(entry) = self.execution.scalar_entry(body)
+        {
+            self.execution.check_reentry_failure()?;
+            let mut bits = [0; 2];
+            if args.len() != signature.params.len() || args.len() > bits.len() {
+                return Err(NativeFault::Failed("wrong generic Native callback arity"));
+            }
+            let bits = &mut bits[..args.len()];
+            for ((dst, arg), param) in bits.iter_mut().zip(args).zip(&signature.params) {
+                *dst = match self.checked_value(arg, param)? {
+                    LaneValue::Unit => 0,
+                    LaneValue::Scalar(value) => value,
+                    LaneValue::Ref(_) => return Err(type_mismatch()),
+                };
+            }
+            let result = entry
+                .call(
+                    self.execution.scratch,
+                    self.execution.limits,
+                    self.execution.heap.check_quarantine(),
+                    bits,
+                )
+                .map_err(|error| self.execution.scratch.callback_failure(error))?;
+            // Both proven operations produce canonical non-Unit scalars.
+            return Ok(self.mint(ValueData {
+                token: signature.result.token,
+                carrier: LaneValue::Scalar(result),
+            }));
+        }
         self.invoke_callback(Callback::Selected(target), signature, args)
     }
 
@@ -123,15 +153,9 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         };
         let reserve = signature.result.bank == SlotBank::Ref;
         let mut root = PendingRoot::new(self.execution, reserve)?;
-        let returned = target.run(&mut root, signature, args).map_err(|error| {
-            let error = Arc::new(error);
-            // Rust providers cannot turn a script trap into success by discarding it.
-            let failure = &mut root.execution.scratch.reentry_failure;
-            if failure.is_none() {
-                *failure = Some(Arc::clone(&error));
-            }
-            NativeFault::Execution(error)
-        })?;
+        let returned = target
+            .run(&mut root, signature, args)
+            .map_err(|error| root.execution.scratch.callback_failure(error))?;
         root.execution.check_reentry_failure()?;
         let data = match returned {
             ScopedReturn::Ref => {
@@ -153,6 +177,16 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         };
         drop(root);
         Ok(self.mint(data))
+    }
+}
+
+impl Scratch {
+    // A provider cannot turn a script trap into success by discarding it.
+    pub(super) fn callback_failure(&mut self, error: ExecutionError) -> NativeFault {
+        let error = Arc::new(error);
+        self.reentry_failure
+            .get_or_insert_with(|| Arc::clone(&error));
+        NativeFault::Execution(error)
     }
 }
 

@@ -218,20 +218,35 @@ access and checks bounds before retention. A length query transfers
 no element even for a reference lane. Outputs are invocation-bound.
 The VM restores the call window and checks cancellation before publication.
 
-A prefix scan lends a read view to Std for a non-reentrant part of a probe.
-Std owns bucket arithmetic, link traversal and the decision to resume.
-Runtime checks each read and makes a selected key available as a scoped
-value before equality can run. Only the probe guard spans that call.
-The first candidate uses the probe's current scope. Subsequent candidates
-use child scopes so a long collision chain cannot accumulate roots.
+A [prefix search](../../crates/kagari-runtime/src/vm/native/generic/lanes/search.rs)
+lets Std choose the candidate rows, their order and the output fields.
+For example, Map get prepares a hash once, follows bucket links and
+selects rows with matching stored hashes. Runtime evaluates the predicate
+with the query first. Only a match permits reading the output field.
 
-For a selected exact protocol, the [linker](../../crates/kagari-runtime/src/code/protocol.rs)
+For an exact protocol, the [linker](../../crates/kagari-runtime/src/code/protocol.rs)
 can prove a closed scalar hash or i32 equality from the entire verified
-two-instruction body. The proof belongs to that immutable body. It grants
-no authority over a named target or a replacement. The unobserved
-interpreter can evaluate that operation after ordinary argument, reentry,
-stack and cancellation checks without mounting a nested frame. Observed
-execution, native execution and general callbacks keep the full route.
+two-instruction body. The proof belongs to that immutable body. The
+unobserved interpreter consults the selected body before preparing
+general callback arguments. Checked scalar arguments travel on the Rust
+stack. The same logical frame reservation, depth, cancellation, quarantine
+and sticky failure rules apply. Named targets, observed execution,
+native execution and general callbacks keep the full route.
+
+When both search operations have matching proofs, one non-reentrant
+read loan covers preparation, candidate selection, exact comparisons
+and projection. The heap checks the receiver tag and access conflict.
+The loan excludes mutation, GC and arbitrary callbacks. Only the VM
+stack can grow. Each comparison is admitted when its candidate is due.
+A prefix view borrows the checked descriptor and still enforces shape,
+kind and initialized bounds. The unchanged owner protects copied
+references until Runtime publishes their roots together after the loan.
+
+Otherwise Runtime enters a probe guard before the first callback.
+Each selected candidate becomes a scoped value before equality runs.
+Only the guard spans the call. The first candidate uses the probe scope
+and further candidates use child scopes to bound the live root suffix.
+No probe caches a selected callback across invocations or reload.
 
 The heap owns exact-width packed scalar or pointer-width traced reference
 lanes alongside fixed, recursively edge-free `NativeData` metadata. Only the
@@ -329,8 +344,8 @@ index scratch and commits each completed removal.
 Elements stay in the traced owner throughout, and callback arguments get
 scoped roots. A Vec read returns a protected element or absence in one
 visit. Append tries available capacity before requesting growth. Hash tables
-keep dense typed rows and scalar bucket heads, links and stored hashes. A probe roots the candidate before invoking the selected
-comparison and never holds a payload loan across the call. A hit or
+keep dense typed rows and scalar bucket heads, links and stored hashes.
+A probe releases any payload loan before reentrant comparison. A hit or
 vacancy is consumed within the operation before further callbacks or edits.
 A paired read roots both fields together. Non-growing insert and removal
 prevalidate row fields and ordered index writes, then apply both under one

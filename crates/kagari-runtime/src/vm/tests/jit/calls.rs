@@ -316,23 +316,24 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     let linked = StagedProgram::link(verify(fixture(true)), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
+        let entry = execution.scalar_entry(exact).expect("verified exact equality");
         // The unused reference slot in the helper still consumes stack budget.
         let limits = execution.limits;
         execution.limits.bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
         assert!(matches!(
-            execution.reenter_scoped(exact, args, None),
+            entry.call(execution.scratch, execution.limits, execution.heap.check_quarantine(), &[7, 8]),
             Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
         ));
         execution.limits = limits;
         execution.scratch.reentry_depth = u8::MAX;
         assert!(matches!(
-            execution.reenter_scoped(exact, args, None),
+            entry.call(execution.scratch, execution.limits, execution.heap.check_quarantine(), &[7, 8]),
             Err(error) if matches!(error.fault, Fault::NativeStackOverflow) && error.location.is_none()
         ));
         execution.scratch.reentry_depth = 0;
         assert!(matches!(
-            execution.reenter_scoped(exact, args, None),
-            Ok(ScopedReturn::Scalar(0))
+            entry.call(execution.scratch, execution.limits, execution.heap.check_quarantine(), &[7, 8]),
+            Ok(0)
         ));
         assert_eq!(execution.scratch.reentry_depth, 0);
     });
@@ -347,6 +348,7 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     let linked = StagedProgram::link(verify(draft), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
+        assert!(execution.scalar_entry(exact).is_none());
         assert!(matches!(
             execution.reenter_scoped(exact, args, None),
             Ok(ScopedReturn::Scalar(1))

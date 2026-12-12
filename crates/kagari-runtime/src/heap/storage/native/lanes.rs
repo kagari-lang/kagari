@@ -503,6 +503,37 @@ pub(crate) struct LaneViews<'a> {
     scoped: &'a mut [GcSlot],
 }
 
+/// A checked prefix tied to this loan. Reusing it cannot observe a resize
+/// or ring conversion between the shape check and the indexed read.
+pub(crate) struct Prefix<'a>(&'a Lane);
+
+impl Prefix<'_> {
+    pub(crate) fn kind(&self) -> LaneKind {
+        self.0.kind
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.0.capacity
+    }
+
+    #[inline]
+    pub(crate) fn lookup(&self, index: usize) -> Option<LaneEntry> {
+        let lane = self.0;
+        if index >= lane.len {
+            return None;
+        }
+        Some(match lane.kind {
+            LaneKind::Unit => LaneEntry::Unit,
+            LaneKind::Ref => LaneEntry::Ref(lane.refs()[index]),
+            _ => LaneEntry::Scalar(lane.scalar(index)),
+        })
+    }
+}
+
 impl LaneViews<'_> {
     fn entries(&self) -> &[Lane] {
         match &self.access {
@@ -564,15 +595,12 @@ impl LaneViews<'_> {
     /// any copied reference has been protected.
     #[inline]
     pub(crate) fn lookup(&self, lane: usize, index: usize) -> Result<Option<LaneEntry>, LaneError> {
-        let lane = self.lane(lane)?;
-        if index >= lane.len {
-            return Ok(None);
-        }
-        Ok(Some(match lane.kind {
-            LaneKind::Unit => LaneEntry::Unit,
-            LaneKind::Ref => LaneEntry::Ref(lane.refs()[index]),
-            _ => LaneEntry::Scalar(lane.scalar(index)),
-        }))
+        Ok(self.prefix(lane)?.lookup(index))
+    }
+
+    #[inline]
+    pub(crate) fn prefix(&self, lane: usize) -> Result<Prefix<'_>, LaneError> {
+        self.lane(lane).map(Prefix)
     }
 
     pub(crate) fn get(

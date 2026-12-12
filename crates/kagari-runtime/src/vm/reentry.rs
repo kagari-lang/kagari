@@ -5,20 +5,24 @@ use std::sync::Arc;
 #[cfg(all(not(target_family = "wasm"), not(miri)))]
 use stacker::remaining_stack;
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_exec::ids::FunctionRef;
 use kagari_types::callable::Signature;
 
 use crate::{
-    code::{BodyIndex, ClosureTarget, CodeLease, NamedEntry, protocol::ScalarProtocol},
+    code::{
+        BodyIndex, ClosureTarget, CodeLease, NamedEntry, PreparedFunc, protocol::ScalarProtocol,
+    },
     heap::{GcError, GcSlot},
     native::binding::NativeFault,
 };
 
 use super::{
-    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Location, Returned,
-    RunOutcome, Value,
+    Argument, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Limits, Location,
+    Returned, RunOutcome, Scratch, Value, check_execution_cancel,
     closures::resolve_closure,
     dispatch::ReturnBoundary,
+    hashing::hash_scalar,
     statics::{abandoned_initializer, initializer_failure},
 };
 
@@ -31,7 +35,47 @@ pub(super) enum ScopedReturn {
     Ref,
 }
 
-impl Execution<'_> {
+/// An exact body from the current activation. The proof never travels with
+/// a Native binding or a stored collection across publication.
+#[derive(Clone, Copy)]
+pub(super) struct ScalarEntry<'image> {
+    index: BodyIndex,
+    body: &'image PreparedFunc,
+    operation: ScalarProtocol,
+    code: &'image CodeLease,
+    cancel: &'image CancellationToken,
+}
+
+impl ScalarEntry<'_> {
+    pub(super) fn is_predicate(self) -> bool {
+        matches!(self.operation, ScalarProtocol::EqI32)
+    }
+
+    /// Only Scratch can change during a scalar call. A checked heap read
+    /// already excludes quarantine for its entire non-collecting loan.
+    pub(super) fn call(
+        self,
+        scratch: &mut Scratch,
+        limits: Limits,
+        quarantine: Result<(), GcError>,
+        scalars: &[u64],
+    ) -> Result<u64, ExecutionError> {
+        check_execution_cancel(self.cancel)?;
+        Reentry::check(scratch)?;
+        quarantine.map_err(Fault::from)?;
+        scratch.reserve_entry(limits, self.index, self.body, false, scalars.len())?;
+        check_execution_cancel(self.cancel)
+            .and_then(|()| match self.operation {
+                ScalarProtocol::Hash(ty) => hash_scalar(self.cancel, ty, scalars[0]),
+                ScalarProtocol::EqI32 => Ok(u64::from(scalars[0] as i32 == scalars[1] as i32)),
+            })
+            .map_err(|fault| {
+                ExecutionError::at(fault, Some(Location::entry(self.code, self.index)))
+            })
+    }
+}
+
+impl<'image> Execution<'image> {
     /// Reenter through an exported typed handle resolved against this
     /// activation's image. Publication is adopted at the next outer entry.
     pub(super) fn reenter_export(
@@ -106,30 +150,23 @@ impl Execution<'_> {
         arguments: EntryArguments<'_>,
         result_slot: Option<usize>,
     ) -> Result<ScopedReturn, ExecutionError> {
-        if let ClosureTarget::Exact(index) = target
-            && let EntryArguments::Selected { refs: [], scalars } = arguments
-            && let Some(body) = self.image.code.body(index)
-            && let Some(operation) = body.scalar_protocol
-            && self.can_elide_protocol_frame()
-        {
-            // Keep call and stack admission in order. The proven operation cannot
-            // call out, collect, suspend or observe the frame, so it need not
-            // publish the banks or extend the active reentry chain.
-            self.check_cancel()?;
-            Reentry::check(self)?;
-            self.heap.check_quarantine().map_err(Fault::from)?;
-            self.reserve_entry(index, body, false, scalars.len())?;
-            let value = self.check_cancel().and_then(|()| match operation {
-                ScalarProtocol::Hash(ty) => self.hash_scalar(ty, scalars[0]),
-                ScalarProtocol::EqI32 => Ok(u64::from(scalars[0] as i32 == scalars[1] as i32)),
-            });
-            // Entry and the only fallible instruction share the first PC.
-            return value.map(ScopedReturn::Scalar).map_err(|fault| {
-                ExecutionError::at(fault, Some(Location::entry(&self.image.code, index)))
-            });
-        }
         self.reenter_selected(target, arguments, |execution, floor, origin| {
             execution.drive_scoped(floor, origin, result_slot)
+        })
+    }
+
+    pub(super) fn scalar_entry(&self, target: ClosureTarget) -> Option<ScalarEntry<'image>> {
+        let ClosureTarget::Exact(index) = target else {
+            return None;
+        };
+        let body = self.image.code.body(index)?;
+        let operation = body.scalar_protocol?;
+        self.can_elide_protocol_frame().then_some(ScalarEntry {
+            index,
+            body,
+            operation,
+            code: &self.image.code,
+            cancel: self.cancel,
         })
     }
 
@@ -316,8 +353,7 @@ struct Reentry<'run, 'vm> {
 }
 
 impl<'run, 'vm> Reentry<'run, 'vm> {
-    fn check(execution: &Execution<'_>) -> Result<(), Fault> {
-        let scratch = &execution.scratch;
+    fn check(scratch: &Scratch) -> Result<(), Fault> {
         // The VM frame budget does not account for recursively entered Rust
         // stack frames. The depth ceiling also applies on Wasm and Miri.
         if scratch.reentry_depth >= MAX_REENTRY_DEPTH || !has_rust_stack() {
@@ -327,7 +363,7 @@ impl<'run, 'vm> Reentry<'run, 'vm> {
     }
 
     fn new(execution: &'run mut Execution<'vm>) -> Result<Self, Fault> {
-        Self::check(execution)?;
+        Self::check(execution.scratch)?;
         let scratch = &mut execution.scratch;
         scratch.reentry_depth += 1;
         Ok(Self {
