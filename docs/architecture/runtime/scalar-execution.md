@@ -7,18 +7,21 @@ landings, outgoing call windows, and required origins from that encoding.
 
 Linking resolves each verified word once into a fixed-width instruction record,
 and a word PC indexes those records directly, so every location, origin, watch
-and park keeps its word-PC identity. A `RemI32Imm` site with a reducible divisor
-carries a multiplier computed at link; `-1`, `0` and `1` keep the checked
-remainder for their exact traps.
+and park keeps its word-PC identity. For a relative branch the verifier checks
+that the target is an executable start; the prepared record holds that absolute
+word PC instead of the offset. For example, a `JumpBack -5` at PC 5 dispatches
+to PC 0 directly. The wire form stays relative, and `Switch` still selects an
+offset from its table. `RemI32Imm` reads its signed divisor from
+that record and shares checked `i32` remainder with the register form. No
+per-word arithmetic side table is needed.
 
 The VM uses a frame-local scalar cursor and outlines managed allocation and
 parking. Each opcode reads only the lanes it uses from its record. Exact
 typed-local operations can share scalar slots when checked source
 semantics permit the same load/store lifetime. The emitter preserves snapshots and
 commits when an expression can observe a previous value. Counted-loop rotation
-preserves the poll and the exact checked increment and branch positions. The
-immediate remainder carries a signed divisor without suppressing checked arithmetic
-or changing its trap origin.
+preserves the exact checked increment and branch positions, including the
+optional cancellation check on a taken back-edge.
 
 An initialized integer lane contains the full 64-bit canonical carrier of
 its exact verified type. Signed values are sign-extended and unsigned

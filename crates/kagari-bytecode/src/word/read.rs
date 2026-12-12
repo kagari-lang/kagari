@@ -260,30 +260,15 @@ impl InstructionWords {
     pub fn extension(self) -> Extension {
         self.extension
     }
-
-    /// The operand payload with its encoded width resolved.
-    ///
-    /// Returns the table index of `ABx` and `Index24` forms, the immediate of
-    /// `Imm16` sign-extended to `i32`, the transfer offset of relative forms
-    /// sign-extended to `i32`, and the extension word of every other form,
-    /// which is zero when that form has none.
-    #[inline]
-    pub fn payload(self) -> u32 {
-        match self.opcode.form() {
-            Form::Index16 | Form::Index24 => self.index(),
-            Form::Imm16 => i32::from(self.lanes.signed_bx()) as u32,
-            _ if self.opcode.form().is_relative() => self.relative_offset() as u32,
-            _ => self.extension.bits(),
-        }
-    }
 }
 
 /// One instruction with its framing resolved for repeated execution.
 ///
 /// A linked body resolves each verified instruction once. `a`, `b` and `c`
-/// are the register lanes after `Wide`, `payload` is [`InstructionWords::payload`]
-/// and `len` is the word distance to the next instruction start. A lane or
-/// payload that the opcode does not use is zero. The linker can add the
+/// are the register lanes after `Wide`, and `len` is the distance to the next
+/// instruction start in words. The payload holds a table index, a sign-extended
+/// immediate, an absolute target word PC for a relative branch, or the extension
+/// bits (zero if absent). The linker can add the
 /// self-tail certificate in reserved bits of a prepared direct-call payload.
 ///
 /// ```
@@ -314,14 +299,26 @@ impl InstructionWords {
     #[inline]
     pub fn resolve(self) -> PreparedInstruction {
         let lanes = self.lanes;
+        let len = 1 + u8::from(self.wide) + u8::from(self.extended);
+        let payload = match self.opcode.form() {
+            Form::Index16 | Form::Index24 => self.index(),
+            Form::Imm16 => i32::from(lanes.signed_bx()) as u32,
+            form if form.is_relative() => {
+                // The base is the prefix PC, not the primary or next word.
+                // Verification proves the sum is in this body. Wrapping keeps
+                // framing well-defined for an isolated, unverified branch too.
+                let start = self.next_pc.wrapping_sub(usize::from(len));
+                (start as u32).wrapping_add_signed(self.relative_offset() as i32)
+            }
+            _ => self.extension.bits(),
+        };
         PreparedInstruction {
             opcode: self.opcode,
-            len: u8::try_from(1 + usize::from(self.wide) + usize::from(self.extended))
-                .expect("an instruction spans at most three words"),
+            len,
             a: lanes.a() as u16,
             b: lanes.b() as u16,
             c: lanes.c() as u16,
-            payload: self.payload(),
+            payload,
         }
     }
 }
@@ -375,10 +372,10 @@ impl PreparedInstruction {
         self.payload as i32
     }
 
-    /// The transfer offset of a relative form, with sign extension.
+    /// The target word PC of a verified relative branch, including any `Wide` prefix.
     #[inline]
-    pub fn relative_offset(self) -> i64 {
-        i64::from(self.payload as i32)
+    pub fn branch_target(self) -> usize {
+        self.payload as usize
     }
 
     /// The prepared extension payload, including any link-only call flag.

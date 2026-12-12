@@ -452,9 +452,8 @@ and cancellation and heap polls at transfers and back edges. The work is
 grouped by what it removes, not by file:
 
 - **Framing once (IE01, IE12).** Link resolves each verified word into one
-  fixed-width record, indexed by the unchanged word PC. A constant remainder
-  carries a multiplier computed at link; `-1`, `0` and `1` keep the checked
-  remainder for their exact traps.
+  fixed-width record, indexed by the unchanged word PC. IP16 supersedes the
+  original link-time remainder multiplier with direct checked remainder.
 - **Admission once per growth (IE04).** One successful admission records the
   storage it found under a byte limit. A later need inside that storage under
   the same limit commits without capacity arithmetic.
@@ -662,6 +661,91 @@ resolved both. Neither coverage nor source-line counts establish a speedup.
 Two focused Python tests cover adjacent-symbol rejection and verified, rebased
 inline counting. Structure, formatting and workspace Clippy passed locally;
 full workspace testing remains CI-only.
+
+### IP16 — Scalar loop attribution and verified operands (2026-12-12)
+
+Freeze `52cc9cf69` before any Runtime edits. Compare direct checked remainder
+(no per-word side table) and a link-prepared multiplier plus shift independently
+against that image. Then isolate reuse of verified scalar operands against the
+selected checked image. No wire/ABI change, dynamic index check removal, changed
+numeric errors, raw pointer retained across calls, or GC/reentry policy change.
+Use the seven original workloads, interpreter only, seven alternating process
+pairs with three warmups and eleven samples. Target `arithmetic` <= 0.98 and at
+least five faster pairs; guard every other execution median <= 1.05. Inspect
+`branches` and `calls` for transfer to other remainder workloads, `fibonacci`
+for unrelated dispatch changes. Separate preparation and retained layout costs.
+After the scalar-window trial missed, isolate pre-resolving fixed branch targets
+against the same checked image. Check the retained combination directly against
+`52cc9cf69` using the same gates; do not compound independent ratios.
+
+#### Decision and evidence
+
+On the IP15 Windows host (i9-12900K, Windows 11 build 26300, Rust/Cargo 1.100.0),
+use the same Release flags, default Cargo parallelism and warmed sequential
+single-thread processes as above, no affinity override. Cached builds took
+23–29 s per timing command, excluded from execution. JIT/Std linked, native
+execution and automatic cancellation off, vendored PUC Lua 5.4.9. Use
+`uv run python scripts/benchmark_lua.py --interpreter-only --freeze-baseline <exe>`
+on the comparator and replace `--freeze-baseline` with `--baseline-executable`
+on the candidate. Run `uv run python scripts/check_benchmark.py <results.json> --target arithmetic=0.98`.
+Use the same fixture bytes throughout. Values are medians of seven within-pair
+Kagari time ratios, not ratios to Lua. All checksums passed.
+
+| Isolated candidate / comparator | Arithmetic [range], faster pairs | Branches | Calls | Fibonacci | Decision |
+| --- | --- | ---: | ---: | ---: | --- |
+| Direct checked remainder / `52cc9cf69` | 0.9590 [0.9412, 0.9642], 7/7 | 0.9781 | 0.9775 | 1.0202 | Retain |
+| Multiplier + shift in unused prepared C lane / `52cc9cf69` | 0.9682 [0.9346, 0.9846], 7/7 | 0.9601 | 0.9870 | 1.0078 | Pass, not selected |
+| Unchecked integer locals / direct | 0.9866 [0.9789, 0.9954], 7/7 | 1.0007 | 0.9490 | 1.0270 | Failed arithmetic gate; removed |
+| Absolute fixed branch targets / direct | 0.9143 [0.7100, 1.2045], 6/7 | 0.9889 | 1.0031 | 0.9930 | Retain; noisy run |
+| Final direct + resolved targets / `52cc9cf69` | 0.8738 [0.7292, 0.9051], 7/7 | 0.9362 | 0.9588 | 1.0143 | Pass |
+
+- **Remove the side table.** Both remainder candidates passed independently;
+  there was no direct head-to-head win established. The simpler one shares
+  `i32_remainder` with dynamic remainder. Rust 1.100.0
+  [`checked_rem`](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/num/int_macros.rs#L1212)
+  guards zero and `MIN % -1`. Kagari distinguishes zero before that operation
+  and reports both faults at the original PC. Release `llvm-objdump` showed
+  `cdq; idiv` vs. multiply and a loaded shift without `bsr` in the alternative.
+  Removing `PreparedFunc::resolved` saves one `u32` per original word and a
+  boxed slice field per body, not a measured RSS change. Retire the differential
+  test specific to the removed algorithm; it passed on the shift trial. Keep
+  compiled negative, zero, overflow, exact carrier and origin checks.
+- **Do not widen the unsafe boundary.** In [Lua 5.4.9 `lvm.c`](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1072)
+  `RA` indexes from a frame base. Kagari's [verifier](../crates/kagari-bytecode/src/verify/structure/ops.rs#L203-L243)
+  establishes typed local indices, but entry, calls, return, parking and reentry
+  own the live scalar window. The trial borrowed the bank anew per integer ALU,
+  comparison and fused-loop access, with debug assertions for both conditions.
+  Disassembly confirmed removed bounds branches, but also a stack reload of
+  the scalar base and scaled bank address construction in all three hot handlers
+  instead of a register base. That is a plausible offset, not a cycle breakdown.
+  Fibonacci slowed in all seven pairs. Keep safe indexing. A future trial must
+  first address register pressure and window lifetime, not just delete checks.
+- **Resolve fixed branches once.** Unlike Lua's [relative numeric loop](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1792-L1808),
+  Kagari already builds per-body records. The [target proof](../crates/kagari-bytecode/src/verify/structure/control.rs#L37-L45)
+  belongs to that body. Store its absolute word PC in the same payload and
+  break the back-edge dependency on the previous PC: Release loads `r12d`
+  directly instead of sign-extending and adding the displacement. `Switch`
+  still uses table offsets. No extra table, changed wire format or unchecked
+  fetch. The unpublished Rust framing API now resolves payloads internally;
+  use `InstructionWords::relative_offset` for encoded offsets and
+  `PreparedInstruction::branch_target` for executable targets.
+
+Final `arithmetic` process medians were 394.7 → 344.9 µs per 50,000 iterations;
+`branches` was faster 7/7 and `calls` 5/7. Other final ratios: entry 0.9907,
+arrays 0.9847, maps 1.0027. Link ratios ranged 0.9205–1.0270, no general setup
+claim. The final candidate/Lua arithmetic ratio was 1.03 [0.97, 1.05]; do not
+claim Lua parity or a stable lead. The target-only comparison had substantial
+outliers; none were dropped. A separate `profile_lua_comparison.py arithmetic`
+run (cached profiling build 48.7 s, LLVM 16.0.4) found 4,182/4,189 samples in
+`drive_until_boundary`, 36.62% at the remainder call site, 12.27% at the opcode
+match and 9.41% at record fetch. These are line samples, not exclusive costs.
+The observer still counted 50,000 each of `RemI32Imm`, `AddI32` and `ForLoopI32`.
+
+Local checks passed: four Bytecode and ten Runtime cases (branch widths, prefix
+and backward bases, verification, reload, calls, numeric errors, control flow,
+tail reuse, resume and reentry); three cancellation-enabled loop cases; structure,
+formatting, workspace all-target Clippy and diff checks. This does not cover other
+CPUs, JIT/AOT timing or opt-in cancellation timing. Full test matrices remain CI-only.
 
 ## Verification and performance acceptance
 

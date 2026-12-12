@@ -68,11 +68,7 @@ use super::{
     },
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{
-        dispatch,
-        dto::schema::DtoSchemas,
-        numeric::{float_site, remainder_multiplier},
-    },
+    vm::{dispatch, dto::schema::DtoSchemas, numeric::float_site},
 };
 
 pub(super) mod aggregate;
@@ -952,10 +948,6 @@ pub(super) struct PreparedFunc {
     /// instruction repeats that instruction, so a word PC indexes directly and
     /// all word-PC identities of the wire body are unchanged.
     instructions: Box<[PreparedInstruction]>,
-    /// Link-resolved operand per word, parallel to `instructions`. Zero except
-    /// at a `RemI32Imm` site with a reducible divisor, where it is the
-    /// multiplier of [`vm::numeric::remainder_multiplier`].
-    resolved: Box<[u32]>,
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[NumericEvaluation]>,
     hash_plans: Box<[Option<HashPlan>]>,
@@ -1159,20 +1151,13 @@ impl PreparedFunc {
         // Resolve the framing of the relocated words once. The capture prefix
         // is not executed, but it keeps its records like every other word.
         let mut instructions = Vec::with_capacity(body.words.len());
-        let mut resolved = Vec::with_capacity(body.words.len());
         for instruction in facts.decoded {
             poll(cancel)?;
             let framing = InstructionWords::at(&body.words, instruction.start_pc)
                 .expect("verified compact instruction framing")
                 .resolve();
-            let operand = if framing.opcode == Opcode::RemI32Imm {
-                remainder_multiplier(framing.imm()).unwrap_or(0)
-            } else {
-                0
-            };
             let span = instruction.next_pc - instruction.start_pc;
             instructions.extend(repeat_n(framing, span));
-            resolved.extend(repeat_n(operand, span));
         }
         for candidate in facts.tail_calls {
             poll(cancel)?;
@@ -1194,7 +1179,6 @@ impl PreparedFunc {
             entry_pc: u32::try_from(entry_pc).expect("verified compact entry word PC"),
             is_async: body.is_async,
             instructions: instructions.into_boxed_slice(),
-            resolved: resolved.into_boxed_slice(),
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
@@ -1223,12 +1207,6 @@ impl PreparedFunc {
     #[inline]
     pub(super) fn record(&self, pc: usize) -> &PreparedInstruction {
         &self.instructions[pc]
-    }
-
-    /// The link-resolved operand of the instruction at `pc`.
-    #[inline]
-    pub(super) fn resolved(&self, pc: usize) -> u32 {
-        self.resolved[pc]
     }
 
     /// Number of words in the body, which is also the record table's length.

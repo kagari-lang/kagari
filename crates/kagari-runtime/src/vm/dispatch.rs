@@ -18,7 +18,7 @@ use super::{
     CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
     debug::DebugDispatch,
     futures::PendingAwait,
-    numeric::{F64_ADD_SITE, F64_MUL_SITE, i32_remainder, reduced_remainder, scalar_fault},
+    numeric::{F64_ADD_SITE, F64_MUL_SITE, i32_remainder, scalar_fault},
 };
 use crate::heap::GcSlot;
 
@@ -241,15 +241,8 @@ impl Execution<'_> {
                     }
                     Opcode::RemI32Imm => {
                         let lhs = scalars!(instruction.b()) as i32;
-                        let divisor = instruction.imm();
-                        // A reducible divisor cannot trap. The others keep the
-                        // checked remainder for their exact faults.
-                        let remainder = match body.resolved(pc) {
-                            0 => i32_remainder(lhs, divisor).map(|value| value as i32),
-                            multiplier => Ok(reduced_remainder(lhs, divisor, multiplier)),
-                        };
-                        match remainder {
-                            Ok(remainder) => scalars!(instruction.a()) = remainder as u64,
+                        match i32_remainder(lhs, instruction.imm()) {
+                            Ok(remainder) => scalars!(instruction.a()) = remainder,
                             Err(error) => return Err(self.remainder_fault(error, pc)),
                         }
                     }
@@ -275,18 +268,18 @@ impl Execution<'_> {
                         .inspect_err(|_| self.advance(pc))?;
                     }
                     Jump | JumpLong => {
-                        pc = target(pc, instruction.relative_offset());
+                        pc = instruction.branch_target();
                         continue;
                     }
                     JumpBack | JumpBackLong => {
                         poll!({ self.advance(pc) });
-                        pc = target(pc, instruction.relative_offset());
+                        pc = instruction.branch_target();
                         continue;
                     }
                     JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
                         let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
                         if (scalars!(instruction.a()) != 0) == when {
-                            pc = target(pc, instruction.relative_offset());
+                            pc = instruction.branch_target();
                             continue;
                         }
                     }
@@ -298,7 +291,7 @@ impl Execution<'_> {
                         };
                         let invert = instruction.flags_c() != 0;
                         if ((scalars!(instruction.a()) as i32) < rhs) != invert {
-                            pc = target(pc, instruction.relative_offset());
+                            pc = instruction.branch_target();
                             continue;
                         }
                     }
@@ -325,7 +318,7 @@ impl Execution<'_> {
                                 self.advance(pc);
                                 *fault_origin = FaultOrigin::ForLoopBackEdge;
                             });
-                            pc = target(pc, instruction.relative_offset());
+                            pc = instruction.branch_target();
                             continue;
                         }
                     }

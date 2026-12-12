@@ -267,7 +267,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     assert_eq!(new_body.word_count(), 5);
     let jump = new_body.instruction(0);
     assert_eq!(
-        (jump.opcode, jump.next_pc(0), jump.relative_offset()),
+        (jump.opcode, jump.next_pc(0), jump.branch_target()),
         (Opcode::JumpLong, 2, 2)
     );
     let load = new_body.instruction(2);

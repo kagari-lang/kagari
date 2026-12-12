@@ -60,17 +60,17 @@ pub(super) fn golden(requested: Opcode, actual: Opcode, operands: Operands, byte
             assert_eq!(prepared.index(), index);
         }
         Operands::Imm { imm, .. } => assert_eq!(prepared.imm(), imm),
-        Operands::Jump { offset } => {
-            assert_eq!(read.relative_offset(), offset);
-            assert_eq!(prepared.relative_offset(), offset);
-        }
-        Operands::Branch { condition, offset } => assert_eq!(
-            (read.lanes.a(), read.relative_offset()),
-            (condition, offset)
-        ),
-        Operands::CompareBranch { offset, .. }
+        Operands::Jump { offset }
+        | Operands::Branch { offset, .. }
+        | Operands::CompareBranch { offset, .. }
         | Operands::CompareBranchImm { offset, .. }
-        | Operands::ForLoop { offset, .. } => assert_eq!(prepared.relative_offset(), offset),
+        | Operands::ForLoop { offset, .. } => {
+            if let Operands::Branch { condition, .. } = operands {
+                assert_eq!(read.lanes.a(), condition);
+            }
+            assert_eq!(read.relative_offset(), offset);
+            assert_eq!(prepared.branch_target(), offset as u32 as usize);
+        }
         Operands::CallDirect { result, target, .. }
         | Operands::CallNative {
             result,
@@ -861,6 +861,10 @@ fn scan_reports_logical_starts_and_relative_bases() {
         assert_eq!(decoded.next_pc, next);
         assert_eq!(decoded.branch_offset_base(), base);
         pc = decoded.next_pc;
+    }
+    for (pc, target) in [(0, 5), (5, 0)] {
+        let prepared = InstructionWords::at(&words, pc).unwrap().resolve();
+        assert_eq!(prepared.branch_target(), target);
     }
     let branch = decode_at(&words, 0).unwrap();
     assert_eq!(branch.to_string(), "0000: JumpIfTrueLong cond=256, +5");
