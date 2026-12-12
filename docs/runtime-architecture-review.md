@@ -1495,27 +1495,14 @@ still follows every call's effects in bodies with awaits. The
 across frames in two shared banks. The measured reduction is in verification
 work and derived storage. Load timing was inconclusive.
 
-#### P0 — A cold wide constructor sets the clearing cost of every small one
+#### Resolved — A cold wide constructor affected every small construction
 
-**Disassembled; noisy timing.** In a cold `n < 0` arm return `a[0]` from an
-array literal containing 1 or 240 copies of `n`. In the hot arm create `[i]`
-and add `a[0]` for `i = 0..50,000` exclusive; check 1,249,975,000 on each of
-40 calls. Both bodies have eight scalar locals and hot `MakeArrayScalar count=1`.
-Scalar outgoing width changes from 1 to 240. Process medians 390.51 vs. 420.75 ms,
-paired ratio 1.0490 (5/7 slower, substantial outliers): **no stable timing claim**.
-
-[Bank ends](../crates/kagari-runtime/src/vm.rs#L621-L630) use maximum outgoing
-width. [Array construction](../crates/kagari-runtime/src/vm/arrays.rs#L179-L193)
-reaches [`publish_tail`](../crates/kagari-runtime/src/vm/aggregate.rs#L296-L304),
-which fills both outgoing suffixes. The additional scalar range is
-`239 × 8 × 2,000,000 = 3.824 GB` of logical writes, not measured DRAM traffic.
-[Closures](../crates/kagari-runtime/src/vm/closures.rs#L47-L60) share this path.
-
-[Logical consumption](../crates/kagari-bytecode/src/verify/flow.rs#L112-L125)
-invalidates the **whole** window. Test omitting only the scalar fill first;
-check JIT effects, watches and restoration. Clearing only consumed arguments is
-not sufficient for refs: stage an extra ref, construct an empty value and force
-GC to check that stale roots do not survive. Keep Rust storage initialized.
+[IP19](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
+removed the scalar fill from [constructor publication](../crates/kagari-runtime/src/vm/aggregate.rs).
+Changing a cold array from one to 240 elements previously added 239 scalar
+stores per one-element construction in a hot loop. The verifier still
+invalidates the entire outgoing window. A [forced collection](../crates/kagari-runtime/src/vm/tests/aggregates.rs)
+checks that even a zero-input constructor retires extra staged roots.
 
 #### P1 — Temporary scratch can repeatedly trigger unproductive full collections
 
@@ -1705,9 +1692,9 @@ This is a review recommendation, **not an activated phase**. Keep independent
 experiments separate and move accepted scope into the owning plan.
 
 1. **Remove demonstrated regressions first.** With `Never` emission,
-   frame evidence and suspension records addressed, test scalar staging cleanup.
-   Vec growth,
-   callback handoff and task cleanup are separable local changes.
+   frame evidence, suspension records and scalar staging addressed, the
+   remaining GC pressure, Vec growth, callback handoff and task cleanup
+   investigations can proceed independently.
 2. **Stabilize interpreter execution state.** If serialized, test dense PC before
    the active scalar window, since both affect register allocation. Keep checked
    fetch as control; revisit bounds only after proving all entries and restores

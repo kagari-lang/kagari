@@ -239,5 +239,8 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
         drop(execution);
         assert_eq!(before.unwrap(), after);
     }
-    invoke(&mut vm, &call, &callable, 2, 25);
+    // Without automatic cancellation the interrupted call committed its
+    // delta. A rejected call must leave the captured total at its initial value.
+    let expected = if EXECUTION_CANCELLATION { 25 } else { 27 };
+    invoke(&mut vm, &call, &callable, 2, expected);
 }

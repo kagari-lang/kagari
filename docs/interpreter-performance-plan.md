@@ -54,6 +54,9 @@ Earlier lifecycle gates are independent.
 On 2026-12-12 the user authorized [IP18](#ip18-suspension-at-await) to review
 and simplify suspension from bytecode admission through parked-chain restore.
 
+On 2026-12-12 the user authorized [IP19](#ip19-outgoing-window-consumption)
+to separate logical argument consumption from GC root retirement.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating
@@ -1046,6 +1049,100 @@ calling new implementations. Structure, formatting, workspace all-target
 Clippy and diff checks passed. Full workspace tests and exhaustive backend,
 feature and platform matrices remain CI-only. Scalar staging and earlier
 performance gates remain independent.
+
+### IP19 outgoing window consumption
+
+**Scope and decision (2026-12-12).** A single cold 240-element array literal
+makes every hot one-element construction pay for clearing 240 scalar slots.
+Keep frame sizing, initialization and error paths unchanged. Remove the scalar
+fill at [publication](../crates/kagari-runtime/src/vm/aggregate.rs) for all
+window-consuming constructors. [Verification](../crates/kagari-bytecode/src/verify/flow.rs)
+owns whole-window invalidation and exact writes. [Runtime](architecture/runtime.md#values-and-roots)
+owns the actual edges. This matches existing [call restoration](../crates/kagari-runtime/src/vm/call.rs).
+The OpenJDK 21 [interpreter frame scanner](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/runtime/frame.cpp#L876-L885)
+uses an oop map to select references in mixed storage. Kagari already separates
+banks and scans all active reference slots. Keep full reference retirement,
+including unused staged inputs. No extra liveness map or dirty range is needed.
+
+Arrays (including the intermediate array for `StrConcatN`), structs, enums,
+tuples, reporting errors, closures and cold Futures share this publication.
+[Projected JIT effects](../crates/kagari-runtime/src/vm/jit/effect.rs) delegate
+construction to the same dispatch path. No wire, ABI or verifier changes.
+
+**Acceptance.** Require a measured improvement on the cold-wide case and keep
+the narrow control within the existing 1.05 median paired execution limit.
+Frame capacity, setup data and retained storage are unchanged. Compare the same
+stripped artifacts on both sides with ordinary Release builds.
+
+**Matched interpreter measurement.** Compare `7c19fb2c8` with IP19 on Windows 11,
+i9-12900K, Rust/Cargo 1.100.0 x86_64 MSVC. Use `kg build wN.kgr -o wN.kbc` once
+per width and inspect both artifacts. In `sample(n: i32)`, return element zero
+of a literal with N copies of `n` if `n < 0`. Otherwise sum `a[0]` for a fresh
+`a = [i]` each iteration of a `while` loop over 0 through 49,999. The entry
+calls `sample` with 0 through 39, returning 1 on any sum other than 1,249,975,000
+and 0 on success. Both bodies had nine scalar locals and a hot one-element
+`MakeArrayScalar`. The wider cold arm added 239 stores per iteration in the old
+implementation, or 3.824 GB of logical writes per entry. This is a count from
+the cleared ranges, not measured memory traffic.
+
+Freeze each build with `cargo build --release --locked -p kagari-cli --bin kg`,
+default parallelism and features, reused build and OS caches. Link an identical
+`rustc --edition=2024 -O` probe against each build's libraries. Use one thread,
+ordinary scheduling, default portable providers with output installed, no JIT
+or automatic cancellation. Decode and link the same KBCs before timing and keep
+one runtime per width. Alternate width order by cycle and pair index. Time one
+`run_entry` per width per cycle and assert a zero i32 result after each timer.
+Use seven sequential pairs alternating binary order, three warmups and eleven
+samples per process. No builds or tests ran during timing.
+
+| Scalar outgoing slots | Baseline ms | IP19 ms | Paired median ratio [min, max] |
+|---|---:|---:|---:|
+| 1 | 78.705 | 75.434 | 0.953 [0.936, 0.971] |
+| 240 | 93.211 | 74.429 | 0.795 [0.736, 0.814] |
+
+Times are medians of process medians. Both rows improved in seven of seven
+pairs. The within-process wide/narrow median ratio changed from 1.188 to 0.994.
+Both execution gates passed for this probe. Separate fresh CLI diagnostics
+(`kg run --no-jit`, one warmup per case, twelve balanced four-case rounds)
+gave median ratios 1.002 and 0.921 respectively including startup and loading.
+Only the warmed probe checked the returned scalar directly. These results do
+not establish JIT speedups or close earlier performance gates.
+
+**Validation.** The former aggregate test failed on its physical-zero assertion.
+It now overwrites consumed scalar staging with all ones and checks results.
+A forced GC observes an extra staged reference before and after `Packet::Empty`.
+The closure reservation test also failed with the original publication code.
+With cancellation disabled its interrupted call commits a delta of two. The
+next invocation must return 27, or 25 when cancellation prevented entry.
+The failed-admission checks still compare both banks and the frame exactly.
+
+```sh
+cargo test --locked --no-fail-fast -p kagari-bytecode -p kagari-runtime --lib -- \
+  empty_construction_consumes_staged_inputs call_requires_the_exact_slot \
+  a_window_write_must_dominate await_rejects_a_join \
+  compiled_aggregates_preserve_member_order tuples_reconstruct_only \
+  compiled_arrays_share_mutation authored_interpolation_roots_the_exact \
+  authored_try_preserves_the_original mutable_reference_capture_and_reference_user \
+  closure_call_cancellation_and_reservation generated_futures_keep_both \
+  resume_on_empty_scratch parked_watch_reads_saved_pc ref_calls_restore_banks \
+  jit_root_windows_survive
+cargo test --locked -p kagari-runtime --lib --no-fail-fast -- \
+  compiled_aggregates_preserve_member_order closure_call_cancellation_and_reservation
+cargo test --locked -p kagari-runtime --features cancellation --lib \
+  closure_call_cancellation_and_reservation
+cargo test --locked -p kagari --features jit,stdlib --test compact_jit \
+  --no-fail-fast -- native_result_propagation_keeps_the_original_constructor_location \
+  reference_micro_workloads_and_their_hot_callees_enter_natively \
+  j05_dynamic_and_string_micro_workloads_take_the_jit_path
+```
+
+Four verifier cases, twelve Runtime cases, the cancellation-enabled closure
+rerun and three actual Cranelift cases passed after the test corrections.
+These sample invalidation, construction and GC, closure handoff, watch and
+resume state, plus native array, aggregate, Result and dynamic workloads.
+Structure, formatting, workspace all-target Clippy and diff checks passed.
+Full workspace tests and exhaustive feature, backend and platform matrices
+remain CI-only.
 
 ## Verification and performance acceptance
 

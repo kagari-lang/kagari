@@ -2133,9 +2133,13 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Runtime execution model review
 
+[IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
+removes redundant scalar clearing at construction. Whole-window validation
+and GC root retirement remain in force.
+
 [IP18 suspension at Await](interpreter-performance-plan.md#ip18-suspension-at-await)
 narrows derived masks to actual await instructions and stores parked locals once
-per chain. The current review's scalar staging cleanup remains separate.
+per chain.
 
 [IP17 normal completion](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
 moves divergence into concrete lowering and verified MIR. Compact uses the

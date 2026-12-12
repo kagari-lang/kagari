@@ -4,7 +4,7 @@ use kagari_bytecode::{
     word::{AggregateMember, DecodedInstruction, decode_at, encode},
 };
 
-use crate::code::LinkError;
+use crate::code::{LinkError, aggregate::AggregateSite};
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap,
@@ -53,25 +53,60 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
     let scratch = vm.dedicated.as_deref_mut().unwrap();
     let mut consumed = None;
     let mut collected_with_staging = false;
+    let mut checked_empty = false;
     let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         let body = image.image.code.body(frame.body).unwrap();
         let ref_out = frame.ref_base as usize + body.total_refs;
         let scalar_out = frame.scalar_base as usize + body.total_scalars;
-        if let Some(function) = consumed.take() {
+        if let Some((function, unused)) = consumed.take() {
             assert_eq!(frame.body, function);
+            if let Some(extra) = unused {
+                // SAFETY: publication finished and the complete active root bank
+                // is available. The staged object has no other owner.
+                unsafe {
+                    heap.collect_with_weak(&scratch.refs, |marked| {
+                        assert!(!marked.is_marked(extra));
+                    })
+                }
+                .unwrap();
+                checked_empty = true;
+            }
             assert!(scratch.refs[ref_out..].iter().all(|slot| slot.is_null()));
-            assert!(scratch.scalars[scalar_out..].iter().all(|bits| *bits == 0));
+            // Subsequent operations must stage fresh inputs regardless of the
+            // bits left by this constructor.
+            scratch.scalars[scalar_out..].fill(u64::MAX);
         }
-        if matches!(op, Opcode::MakeStruct | Opcode::MakeEnum) {
-            consumed = Some(frame.body);
+        if !matches!(op, Opcode::MakeStruct | Opcode::MakeEnum) {
+            return;
         }
+        let mut unused = None;
         if op == Opcode::MakeEnum {
-            assert!(scratch.refs[ref_out..].iter().any(|slot| !slot.is_null()));
-            // SAFETY: the observer is at an instruction boundary with all live
-            // same-heap locals and stage slots in the active reference bank.
-            unsafe { heap.collect(&scratch.refs) }.unwrap();
-            collected_with_staging = true;
+            let site = body.instruction(frame.word_pc()).extension().bits();
+            if matches!(
+                body.aggregate_site(site),
+                AggregateSite::Construct { counts: [0, 0], .. }
+            ) {
+                // Packet::Empty ignores all inputs. Model an extra staged
+                // reference with no owner outside the outgoing window.
+                let extra = heap.alloc_leaf(0, &[]).unwrap();
+                scratch.refs[ref_out] = extra;
+                unused = Some(extra);
+            } else {
+                assert!(scratch.refs[ref_out..].iter().any(|slot| !slot.is_null()));
+                collected_with_staging = true;
+            }
+            // SAFETY: every staged value (including the fresh weak key) is
+            // still in the complete root bank until the constructor runs.
+            unsafe {
+                heap.collect_with_weak(&scratch.refs, |marked| {
+                    if let Some(extra) = unused {
+                        assert!(marked.is_marked(extra));
+                    }
+                })
+            }
+            .unwrap();
         }
+        consumed = Some((frame.body, unused));
     };
     let mut execution = Execution {
         native: None,
@@ -90,21 +125,21 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         execution.run(image.image.entry().unwrap(), &[]).unwrap(),
         Value::Scalar(14_325)
     ));
-    drop(execution);
-    assert_idle(scratch);
-    assert!(collected_with_staging);
-    assert!(consumed.is_none());
-
     let make = image.function_ref(&make).unwrap();
     let read = image.function_ref(&read).unwrap();
     for (mode, expected) in [(1, 81), (2, 1)] {
-        let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(mode)], &cancel).unwrap() else {
+        let Value::Ref(packet) = execution.run(make, &[Argument::Scalar(mode)]).unwrap() else {
             panic!("expected rooted packet");
         };
         assert!(
-            matches!(vm.run(read, &[Argument::Ref(&packet)], &cancel).unwrap(), Value::Scalar(bits) if bits == expected)
+            matches!(execution.run(read, &[Argument::Ref(&packet)]).unwrap(), Value::Scalar(bits) if bits == expected)
         );
     }
+    drop(execution);
+    assert_idle(scratch);
+    assert!(collected_with_staging);
+    assert!(checked_empty);
+    assert!(consumed.is_none());
 }
 
 #[test]

@@ -144,6 +144,16 @@ bounded. Runtime-owned aggregates and Native managed payloads expose only their
 verified tracing edges. A boxed `Option<T>` uses the ordinary enum layout and
 retains its payload when present.
 
+[Outgoing argument windows](../spec/bytecode.md#outgoing-argument-windows)
+hold staged inputs until the receiving operation commits. Constructors publish
+the result into a local before clearing the entire outgoing reference suffix.
+An unused staged reference would otherwise keep its object alive during GC,
+even after a zero-input construction. Calls can transfer part of this window
+to a child frame and must retire the remaining roots. Scalar slots contain
+initialized Rust words. Their old bits need no clearing because they carry
+no GC edges and verification requires fresh writes before reuse. Bank growth
+still initializes new storage. Debugger watches and parked snapshots use locals.
+
 Small string joins check allocation pressure with their inputs rooted before
 reserving a page slot. Filling the reserved slot does not collect; long copies
 can check cancellation under the effective policy without a GC pressure query.

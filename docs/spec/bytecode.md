@@ -857,6 +857,16 @@ layout, constant, static, vtable, Native import and Host field tables. Each
 each slot, outgoing bank sizes, Compact words and origin data. The Runtime prepares
 links and native witnesses against these independently checked facts before entry.
 
+### Outgoing argument windows
+
+Outgoing slots are separate from local operands and debugger bindings. For a
+window-consuming instruction, verification requires every input to have been
+staged with its exact type on all incoming paths. A successful consume invalidates
+both outgoing banks in full, including extra staged slots and the case of zero
+inputs. Reading an old argument requires staging it again. The contents of an
+invalid slot are unobservable. The [Runtime](../architecture/runtime.md#values-and-roots)
+owns physical storage and root retirement.
+
 ## Relationship to IR
 
 Bytecode is the flattened interpreter target of verified MIR.

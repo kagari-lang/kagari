@@ -294,13 +294,13 @@ impl Execution<'_> {
     }
 
     pub(super) fn publish_tail(&mut self, frame: CallFrame, dst: u32, object: GcSlot) {
-        // Root the initialized result before consuming all staged arguments.
+        // Publish the result before retiring the entire outgoing root window,
+        // including any extra staged refs a zero-input constructor ignored.
+        // Verification requires fresh writes before reuse of either bank.
+        // Only refs are scanned by GC, so initialized scalar words can stay.
         self.scratch.refs[frame.ref_base as usize + dst as usize] = object;
-        let body = self.body(frame);
-        let ref_out = frame.ref_base as usize + body.total_refs;
-        let scalar_out = frame.scalar_base as usize + body.total_scalars;
+        let ref_out = frame.ref_base as usize + self.body(frame).total_refs;
         self.scratch.refs[ref_out..].fill(GcSlot::NULL);
-        self.scratch.scalars[scalar_out..].fill(0);
     }
 
     /// Attempt only non-allocating struct reads and scalar writes. A failed
