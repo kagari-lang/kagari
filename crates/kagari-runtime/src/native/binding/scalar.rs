@@ -5,15 +5,10 @@ use std::sync::Arc;
 use crate::scalar::Scalar;
 
 use super::{
-    Arguments, BoundAdapter, NativeFault, ResultEncoding,
+    Arguments, IntoOperation, NativeFault, Operation, ResultEncoding,
     carrier::{Output, Parameters},
     signature,
 };
-
-/// Sealed to the same scalar decoders and result encodings as typed Native calls.
-pub(crate) trait ScalarOperation<A> {
-    fn adapter(self) -> BoundAdapter;
-}
 
 trait ScalarResult {
     type Value: Output;
@@ -47,23 +42,23 @@ impl<T: Scalar> ScalarResult for Result<T, NativeFault> {
 
 macro_rules! operation {
     ($($param:ident $arg:ident),*) => {
-        impl<F, R, $($param,)*> ScalarOperation<($($param,)*)> for F
+        impl<F, R, $($param,)*> IntoOperation<($($param,)*)> for F
         where
             F: Fn($($param),*) -> R + Send + Sync + 'static,
             R: ScalarResult,
             $($param: Scalar,)*
         {
-            fn adapter(self) -> BoundAdapter {
-                BoundAdapter {
-                    signature: signature::<($($param,)*), R::Value>(),
-                    encoding: ResultEncoding::typed::<R::Value>(),
-                    invoke: Arc::new(move |cx, next| {
+            fn into_operation(self) -> Operation {
+                Operation::bound(
+                    signature::<($($param,)*), R::Value>(),
+                    Arc::new(move |cx, next| {
                         let ($($arg,)*) = <($($param,)*) as Parameters>::decode(
-                            &mut Arguments { cx: &cx, next },
+                            &mut Arguments::new(&cx, next),
                         )?;
                         self($($arg),*).finish().map(Output::encode)
                     }),
-                }
+                    ResultEncoding::typed::<R::Value>(),
+                )
             }
         }
     };

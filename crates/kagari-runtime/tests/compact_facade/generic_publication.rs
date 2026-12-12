@@ -17,7 +17,7 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, GenericCtx, GenericLane, GenericNativeFn, GenericOutput,
+        CompactProviders, Engine, GenericAdapter, GenericCtx, GenericLane, GenericOutput,
         GenericParam, GenericResult, HostPackage, Limits, LinkError, NativeFault, NativeTarget,
         Runtime, StringRoot,
     },
@@ -50,100 +50,54 @@ const OWNER: GenericParam = GenericParam::Managed {
 const KEY: GenericParam = GenericParam::Builtin(BuiltinType::I32);
 const ELEMENT: GenericParam = GenericParam::TypeParam(0);
 const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
+const UNIT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
 
-struct Empty;
-
-impl GenericNativeFn for Empty {
-    const PARAMETERS: &'static [GenericParam] = &[];
-    const RESULT: GenericResult = GenericResult::Value(OWNER);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        Ok(GenericOutput::Value(cx.alloc(())?))
-    }
+fn empty<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    Ok(GenericOutput::Value(cx.alloc(())?))
 }
 
-struct Insert<const REJECT_SPLIT: bool>;
-
-impl<const REJECT_SPLIT: bool> GenericNativeFn for Insert<REJECT_SPLIT> {
-    const PARAMETERS: &'static [GenericParam] = &[OWNER, KEY, ELEMENT];
-    const RESULT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let tree = Tree::open(cx)?;
-        let key = cx.arg(1)?;
-        let value = cx.arg(2)?;
-        tree.insert(cx, cx.read_scalar(&key)?, &value, REJECT_SPLIT)?;
-        Ok(GenericOutput::Value(cx.scalar(())?))
-    }
+fn insert<'a, const REJECT_SPLIT: bool>(
+    cx: &mut GenericCtx<'a, '_>,
+) -> Result<GenericOutput<'a>, NativeFault> {
+    let tree = Tree::open(cx)?;
+    let key = cx.arg(1)?;
+    let value = cx.arg(2)?;
+    tree.insert(cx, cx.read_scalar(&key)?, &value, REJECT_SPLIT)?;
+    Ok(GenericOutput::Value(cx.scalar(())?))
 }
 
-struct Get;
-
-impl GenericNativeFn for Get {
-    const PARAMETERS: &'static [GenericParam] = &[OWNER, KEY];
-    const RESULT: GenericResult = GenericResult::Option(ELEMENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let tree = Tree::open(cx)?;
-        let key = cx.arg(1)?;
-        Ok(GenericOutput::Option(tree.get(cx, cx.read_scalar(&key)?)?))
-    }
+fn get<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let tree = Tree::open(cx)?;
+    let key = cx.arg(1)?;
+    Ok(GenericOutput::Option(tree.get(cx, cx.read_scalar(&key)?)?))
 }
 
-struct KeyAt;
-
-impl GenericNativeFn for KeyAt {
-    const PARAMETERS: &'static [GenericParam] = &[OWNER, U64];
-    const RESULT: GenericResult = GenericResult::Option(KEY);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let tree = Tree::open(cx)?;
-        let rank = cx.arg(1)?;
-        let Ok(rank) = usize::try_from(cx.read_scalar::<u64>(&rank)?) else {
-            return Ok(GenericOutput::Option(None));
-        };
-        let key = tree.key_at(cx, rank)?;
-        Ok(GenericOutput::Option(
-            key.map(|key| cx.scalar(key)).transpose()?,
-        ))
-    }
+fn key_at<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let tree = Tree::open(cx)?;
+    let rank = cx.arg(1)?;
+    let Ok(rank) = usize::try_from(cx.read_scalar::<u64>(&rank)?) else {
+        return Ok(GenericOutput::Option(None));
+    };
+    let key = tree.key_at(cx, rank)?;
+    Ok(GenericOutput::Option(
+        key.map(|key| cx.scalar(key)).transpose()?,
+    ))
 }
 
-struct Len;
-
-impl GenericNativeFn for Len {
-    const PARAMETERS: &'static [GenericParam] = &[OWNER];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let tree = Tree::open(cx)?;
-        Ok(GenericOutput::Value(cx.scalar(tree.len as u64)?))
-    }
+fn len<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let tree = Tree::open(cx)?;
+    Ok(GenericOutput::Value(cx.scalar(tree.len as u64)?))
 }
 
-struct NodesAtDepth;
-
-impl GenericNativeFn for NodesAtDepth {
-    const PARAMETERS: &'static [GenericParam] = &[OWNER, U64];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let tree = Tree::open(cx)?;
-        let depth = cx.arg(1)?;
-        let count = tree.nodes_at_depth(cx, cx.read_scalar(&depth)?)?;
-        Ok(GenericOutput::Value(cx.scalar(count)?))
-    }
+fn nodes_at_depth<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let tree = Tree::open(cx)?;
+    let depth = cx.arg(1)?;
+    let count = tree.nodes_at_depth(cx, cx.read_scalar(&depth)?)?;
+    Ok(GenericOutput::Value(cx.scalar(count)?))
 }
 
-struct TakeLargest;
-
-impl GenericNativeFn for TakeLargest {
-    const PARAMETERS: &'static [GenericParam] = &[OWNER];
-    const RESULT: GenericResult = GenericResult::Option(ELEMENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        Ok(GenericOutput::Option(Tree::open(cx)?.take_largest(cx)?))
-    }
+fn take_largest<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    Ok(GenericOutput::Option(Tree::open(cx)?.take_largest(cx)?))
 }
 
 #[test]
@@ -343,17 +297,34 @@ fn install(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
             )?;
             for declaration in &provider.native_declarations {
                 let id = &declaration.declaration;
-                match id.name().unwrap() {
-                    "empty" => package.bind_generic_native::<Empty>(id),
-                    "insert" => package.bind_generic_native::<Insert<false>>(id),
-                    "insert_rejected_split" => package.bind_generic_native::<Insert<true>>(id),
-                    "get" => package.bind_generic_native::<Get>(id),
-                    "key_at" => package.bind_generic_native::<KeyAt>(id),
-                    "len" => package.bind_generic_native::<Len>(id),
-                    "nodes_at_depth" => package.bind_generic_native::<NodesAtDepth>(id),
-                    "take_largest" => package.bind_generic_native::<TakeLargest>(id),
+                let adapter = match id.name().unwrap() {
+                    "empty" => GenericAdapter::plain(&[], GenericResult::Value(OWNER), empty),
+                    "insert" => {
+                        GenericAdapter::plain(&[OWNER, KEY, ELEMENT], UNIT, insert::<false>)
+                    }
+                    "insert_rejected_split" => {
+                        GenericAdapter::plain(&[OWNER, KEY, ELEMENT], UNIT, insert::<true>)
+                    }
+                    "get" => {
+                        GenericAdapter::plain(&[OWNER, KEY], GenericResult::Option(ELEMENT), get)
+                    }
+                    "key_at" => {
+                        GenericAdapter::plain(&[OWNER, U64], GenericResult::Option(KEY), key_at)
+                    }
+                    "len" => GenericAdapter::plain(&[OWNER], GenericResult::Value(U64), len),
+                    "nodes_at_depth" => GenericAdapter::plain(
+                        &[OWNER, U64],
+                        GenericResult::Value(U64),
+                        nodes_at_depth,
+                    ),
+                    "take_largest" => GenericAdapter::plain(
+                        &[OWNER],
+                        GenericResult::Option(ELEMENT),
+                        take_largest,
+                    ),
                     name => panic!("unexpected ordered provider binding {name}"),
-                }?;
+                };
+                package.bind_native(id, adapter)?;
             }
             Ok(())
         },

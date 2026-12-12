@@ -102,7 +102,7 @@ impl Execution<'_> {
         self.reenter_selected(ClosureTarget::Exact(body), arguments, Self::run_from)
     }
 
-    /// Run a selected script callback, publishing a reference result into an
+    /// Run a selected script callback, publishing a reference result into a
     /// caller root before releasing the nested frame. Scalar and Unit
     /// results do not require a destination.
     pub(super) fn reenter_scoped(
@@ -146,21 +146,37 @@ impl Execution<'_> {
         origin: &mut FaultOrigin,
         result_slot: Option<usize>,
     ) -> Result<ScopedReturn, Fault> {
+        let RunOutcome::Complete(returned) =
+            self.drive_until_boundary(floor, ReturnBoundary::External, origin, None, true)?
+        else {
+            return Err(Fault::SuspensionUnavailable);
+        };
+        // SAFETY: the return bank and any literals leased by the nested
+        // frame are live until this callback publishes into the caller's slot.
+        unsafe { self.publish_scoped(returned, result_slot) }
+    }
+
+    /// # Safety
+    /// Any returned reference must be live in this execution. A destination
+    /// must be reserved by the enclosing Native scope below the nested roots.
+    pub(super) unsafe fn publish_scoped(
+        &mut self,
+        returned: Returned,
+        result_slot: Option<usize>,
+    ) -> Result<ScopedReturn, Fault> {
         debug_assert!(result_slot.is_none_or(|dst| dst < self.heap.scoped_base()));
-        match self.drive_until_boundary(floor, ReturnBoundary::External, origin, None, true)? {
-            RunOutcome::Complete(Returned::Ref(slot)) => {
+        match returned {
+            Returned::Ref(slot) => {
                 let dst = result_slot.ok_or(Fault::InvalidCallable)?;
                 if slot.is_null() {
                     return Err(GcError::InvalidSlot.into());
                 }
-                // SAFETY: the return bank is live, the active lineage leases
-                // any literal, and nested scopes preserve the caller's prefix.
+                // SAFETY: the caller keeps the source alive and owns the destination.
                 unsafe { self.heap.scoped_set(dst, slot) };
                 Ok(ScopedReturn::Ref)
             }
-            RunOutcome::Complete(Returned::Scalar(bits)) => Ok(ScopedReturn::Scalar(bits)),
-            RunOutcome::Complete(Returned::Unit) => Ok(ScopedReturn::Unit),
-            RunOutcome::Waiting(_) => Err(Fault::SuspensionUnavailable),
+            Returned::Scalar(bits) => Ok(ScopedReturn::Scalar(bits)),
+            Returned::Unit => Ok(ScopedReturn::Unit),
         }
     }
 

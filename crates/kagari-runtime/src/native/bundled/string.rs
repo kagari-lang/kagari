@@ -15,8 +15,7 @@ use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use crate::{
     native::binding::{
-        ManagedOutput, NativeBindings, NativeEnum, NativeFault, NativeFn, NativeNominalSchema,
-        NativeRef,
+        ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeRef, typed,
     },
     vm::{
         Fault,
@@ -24,63 +23,63 @@ use crate::{
     },
 };
 
-use super::{CompactBinding, Installer};
+use super::{CompactBinding, Installer, ModuleOperation};
 
 impl CompactBinding {
     pub(crate) fn string_cmp() -> Self {
-        Self::typed::<Compare>()
+        typed::<Compare>().into_binding()
     }
 
     pub(crate) fn string_partial_cmp() -> Self {
-        Self::typed::<PartialCompare>()
+        typed::<PartialCompare>().into_binding()
     }
 
     pub(crate) fn string_length() -> Self {
-        Self(Installer::Exact(NativeBindings::bind_string_length))
+        Self(Installer::StringLength)
     }
 
     pub(crate) fn string_is_empty() -> Self {
-        Self::typed::<IsEmpty>()
+        typed::<IsEmpty>().into_binding()
     }
 
     pub(crate) fn string_contains() -> Self {
-        Self::typed::<Contains>()
+        typed::<Contains>().into_binding()
     }
 
     pub(crate) fn string_starts_with() -> Self {
-        Self::typed::<Affix<false>>()
+        typed::<Affix<false>>().into_binding()
     }
 
     pub(crate) fn string_ends_with() -> Self {
-        Self::typed::<Affix<true>>()
+        typed::<Affix<true>>().into_binding()
     }
 
     pub(crate) fn string_is_char_boundary() -> Self {
-        Self::typed::<IsCharBoundary>()
+        typed::<IsCharBoundary>().into_binding()
     }
 
     pub(crate) fn string_char_count() -> Self {
-        Self::typed::<CharCount>()
+        typed::<CharCount>().into_binding()
     }
 
     pub(crate) fn string_slice() -> Self {
-        Self::typed::<Slice>()
+        typed::<Slice>().into_binding()
     }
 
     pub(crate) fn string_trim() -> Self {
-        Self::typed::<Trim<true, true>>()
+        typed::<Trim<true, true>>().into_binding()
     }
 
     pub(crate) fn string_trim_start() -> Self {
-        Self::typed::<Trim<true, false>>()
+        typed::<Trim<true, false>>().into_binding()
     }
 
     pub(crate) fn string_trim_end() -> Self {
-        Self::typed::<Trim<false, true>>()
+        typed::<Trim<false, true>>().into_binding()
     }
 
     pub(crate) fn string_replace() -> Self {
-        Self::typed::<Replace>()
+        typed::<Replace>().into_binding()
     }
 }
 

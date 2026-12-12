@@ -2137,8 +2137,14 @@ The [post-IP19 Native and Std review](runtime-architecture-review.md#8-native-ru
 records the pre-pilot failures and collection costs. The
 [Native provider pilot](stdlib-expansion-plan.md#native-provider-pilot)
 covers scalar functions, comparator calls and JSON traversal. It also
-resolves the direct Native member enum layout failure. Shared argument
-and storage costs on general collection workloads remain open.
+resolves the direct Native member enum layout failure. The
+[joint review](runtime-architecture-review.md#9-native-api-and-collection-storage-after-the-pilot)
+identified an open generic binder mismatch. The
+[Native migration](stdlib-expansion-plan.md#native-api-and-storage-follow-up)
+covers registration, linked calls, bound collection storage and shared
+Core and Std inventories. Use the [provider guide](native-registration.md)
+for the current SDK and the [performance controls](stdlib-expansion-plan.md#final-native-measurements)
+when evaluating further execution changes.
 
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation

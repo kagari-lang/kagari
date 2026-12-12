@@ -1,6 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
 
-use crate::heap::storage::native::lanes::{LaneAccess, LaneLayout};
+use crate::heap::storage::native::lanes::{LaneAccess, LaneEntry, LaneLayout};
 
 use super::*;
 
@@ -187,11 +187,8 @@ fn unit_ring_keeps_zero_bytes_and_checks_large_offsets_and_revision() {
         assert_eq!(heap.live_bytes(), bytes);
         heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut views| {
             assert_eq!(views.ring_len(0), Ok(3));
-            assert_eq!(views.ring_get(0, 2, None), Ok(LaneValue::Unit));
-            assert_eq!(
-                views.ring_get(0, 3, None),
-                Err(GcError::InvalidIndex.into())
-            );
+            assert!(matches!(views.ring_lookup(0, 2), Ok(Some(LaneEntry::Unit))));
+            assert!(matches!(views.ring_lookup(0, 3), Ok(None)));
             let LaneAccess::Write(lanes, revision) = &mut views.access else {
                 unreachable!()
             };

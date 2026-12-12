@@ -17,12 +17,12 @@ use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_runtime::{
     compact::{
-        GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
+        GenericAdapter, GenericCtx, GenericLane, GenericOutput, GenericParam, GenericResult,
         Limits, LinkError, NativeFault, NativeLinkFault, NativeTarget,
     },
     error::RuntimeErrorKind,
     native::bundled::{
-        Binding, CompactBinding, StorageBinding, core_bindings, core_storage,
+        NativeModule, StorageBinding, core_modules,
         installation::compact::{self as runtime_image, StandardImage},
     },
 };
@@ -335,26 +335,29 @@ fn reject_swapped_collection_receivers(
     });
     let [(left_decl, left_target), (right_decl, right_target)] = declarations;
     assert_ne!(left_target, right_target);
-    let install = |map| {
-        compact_installation(pair(core), (&standard.bytes, map), None, cancel)
-            .unwrap()
-            .into_engine()
-    };
+    assert_ne!(left_decl, right_decl);
+    let install = |map| compact_installation(pair(core), (&standard.bytes, map), None, cancel);
     let bytes = app.to_bytes(cancel).unwrap();
-    let load = || {
-        CompactArtifact::from_bytes(&bytes, cancel)
-            .unwrap()
-            .into_parts()
-            .0
+    let (verified, _) = CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts();
+    install(&standard.map)
+        .unwrap()
+        .into_engine()
+        .link(verified, cancel)
+        .unwrap();
+    // Both selectors name real reference receivers. Their different open
+    // declarations must reject this swap even before an application links.
+    let Err(error) = install(&swapped) else {
+        panic!("swapped Vec and HashSet operations were admitted");
     };
-    install(&standard.map).link(load(), cancel).unwrap();
-    // Both altered selectors name real declarations. Open-generic adapters check
-    // the exact receiver when linking a concrete call, not just its carrier bank.
-    assert!(matches!(
-        install(&swapped).link(load(), cancel),
-        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
-            if [left_decl, right_decl].contains(&&declaration)
-    ));
+    assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
+    assert!(
+        error
+            .to_string()
+            .contains(&NativeLinkFault::Mismatch.to_string()),
+        "{error}"
+    );
 }
 
 const PROBE_STORAGE: NativeTarget = NativeTarget::new("kagari-std", &["generic_probe"], "Cell");
@@ -364,34 +367,20 @@ const PROBE_CELL: GenericParam = GenericParam::Managed {
 };
 const PROBE_VALUE: GenericParam = GenericParam::TypeParam(0);
 
-struct MakeCell;
-
-impl GenericNativeFn for MakeCell {
-    const PARAMETERS: &'static [GenericParam] = &[PROBE_VALUE];
-    const RESULT: GenericResult = GenericResult::Value(PROBE_CELL);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let value = cx.arg(0)?;
-        let cell = cx.alloc(())?;
-        let lane = cx.lane(&cell, 0)?;
-        cx.resize::<()>(&cell, &[(lane, 1)])?;
-        cx.push::<()>(&cell, lane, &value)?;
-        Ok(GenericOutput::Value(cell))
-    }
+fn make_cell<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let value = cx.arg(0)?;
+    let cell = cx.alloc(())?;
+    let storage = cx.bind_storage::<()>(&cell, 1)?;
+    cx.resize(&storage, &[(0, 1)])?;
+    cx.push(&storage, 0, &value)?;
+    Ok(GenericOutput::Value(cell))
 }
 
-struct ReadCell;
-
-impl GenericNativeFn for ReadCell {
-    const PARAMETERS: &'static [GenericParam] = &[PROBE_CELL];
-    const RESULT: GenericResult = GenericResult::Value(PROBE_VALUE);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let cell = cx.arg(0)?;
-        let lane = cx.lane(&cell, 0)?;
-        let value = cx.get::<()>(&cell, lane, 0)?;
-        Ok(GenericOutput::Value(value))
-    }
+fn read_cell<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let cell = cx.arg(0)?;
+    let storage = cx.bind_storage::<()>(&cell, 1)?;
+    let value = cx.get(&storage, 0, 0)?;
+    Ok(GenericOutput::Value(value))
 }
 
 #[test]
@@ -424,22 +413,27 @@ fn generic_storage_installation_uses_only_the_selected_provider_image() {
         .add_common_aliases(&[("std".into(), owner.package().clone())].into());
     let sources = sources.finish(&cancel).unwrap();
     let storage = || StorageBinding::generic::<()>(PROBE_STORAGE, &[GenericLane::TypeParam(0)]);
-    let adapters = || {
-        [(
-            owner.clone(),
-            vec![
-                Binding::function("make", CompactBinding::generic::<MakeCell>()),
-                Binding::function("read", CompactBinding::generic::<ReadCell>()),
-            ],
-        )]
+    let modules = |storage| {
+        let mut module = NativeModule {
+            storage,
+            ..Default::default()
+        };
+        module.function(
+            "make",
+            GenericAdapter::plain(&[PROBE_VALUE], GenericResult::Value(PROBE_CELL), make_cell),
+        );
+        module.function(
+            "read",
+            GenericAdapter::plain(&[PROBE_CELL], GenericResult::Value(PROBE_VALUE), read_cell),
+        );
+        vec![(owner.clone(), module)]
     };
     let mut analysis = SemanticDb::default();
     let mut sealed = seal_image_providers(
         &mut analysis,
         &sources,
         core_and(&owner),
-        core_bindings().chain(adapters()).collect(),
-        &core_storage().chain([storage()]).collect::<Vec<_>>(),
+        core_modules().chain(modules(vec![storage()])).collect(),
         &cancel,
     )
     .unwrap();
@@ -485,8 +479,7 @@ fn generic_storage_installation_uses_only_the_selected_provider_image() {
             (&core_artifact, &core.map),
             Some(StandardImage {
                 pair: (&image, &map),
-                adapters: adapters().into(),
-                storage,
+                modules: modules(storage),
                 omit_output: false,
             }),
             &cancel,

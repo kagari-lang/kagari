@@ -13,7 +13,7 @@ use kagari_runtime::{
     compact::{
         CompactProviders, HostPackage, ManagedOutput, ManagedType, NativeCtx, NativeFault,
         NativeFn, NativeLoanFn, NativeRef, NativeRoot, NativeTarget, Parameter, Program,
-        SharedReceiver,
+        SharedReceiver, typed,
     },
     native_data,
 };
@@ -160,16 +160,16 @@ fn program(cancel: &CancellationToken) -> Program {
         slice::from_ref(&provider),
         cancel,
         |package| {
-            package.bind_scalar(&raw_empty, callback)?;
-            package.bind_scalar(&raw_scalar, |value: i32| {
+            package.bind_native(&raw_empty, callback)?;
+            package.bind_native(&raw_scalar, |value: i32| {
                 callback();
                 value
             })?;
-            package.bind_native::<Empty>(&typed_empty)?;
-            package.bind_native::<Scalar>(&typed_scalar)?;
-            package.bind_native::<Owned>(&owned)?;
+            package.bind_native(&typed_empty, typed::<Empty>())?;
+            package.bind_native(&typed_scalar, typed::<Scalar>())?;
+            package.bind_native(&owned, typed::<Owned>())?;
             package.bind_native_storage::<Point>(&storage)?;
-            package.bind_native::<Create>(&point)?;
+            package.bind_native(&point, typed::<Create>())?;
             package.bind_native_loan::<Read>(&read)
         },
     )

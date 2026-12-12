@@ -115,17 +115,16 @@ impl Execution<'_> {
         match instruction.opcode {
             Opcode::CallNative => {
                 let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
+                let linked = self.image.native_call(ext.function_target());
+                let handoff =
+                    CallHandoff::new(caller_body, caller, [instruction.a(), instruction.b()]);
                 if !args.is_null() {
-                    let [refs, scalars] = self
-                        .image
-                        .native_call(ext.function_target())
-                        .argument_counts;
-                    let handoff =
-                        CallHandoff::new(caller_body, caller, [instruction.a(), instruction.b()]);
+                    let [refs, scalars] = linked.argument_counts;
                     // SAFETY: the verified site and installed import agree on the scalar window.
                     unsafe { self.stage_snapshot(args, &handoff, refs, scalars, result)? };
                 }
-                self.call_native(caller, instruction)?;
+                self.check_cancel()?;
+                self.call_linked_native(caller, result, linked, handoff)?;
                 Ok(self.completed_jit_call(caller, result))
             }
             Opcode::CallClosure if args.is_null() => {

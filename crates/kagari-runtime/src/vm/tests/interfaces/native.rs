@@ -39,7 +39,7 @@ use crate::{
     },
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
-        ReferenceType, Script,
+        ReferenceType, Script, typed,
     },
     vm::{
         Argument, CallFrame, Execution, Fault, Limits, Scratch, SharedProgram, Value, Vm,
@@ -293,11 +293,19 @@ fn bindings_with_halt<H: NativeFn>(with_score: bool) -> Bindings {
         .unwrap();
     for declaration in provider.native_declarations {
         match declaration.declaration.name().unwrap() {
-            "meter" => bindings.bind::<NewMeter>(declaration).unwrap(),
-            "copy" => bindings.bind::<CopyMeter>(declaration).unwrap(),
-            "alternate" => bindings.bind::<Score<1000>>(declaration).unwrap(),
-            "halt" | "stop" => bindings.bind::<H>(declaration).unwrap(),
-            "score" if with_score => bindings.bind::<Score<0>>(declaration).unwrap(),
+            "meter" => bindings
+                .bind_operation(declaration, typed::<NewMeter>())
+                .unwrap(),
+            "copy" => bindings
+                .bind_operation(declaration, typed::<CopyMeter>())
+                .unwrap(),
+            "alternate" => bindings
+                .bind_operation(declaration, typed::<Score<1000>>())
+                .unwrap(),
+            "halt" | "stop" => bindings.bind_operation(declaration, typed::<H>()).unwrap(),
+            "score" if with_score => bindings
+                .bind_operation(declaration, typed::<Score<0>>())
+                .unwrap(),
             "score" => {}
             name => panic!("unexpected fixture declaration {name}"),
         }

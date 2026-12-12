@@ -29,13 +29,11 @@ use crate::{
     },
     native::{
         binding::{
-            NativeBindings, NativeFn, NativeLinkFault, NativeLoanFn, ReferenceType,
+            IntoOperation, NativeBindings, NativeLinkFault, NativeLoanFn, ReferenceType,
             host::HostFn,
-            scalar::ScalarOperation,
             storage::{GenericLane, NativeStorageFault, valid_storage},
         },
         bundled::CompactProviders,
-        generic::{GenericAdapter, GenericNativeFn},
         payload::NativeData,
     },
     vm::dto::{derive::DtoDefinition, named::DtoSchema},
@@ -290,66 +288,31 @@ impl<'a> HostPackage<'a> {
             .map_err(|source| storage_error(id, source))
     }
 
-    /// Install a scoped adapter whose captured configuration belongs to this engine.
-    pub fn bind_configured_native(
-        &mut self,
-        id: &DefinitionId,
-        adapter: GenericAdapter,
-    ) -> Result<(), InstallError> {
-        let declaration = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
-        self.native
-            .bind_configured((*declaration).clone(), adapter)
-            .map_err(|source| native_error(id, source))
-    }
-
-    /// Bind a single checked Rust thunk for an authorized open-generic declaration.
-    pub fn bind_generic_native<N: GenericNativeFn>(
-        &mut self,
-        id: &DefinitionId,
-    ) -> Result<(), InstallError> {
-        let declaration = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
-        self.native
-            .bind_generic::<N>((*declaration).clone())
-            .map_err(|source| native_error(id, source))
-    }
-
-    /// Install an ordinary function over up to four scalar arguments.
-    /// The exact parameter types and scalar or optional scalar result are
-    /// inferred from the Rust function. Returning `Result<T, NativeFault>`
-    /// preserves the scalar success type and reports errors as Native faults.
-    /// The declaration must be authorized without a Host policy or receiver loan.
+    /// Bind an ordinary operation to a declaration in this package.
+    ///
+    /// Accepts an inferred scalar function, `typed::<N>()` for a `NativeFn`,
+    /// or a `GenericAdapter` with explicit parameter and result relationships.
+    /// Open schemas must match the declared binders. Each concrete application
+    /// is independently checked at link time. Host policies and receiver loans
+    /// require their own registration methods.
     #[allow(
         private_bounds,
-        reason = "scalar adapters use the sealed Native carrier decoders"
+        reason = "only checked Native operations can be registered"
     )]
-    pub fn bind_scalar<A>(
+    pub fn bind_native<A>(
         &mut self,
         id: &DefinitionId,
-        operation: impl ScalarOperation<A>,
+        operation: impl IntoOperation<A>,
     ) -> Result<(), InstallError> {
-        let authorized = self.ordinary_native(id)?;
-        self.native
-            .bind_owned(authorized, operation.adapter())
-            .map_err(|source| native_error(id, source))
-    }
-
-    /// Install a policy-free typed Rust thunk. The actual instantiated carrier
-    /// signature, including any concrete result adaptation, is checked at link.
-    pub fn bind_native<N: NativeFn>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
-        let authorized = self.ordinary_native(id)?;
-        self.native
-            .bind::<N>(authorized)
-            .map_err(|source| native_error(id, source))
-    }
-
-    fn ordinary_native(&self, id: &DefinitionId) -> Result<NativeDeclaration, InstallError> {
         let authorized = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
         if authorized.function.host_policy.is_some()
             || authorized.function.method_policy.receiver_access.is_some()
         {
             return Err(native_error(id, NativeLinkFault::Unsupported));
         }
-        Ok((*authorized).clone())
+        self.native
+            .bind_operation((*authorized).clone(), operation)
+            .map_err(|source| native_error(id, source))
     }
 
     /// Install an edge-free Native receiver loan. The linker checks its exact

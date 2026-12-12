@@ -18,7 +18,7 @@ use crate::{
     vm::{Fault, Returned, aggregate::read_field},
 };
 
-use super::{Brand, GenericCtx, GenericValue, PendingRoot, capture, is_unit, type_mismatch};
+use super::{Brand, GenericCtx, GenericValue, PendingRoot, capture, type_mismatch};
 
 /// A variant of one exact application, usable by this call and its child scopes.
 /// Fields retain their checked types and positions even when several have the same bank.
@@ -169,11 +169,6 @@ impl<'scope> GenericCtx<'scope, '_> {
                 field.offset,
             )
         }?;
-        let value = if is_unit(&field.value.ty) {
-            Returned::Unit
-        } else {
-            value
-        };
         let data = capture(&mut root, &field.value, value)?;
         drop(root);
         Ok(self.mint(data))

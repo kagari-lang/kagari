@@ -1,5 +1,4 @@
 use std::{
-    any::TypeId,
     mem::size_of,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
@@ -56,11 +55,12 @@ use crate::{
     native::{
         binding::{
             NativeBindings, NativeFault, NativeInvoker, PreparedCallback, PreparedNativeCall,
-            PreparedNativeResult, PreparedRefResult, storage::PreparedStorage,
+            PreparedNativeResult, PreparedRefResult,
         },
         generic::{
-            GenericNativeFn, GenericParam, GenericResult, Invoke, PreparedCallbackSignature,
-            PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedValue,
+            GenericAdapter, GenericParam, GenericResult, Invoke, PreparedCallbackSignature,
+            PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedParameter,
+            PreparedValue,
         },
         managed::NativeTarget,
     },
@@ -80,6 +80,14 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(verify(empty_product("generic-scope")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
+    Arc::get_mut(&mut vm.active)
+        .unwrap()
+        .test_storage_mut()
+        .install_test_storage::<u32>(
+            1,
+            Box::new([Ty::builtin(BuiltinType::I32), Ty::builtin(BuiltinType::I32)]),
+            Box::new([LaneKind::I32, LaneKind::I32].map(LaneLayout::Prefix)),
+        );
     let expected = PreparedValue {
         ty: Ty::native_object(NominalTy {
             declaration: NativeTarget::new("generic-scope", &[], "Owner").declaration(),
@@ -87,13 +95,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
             associated_types: Default::default(),
         }),
         token: 0,
-        storage: Some(Arc::new(PreparedStorage {
-            tag: 1,
-            payload: TypeId::of::<u32>(),
-            lanes: Box::new([Ty::builtin(BuiltinType::I32), Ty::builtin(BuiltinType::I32)]),
-            layouts: Box::new([LaneKind::I32, LaneKind::I32].map(LaneLayout::Prefix)),
-            tokens: Box::new([1, 1]),
-        })),
+        bank: SlotBank::Ref,
     };
     let prepared = PreparedGenericCall {
         nominals: Default::default(),
@@ -108,6 +110,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
         let base = execution.heap.scoped_base();
         execution.with_temp_roots(|execution| {
             let mut cx = GenericCtx {
+                cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[],
@@ -119,22 +122,21 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
                 .unwrap()
                 .unwrap();
             assert_eq!(cx.execution.heap.scoped_base(), base + 1);
-            let lane = cx.lane(&owner, 0).unwrap();
             assert!(matches!(
-                cx.check_lane(&owner, lane, 1),
-                Err(NativeFault::Failed(_))
+                cx.bind_storage::<u32>(&owner, 1),
+                Err(NativeFault::Storage(_))
             ));
+            let owner = cx.bind_storage::<u32>(&owner, 2).unwrap();
             for _ in 0..32 {
                 cx.with_temp_scope(|inner| {
                     let other = inner.alloc(9_u32)?;
-                    assert!(matches!(
-                        inner.len::<u32>(&other, lane),
-                        Err(NativeFault::Failed(_))
-                    ));
                     let roots = inner.execution.heap.scoped_base();
-                    let borrowed = inner.reborrow(&owner)?;
+                    let borrowed = inner.bind_storage::<u32>(&owner.value(), 2)?;
+                    let other = inner.bind_storage::<u32>(&other, 2)?;
                     assert_eq!(inner.execution.heap.scoped_base(), roots);
-                    assert_eq!(inner.len::<u32>(&borrowed, lane)?, 0);
+                    assert_eq!(inner.read(&other, |n| *n)?, 9);
+                    assert_eq!(inner.read(&borrowed, |n| *n)?, 42);
+                    assert_eq!(inner.len(&borrowed, 0)?, 0);
                     Ok(())
                 })
                 .unwrap();
@@ -142,7 +144,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
             }
             let panic = catch_unwind(AssertUnwindSafe(|| {
                 let _ = cx.with_exclusive::<u32, ()>(&owner, |guarded| {
-                    assert_eq!(guarded.len::<u32>(&owner, lane)?, 0);
+                    assert_eq!(guarded.len(&owner, 0)?, 0);
                     let _transient = guarded.alloc(5_u32)?;
                     panic!("unwind guarded scope");
                 });
@@ -178,7 +180,7 @@ fn generic_array_reads_check_bounds_and_domains_and_root_replaced_elements() {
     let bool_array = PreparedValue {
         ty: Ty::array(Box::new(boolean.ty.clone())),
         token: 1,
-        storage: None,
+        bank: SlotBank::Ref,
     };
     let prepared = PreparedGenericCall {
         nominals: Default::default(),
@@ -192,6 +194,7 @@ fn generic_array_reads_check_bounds_and_domains_and_root_replaced_elements() {
     vm.with_execution([0, 0], &cancel, |execution| {
         execution.with_temp_roots(|execution| {
             let mut cx = GenericCtx {
+                cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[],
@@ -209,7 +212,7 @@ fn generic_array_reads_check_bounds_and_domains_and_root_replaced_elements() {
             root.set(outer);
             let index = root.keep();
             drop(root);
-            let source = cx.mint(ValueData { token: 0, carrier: LaneValue::Ref(index), storage: None });
+            let source = cx.mint(ValueData { token: 0, carrier: LaneValue::Ref(index) });
             assert_eq!(cx.array_len(&source)?, 1);
             let roots = cx.execution.heap.scoped_base();
             assert!(matches!(cx.array_get(&source, usize::MAX),
@@ -294,7 +297,7 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
         result: PreparedValue {
             ty: array.clone(),
             token: 1,
-            storage: None,
+            bank: SlotBank::Ref,
         },
     };
     let prepared = PreparedGenericCall {
@@ -310,13 +313,14 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
         let base = execution.heap.scoped_base();
         execution.with_temp_roots(|execution| {
             let mut cx = GenericCtx {
+                cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[PreparedCallback::Script(target)],
                 bases: [0, 0],
                 scope: Scope::new(None, None).unwrap(),
             };
-            let input = cx.mint(ValueData { token: 3, carrier: LaneValue::Scalar(3), storage: None });
+            let input = cx.mint(ValueData { token: 3, carrier: LaneValue::Scalar(3) });
             let first = cx
                 .with_temp_value(|inner| inner.invoke_selected(0, &[&input]).map(Some))
                 .unwrap()
@@ -335,7 +339,7 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
                 let callback = inner.callback(&callable)?;
                 assert!(matches!(callback.call(inner, &[]),
                     Err(NativeFault::Failed("wrong generic Native callback arity"))));
-                let wrong = inner.mint(ValueData { token: 4, carrier: LaneValue::Scalar(3), storage: None });
+                let wrong = inner.mint(ValueData { token: 4, carrier: LaneValue::Scalar(3) });
                 assert!(matches!(callback.call(inner, &[&wrong]),
                     Err(NativeFault::Failed("generic Native value has the wrong exact type or output shape"))));
                 let before_nested = inner.execution.heap.live_bytes();
@@ -405,7 +409,6 @@ fn named_callable<'scope>(
     Ok(cx.mint(ValueData {
         token,
         carrier: LaneValue::Ref(index),
-        storage: None,
     }))
 }
 
@@ -427,6 +430,7 @@ fn index_scratch_checks_budget_and_refunds_errors_and_unwind() {
     };
     vm.with_execution([0, 0], &cancel, |execution| {
         let mut cx = GenericCtx {
+                cursor: None,
             execution, prepared: &prepared, selected: &[], bases: [0, 0],
             scope: Scope::new(None, None).unwrap(),
         };
@@ -484,17 +488,6 @@ fn index_scratch_checks_budget_and_refunds_errors_and_unwind() {
     });
 }
 
-struct StringBuilderProbe;
-
-impl GenericNativeFn for StringBuilderProbe {
-    const PARAMETERS: &'static [GenericParam] = &[];
-    const RESULT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::String));
-
-    fn call<'scope>(cx: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'scope>, NativeFault> {
-        uninvoked(cx)
-    }
-}
-
 fn string_builder_image(cancel: &CancellationToken) -> StagedProgram {
     let mut product = empty_product("generic-string-builder");
     let module = &mut product.modules[0];
@@ -520,7 +513,14 @@ fn string_builder_image(cancel: &CancellationToken) -> StagedProgram {
     };
     let mut natives = NativeBindings::default();
     natives
-        .bind_generic::<StringBuilderProbe>(declaration.clone())
+        .bind_operation(
+            declaration.clone(),
+            GenericAdapter::plain(
+                &[],
+                GenericResult::Value(GenericParam::Builtin(BuiltinType::String)),
+                uninvoked,
+            ),
+        )
         .unwrap();
     module.contract.named_declarations.push(NamedDeclaration {
         declaration: binding.clone(),
@@ -582,6 +582,7 @@ fn string_builder_keeps_loans_rooted_across_growth_and_refunds_unwind() {
         execution.with_temp_roots(|execution| {
             let base = execution.heap.scoped_base();
             let mut cx = GenericCtx {
+                cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[],
@@ -690,7 +691,7 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
         PreparedValue {
             ty: Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
             token: 2,
-            storage: None,
+            bank: SlotBank::Ref,
         },
     );
     for (pressure, interrupt) in [(false, false), (true, false), (true, true)] {
@@ -718,6 +719,7 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
             let base = execution.heap.scoped_base();
             execution.with_temp_roots(|execution| {
                 let mut cx = GenericCtx {
+                    cursor: None,
                     execution,
                     prepared: &prepared,
                     selected: &[],
@@ -732,26 +734,21 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
                 let scalar = cx.mint(ValueData {
                     token: 1,
                     carrier: LaneValue::Scalar(1),
-                    storage: None,
                 });
                 let reference = cx.mint(ValueData {
                     token: 2,
                     carrier: LaneValue::Ref(index),
-                    storage: None,
                 });
                 if !pressure {
                     let wrong = cx.mint(ValueData {
                         token: 3,
                         carrier: LaneValue::Scalar(1),
-                        storage: None,
                     });
                     let invalid = cx.mint(ValueData {
                         token: 1,
                         carrier: LaneValue::Scalar(2),
-                        storage: None,
                     });
-                    let output =
-                        |first| GenericOutput::OptionPair(Some([first, reference.clone()]));
+                    let output = |first| GenericOutput::OptionPair(Some([first, reference]));
                     assert!(matches!(
                         cx.materialize(PAIR_RESULT, output(wrong)),
                         Err(Fault::Native(NativeFault::Failed(_)))
@@ -760,12 +757,12 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
                         cx.materialize(PAIR_RESULT, output(invalid)),
                         Err(Fault::Native(NativeFault::InvalidScalar))
                     ));
-                    let mut foreign = reference.clone();
+                    let mut foreign = reference;
                     foreign.scope = Scope::new(None, None).unwrap().id;
                     assert!(matches!(
                         cx.materialize(
                             PAIR_RESULT,
-                            GenericOutput::OptionPair(Some([scalar.clone(), foreign]))
+                            GenericOutput::OptionPair(Some([scalar, foreign]))
                         ),
                         Err(Fault::Native(NativeFault::Failed(
                             "generic Native value is outside its scope"
@@ -820,6 +817,7 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
 fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check() {
     fn next<'scope>(cx: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'scope>, NativeFault> {
         let owner = cx.arg(0)?;
+        let owner = cx.bind_storage::<CursorPosition>(&owner, 1)?;
         let before = cx.read(&owner, |position: &CursorPosition| *position)?;
         let offset = match before {
             CursorPosition::Start => 0,
@@ -827,9 +825,8 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
             CursorPosition::Done => return Ok(GenericOutput::Option(None)),
         };
         let scalar = cx.mint(ValueData {
-            token: 1,
+            token: 2,
             carrier: LaneValue::Scalar(offset as u64),
-            storage: None,
         });
         cx.finish_string_cursor(
             owner,
@@ -842,6 +839,14 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(verify(empty_product("cursor-commit")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
+    Arc::get_mut(&mut vm.active)
+        .unwrap()
+        .test_storage_mut()
+        .install_test_storage::<CursorPosition>(
+            0,
+            Box::new([Ty::builtin(BuiltinType::String)]),
+            Box::new([LaneLayout::Prefix(LaneKind::Ref)]),
+        );
     let heap = GcHeap::with_limit(4096);
     let owner_bytes = heap
         .upcoming_lane_native_bytes::<CursorPosition>(&[LaneLayout::Prefix(LaneKind::Ref)])
@@ -867,21 +872,18 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
         arguments: Vec::new(),
         associated_types: Default::default(),
     });
-    let payload = builtin(BuiltinType::U64, 1);
+    let payload = builtin(BuiltinType::U64, 2);
     let option_ty = option(payload.ty.clone());
     let prepared = Arc::new(PreparedGenericCall {
         nominals: Default::default(),
         invoke: Invoke::Plain(next),
-        params: Box::new([PreparedValue {
-            ty: owner_type.clone(),
-            token: 0,
-            storage: Some(Arc::new(PreparedStorage {
-                tag: 0,
-                payload: TypeId::of::<CursorPosition>(),
-                lanes: Box::new([Ty::builtin(BuiltinType::String)]),
-                layouts: Box::new([LaneLayout::Prefix(LaneKind::Ref)]),
-                tokens: Box::new([2]),
-            })),
+        params: Box::new([PreparedParameter {
+            offset: 0,
+            value: PreparedValue {
+                ty: owner_type.clone(),
+                token: 0,
+                bank: SlotBank::Ref,
+            },
         }]),
         result: PreparedGenericResult::Single(payload),
         callbacks: Box::new([]),
@@ -955,7 +957,10 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
     let prepared = Arc::new(PreparedGenericCall {
         nominals: Default::default(),
         invoke: Invoke::Plain(uninvoked),
-        params: Box::new([builtin(BuiltinType::Bool, 0)]),
+        params: Box::new([PreparedParameter {
+            offset: 0,
+            value: builtin(BuiltinType::Bool, 0),
+        }]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 1)),
         callbacks: Box::new([]),
         closures: Default::default(),
@@ -965,7 +970,7 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
         invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
         selected: Box::new([]),
         signature: Signature {
-            params: vec![prepared.params[0].ty.clone()],
+            params: vec![prepared.params[0].value.ty.clone()],
             result: prepared.result.single().unwrap().ty.clone(),
         },
         argument_counts: [0, 1],
@@ -989,7 +994,7 @@ fn builtin(ty: BuiltinType, token: u32) -> PreparedValue {
     PreparedValue {
         ty: Ty::builtin(ty),
         token,
-        storage: None,
+        bank: SlotBank::for_value(&Ty::builtin(ty)),
     }
 }
 
@@ -1035,22 +1040,16 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
                 associated_types: Default::default(),
             }),
             token: 0,
-            storage: Some(Arc::new(PreparedStorage {
-                tag: 1,
-                payload: TypeId::of::<()>(),
-                lanes: Box::new([element.clone()]),
-                layouts: Box::new([LaneLayout::Prefix(LaneKind::Ref)]),
-                tokens: Box::new([1]),
-            })),
+            bank: SlotBank::Ref,
         }),
         callbacks: Box::new([]),
         closures: Default::default(),
         arrays: [(
             2,
             PreparedValue {
-                ty: element,
+                ty: element.clone(),
                 token: 1,
-                storage: None,
+                bank: SlotBank::Ref,
             },
         )]
         .into(),
@@ -1060,9 +1059,17 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
         PreparedValue {
             ty: prepared.arrays[&2].ty.clone(),
             token: 1,
-            storage: None,
+            bank: SlotBank::Ref,
         },
     );
+    Arc::get_mut(&mut vm.active)
+        .unwrap()
+        .test_storage_mut()
+        .install_test_storage::<()>(
+            1,
+            Box::new([element]),
+            Box::new([LaneLayout::Prefix(LaneKind::Ref)]),
+        );
     let mut host = HostStore::new(&bindings);
     host.scope_host(&schema, &mut 17_i32, |access, scoped| {
         let handle = access.admit_scoped(&scoped, schema.ty()).unwrap();
@@ -1076,12 +1083,12 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
         };
         execution.with_temp_roots(|execution| {
             let mut cx = GenericCtx {
+                cursor: None,
                 execution, prepared: &prepared, selected: &[], bases: [0, 0],
                 scope: Scope::new(None, None).unwrap(),
             };
             let owner = cx.alloc(()).unwrap();
-            let lane = cx.lane(&owner, 0).unwrap();
-            cx.resize::<()>(&owner, &[(lane, 1)]).unwrap();
+            let owner = cx.bind_storage::<()>(&owner, 1).unwrap();
             let mut root = PendingRoot::new(cx.execution, true).unwrap();
             let proxy = root.execution.heap.alloc_host_handle(handle).unwrap();
             // SAFETY: the proxy is live in this heap and neither allocation nor
@@ -1096,15 +1103,25 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
             let index = root.keep();
             drop(root);
             assert!(cx.execution.reject_host_storage(&[opaque]).is_ok());
-            let source = cx.mint(ValueData { token: 2, carrier: LaneValue::Ref(index), storage: None });
+            let source = cx.mint(ValueData { token: 2, carrier: LaneValue::Ref(index) });
             let value = cx.array_get(&source, 0).unwrap();
+            // A full lane reports capacity first. The subsequent append must
+            // still reject this edge, both on a retry and through row insertion.
+            assert_eq!(cx.push_or_full(&owner, 0, &value).unwrap(), Some(0));
+            cx.resize(&owner, &[(0, 1)]).unwrap();
             assert!(matches!(
-                cx.push_row::<(), 1>(&owner, [(lane, &value)]),
+                cx.push_or_full(&owner, 0, &value),
                 Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Host(HostFault::ScopedRetention))
             ));
-            assert_eq!(cx.len::<()>(&owner, lane).unwrap(), 0);
+            assert!(matches!(
+                cx.push_row(&owner, [(0, &value)]),
+                Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::Host(HostFault::ScopedRetention))
+            ));
+            // Bounds take priority over retaining an inadmissible Host edge.
+            assert!(!cx.replace(&owner, 0, 0, &value).unwrap());
+            assert_eq!(cx.len(&owner, 0).unwrap(), 0);
             cx.prepared = &pair;
-            let boolean = cx.mint(ValueData { token: 3, carrier: LaneValue::Scalar(1), storage: None });
+            let boolean = cx.mint(ValueData { token: 3, carrier: LaneValue::Scalar(1) });
             let roots = cx.execution.heap.scoped_base();
             assert!(matches!(cx.materialize(PAIR_RESULT, GenericOutput::OptionPair(Some([boolean, value]))),
                 Err(Fault::Host(HostFault::ScopedRetention))));

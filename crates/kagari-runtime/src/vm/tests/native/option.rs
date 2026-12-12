@@ -7,6 +7,7 @@ use kagari_exec::{
     declarations::{NativeDeclaration, executable::ExecutableModule},
     layout::EnumLayout,
 };
+use kagari_source::source::SourceFile;
 use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
     native::{
         binding::{
             Managed, ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeLinkFault,
-            NativeNominalSchema, ReferenceType,
+            NativeNominalSchema, NativeStruct, ReferenceType, typed,
         },
         generic::{GenericAdapter, GenericParam, GenericResult},
     },
@@ -28,7 +29,7 @@ use crate::{
     },
 };
 
-use super::{compile_with, core_native, declaration, function, native_import, param, verify};
+use super::{compile_file, core_native, declaration, function, native_import, param, verify};
 
 const URI: &str = "compact-kernel-native-option.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-native-option.kgr");
@@ -87,12 +88,29 @@ impl NativeNominalSchema for OptionSchema {
     const NAME: &'static str = "Option";
 }
 
+struct Batch;
+
+impl NativeNominalSchema for Batch {
+    const PACKAGE: &'static str = "native-option-test";
+    const MODULE: &'static [&'static str] = &[];
+    const NAME: &'static str = "Batch";
+}
+
+struct Metadata;
+
+impl NativeNominalSchema for Metadata {
+    const PACKAGE: &'static str = Batch::PACKAGE;
+    const MODULE: &'static [&'static str] = Batch::MODULE;
+    const NAME: &'static str = "Metadata";
+}
+
 const OPTIONAL_TEXT: GenericParam =
     GenericParam::exact::<NativeEnum<OptionSchema, (&'static str,)>>();
 
 const PROJECT_PARAMS: &[GenericParam] = &[
     OPTIONAL_TEXT,
     GenericParam::exact::<NativeEnum<OptionSchema, (i32,)>>(),
+    GenericParam::exact::<NativeEnum<Batch>>(),
 ];
 
 fn project_text<'scope>(
@@ -100,6 +118,13 @@ fn project_text<'scope>(
 ) -> Result<GenericOutput<'scope>, NativeFault> {
     let value = cx.arg(0)?;
     let other = cx.arg(1)?;
+    // Both the array and its u16 element are reachable only through the variant payload.
+    let batch = cx.arg(2)?;
+    let items = cx.enum_variant::<Batch, ()>("Items")?;
+    let array = cx.enum_field(&batch, &items, 0)?;
+    assert_eq!(cx.array_len(&array)?, 2);
+    let second = cx.array_get(&array, 1)?;
+    assert_eq!(cx.read_scalar::<u16>(&second)?, 8);
     // The image also contains Option<(String, bool)> for a different import.
     assert!(matches!(
         cx.enum_variant::<OptionSchema, (Managed<Pair>,)>("Some"),
@@ -153,6 +178,7 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 4] {
     let text = Ty::builtin(BuiltinType::String);
     let optional_number = binding::option(number.clone());
     let optional_text = binding::option(text.clone());
+    let batch = NativeEnum::<Batch>::ty();
     [
         maybe("maybe_number", "mode", BuiltinType::I32, number),
         maybe("maybe_text", "present", BuiltinType::Bool, text),
@@ -162,12 +188,17 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 4] {
                 owner,
                 "project_text",
                 vec![],
-                vec![optional_text.clone(), optional_number.clone()],
+                vec![
+                    optional_text.clone(),
+                    optional_number.clone(),
+                    batch.clone(),
+                ],
                 optional_text.clone(),
             ),
             vec![
                 param("value", optional_text),
                 param("number", optional_number),
+                param("batch", batch),
             ],
             vec![],
         ),
@@ -187,16 +218,25 @@ fn provider(identity: ModuleIdentity) -> ExecutableModule {
 #[test]
 fn source_free_native_option_uses_checked_boxed_layouts() {
     let cancel = CancellationToken::default();
-    let draft = compile_with(URI, SOURCE, provider, &cancel);
-    let [number, text, pair, project] = declarations(&draft.modules[draft.root.index()].identity);
+    let owner = ModuleIdentity::new(Batch::PACKAGE, Batch::MODULE).unwrap();
+    let file = SourceFile::new_in_module(URI, SOURCE, owner).unwrap();
+    let draft = compile_file(file, provider, &cancel);
+    let root = &draft.modules[draft.root.index()];
+    let [number, text, pair, project] = declarations(&root.identity);
     let pair_declaration = pair.declaration.clone();
     let bind = |nested| {
         let mut native = core_native(&cancel);
-        native.bind::<MaybeNumber>(number.clone()).unwrap();
-        native.bind::<MaybeText>(text.clone()).unwrap();
-        native.bind::<MaybePair>(pair.clone()).unwrap();
         native
-            .bind_configured(
+            .bind_operation(number.clone(), typed::<MaybeNumber>())
+            .unwrap();
+        native
+            .bind_operation(text.clone(), typed::<MaybeText>())
+            .unwrap();
+        native
+            .bind_operation(pair.clone(), typed::<MaybePair>())
+            .unwrap();
+        native
+            .bind_operation(
                 project.clone(),
                 GenericAdapter::plain(
                     PROJECT_PARAMS,
@@ -213,17 +253,28 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
     const UNREACHABLE: &[GenericParam] = &[GenericParam::exact::<
         NativeEnum<OptionSchema, (Managed<Pair>,)>,
     >()];
-    let excessive = Bindings {
-        native: Some(bind(UNREACHABLE)),
-        ..Bindings::default()
-    };
-    assert_eq!(
-        StagedProgram::link_with_bindings(verify(&draft, &cancel), excessive, &cancel).unwrap_err(),
-        LinkError::NativeImport {
-            declaration: project.declaration.clone(),
-            source: NativeLinkFault::Mismatch,
-        },
-    );
+    // Metadata is reachable and transportable, but its private field precludes construction.
+    const PRIVATE: &[GenericParam] = &[GenericParam::exact::<NativeStruct<Metadata>>()];
+    let batch = root
+        .enumerations
+        .iter()
+        .find(|layout| layout.declaration.name() == Some(Batch::NAME))
+        .unwrap();
+    assert_eq!(batch.variants[0].payload[1], NativeStruct::<Metadata>::ty());
+    for nested in [UNREACHABLE, PRIVATE] {
+        let excessive = Bindings {
+            native: Some(bind(nested)),
+            ..Bindings::default()
+        };
+        assert_eq!(
+            StagedProgram::link_with_bindings(verify(&draft, &cancel), excessive, &cancel)
+                .unwrap_err(),
+            LinkError::NativeImport {
+                declaration: project.declaration.clone(),
+                source: NativeLinkFault::Mismatch,
+            },
+        );
+    }
     let native = bind(&[]);
     let bindings = || Bindings {
         native: Some(native.clone()),

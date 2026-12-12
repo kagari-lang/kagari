@@ -22,12 +22,13 @@ use crate::{
 use super::{EdgeVisitor, GcPtr, NativeObject, NativeVTable};
 
 pub(crate) mod bytes;
+mod dense;
 pub(crate) mod resize;
 pub(crate) mod ring;
 mod structural;
 
 /// Physical lane descriptor. The caller checks the semantic type of a `Ref`
-/// and uses the layout tag and its own lane credentials to identify the lane.
+/// and uses the bound layout and position to identify the lane.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaneKind {
     Unit,
@@ -135,10 +136,27 @@ pub(crate) enum LaneError {
 }
 
 #[derive(Clone, Copy)]
-enum LaneEntry {
+pub(crate) enum LaneEntry {
     Unit,
     Scalar(u64),
     Ref(GcSlot),
+}
+
+impl LaneEntry {
+    fn into_value(self, scoped: &mut [GcSlot], out: Option<usize>) -> Result<LaneValue, LaneError> {
+        match self {
+            Self::Unit => Ok(LaneValue::Unit),
+            Self::Scalar(bits) => Ok(LaneValue::Scalar(bits)),
+            Self::Ref(slot) => {
+                if slot.is_null() {
+                    return Err(GcError::InvalidSlot.into());
+                }
+                let out = out.ok_or(LaneError::InvalidValue)?;
+                *scoped.get_mut(out).ok_or(GcError::InvalidIndex)? = slot;
+                Ok(LaneValue::Ref(out))
+            }
+        }
+    }
 }
 
 struct Lane {
@@ -540,26 +558,29 @@ impl LaneViews<'_> {
         Ok(())
     }
 
+    /// Read a live element. The owner must stay rooted and unchanged until
+    /// any copied reference has been protected.
+    pub(crate) fn lookup(&self, lane: usize, index: usize) -> Result<Option<LaneEntry>, LaneError> {
+        let lane = self.lane(lane)?;
+        if index >= lane.len {
+            return Ok(None);
+        }
+        Ok(Some(match lane.kind {
+            LaneKind::Unit => LaneEntry::Unit,
+            LaneKind::Ref => LaneEntry::Ref(lane.refs()[index]),
+            _ => LaneEntry::Scalar(lane.scalar(index)),
+        }))
+    }
+
     pub(crate) fn get(
         &mut self,
         lane: usize,
         index: usize,
         out: Option<usize>,
     ) -> Result<LaneValue, LaneError> {
-        let lane = self.lane(lane)?;
-        if index >= lane.len {
-            return Err(GcError::InvalidIndex.into());
-        }
-        match lane.kind {
-            LaneKind::Unit => Ok(LaneValue::Unit),
-            LaneKind::Ref => {
-                let out = out.ok_or(LaneError::InvalidValue)?;
-                let slot = lane.refs()[index];
-                *self.scoped.get_mut(out).ok_or(GcError::InvalidIndex)? = slot;
-                Ok(LaneValue::Ref(out))
-            }
-            _ => Ok(LaneValue::Scalar(lane.scalar(index))),
-        }
+        self.lookup(lane, index)?
+            .ok_or(GcError::InvalidIndex)?
+            .into_value(self.scoped, out)
     }
 
     pub(crate) fn set(
@@ -652,10 +673,6 @@ impl LaneViews<'_> {
         // Nothing outside the new prefix is read or traced, even on relocation.
         lane.len = lane.len.min(len);
         Ok(())
-    }
-
-    pub(crate) fn clear(&mut self, lane: usize) -> Result<(), LaneError> {
-        self.truncate(lane, 0)
     }
 }
 
@@ -864,13 +881,13 @@ mod tests {
     }
 
     #[test]
-    fn row_append_rejects_an_invalid_second_field_without_advancing_revision() {
+    fn dense_rows_validate_fields_and_index_updates_before_advancing_revision() {
         let mut heap = GcHeap::new();
         let owner = heap
             .alloc_lane_native(
                 TAG,
                 (),
-                &[LaneKind::I32, LaneKind::U8].map(LaneLayout::Prefix),
+                &[LaneKind::I32, LaneKind::U8, LaneKind::U32].map(LaneLayout::Prefix),
             )
             .unwrap();
         let first = (0, LaneValue::Scalar(11));
@@ -882,7 +899,7 @@ mod tests {
                 owner,
                 TAG,
                 None,
-                &[Some(2), Some(1)],
+                &[Some(2), Some(1), Some(1)],
                 &CancellationToken::default(),
             )
             .unwrap();
@@ -897,7 +914,22 @@ mod tests {
                     (Ok(0), Ok(0), 0)
                 );
 
-                assert_eq!(lanes.push_row([first, second]), Ok(()));
+                lanes.push(2, LaneValue::Scalar(0)).unwrap();
+                let invalid = [Some((2, 0, 3)), Some((2, 1, 9))];
+                assert_eq!(
+                    lanes.push_indexed_row([first, second], &invalid),
+                    invalid_index
+                );
+                assert_eq!(lanes.revision(), 0);
+                assert_eq!(lanes.get(2, 0, None), Ok(LaneValue::Scalar(0)));
+                lanes
+                    .push_indexed_row([first, second], &[Some((2, 0, 1))])
+                    .unwrap();
+                assert_eq!(
+                    lanes.swap_remove_indexed_row(&[0, 1], 0, &invalid),
+                    invalid_index
+                );
+                assert_eq!(lanes.get(2, 0, None), Ok(LaneValue::Scalar(1)));
                 assert_eq!(
                     (lanes.len(0), lanes.len(1), lanes.revision()),
                     (Ok(1), Ok(1), 1)
@@ -912,6 +944,14 @@ mod tests {
                 );
                 assert_eq!(lanes.get(0, 0, None), Ok(first.1));
                 assert_eq!(lanes.get(1, 0, None), Ok(second.1));
+                lanes
+                    .swap_remove_indexed_row(&[0, 1], 0, &[Some((2, 0, 0))])
+                    .unwrap();
+                assert_eq!(
+                    (lanes.len(0), lanes.len(1), lanes.revision()),
+                    (Ok(0), Ok(0), 2)
+                );
+                assert_eq!(lanes.get(2, 0, None), Ok(LaneValue::Scalar(0)));
             })
             .unwrap();
         }
@@ -1002,7 +1042,7 @@ mod tests {
             heap.edit_lane_native::<u32, _>(owner, TAG, None, |_, mut lanes| {
                 assert_eq!(lanes.revision(), 1);
                 assert_eq!(lanes.get(0, 0, None), Ok(LaneValue::Scalar(42)));
-                lanes.clear(0).unwrap();
+                lanes.truncate(0, 0).unwrap();
                 lanes.truncate(1, 0).unwrap();
             })
             .unwrap();

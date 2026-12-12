@@ -1,5 +1,9 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **Sixth pass (2026-12-12).** [§9](#9-native-api-and-collection-storage-after-the-pilot)
+> reviews the completed pilot, the open declaration matcher, scoped calls
+> and storage. It supersedes the ordering in §8.4.
+
 > **Fifth pass (2026-12-12).** [§8](#8-native-runtime-and-std-after-ip19)
 > covers Native entry, generic storage, callbacks and Std after IP19. It
 > includes a reproduced frame-free entry fault and new collection profiles.
@@ -35,12 +39,13 @@
 > is added. Proposals and timings below retain their historical context, not a
 > claim that all proposed work or full site/CI acceptance has passed.
 
-**Status:** This review spans five passes. The first three were the original
+**Status:** This review spans six passes. The first three were the original
 performance-first snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
 `SL01`–`SL03`), a second pass at `68c48f666` focused on architecture,
 execution flows and core data structures (§5), and an independent source-first
 review at `c22ba3a6a` (§6). The fourth pass at `0ec9a0e3d` (§7) follows IP14–16
-and J07. The fifth pass at `97353144a` (§8) follows IP17–19. Earlier sections
+and J07. The fifth pass at `97353144a` (§8) follows IP17–19. The sixth pass
+at `e9c2e80c9` (§9) follows the provider pilot. Earlier sections
 describe the costs at their respective revisions.
 This document records structural
 findings, measured baselines already captured in
@@ -2389,3 +2394,62 @@ adapter path for an external module and a stripped Std artifact. Keep the
 template, registration and storage interfaces only if they remove existing
 provider work. The subsequent pilot includes JSON and leaves the physical package layout
 unchanged.
+
+## 9. Native API and collection storage after the pilot
+
+The [pilot](stdlib-expansion-plan.md#native-provider-pilot) at `e9c2e80c9`
+removed avoidable script calls. The four follow-up changes are now implemented.
+See [measurements and validation](stdlib-expansion-plan.md#native-api-and-storage-follow-up)
+and the [registration guide](native-registration.md).
+
+### 9.1 Authoring and authority
+
+Module identity selects declarations and Rust types describe implementations.
+Their lifetimes differ. A bundled selector retains the complete impl header
+until source resolution. For example, `Vec.push` returns its receiver, while
+`MutableList.push` returns Unit. Matching only the method name cannot preserve
+both signatures. A host uses its selected declaration IDs. Both routes share
+[ordinary conversion](../crates/kagari-runtime/src/native/binding.rs).
+Privileged Host services, receiver loans and VM operations keep separate
+authorization. Core and Std now collect operations with storage under the same
+owner for offline sealing and portable installation.
+
+### 9.2 Open declarations and reachable layouts
+
+At the pilot revision, `echo<T, U>(x: T) -> T` accepted a provider declaring
+`TypeParam(1)` for its parameter. Preparation accepted `echo<i32, i32>` and
+rejected `echo<i32, u32>`. The equal substitution hid the wrong relationship.
+The [validator](../crates/kagari-runtime/src/native/generic.rs) now compares
+all authored binders before concrete import selection. Typed specializations
+still use exact application selection.
+
+A second issue came from treating discovery as permission. A private field
+could prevent the creation of a requested plan after its request was consumed.
+The [layout linker](../crates/kagari-runtime/src/native/generic/nominal.rs)
+requires all explicit requests to produce admitted plans. Array and callback
+access includes reachable payloads. Opaque transport conveys no authority
+to construct the underlying nominal type.
+
+### 9.3 Linked calls
+
+For `values[i]`, the provider previously counted earlier same-bank arguments,
+captured the receiver with a cloned descriptor, then created a temporary
+scalar carrier to decode the index. The [linked call](../crates/kagari-runtime/src/vm/native/generic.rs)
+now supplies the bank and offset. Runtime validates the entire window at
+entry. It reads the scalar by coordinate and fetches the owner's layout
+by image-local token. Reload keeps the selected body's layout lease separate
+from current implementation selection. See [scoped values](architecture/runtime.md#scoped-native-values).
+
+### 9.4 Collection storage
+
+The two control workloads exposed different costs. Vec used separate length
+and capacity checks before append. HashMap recreated six lane credentials per
+call and captured each fluent receiver twice. A scoped handle now keeps the
+rooted owner and layout available across short loans. The [dense row kernel](../crates/kagari-runtime/src/heap/storage/native/lanes/dense.rs)
+prevalidates field and index updates together. The
+[table](../crates/kagari-stdlib/src/collections/hash/table.rs) owns probe order,
+hashes and relocation policy. Guards, callbacks and checked optional results
+remain observable costs. The controls without Host values cannot justify
+skipping [Host containment](../crates/kagari-runtime/src/vm/host.rs).
+Use [collection semantics](spec/collection-access.md) when investigating
+remaining timing differences.

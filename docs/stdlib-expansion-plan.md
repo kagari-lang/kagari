@@ -468,6 +468,212 @@ changed Kagari sources, structure checks, workspace formatting, all-target
 workspace Clippy with warnings denied and diff checks passed. The full
 workspace tests and platform/backend matrix remain CI scope.
 
+## Native API and storage follow-up
+
+**Implementation complete.** The [joint review](runtime-architecture-review.md#9-native-api-and-collection-storage-after-the-pilot)
+uses `e9c2e80c9` as the comparison point. The SL04 feature queue is independent.
+
+1. **Registration and admission.** Bundled selectors and external
+   `HostPackage::bind_native` use one sealed conversion for scalar functions,
+   `typed::<N>()` and scoped adapters. Open declarations and concrete imports
+   have distinct checks. Host policies, receiver loans and VM operations
+   retain separate authorization.
+2. **Linking and invocation.** Immutable image-local descriptors and prepared
+   argument coordinates replace per-value storage ownership and prefix scans.
+   Direct and selected calls share dispatch. Snapshot entry reuses admission,
+   and callbacks adopt their already populated reference root. Single-field
+   enum reads avoid a payload snapshot. String cursor progress belongs to
+   the outer invocation. See the [runtime contract](architecture/runtime.md#scoped-native-values).
+3. **Bound storage.** Vec, deque, maps, sets, String providers, random and
+   external examples use scoped owner handles. Prefix and ring operations
+   enforce their respective shape and element checks. A short edit loan
+   publishes prevalidated dense row and index changes. JSON traverses one
+   rooted pair per entry and reads each container length once.
+4. **Migration.** Removed the generic provider trait, separate lane IDs,
+   old binders and split Core and Std inventory builders. The
+   [current SDK guide](native-registration.md) replaces builder examples.
+   Existing images reproduce byte-for-byte. No ABI identifiers changed.
+
+### Registration evidence
+
+- The open validator skipped bare binders. It now compares every carrier
+  before substitution. Linking independently rechecks each application.
+  The same declaration accepts the correct binder with equal and different
+  substitutions and rejects its swapped schema at installation. The two
+  optional pair encodings now share one ordered schema and layout.
+- The source-free layout test originally linked an explicit request for a
+  private record. Discovery consumed the request before checking visibility.
+  Each requested layout must now be present in that call's prepared plans.
+  Field carriers use the signature type traversal before array and callback
+  access preparation. The same fixture reads a `[u16]` carried only in an
+  enum payload while the private record travels opaquely.
+- Local selection covered 12 Runtime unit tests for registration, source-free
+  layouts, callbacks, typed applications, loans and UTF-8 cursors. Five
+  Runtime `core_calls` cases covered external providers, publication, scalar
+  calls and cleanup. Eight Std tests covered math, Vec sorting, hash collisions
+  and mixed pairs, JSON and the portable map. One SDK `artifact_features`
+  test covered inherent members. Core and Std image checks, fixture formatting,
+  structure, formatting, workspace Clippy and diff checks passed. An initial
+  Cargo filter named two modules as targets. Both ran under `core_calls`.
+  Full workspace tests and backend matrices remain with CI. No root or loan
+  kernel changed.
+
+### Registration measurements
+
+Compared the pilot at `e9c2e80c9` with this checkpoint using the
+[pilot driver, machine, toolchain, features and build procedure](#pilot-measurements).
+Run just `target/release/examples/native_pilot` for each build. Use two
+series of seven fresh process pairs alternating order, starting with the
+pilot in the first series and the candidate in the second. Retain all
+samples. The second pair of the first series had unusually high candidate
+times across all five execution cases, prompting the repeat. No cause was
+isolated. Columns show medians of process medians in µs, then the median
+and range of paired pilot/candidate ratios. Setup observations include
+installation with compilation and export, then verification with linking.
+
+| Workload | First pilot → candidate | First ratio [min, max] | Repeat pilot → candidate | Repeat ratio [min, max] |
+| --- | ---: | ---: | ---: | ---: |
+| Install, compile and export | 396143.8 → 393064.9 | 1.015 [0.839, 1.468] | 342626.0 → 344056.6 | 0.991 [0.977, 1.007] |
+| Verify and link | 62535.0 → 59737.4 | 0.990 [0.845, 1.330] | 55864.5 → 56189.8 | 0.992 [0.931, 1.040] |
+| gcd batch | 1171.4 → 1164.8 | 0.990 [0.723, 1.025] | 1147.7 → 1148.1 | 0.993 [0.983, 1.009] |
+| f64 lerp batch | 832.5 → 818.9 | 1.021 [0.629, 1.037] | 799.5 → 791.1 | 1.003 [0.974, 1.033] |
+| Vec.sort_by | 416.0 → 412.5 | 1.007 [0.621, 1.035] | 398.2 → 399.7 | 0.995 [0.970, 1.006] |
+| JSON parse | 331.2 → 328.3 | 0.996 [0.514, 1.105] | 308.2 → 315.4 | 0.985 [0.923, 1.046] |
+| JSON stringify | 110.7 → 106.6 | 1.021 [0.583, 1.082] | 105.8 → 103.8 | 1.031 [0.965, 1.054] |
+
+The checkpoint changes registration and linking. Every range crosses
+parity. These observations establish no stable overall execution gain or
+regression. The collection controls and Host reference follow below.
+
+### Final collection controls
+
+Instrument temporary source copies of `e9c2e80c9` and the migrated tree.
+Use the [pilot build](#pilot-measurements) and run
+`kagari-lua-benchmark --check --interpreter-only --workload=arrays` and
+`--workload=maps` separately. Count entries only around one `run_entry`.
+Sum `GcHeap::read_lane_native` and `edit_lane_native` as visits.
+Count argument zero captures by scope ID, treating captures after the first
+within that scope as repeats. No instrumented time enters the comparisons.
+
+| One interpreter entry | Arrays before → after | Maps before → after |
+| --- | ---: | ---: |
+| Read visits | 14000 → 4000 | 22272 → 19866 |
+| Edit visits | 4000 → 4012 | 7397 → 4009 |
+| Total visits | 18000 → 8012 | 29669 → 23875 |
+| Argument zero captures | 8000 → 8000 | 6000 → 4000 |
+| Repeated captures | 0 → 0 | 2000 → 0 |
+| Individual lane selections → owner bindings | 8000 → 8000 | 24000 → 4000 |
+
+Array append retried on full capacity 12 times. Count guard entries and
+growth separately. Neither changed. Arrays entered zero guards and maps
+entered 4000. Each of `lane_target_bytes` and `resize_lane_targets` ran
+12 times for arrays and nine for maps. Checksums matched Lua and both
+Kagari versions at 286670 and 47995 respectively. The separate Host-enabled
+opaque-array test checks retention rejection and error order for full and
+out-of-bounds writes. No Host traversal cost is inferred from the integer
+controls.
+
+### Final Native measurements
+
+Before the last change, two seven-pair interpreter runs measured median
+pilot/candidate ratios of 0.979 and 0.976 for sorting. Each comparison
+acquired the same Vec twice. The pair read used for a map row now accepts
+two independent coordinates on one owner. Sorting and deduplication use
+one loan to read both elements, protect any references and release the
+loan before the callback. This removes a repeated operation without
+pinning a heap view across script execution. Timing alone cannot isolate
+its contribution.
+
+Compare `e9c2e80c9` with the final migration using the
+[pilot machine, toolchain, features, build and commands](#pilot-measurements).
+Use two complete seven-pair series, alternating process order and starting
+the second series with the candidate. No instrumentation, concurrent builds
+or Miri runs during measurement. Keep all 14 pairs, including noisy samples.
+Each execution is the median of 11 samples after three warmups per process.
+Setup is sampled once per process. Columns show medians across processes
+and medians with full ranges of within-pair time ratios. A pilot/candidate
+ratio above one favors the migration. Only the controls run Lua, paired
+with the candidate in the same process.
+
+| Workload | Pilot µs | Candidate µs | Pilot/candidate [min, max] | Faster pairs | Candidate/Lua [min, max] |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Install, compile and export | 443,088.3 | 449,057.4 | 0.981 [0.826, 1.407] | 6/14 | — |
+| Verify and link | 70,084.0 | 72,849.5 | 0.991 [0.888, 1.123] | 7/14 | — |
+| gcd batch | 1,348.8 | 1,256.0 | 1.065 [0.921, 1.203] | 11/14 | — |
+| f64 lerp batch | 992.4 | 900.5 | 1.193 [0.842, 1.422] | 13/14 | — |
+| Vec.sort_by | 470.8 | 470.4 | 1.175 [0.874, 1.294] | 10/14 | — |
+| JSON parse | 404.1 | 349.8 | 1.255 [0.845, 1.600] | 10/14 | — |
+| JSON stringify | 128.4 | 112.0 | 1.282 [0.891, 1.594] | 11/14 | — |
+| forms_host_callback | 197.8 | 177.0 | 1.212 [0.717, 1.646] | 8/14 | 0.937 [0.741, 1.069] |
+| arrays | 1,418.1 | 691.5 | 1.906 [1.203, 2.853] | 14/14 | 8.355 [5.262, 9.970] |
+| maps | 3,329.6 | 2,316.8 | 1.468 [0.909, 2.405] | 13/14 | 25.961 [22.973, 33.338] |
+
+Arrays and maps improved most consistently and still trail Lua. Guard
+counts and growth did not fall. Further attribution needs a separate
+breakdown of VM calls, checked result construction and hash probes.
+The callback control calls a shared scalar Rust function. It exercises
+neither Host state nor loans. Its two series disagree (1.284 and 0.948),
+so the sample establishes no stable advantage. Setup also varied. For
+sorting, 10 pairs favored the migration but the two absolute medians
+were nearly equal. The median of paired ratios need not equal the ratio
+of medians. Avoid extrapolating a fixed speedup from these runs.
+
+### Final validation
+
+Runtime samples exercise mixed banks across reload, malformed unused
+scalars, GC aliases, exact selected requirements, cursor delivery, UTF-8,
+wrapped reference rings, staged failures, deque pop before an allocation
+fault and Host containment. The cancellation-enabled sample also reconnects
+an old storage tag after a publication gap. The external `core_calls`
+selection covers independent same-type lanes and ordered storage publication.
+Std samples cover JSON quotas and aliases, math, Vec sorting, hash probes,
+mixed row roots, read guards, cursor invalidation and reload. SDK samples
+cover direct members and real JIT callback unwind, retained closures and
+cancellation.
+
+Seven Runtime tests passed under Miri 0.1.0 (`6c709eb428`), using
+`cargo +nightly miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib`
+with `MIRIFLAGS=-Zmiri-strict-provenance`. The selection covers dense row
+validation, staged growth across collection, root promotion and reuse,
+callback references, Host retention rejection, ring commit on failure and
+reentry after a trap. The additional source-backed
+`scoped_callback_return_survives_gc_and_can_feed_a_scalar_callback`
+passed normally. Miri isolation rejected the compiler's working directory
+query. The retry with isolation disabled was stopped after eight minutes
+in the compiler. This case has no Miri verdict.
+
+Reading a reference and the final rebuilt u32 slot in one loan first
+failed the exact scalar check in the Runtime test and Miri. The test
+fixture assigned lane tokens by position without registering builtins.
+The fixture now uses the linker's type interner, including for repeated
+lane types. The mixed read checks both values. A failed second read also
+checks that the first field retains no new root. Both runs passed on retry.
+
+The swapped-receiver SDK test initially expected a link failure. Swapping
+the real Vec and HashSet selectors now fails earlier during installation.
+The test checks the metadata conflict and exact mismatch diagnostic and
+still links the unmodified map. Core and Std image comparison, the
+`--boundaries-only`, `--native-enums-only` and `--standard-only` modes of
+`scripts/check_features.py` passed. No shipped artifact regeneration was
+necessary. The local structure, formatting, workspace Clippy and diff
+checks passed after removing redundant copies of scoped values and
+correcting a module import. Full workspace tests, exhaustive backend and platform
+matrices remain CI work.
+
+### Mechanisms and limits
+
+- Wasmtime 32.0.0 [wraps a typed host function](https://github.com/bytecodealliance/wasmtime/blob/v32.0.0/crates/wasmtime/src/runtime/func.rs#L808-L819)
+  and [calls a typed handle](https://github.com/bytecodealliance/wasmtime/blob/v32.0.0/crates/wasmtime/src/runtime/func/typed.rs#L90-L101)
+  with the current store and GC checks. Kagari keeps separately authorized
+  declarations, split argument banks and reload-aware provider selection.
+- [OpenJDK 21 build 35](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/prims/jni.cpp#L609-L624)
+  protects a returned object while retiring a local handle frame. Kagari
+  can use the already reserved parent root. Scalar results need no such slot.
+- [hashbrown 0.15.5](https://github.com/rust-lang/hashbrown/blob/v0.15.5/src/map.rs#L1735-L1761)
+  uses one lookup to select replacement or insertion under exclusive access.
+  Kagari has script callbacks, aliases and separate index lanes. Only the
+  short-lived probe result transfers. No borrowed bucket survives a callback.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:

@@ -4,37 +4,28 @@ use std::str;
 
 use crate::{
     native::{
-        binding::NativeFault,
         bundled::{
-            CompactBinding,
+            CompactBinding, ModuleOperation,
             string::{
                 poller,
                 text::{WORK_BYTES, WorkBudget},
             },
         },
-        generic::{GenericNativeFn, GenericParam, GenericResult},
+        generic::{GenericAdapter, GenericResult},
     },
-    vm::{
-        Fault,
-        native::generic::{GenericCtx, GenericOutput},
-    },
+    vm::{Fault, native::generic::GenericOutput},
 };
 
 use super::{STRING, build};
 
 impl CompactBinding {
     pub(crate) fn string_case<const UPPER: bool, const ASCII: bool>() -> Self {
-        Self::generic::<ChangeCase<UPPER, ASCII>>()
+        change_case::<UPPER, ASCII>().into_binding()
     }
 }
 
-struct ChangeCase<const UPPER: bool, const ASCII: bool>;
-
-impl<const UPPER: bool, const ASCII: bool> GenericNativeFn for ChangeCase<UPPER, ASCII> {
-    const PARAMETERS: &'static [GenericParam] = &[STRING];
-    const RESULT: GenericResult = GenericResult::Value(STRING);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn change_case<const UPPER: bool, const ASCII: bool>() -> GenericAdapter {
+    GenericAdapter::plain(&[STRING], GenericResult::Value(STRING), |cx| {
         let source = cx.arg(0)?;
         let result = build(cx, |cx| {
             let mut offset = 0;
@@ -57,7 +48,7 @@ impl<const UPPER: bool, const ASCII: bool> GenericNativeFn for ChangeCase<UPPER,
             }
         })?;
         Ok(GenericOutput::Value(result))
-    }
+    })
 }
 
 fn case_chunk<const UPPER: bool, const ASCII: bool>(

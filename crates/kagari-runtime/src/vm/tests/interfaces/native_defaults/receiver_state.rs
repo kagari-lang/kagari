@@ -28,6 +28,7 @@ use crate::{
     code::{Bindings, StagedProgram},
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType,
+        typed,
     },
     vm::{Argument, Limits, Value, Vm, native::NativeCtx, tests::function},
 };
@@ -224,7 +225,9 @@ fn concrete_native_receiver_defaults_do_not_cache_per_receiver_state() {
 
     let entries = ["make", "snapshot", "read"].map(|name| function(&product, name).1);
     let mut native = NativeBindings::default();
-    native.bind::<Snapshot>(contract).unwrap();
+    native
+        .bind_operation(contract, typed::<Snapshot>())
+        .unwrap();
     let image = StagedProgram::link_with_bindings(
         product,
         Bindings {

@@ -7,10 +7,10 @@ use std::num::NonZeroU64;
 
 use kagari_runtime::{
     compact::{
-        GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
+        GenericAdapter, GenericCtx, GenericLane, GenericOutput, GenericParam, GenericResult,
         NativeFault, NativeTarget, Scalar,
     },
-    native::bundled::{CompactBinding, NativeModule, StorageBinding},
+    native::bundled::{NativeModule, StorageBinding},
     native_data,
 };
 use kagari_types::scalar::BuiltinType;
@@ -93,21 +93,12 @@ pub(crate) fn register(m: &mut NativeModule) {
     ));
 
     let header = "impl Rng";
-    m.method(header, "from_seed", CompactBinding::generic::<FromSeed>());
-    m.method(header, "next_u64", CompactBinding::generic::<NextU64>());
-    m.method(header, "next_f64", CompactBinding::generic::<NextF64>());
-    m.method(header, "next_bool", CompactBinding::generic::<NextBool>());
-    m.method(header, "range_i64", CompactBinding::generic::<RangeI64>());
-    m.method(
-        header,
-        "sample_below",
-        CompactBinding::generic::<SampleBelow>(),
-    );
-}
-
-fn scalar_arg<T: Scalar>(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<T, NativeFault> {
-    let arg = cx.arg(index)?;
-    cx.read_scalar(&arg)
+    m.method(header, "from_seed", from_seed());
+    m.method(header, "next_u64", next_u64());
+    m.method(header, "next_f64", next_f64());
+    m.method(header, "next_bool", next_bool());
+    m.method(header, "range_i64", range_i64());
+    m.method(header, "sample_below", sample_below());
 }
 
 fn advance<'a, T: Scalar>(
@@ -115,11 +106,12 @@ fn advance<'a, T: Scalar>(
     generate: impl FnOnce(State, &GenericCtx<'_, '_>) -> Result<(State, T), NativeFault>,
 ) -> Result<GenericOutput<'a>, NativeFault> {
     let owner = cx.arg(0)?;
-    let state = cx.read::<State, _>(&owner, |state| *state)?;
+    let owner = cx.bind_storage::<State>(&owner, 1)?;
+    let state = cx.read(&owner, |state| *state)?;
     let (next, result) = generate(state, cx)?;
     let result = cx.scalar(result)?;
     cx.check_cancel()?;
-    cx.edit::<State, _>(&owner, |state| *state = next)?;
+    cx.edit(&owner, |state| *state = next)?;
     Ok(GenericOutput::Value(result))
 }
 
@@ -141,77 +133,51 @@ fn most_significant_bit(word: u64) -> bool {
     word >> 63 != 0
 }
 
-struct FromSeed;
-
-impl GenericNativeFn for FromSeed {
-    const PARAMETERS: &'static [GenericParam] = &[U64];
-    const RESULT: GenericResult = GenericResult::Value(RNG);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let seed = scalar_arg(cx, 0)?;
+fn from_seed() -> GenericAdapter {
+    GenericAdapter::plain(&[U64], GenericResult::Value(RNG), |cx| {
+        let seed = cx.scalar_arg(0)?;
         cx.alloc(State::from_seed(seed)).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct NextU64;
-
-impl GenericNativeFn for NextU64 {
-    const PARAMETERS: &'static [GenericParam] = &[RNG];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+fn next_u64() -> GenericAdapter {
+    GenericAdapter::plain(&[RNG], GenericResult::Value(U64), |cx| {
         advance_one(cx, |word| word)
-    }
+    })
 }
 
-struct NextF64;
-
-impl GenericNativeFn for NextF64 {
-    const PARAMETERS: &'static [GenericParam] = &[RNG];
-    const RESULT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::F64));
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        advance_one(cx, unit_f64)
-    }
+fn next_f64() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[RNG],
+        GenericResult::Value(GenericParam::Builtin(BuiltinType::F64)),
+        |cx| advance_one(cx, unit_f64),
+    )
 }
 
-struct NextBool;
-
-impl GenericNativeFn for NextBool {
-    const PARAMETERS: &'static [GenericParam] = &[RNG];
-    const RESULT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool));
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        advance_one(cx, most_significant_bit)
-    }
+fn next_bool() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[RNG],
+        GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool)),
+        |cx| advance_one(cx, most_significant_bit),
+    )
 }
 
-struct RangeI64;
-
-impl GenericNativeFn for RangeI64 {
-    const PARAMETERS: &'static [GenericParam] = &[RNG, I64, I64];
-    const RESULT: GenericResult = GenericResult::Value(I64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let min = scalar_arg(cx, 1)?;
-        let max = scalar_arg(cx, 2)?;
+fn range_i64() -> GenericAdapter {
+    GenericAdapter::plain(&[RNG, I64, I64], GenericResult::Value(I64), |cx| {
+        let min = cx.scalar_arg(1)?;
+        let max = cx.scalar_arg(2)?;
         advance(cx, |state, cx| {
             state.range_i64(min, max, || cx.check_cancel())
         })
-    }
+    })
 }
 
-struct SampleBelow;
-
-impl GenericNativeFn for SampleBelow {
-    const PARAMETERS: &'static [GenericParam] = &[RNG, U64];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let bound = NonZeroU64::new(scalar_arg(cx, 1)?)
+fn sample_below() -> GenericAdapter {
+    GenericAdapter::plain(&[RNG, U64], GenericResult::Value(U64), |cx| {
+        let bound = NonZeroU64::new(cx.scalar_arg(1)?)
             .ok_or(NativeFault::Failed("Rng sample bound must be nonzero"))?;
         advance(cx, |state, cx| {
             state.sample_below(bound, || cx.check_cancel())
         })
-    }
+    })
 }

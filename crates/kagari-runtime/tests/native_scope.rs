@@ -15,7 +15,7 @@ use kagari_exec::{
 use kagari_runtime::{
     compact::{
         CompactProviders, DriveStatus, HostPackage, Limits, ManagedType, NativeCtx, NativeFault,
-        NativeFn, NativeRef, NativeTarget, Program, StringRoot,
+        NativeFn, NativeRef, NativeTarget, Program, StringRoot, typed,
     },
     error::RuntimeErrorKind,
     native_data,
@@ -105,7 +105,7 @@ fn program(cancel: &CancellationToken) -> Program {
         cancel,
         |package| {
             package.bind_native_storage::<Scratch>(&storage)?;
-            package.bind_native::<Reduce>(&reduce)
+            package.bind_native(&reduce, typed::<Reduce>())
         },
     )
     .unwrap()

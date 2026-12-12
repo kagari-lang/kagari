@@ -1,5 +1,8 @@
 //! Width-matched float utilities use ordinary exact scalar native bindings.
-use crate::native::{binding::NativeFault, bundled::Binding};
+use crate::native::{
+    binding::NativeFault,
+    bundled::{Binding, NativeModule},
+};
 
 macro_rules! float_operations {
     ($bindings:ident, $float:ident) => {{
@@ -36,7 +39,7 @@ macro_rules! float_operations {
     }};
 }
 
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+pub(super) fn register(bindings: &mut NativeModule) {
     float_operations!(bindings, f32);
     float_operations!(bindings, f64);
 }

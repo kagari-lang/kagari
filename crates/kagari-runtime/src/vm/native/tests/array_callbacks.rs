@@ -18,6 +18,7 @@ use crate::{
     code::{Bindings, StagedProgram},
     native::binding::{
         ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType, Script,
+        typed,
     },
     vm::{Argument, Fault, Limits, TypedRoot, Value, Vm, native::NativeCtx, tests::function},
 };
@@ -148,7 +149,7 @@ fn independently_installed_provider_retains_array_results_across_callbacks_and_c
     );
     let (_, main) = function(&product, "main");
     let mut native = NativeBindings::default();
-    native.bind::<Fill>(provider).unwrap();
+    native.bind_operation(provider, typed::<Fill>()).unwrap();
     let image = StagedProgram::link_with_bindings(
         product,
         Bindings {

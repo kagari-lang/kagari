@@ -20,7 +20,7 @@ use kagari_exec::{
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::compact::{
     CompactProviders, HostPackage, NativeArray, NativeCtx, NativeFault, NativeFn, NativeRef,
-    Parameters, Program,
+    Parameters, Program, typed,
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
@@ -200,8 +200,8 @@ fn program(cancel: &CancellationToken) -> Program {
     let core = CompactProviders::core(cancel).unwrap();
     let (engine, ()) =
         HostPackage::install_with_providers(core, slice::from_ref(&provider), cancel, |package| {
-            package.bind_native::<Add>(&provider.native_declarations[0].declaration)?;
-            package.bind_native::<Sum>(&provider.native_declarations[1].declaration)
+            package.bind_native(&provider.native_declarations[0].declaration, typed::<Add>())?;
+            package.bind_native(&provider.native_declarations[1].declaration, typed::<Sum>())
         })
         .unwrap();
     engine.link(verified, cancel).unwrap()

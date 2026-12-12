@@ -6,7 +6,7 @@
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, ScalarCompletion, StringCompletion, Task, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError}, heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, }, bundled::CompactProviders, managed::{ManagedType, NativeTarget}, payload::NativeData, }, scalar::Scalar, vm::{ ExecutionError, Limits, Location, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
+declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, ScalarCompletion, StringCompletion, Task, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError}, heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, NativeTarget}, payload::NativeData, }, scalar::Scalar, vm::{ ExecutionError, Limits, Location, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
 reason = "RE03 embedders share the canonical actor, publication proofs and sealed Host/Native installation. Public integration tests exercise branded callbacks, edge-free managed storage and detached String completion without exposing raw bank coordinates, heap slots, or registries."
 evidence = "docs/architecture/runtime.md"
 
@@ -56,7 +56,7 @@ evidence = "docs/architecture/hir.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericAdapter, GenericNativeFn, GenericParam, GenericResult}, }, vm::native::generic::{ GenericCtx, GenericOutput, GenericValue, LaneId, callbacks::GenericCallback, nominal::GenericVariant, }, };"
+declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericAdapter, GenericParam, GenericResult}, }, vm::native::generic::{ GenericCtx, GenericOutput, GenericValue, callbacks::GenericCallback, lanes::BoundStorage, nominal::GenericVariant, }, };"
 reason = "An external Compact provider registers one open storage schema and uses checked Native applications without accessing heap slots, bank coordinates, or type registries."
 evidence = "docs/architecture/runtime.md"
 

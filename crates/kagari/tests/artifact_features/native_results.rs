@@ -22,7 +22,7 @@ use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
         ManagedType, NativeArray, NativeCtx, NativeFault, NativeFn, NativeLinkFault,
-        NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, TracedNative,
+        NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, TracedNative, typed,
     },
     native_data,
 };
@@ -343,15 +343,15 @@ fn engine(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
             host.bind_native_storage::<ScalarBox>(storage)?;
             host.bind_native_storage::<ArrayBox>(storage)?;
             host.bind_native_storage::<RecordBox>(storage)?;
-            host.bind_native::<Value>(&declarations[0].declaration)?;
-            host.bind_native::<ArrayValue>(&declarations[0].declaration)?;
-            host.bind_native::<RecordValue>(&declarations[0].declaration)?;
-            host.bind_native::<Singleton>(&declarations[1].declaration)?;
-            host.bind_native::<ArraySingleton>(&declarations[1].declaration)?;
-            host.bind_native::<Wrong>(&declarations[2].declaration)?;
-            host.bind_native::<FactoryOne>(&declarations[3].declaration)?;
-            host.bind_native::<FactoryArray>(&declarations[3].declaration)?;
-            host.bind_native::<FactoryRecord>(&declarations[3].declaration)
+            host.bind_native(&declarations[0].declaration, typed::<Value>())?;
+            host.bind_native(&declarations[0].declaration, typed::<ArrayValue>())?;
+            host.bind_native(&declarations[0].declaration, typed::<RecordValue>())?;
+            host.bind_native(&declarations[1].declaration, typed::<Singleton>())?;
+            host.bind_native(&declarations[1].declaration, typed::<ArraySingleton>())?;
+            host.bind_native(&declarations[2].declaration, typed::<Wrong>())?;
+            host.bind_native(&declarations[3].declaration, typed::<FactoryOne>())?;
+            host.bind_native(&declarations[3].declaration, typed::<FactoryArray>())?;
+            host.bind_native(&declarations[3].declaration, typed::<FactoryRecord>())
         })
         .unwrap();
     engine

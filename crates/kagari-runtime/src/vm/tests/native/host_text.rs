@@ -31,7 +31,7 @@ use crate::{
     code::{Bindings, LinkError, StagedProgram},
     host::HostError,
     native::{
-        binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef},
+        binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, typed},
         bundled::CompactProviders,
     },
     vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
@@ -196,7 +196,9 @@ fn host_text_link_requires_the_exact_installed_policy_not_just_the_native_import
         failure(NativeLinkFault::Missing),
     );
     let mut plain = core_native(&cancel);
-    plain.bind::<Plain>(write_template(None)).unwrap();
+    plain
+        .bind_operation(write_template(None), typed::<Plain>())
+        .unwrap();
     assert_eq!(
         StagedProgram::link_with_bindings(verify(&draft, &cancel), installed(plain), &cancel)
             .unwrap_err(),

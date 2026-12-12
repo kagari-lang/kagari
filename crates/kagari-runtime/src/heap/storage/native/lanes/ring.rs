@@ -139,29 +139,15 @@ impl Lane {
         Ok(needed.max(self.capacity.saturating_mul(2).min(max)))
     }
 
-    fn ring_value(
-        &self,
-        head: usize,
-        element: usize,
-        out: Option<usize>,
-        scoped: &mut [GcSlot],
-    ) -> Result<LaneValue, LaneError> {
+    fn ring_value(&self, head: usize, element: usize) -> LaneEntry {
         assert!(self.ring_head == Some(head) && element < self.len);
         let index = ring_index(head, element, self.capacity);
         match self.kind {
-            LaneKind::Unit => Ok(LaneValue::Unit),
-            LaneKind::Ref => {
-                let out = out.ok_or(LaneError::InvalidValue)?;
-                // SAFETY: the logical index is live and maps to this slot.
-                let slot = unsafe { self.refs_at(index..index + 1) }[0];
-                if slot.is_null() {
-                    return Err(GcError::InvalidSlot.into());
-                }
-                *scoped.get_mut(out).ok_or(GcError::InvalidIndex)? = slot;
-                Ok(LaneValue::Ref(out))
-            }
+            LaneKind::Unit => LaneEntry::Unit,
+            // SAFETY: the logical index is live and maps to this slot.
+            LaneKind::Ref => LaneEntry::Ref(unsafe { self.refs_at(index..index + 1) }[0]),
             // SAFETY: the physical index maps to this live scalar.
-            _ => Ok(LaneValue::Scalar(unsafe { self.scalar_at(index) })),
+            _ => LaneEntry::Scalar(unsafe { self.scalar_at(index) }),
         }
     }
 }
@@ -181,22 +167,15 @@ impl LaneViews<'_> {
         Ok(self.ring(lane)?.kind)
     }
 
-    pub(crate) fn ring_get(
-        &mut self,
+    /// Same rooting requirement as a prefix lookup. Offsets start at the front.
+    pub(crate) fn ring_lookup(
+        &self,
         lane: usize,
         element: usize,
-        out: Option<usize>,
-    ) -> Result<LaneValue, LaneError> {
-        let lane = match &self.access {
-            LaneAccess::Read(lanes, _) => lanes.get(lane),
-            LaneAccess::Write(lanes, _) => lanes.get(lane),
-        }
-        .ok_or(GcError::InvalidIndex)?;
+    ) -> Result<Option<LaneEntry>, LaneError> {
+        let lane = self.ring(lane)?;
         let head = lane.ring_head.ok_or(LaneError::InvalidValue)?;
-        if element >= lane.len {
-            return Err(GcError::InvalidIndex.into());
-        }
-        lane.ring_value(head, element, out, self.scoped)
+        Ok((element < lane.len).then(|| lane.ring_value(head, element)))
     }
 
     pub(crate) fn ring_pop(
@@ -224,7 +203,9 @@ impl LaneViews<'_> {
         };
         let index = ring_index(head, element, lane.capacity);
         // The reference (if any) enters the scoped root before its edge is removed.
-        let value = lane.ring_value(head, element, out, self.scoped)?;
+        let value = lane
+            .ring_value(head, element)
+            .into_value(self.scoped, out)?;
         if lane.kind == LaneKind::Ref {
             // SAFETY: the slot is still live and in bounds; no safepoint can
             // observe this cleared slot before the head and length commit.

@@ -25,12 +25,7 @@ pub(super) fn parse<'a>(
 ) -> Result<GenericOutput<'a>, NativeFault> {
     let text = cx.arg(0)?;
     let (depth, bytes) = if limited {
-        let depth = cx.arg(1)?;
-        let bytes = cx.arg(2)?;
-        (
-            cx.read_scalar::<u64>(&depth)?,
-            input_limit.min(cx.read_scalar(&bytes)?),
-        )
+        (cx.scalar_arg::<u64>(1)?, input_limit.min(cx.scalar_arg(2)?))
     } else {
         (DEFAULT_DEPTH, input_limit)
     };
@@ -217,7 +212,7 @@ impl Variants<'_> {
             ),
             Value::Array(items) => {
                 let owner = cx.alloc_enum_field(&self.array, 0, ())?;
-                let array = VecRef::new(cx, owner.clone())?;
+                let array = VecRef::new(cx, owner)?;
                 for item in items {
                     cx.with_temp_scope(|entry| {
                         let child = self.emit(entry, item)?;
@@ -228,7 +223,7 @@ impl Variants<'_> {
             }
             Value::Object(items) => {
                 let owner = cx.alloc_enum_field(&self.object, 0, ())?;
-                let map = Table::map(cx, owner.clone())?;
+                let map = Table::map(cx, owner)?;
                 for (key, item) in items {
                     cx.with_temp_scope(|entry| {
                         let child = self.emit(entry, item)?;

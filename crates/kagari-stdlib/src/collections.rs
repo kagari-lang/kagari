@@ -7,10 +7,8 @@ pub(crate) mod vec;
 use std::convert::Infallible;
 
 use kagari_runtime::{
-    compact::{GenericNativeFn, GenericParam, GenericResult, NativeCtx, NativeFault, NativeFn},
-    native::bundled::{
-        Binding, CompactBinding, NativeModule, NativeResult, RequirementCatalog, debug_requirement,
-    },
+    compact::{GenericParam, GenericResult, NativeCtx, NativeFault, NativeFn, typed},
+    native::bundled::{NativeModule, NativeResult, RequirementCatalog, debug_requirement},
 };
 use kagari_types::{
     declaration::FnSignatureCore, language::operation::NativeCallableRequirement,
@@ -31,14 +29,6 @@ fn debug_requirements(
         .collect()
 }
 
-fn function<N: GenericNativeFn>(name: &str) -> Binding {
-    Binding::function(name, CompactBinding::generic::<N>())
-}
-
-fn method<N: GenericNativeFn>(header: &str, name: &str) -> Binding {
-    Binding::method(header, name, CompactBinding::generic::<N>())
-}
-
 const fn mutation_result(owner: GenericParam, fluent: bool) -> GenericResult {
     if fluent {
         GenericResult::Value(owner)
@@ -51,10 +41,10 @@ pub(crate) fn register(m: &mut NativeModule) {
     vec::register(m);
     hash::register(m);
     deque::register(m);
-    m.bind(Binding::function(
+    m.function(
         "inconsistent_collection_length",
-        CompactBinding::typed::<InconsistentCollectionLength>(),
-    ));
+        typed::<InconsistentCollectionLength>(),
+    );
 }
 
 struct InconsistentCollectionLength;

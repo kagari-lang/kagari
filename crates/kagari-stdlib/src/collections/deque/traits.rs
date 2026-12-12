@@ -4,62 +4,67 @@ use std::ops::ControlFlow;
 
 use kagari_runtime::{
     compact::{
-        GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, NativeFault,
+        GenericAdapter, GenericCtx, GenericOutput, GenericParam, GenericResult, NativeFault,
     },
     error::RuntimeError,
     native::bundled::{Binding, partial_eq_requirements},
 };
 use kagari_types::scalar::BuiltinType;
 
-use crate::collections::{STRING, debug_requirements, method};
+use crate::collections::{STRING, debug_requirements};
 
-use super::{DEQUE, get_at_revision, owner};
+use super::{DEQUE, DequeRef};
 
 pub(super) fn equality_binding() -> Binding {
-    method::<Equal>("impl<T> PartialEq for VecDeque<T> where T: PartialEq", "eq").with_requirements(
-        |signature, catalog| {
-            let item = signature
-                .generic_params
-                .first()
-                .ok_or_else(|| RuntimeError::metadata_conflict("VecDeque item parameter"))?
-                .as_type();
-            partial_eq_requirements(catalog, vec![item])
+    Binding::method(
+        "impl<T> PartialEq for VecDeque<T> where T: PartialEq",
+        "eq",
+        compare(),
+    )
+    .with_requirements(|signature, catalog| {
+        let item = signature
+            .generic_params
+            .first()
+            .ok_or_else(|| RuntimeError::metadata_conflict("VecDeque item parameter"))?
+            .as_type();
+        partial_eq_requirements(catalog, vec![item])
+    })
+}
+
+pub(super) fn debug_binding() -> Binding {
+    Binding::method(
+        "impl<T> Debug for VecDeque<T> where T: Debug",
+        "debug",
+        format_debug(),
+    )
+    .with_requirements(debug_requirements)
+}
+
+fn compare() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[DEQUE, DEQUE],
+        GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool)),
+        |cx| {
+            let equal = equal(cx)?;
+            cx.scalar(equal).map(GenericOutput::Value)
         },
     )
 }
 
-pub(super) fn debug_binding() -> Binding {
-    method::<Debug>("impl<T> Debug for VecDeque<T> where T: Debug", "debug")
-        .with_requirements(debug_requirements)
-}
-
-struct Equal;
-
-impl GenericNativeFn for Equal {
-    const PARAMETERS: &'static [GenericParam] = &[DEQUE, DEQUE];
-    const RESULT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool));
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let equal = equal(cx)?;
-        cx.scalar(equal).map(GenericOutput::Value)
-    }
-}
-
 fn equal(cx: &mut GenericCtx<'_, '_>) -> Result<bool, NativeFault> {
-    let (left, left_lane) = owner(cx)?;
-    let right = cx.arg(1)?;
-    let right_lane = cx.ring_lane(&right, 0)?;
-    if cx.ring_len::<()>(&left, left_lane)? != cx.ring_len::<()>(&right, right_lane)? {
+    let left = DequeRef::argument(cx, 0)?;
+    let right = DequeRef::argument(cx, 1)?;
+    if left.len(cx)? != right.len(cx)? {
         return Ok(false);
     }
-    let left_revision = cx.ring_revision::<()>(&left, left_lane)?;
-    let right_revision = cx.ring_revision::<()>(&right, right_lane)?;
+    let left_revision = left.revision(cx)?;
+    let right_revision = right.revision(cx)?;
     let mut index = 0;
     loop {
         cx.check_cancel()?;
         let step = cx.with_temp_scope(|step| {
-            let a = get_at_revision(step, &left, left_lane, index, left_revision)?;
-            let b = get_at_revision(step, &right, right_lane, index, right_revision)?;
+            let a = left.get_at_revision(step, index, left_revision)?;
+            let b = right.get_at_revision(step, index, right_revision)?;
             match (a, b) {
                 (Some(a), Some(b)) => {
                     let result = step.invoke_selected(0, &[&a, &b])?;
@@ -80,21 +85,16 @@ fn equal(cx: &mut GenericCtx<'_, '_>) -> Result<bool, NativeFault> {
     }
 }
 
-struct Debug;
-
-impl GenericNativeFn for Debug {
-    const PARAMETERS: &'static [GenericParam] = &[DEQUE];
-    const RESULT: GenericResult = STRING;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let revision = cx.ring_revision::<()>(&owner, lane)?;
+fn format_debug() -> GenericAdapter {
+    GenericAdapter::plain(&[DEQUE], STRING, |cx| {
+        let owner = DequeRef::argument(cx, 0)?;
+        let revision = owner.revision(cx)?;
         cx.with_string_builder(|builder| {
             let mut index = 0;
             loop {
                 builder.check_cancel()?;
                 let rendered = builder.with_temp_scope(|step| {
-                    let Some(item) = get_at_revision(step, &owner, lane, index, revision)? else {
+                    let Some(item) = owner.get_at_revision(step, index, revision)? else {
                         return Ok(false);
                     };
                     let text = step.invoke_selected(0, &[&item])?;
@@ -110,5 +110,5 @@ impl GenericNativeFn for Debug {
             builder.append_text(if index == 0 { "[]" } else { "]" })
         })
         .map(GenericOutput::Value)
-    }
+    })
 }

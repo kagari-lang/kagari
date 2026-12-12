@@ -19,7 +19,7 @@ use kagari_exec::{
     native_import::binding_id,
 };
 use kagari_package::manifest::MANIFEST_NAME;
-use kagari_runtime::compact::{CompactProviders, NativeCtx, NativeFault, NativeFn};
+use kagari_runtime::compact::{CompactProviders, NativeCtx, NativeFault, NativeFn, typed};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
@@ -114,7 +114,7 @@ fn verify_no_export() -> ExampleResult<()> {
         CompactProviders::core(&cancel)?,
         slice::from_ref(&provider),
         &cancel,
-        |package| package.bind_native::<Number>(&binding),
+        |package| package.bind_native(&binding, typed::<Number>()),
     )?;
     let program = engine.link(verified, &cancel)?;
     let result = program.runtime(Default::default()).run_entry(&cancel)?;

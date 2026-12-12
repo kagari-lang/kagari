@@ -24,7 +24,7 @@ pub use crate::{
         binding::{
             Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn,
             NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver,
-            storage::NativeStorageFault,
+            storage::NativeStorageFault, typed,
         },
         bundled::CompactProviders,
         managed::{ManagedType, NativeTarget},
@@ -42,10 +42,10 @@ pub use crate::{
 pub use crate::{
     native::{
         binding::storage::GenericLane,
-        generic::{GenericAdapter, GenericNativeFn, GenericParam, GenericResult},
+        generic::{GenericAdapter, GenericParam, GenericResult},
     },
     vm::native::generic::{
-        GenericCtx, GenericOutput, GenericValue, LaneId, callbacks::GenericCallback,
+        GenericCtx, GenericOutput, GenericValue, callbacks::GenericCallback, lanes::BoundStorage,
         nominal::GenericVariant,
     },
 };

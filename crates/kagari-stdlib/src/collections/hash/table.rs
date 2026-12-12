@@ -1,6 +1,6 @@
 //! Shared Map and Set operations over Runtime-owned lanes.
 
-use kagari_runtime::compact::{GenericCtx, GenericValue, LaneId, NativeFault, Scalar};
+use kagari_runtime::compact::{BoundStorage, GenericCtx, GenericValue, NativeFault, Scalar};
 
 use super::index::{
     ChainPosition, HASH, HEAD, KEY, LinkWrite, NEXT, POLL_CHUNK, PREV, Row, VALUE, append_links,
@@ -12,18 +12,38 @@ const CAPACITY: NativeFault = NativeFault::Failed("hash table capacity overflow"
 const HASH_CALLBACK: usize = 0;
 const EQ_CALLBACK: usize = 1;
 
-type PreparedLinks<'a, const N: usize> = [Option<(LinkWrite, GenericValue<'a>)>; N];
-
 pub(crate) struct Table<'a> {
-    owner: GenericValue<'a>,
-    lanes: [LaneId<'a>; VALUE],
-    values: Option<LaneId<'a>>,
+    owner: BoundStorage<'a, ()>,
+    map: bool,
 }
 
-struct Insertion {
-    hash: i64,
-    row: Row,
+// Consumed before any further callback or structural edit on the table.
+pub(super) enum Probe {
+    Hit(Hit),
+    Vacant(Vacancy),
+}
+
+pub(super) struct Hit {
+    pub(super) row: Row,
     buckets: usize,
+    bucket: usize,
+    head: Row,
+}
+
+pub(super) struct Vacancy {
+    hash: i64,
+    buckets: usize,
+    bucket: usize,
+    chain: Option<(Row, Row)>,
+}
+
+impl Probe {
+    pub(super) fn hit(self) -> Option<Hit> {
+        match self {
+            Self::Hit(hit) => Some(hit),
+            Self::Vacant(_) => None,
+        }
+    }
 }
 
 impl<'a> Table<'a> {
@@ -47,8 +67,21 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'s, '_>,
         index: usize,
     ) -> Result<(GenericValue<'s>, GenericValue<'s>), NativeFault> {
-        let row = Row(index);
-        Ok((self.key(cx, row)?, self.value(cx, row)?))
+        let [key, value] = cx.read_pair(&self.owner, [(KEY, index), (VALUE, index)])?;
+        Ok((key, value))
+    }
+
+    pub(super) fn fields<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        row: Row,
+    ) -> Result<(GenericValue<'s>, Option<GenericValue<'s>>), NativeFault> {
+        if self.map {
+            let (key, value) = self.entry(cx, row.0)?;
+            Ok((key, Some(value)))
+        } else {
+            Ok((self.key(cx, row)?, None))
+        }
     }
 
     /// Use the same selected Hash and PartialEq witnesses as a public insertion.
@@ -59,21 +92,33 @@ impl<'a> Table<'a> {
         value: &GenericValue<'s>,
     ) -> Result<(), NativeFault> {
         self.check_edit(cx)?;
-        let (hash, row) = self.probe(cx, key)?;
-        self.commit_insert(cx, hash, row, key, Some(value))
+        let probe = self.probe(cx, key)?;
+        self.commit_insert(cx, probe, key, Some(value))
     }
 
     pub(super) fn commit_insert<'s>(
         &self,
         cx: &mut GenericCtx<'s, '_>,
-        hash: i64,
-        row: Option<Row>,
+        probe: Probe,
         key: &GenericValue<'s>,
         value: Option<&GenericValue<'s>>,
     ) -> Result<(), NativeFault> {
-        match row {
-            Some(row) => self.overwrite(cx, row, value),
-            None => self.append(cx, hash, key, value),
+        match probe {
+            Probe::Hit(hit) => {
+                if let Some(value) = value {
+                    // The original equal key remains stored.
+                    cx.set(&self.owner, VALUE, hit.row.0, value)?;
+                }
+                Ok(())
+            }
+            Probe::Vacant(entry) => {
+                let hash = cx.scalar(entry.hash)?;
+                if let Some(value) = value {
+                    self.append_row(cx, entry, [(HASH, &hash), (KEY, key), (VALUE, value)])
+                } else {
+                    self.append_row(cx, entry, [(HASH, &hash), (KEY, key)])
+                }
+            }
         }
     }
 
@@ -82,32 +127,25 @@ impl<'a> Table<'a> {
         owner: GenericValue<'a>,
         map: bool,
     ) -> Result<Self, NativeFault> {
-        let lanes = [
-            cx.lane(&owner, HEAD)?,
-            cx.lane(&owner, NEXT)?,
-            cx.lane(&owner, PREV)?,
-            cx.lane(&owner, HASH)?,
-            cx.lane(&owner, KEY)?,
-        ];
-        let values = map.then(|| cx.lane(&owner, VALUE)).transpose()?;
-        Ok(Self {
-            owner,
-            lanes,
-            values,
-        })
+        let owner = cx.bind_storage(&owner, if map { VALUE + 1 } else { KEY + 1 })?;
+        Ok(Self { owner, map })
+    }
+
+    pub(super) fn receiver(&self) -> GenericValue<'a> {
+        self.owner.value()
     }
 
     pub(super) fn check_edit(&self, cx: &mut GenericCtx<'_, '_>) -> Result<(), NativeFault> {
         // Even a duplicate insertion or a missed removal is a mutator at entry.
-        cx.edit::<(), _>(&self.owner, |_| ())
+        cx.edit(&self.owner, |_| ())
     }
 
     pub(crate) fn len(&self, cx: &mut GenericCtx<'_, '_>) -> Result<usize, NativeFault> {
-        cx.len::<()>(&self.owner, self.lanes[KEY])
+        cx.len(&self.owner, KEY)
     }
 
     pub(super) fn revision(&self, cx: &mut GenericCtx<'_, '_>) -> Result<u64, NativeFault> {
-        cx.revision::<()>(&self.owner)
+        cx.revision(&self.owner)
     }
 
     pub(super) fn cursor_row(
@@ -117,7 +155,7 @@ impl<'a> Table<'a> {
         revision: u64,
     ) -> Result<Option<Row>, NativeFault> {
         if revision != self.revision(cx)? {
-            return Err(NativeFault::Failed(if self.values.is_some() {
+            return Err(NativeFault::Failed(if self.map {
                 "HashMap iterator invalidated by structural mutation"
             } else {
                 "HashSet iterator invalidated by structural mutation"
@@ -132,7 +170,7 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'scope, '_>,
         row: Row,
     ) -> Result<GenericValue<'scope>, NativeFault> {
-        cx.get::<()>(&self.owner, self.lanes[KEY], row.0)
+        cx.get(&self.owner, KEY, row.0)
     }
 
     pub(super) fn value<'scope>(
@@ -140,20 +178,20 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'scope, '_>,
         row: Row,
     ) -> Result<GenericValue<'scope>, NativeFault> {
-        cx.get::<()>(&self.owner, self.values.expect("map value lane"), row.0)
+        cx.get(&self.owner, VALUE, row.0)
     }
 
     pub(super) fn probe(
         &self,
         cx: &mut GenericCtx<'_, '_>,
         key: &GenericValue<'_>,
-    ) -> Result<(i64, Option<Row>), NativeFault> {
-        cx.with_probe::<(), _>(&self.owner, |probe| {
+    ) -> Result<Probe, NativeFault> {
+        cx.with_probe(&self.owner, |probe| {
             let hash_value = probe.invoke_selected(HASH_CALLBACK, &[key])?;
             let hash = probe.read_scalar(&hash_value)?;
-            let row = self.find(probe, key, hash)?;
+            let result = self.find(probe, key, hash)?;
             probe.check_cancel()?;
-            Ok((hash, row))
+            Ok(result)
         })
     }
 
@@ -162,13 +200,24 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'_, '_>,
         key: &GenericValue<'_>,
         hash: i64,
-    ) -> Result<Option<Row>, NativeFault> {
-        let buckets = self.bucket_count(cx)?;
+    ) -> Result<Probe, NativeFault> {
+        let buckets = cx.len(&self.owner, HEAD)?;
         if buckets == 0 {
-            return Ok(None);
+            return Ok(Probe::Vacant(Vacancy {
+                hash,
+                buckets,
+                bucket: 0,
+                chain: None,
+            }));
         }
-        let Some(head) = self.head(cx, bucket_for(hash, buckets))? else {
-            return Ok(None);
+        let bucket = bucket_for(hash, buckets);
+        let Some(head) = self.head(cx, bucket)? else {
+            return Ok(Probe::Vacant(Vacancy {
+                hash,
+                buckets,
+                bucket,
+                chain: None,
+            }));
         };
         let mut row = head;
         let mut visited: usize = 0;
@@ -184,81 +233,47 @@ impl<'a> Table<'a> {
                     candidate.read_scalar::<bool>(&equal)
                 })?
             {
-                return Ok(Some(row));
+                return Ok(Probe::Hit(Hit {
+                    row,
+                    bucket,
+                    head,
+                    buckets,
+                }));
             }
-            row = self.neighbor(cx, NEXT, row)?;
-            if row == head {
-                return Ok(None);
+            let next = self.neighbor(cx, NEXT, row)?;
+            if next == head {
+                return Ok(Probe::Vacant(Vacancy {
+                    hash,
+                    buckets,
+                    bucket,
+                    chain: Some((head, row)),
+                }));
             }
+            row = next;
             visited += 1;
-        }
-    }
-
-    pub(super) fn overwrite(
-        &self,
-        cx: &mut GenericCtx<'_, '_>,
-        row: Row,
-        value: Option<&GenericValue<'_>>,
-    ) -> Result<(), NativeFault> {
-        if let Some(value) = value {
-            // Only the value is retained; an equal query key never replaces the stored key.
-            cx.set::<()>(
-                &self.owner,
-                self.values.expect("map value lane"),
-                row.0,
-                value,
-            )?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn append<'row>(
-        &self,
-        cx: &mut GenericCtx<'row, '_>,
-        hash: i64,
-        key: &GenericValue<'row>,
-        value: Option<&GenericValue<'row>>,
-    ) -> Result<(), NativeFault> {
-        let entry = Insertion {
-            hash,
-            row: Row(self.len(cx)?),
-            buckets: self.bucket_count(cx)?,
-        };
-        let hash_value = cx.scalar(hash)?;
-        let hash_field = (self.lanes[HASH], &hash_value);
-        let key_field = (self.lanes[KEY], key);
-        if let Some(value) = value {
-            let value_field = (self.values.expect("map value lane"), value);
-            self.append_row(cx, entry, [hash_field, key_field, value_field])
-        } else {
-            self.append_row(cx, entry, [hash_field, key_field])
         }
     }
 
     fn append_row<const N: usize>(
         &self,
         cx: &mut GenericCtx<'_, '_>,
-        entry: Insertion,
-        fields: [(LaneId<'_>, &GenericValue<'_>); N],
+        entry: Vacancy,
+        fields: [(usize, &GenericValue<'_>); N],
     ) -> Result<(), NativeFault> {
-        let Insertion { hash, row, buckets } = entry;
+        let Vacancy {
+            hash,
+            buckets,
+            bucket,
+            chain,
+        } = entry;
+        let row = Row(self.len(cx)?);
         if row.0 < row_capacity(buckets) {
-            let bucket = bucket_for(hash, buckets);
-            let head_and_tail = match self.head(cx, bucket)? {
-                Some(head) => Some((head, self.neighbor(cx, PREV, head)?)),
-                None => None,
-            };
-            let links = prepare_links(cx, append_links(bucket, head_and_tail, row))?;
-            // Runtime checks row ingress (including Host retention), capacity,
-            // and revision before publishing any field. All subsequent writes
-            // are to already initialized scalar slots, without polling.
-            cx.push_row::<(), N>(&self.owner, fields)?;
-            return self.apply_links(cx, links);
+            let links = encode_links(append_links(bucket, chain, row));
+            return cx.push_indexed_row(&self.owner, fields, &links);
         }
 
         let new_buckets = if buckets == 0 {
-            cx.capacity::<()>(&self.owner, self.lanes[HEAD])?
-                .max(INITIAL_BUCKETS)
+            cx.capacity(&self.owner, HEAD)?.max(INITIAL_BUCKETS)
         } else {
             buckets.checked_mul(2).ok_or(CAPACITY)?
         };
@@ -266,24 +281,19 @@ impl<'a> Table<'a> {
         if u32::try_from(rows).is_err() {
             return Err(CAPACITY);
         }
-        let rebuilt = [self.lanes[HEAD], self.lanes[NEXT], self.lanes[PREV]];
-        let mut targets = [
-            (rebuilt[0], new_buckets),
-            (rebuilt[1], rows),
-            (rebuilt[2], rows),
-            (self.lanes[HASH], rows),
-            (self.lanes[KEY], rows),
-            (self.lanes[KEY], rows),
+        let rebuilt = [HEAD, NEXT, PREV];
+        let targets = [
+            (HEAD, new_buckets),
+            (NEXT, rows),
+            (PREV, rows),
+            (HASH, rows),
+            (KEY, rows),
+            (VALUE, rows),
         ];
-        let target_count = if let Some(values) = self.values {
-            targets[VALUE] = (values, rows);
-            targets.len()
-        } else {
-            VALUE
-        };
+        let target_count = if self.map { targets.len() } else { VALUE };
         // The staged index includes the incoming row. Runtime admits storage
         // and checks the row before staging, then publishes both without reentry.
-        cx.resize_rebuild_u32_and_push_row::<(), N>(
+        cx.resize_rebuild_u32_and_push_row(
             &self.owner,
             &targets[..target_count],
             &rebuilt,
@@ -292,57 +302,39 @@ impl<'a> Table<'a> {
         )
     }
 
-    pub(super) fn remove(
-        &self,
-        cx: &mut GenericCtx<'_, '_>,
-        hash: i64,
-        row: Row,
-    ) -> Result<(), NativeFault> {
-        let buckets = self.bucket_count(cx)?;
+    pub(super) fn remove(&self, cx: &mut GenericCtx<'_, '_>, hit: Hit) -> Result<(), NativeFault> {
+        let Hit {
+            row,
+            buckets,
+            bucket,
+            head,
+        } = hit;
         let last = Row(self.len(cx)? - 1);
-        let removed = self.position(cx, bucket_for(hash, buckets), row)?;
-        let unlink = prepare_links(cx, removed.unlink(row))?;
-        let relocate = if row != last {
+        let removed = self.position(cx, bucket, head, row)?;
+        let mut edits = [None; 8];
+        edits[..3].copy_from_slice(&removed.unlink(row));
+        if row != last {
             let last_hash = self.scalar_at::<i64>(cx, HASH, last.0)?;
-            let moved = self.position(cx, bucket_for(last_hash, buckets), last)?;
-            Some(prepare_links(cx, moved.relocate(last, row, &removed))?)
+            let source = bucket_for(last_hash, buckets);
+            let source_head = if source == bucket {
+                head
+            } else {
+                decode_neighbor(self.scalar_at(cx, HEAD, source)?)?
+            };
+            let moved = self.position(cx, source, source_head, last)?;
+            edits[3..].copy_from_slice(&moved.relocate(last, row, &removed));
+        }
+        let updates = encode_links(edits);
+        if self.map {
+            cx.swap_remove_indexed_row(&self.owner, &[HASH, KEY, VALUE], row.0, &updates)
         } else {
-            None
-        };
-        // All reads, roots and link values are prepared. Revision overflow is
-        // checked before unlinking the victim or moving the last dense row.
-        cx.mark_structural::<()>(&self.owner)?;
-        self.apply_links(cx, unlink)?;
-        if let Some(relocate) = relocate {
-            for lane in self.dense_lanes() {
-                cx.swap::<()>(&self.owner, lane, row.0, last.0)?;
-            }
-            self.apply_links(cx, relocate)?;
+            cx.swap_remove_indexed_row(&self.owner, &[HASH, KEY], row.0, &updates)
         }
-        for lane in self.dense_lanes() {
-            cx.truncate::<()>(&self.owner, lane, last.0)?;
-        }
-        Ok(())
     }
 
     pub(super) fn clear(&self, cx: &mut GenericCtx<'_, '_>) -> Result<(), NativeFault> {
-        cx.mark_structural::<()>(&self.owner)?;
-        for lane in self.lanes.into_iter().chain(self.values) {
-            cx.clear::<()>(&self.owner, lane)?;
-        }
-        // No initialized heads or row edges remain. The next append stages a
-        // fresh index at the retained capacity rather than scanning on clear.
-        Ok(())
-    }
-
-    fn dense_lanes(&self) -> impl Iterator<Item = LaneId<'a>> {
-        [self.lanes[HASH], self.lanes[KEY]]
-            .into_iter()
-            .chain(self.values)
-    }
-
-    fn bucket_count(&self, cx: &mut GenericCtx<'_, '_>) -> Result<usize, NativeFault> {
-        cx.len::<()>(&self.owner, self.lanes[HEAD])
+        // A subsequent append rebuilds the index at retained capacity.
+        cx.clear_rows(&self.owner)
     }
 
     fn scalar_at<T: Scalar>(
@@ -351,7 +343,7 @@ impl<'a> Table<'a> {
         lane: usize,
         index: usize,
     ) -> Result<T, NativeFault> {
-        let value = cx.get::<()>(&self.owner, self.lanes[lane], index)?;
+        let value = cx.get(&self.owner, lane, index)?;
         cx.read_scalar(&value)
     }
 
@@ -372,39 +364,22 @@ impl<'a> Table<'a> {
         &self,
         cx: &mut GenericCtx<'_, '_>,
         bucket: usize,
+        head: Row,
         row: Row,
     ) -> Result<ChainPosition, NativeFault> {
         Ok(ChainPosition {
             bucket,
-            head: decode_neighbor(self.scalar_at(cx, HEAD, bucket)?)?,
+            head,
             prev: self.neighbor(cx, PREV, row)?,
             next: self.neighbor(cx, NEXT, row)?,
         })
     }
-
-    fn apply_links<const N: usize>(
-        &self,
-        cx: &mut GenericCtx<'_, '_>,
-        links: PreparedLinks<'_, N>,
-    ) -> Result<(), NativeFault> {
-        for (write, value) in links.into_iter().flatten() {
-            cx.set::<()>(&self.owner, self.lanes[write.lane], write.index, &value)?;
-        }
-        Ok(())
-    }
 }
 
-fn prepare_links<'a, const N: usize>(
-    cx: &GenericCtx<'a, '_>,
+fn encode_links<const N: usize>(
     writes: [Option<LinkWrite>; N],
-) -> Result<PreparedLinks<'a, N>, NativeFault> {
-    let mut prepared = [const { None }; N];
-    for (slot, write) in prepared.iter_mut().zip(writes) {
-        if let Some(write) = write {
-            *slot = Some((write, cx.scalar(write.encoded())?));
-        }
-    }
-    Ok(prepared)
+) -> [Option<(usize, usize, u32)>; N] {
+    writes.map(|link| link.map(|w| (w.lane, w.index, w.encoded())))
 }
 
 fn row_capacity(buckets: usize) -> usize {

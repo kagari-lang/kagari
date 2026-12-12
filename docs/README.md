@@ -41,8 +41,8 @@ below; the public Pages site has not been activated by this work.
   [hot reload](architecture/runtime/reload.md) diagrams expose locks and repeated work.
 - [Runnable examples](../examples/README.md), [structure checks](structure-checks.md)
   and [engineering rules](../AGENTS.md).
-- [Native module authoring](native-registration.md): complete fluent definitions,
-  forward references, sealed declarations and one-shot binding preparation.
+- [Native module authoring](native-registration.md): checked declarations,
+  provider registration, scoped callbacks and storage.
 - [Generic interface construction](spec/traits.md#current-interface-conversion-boundary)
   and its [proof/execution owners](architecture.md#interface-dispatch).
 - [Test preparation, contract classification and execution](testing.md), including

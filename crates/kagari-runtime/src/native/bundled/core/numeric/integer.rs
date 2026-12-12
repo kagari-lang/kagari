@@ -1,5 +1,5 @@
 //! Installed fixed-width integer policies reuse the shared runtime arithmetic.
-use crate::native::bundled::{Binding, CompactBinding, core::numeric::scalar_name};
+use crate::native::bundled::{Binding, CompactBinding, NativeModule, core::numeric::scalar_name};
 use kagari_exec::numeric_exec::method::IntegerMethodContract;
 use kagari_types::{integer::IntegerMethod, scalar::BuiltinType};
 
@@ -34,14 +34,14 @@ const METHODS: [(IntegerMethod, &str); 17] = [
     (IntegerMethod::RotateRight, "rotate_right"),
 ];
 
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+pub(super) fn register(bindings: &mut NativeModule) {
     for receiver in INTEGERS {
         let header = format!("impl {}", scalar_name(receiver));
         for (operation, name) in METHODS {
             let Some(contract) = IntegerMethodContract::new(operation, receiver) else {
                 continue;
             };
-            bindings.push(Binding::method(
+            bindings.bind(Binding::method(
                 header.clone(),
                 name,
                 CompactBinding::integer(contract, operation),

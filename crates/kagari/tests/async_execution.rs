@@ -20,7 +20,7 @@ use kagari_runtime::{
     compact::{
         CompactProviders, DriveStatus, FutureRoot, HostError, HostPackage, LinkError, NativeCtx,
         NativeFault, NativeFn, NativeLinkFault, PendingNative, Program, StringCompletion,
-        StringRoot, TaskScopeRoot,
+        StringRoot, TaskScopeRoot, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -65,7 +65,7 @@ fn provider_program(cancel: &CancellationToken) -> Program {
     let providers = CompactProviders::core(cancel).unwrap();
     let (engine, ()) =
         HostPackage::install_with_providers(providers, &[contract], cancel, |host| {
-            host.bind_native::<Request>(&request)
+            host.bind_native(&request, typed::<Request>())
         })
         .unwrap();
     let product = CompactArtifact::from_bytes(&bytes, cancel)

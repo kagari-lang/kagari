@@ -122,7 +122,7 @@ fn u8_growth_and_snapshot_enforce_exact_peaks_and_snapshot_outlives_builder() {
         assert_eq!(heap.live_bytes(), grown);
         let snapshot = heap.snapshot_u8::<()>(&lane, || Ok(())).unwrap();
         assert_eq!(heap.live_bytes(), grown + output);
-        heap.edit_lane_native::<(), _>(lane.owner, TAG, None, |_, mut views| views.clear(0))
+        heap.edit_lane_native::<(), _>(lane.owner, TAG, None, |_, mut views| views.truncate(0, 0))
             .unwrap()
             .unwrap();
         heap.append_u8::<()>(&lane, ByteSource::Text("reused"), || Ok(()))

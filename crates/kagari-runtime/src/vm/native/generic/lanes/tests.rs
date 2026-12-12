@@ -1,4 +1,4 @@
-use std::{any::TypeId, sync::Arc};
+use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
@@ -22,10 +22,11 @@ use crate::{
     },
     native::{
         binding::{
-            NativeFault, NativeInvoker, PreparedNativeCall, PreparedNativeResult,
-            PreparedRefResult, storage::PreparedStorage,
+            NativeFault, NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult,
         },
-        generic::{Invoke, PreparedGenericCall, PreparedGenericResult, PreparedValue},
+        generic::{
+            Invoke, PreparedGenericCall, PreparedGenericResult, PreparedParameter, PreparedValue,
+        },
         managed::NativeTarget,
     },
     vm::{
@@ -39,11 +40,16 @@ fn uninvoked<'scope>(_: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'sc
 }
 
 fn prepare_owner(
+    vm: &mut Vm,
     module: &'static str,
     lanes: Vec<Ty>,
     layouts: Vec<LaneLayout>,
 ) -> PreparedGenericCall {
-    let tokens = (1..=layouts.len() as u32).collect();
+    let arguments = lanes.clone();
+    Arc::get_mut(&mut vm.active)
+        .unwrap()
+        .test_storage_mut()
+        .install_test_storage::<()>(1, lanes.into_boxed_slice(), layouts.into_boxed_slice());
     PreparedGenericCall {
         nominals: Default::default(),
         invoke: Invoke::Plain(uninvoked),
@@ -51,17 +57,11 @@ fn prepare_owner(
         result: PreparedGenericResult::Single(PreparedValue {
             ty: Ty::native_object(NominalTy {
                 declaration: NativeTarget::new(module, &[], "Owner").declaration(),
-                arguments: lanes.clone(),
+                arguments,
                 associated_types: Default::default(),
             }),
             token: 0,
-            storage: Some(Arc::new(PreparedStorage {
-                tag: 1,
-                payload: TypeId::of::<()>(),
-                lanes: lanes.into_boxed_slice(),
-                layouts: layouts.into_boxed_slice(),
-                tokens,
-            })),
+            bank: SlotBank::Ref,
         }),
         callbacks: Box::new([]),
         closures: Default::default(),
@@ -80,6 +80,7 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
     let linked = StagedProgram::link(verify(empty_product(module)), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     let prepared = prepare_owner(
+        &mut vm,
         module,
         vec![array_type()],
         vec![LaneLayout::Prefix(LaneKind::Ref)],
@@ -92,62 +93,65 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
                 selected: &[],
                 bases: [0, 0],
                 scope: Scope::new(None, None).unwrap(),
+                cursor: None,
             };
             let owner = cx.alloc(())?;
-            let lane = cx.lane(&owner, 0)?;
-            cx.resize::<()>(&owner, &[(lane, 3)])?;
+            let owner = cx.bind_storage::<()>(&owner, 1)?;
+            let lane = 0;
+            cx.resize(&owner, &[(lane, 3)])?;
             let root_count = cx.execution.heap.scoped_base();
-            assert!(cx.remove::<()>(&owner, lane, usize::MAX)?.is_none());
+            assert!(cx.lookup(&owner, lane, usize::MAX)?.is_none());
+            assert!(cx.remove(&owner, lane, usize::MAX)?.is_none());
             assert_eq!(cx.execution.heap.scoped_base(), root_count);
             cx.with_temp_scope(|inner| {
                 for number in [7, 13, 23] {
                     let value = numbers(inner, number)?;
-                    inner.insert::<()>(&owner, lane, 0, &value)?;
+                    inner.insert(&owner, lane, 0, &value)?;
                 }
-                let first = inner.get::<()>(&owner, lane, 0)?;
-                assert!(matches!(inner.insert::<()>(&owner, lane, 3, &first), Err(NativeFault::Heap(GcError::InvalidIndex))));
-                assert!(matches!(inner.insert::<()>(&owner, lane, 0, &owner), Err(NativeFault::Failed(_))));
+                let first = inner.get(&owner, lane, 0)?;
+                assert!(matches!(inner.insert(&owner, lane, 3, &first), Err(NativeFault::Heap(GcError::InvalidIndex))));
+                assert!(matches!(inner.insert(&owner, lane, 0, &owner.value()), Err(NativeFault::Failed(_))));
                 Ok(())
             })?;
-            assert_eq!(cx.revision::<()>(&owner)?, 3);
+            assert_eq!(cx.revision(&owner)?, 3);
             assert_eq!(cx.execution.heap.scoped_base(), root_count);
             cx.with_probe::<(), _>(&owner, |probe| {
-                assert!(matches!(probe.remove::<()>(&owner, lane, 1), Err(NativeFault::Failed(_))));
+                assert!(matches!(probe.remove(&owner, lane, 1), Err(NativeFault::Failed(_))));
                 Ok(())
             })?;
-            let removed = cx.remove::<()>(&owner, lane, 1)?.unwrap();
-            assert_eq!(cx.revision::<()>(&owner)?, 4);
-            assert_eq!(cx.capacity::<()>(&owner, lane)?, 3);
-            assert_eq!(cx.len::<()>(&owner, lane)?, 2);
+            let removed = cx.remove(&owner, lane, 1)?.unwrap();
+            assert_eq!(cx.revision(&owner)?, 4);
+            assert_eq!(cx.capacity(&owner, lane)?, 3);
+            assert_eq!(cx.len(&owner, lane)?, 2);
             assert_eq!(cx.execution.heap.scoped_base(), root_count + 1);
             // SAFETY: no execution bank is active; the owner and the returned value
             // are protected by the scoped stack. The removed object has no other root.
             unsafe { cx.execution.heap.collect(&[]) }?;
             assert_eq!(number(&cx, &removed)?, 13);
             for (a, b) in [(0, 2), (2, 1), (2, 2)] {
-                assert!(matches!(cx.swap_structural::<()>(&owner, lane, a, b), Err(NativeFault::Heap(GcError::InvalidIndex))));
+                assert!(matches!(cx.swap_structural(&owner, lane, a, b), Err(NativeFault::Heap(GcError::InvalidIndex))));
             }
-            cx.swap_structural::<()>(&owner, lane, 1, 1)?;
-            assert_eq!(cx.revision::<()>(&owner)?, 4);
-            cx.swap_structural::<()>(&owner, lane, 0, 1)?;
-            let first = cx.get::<()>(&owner, lane, 0)?;
-            let second = cx.get::<()>(&owner, lane, 1)?;
+            cx.swap_structural(&owner, lane, 1, 1)?;
+            assert_eq!(cx.revision(&owner)?, 4);
+            cx.swap_structural(&owner, lane, 0, 1)?;
+            let first = cx.get(&owner, lane, 0)?;
+            let second = cx.get(&owner, lane, 1)?;
             assert_eq!([number(&cx, &first)?, number(&cx, &second)?], [7, 23]);
-            cx.swap::<()>(&owner, lane, 0, 1)?;
-            assert_eq!(cx.revision::<()>(&owner)?, 5);
+            cx.swap(&owner, lane, 0, 1)?;
+            assert_eq!(cx.revision(&owner)?, 5);
 
             let root_count = cx.execution.heap.scoped_base();
             cancel.cancel();
             if EXECUTION_CANCELLATION {
-                for error in [cx.insert::<()>(&owner, lane, 1, &removed).err(), cx.remove::<()>(&owner, lane, 1).err()] {
+                for error in [cx.insert(&owner, lane, 1, &removed).err(), cx.remove(&owner, lane, 1).err()] {
                     assert!(matches!(error, Some(NativeFault::Execution(error)) if matches!(error.fault, Fault::Cancelled)));
                 }
             } else {
                 cx.check_cancel()?;
             }
             assert_eq!(cx.execution.heap.scoped_base(), root_count);
-            assert_eq!(cx.revision::<()>(&owner)?, 5);
-            assert_eq!(cx.len::<()>(&owner, lane)?, 2);
+            assert_eq!(cx.revision(&owner)?, 5);
+            assert_eq!(cx.len(&owner, lane)?, 2);
             Ok::<_, NativeFault>(())
         }).unwrap();
     });
@@ -164,6 +168,7 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
     };
     let mut vm = Vm::dedicated(linked.image, limits);
     let prepared = prepare_owner(
+        &mut vm,
         module,
         vec![array_type(), Ty::builtin(BuiltinType::U32)],
         [LaneKind::Ref, LaneKind::U32]
@@ -179,38 +184,35 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                     selected: &[],
                     bases: [0, 0],
                     scope: Scope::new(None, None).unwrap(),
+                    cursor: None,
                 };
                 let owner = cx.alloc(())?;
-                let (row, rebuilt) = (cx.lane(&owner, 0)?, cx.lane(&owner, 1)?);
+                let owner = cx.bind_storage::<()>(&owner, 2)?;
+                let (row, rebuilt) = (0, 1);
                 let value = numbers(&mut cx, 45)?;
                 assert!(matches!(
-                    cx.resize_rebuild_u32_and_push_row::<(), 1>(
+                    cx.resize_rebuild_u32_and_push_row(
                         &owner,
                         &[(rebuilt, 2), (row, 1)],
                         &[rebuilt],
-                        [(row, &owner)],
+                        [(row, &owner.value())],
                         |_| panic!("wrong row type must not enter staging")
                     ),
                     Err(NativeFault::Failed(_))
                 ));
 
-                cx.with_temp_scope(|inner| {
-                    let other = inner.alloc(())?;
-                    let foreign = inner.lane(&other, 1)?;
-                    assert!(matches!(
-                        inner.resize_rebuild_u32_and_push_row::<(), 1>(
-                            &owner,
-                            &[(rebuilt, 2), (row, 1)],
-                            &[foreign],
-                            [(row, &value)],
-                            |_| panic!("foreign lane must not enter staging")
-                        ),
-                        Err(NativeFault::Failed(_))
-                    ));
-                    Ok(())
-                })?;
                 assert!(matches!(
-                    cx.resize_rebuild_u32_and_push_row::<(), 1>(
+                    cx.resize_rebuild_u32_and_push_row(
+                        &owner,
+                        &[(rebuilt, 2), (row, 1), (rebuilt, 1)],
+                        &[rebuilt],
+                        [(row, &value)],
+                        |_| panic!("duplicate lane must not enter staging")
+                    ),
+                    Err(NativeFault::Failed(_))
+                ));
+                assert!(matches!(
+                    cx.resize_rebuild_u32_and_push_row(
                         &owner,
                         &[(row, 1)],
                         &[row],
@@ -222,7 +224,7 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
 
                 let capacity = 512;
                 assert!(matches!(
-                    cx.resize_rebuild_u32_and_push_row::<(), 1>(
+                    cx.resize_rebuild_u32_and_push_row(
                         &owner,
                         &[(rebuilt, capacity)],
                         &[rebuilt],
@@ -231,8 +233,8 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                     ),
                     Err(NativeFault::Heap(GcError::InvalidIndex))
                 ));
-                assert_eq!(cx.capacity::<()>(&owner, rebuilt)?, 0);
-                assert_eq!(cx.revision::<()>(&owner)?, 0);
+                assert_eq!(cx.capacity(&owner, rebuilt)?, 0);
+                assert_eq!(cx.revision(&owner)?, 0);
 
                 // The exact staging peak fits only after the runtime reclaims this garbage.
                 cx.execution.heap.alloc_leaf(0, &[0; 300])?;
@@ -241,7 +243,7 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                     cx.execution.heap.check_allocation(peak),
                     Err(GcError::LimitExceeded)
                 );
-                cx.resize_rebuild_u32_and_push_row::<(), 1>(
+                cx.resize_rebuild_u32_and_push_row(
                     &owner,
                     &[(rebuilt, capacity), (row, 1)],
                     &[rebuilt],
@@ -251,12 +253,13 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                         loan.set_u32(1, capacity - 1, 7)
                     },
                 )?;
-                assert_eq!(cx.len::<()>(&owner, rebuilt)?, capacity);
-                assert_eq!(cx.len::<()>(&owner, row)?, 1);
-                assert_eq!(cx.revision::<()>(&owner)?, 1);
-                let stored = cx.get::<()>(&owner, row, 0)?;
+                assert_eq!(cx.len(&owner, rebuilt)?, capacity);
+                assert_eq!(cx.len(&owner, row)?, 1);
+                assert_eq!(cx.revision(&owner)?, 1);
+                let [stored, index] = cx.read_pair(&owner, [(row, 0), (rebuilt, capacity - 1)])?;
                 assert_eq!(number(&cx, &stored)?, 45);
-                cx.resize_rebuild_u32_and_push_row::<(), 1>(
+                assert_eq!(cx.read_scalar::<u32>(&index)?, 7);
+                cx.resize_rebuild_u32_and_push_row(
                     &owner,
                     &[(rebuilt, 0), (row, 2)],
                     &[rebuilt],
@@ -266,9 +269,16 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                         Ok(())
                     },
                 )?;
-                assert_eq!(cx.len::<()>(&owner, rebuilt)?, 0);
-                assert_eq!(cx.len::<()>(&owner, row)?, 2);
-                assert_eq!(cx.revision::<()>(&owner)?, 2);
+                assert_eq!(cx.len(&owner, rebuilt)?, 0);
+                assert_eq!(cx.len(&owner, row)?, 2);
+                assert_eq!(cx.revision(&owner)?, 2);
+                // A failed second field must not retain the first reference.
+                let roots = cx.execution.heap.scoped_base();
+                assert!(matches!(
+                    cx.read_pair(&owner, [(row, 0), (rebuilt, 0)]),
+                    Err(NativeFault::Heap(GcError::InvalidIndex))
+                ));
+                assert_eq!(cx.execution.heap.scoped_base(), roots);
                 Ok::<_, NativeFault>(())
             })
             .unwrap();
@@ -279,9 +289,8 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
 fn ring_pop_remains_committed_when_option_allocation_fails() {
     fn pop<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
         let owner = cx.arg(0)?;
-        let lane = cx.ring_lane(&owner, 0)?;
-        cx.ring_pop::<()>(&owner, lane, true)
-            .map(GenericOutput::Option)
+        let owner = cx.bind_storage::<()>(&owner, 2)?;
+        cx.ring_pop(&owner, 0, true).map(GenericOutput::Option)
     }
 
     let cancel = CancellationToken::default();
@@ -299,6 +308,7 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
         .unwrap();
     vm.heap = GcHeap::with_limit(baseline + child_bytes);
     let constructor = prepare_owner(
+        &mut vm,
         module,
         vec![array_type(), Ty::builtin(BuiltinType::U32)],
         layouts.to_vec(),
@@ -312,27 +322,20 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
                     selected: &[],
                     bases: [0, 0],
                     scope: Scope::new(None, None).unwrap(),
+                    cursor: None,
                 };
                 let owner = cx.alloc(())?;
-                let ring = cx.ring_lane(&owner, 0)?;
-                let prefix = cx.lane(&owner, 1)?;
-                assert!(matches!(cx.lane(&owner, 0), Err(NativeFault::Failed(_))));
+                let owner = cx.bind_storage::<()>(&owner, 2)?;
+                let (ring, prefix) = (0, 1);
+                assert!(matches!(cx.len(&owner, ring), Err(NativeFault::Failed(_))));
                 assert!(matches!(
-                    cx.ring_lane(&owner, 1),
+                    cx.ring_reserve(&owner, prefix, 1),
                     Err(NativeFault::Failed(_))
                 ));
-                assert!(matches!(
-                    cx.len::<()>(&owner, ring),
-                    Err(NativeFault::Failed(_))
-                ));
-                assert!(matches!(
-                    cx.ring_reserve::<()>(&owner, prefix, 1),
-                    Err(NativeFault::Failed(_))
-                ));
-                cx.ring_reserve::<()>(&owner, ring, 1)?;
+                cx.ring_reserve(&owner, ring, 1)?;
                 let child = numbers(&mut cx, 42)?;
-                cx.ring_push::<()>(&owner, ring, &child, false)?;
-                let LaneValue::Ref(index) = cx.carrier(&owner)? else {
+                cx.ring_push(&owner, ring, &child, false)?;
+                let LaneValue::Ref(index) = cx.carrier(&owner.value())? else {
                     unreachable!()
                 };
                 let heap = &mut cx.execution.heap;
@@ -352,11 +355,14 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
     let prepared = Arc::new(PreparedGenericCall {
         nominals: Default::default(),
         invoke: Invoke::Plain(pop),
-        params: Box::new([owner_type]),
+        params: Box::new([PreparedParameter {
+            value: owner_type,
+            offset: 0,
+        }]),
         result: PreparedGenericResult::Single(PreparedValue {
             ty: result,
             token: 1,
-            storage: None,
+            bank: SlotBank::Ref,
         }),
         callbacks: Box::new([]),
         closures: Default::default(),
@@ -414,7 +420,6 @@ fn numbers<'scope>(
     Ok(cx.mint(ValueData {
         token: 1,
         carrier: LaneValue::Ref(index),
-        storage: None,
     }))
 }
 

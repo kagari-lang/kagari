@@ -22,7 +22,7 @@ use kagari_types::{declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{Bindings, LinkError, StagedProgram},
-    native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault},
+    native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, typed},
     vm::{Limits, Value, Vm, native::NativeCtx},
 };
 
@@ -158,7 +158,9 @@ fn foreign_declaration_cannot_use_an_installed_providers_binding() {
     let verify = || VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
 
     let mut native = NativeBindings::default();
-    native.bind::<Read<4>>(provider.clone()).unwrap();
+    native
+        .bind_operation(provider.clone(), typed::<Read<4>>())
+        .unwrap();
     let bindings = |native| Bindings {
         native: Some(Arc::new(native)),
         ..Bindings::default()
@@ -176,8 +178,8 @@ fn foreign_declaration_cannot_use_an_installed_providers_binding() {
     let verified = verify();
     let run = function(&verified, "run").1;
     let mut native = NativeBindings::default();
-    native.bind::<Read<4>>(provider).unwrap();
-    native.bind::<Read<2>>(foreign).unwrap();
+    native.bind_operation(provider, typed::<Read<4>>()).unwrap();
+    native.bind_operation(foreign, typed::<Read<2>>()).unwrap();
     let linked = StagedProgram::link_with_bindings(verified, bindings(native), &cancel).unwrap();
     let run = linked.bind_named(&run).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());

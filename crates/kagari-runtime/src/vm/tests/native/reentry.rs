@@ -30,7 +30,7 @@ use crate::{
         tests::{add_body, emit, empty_product, i32_constant, verify},
     },
     heap::GcHeap,
-    native::binding::NativeBindings,
+    native::binding::{NativeBindings, typed},
     vm::{
         CallFrame, EntryArguments, Execution, Limits, Scratch, Value, Vm,
         reentry::ScopedReturn,
@@ -133,7 +133,9 @@ fn reentry_product() -> (CompactProgram, NativeBindings) {
         .pop()
         .unwrap();
     let mut bindings = NativeBindings::default();
-    bindings.bind::<Drive>(authorized.clone()).unwrap();
+    bindings
+        .bind_operation(authorized.clone(), typed::<Drive>())
+        .unwrap();
     module.contract.named_declarations.push(NamedDeclaration {
         declaration: authorized.declaration.clone(),
         visibility: Visibility::Private,

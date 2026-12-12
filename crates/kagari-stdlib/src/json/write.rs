@@ -24,8 +24,7 @@ pub(super) fn stringify<'a>(
     pretty: bool,
 ) -> Result<GenericOutput<'a>, NativeFault> {
     let indent = if pretty {
-        let arg = cx.arg(1)?;
-        let width = cx.read_scalar::<u64>(&arg)?;
+        let width = cx.scalar_arg::<u64>(1)?;
         if width > INDENT.len() as u64 {
             return failure(cx, "InvalidIndent");
         }
@@ -166,7 +165,7 @@ impl Staging {
             Ok(cx.same_reference(candidate, &parent)? || ancestors(cx, candidate)?)
         };
         if object {
-            let map = Table::map(cx, parent.clone())?;
+            let map = Table::map(cx, parent)?;
             let count = map.len(cx)?;
             self.admit_container(cx, ancestors, &parent, count, true)?;
             let mut items = Map::new();
@@ -183,7 +182,7 @@ impl Staging {
             }
             Ok(Value::Object(items))
         } else {
-            let array = VecRef::new(cx, parent.clone())?;
+            let array = VecRef::new(cx, parent)?;
             let count = array.len(cx)?;
             self.admit_container(cx, ancestors, &parent, count, false)?;
             let mut items = Vec::new();

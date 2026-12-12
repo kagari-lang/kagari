@@ -1,7 +1,7 @@
 //! Typed Native adapters and link-time matching against checked imports.
 
 pub(crate) mod host;
-pub(crate) mod scalar;
+mod scalar;
 pub(crate) mod storage;
 
 use kagari_base::{
@@ -60,7 +60,7 @@ use self::{
 };
 use super::{
     array::{ArrayOperation, PreparedArray},
-    generic::{GenericAdapter, GenericNativeFn, PreparedGenericCall},
+    generic::{GenericAdapter, PreparedGenericCall},
     reduction::{PreparedReduction, Reduction},
     task::{PreparedTaskOperation, TaskOperation},
 };
@@ -213,11 +213,53 @@ type NativeThunk = fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, Nat
 pub(crate) type BoundThunk =
     dyn Fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault> + Send + Sync;
 
-/// A captured operation paired with the exact signature it can decode.
-pub(crate) struct BoundAdapter {
-    pub(crate) signature: Signature,
-    pub(crate) invoke: Arc<BoundThunk>,
-    pub(crate) encoding: ResultEncoding,
+/// A checked ordinary operation, before association with an authorized declaration.
+/// Host policies, receiver loans and VM builtins have their own admission paths.
+pub struct Operation(Adapter);
+
+/// Select a typed adapter, including its managed storage and result codecs.
+/// Pass this to a module selector or to `HostPackage::bind_native`.
+pub fn typed<N: NativeFn>() -> Operation {
+    Operation(Adapter::Exact {
+        signature: signature::<N::Args, N::Output>(),
+        receiver_access: None,
+        invoker: NativeInvoker::Plain(invoke::<N>),
+        encoding: ResultEncoding::typed::<N::Output>(),
+        storage: typed_storage::<N::Args, N::Output>().into_boxed_slice(),
+    })
+}
+
+/// Only Runtime's checked carriers can produce an ordinary operation.
+pub(crate) trait IntoOperation<A> {
+    fn into_operation(self) -> Operation;
+}
+
+impl IntoOperation<()> for Operation {
+    fn into_operation(self) -> Operation {
+        self
+    }
+}
+
+impl IntoOperation<()> for GenericAdapter {
+    fn into_operation(self) -> Operation {
+        Operation(Adapter::Generic(self))
+    }
+}
+
+impl Operation {
+    pub(crate) fn bound(
+        signature: Signature,
+        invoke: Arc<BoundThunk>,
+        encoding: ResultEncoding,
+    ) -> Self {
+        Self(Adapter::Exact {
+            signature,
+            receiver_access: None,
+            invoker: NativeInvoker::Bound(invoke),
+            storage: Box::default(),
+            encoding,
+        })
+    }
 }
 
 type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + Send + Sync;
@@ -269,7 +311,7 @@ impl NativeInvoker {
             Self::Reduction(reduction) => cx.reduce(*reduction, next),
             Self::Task(operation) => cx.task_operation(operation, next[0]),
             Self::HostText(sink) => {
-                let text = Arguments { cx: &cx, next }.reference();
+                let text = Arguments::new(&cx, next).reference();
                 sink(cx.string(&text)?, cx.cancel())?;
                 Ok(Output::encode(()))
             }
@@ -420,10 +462,15 @@ pub(crate) struct Script<A, R>(PhantomData<fn(A) -> R>);
 /// It neither lends the bank nor retains the referenced object on its own.
 pub struct NativeRef<'call, T: ?Sized> {
     index: usize,
+    parameter: usize,
     brand: PhantomData<fn(&'call T) -> &'call T>,
 }
 
 impl<T: ?Sized> NativeRef<'_, T> {
+    pub(crate) fn parameter(&self) -> usize {
+        self.parameter
+    }
+
     pub(crate) fn index(&self) -> usize {
         self.index
     }
@@ -507,10 +554,7 @@ impl Adapter {
                 Ok((invoker.clone(), *encoding))
             }
             Self::Generic(adapter) if !has_host_policy => {
-                let (mut prepared, encoding) = adapter
-                    .prepare(import, storage)
-                    .ok_or(NativeLinkFault::Mismatch)?;
-                prepared.nominals = adapter.nominals(&prepared, storage, aggregates, cancel)?;
+                let (prepared, encoding) = adapter.prepare(import, storage, aggregates, cancel)?;
                 Ok((NativeInvoker::Generic(Arc::new(prepared)), encoding))
             }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
@@ -581,39 +625,26 @@ impl NativeBindings {
         self.providers.contains_key(id)
     }
 
-    /// Install a typed adapter under the host's authored declaration. Additional
-    /// concrete Rust signatures for that same template share its authorization.
-    pub(crate) fn bind<N: NativeFn>(
+    pub(crate) fn bind_operation<A>(
         &mut self,
         authorized: NativeDeclaration,
+        operation: impl IntoOperation<A>,
     ) -> Result<(), NativeLinkFault> {
-        self.insert(
-            authorized,
+        let Operation(adapter) = operation.into_operation();
+        match &adapter {
+            Adapter::Generic(scoped) => scoped.validate(&authorized)?,
+            // Only a typed thunk can attest to an uninhabited Rust output.
             Adapter::Exact {
-                signature: signature::<N::Args, N::Output>(),
-                receiver_access: None,
-                invoker: NativeInvoker::Plain(invoke::<N>),
-                encoding: ResultEncoding::typed::<N::Output>(),
-                storage: typed_storage::<N::Args, N::Output>().into_boxed_slice(),
-            },
-        )
-    }
-
-    pub(crate) fn bind_generic<N: GenericNativeFn>(
-        &mut self,
-        authorized: NativeDeclaration,
-    ) -> Result<(), NativeLinkFault> {
-        let adapter = GenericAdapter::new::<N>(&authorized)?;
-        self.insert(authorized, Adapter::Generic(adapter))
-    }
-
-    pub(crate) fn bind_configured(
-        &mut self,
-        authorized: NativeDeclaration,
-        adapter: GenericAdapter,
-    ) -> Result<(), NativeLinkFault> {
-        let adapter = adapter.validate(&authorized)?;
-        self.insert(authorized, Adapter::Generic(adapter))
+                signature,
+                invoker: NativeInvoker::Bound(_),
+                encoding,
+                ..
+            } if signature.result.is_never() || matches!(encoding, ResultEncoding::Never) => {
+                return Err(NativeLinkFault::Unsupported);
+            }
+            _ => {}
+        }
+        self.insert(authorized, adapter)
     }
 
     pub(crate) fn has_generic_calls(&self) -> bool {
@@ -697,32 +728,6 @@ impl NativeBindings {
                 receiver_access: None,
                 invoker: NativeInvoker::HostText(Arc::new(sink)),
                 encoding: ResultEncoding::Direct,
-                storage: Box::default(),
-            },
-        )
-    }
-
-    pub(crate) fn bind_owned(
-        &mut self,
-        authorized: NativeDeclaration,
-        adapter: BoundAdapter,
-    ) -> Result<(), NativeLinkFault> {
-        let BoundAdapter {
-            signature,
-            invoke,
-            encoding,
-        } = adapter;
-        // Only the typed adapter can attest to an uninhabited Rust output.
-        if signature.result.is_never() || matches!(encoding, ResultEncoding::Never) {
-            return Err(NativeLinkFault::Unsupported);
-        }
-        self.insert(
-            authorized,
-            Adapter::Exact {
-                signature,
-                receiver_access: None,
-                invoker: NativeInvoker::Bound(invoke),
-                encoding,
                 storage: Box::default(),
             },
         )
@@ -854,7 +859,7 @@ fn invoke<N: NativeFn>(
     mut cx: NativeCtx<'_, '_>,
     next: [usize; 2],
 ) -> Result<NativeOutput, NativeFault> {
-    let args = <N::Args as Parameters>::decode(&mut Arguments { cx: &cx, next })?;
+    let args = <N::Args as Parameters>::decode(&mut Arguments::new(&cx, next))?;
     N::call(&mut cx, args).map(Output::encode)
 }
 
@@ -862,7 +867,7 @@ fn invoke_loan<N: NativeLoanFn>(
     mut cx: NativeCtx<'_, '_>,
     next: [usize; 2],
 ) -> Result<NativeOutput, NativeFault> {
-    let mut arguments = Arguments { cx: &cx, next };
+    let mut arguments = Arguments::new(&cx, next);
     let receiver = arguments.reference();
     let args = <N::Args as Parameters>::decode(&mut arguments)?;
     let cancel = cx.cancel();
@@ -874,10 +879,19 @@ fn invoke_loan<N: NativeLoanFn>(
 /// Only the linked thunk may start decoding from a verified outgoing window.
 pub(crate) struct Arguments<'view, 'call, 'vm> {
     cx: &'view NativeCtx<'call, 'vm>,
+    bases: [usize; 2],
     next: [usize; 2],
 }
 
-impl<'call> Arguments<'_, 'call, '_> {
+impl<'view, 'call, 'vm> Arguments<'view, 'call, 'vm> {
+    fn new(cx: &'view NativeCtx<'call, 'vm>, bases: [usize; 2]) -> Self {
+        Self {
+            cx,
+            bases,
+            next: bases,
+        }
+    }
+
     fn scalar<T: Scalar>(&mut self) -> Result<T, NativeFault> {
         let index = self.next[1];
         self.next[1] += 1;
@@ -885,10 +899,14 @@ impl<'call> Arguments<'_, 'call, '_> {
     }
 
     fn reference<T: ?Sized>(&mut self) -> NativeRef<'call, T> {
+        // The sealed tuple decoder consumes both banks in source order.
+        // Record the ordinal only for references that might need the linked type.
         let index = self.next[0];
+        let parameter = (index - self.bases[0]) + (self.next[1] - self.bases[1]);
         self.next[0] += 1;
         NativeRef {
             index,
+            parameter,
             brand: PhantomData,
         }
     }

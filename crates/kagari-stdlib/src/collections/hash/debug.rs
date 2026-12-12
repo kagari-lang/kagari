@@ -1,13 +1,11 @@
 //! Concrete HashMap and HashSet Debug over dense rows in cursor order.
 
 use kagari_runtime::{
-    compact::{
-        GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, NativeFault,
-    },
+    compact::{GenericAdapter, GenericOutput},
     native::bundled::Binding,
 };
 
-use crate::collections::{STRING, debug_requirements, hash::table::Table, method};
+use crate::collections::{STRING, debug_requirements, hash::table::Table};
 
 use super::owner_param;
 
@@ -15,17 +13,16 @@ const MAP_IMPL: &str = "impl<K, V> Debug for HashMap<K, V> where K: Eq + Hash + 
 const SET_IMPL: &str = "impl<T> Debug for HashSet<T> where T: Eq + Hash + Debug";
 
 pub(super) fn binding<const MAP: bool>() -> Binding {
-    method::<Debug<MAP>>(if MAP { MAP_IMPL } else { SET_IMPL }, "debug")
-        .with_requirements(debug_requirements)
+    Binding::method(
+        if MAP { MAP_IMPL } else { SET_IMPL },
+        "debug",
+        format_debug::<MAP>(),
+    )
+    .with_requirements(debug_requirements)
 }
 
-struct Debug<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for Debug<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP)];
-    const RESULT: GenericResult = STRING;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+fn format_debug<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(const { &[owner_param(MAP)] }, STRING, |cx| {
         let table = Table::new(cx, MAP)?;
         let revision = table.revision(cx)?;
         let (prefix, empty) = if MAP {
@@ -43,8 +40,7 @@ impl<const MAP: bool> GenericNativeFn for Debug<MAP> {
                     };
                     // A key callback can replace or remove the row. As with
                     // the cursor, the value from this read still renders next.
-                    let key = table.key(step, row)?;
-                    let value = MAP.then(|| table.value(step, row)).transpose()?;
+                    let (key, value) = table.fields(step, row)?;
                     let key_text = step.invoke_selected(0, &[&key])?;
                     let value_text = value
                         .as_ref()
@@ -66,5 +62,5 @@ impl<const MAP: bool> GenericNativeFn for Debug<MAP> {
             builder.append_text(if index == 0 { empty } else { ")" })
         })
         .map(GenericOutput::Value)
-    }
+    })
 }

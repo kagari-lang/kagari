@@ -7,7 +7,7 @@ use kagari_exec::layout::EnumVariantLayout;
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    code::aggregate::FieldTag,
+    code::aggregate::{FieldTag, field_position},
     native::binding::{
         Managed, ManagedOutput, NativeEnum, NativeFault, NativeNominalSchema, NativeRef,
         ReferenceType, nominal_declaration,
@@ -15,6 +15,7 @@ use crate::{
     scalar::Scalar,
     vm::{
         Fault, TypedRoot,
+        aggregate::{check_field_tag, read_field},
         dto::{DtoLayout, DtoValue},
     },
 };
@@ -106,9 +107,15 @@ impl<'call> NativeCtx<'call, '_> {
     where
         NativeEnum<S, A>: ReferenceType,
     {
-        let (expected, variants, _) = self.enum_variant(&NativeEnum::<S, A>::ty(), variant)?;
-        let root = self.root_argument(value)?;
-        Ok(self.enum_tag(&root, variants)? == expected)
+        let (expected, variants, _) = self.enum_variant(self.argument_type(value)?, variant)?;
+        let slot = self.execution.scratch.refs[value.index()];
+        self.execution.check_parkable(&[slot], false)?;
+        // SAFETY: the exact receiver is rooted by the live argument window.
+        let tag = unsafe { self.execution.heap.layout_tag(slot) }?;
+        if usize::from(tag) >= variants {
+            return Err(Fault::InvalidAggregateLayout.into());
+        }
+        Ok(tag == expected)
     }
 
     /// Copy the exact scalar at an authored index of the expected variant.
@@ -139,18 +146,38 @@ impl<'call> NativeCtx<'call, '_> {
     where
         NativeEnum<S, A>: ReferenceType,
     {
-        let ty = NativeEnum::<S, A>::ty();
-        let (expected, _, variant) = self.enum_variant(&ty, variant)?;
-        let layout = self.enum_layout(ty, expected, variant)?;
-        let root = self.root_argument(value)?;
-        let value = self
-            .execution
-            .dto_snapshot(&layout, &root)?
-            .into_iter()
-            .nth(field)
-            .ok_or(NativeFault::Failed(
-                "Native enum field index is out of range",
-            ))?;
+        let (expected, _, variant) = self.enum_variant(self.argument_type(value)?, variant)?;
+        let tag = FieldTag::Enum(expected);
+        let mut counts = [0; 2];
+        let mut coordinate = None;
+        for (index, ty) in variant.payload.iter().enumerate() {
+            self.execution.check_cancel()?;
+            let (bank, offset) = field_position(&mut counts, ty);
+            if index == field {
+                coordinate = Some((ty.clone(), bank, offset));
+            }
+        }
+        let slot = self.execution.scratch.refs[value.index()];
+        self.execution.check_parkable(&[slot], false)?;
+        self.execution.check_cancel()?;
+        // SAFETY: the typed receiver stays rooted in the argument window.
+        // The admitted layout supplies both counts and the selected coordinate.
+        // No user code or collection can intervene before rooting that child.
+        let value = unsafe {
+            let heap = &self.execution.heap;
+            let Some((ty, bank, offset)) = coordinate else {
+                // A wrong variant takes precedence over a bad field number.
+                check_field_tag(heap, slot, tag)?;
+                return Err(NativeFault::Failed(
+                    "Native enum field index is out of range",
+                ));
+            };
+            let child = read_field(heap, slot, tag, bank, offset)?;
+            if [heap.refs(slot)?.len(), heap.scalars(slot)?.len()] != counts {
+                return Err(Fault::InvalidAggregateLayout.into());
+            }
+            self.execution.dto_child(&ty, child)?
+        };
         Ok(NativeEnumField {
             value,
             brand: PhantomData,
@@ -199,15 +226,5 @@ impl<'call> NativeCtx<'call, '_> {
             variant.reports_failure,
             self.execution.cancel,
         )
-    }
-
-    fn enum_tag(&self, root: &TypedRoot, variants: usize) -> Result<u16, Fault> {
-        let slot = self.execution.heap.root_slot(root.root())?;
-        // SAFETY: `root` belongs to this live call's exact admitted enum argument.
-        let tag = unsafe { self.execution.heap.layout_tag(slot) }?;
-        if usize::from(tag) >= variants {
-            return Err(Fault::InvalidAggregateLayout);
-        }
-        Ok(tag)
     }
 }

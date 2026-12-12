@@ -114,8 +114,7 @@ fn install(
         core,
         Some(StandardImage {
             pair,
-            adapters: inventory.adapters,
-            storage: inventory.storage,
+            modules: inventory,
             omit_output,
         }),
         cancel,
@@ -151,16 +150,14 @@ mod tests {
         let cancel = Default::default();
         let mut inventory = source::inventory(Default::default());
         let comparison = inventory
-            .adapters
             .iter_mut()
-            .flat_map(|(_, bindings)| bindings)
+            .flat_map(|(_, module)| &mut module.bindings)
             .find(|binding| binding.requirements.is_some())
             .expect("collection comparison");
         comparison.requirements = None;
         let standard = StandardImage {
             pair: (verified(&cancel).unwrap(), PAIR.1),
-            adapters: inventory.adapters,
-            storage: inventory.storage,
+            modules: inventory,
             omit_output: true,
         };
         let core = core_image::verified(&cancel).unwrap();

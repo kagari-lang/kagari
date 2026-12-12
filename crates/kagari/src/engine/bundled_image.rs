@@ -28,7 +28,7 @@ use kagari_exec::{
     },
     native_import::foundation::FoundationNative,
 };
-use kagari_runtime::native::bundled::{Binding, RequirementCatalog, StorageBinding, Target};
+use kagari_runtime::native::bundled::{NativeModule, RequirementCatalog, Target};
 use kagari_sema::{compile_input::provider::project_provider_modules, db::SemanticDb};
 use kagari_source::source_database::SourceSnapshot;
 use kagari_types::{declaration::TypeKind, language::binding::future_declaration};
@@ -64,8 +64,7 @@ fn seal_image_providers<'a>(
     analysis: &mut SemanticDb,
     source: &SourceSnapshot,
     owners: impl IntoIterator<Item = &'a ModuleIdentity>,
-    adapters: Vec<(ModuleIdentity, Vec<Binding>)>,
-    storage_bindings: &[StorageBinding],
+    inventory: Vec<(ModuleIdentity, NativeModule)>,
     cancel: &CancellationToken,
 ) -> CompileResult<SealedProviders> {
     let captured_file = |owner: &ModuleIdentity| {
@@ -74,7 +73,7 @@ fn seal_image_providers<'a>(
         })
     };
     let mut declarations = Vec::new();
-    for (owner, _) in &adapters {
+    for (owner, _) in &inventory {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let file = captured_file(owner)?;
         declarations
@@ -82,10 +81,10 @@ fn seal_image_providers<'a>(
     }
     let selectors = declarations
         .iter()
-        .zip(&adapters)
-        .map(|(declaration, (_, bindings))| {
+        .zip(&inventory)
+        .map(|(declaration, (_, module))| {
             let mut selectors = NativeSelectors::new(declaration);
-            for binding in bindings {
+            for binding in &module.bindings {
                 let target = match &binding.target {
                     Target::Function(name) => NativeTarget::Function { name },
                     Target::Method { header, method } => {
@@ -118,10 +117,15 @@ fn seal_image_providers<'a>(
         .collect::<Result<BTreeSet<_>, _>>()
         .map_err(source_error)?;
     let mut storage = BTreeSet::new();
-    for binding in storage_bindings {
-        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        if !storage.insert(binding.declaration()) {
-            return Err(source_error("duplicate Native storage binding"));
+    for (owner, module) in &inventory {
+        for binding in &module.storage {
+            if binding.declaration().module() != owner {
+                return Err(source_error("Native storage belongs to a different module"));
+            }
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            if !storage.insert(binding.declaration()) {
+                return Err(source_error("duplicate Native storage binding"));
+            }
         }
     }
     let future = future_declaration();
@@ -201,7 +205,9 @@ fn seal_image_providers<'a>(
     };
     let requirements =
         RequirementCatalog::new(trait_headers, cancel).map_err(registration_error)?;
-    let bindings = adapters.into_iter().flat_map(|(_, entries)| entries);
+    let bindings = inventory
+        .into_iter()
+        .flat_map(|(_, module)| module.bindings);
     let mut targets = Vec::with_capacity(checked.len());
     // The checker returns one exact result per submitted selector, in submission order.
     for (selected, binding) in checked.into_iter().zip(bindings) {

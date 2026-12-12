@@ -16,7 +16,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::declarations::executable::ExecutableModule;
-use kagari_runtime::compact::{HostPackage, NativeCtx, NativeFault, NativeFn, Runtime};
+use kagari_runtime::compact::{HostPackage, NativeCtx, NativeFault, NativeFn, Runtime, typed};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -60,7 +60,7 @@ fn core_only_script_and_native_calls() {
         &cancel,
     );
     let engine = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
-        package.bind_native::<Echo>(&echo)
+        package.bind_native(&echo, typed::<Echo>())
     })
     .unwrap()
     .0;

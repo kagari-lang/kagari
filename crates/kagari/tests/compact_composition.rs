@@ -45,7 +45,7 @@ use kagari_runtime::compact::Engine;
 use kagari_runtime::{
     compact::{
         BindError, CompactProviders, DriveStatus, HostPackage, Limits, LinkError, NativeCtx,
-        NativeFault, NativeFn, NativeLinkFault, StructBindError,
+        NativeFault, NativeFn, NativeLinkFault, StructBindError, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -182,7 +182,7 @@ fn authored_provider_sources_and_native_installation_are_independent() {
         CompactProviders::core(&cancel).unwrap(),
         &[contract],
         &cancel,
-        |package| package.bind_native::<Number>(&binding),
+        |package| package.bind_native(&binding, typed::<Number>()),
     )
     .unwrap();
     let (verified, _) = CompactArtifact::from_bytes(&bytes, &cancel)

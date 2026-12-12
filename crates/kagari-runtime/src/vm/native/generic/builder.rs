@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    GenericCtx, GenericValue, PendingRoot, ValueData, check_payload, lane_fault, poll_allocation,
-    type_mismatch,
+    GenericCtx, GenericValue, PendingRoot, ValueData, lane_fault, lanes::BoundStorage,
+    poll_allocation, type_mismatch,
 };
 
 impl<'scope> GenericCtx<'scope, '_> {
@@ -32,8 +32,8 @@ impl<'scope> GenericCtx<'scope, '_> {
         u8_string_bytes(capacity).map_err(|_| Fault::StringTooLong)?;
         let owner = self.alloc(data)?;
         if capacity != 0 {
-            let lane = self.lane(&owner, 0)?;
-            self.resize::<T>(&owner, &[(lane, capacity)])?;
+            let storage = self.bind_storage::<T>(&owner, 1)?;
+            self.resize(&storage, &[(0, capacity)])?;
         }
         Ok(owner)
     }
@@ -70,7 +70,8 @@ impl<'scope> GenericCtx<'scope, '_> {
         len: usize,
         source: ByteSource<'_>,
     ) -> Result<(), NativeFault> {
-        let (owner, tag) = self.builder_owner::<T>(owner)?;
+        let storage = self.bind_storage::<T>(owner, 1)?;
+        let (owner, tag) = self.builder_owner(&storage)?;
         let location = ByteLane {
             owner,
             tag,
@@ -106,9 +107,9 @@ impl<'scope> GenericCtx<'scope, '_> {
             .filter(|result| result.ty == Ty::builtin(BuiltinType::String))
             .ok_or_else(type_mismatch)?
             .token;
-        let lane = self.lane(owner, 0)?;
-        let len = self.len::<T>(owner, lane)?;
-        let (owner, tag) = self.builder_owner::<T>(owner)?;
+        let storage = self.bind_storage::<T>(owner, 1)?;
+        let len = self.len(&storage, 0)?;
+        let (owner, tag) = self.builder_owner(&storage)?;
         let location = ByteLane {
             owner,
             tag,
@@ -132,23 +133,17 @@ impl<'scope> GenericCtx<'scope, '_> {
         Ok(self.mint(ValueData {
             token,
             carrier: LaneValue::Ref(index),
-            storage: None,
         }))
     }
 
     fn builder_owner<T: NativeData>(
         &self,
-        owner: &GenericValue<'_>,
+        owner: &BoundStorage<'_, T>,
     ) -> Result<(GcSlot, u16), NativeFault> {
-        let LaneValue::Ref(index) = self.carrier(owner)? else {
+        let LaneValue::Ref(index) = self.carrier(&owner.value())? else {
             return Err(NativeStorageFault::Mismatch.into());
         };
-        let storage = owner
-            .data
-            .storage
-            .as_deref()
-            .ok_or(NativeStorageFault::Mismatch)?;
-        check_payload::<T>(storage)?;
+        let storage = owner.descriptor();
         if storage.layouts.as_ref() != [LaneLayout::Prefix(LaneKind::U8)] {
             return Err(NativeStorageFault::Mismatch.into());
         }

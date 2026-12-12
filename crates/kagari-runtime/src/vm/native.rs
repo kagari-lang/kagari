@@ -93,7 +93,7 @@ impl Vm {
 /// ```
 pub struct NativeCtx<'call, 'vm> {
     execution: &'call mut Execution<'vm>,
-    selected: &'call [PreparedCallback],
+    linked: &'call PreparedNativeCall,
     #[cfg(test)]
     displaced_edges: Vec<Root>,
 }
@@ -389,17 +389,30 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         }
     }
 
+    /// The decoder branded this reference with its original parameter ordinal.
+    fn argument_type<T: ReferenceType>(
+        &self,
+        value: &NativeRef<'call, Managed<T>>,
+    ) -> Result<&Ty, NativeFault> {
+        self.linked
+            .signature
+            .params
+            .get(value.parameter())
+            .ok_or_else(|| Fault::InvalidEntry.into())
+    }
+
     pub(crate) fn root_argument<T: ReferenceType>(
         &mut self,
         value: &NativeRef<'call, Managed<T>>,
     ) -> Result<TypedRoot, NativeFault> {
+        let ty = self.argument_type(value)?.clone();
         let slot = self.execution.scratch.refs[value.index()];
         self.execution
             .check_parkable(slice::from_ref(&slot), false)?;
         // SAFETY: typed admission establishes the staged slot, which stays
         // live in the outer bank until this call finishes.
         let root = unsafe { self.execution.heap.root(slot) }?;
-        Ok(TypedRoot { ty: T::ty(), root })
+        Ok(TypedRoot { ty, root })
     }
 
     /// Convert an owned Rust structural value to this call's exact rooted result.
@@ -575,7 +588,11 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         slot: usize,
         arguments: EntryArguments<'_>,
     ) -> Result<Value, ExecutionError> {
-        let target = *self.selected.get(slot).ok_or(Fault::InvalidCallable)?;
+        let target = *self
+            .linked
+            .selected
+            .get(slot)
+            .ok_or(Fault::InvalidCallable)?;
         match target {
             PreparedCallback::Script(ClosureTarget::Named(slot)) => {
                 self.execution.reenter_named(slot, arguments)
@@ -633,48 +650,66 @@ impl Execution<'_> {
         linked: &PreparedNativeCall,
         handoff: CallHandoff,
     ) -> Result<(), Fault> {
-        let bases = handoff.argument_bases();
+        self.invoke_native(
+            linked,
+            handoff.argument_bases(),
+            Some(handoff),
+            |execution, returned| execution.publish_native_return(frame, result, returned),
+        )
+    }
+
+    /// Both entrances supply an admitted argument window. A frame hands back
+    /// its outgoing banks before allocation. A selected call owns a temporary
+    /// scratch suffix through publication and retires it at the entrance.
+    fn invoke_native<R>(
+        &mut self,
+        linked: &PreparedNativeCall,
+        bases: [usize; 2],
+        handoff: Option<CallHandoff>,
+        publish: impl FnOnce(&mut Self, Returned) -> Result<R, Fault>,
+    ) -> Result<R, Fault> {
         // Only installed leaves that cannot reenter, allocate, or produce a
         // reference can avoid the general adapter protocol.
-        let leaf = match (&linked.invoker, result) {
+        let leaf = match (&linked.invoker, linked.result) {
+            (NativeInvoker::Generic(prepared), _) => {
+                return self.with_temp_roots(|execution| {
+                    execution.invoke_generic(linked, prepared, bases, handoff, publish)
+                });
+            }
             (
                 NativeInvoker::Array(PreparedArray {
                     operation: ArrayOperation::Index,
                     bank: SlotBank::Scalar,
                 }),
-                ResultSlot::Scalar(dst),
-            ) => Some((dst, self.native_scalar_array_index(bases))),
-            (NativeInvoker::StringLength, ResultSlot::Scalar(dst)) => {
+                PreparedNativeResult::Scalar,
+            ) => Some(self.native_scalar_array_index(bases)),
+            (NativeInvoker::StringLength, PreparedNativeResult::Scalar) => {
                 let string = self.scratch.refs[bases[0]];
                 // SAFETY: the linked String argument is in the live outgoing window.
                 let length = unsafe { self.heap.string(string) }
                     .map(|text| text.len() as u64)
                     .map_err(|error| Fault::Native(error.into()));
-                Some((dst, length))
+                Some(length)
             }
             _ => None,
         };
-        if let Some((dst, output)) = leaf {
-            let output = self.check_native_exit().and(output);
-            handoff.restore(self.scratch);
-            self.scratch.scalars[frame.scalar_base as usize + dst as usize] = output?;
-            return Ok(());
-        }
-        if let NativeInvoker::Generic(prepared) = &linked.invoker {
-            return self.with_temp_roots(|execution| {
-                execution.invoke_generic(
+        let returned = if let Some(output) = leaf {
+            self.finish_native(handoff)?;
+            Returned::Scalar(output?)
+        } else {
+            let output = linked.invoker.invoke(
+                NativeCtx {
+                    execution: self,
                     linked,
-                    prepared,
-                    bases,
-                    Some(handoff),
-                    |execution, returned| execution.publish_native_return(frame, result, returned),
-                )
-            });
-        }
-        let output = self.invoke_linked(linked, bases);
-        handoff.restore(self.scratch);
-        let returned = self.materialize_native_output(linked, &output?)?;
-        self.publish_native_return(frame, result, returned)
+                    #[cfg(test)]
+                    displaced_edges: Vec::new(),
+                },
+                bases,
+            );
+            self.finish_native(handoff)?;
+            self.materialize_native_output(linked, &output.map_err(NativeFault::into_fault)?)?
+        };
+        publish(self, returned)
     }
 
     fn publish_native_return(
@@ -712,22 +747,13 @@ impl Execution<'_> {
             .ok_or(Fault::ArrayIndexOutOfBounds)
     }
 
-    fn invoke_linked(
-        &mut self,
-        linked: &PreparedNativeCall,
-        bases: [usize; 2],
-    ) -> Result<NativeOutput, Fault> {
-        let output = linked.invoker.invoke(
-            NativeCtx {
-                execution: self,
-                selected: &linked.selected,
-                #[cfg(test)]
-                displaced_edges: Vec::new(),
-            },
-            bases,
-        );
-        self.check_native_exit()?;
-        output.map_err(NativeFault::into_fault)
+    fn finish_native(&mut self, handoff: Option<CallHandoff>) -> Result<(), Fault> {
+        // Any returned alias already owns a provider root or a temporary
+        // scope entry. Clear outgoing references even on trap or cancellation.
+        if let Some(handoff) = handoff {
+            handoff.restore(self.scratch);
+        }
+        self.check_native_exit()
     }
 
     fn check_native_exit(&self) -> Result<(), Fault> {
@@ -784,20 +810,9 @@ impl Execution<'_> {
             scratch.refs.resize(refs, GcSlot::NULL);
             scratch.scalars.resize(scalars, 0);
             execution.write_arguments(&linked.signature.params, arguments, bases)?;
-            if let NativeInvoker::Generic(prepared) = &linked.invoker {
-                return execution.with_temp_roots(|execution| {
-                    execution.invoke_generic(
-                        linked,
-                        prepared,
-                        bases,
-                        None,
-                        |execution, returned| publish(execution, linked, returned),
-                    )
-                });
-            }
-            let output = execution.invoke_linked(linked, bases)?;
-            let returned = execution.materialize_native_output(linked, &output)?;
-            publish(execution, linked, returned)
+            execution.invoke_native(linked, bases, None, |execution, returned| {
+                publish(execution, linked, returned)
+            })
         })
     }
 

@@ -18,7 +18,7 @@ use kagari_exec::{
     },
     native_import::binding_id,
 };
-use kagari_runtime::compact::{Engine, HostPackage, NativeCtx, NativeFault, NativeFn};
+use kagari_runtime::compact::{Engine, HostPackage, NativeCtx, NativeFault, NativeFn, typed};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source::SourceFile,
@@ -260,7 +260,7 @@ pub(super) fn compile_native_fixture(
     .unwrap();
     let (engine, ()) =
         HostPackage::install_with_providers(providers, &[contract], &cancel, |host| {
-            host.bind_native::<NativeStep>(&binding)
+            host.bind_native(&binding, typed::<NativeStep>())
         })
         .unwrap();
 

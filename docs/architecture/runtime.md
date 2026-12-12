@@ -171,19 +171,41 @@ Native-owned storage after it detaches the object's traceable state. See the
 ### Open-generic Native storage
 
 `HostPackage::bind_generic_storage` authorizes one lane template for an opaque
-Native declaration. `bind_generic_native` separately installs an exact carrier
-schema and one thunk for its concrete applications. Linking authenticates the
-installed declarations against verified Native imports and prepares the same
-layout and callbacks for source and source-free consumers. A storage tag names
-a concrete application for the life of its installation lineage. A prepared
-value token names an exact type only within the linked image; a lane accessor
-names one lane of one owner. A value may move between two lanes of the same
-exact type, but their accessors are not interchangeable.
+Native declaration. `HostPackage::bind_native` and bundled module selectors
+convert a Rust function, a typed adapter or a scoped `GenericAdapter` to the
+same ordinary operation. Host policies and receiver loans have separate
+admission paths. Installation checks every open parameter and result against
+its authored binder. Exact typed specializations may supply different
+concrete signatures for the same template.
+
+Linking independently authenticates each import and its selected callbacks.
+Signature types and admitted fields use the same type preparation. A scoped
+call gets array and function access from its own carriers, including storage
+lanes and admitted payloads. An exact nominal root can lead to requested
+layouts only through public fields and enum payloads. An opaque parameter
+or an unrelated import grants no nominal layout access. A record with private
+fields can travel opaquely. Explicitly requesting its layout fails linking.
+
+A storage tag names a concrete application for the life of its installation
+lineage. A prepared value token names an exact type only within the linked
+image. Each token indexes an immutable descriptor with a bank and optional
+storage layout. Linking uses the type map. The current image also indexes
+builtins directly. A scoped value carries its token, scope identity and
+scalar or root coordinate. It owns no storage descriptor. A
+[`BoundStorage`](../../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+pairs a rooted owner with that image's layout and checks the metadata type
+and lane count. Field indices are resolved inside this handle. For example,
+two same-type lanes can exchange a value, but neither lane supplies the
+authority to access a different owner. A paired read accepts two lane and
+index coordinates under one loan. Vec compares two positions in one lane.
+HashMap reads a key and value from two lanes at the same position. Both
+values are checked before reserving their roots together. The loan ends
+before any script callback runs.
 
 The heap owns exact-width packed scalar or pointer-width traced reference
 lanes alongside fixed, recursively edge-free `NativeData` metadata. Only the
-initialized reference prefix is traced; scalar lanes add no per-item trace
-work. Safe providers cannot extract GC edges, borrow arbitrary traced Rust
+live elements are traced, including both runs of a wrapped reference ring.
+Scalar lanes add no per-item trace work. Safe providers cannot extract GC edges, borrow arbitrary traced Rust
 payloads mutably or hide unaccounted backing storage in metadata. Same-lineage
 leased string literals can be stored without copying and outlive a retired
 body lease. Growth checks GC pressure with complete roots and admits the combined
@@ -195,9 +217,9 @@ with the commit. A provider can rebuild selected `u32` index lanes and append a
 checked row as one operation. Its staging loan exposes only the owner's checked
 scalar lanes; it can check feature-controlled cancellation but cannot collect
 or invoke the VM.
-Runtime owns admission and the final commit, not the provider's indexing
-algorithm. Staged failure leaves the prior backing and revision intact;
-backing capacity is charged while live and reclaimed on shrink or sweep.
+Runtime owns admission and commit. Std owns index policy. Staged failure
+leaves the prior backing and revision intact. Backing capacity is charged
+while live and reclaimed on shrink or sweep.
 Actor-local guards reject aliased receiver access during exclusive edits and
 reject writes during shared probes. Checked reference ingress enforces exact
 types, Host containment (including nested handles) and scoped-loan rules.
@@ -226,7 +248,9 @@ The [module inventory](../../crates/kagari-stdlib/src/source.rs) supplies both
 source image construction and portable installation. Scalar operations infer
 a sealed parameter and result adapter once at registration. Generic operations
 declare relationships between values, lanes and callbacks. The linked call
-owns the exact carrier tokens, function signatures and
+stores a bank and offset for every argument and validates the whole window
+before dispatch, even for arguments the provider never reads. It owns
+the exact carrier tokens, function signatures and
 [nominal layouts](../../crates/kagari-runtime/src/native/generic/nominal.rs).
 Exact enum and struct carriers come from the authenticated parameters,
 callbacks and result. An adapter must request nested types explicitly.
@@ -237,6 +261,15 @@ A type parameter alone gives no structural authority. Opaque managed storage
 still requires its registered data type.
 Runtime validates scope, type, tag and field position on access. Construction
 uses the aggregate allocator shared with DTOs, including failure origins.
+
+Direct and selected invocations share dispatch and result publication.
+The direct path hands back its outgoing banks after protecting aliases.
+The selected path retains a temporary scratch suffix through publication.
+A JIT snapshot reuses the admitted slot and handoff. Callback results
+already written to the reserved caller slot are checked and adopted in
+place. A String cursor stages progress only at the top-level call and
+commits after successful delivery. A deque pop commits the edit before
+constructing the optional result, so a later quota fault leaves it applied.
 
 A `GenericCallback` borrows the function and its prepared signature. Only
 reference results need a reserved return root. Guards that return plain Rust
@@ -263,9 +296,14 @@ comparisons and moves, planning each merge in accounted index scratch before
 swapping elements. Linear compaction tracks original encounter positions in
 index scratch and commits each completed removal.
 Elements stay in the traced owner throughout, and callback arguments get
-scoped roots. Hash tables keep dense typed rows and scalar bucket heads, links
-and stored hashes. A probe roots the candidate before invoking the selected
-comparison and never holds a payload loan across the call. Rebuild uses stored
+scoped roots. A Vec read returns a protected element or absence in one
+visit. Append tries available capacity before requesting growth. Hash tables
+keep dense typed rows and scalar bucket heads, links and stored hashes. A probe roots the candidate before invoking the selected
+comparison and never holds a payload loan across the call. A hit or
+vacancy is consumed within the operation before further callbacks or edits.
+A paired read roots both fields together. Non-growing insert and removal
+prevalidate row fields and ordered index writes, then apply both under one
+short loan with a single revision change. Rebuild uses stored
 hashes and stages index changes and the incoming row together. Long operations
 check feature-controlled cancellation without collecting while they hold staged
 backing loans.

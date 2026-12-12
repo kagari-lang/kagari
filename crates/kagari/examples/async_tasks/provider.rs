@@ -14,7 +14,7 @@ use kagari_exec::{
 };
 use kagari_runtime::compact::{
     Engine, FutureRoot, HostPackage, NativeCtx, NativeFault, NativeFn, Parameter, PendingNative,
-    ScalarCompletion,
+    ScalarCompletion, typed,
 };
 use kagari_stdlib::portable;
 use kagari_types::declaration::{FnSignatureCore, Param};
@@ -141,8 +141,8 @@ pub fn engine(cancel: &CancellationToken) -> HostResult<Engine> {
     let providers = portable::installation(Default::default(), cancel)?;
     let (engine, ()) =
         HostPackage::install_with_providers(providers, &contracts, cancel, |host| {
-            host.bind_native::<Rpc>(rpc)?;
-            host.bind_native::<Database>(db)
+            host.bind_native(rpc, typed::<Rpc>())?;
+            host.bind_native(db, typed::<Database>())
         })?;
     Ok(engine)
 }

@@ -15,7 +15,7 @@ use kagari_exec::{
 };
 use kagari_runtime::compact::{
     Dto, DtoRoot, DtoSchema, Limits, Managed, ManagedOutput, ManagedType, NamedDto, NativeCtx,
-    NativeFault, NativeFn, NativeRef, NativeRoot, NativeTarget, Parameter,
+    NativeFault, NativeFn, NativeRef, NativeRoot, NativeTarget, Parameter, typed,
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
@@ -167,9 +167,9 @@ fn typed_native_callbacks_isolate_dto_data_and_share_native_identity() {
     let engine = install(Some(&provider), &cancel, |package| {
         package.bind_native_storage::<Shared>(&id)?;
         package.bind_derived_dto::<PacketSchema, Fields>()?;
-        package.bind_native::<Make>(&make.declaration)?;
-        package.bind_native::<Len>(&len.declaration)?;
-        package.bind_native::<Update>(&update.declaration)
+        package.bind_native(&make.declaration, typed::<Make>())?;
+        package.bind_native(&len.declaration, typed::<Len>())?;
+        package.bind_native(&update.declaration, typed::<Update>())
     })
     .unwrap();
     let verified = product(

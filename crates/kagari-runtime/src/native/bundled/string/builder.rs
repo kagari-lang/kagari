@@ -4,13 +4,13 @@ use kagari_types::scalar::BuiltinType;
 
 use crate::{
     native::{
-        binding::{NativeFault, storage::GenericLane},
-        bundled::{CompactBinding, StorageBinding},
-        generic::{GenericNativeFn, GenericParam, GenericResult},
+        binding::storage::GenericLane,
+        bundled::StorageBinding,
+        generic::{GenericAdapter, GenericParam, GenericResult},
         managed::NativeTarget,
         payload::NativeData,
     },
-    vm::native::generic::{GenericCtx, GenericOutput},
+    vm::native::generic::GenericOutput,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -34,129 +34,100 @@ pub(crate) fn storage() -> StorageBinding {
     StorageBinding::generic::<BuilderData>(TARGET, &[GenericLane::Scalar(BuiltinType::U8)])
 }
 
-pub(crate) fn methods() -> [(&'static str, CompactBinding); 8] {
+pub(crate) fn methods() -> [(&'static str, GenericAdapter); 8] {
     [
-        ("new", CompactBinding::generic::<New<false>>()),
-        ("with_capacity", CompactBinding::generic::<New<true>>()),
-        ("push_str", CompactBinding::generic::<PushStr>()),
-        ("push_char", CompactBinding::generic::<PushChar>()),
-        ("len", CompactBinding::generic::<Len>()),
-        ("is_empty", CompactBinding::generic::<IsEmpty>()),
-        ("clear", CompactBinding::generic::<Clear>()),
-        ("to_string", CompactBinding::generic::<Snapshot>()),
+        ("new", new::<false>()),
+        ("with_capacity", new::<true>()),
+        ("push_str", push_str()),
+        ("push_char", push_char()),
+        ("len", len()),
+        ("is_empty", is_empty()),
+        ("clear", clear()),
+        ("to_string", snapshot()),
     ]
 }
 
-struct New<const RESERVED: bool>;
-
-impl<const RESERVED: bool> GenericNativeFn for New<RESERVED> {
-    const PARAMETERS: &'static [GenericParam] = if RESERVED { &[U64] } else { &[] };
-    const RESULT: GenericResult = GenericResult::Value(BUILDER);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let capacity = if RESERVED {
-            let value = cx.arg(0)?;
-            cx.read_scalar::<u64>(&value)?
-        } else {
-            0
-        };
-        let owner = cx.builder_with_capacity(BuilderData, capacity)?;
-        Ok(GenericOutput::Value(owner))
-    }
+fn new<const RESERVED: bool>() -> GenericAdapter {
+    GenericAdapter::plain(
+        if RESERVED { &[U64] } else { &[] },
+        GenericResult::Value(BUILDER),
+        |cx| {
+            let capacity = if RESERVED {
+                cx.scalar_arg::<u64>(0)?
+            } else {
+                0
+            };
+            let owner = cx.builder_with_capacity(BuilderData, capacity)?;
+            Ok(GenericOutput::Value(owner))
+        },
+    )
 }
 
-struct PushStr;
-
-impl GenericNativeFn for PushStr {
-    const PARAMETERS: &'static [GenericParam] = &[BUILDER, STR];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn push_str() -> GenericAdapter {
+    GenericAdapter::plain(&[BUILDER, STR], UNIT, |cx| {
         let owner = cx.arg(0)?;
         let source = cx.arg(1)?;
         let output = cx.scalar(())?;
         cx.builder_append_string::<BuilderData>(&owner, &source)?;
         Ok(GenericOutput::Value(output))
-    }
+    })
 }
 
-struct PushChar;
-
-impl GenericNativeFn for PushChar {
-    const PARAMETERS: &'static [GenericParam] =
-        &[BUILDER, GenericParam::Builtin(BuiltinType::Char)];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let owner = cx.arg(0)?;
-        let value = cx.arg(1)?;
-        let ch = cx.read_scalar(&value)?;
-        let output = cx.scalar(())?;
-        cx.builder_append_char::<BuilderData>(&owner, ch)?;
-        Ok(GenericOutput::Value(output))
-    }
+fn push_char() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[BUILDER, GenericParam::Builtin(BuiltinType::Char)],
+        UNIT,
+        |cx| {
+            let owner = cx.arg(0)?;
+            let ch = cx.scalar_arg::<char>(1)?;
+            let output = cx.scalar(())?;
+            cx.builder_append_char::<BuilderData>(&owner, ch)?;
+            Ok(GenericOutput::Value(output))
+        },
+    )
 }
 
-struct Len;
-
-impl GenericNativeFn for Len {
-    const PARAMETERS: &'static [GenericParam] = &[BUILDER];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn len() -> GenericAdapter {
+    GenericAdapter::plain(&[BUILDER], GenericResult::Value(U64), |cx| {
         let owner = cx.arg(0)?;
-        let lane = cx.lane(&owner, 0)?;
-        let len = cx.len::<BuilderData>(&owner, lane)?;
+        let owner = cx.bind_storage::<BuilderData>(&owner, 1)?;
+        let len = cx.len(&owner, 0)?;
         Ok(GenericOutput::Value(cx.scalar(len as u64)?))
-    }
+    })
 }
 
-struct IsEmpty;
-
-impl GenericNativeFn for IsEmpty {
-    const PARAMETERS: &'static [GenericParam] = &[BUILDER];
-    const RESULT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool));
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let owner = cx.arg(0)?;
-        let lane = cx.lane(&owner, 0)?;
-        let empty = cx.len::<BuilderData>(&owner, lane)? == 0;
-        Ok(GenericOutput::Value(cx.scalar(empty)?))
-    }
+fn is_empty() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[BUILDER],
+        GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool)),
+        |cx| {
+            let owner = cx.arg(0)?;
+            let owner = cx.bind_storage::<BuilderData>(&owner, 1)?;
+            let empty = cx.len(&owner, 0)? == 0;
+            Ok(GenericOutput::Value(cx.scalar(empty)?))
+        },
+    )
 }
 
-struct Clear;
-
-impl GenericNativeFn for Clear {
-    const PARAMETERS: &'static [GenericParam] = &[BUILDER];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn clear() -> GenericAdapter {
+    GenericAdapter::plain(&[BUILDER], UNIT, |cx| {
         let owner = cx.arg(0)?;
-        let lane = cx.lane(&owner, 0)?;
+        let owner = cx.bind_storage::<BuilderData>(&owner, 1)?;
         let output = cx.scalar(())?;
-        let len = cx.len::<BuilderData>(&owner, lane)?;
+        let len = cx.len(&owner, 0)?;
         cx.check_cancel()?;
         if len != 0 {
-            // No allocation or reentry can invalidate this checked lane after
-            // marking its revision. Clearing retains the U8 block.
-            cx.mark_structural::<BuilderData>(&owner)?;
+            cx.clear_rows(&owner)?;
         }
-        cx.clear::<BuilderData>(&owner, lane)?;
         Ok(GenericOutput::Value(output))
-    }
+    })
 }
 
-struct Snapshot;
-
-impl GenericNativeFn for Snapshot {
-    const PARAMETERS: &'static [GenericParam] = &[BUILDER];
-    const RESULT: GenericResult = GenericResult::Value(STR);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn snapshot() -> GenericAdapter {
+    GenericAdapter::plain(&[BUILDER], GenericResult::Value(STR), |cx| {
         let owner = cx.arg(0)?;
         Ok(GenericOutput::Value(
             cx.builder_snapshot::<BuilderData>(&owner)?,
         ))
-    }
+    })
 }

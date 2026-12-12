@@ -15,8 +15,8 @@ use crate::{
     heap::GcError,
     native::{
         binding::NativeFault,
-        bundled::CompactBinding,
-        generic::{GenericNativeFn, GenericParam, GenericResult},
+        bundled::{CompactBinding, ModuleOperation},
+        generic::{GenericAdapter, GenericParam, GenericResult},
     },
     vm::{
         Fault,
@@ -34,70 +34,55 @@ const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
 
 impl CompactBinding {
     pub(crate) fn string_find() -> Self {
-        Self::generic::<Find<false>>()
+        find::<false>().into_binding()
     }
 
     pub(crate) fn string_rfind() -> Self {
-        Self::generic::<Find<true>>()
+        find::<true>().into_binding()
     }
 
     pub(crate) fn string_get_slice() -> Self {
-        Self::generic::<GetSlice>()
+        get_slice().into_binding()
     }
 
     pub(crate) fn string_repeat() -> Self {
-        Self::generic::<Repeat>()
+        repeat().into_binding()
     }
 
     pub(crate) fn string_replacen() -> Self {
-        Self::generic::<ReplaceN>()
+        replace_n().into_binding()
     }
 }
 
-struct Find<const REVERSE: bool>;
-
-impl<const REVERSE: bool> GenericNativeFn for Find<REVERSE> {
-    const PARAMETERS: &'static [GenericParam] = &[STRING, STRING];
-    const RESULT: GenericResult = GenericResult::Option(U64);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn find<const REVERSE: bool>() -> GenericAdapter {
+    GenericAdapter::plain(&[STRING, STRING], GenericResult::Option(U64), |cx| {
         let source = cx.arg(0)?;
         let pattern = cx.arg(1)?;
         let found = search::find::<REVERSE>(cx, &source, &pattern, 0)?;
         Ok(GenericOutput::Option(
             found.map(|index| cx.scalar(index as u64)).transpose()?,
         ))
-    }
+    })
 }
 
-struct GetSlice;
-
-impl GenericNativeFn for GetSlice {
-    const PARAMETERS: &'static [GenericParam] = &[STRING, U64, U64];
-    const RESULT: GenericResult = GenericResult::Option(STRING);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn get_slice() -> GenericAdapter {
+    GenericAdapter::plain(&[STRING, U64, U64], GenericResult::Option(STRING), |cx| {
         let source = cx.arg(0)?;
-        let start = scalar_arg(cx, 1)?;
-        let end = scalar_arg(cx, 2)?;
+        let start = cx.scalar_arg::<u64>(1)?;
+        let end = cx.scalar_arg::<u64>(2)?;
         let valid = cx.with_string(&source, |text| text::get_slice(text, start, end).is_some())?;
         if !valid {
             return Ok(GenericOutput::Option(None));
         }
         let result = cx.string_range(&source, start as usize..end as usize)?;
         Ok(GenericOutput::Option(Some(result)))
-    }
+    })
 }
 
-struct Repeat;
-
-impl GenericNativeFn for Repeat {
-    const PARAMETERS: &'static [GenericParam] = &[STRING, U64];
-    const RESULT: GenericResult = GenericResult::Value(STRING);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn repeat() -> GenericAdapter {
+    GenericAdapter::plain(&[STRING, U64], GenericResult::Value(STRING), |cx| {
         let source = cx.arg(0)?;
-        let count = scalar_arg(cx, 1)?;
+        let count = cx.scalar_arg::<u64>(1)?;
         let len = cx.with_string(&source, str::len)?;
         checked_repeat_len(len, count)?;
         if count == 1 || len == 0 {
@@ -105,7 +90,7 @@ impl GenericNativeFn for Repeat {
         }
         let result = build(cx, |cx| append_repeated(cx, &source, len, count))?;
         Ok(GenericOutput::Value(result))
-    }
+    })
 }
 
 fn checked_repeat_len(len: usize, count: u64) -> Result<(), Fault> {
@@ -154,50 +139,49 @@ fn append_repeated(
     Ok(())
 }
 
-struct ReplaceN;
+fn replace_n() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[STRING, STRING, STRING, U64],
+        GenericResult::Value(STRING),
+        |cx| {
+            let source = cx.arg(0)?;
+            let pattern = cx.arg(1)?;
+            let replacement = cx.arg(2)?;
+            let count = cx.scalar_arg::<u64>(3)?;
+            let len = cx.with_string(&source, str::len)?;
+            let pattern_len = cx.with_string(&pattern, str::len)?;
+            if count == 0
+                || pattern_len > len
+                || (pattern_len == 0 && cx.with_string(&replacement, str::is_empty)?)
+            {
+                return Ok(GenericOutput::Value(source));
+            }
 
-impl GenericNativeFn for ReplaceN {
-    const PARAMETERS: &'static [GenericParam] = &[STRING, STRING, STRING, U64];
-    const RESULT: GenericResult = GenericResult::Value(STRING);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let source = cx.arg(0)?;
-        let pattern = cx.arg(1)?;
-        let replacement = cx.arg(2)?;
-        let count = scalar_arg(cx, 3)?;
-        let len = cx.with_string(&source, str::len)?;
-        let pattern_len = cx.with_string(&pattern, str::len)?;
-        if count == 0
-            || pattern_len > len
-            || (pattern_len == 0 && cx.with_string(&replacement, str::is_empty)?)
-        {
-            return Ok(GenericOutput::Value(source));
-        }
-
-        let result = build(cx, |cx| {
-            // Charge the table and the growing output together, but release
-            // the table before materializing the final String.
-            search::with_prepared::<false, _>(cx, &pattern, pattern_len, |cx, search| {
-                let mut matches = Replacements::new();
-                let mut cursor = 0;
-                let mut buffer = [0; WORK_BYTES];
-                for _ in 0..count {
-                    let prefixes = search.prefixes(cx)?;
-                    let found = cx.with_string(&source, |text| {
-                        cx.with_string(&pattern, |pattern| {
-                            matches.next(text, pattern, prefixes, &mut poller(cx.cancel()))
-                        })
-                    })???;
-                    let Some(index) = found else { break };
-                    append_span(cx, &source, cursor..index, &mut buffer)?;
-                    cx.append_string(&replacement)?;
-                    cursor = index + pattern_len;
-                }
-                append_span(cx, &source, cursor..len, &mut buffer)
-            })
-        })?;
-        Ok(GenericOutput::Value(result))
-    }
+            let result = build(cx, |cx| {
+                // Charge the table and the growing output together, but release
+                // the table before materializing the final String.
+                search::with_prepared::<false, _>(cx, &pattern, pattern_len, |cx, search| {
+                    let mut matches = Replacements::new();
+                    let mut cursor = 0;
+                    let mut buffer = [0; WORK_BYTES];
+                    for _ in 0..count {
+                        let prefixes = search.prefixes(cx)?;
+                        let found = cx.with_string(&source, |text| {
+                            cx.with_string(&pattern, |pattern| {
+                                matches.next(text, pattern, prefixes, &mut poller(cx.cancel()))
+                            })
+                        })???;
+                        let Some(index) = found else { break };
+                        append_span(cx, &source, cursor..index, &mut buffer)?;
+                        cx.append_string(&replacement)?;
+                        cursor = index + pattern_len;
+                    }
+                    append_span(cx, &source, cursor..len, &mut buffer)
+                })
+            })?;
+            Ok(GenericOutput::Value(result))
+        },
+    )
 }
 
 fn append_span(
@@ -218,11 +202,6 @@ fn append_span(
         start += len;
     }
     Ok(())
-}
-
-fn scalar_arg(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<u64, NativeFault> {
-    let arg = cx.arg(index)?;
-    cx.read_scalar(&arg)
 }
 
 fn build<'call, 'vm>(

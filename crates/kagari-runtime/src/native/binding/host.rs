@@ -309,7 +309,7 @@ fn invoke<N: HostFn>(
     next: [usize; 2],
     plan: &HostPlan,
 ) -> Result<NativeOutput, NativeFault> {
-    let args = <N::Args as Parameters>::decode(&mut Arguments { cx: &cx, next })?;
+    let args = <N::Args as Parameters>::decode(&mut Arguments::new(&cx, next))?;
     cx.with_host_call(next[0], plan, |context| {
         N::call(context, args).map(Output::encode)
     })

@@ -7,8 +7,8 @@ pub(crate) mod table;
 
 use kagari_runtime::{
     compact::{
-        GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
-        NativeFault, NativeTarget, Scalar,
+        GenericAdapter, GenericCtx, GenericLane, GenericOutput, GenericParam, GenericResult,
+        NativeFault, NativeTarget,
     },
     error::RuntimeError,
     native::bundled::{
@@ -22,7 +22,7 @@ use kagari_types::{
 };
 
 use self::table::Table;
-use super::{function, method, mutation_result};
+use super::mutation_result;
 
 const MAP_IMPL: &str = "impl<K, V> HashMap<K, V> where K: Eq + Hash";
 const SET_IMPL: &str = "impl<T> HashSet<T> where T: Eq + Hash";
@@ -60,44 +60,44 @@ pub(super) fn register(m: &mut NativeModule) {
         debug::binding::<SET>(),
         equality::binding::<MAP>(),
         equality::binding::<SET>(),
-        function::<Revision<MAP>>("map_revision"),
-        function::<EntryAt>("map_entry_at"),
-        function::<Revision<SET>>("set_revision"),
-        function::<SetAt>("set_at"),
-        method::<New<MAP>>(MAP_IMPL, "new"),
-        method::<Len<MAP>>(MAP_IMPL, "len"),
-        method::<IsEmpty<MAP>>(MAP_IMPL, "is_empty"),
-        probe_method::<Get>(MAP_IMPL, "get"),
-        probe_method::<Contains<MAP>>(MAP_IMPL, "contains_key"),
-        probe_method::<Insert<MAP, true>>(MAP_IMPL, "insert"),
-        probe_method::<Remove<MAP>>(MAP_IMPL, "remove"),
-        method::<Clear<MAP, true>>(MAP_IMPL, "clear"),
-        method::<Len<MAP>>(MAP_VIEW, "len"),
-        method::<IsEmpty<MAP>>(MAP_VIEW, "is_empty"),
-        probe_method::<Get>(MAP_VIEW, "get"),
-        probe_method::<Contains<MAP>>(MAP_VIEW, "contains_key"),
-        probe_method::<Insert<MAP, false>>(MUTABLE_MAP, "insert"),
-        probe_method::<Remove<MAP>>(MUTABLE_MAP, "remove"),
-        method::<Clear<MAP, false>>(MUTABLE_MAP, "clear"),
-        method::<New<SET>>(SET_IMPL, "new"),
-        probe_method::<FromArray>(SET_IMPL, "from"),
-        method::<Len<SET>>(SET_IMPL, "len"),
-        method::<IsEmpty<SET>>(SET_IMPL, "is_empty"),
-        probe_method::<Contains<SET>>(SET_IMPL, "contains"),
-        probe_method::<Insert<SET, true>>(SET_IMPL, "insert"),
-        probe_method::<Remove<SET>>(SET_IMPL, "remove"),
-        method::<Clear<SET, true>>(SET_IMPL, "clear"),
-        method::<Len<SET>>(SET_VIEW, "len"),
-        method::<IsEmpty<SET>>(SET_VIEW, "is_empty"),
-        probe_method::<Contains<SET>>(SET_VIEW, "contains"),
-        probe_method::<Insert<SET, false>>(MUTABLE_SET, "insert"),
-        probe_method::<Remove<SET>>(MUTABLE_SET, "remove"),
-        method::<Clear<SET, false>>(MUTABLE_SET, "clear"),
+        Binding::function("map_revision", revision::<MAP>()),
+        Binding::function("map_entry_at", entry_at()),
+        Binding::function("set_revision", revision::<SET>()),
+        Binding::function("set_at", set_at()),
+        Binding::method(MAP_IMPL, "new", new::<MAP>()),
+        Binding::method(MAP_IMPL, "len", len::<MAP>()),
+        Binding::method(MAP_IMPL, "is_empty", is_empty::<MAP>()),
+        probe_method(MAP_IMPL, "get", get()),
+        probe_method(MAP_IMPL, "contains_key", contains::<MAP>()),
+        probe_method(MAP_IMPL, "insert", insert::<MAP, true>()),
+        probe_method(MAP_IMPL, "remove", remove::<MAP>()),
+        Binding::method(MAP_IMPL, "clear", clear::<MAP, true>()),
+        Binding::method(MAP_VIEW, "len", len::<MAP>()),
+        Binding::method(MAP_VIEW, "is_empty", is_empty::<MAP>()),
+        probe_method(MAP_VIEW, "get", get()),
+        probe_method(MAP_VIEW, "contains_key", contains::<MAP>()),
+        probe_method(MUTABLE_MAP, "insert", insert::<MAP, false>()),
+        probe_method(MUTABLE_MAP, "remove", remove::<MAP>()),
+        Binding::method(MUTABLE_MAP, "clear", clear::<MAP, false>()),
+        Binding::method(SET_IMPL, "new", new::<SET>()),
+        probe_method(SET_IMPL, "from", from_array()),
+        Binding::method(SET_IMPL, "len", len::<SET>()),
+        Binding::method(SET_IMPL, "is_empty", is_empty::<SET>()),
+        probe_method(SET_IMPL, "contains", contains::<SET>()),
+        probe_method(SET_IMPL, "insert", insert::<SET, true>()),
+        probe_method(SET_IMPL, "remove", remove::<SET>()),
+        Binding::method(SET_IMPL, "clear", clear::<SET, true>()),
+        Binding::method(SET_VIEW, "len", len::<SET>()),
+        Binding::method(SET_VIEW, "is_empty", is_empty::<SET>()),
+        probe_method(SET_VIEW, "contains", contains::<SET>()),
+        probe_method(MUTABLE_SET, "insert", insert::<SET, false>()),
+        probe_method(MUTABLE_SET, "remove", remove::<SET>()),
+        Binding::method(MUTABLE_SET, "clear", clear::<SET, false>()),
     ]);
 }
 
-fn probe_method<N: GenericNativeFn>(header: &str, name: &str) -> Binding {
-    method::<N>(header, name).with_requirements(probe_requirements::<false>)
+fn probe_method(header: &str, name: &str, operation: GenericAdapter) -> Binding {
+    Binding::method(header, name, operation).with_requirements(probe_requirements::<false>)
 }
 
 fn probe_requirements<const VALUE_EQ: bool>(
@@ -123,11 +123,6 @@ fn probe_requirements<const VALUE_EQ: bool>(
     Ok(requirements)
 }
 
-fn scalar_arg<T: Scalar>(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<T, NativeFault> {
-    let arg = cx.arg(index)?;
-    cx.read_scalar(&arg)
-}
-
 const fn owner_param(map: bool) -> GenericParam {
     if map {
         GenericParam::Managed {
@@ -142,210 +137,197 @@ const fn owner_param(map: bool) -> GenericParam {
     }
 }
 
-struct New<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for New<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[];
-    const RESULT: GenericResult = GenericResult::Value(owner_param(MAP));
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+fn new<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(&[], GenericResult::Value(owner_param(MAP)), |cx| {
         cx.alloc(()).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct FromArray;
-
-impl GenericNativeFn for FromArray {
-    const PARAMETERS: &'static [GenericParam] = &[GenericParam::Array(0)];
-    const RESULT: GenericResult = GenericResult::Value(owner_param(SET));
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let source = cx.arg(0)?;
-        let len = cx.array_len(&source)?;
-        let owner = cx.alloc(())?;
-        let table = Table::from_owner(cx, owner.clone(), SET)?;
-        for index in 0..len {
-            cx.check_cancel()?;
-            cx.with_temp_scope(|row| {
-                // Hash or Eq may replace source elements, including this one.
-                let key = row.array_get(&source, index)?;
-                let (hash, found) = table.probe(row, &key)?;
-                if found.is_none() {
-                    table.append(row, hash, &key, None)?;
-                }
-                Ok(())
-            })?;
-        }
-        Ok(GenericOutput::Value(owner))
-    }
+fn from_array() -> GenericAdapter {
+    GenericAdapter::plain(
+        &[GenericParam::Array(0)],
+        GenericResult::Value(owner_param(SET)),
+        |cx| {
+            let source = cx.arg(0)?;
+            let len = cx.array_len(&source)?;
+            let owner = cx.alloc(())?;
+            let table = Table::from_owner(cx, owner, SET)?;
+            for index in 0..len {
+                cx.check_cancel()?;
+                cx.with_temp_scope(|row| {
+                    // Hash or Eq may replace source elements, including this one.
+                    let key = row.array_get(&source, index)?;
+                    let probe = table.probe(row, &key)?;
+                    table.commit_insert(row, probe, &key, None)
+                })?;
+            }
+            Ok(GenericOutput::Value(owner))
+        },
+    )
 }
 
-struct Len<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for Len<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP)];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let len = Table::new(cx, MAP)?.len(cx)?;
-        cx.scalar(len as u64).map(GenericOutput::Value)
-    }
+fn len<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(MAP)] },
+        GenericResult::Value(U64),
+        |cx| {
+            let len = Table::new(cx, MAP)?.len(cx)?;
+            cx.scalar(len as u64).map(GenericOutput::Value)
+        },
+    )
 }
 
-struct IsEmpty<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for IsEmpty<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP)];
-    const RESULT: GenericResult = BOOL;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+fn is_empty<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(const { &[owner_param(MAP)] }, BOOL, |cx| {
         let len = Table::new(cx, MAP)?.len(cx)?;
         cx.scalar(len == 0).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct Get;
-
-impl GenericNativeFn for Get {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP), KEY];
-    const RESULT: GenericResult = GenericResult::Option(VALUE);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let table = Table::new(cx, MAP)?;
-        let key = cx.arg(1)?;
-        let (_, row) = table.probe(cx, &key)?;
-        let value = row.map(|row| table.value(cx, row)).transpose()?;
-        Ok(GenericOutput::Option(value))
-    }
+fn get() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(MAP), KEY] },
+        GenericResult::Option(VALUE),
+        |cx| {
+            let table = Table::new(cx, MAP)?;
+            let key = cx.arg(1)?;
+            let hit = table.probe(cx, &key)?.hit();
+            let value = hit.map(|hit| table.value(cx, hit.row)).transpose()?;
+            Ok(GenericOutput::Option(value))
+        },
+    )
 }
 
-struct Contains<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for Contains<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP), KEY];
-    const RESULT: GenericResult = BOOL;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+fn contains<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(const { &[owner_param(MAP), KEY] }, BOOL, |cx| {
         let table = Table::new(cx, MAP)?;
         let key = cx.arg(1)?;
-        let (_, row) = table.probe(cx, &key)?;
-        cx.scalar(row.is_some()).map(GenericOutput::Value)
-    }
+        let hit = table.probe(cx, &key)?.hit();
+        cx.scalar(hit.is_some()).map(GenericOutput::Value)
+    })
 }
 
-struct Insert<const MAP: bool, const FLUENT: bool>;
-
-impl<const MAP: bool, const FLUENT: bool> GenericNativeFn for Insert<MAP, FLUENT> {
-    const PARAMETERS: &'static [GenericParam] = if MAP {
-        &[owner_param(MAP), KEY, VALUE]
-    } else {
-        &[owner_param(SET), KEY]
-    };
-    const RESULT: GenericResult = mutation_result(owner_param(MAP), FLUENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let table = Table::new(cx, MAP)?;
-        table.check_edit(cx)?;
-        let key = cx.arg(1)?;
-        let (hash, row) = table.probe(cx, &key)?;
-        let value = if MAP { Some(cx.arg(2)?) } else { None };
-        let out = edit_result::<FLUENT>(cx)?;
-        table.commit_insert(cx, hash, row, &key, value.as_ref())?;
-        Ok(out)
-    }
+fn insert<const MAP: bool, const FLUENT: bool>() -> GenericAdapter {
+    GenericAdapter::plain(
+        const {
+            if MAP {
+                &[owner_param(MAP), KEY, VALUE]
+            } else {
+                &[owner_param(SET), KEY]
+            }
+        },
+        mutation_result(owner_param(MAP), FLUENT),
+        |cx| {
+            let table = Table::new(cx, MAP)?;
+            table.check_edit(cx)?;
+            let key = cx.arg(1)?;
+            let probe = table.probe(cx, &key)?;
+            let value = if MAP { Some(cx.arg(2)?) } else { None };
+            let out = edit_result::<FLUENT>(cx, &table)?;
+            table.commit_insert(cx, probe, &key, value.as_ref())?;
+            Ok(out)
+        },
+    )
 }
 
-struct Remove<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for Remove<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP), KEY];
-    const RESULT: GenericResult = if MAP {
-        GenericResult::Option(VALUE)
-    } else {
-        BOOL
-    };
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let table = Table::new(cx, MAP)?;
-        table.check_edit(cx)?;
-        let key = cx.arg(1)?;
-        let (hash, row) = table.probe(cx, &key)?;
-        let out = if MAP {
-            GenericOutput::Option(row.map(|row| table.value(cx, row)).transpose()?)
+fn remove<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(MAP), KEY] },
+        if MAP {
+            GenericResult::Option(VALUE)
         } else {
-            GenericOutput::Value(cx.scalar(row.is_some())?)
-        };
-        if let Some(row) = row {
-            table.remove(cx, hash, row)?;
-        }
-        Ok(out)
-    }
+            BOOL
+        },
+        |cx| {
+            let table = Table::new(cx, MAP)?;
+            table.check_edit(cx)?;
+            let key = cx.arg(1)?;
+            let hit = table.probe(cx, &key)?.hit();
+            let out = if MAP {
+                GenericOutput::Option(
+                    hit.as_ref()
+                        .map(|hit| table.value(cx, hit.row))
+                        .transpose()?,
+                )
+            } else {
+                GenericOutput::Value(cx.scalar(hit.is_some())?)
+            };
+            if let Some(hit) = hit {
+                table.remove(cx, hit)?;
+            }
+            Ok(out)
+        },
+    )
 }
 
-struct Clear<const MAP: bool, const FLUENT: bool>;
-
-impl<const MAP: bool, const FLUENT: bool> GenericNativeFn for Clear<MAP, FLUENT> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP)];
-    const RESULT: GenericResult = mutation_result(owner_param(MAP), FLUENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let table = Table::new(cx, MAP)?;
-        table.check_edit(cx)?;
-        let out = edit_result::<FLUENT>(cx)?;
-        table.clear(cx)?;
-        Ok(out)
-    }
+fn clear<const MAP: bool, const FLUENT: bool>() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(MAP)] },
+        mutation_result(owner_param(MAP), FLUENT),
+        |cx| {
+            let table = Table::new(cx, MAP)?;
+            table.check_edit(cx)?;
+            let out = edit_result::<FLUENT>(cx, &table)?;
+            table.clear(cx)?;
+            Ok(out)
+        },
+    )
 }
 
 fn edit_result<'a, const FLUENT: bool>(
-    cx: &mut GenericCtx<'a, '_>,
+    cx: &GenericCtx<'a, '_>,
+    table: &Table<'a>,
 ) -> Result<GenericOutput<'a>, NativeFault> {
-    let value = if FLUENT { cx.arg(0)? } else { cx.scalar(())? };
+    let value = if FLUENT {
+        table.receiver()
+    } else {
+        cx.scalar(())?
+    };
     Ok(GenericOutput::Value(value))
 }
 
-struct Revision<const MAP: bool>;
-
-impl<const MAP: bool> GenericNativeFn for Revision<MAP> {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP)];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let revision = Table::new(cx, MAP)?.revision(cx)?;
-        cx.scalar(revision).map(GenericOutput::Value)
-    }
+fn revision<const MAP: bool>() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(MAP)] },
+        GenericResult::Value(U64),
+        |cx| {
+            let revision = Table::new(cx, MAP)?.revision(cx)?;
+            cx.scalar(revision).map(GenericOutput::Value)
+        },
+    )
 }
 
-struct SetAt;
-
-impl GenericNativeFn for SetAt {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(SET), U64, U64];
-    const RESULT: GenericResult = GenericResult::Option(KEY);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let table = Table::new(cx, SET)?;
-        let index = scalar_arg(cx, 1)?;
-        let revision = scalar_arg(cx, 2)?;
-        let row = table.cursor_row(cx, index, revision)?;
-        let key = row.map(|row| table.key(cx, row)).transpose()?;
-        Ok(GenericOutput::Option(key))
-    }
+fn set_at() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(SET), U64, U64] },
+        GenericResult::Option(KEY),
+        |cx| {
+            let table = Table::new(cx, SET)?;
+            let index = cx.scalar_arg(1)?;
+            let revision = cx.scalar_arg(2)?;
+            let row = table.cursor_row(cx, index, revision)?;
+            let key = row.map(|row| table.key(cx, row)).transpose()?;
+            Ok(GenericOutput::Option(key))
+        },
+    )
 }
 
-struct EntryAt;
-
-impl GenericNativeFn for EntryAt {
-    const PARAMETERS: &'static [GenericParam] = &[owner_param(MAP), U64, U64];
-    const RESULT: GenericResult = GenericResult::OptionPair(0, 1);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let table = Table::new(cx, MAP)?;
-        let index = scalar_arg(cx, 1)?;
-        let revision = scalar_arg(cx, 2)?;
-        let entry = match table.cursor_row(cx, index, revision)? {
-            Some(row) => Some([table.key(cx, row)?, table.value(cx, row)?]),
-            None => None,
-        };
-        Ok(GenericOutput::OptionPair(entry))
-    }
+fn entry_at() -> GenericAdapter {
+    GenericAdapter::plain(
+        const { &[owner_param(MAP), U64, U64] },
+        GenericResult::OptionPair(&[KEY, VALUE]),
+        |cx| {
+            let table = Table::new(cx, MAP)?;
+            let index = cx.scalar_arg(1)?;
+            let revision = cx.scalar_arg(2)?;
+            let entry = match table.cursor_row(cx, index, revision)? {
+                Some(row) => {
+                    let (key, value) = table.entry(cx, row.0)?;
+                    Some([key, value])
+                }
+                None => None,
+            };
+            Ok(GenericOutput::OptionPair(entry))
+        },
+    )
 }

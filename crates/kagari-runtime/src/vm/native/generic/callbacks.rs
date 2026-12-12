@@ -13,7 +13,7 @@ use crate::{
     vm::{EntryArguments, ExecutionError, Fault, Returned, reentry::ScopedReturn},
 };
 
-use super::{GenericCtx, GenericValue, PendingRoot, capture};
+use super::{GenericCtx, GenericValue, PendingRoot, ValueData, capture};
 
 #[derive(Clone, Copy)]
 enum Callback {
@@ -121,7 +121,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             refs: refs.as_mut_slice(),
             scalars: scalars.as_mut_slice(),
         };
-        let reserve = SlotBank::for_value(&signature.result.ty) == SlotBank::Ref;
+        let reserve = signature.result.bank == SlotBank::Ref;
         let mut root = PendingRoot::new(self.execution, reserve)?;
         let returned = target.run(&mut root, signature, args).map_err(|error| {
             let error = Arc::new(error);
@@ -133,11 +133,24 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             NativeFault::Execution(error)
         })?;
         root.execution.check_reentry_failure()?;
-        if let Returned::Ref(slot) = returned {
-            root.execution
-                .check_parkable(slice::from_ref(&slot), false)?;
-        }
-        let data = capture(&mut root, &signature.result, returned)?;
+        let data = match returned {
+            ScopedReturn::Ref => {
+                // Both entrances published into this exact reservation before
+                // retiring their roots. Adopt only after the last fallible check.
+                let index = root.index.ok_or(Fault::InvalidCallable)?;
+                let slot = root.execution.heap.scoped_slot(index);
+                root.execution
+                    .check_parkable(slice::from_ref(&slot), false)?;
+                ValueData {
+                    carrier: LaneValue::Ref(root.keep()),
+                    token: signature.result.token,
+                }
+            }
+            ScopedReturn::Scalar(bits) => {
+                capture(&mut root, &signature.result, Returned::Scalar(bits))?
+            }
+            ScopedReturn::Unit => capture(&mut root, &signature.result, Returned::Unit)?,
+        };
         drop(root);
         Ok(self.mint(data))
     }
@@ -149,24 +162,19 @@ impl Callback {
         root: &mut PendingRoot<'_, '_>,
         signature: &PreparedCallbackSignature,
         args: EntryArguments<'_>,
-    ) -> Result<Returned, ExecutionError> {
+    ) -> Result<ScopedReturn, ExecutionError> {
         let dst = root.index;
-        let returned = match self {
-            Self::Selected(PreparedCallback::Native(slot)) => {
-                return root
-                    .execution
-                    .call_native_selected_with(slot, args, |execution, _, returned| {
-                        if let Returned::Ref(slot) = returned {
-                            let dst = dst.ok_or(Fault::InvalidCallable)?;
-                            // SAFETY: materialization keeps the result live until publication.
-                            unsafe { execution.heap.scoped_set(dst, slot) };
-                        }
-                        Ok(returned)
-                    })
-                    .map_err(ExecutionError::from);
-            }
+        match self {
+            Self::Selected(PreparedCallback::Native(slot)) => root
+                .execution
+                .call_native_selected_with(slot, args, |execution, _, returned| {
+                    // SAFETY: the result remains live through materialization,
+                    // and dst is the caller's pending root below this invocation.
+                    unsafe { execution.publish_scoped(returned, dst) }
+                })
+                .map_err(ExecutionError::from),
             Self::Selected(PreparedCallback::Script(target)) => {
-                root.execution.reenter_scoped(target, args, dst)?
+                root.execution.reenter_scoped(target, args, dst)
             }
             Self::Closure(receiver) => {
                 // SAFETY: the checked receiver and arguments are rooted in the
@@ -184,18 +192,9 @@ impl Callback {
                         },
                         dst,
                     )
-                }?
+                }
             }
-        };
-        Ok(match returned {
-            ScopedReturn::Unit => Returned::Unit,
-            ScopedReturn::Scalar(bits) => Returned::Scalar(bits),
-            ScopedReturn::Ref => Returned::Ref(
-                root.execution
-                    .heap
-                    .scoped_slot(dst.expect("reference result slot reserved")),
-            ),
-        })
+        }
     }
 }
 

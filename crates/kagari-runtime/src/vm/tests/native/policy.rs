@@ -26,7 +26,7 @@ use crate::{
     native::binding::{
         Managed, ManagedOutput, MutableReceiver, NativeBindings, NativeFault, NativeFn,
         NativeLinkFault, NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
-        storage::NativeStorageFault,
+        storage::NativeStorageFault, typed,
     },
     vm::{Argument, Limits, TypedRoot, Value, Vm, native::NativeCtx},
 };
@@ -282,15 +282,15 @@ fn package<T: NativePayload + ReferenceType>(
         package.bind_native_storage::<Holder>(&holder.declaration)?;
         package.bind_native_storage::<Child>(&child.declaration)?;
         let id = |name| &native(provider, name).declaration;
-        package.bind_native::<NewCounter>(id("counter"))?;
+        package.bind_native(id("counter"), typed::<NewCounter>())?;
         if wrong_loan {
             package.bind_native_loan::<WrongRead>(id("read"))?;
         } else {
             package.bind_native_loan::<Read>(id("read"))?;
         }
         package.bind_native_loan::<Bump>(id("bump"))?;
-        package.bind_native::<SetEdge<false>>(id("set_edge"))?;
-        package.bind_native::<SetEdge<true>>(id("replace_edge"))
+        package.bind_native(id("set_edge"), typed::<SetEdge<false>>())?;
+        package.bind_native(id("replace_edge"), typed::<SetEdge<true>>())
     })
     .unwrap()
     .0
@@ -306,14 +306,16 @@ fn bindings() -> Bindings {
     bindings.bind_storage::<RustCounter>(counter).unwrap();
     bindings.bind_storage::<Holder>(holder).unwrap();
     bindings.bind_storage::<Child>(child).unwrap();
-    bindings.bind::<NewCounter>(authorized("counter")).unwrap();
+    bindings
+        .bind_operation(authorized("counter"), typed::<NewCounter>())
+        .unwrap();
     bindings.bind_loan::<Read>(authorized("read")).unwrap();
     bindings.bind_loan::<Bump>(authorized("bump")).unwrap();
     bindings
-        .bind::<SetEdge<false>>(authorized("set_edge"))
+        .bind_operation(authorized("set_edge"), typed::<SetEdge<false>>())
         .unwrap();
     bindings
-        .bind::<SetEdge<true>>(authorized("replace_edge"))
+        .bind_operation(authorized("replace_edge"), typed::<SetEdge<true>>())
         .unwrap();
     Bindings {
         native: Some(Arc::new(bindings)),

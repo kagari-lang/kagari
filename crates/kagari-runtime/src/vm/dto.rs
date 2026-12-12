@@ -215,26 +215,30 @@ impl Execution<'_> {
             // plus the verified layout, establish every field coordinate.
             let value = unsafe { read_tail_element(self.heap, slot, field.bank, field.offset) }?
                 .ok_or(Fault::InvalidAggregateLayout)?;
-            let value = match value {
-                Returned::Ref(child) => {
-                    // SAFETY: the receiver still roots its original child. No
-                    // user code, collection, or mutation can intervene here.
-                    DtoValue::from_root(TypedRoot {
-                        ty: field.ty.clone(),
-                        root: unsafe { self.heap.root(child) }?,
-                    })
-                }
-                Returned::Scalar(bits) if valid_scalar(&field.ty, bits) => {
-                    let TyKind::Builtin(ty) = field.ty.kind() else {
-                        return Err(Fault::InvalidAggregateLayout);
-                    };
-                    DtoValue::Scalar { ty: *ty, bits }
-                }
-                Returned::Scalar(_) | Returned::Unit => return Err(Fault::InvalidAggregateLayout),
-            };
-            children.push(value);
+            // SAFETY: the receiver still roots any reference just read.
+            children.push(unsafe { self.dto_child(&field.ty, value) }?);
         }
         Ok(children)
+    }
+
+    /// # Safety
+    /// `value` is a field read at its verified bank and offset. A reference
+    /// must be live in this heap and have the specified exact type.
+    pub(super) unsafe fn dto_child(&mut self, ty: &Ty, value: Returned) -> Result<DtoValue, Fault> {
+        match value {
+            Returned::Ref(child) => Ok(DtoValue::from_root(TypedRoot {
+                ty: ty.clone(),
+                // SAFETY: the caller keeps the child live through registration.
+                root: unsafe { self.heap.root(child) }?,
+            })),
+            Returned::Scalar(bits) if valid_scalar(ty, bits) => {
+                let TyKind::Builtin(ty) = ty.kind() else {
+                    return Err(Fault::InvalidAggregateLayout);
+                };
+                Ok(DtoValue::Scalar { ty: *ty, bits })
+            }
+            Returned::Scalar(_) | Returned::Unit => Err(Fault::InvalidAggregateLayout),
+        }
     }
 
     /// Validate every child and reserve the complete aggregate before publishing

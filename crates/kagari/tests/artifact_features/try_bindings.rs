@@ -2,7 +2,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{
     CompactProviders, Engine, HostPackage, Managed, ManagedOutput, NativeCtx, NativeEnum,
-    NativeEnumVariant, NativeFault, NativeFn, NativeNominalSchema, NativeRef, NativeStruct,
+    NativeEnumVariant, NativeFault, NativeFn, NativeNominalSchema, NativeRef, NativeStruct, typed,
 };
 use std::{convert::Infallible, marker::PhantomData};
 
@@ -141,12 +141,12 @@ fn install<R: NativeFn>(cancel: &CancellationToken) -> Engine {
     let core = CompactProviders::core(cancel).unwrap();
     HostPackage::install_with_providers(core, &modules, cancel, |package| {
         let branch = try_carrier::method("branch");
-        package.bind_native::<Branch<i32>>(&branch)?;
-        package.bind_native::<Branch<Managed<PayloadRef>>>(&branch)?;
+        package.bind_native(&branch, typed::<Branch<i32>>())?;
+        package.bind_native(&branch, typed::<Branch<Managed<PayloadRef>>>())?;
         let residual = try_carrier::method("from_residual");
-        package.bind_native::<FromResidual<Managed<PayloadRef>>>(&residual)?;
-        package.bind_native::<R>(&residual)?;
-        package.bind_native::<FromOutput>(&try_carrier::method("from_output"))
+        package.bind_native(&residual, typed::<FromResidual<Managed<PayloadRef>>>())?;
+        package.bind_native(&residual, typed::<R>())?;
+        package.bind_native(&try_carrier::method("from_output"), typed::<FromOutput>())
     })
     .unwrap()
     .0

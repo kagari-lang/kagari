@@ -1,9 +1,9 @@
 //! Unicode scalar construction and conversions, independent of numeric policies.
-use crate::native::bundled::{Binding, CompactBinding, core::identity};
+use crate::native::bundled::{Binding, CompactBinding, NativeModule, core::identity};
 use kagari_base::identity::DefinitionKind;
 use kagari_types::scalar::BuiltinType;
 
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+pub(super) fn register(bindings: &mut NativeModule) {
     bindings.extend([
         Binding::method(
             "impl Default for char",

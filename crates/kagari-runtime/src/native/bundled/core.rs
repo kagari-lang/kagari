@@ -5,20 +5,20 @@ pub(super) mod identity;
 mod numeric;
 mod string;
 
-use crate::native::bundled::{Binding, CompactBinding};
+use crate::native::bundled::{Binding, CompactBinding, NativeModule};
 use kagari_base::identity::ModuleIdentity;
 
-pub(super) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
-    type Populate = fn(&mut Vec<Binding>);
+pub(super) fn modules() -> impl Iterator<Item = (ModuleIdentity, NativeModule)> {
+    type Populate = fn(&mut NativeModule);
     let owners: [(_, _, Populate); 5] = [
-        ("kagari-alloc", "string", string::source_bindings),
-        ("kagari-core", "array", arrays::source_bindings),
-        ("kagari-core", "char", character::source_bindings),
-        ("kagari-core", "num", numeric::source_bindings),
+        ("kagari-alloc", "string", string::register),
+        ("kagari-core", "array", arrays::register),
+        ("kagari-core", "char", character::register),
+        ("kagari-core", "num", numeric::register),
         ("kagari-core", "task", task_bindings),
     ];
     owners.into_iter().map(|(package, path, populate)| {
-        let mut bindings = Vec::new();
+        let mut bindings = NativeModule::new();
         populate(&mut bindings);
         (
             ModuleIdentity::new(package, [path]).expect("built-in adapter owner fits"),
@@ -27,7 +27,7 @@ pub(super) fn bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)>
     })
 }
 
-fn task_bindings(bindings: &mut Vec<Binding>) {
+fn task_bindings(bindings: &mut NativeModule) {
     bindings.extend([
         Binding::function("join", CompactBinding::task()),
         Binding::function("try_join", CompactBinding::task()),

@@ -2,7 +2,7 @@
 
 use std::{
     any::TypeId,
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::Arc,
 };
 
@@ -14,6 +14,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
+use kagari_bytecode::program::SlotBank;
 use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
@@ -137,12 +138,19 @@ pub(crate) struct PreparedStorage {
     pub(crate) tokens: Box<[u32]>,
 }
 
+#[derive(Debug)]
+struct Descriptor {
+    bank: SlotBank,
+    storage: Option<Box<PreparedStorage>>,
+}
+
 /// The image shares only authenticated registrations with the installation.
 /// Prepared entries are image-local; lineage tags survive unused generations.
 #[derive(Debug, Default)]
 pub(crate) struct ManagedStorage {
     declarations: HashMap<DefinitionId, Arc<RegisteredDeclaration>>,
-    prepared: HashMap<Ty, Arc<PreparedStorage>>,
+    descriptors: Vec<Descriptor>,
+    builtins: [Option<u32>; BuiltinType::Char as usize + 1],
     type_tokens: HashMap<Ty, u32>,
     lineage_tags: HashMap<Ty, u16>,
     next_tag: usize,
@@ -206,13 +214,101 @@ impl ManagedStorage {
         Ok(())
     }
 
-    pub(crate) fn generic(&self, ty: &Ty) -> Option<&Arc<PreparedStorage>> {
-        self.prepared.get(ty)
+    pub(crate) fn generic(&self, ty: &Ty) -> Option<&PreparedStorage> {
+        self.storage_for(self.type_token(ty)?)
+    }
+
+    pub(crate) fn storage_for(&self, token: u32) -> Option<&PreparedStorage> {
+        self.descriptors.get(token as usize)?.storage.as_deref()
+    }
+
+    pub(crate) fn bank(&self, token: u32) -> Option<SlotBank> {
+        self.descriptors
+            .get(token as usize)
+            .map(|descriptor| descriptor.bank)
+    }
+
+    pub(crate) fn builtin_token(&self, builtin: BuiltinType) -> Option<u32> {
+        self.builtins[builtin as usize]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_storage<T: NativeData>(
+        &mut self,
+        tag: u16,
+        lanes: Box<[Ty]>,
+        layouts: Box<[LaneLayout]>,
+    ) {
+        assert!(self.descriptors.is_empty());
+        assert_eq!(lanes.len(), layouts.len());
+        // Test calls reserve token zero for their synthetic owner. Its fields
+        // use the same exact type identities and builtin index as linked calls.
+        self.descriptors.push(Descriptor {
+            bank: SlotBank::Ref,
+            storage: None,
+        });
+        let tokens = lanes
+            .iter()
+            .map(|ty| self.intern_type(ty).unwrap())
+            .collect();
+        self.descriptors[0].storage = Some(Box::new(PreparedStorage {
+            tag,
+            payload: TypeId::of::<T>(),
+            lanes,
+            layouts,
+            tokens,
+        }));
     }
 
     /// Return the credential for an interned exact type in this image only.
     pub(crate) fn type_token(&self, ty: &Ty) -> Option<u32> {
         self.type_tokens.get(ty).copied()
+    }
+
+    /// Intern the concrete carriers of a signature or an admitted layout.
+    /// Tokens describe types only. The scoped call separately grants access.
+    pub(crate) fn prepare_carriers<'a>(
+        &mut self,
+        pending: &mut Vec<&'a Ty>,
+        seen: &mut HashSet<&'a Ty>,
+        cancel: &CancellationToken,
+    ) -> Result<(), NativeStorageFault> {
+        while let Some(ty) = pending.pop() {
+            cancel.check().map_err(|_| NativeStorageFault::Cancelled)?;
+            if !seen.insert(ty) {
+                continue;
+            }
+            self.prepare_type_token(ty, cancel)?;
+            match ty.kind() {
+                TyKind::NativeObject(nominal)
+                | TyKind::Struct(nominal)
+                | TyKind::Enum(nominal)
+                | TyKind::Trait(nominal) => {
+                    if let TyKind::NativeObject(_) = ty.kind() {
+                        self.prepare_generic(ty, cancel)?;
+                    }
+                    // Includes Option payloads and the associated bindings of interfaces.
+                    pending.extend(&nominal.arguments);
+                    pending.extend(nominal.associated_types.values());
+                }
+                TyKind::Tuple(items) => pending.extend(items),
+                TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
+                TyKind::Function { params, result } => {
+                    pending.extend(params);
+                    pending.push(result);
+                }
+                // Carrier types have already been checked to be concrete.
+                TyKind::Builtin(_)
+                | TyKind::Host(_)
+                | TyKind::Projection { .. }
+                | TyKind::SelfType(_)
+                | TyKind::Parameter(_)
+                | TyKind::Infer(_)
+                | TyKind::Unknown
+                | TyKind::Error => {}
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn prepare_type_token(
@@ -233,10 +329,21 @@ impl ManagedStorage {
     }
 
     fn intern_type(&mut self, ty: &Ty) -> Result<u32, NativeStorageFault> {
-        let next = self.type_tokens.len();
+        let next = self.descriptors.len();
         match self.type_tokens.entry(ty.clone()) {
             Entry::Occupied(entry) => Ok(*entry.get()),
-            Entry::Vacant(entry) if next < MAX_TABLE_RECORDS => Ok(*entry.insert(next as u32)),
+            Entry::Vacant(entry) if next < MAX_TABLE_RECORDS => {
+                let token = next as u32;
+                self.descriptors.push(Descriptor {
+                    bank: SlotBank::for_value(ty),
+                    storage: None,
+                });
+                if let TyKind::Builtin(builtin) = ty.kind() {
+                    self.builtins[*builtin as usize] = Some(token);
+                }
+                entry.insert(token);
+                Ok(token)
+            }
             Entry::Vacant(_) => Err(NativeStorageFault::TypeTokenLimit),
         }
     }
@@ -292,6 +399,7 @@ impl ManagedStorage {
             tokens.push(self.intern_type(&element)?);
             types.push(element);
         }
+        let token = self.intern_type(ty)?;
         let tag = match self.lineage_tags.entry(ty.clone()) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
@@ -301,16 +409,13 @@ impl ManagedStorage {
                 tag
             }
         };
-        self.prepared.insert(
-            ty.clone(),
-            Arc::new(PreparedStorage {
-                tag,
-                payload,
-                lanes: types.into_boxed_slice(),
-                layouts: layouts.into_boxed_slice(),
-                tokens: tokens.into_boxed_slice(),
-            }),
-        );
+        self.descriptors[token as usize].storage = Some(Box::new(PreparedStorage {
+            tag,
+            payload,
+            lanes: types.into_boxed_slice(),
+            layouts: layouts.into_boxed_slice(),
+            tokens: tokens.into_boxed_slice(),
+        }));
         Ok(())
     }
 

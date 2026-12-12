@@ -24,7 +24,7 @@ use crate::{
     heap::storage::native::{NativeEdges, NativePayload},
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
-        ReferenceType,
+        ReferenceType, typed,
     },
     vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
 };
@@ -242,13 +242,25 @@ fn bindings(provider: &ExecutableModule, with_step: bool) -> Bindings {
         .bind_storage::<Meter>(&provider.native_storage[0])
         .unwrap();
     let apply = authorized("apply");
-    bindings.bind::<Apply<Input>>(apply.clone()).unwrap();
-    bindings.bind::<Apply<Meter>>(apply).unwrap();
-    bindings.bind::<AsReadout>(authorized("upcast")).unwrap();
-    bindings.bind::<NewMeter>(authorized("meter")).unwrap();
-    bindings.bind::<Add>(authorized("add")).unwrap();
+    bindings
+        .bind_operation(apply.clone(), typed::<Apply<Input>>())
+        .unwrap();
+    bindings
+        .bind_operation(apply, typed::<Apply<Meter>>())
+        .unwrap();
+    bindings
+        .bind_operation(authorized("upcast"), typed::<AsReadout>())
+        .unwrap();
+    bindings
+        .bind_operation(authorized("meter"), typed::<NewMeter>())
+        .unwrap();
+    bindings
+        .bind_operation(authorized("add"), typed::<Add>())
+        .unwrap();
     if with_step {
-        bindings.bind::<MeterStep>(authorized("step")).unwrap();
+        bindings
+            .bind_operation(authorized("step"), typed::<MeterStep>())
+            .unwrap();
     }
     Bindings {
         native: Some(Arc::new(bindings)),

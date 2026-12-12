@@ -5,18 +5,16 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-use std::marker::PhantomData;
-
 use kagari_types::scalar::BuiltinType;
 
 use crate::{
     native::{
-        binding::{NativeFault, storage::GenericLane},
-        bundled::{CompactBinding, StorageBinding},
-        generic::{GenericNativeFn, GenericParam, GenericResult},
+        binding::storage::GenericLane,
+        bundled::{CompactBinding, ModuleOperation, StorageBinding},
+        generic::{GenericAdapter, GenericParam, GenericResult},
         managed::NativeTarget,
     },
-    vm::native::generic::{GenericCtx, GenericOutput, cursor::CursorPosition},
+    vm::native::generic::{GenericOutput, cursor::CursorPosition},
 };
 
 use self::scan::{Kind, Preview};
@@ -37,12 +35,13 @@ trait Cursor: 'static {
         arguments: &[],
     };
 
+    const LANES: &'static [GenericLane] = match Self::KIND {
+        Kind::Split => &[GenericLane::String, GenericLane::String],
+        _ => &[GenericLane::String],
+    };
+
     fn storage() -> StorageBinding {
-        let lanes: &[_] = match Self::KIND {
-            Kind::Split => &[GenericLane::String, GenericLane::String],
-            _ => &[GenericLane::String],
-        };
-        StorageBinding::generic::<CursorPosition>(Self::TARGET, lanes)
+        StorageBinding::generic::<CursorPosition>(Self::TARGET, Self::LANES)
     }
 }
 
@@ -61,11 +60,11 @@ macro_rules! cursor_types {
         impl CompactBinding {
             $(
                 pub(crate) fn $new() -> Self {
-                    Self::generic::<New<$kind>>()
+                    new::<$kind>().into_binding()
                 }
 
                 pub(crate) fn $next() -> Self {
-                    Self::generic::<Next<$kind>>()
+                    next::<$kind>().into_binding()
                 }
             )+
         }
@@ -89,7 +88,7 @@ cursor_types!(
         CharIndices,
         string_char_indices,
         string_char_indices_next,
-        GenericResult::OptionScalarPair(BuiltinType::U64, BuiltinType::Char)
+        GenericResult::OptionPair(&[GenericParam::Builtin(BuiltinType::U64), CHAR])
     ),
     (
         Bytes,
@@ -117,40 +116,36 @@ cursor_types!(
     ),
 );
 
-struct New<C>(PhantomData<fn() -> C>);
-
-impl<C: Cursor> GenericNativeFn for New<C> {
-    const PARAMETERS: &'static [GenericParam] = match C::KIND {
-        Kind::Split => &[STRING, STRING],
-        _ => &[STRING],
-    };
-    const RESULT: GenericResult = GenericResult::Value(C::OWNER);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let source = cx.arg(SOURCE)?;
-        let owner = cx.alloc(CursorPosition::Start)?;
-        let source_lane = cx.lane(&owner, SOURCE)?;
-        if matches!(C::KIND, Kind::Split) {
-            let separator = cx.arg(SEPARATOR)?;
-            let separator_lane = cx.lane(&owner, SEPARATOR)?;
-            cx.resize::<CursorPosition>(&owner, &[(source_lane, 1), (separator_lane, 1)])?;
-            cx.push::<CursorPosition>(&owner, separator_lane, &separator)?;
-        } else {
-            cx.resize::<CursorPosition>(&owner, &[(source_lane, 1)])?;
-        }
-        cx.push::<CursorPosition>(&owner, source_lane, &source)?;
-        Ok(GenericOutput::Value(owner))
-    }
+fn new<C: Cursor>() -> GenericAdapter {
+    GenericAdapter::plain(
+        const {
+            match C::KIND {
+                Kind::Split => &[STRING, STRING],
+                _ => &[STRING],
+            }
+        },
+        GenericResult::Value(C::OWNER),
+        |cx| {
+            let source = cx.arg(SOURCE)?;
+            let owner = cx.alloc(CursorPosition::Start)?;
+            let owner = cx.bind_storage::<CursorPosition>(&owner, C::LANES.len())?;
+            if matches!(C::KIND, Kind::Split) {
+                let separator = cx.arg(SEPARATOR)?;
+                cx.resize(&owner, &[(SOURCE, 1), (SEPARATOR, 1)])?;
+                cx.push(&owner, SEPARATOR, &separator)?;
+            } else {
+                cx.resize(&owner, &[(SOURCE, 1)])?;
+            }
+            cx.push(&owner, SOURCE, &source)?;
+            Ok(GenericOutput::Value(owner.value()))
+        },
+    )
 }
 
-struct Next<C>(PhantomData<fn() -> C>);
-
-impl<C: Cursor> GenericNativeFn for Next<C> {
-    const PARAMETERS: &'static [GenericParam] = &[C::OWNER];
-    const RESULT: GenericResult = C::RESULT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+fn next<C: Cursor>() -> GenericAdapter {
+    GenericAdapter::plain(const { &[C::OWNER] }, C::RESULT, |cx| {
         let owner = cx.arg(0)?;
+        let owner = cx.bind_storage::<CursorPosition>(&owner, C::LANES.len())?;
         let before = cx.read(&owner, |position: &CursorPosition| *position)?;
         if before == CursorPosition::Done {
             return Ok(match C::KIND {
@@ -158,9 +153,9 @@ impl<C: Cursor> GenericNativeFn for Next<C> {
                 _ => GenericOutput::Option(None),
             });
         }
-        let source = cx.get::<CursorPosition>(&owner, cx.lane(&owner, SOURCE)?, 0)?;
+        let source = cx.get(&owner, SOURCE, 0)?;
         let (item, after) = if matches!(C::KIND, Kind::Split) {
-            let separator = cx.get::<CursorPosition>(&owner, cx.lane(&owner, SEPARATOR)?, 0)?;
+            let separator = cx.get(&owner, SEPARATOR, 0)?;
             scan::split(cx, &source, &separator, before)?
         } else {
             let poll = &mut || cx.check_cancel();
@@ -179,5 +174,5 @@ impl<C: Cursor> GenericNativeFn for Next<C> {
             None => GenericOutput::Option(None),
         };
         cx.finish_string_cursor(owner, before, after, output)
-    }
+    })
 }

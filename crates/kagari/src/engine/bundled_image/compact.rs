@@ -16,7 +16,7 @@ use kagari_core_source::{
 };
 use kagari_exec::declarations::executable::ExecutableModule;
 
-use kagari_runtime::native::bundled::{core_bindings, core_storage};
+use kagari_runtime::native::bundled::core_modules;
 use kagari_sema::{db::SemanticDb, program::CheckedProgram};
 use kagari_source::{
     source::SourceFile,
@@ -90,8 +90,7 @@ fn build_core(
         &mut analysis,
         sources,
         core_owners(),
-        core_bindings().collect(),
-        &core_storage().collect::<Vec<_>>(),
+        core_modules().collect(),
         cancel,
     )?;
     let source = with_root(sources.clone(), &root)
@@ -146,20 +145,16 @@ fn prepare_standard(
 ) -> CompileResult<PreparedImage> {
     let source = standard_sources(core, cancel)?;
     let mut analysis = SemanticDb::default();
-    let source::Inventory {
-        adapters,
-        storage: std_storage,
-    } = source::inventory(InstallationOptions {
+    let modules = source::inventory(InstallationOptions {
         output: Some(output),
         ..Default::default()
     });
     let std_owners = standard_owners().collect::<BTreeSet<_>>();
-    for binding in &std_storage {
+    for (owner, _) in &modules {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        let id = binding.declaration();
-        if !std_owners.contains(id.module()) {
+        if !std_owners.contains(owner) {
             return Err(source_error(format_args!(
-                "unselected Std Native storage owner for {id:?}"
+                "unselected Std Native owner {owner}"
             )));
         }
     }
@@ -169,8 +164,7 @@ fn prepare_standard(
         &mut analysis,
         &source,
         core_owners().chain(standard_owners()),
-        core_bindings().chain(adapters).collect(),
-        &core_storage().chain(std_storage).collect::<Vec<_>>(),
+        core_modules().chain(modules).collect(),
         cancel,
     )?;
     sealed.evidence = sealed

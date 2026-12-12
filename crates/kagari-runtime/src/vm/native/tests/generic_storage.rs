@@ -21,7 +21,9 @@ use crate::{
     },
     code::LinkError,
     heap::storage::native::{NativeEdges, NativePayload},
-    native::binding::{Managed, ManagedOutput, NativeFault, NativeFn, NativeLinkFault, NativeRef},
+    native::binding::{
+        Managed, ManagedOutput, NativeFault, NativeFn, NativeLinkFault, NativeRef, typed,
+    },
     native::managed::{ManagedType, NativeTarget},
     scalar::Scalar,
     vm::native::NativeCtx,
@@ -163,10 +165,10 @@ fn source_free_generic_native_storage_requires_each_exact_application() {
             if wide {
                 package.bind_native_storage::<Counter<u64>>(&storage)?;
             }
-            package.bind_native::<Put<i32>>(&put)?;
-            package.bind_native::<Put<u64>>(&put)?;
-            package.bind_native::<Get<i32>>(&get)?;
-            package.bind_native::<Get<u64>>(&get)
+            package.bind_native(&put, typed::<Put<i32>>())?;
+            package.bind_native(&put, typed::<Put<u64>>())?;
+            package.bind_native(&get, typed::<Get<i32>>())?;
+            package.bind_native(&get, typed::<Get<u64>>())
         })
         .unwrap()
         .0

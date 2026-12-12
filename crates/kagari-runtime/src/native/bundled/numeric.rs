@@ -16,12 +16,13 @@ use kagari_types::{
 
 use crate::{
     native::binding::{
-        BoundAdapter, BoundThunk, NativeFault, NativeFn, NativeOutput, NativeValue, ResultEncoding,
+        BoundThunk, NativeFault, NativeFn, NativeOutput, NativeValue, Operation, ResultEncoding,
+        typed,
     },
     vm::{Fault, native::NativeCtx},
 };
 
-use super::{CompactBinding, Installer};
+use super::{CompactBinding, Installer, ModuleOperation};
 
 impl CompactBinding {
     pub(crate) fn scalars<const N: usize>(
@@ -120,7 +121,7 @@ impl CompactBinding {
     }
 
     pub(crate) fn char_to_string() -> Self {
-        Self::typed::<CharString>()
+        typed::<CharString>().into_binding()
     }
 
     pub(crate) fn try_char(error: DefinitionId) -> Self {
@@ -160,11 +161,11 @@ impl CompactBinding {
         invoke: Arc<BoundThunk>,
         encoding: ResultEncoding,
     ) -> Self {
-        Self(Installer::Bound(BoundAdapter {
-            signature: Signature { params, result },
+        Self(Installer::Ordinary(Operation::bound(
+            Signature { params, result },
             invoke,
             encoding,
-        }))
+        )))
     }
 }
 

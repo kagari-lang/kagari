@@ -16,6 +16,7 @@ use kagari_exec::declarations::{
 use kagari_runtime::compact::{
     CompactProviders, Dto, DtoRoot, DtoSchema, LinkError, Managed, ManagedOutput, ManagedType,
     NamedDto, NativeCtx, NativeFault, NativeFn, NativeRef, NativeRoot, NativeTarget, Parameter,
+    typed,
 };
 use kagari_types::{declaration::VariantDef, scalar::BuiltinType, ty::Ty};
 
@@ -146,7 +147,7 @@ fn main() {
                 package.bind_dto::<RequestSchema>(request)?;
                 package.bind_dto::<DamageSchema>(damage.clone())?;
                 package.bind_dto::<OutcomeSchema>(outcome.clone())?;
-                package.bind_native::<Process>(&process.declaration)
+                package.bind_native(&process.declaration, typed::<Process>())
             },
         )
         .unwrap()

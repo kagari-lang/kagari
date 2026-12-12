@@ -1,11 +1,11 @@
 //! Builtin array contracts and direct Native associations belong to core::array.
 use crate::{
     error::RuntimeError,
-    native::bundled::{Binding, CompactBinding, partial_eq_requirements},
+    native::bundled::{Binding, CompactBinding, NativeModule, partial_eq_requirements},
 };
 use kagari_types::ty::{Ty, TyKind};
 
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+pub(super) fn register(bindings: &mut NativeModule) {
     bindings.extend([
         Binding::method("impl<T> [T]", "len", CompactBinding::array_length()),
         Binding::method("impl<T> [T]", "is_empty", CompactBinding::array_is_empty()),

@@ -58,7 +58,7 @@ use crate::{
         tests::{add_body, emit, empty_product, verify, wire_draft},
     },
     compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
-    native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script},
+    native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script, typed},
     vm::{
         Argument, Fault, Limits, Returned, Value, Vm,
         debug::DebugTarget,
@@ -904,7 +904,9 @@ fn add_reentry_fixture(draft: &mut CompactProgram, target: FunctionRef) -> Bindi
     );
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
     let mut native = NativeBindings::default();
-    native.bind::<CallIdentity>(declaration).unwrap();
+    native
+        .bind_operation(declaration, typed::<CallIdentity>())
+        .unwrap();
     Bindings {
         native: Some(Arc::new(native)),
         ..Bindings::default()

@@ -7,7 +7,7 @@ use kagari_exec::{
     exec_types::PublicItem,
     native_import::NativeImport,
 };
-use kagari_types::ty::{Ty, TyKind};
+use kagari_types::ty::Ty;
 
 use crate::{
     code::{LinkError, ProgramImage, poll},
@@ -18,6 +18,11 @@ use crate::{
 };
 
 impl ProgramImage {
+    #[cfg(test)]
+    pub(crate) fn test_storage_mut(&mut self) -> &mut ManagedStorage {
+        &mut self.natives.storage
+    }
+
     pub(crate) fn native_storage(&self) -> &ManagedStorage {
         &self.natives.storage
     }
@@ -116,44 +121,9 @@ fn prepare_import<'a>(
             }
         }
     };
-    while let Some(ty) = pending.pop() {
-        poll(cancel)?;
-        if !seen.insert(ty) {
-            continue;
-        }
-        storage
-            .prepare_type_token(ty, cancel)
-            .map_err(storage_fault)?;
-        match ty.kind() {
-            TyKind::NativeObject(nominal)
-            | TyKind::Struct(nominal)
-            | TyKind::Enum(nominal)
-            | TyKind::Trait(nominal) => {
-                if let TyKind::NativeObject(_) = ty.kind() {
-                    storage.prepare_generic(ty, cancel).map_err(storage_fault)?;
-                }
-                // Includes Option payloads and the associated bindings of interfaces.
-                pending.extend(&nominal.arguments);
-                pending.extend(nominal.associated_types.values());
-            }
-            TyKind::Tuple(items) => pending.extend(items),
-            TyKind::Array(item) | TyKind::Range(item, _) => pending.push(item),
-            TyKind::Function { params, result } => {
-                pending.extend(params);
-                pending.push(result);
-            }
-            // Import carrier types have already been checked to be concrete.
-            TyKind::Builtin(_)
-            | TyKind::Host(_)
-            | TyKind::Projection { .. }
-            | TyKind::SelfType(_)
-            | TyKind::Parameter(_)
-            | TyKind::Infer(_)
-            | TyKind::Unknown
-            | TyKind::Error => {}
-        }
-    }
-    Ok(())
+    storage
+        .prepare_carriers(&mut pending, seen, cancel)
+        .map_err(storage_fault)
 }
 
 #[cfg(test)]

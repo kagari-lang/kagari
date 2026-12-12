@@ -5,10 +5,10 @@ use kagari_bytecode::program::SlotBank;
 use crate::{
     heap::{GcSlot, storage::native::lanes::LaneValue},
     native::{binding::NativeFault, generic::PreparedValue},
-    vm::{Fault, Returned, aggregate::read_tail_element},
+    vm::{Fault, aggregate::read_tail_element},
 };
 
-use super::{GenericCtx, GenericValue, PendingRoot, capture, is_unit, type_mismatch};
+use super::{GenericCtx, GenericValue, PendingRoot, capture, type_mismatch};
 
 impl<'scope> GenericCtx<'scope, '_> {
     /// Read the fixed length of an exact array in this scope or an active ancestor.
@@ -19,7 +19,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         // SAFETY: the array's scoped root is live and its linked type gives the
         // element bank. This shared borrow cannot collect or reenter the VM.
         Ok(unsafe {
-            match SlotBank::for_value(&element.ty) {
+            match element.bank {
                 SlotBank::Ref => heap.refs(slot)?.len(),
                 SlotBank::Scalar => heap.scalars(slot)?.len(),
             }
@@ -36,15 +36,11 @@ impl<'scope> GenericCtx<'scope, '_> {
         index: usize,
     ) -> Result<GenericValue<'scope>, NativeFault> {
         let (slot, element) = self.array(array)?;
-        let bank = SlotBank::for_value(&element.ty);
+        let bank = element.bank;
         // SAFETY: the array is rooted and the bank comes from its exact linked
         // element type. Only a copy of one element survives the heap borrow.
         let value = unsafe { read_tail_element(self.execution.heap, slot, bank, index) }?
             .ok_or(Fault::ArrayIndexOutOfBounds)?;
-        let value = match value {
-            Returned::Scalar(0) if is_unit(&element.ty) => Returned::Unit,
-            value => value,
-        };
         let mut root = PendingRoot::new(self.execution, bank == SlotBank::Ref)?;
         let data = capture(&mut root, element, value)?;
         drop(root);

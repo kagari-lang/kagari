@@ -18,6 +18,7 @@ use kagari_exec::declarations::{
 use kagari_runtime::compact::{
     CompactProviders, HostPackage, InstallError, Limits, LinkError, ManagedOutput, MutableReceiver,
     NativeCtx, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeTarget, StringRoot,
+    typed,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -82,7 +83,10 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let configure = |package_linker: &mut HostPackage<'_>| {
         let host = package_linker.bind_derived::<Player>(&package.host_schemas[0].declaration)?;
         package_linker.bind_native_storage::<Score>(&package.native_storage[0].declaration)?;
-        package_linker.bind_native::<MakeScore>(&package.native_declarations[0].declaration)?;
+        package_linker.bind_native(
+            &package.native_declarations[0].declaration,
+            typed::<MakeScore>(),
+        )?;
         package_linker.bind_native_loan::<Add>(&package.native_declarations[1].declaration)?;
         Ok(host)
     };

@@ -14,8 +14,8 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, GenericCtx, GenericLane, GenericNativeFn, GenericOutput,
-        GenericParam, GenericResult, HostPackage, Limits, LinkError, ManagedType, NativeFault,
+        CompactProviders, Engine, GenericAdapter, GenericCtx, GenericLane, GenericOutput,
+        GenericParam, GenericResult, HostPackage, InstallError, Limits, ManagedType, NativeFault,
         NativeLinkFault, NativeRoot, NativeTarget, Program, StringRoot,
     },
     error::RuntimeErrorKind,
@@ -39,7 +39,8 @@ const CONTAINER: GenericParam = GenericParam::Managed {
     arguments: &[0],
 };
 const BOOL: GenericParam = GenericParam::Builtin(BuiltinType::Bool);
-const WRONG_LANE: &str = "generic Native lane belongs to a different owner, position or scope";
+const FIRST: usize = 0;
+const SPARE: usize = 1;
 const WRONG_TYPE: &str = "generic Native value has the wrong exact type or output shape";
 
 type Payload = ();
@@ -54,105 +55,78 @@ impl ManagedType for StringContainer {
     }
 }
 
-struct Make;
-
-impl GenericNativeFn for Make {
-    const PARAMETERS: &'static [GenericParam] = &[ELEMENT];
-    const RESULT: GenericResult = GenericResult::Value(CONTAINER);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let value = cx.arg(0)?;
-        let owner = cx.alloc(())?;
-        let source = cx.lane(&owner, 0)?;
-        let spare = cx.lane(&owner, 1)?;
-        cx.resize::<Payload>(&owner, &[(source, 1), (spare, 1)])?;
-        cx.push::<Payload>(&owner, source, &value)?;
-        Ok(GenericOutput::Value(owner))
-    }
+fn make<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let value = cx.arg(0)?;
+    let owner = cx.alloc(())?;
+    let storage = cx.bind_storage::<Payload>(&owner, 2)?;
+    cx.resize(&storage, &[(FIRST, 1), (SPARE, 1)])?;
+    cx.push(&storage, FIRST, &value)?;
+    Ok(GenericOutput::Value(owner))
 }
 
-struct Transfer;
+fn transfer<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let source = cx.arg(0)?;
+    let destination = cx.arg(1)?;
+    let wrong_type = cx.arg(2)?;
+    let source = cx.bind_storage::<Payload>(&source, 2)?;
+    let destination = cx.bind_storage::<Payload>(&destination, 2)?;
+    let Some(value) = cx.pop(&source, FIRST)? else {
+        return Ok(GenericOutput::Option(None));
+    };
 
-impl GenericNativeFn for Transfer {
-    const PARAMETERS: &'static [GenericParam] = &[CONTAINER, CONTAINER, BOOL];
-    const RESULT: GenericResult = GenericResult::Option(ELEMENT);
+    assert!(matches!(
+        cx.push(&destination, SPARE, &wrong_type),
+        Err(NativeFault::Failed(WRONG_TYPE))
+    ));
+    assert_eq!(cx.len(&destination, SPARE)?, 0);
 
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let source = cx.arg(0)?;
-        let destination = cx.arg(1)?;
-        let wrong_type = cx.arg(2)?;
-        let input = cx.lane(&source, 0)?;
-        let occupied = cx.lane(&destination, 0)?;
-        let output = cx.lane(&destination, 1)?;
-        let Some(value) = cx.pop::<Payload>(&source, input)? else {
-            return Ok(GenericOutput::Option(None));
+    // Both owners have the same two T lanes. Transferring the value into
+    // the spare position must leave the other three positions independent.
+    cx.push(&destination, SPARE, &value)?;
+    assert_eq!(cx.len(&source, FIRST)?, 0);
+    assert_eq!(cx.len(&source, SPARE)?, 0);
+    assert_eq!(cx.len(&destination, FIRST)?, 1);
+    assert_eq!(cx.len(&destination, SPARE)?, 1);
+    Ok(GenericOutput::Option(cx.pop(&destination, SPARE)?))
+}
+
+fn refresh<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+    let owner = cx.arg(0)?;
+    let worker = cx.arg(1)?;
+    let owner = cx.bind_storage::<Payload>(&owner, 2)?;
+    let previous = cx.with_temp_value(|inner| {
+        let Some(previous) = inner.pop(&owner, FIRST)? else {
+            return Ok(None);
         };
-
-        // All three credentials refer to lanes of the very same T.
-        assert!(matches!(
-            cx.check_lane(&destination, occupied, 1),
-            Err(NativeFault::Failed(WRONG_LANE))
-        ));
-        assert!(matches!(
-            cx.set::<Payload>(&destination, input, 0, &value),
-            Err(NativeFault::Failed(WRONG_LANE))
-        ));
-        cx.check_lane(&destination, output, 1)?;
-        assert!(matches!(
-            cx.push::<Payload>(&destination, output, &wrong_type),
-            Err(NativeFault::Failed(WRONG_TYPE))
-        ));
-        assert_eq!(cx.len::<Payload>(&destination, output)?, 0);
-
-        // The lane ID cannot cross owners, but the popped value can.
-        cx.push::<Payload>(&destination, output, &value)?;
-        Ok(GenericOutput::Option(
-            cx.pop::<Payload>(&destination, output)?,
-        ))
-    }
-}
-
-struct WrongTransfer;
-
-impl GenericNativeFn for WrongTransfer {
-    const PARAMETERS: &'static [GenericParam] = Transfer::PARAMETERS;
-    const RESULT: GenericResult = GenericResult::Option(GenericParam::Builtin(BuiltinType::I32));
-
-    fn call<'a>(_: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        panic!("an incompatible specialization must not link")
-    }
-}
-
-struct Refresh;
-
-impl GenericNativeFn for Refresh {
-    const PARAMETERS: &'static [GenericParam] = &[CONTAINER, GenericParam::TypeParam(1)];
-    const RESULT: GenericResult = GenericResult::Option(ELEMENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let owner = cx.arg(0)?;
-        let worker = cx.arg(1)?;
-        let lane = cx.lane(&owner, 0)?;
-        let previous = cx.with_temp_value(|inner| {
-            let Some(previous) = inner.pop::<Payload>(&owner, lane)? else {
-                return Ok(None);
-            };
-            let fresh = inner.invoke_selected(0, &[&worker])?;
-            inner.push::<Payload>(&owner, lane, &fresh)?;
-            Ok(Some(previous))
-        })?;
-        Ok(GenericOutput::Option(previous))
-    }
+        let fresh = inner.invoke_selected(0, &[&worker])?;
+        inner.push(&owner, FIRST, &fresh)?;
+        Ok(Some(previous))
+    })?;
+    Ok(GenericOutput::Option(previous))
 }
 
 #[test]
 fn external_generic_provider_runs_from_source_and_standalone_bytecode() {
     let cancel = CancellationToken::default();
     let provider = declarations();
+    // The declared result is Option<T>. Reject an adapter returning Option<i32>
+    // before any concrete instantiation of T has been selected.
+    let wrong = GenericParam::Builtin(BuiltinType::I32);
+    let Err(error) = install(&provider, &cancel, wrong) else {
+        panic!("Option<i32> cannot implement transfer for every T");
+    };
+    let transfer_id = binding_id(&provider.identity, "transfer").unwrap();
+    assert!(
+        matches!(&error, InstallError::Native { declaration, source: NativeLinkFault::Mismatch }
+            if declaration == &transfer_id),
+        "{error:?}"
+    );
+
     let file = SourceFile::new_in_module(URI, SOURCE, provider.identity.clone()).unwrap();
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let source_product = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
-    let from_source = install::<Transfer>(&provider, &cancel)
+    let from_source = install(&provider, &cancel, ELEMENT)
+        .unwrap()
         .link(source_product, &cancel)
         .unwrap();
     assert_roundtrip(&from_source, &cancel);
@@ -164,25 +138,13 @@ fn external_generic_provider_runs_from_source_and_standalone_bytecode() {
     .unwrap()
     .to_bytes(&cancel)
     .unwrap();
-    let load = || {
-        let (product, attachment) = CompactArtifact::from_bytes(&bytes, &cancel)
-            .unwrap()
-            .into_parts();
-        assert!(attachment.is_none());
-        product
-    };
-    let Err(error) = install::<WrongTransfer>(&provider, &cancel).link(load(), &cancel) else {
-        panic!("Option<i32> cannot implement transfer for every T");
-    };
-    let transfer = binding_id(&provider.identity, "transfer").unwrap();
-    assert!(
-        matches!(&error, LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch }
-            if declaration == &transfer),
-        "{error:?}"
-    );
-
-    let from_artifact = install::<Transfer>(&provider, &cancel)
-        .link(load(), &cancel)
+    let (product, attachment) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(attachment.is_none());
+    let from_artifact = install(&provider, &cancel, ELEMENT)
+        .unwrap()
+        .link(product, &cancel)
         .unwrap();
     assert_roundtrip(&from_artifact, &cancel);
     assert_collecting_callback(&from_artifact, &cancel);
@@ -233,7 +195,12 @@ fn assert_collecting_callback(program: &Program, cancel: &CancellationToken) {
     }
 }
 
-fn install<N: GenericNativeFn>(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
+fn install(
+    provider: &ExecutableModule,
+    cancel: &CancellationToken,
+    transfer_payload: GenericParam,
+) -> Result<Engine, InstallError> {
+    const REFRESH: &[GenericParam] = &[CONTAINER, GenericParam::TypeParam(1)];
     let id = |name| binding_id(&provider.identity, name).unwrap();
     HostPackage::install_with_providers(
         CompactProviders::core(cancel).unwrap(),
@@ -244,13 +211,25 @@ fn install<N: GenericNativeFn>(provider: &ExecutableModule, cancel: &Cancellatio
                 &provider.native_storage[0].declaration,
                 &[GenericLane::TypeParam(0), GenericLane::TypeParam(0)],
             )?;
-            package.bind_generic_native::<Make>(&id("make"))?;
-            package.bind_generic_native::<N>(&id("transfer"))?;
-            package.bind_generic_native::<Refresh>(&id("refresh"))
+            package.bind_native(
+                &id("make"),
+                GenericAdapter::plain(&[ELEMENT], GenericResult::Value(CONTAINER), make),
+            )?;
+            package.bind_native(
+                &id("transfer"),
+                GenericAdapter::plain(
+                    &[CONTAINER, CONTAINER, BOOL],
+                    GenericResult::Option(transfer_payload),
+                    transfer,
+                ),
+            )?;
+            package.bind_native(
+                &id("refresh"),
+                GenericAdapter::plain(REFRESH, GenericResult::Option(ELEMENT), refresh),
+            )
         },
     )
-    .unwrap()
-    .0
+    .map(|(engine, ())| engine)
 }
 
 fn declarations() -> ExecutableModule {

@@ -6,14 +6,14 @@ mod sort;
 
 use kagari_runtime::{
     compact::{
-        GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
-        GenericValue, LaneId, NativeFault, NativeTarget, Scalar,
+        BoundStorage, GenericAdapter, GenericCtx, GenericLane, GenericOutput, GenericParam,
+        GenericResult, GenericValue, NativeFault, NativeTarget,
     },
-    native::bundled::{NativeModule, StorageBinding},
+    native::bundled::{Binding, NativeModule, StorageBinding},
 };
 use kagari_types::scalar::BuiltinType;
 
-use super::{UNIT, function, method, mutation_result};
+use super::{UNIT, mutation_result};
 
 const VEC_IMPL: &str = "impl<T> Vec<T>";
 const LIST_IMPL: &str = "impl<T> List<T> for Vec<T>";
@@ -38,190 +38,72 @@ pub(super) fn register(m: &mut NativeModule) {
     m.extend([
         debug::binding(),
         equality::binding(),
-        function::<Revision>("vec_revision"),
-        function::<AtRevision>("vec_at_revision"),
-        method::<New>(VEC_IMPL, "new"),
-        method::<FromArray>(VEC_IMPL, "from"),
-        method::<Len>(VEC_IMPL, "len"),
-        method::<IsEmpty>(VEC_IMPL, "is_empty"),
-        method::<Get>(VEC_IMPL, "get"),
-        method::<Push<true>>(VEC_IMPL, "push"),
-        method::<Pop>(VEC_IMPL, "pop"),
-        method::<Set>(VEC_IMPL, "set"),
-        method::<Swap>(VEC_IMPL, "swap"),
-        method::<Insert<true>>(VEC_IMPL, "insert"),
-        method::<Remove>(VEC_IMPL, "remove"),
-        method::<Clear>(VEC_IMPL, "clear"),
-        method::<Reserve>(VEC_IMPL, "reserve"),
-        method::<Index>("impl<T> Index<u64> for Vec<T>", "index"),
-        method::<Len>(LIST_IMPL, "len"),
-        method::<IsEmpty>(LIST_IMPL, "is_empty"),
-        method::<Get>(LIST_IMPL, "get"),
-        method::<Push<false>>(MUTABLE_LIST_IMPL, "push"),
-        method::<Pop>(MUTABLE_LIST_IMPL, "pop"),
-        method::<Insert<false>>(MUTABLE_LIST_IMPL, "insert"),
-        method::<Remove>(MUTABLE_LIST_IMPL, "remove"),
-        method::<Clear>(MUTABLE_LIST_IMPL, "clear"),
-        method::<Set>(MUTABLE_LIST_IMPL, "set"),
+        Binding::function("vec_revision", revision()),
+        Binding::function("vec_at_revision", at_revision()),
+        Binding::method(VEC_IMPL, "new", new()),
+        Binding::method(VEC_IMPL, "from", from_array()),
+        Binding::method(VEC_IMPL, "len", len()),
+        Binding::method(VEC_IMPL, "is_empty", is_empty()),
+        Binding::method(VEC_IMPL, "get", get()),
+        Binding::method(VEC_IMPL, "push", push::<true>()),
+        Binding::method(VEC_IMPL, "pop", pop()),
+        Binding::method(VEC_IMPL, "set", set()),
+        Binding::method(VEC_IMPL, "swap", swap()),
+        Binding::method(VEC_IMPL, "insert", insert::<true>()),
+        Binding::method(VEC_IMPL, "remove", remove()),
+        Binding::method(VEC_IMPL, "clear", clear()),
+        Binding::method(VEC_IMPL, "reserve", reserve()),
+        Binding::method("impl<T> Index<u64> for Vec<T>", "index", index()),
+        Binding::method(LIST_IMPL, "len", len()),
+        Binding::method(LIST_IMPL, "is_empty", is_empty()),
+        Binding::method(LIST_IMPL, "get", get()),
+        Binding::method(MUTABLE_LIST_IMPL, "push", push::<false>()),
+        Binding::method(MUTABLE_LIST_IMPL, "pop", pop()),
+        Binding::method(MUTABLE_LIST_IMPL, "insert", insert::<false>()),
+        Binding::method(MUTABLE_LIST_IMPL, "remove", remove()),
+        Binding::method(MUTABLE_LIST_IMPL, "clear", clear()),
+        Binding::method(MUTABLE_LIST_IMPL, "set", set()),
     ]);
     sort::register(m);
 }
 
-fn scalar_arg<T: Scalar>(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<T, NativeFault> {
-    let arg = cx.arg(index)?;
-    cx.read_scalar(&arg)
-}
+const ITEMS: usize = 0;
 
-fn owner<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<(GenericValue<'a>, LaneId<'a>), NativeFault> {
-    let owner = cx.arg(0)?;
-    let lane = cx.lane(&owner, 0)?;
-    Ok((owner, lane))
-}
-
-fn read_index(index: u64, len: usize) -> Option<usize> {
-    if index < len as u64 {
-        Some(index as usize)
-    } else {
-        None
-    }
-}
-
-fn get<'a>(
-    cx: &mut GenericCtx<'a, '_>,
-    owner: &GenericValue<'_>,
-    lane: LaneId<'_>,
-    index: u64,
-) -> Result<Option<GenericValue<'a>>, NativeFault> {
-    let len = cx.len::<()>(owner, lane)?;
-    read_index(index, len)
-        .map(|index| cx.get::<()>(owner, lane, index))
-        .transpose()
-}
-
-fn reserve_one(
-    cx: &mut GenericCtx<'_, '_>,
-    owner: &GenericValue<'_>,
-    lane: LaneId<'_>,
-    len: usize,
-) -> Result<(), NativeFault> {
-    let capacity = cx.capacity::<()>(owner, lane)?;
-    if capacity == len {
-        let required = len.checked_add(1).ok_or(CAPACITY)?;
-        let doubled = capacity.checked_mul(2).unwrap_or(required);
-        cx.resize::<()>(owner, &[(lane, required.max(doubled))])?;
-    }
-    Ok(())
-}
-
-struct New;
-
-impl GenericNativeFn for New {
-    const PARAMETERS: &'static [GenericParam] = &[];
-    const RESULT: GenericResult = GenericResult::Value(VEC);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        cx.alloc(()).map(GenericOutput::Value)
-    }
-}
-
-struct FromArray;
-
-impl GenericNativeFn for FromArray {
-    const PARAMETERS: &'static [GenericParam] = &[GenericParam::Array(0)];
-    const RESULT: GenericResult = GenericResult::Value(VEC);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let source = cx.arg(0)?;
-        let len = cx.array_len(&source)?;
-        let owner = cx.alloc(())?;
-        let lane = cx.lane(&owner, 0)?;
-        if len != 0 {
-            cx.resize::<()>(&owner, &[(lane, len)])?;
-        }
-        for index in 0..len {
-            if index.is_multiple_of(256) {
-                cx.check_cancel()?;
-            }
-            cx.with_temp_scope(|row| {
-                let value = row.array_get(&source, index)?;
-                row.push_row::<(), 1>(&owner, [(lane, &value)])
-            })?;
-        }
-        Ok(GenericOutput::Value(owner))
-    }
-}
-
-struct Len;
-
-impl GenericNativeFn for Len {
-    const PARAMETERS: &'static [GenericParam] = &[VEC];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let len = cx.len::<()>(&owner, lane)?;
-        cx.scalar(len as u64).map(GenericOutput::Value)
-    }
-}
-
-struct IsEmpty;
-
-impl GenericNativeFn for IsEmpty {
-    const PARAMETERS: &'static [GenericParam] = &[VEC];
-    const RESULT: GenericResult = BOOL;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let len = cx.len::<()>(&owner, lane)?;
-        cx.scalar(len == 0).map(GenericOutput::Value)
-    }
-}
-
-struct Get;
-
-impl GenericNativeFn for Get {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64];
-    const RESULT: GenericResult = OPTIONAL_ITEM;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let index = scalar_arg(cx, 1)?;
-        get(cx, &owner, lane, index).map(GenericOutput::Option)
-    }
-}
-
-struct Index;
-
-impl GenericNativeFn for Index {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64];
-    const RESULT: GenericResult = GenericResult::Value(ITEM);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let index = scalar_arg(cx, 1)?;
-        get(cx, &owner, lane, index)?
-            .map(GenericOutput::Value)
-            .ok_or(BOUNDS)
-    }
-}
-
-/// A rooted vector and its element lane, with no outstanding payload loan.
+/// The same rooted view serves methods, guarded callbacks and JSON traversal.
 pub(crate) struct VecRef<'a> {
-    owner: GenericValue<'a>,
-    lane: LaneId<'a>,
+    owner: BoundStorage<'a, ()>,
 }
 
 impl<'a> VecRef<'a> {
+    fn argument(cx: &mut GenericCtx<'a, '_>, index: usize) -> Result<Self, NativeFault> {
+        let value = cx.arg(index)?;
+        Self::new(cx, value)
+    }
+
     pub(crate) fn new(
         cx: &GenericCtx<'a, '_>,
-        owner: GenericValue<'a>,
+        owner: GenericValue<'_>,
     ) -> Result<Self, NativeFault> {
-        let lane = cx.lane(&owner, 0)?;
-        Ok(Self { owner, lane })
+        Ok(Self {
+            owner: cx.bind_storage(&owner, 1)?,
+        })
     }
 
     pub(crate) fn len(&self, cx: &mut GenericCtx<'_, '_>) -> Result<usize, NativeFault> {
-        cx.len::<()>(&self.owner, self.lane)
+        cx.len(&self.owner, ITEMS)
+    }
+
+    fn revision(&self, cx: &mut GenericCtx<'_, '_>) -> Result<u64, NativeFault> {
+        cx.revision(&self.owner)
+    }
+
+    fn pair<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        first: usize,
+        second: usize,
+    ) -> Result<[GenericValue<'s>; 2], NativeFault> {
+        cx.read_pair(&self.owner, [(ITEMS, first), (ITEMS, second)])
     }
 
     pub(crate) fn at<'s>(
@@ -229,7 +111,38 @@ impl<'a> VecRef<'a> {
         cx: &mut GenericCtx<'s, '_>,
         index: usize,
     ) -> Result<GenericValue<'s>, NativeFault> {
-        cx.get::<()>(&self.owner, self.lane, index)
+        cx.get(&self.owner, ITEMS, index)
+    }
+
+    fn get<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        index: u64,
+    ) -> Result<Option<GenericValue<'s>>, NativeFault> {
+        match usize::try_from(index) {
+            Ok(index) => cx.lookup(&self.owner, ITEMS, index),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn get_at_revision<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        index: u64,
+        revision: u64,
+    ) -> Result<Option<GenericValue<'s>>, NativeFault> {
+        if revision != self.revision(cx)? {
+            return Err(NativeFault::Failed(
+                "Vec iterator invalidated by structural mutation",
+            ));
+        }
+        self.get(cx, index)
+    }
+
+    fn grow(&self, cx: &mut GenericCtx<'_, '_>, capacity: usize) -> Result<(), NativeFault> {
+        let required = capacity.checked_add(1).ok_or(CAPACITY)?;
+        let doubled = capacity.checked_mul(2).unwrap_or(required);
+        cx.resize(&self.owner, &[(ITEMS, required.max(doubled))])
     }
 
     pub(crate) fn push(
@@ -237,25 +150,84 @@ impl<'a> VecRef<'a> {
         cx: &mut GenericCtx<'_, '_>,
         value: &GenericValue<'_>,
     ) -> Result<(), NativeFault> {
-        let len = self.len(cx)?;
-        reserve_one(cx, &self.owner, self.lane, len)?;
-        cx.push_row::<(), 1>(&self.owner, [(self.lane, value)])
+        if let Some(capacity) = cx.push_or_full(&self.owner, ITEMS, value)? {
+            self.grow(cx, capacity)?;
+            cx.push_row(&self.owner, [(ITEMS, value)])?;
+        }
+        Ok(())
     }
 }
 
-struct Push<const FLUENT: bool>;
+fn new() -> GenericAdapter {
+    GenericAdapter::plain(&[], GenericResult::Value(VEC), |cx| {
+        cx.alloc(()).map(GenericOutput::Value)
+    })
+}
 
-impl<const FLUENT: bool> GenericNativeFn for Push<FLUENT> {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, ITEM];
-    const RESULT: GenericResult = mutation_result(VEC, FLUENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let owner = cx.arg(0)?;
+fn from_array() -> GenericAdapter {
+    GenericAdapter::plain(&[GenericParam::Array(0)], GenericResult::Value(VEC), |cx| {
+        let source = cx.arg(0)?;
+        let len = cx.array_len(&source)?;
+        let owner = cx.alloc(())?;
         let values = VecRef::new(cx, owner)?;
+        if len != 0 {
+            cx.resize(&values.owner, &[(ITEMS, len)])?;
+        }
+        for index in 0..len {
+            if index.is_multiple_of(256) {
+                cx.check_cancel()?;
+            }
+            cx.with_temp_scope(|row| {
+                let value = row.array_get(&source, index)?;
+                row.push_row(&values.owner, [(ITEMS, &value)])
+            })?;
+        }
+        Ok(GenericOutput::Value(owner))
+    })
+}
+
+fn len() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC], GenericResult::Value(U64), |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let len = values.len(cx)?;
+        cx.scalar(len as u64).map(GenericOutput::Value)
+    })
+}
+
+fn is_empty() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC], BOOL, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let len = values.len(cx)?;
+        cx.scalar(len == 0).map(GenericOutput::Value)
+    })
+}
+
+fn get() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64], OPTIONAL_ITEM, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let index = cx.scalar_arg(1)?;
+        values.get(cx, index).map(GenericOutput::Option)
+    })
+}
+
+fn index() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64], GenericResult::Value(ITEM), |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let index = cx.scalar_arg(1)?;
+        values
+            .get(cx, index)?
+            .map(GenericOutput::Value)
+            .ok_or(BOUNDS)
+    })
+}
+
+fn push<const FLUENT: bool>() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, ITEM], mutation_result(VEC, FLUENT), |cx| {
+        let values = VecRef::argument(cx, 0)?;
         let value = cx.arg(1)?;
         values.push(cx, &value)?;
-        fluent::<FLUENT>(cx, values.owner)
-    }
+        fluent::<FLUENT>(cx, values.owner.value())
+    })
 }
 
 fn fluent<'a, const FLUENT: bool>(
@@ -269,165 +241,106 @@ fn fluent<'a, const FLUENT: bool>(
     }
 }
 
-struct Pop;
-
-impl GenericNativeFn for Pop {
-    const PARAMETERS: &'static [GenericParam] = &[VEC];
-    const RESULT: GenericResult = OPTIONAL_ITEM;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let len = cx.len::<()>(&owner, lane)?;
-        cx.remove::<()>(&owner, lane, len.saturating_sub(1))
+fn pop() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC], OPTIONAL_ITEM, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let len = values.len(cx)?;
+        cx.remove(&values.owner, ITEMS, len.saturating_sub(1))
             .map(GenericOutput::Option)
-    }
+    })
 }
 
-struct Set;
-
-impl GenericNativeFn for Set {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64, ITEM];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let index = scalar_arg(cx, 1)?;
+fn set() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64, ITEM], UNIT, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let index = usize::try_from(cx.scalar_arg::<u64>(1)?).map_err(|_| BOUNDS)?;
         let value = cx.arg(2)?;
-        let len = cx.len::<()>(&owner, lane)?;
-        let index = read_index(index, len).ok_or(BOUNDS)?;
-        cx.set::<()>(&owner, lane, index, &value)?;
+        if !cx.replace(&values.owner, ITEMS, index, &value)? {
+            return Err(BOUNDS);
+        }
         cx.scalar(()).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct Swap;
-
-impl GenericNativeFn for Swap {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64, U64];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let a = usize::try_from(scalar_arg::<u64>(cx, 1)?).map_err(|_| BOUNDS)?;
-        let b = usize::try_from(scalar_arg::<u64>(cx, 2)?).map_err(|_| BOUNDS)?;
-        let len = cx.len::<()>(&owner, lane)?;
+fn swap() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64, U64], UNIT, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let a = usize::try_from(cx.scalar_arg::<u64>(1)?).map_err(|_| BOUNDS)?;
+        let b = usize::try_from(cx.scalar_arg::<u64>(2)?).map_err(|_| BOUNDS)?;
+        let len = values.len(cx)?;
         if a >= len || b >= len {
             return Err(BOUNDS);
         }
         let output = cx.scalar(())?;
-        cx.swap_structural::<()>(&owner, lane, a, b)?;
+        cx.swap_structural(&values.owner, ITEMS, a, b)?;
         Ok(GenericOutput::Value(output))
-    }
+    })
 }
 
-struct Insert<const FLUENT: bool>;
-
-impl<const FLUENT: bool> GenericNativeFn for Insert<FLUENT> {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64, ITEM];
-    const RESULT: GenericResult = mutation_result(VEC, FLUENT);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let index: u64 = scalar_arg(cx, 1)?;
+fn insert<const FLUENT: bool>() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64, ITEM], mutation_result(VEC, FLUENT), |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let index: u64 = cx.scalar_arg(1)?;
         let value = cx.arg(2)?;
-        let len = cx.len::<()>(&owner, lane)?;
+        let len = values.len(cx)?;
         if index > len as u64 {
             return Err(BOUNDS);
         }
-        reserve_one(cx, &owner, lane, len)?;
-        cx.insert::<()>(&owner, lane, index as usize, &value)?;
-        fluent::<FLUENT>(cx, owner)
-    }
+        if cx.capacity(&values.owner, ITEMS)? == len {
+            values.grow(cx, len)?;
+        }
+        cx.insert(&values.owner, ITEMS, index as usize, &value)?;
+        fluent::<FLUENT>(cx, values.owner.value())
+    })
 }
 
-struct Remove;
-
-impl GenericNativeFn for Remove {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64];
-    const RESULT: GenericResult = OPTIONAL_ITEM;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let index = scalar_arg(cx, 1)?;
-        let len = cx.len::<()>(&owner, lane)?;
-        let Some(index) = read_index(index, len) else {
+fn remove() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64], OPTIONAL_ITEM, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let Ok(index) = usize::try_from(cx.scalar_arg::<u64>(1)?) else {
             return Ok(GenericOutput::Option(None));
         };
-        cx.remove::<()>(&owner, lane, index)
+        cx.remove(&values.owner, ITEMS, index)
             .map(GenericOutput::Option)
-    }
+    })
 }
 
-struct Clear;
-
-impl GenericNativeFn for Clear {
-    const PARAMETERS: &'static [GenericParam] = &[VEC];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        cx.mark_structural::<()>(&owner)?;
-        cx.clear::<()>(&owner, lane)?;
+fn clear() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC], UNIT, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        cx.clear_rows(&values.owner)?;
         cx.scalar(()).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct Reserve;
-
-impl GenericNativeFn for Reserve {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let additional = usize::try_from(scalar_arg::<u64>(cx, 1)?).map_err(|_| CAPACITY)?;
-        let len = cx.len::<()>(&owner, lane)?;
+fn reserve() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64], UNIT, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let additional = usize::try_from(cx.scalar_arg::<u64>(1)?).map_err(|_| CAPACITY)?;
+        let len = values.len(cx)?;
         let required = len.checked_add(additional).ok_or(CAPACITY)?;
-        if required > cx.capacity::<()>(&owner, lane)? {
-            cx.resize::<()>(&owner, &[(lane, required)])?;
+        if required > cx.capacity(&values.owner, ITEMS)? {
+            cx.resize(&values.owner, &[(ITEMS, required)])?;
         }
         cx.scalar(()).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct Revision;
-
-impl GenericNativeFn for Revision {
-    const PARAMETERS: &'static [GenericParam] = &[VEC];
-    const RESULT: GenericResult = GenericResult::Value(U64);
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let owner = cx.arg(0)?;
-        let revision = cx.revision::<()>(&owner)?;
+fn revision() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC], GenericResult::Value(U64), |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let revision = values.revision(cx)?;
         cx.scalar(revision).map(GenericOutput::Value)
-    }
+    })
 }
 
-struct AtRevision;
-
-impl GenericNativeFn for AtRevision {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, U64, U64];
-    const RESULT: GenericResult = OPTIONAL_ITEM;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
-        let index = scalar_arg(cx, 1)?;
-        let revision = scalar_arg(cx, 2)?;
-        get_at_revision(cx, &owner, lane, index, revision).map(GenericOutput::Option)
-    }
-}
-
-fn get_at_revision<'a>(
-    cx: &mut GenericCtx<'a, '_>,
-    owner: &GenericValue<'_>,
-    lane: LaneId<'_>,
-    index: u64,
-    revision: u64,
-) -> Result<Option<GenericValue<'a>>, NativeFault> {
-    if revision != cx.revision::<()>(owner)? {
-        return Err(NativeFault::Failed(
-            "Vec iterator invalidated by structural mutation",
-        ));
-    }
-    get(cx, owner, lane, index)
+fn at_revision() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, U64, U64], OPTIONAL_ITEM, |cx| {
+        let values = VecRef::argument(cx, 0)?;
+        let index = cx.scalar_arg(1)?;
+        let revision = cx.scalar_arg(2)?;
+        values
+            .get_at_revision(cx, index, revision)
+            .map(GenericOutput::Option)
+    })
 }

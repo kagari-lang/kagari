@@ -22,7 +22,7 @@ use kagari_runtime::{
         NativeLoanFn, NativeMemberBindError,
         NativeMemberSelector::{Declaration, Name},
         NativeNominalSchema, NativeRef, NativeRoot, NativeStorageFault, NativeTarget, Parameter,
-        SharedReceiver, StringRoot,
+        SharedReceiver, StringRoot, typed,
     },
     native_data,
 };
@@ -220,9 +220,9 @@ fn engine(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
             host.bind_native_storage::<Player>(&provider.native_storage[0].declaration)?;
             host.bind_native_storage::<Other>(&provider.native_storage[1].declaration)?;
             let declarations = &provider.native_declarations;
-            host.bind_native::<New>(&declarations[0].declaration)?;
+            host.bind_native(&declarations[0].declaration, typed::<New>())?;
             host.bind_native_loan::<Damage>(&declarations[1].declaration)?;
-            host.bind_native::<Echo>(&declarations[2].declaration)?;
+            host.bind_native(&declarations[2].declaration, typed::<Echo>())?;
             host.bind_native_loan::<Inspect>(&declarations[3].declaration)?;
             host.bind_native_loan::<Describe>(&declarations[4].declaration)
         },

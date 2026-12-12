@@ -2,14 +2,14 @@
 
 use kagari_runtime::{
     compact::{
-        GenericAdapter, GenericCallback, GenericCtx, GenericOutput, GenericParam, GenericValue,
-        GenericVariant, LaneId, NativeEnum, NativeFault, NativeNominalSchema,
+        GenericAdapter, GenericCallback, GenericCtx, GenericOutput, GenericParam, GenericVariant,
+        NativeEnum, NativeFault, NativeNominalSchema,
     },
     native::bundled::NativeModule,
 };
 use kagari_types::scalar::BuiltinType;
 
-use super::{ITEM, MUTABLE_LIST_IMPL, VEC, VEC_IMPL, owner};
+use super::{ITEM, ITEMS, MUTABLE_LIST_IMPL, VEC, VEC_IMPL, VecRef};
 use crate::collections::UNIT;
 
 struct Ordering;
@@ -71,9 +71,8 @@ enum Compaction {
 }
 
 struct Edit<'args, 'call> {
-    values: &'args GenericValue<'call>,
+    values: &'args VecRef<'call>,
     callback: GenericCallback<'call>,
-    lane: LaneId<'call>,
 }
 
 fn exclusive<'call, 'vm>(
@@ -83,13 +82,12 @@ fn exclusive<'call, 'vm>(
         Edit<'_, 'call>,
     ) -> Result<(), NativeFault>,
 ) -> Result<GenericOutput<'call>, NativeFault> {
-    let (values, lane) = owner(cx)?;
+    let values = VecRef::argument(cx, 0)?;
     let callback = cx.callback_arg(1)?;
-    cx.with_exclusive::<(), _>(&values, |guarded| {
+    cx.with_exclusive(&values.owner, |guarded| {
         let edit = Edit {
             values: &values,
             callback,
-            lane,
         };
         run(guarded, edit)
     })?;
@@ -105,8 +103,7 @@ impl Edit<'_, '_> {
         less: &GenericVariant<'_>,
     ) -> Result<bool, NativeFault> {
         cx.with_temp_scope(|inner| {
-            let first = inner.get::<()>(self.values, self.lane, first)?;
-            let second = inner.get::<()>(self.values, self.lane, second)?;
+            let [first, second] = self.values.pair(inner, first, second)?;
             let ordering = self.callback.call(inner, &[&first, &second])?;
             inner.enum_is_variant(&ordering, less)
         })
@@ -119,11 +116,11 @@ impl Edit<'_, '_> {
         second: Option<usize>,
     ) -> Result<bool, NativeFault> {
         cx.with_temp_scope(|inner| {
-            let first = inner.get::<()>(self.values, self.lane, first)?;
             let result = if let Some(second) = second {
-                let second = inner.get::<()>(self.values, self.lane, second)?;
+                let [first, second] = self.values.pair(inner, first, second)?;
                 self.callback.call(inner, &[&first, &second])?
             } else {
+                let first = self.values.at(inner, first)?;
                 self.callback.call(inner, &[&first])?
             };
             inner.read_scalar(&result)
@@ -131,7 +128,7 @@ impl Edit<'_, '_> {
     }
 
     fn sort(&self, cx: &mut GenericCtx<'_, '_>) -> Result<(), NativeFault> {
-        let len = cx.len::<()>(self.values, self.lane)?;
+        let len = self.values.len(cx)?;
         if len < 2 {
             return Ok(());
         }
@@ -197,12 +194,12 @@ impl Edit<'_, '_> {
                 poll_chunk(cx, swaps)?;
                 let next = cx.index_scratch_get(dest - start)?;
                 if !*moved {
-                    cx.mark_structural::<()>(self.values)?;
+                    cx.mark_structural(&self.values.owner)?;
                     *moved = true;
                 }
                 // Fix one destination per swap. Cancellation at any boundary
                 // leaves every element in the lane, even inside a cycle.
-                cx.swap::<()>(self.values, self.lane, pivot, dest)?;
+                cx.swap(&self.values.owner, ITEMS, pivot, dest)?;
                 cx.index_scratch_set(dest - start, dest)?;
                 dest = next;
                 swaps += 1;
@@ -212,7 +209,7 @@ impl Edit<'_, '_> {
     }
 
     fn compact(&self, cx: &mut GenericCtx<'_, '_>, mode: Compaction) -> Result<(), NativeFault> {
-        let len = cx.len::<()>(self.values, self.lane)?;
+        let len = self.values.len(cx)?;
         let start = usize::from(matches!(mode, Compaction::Dedup));
         if len <= start {
             return Ok(());
@@ -239,16 +236,16 @@ impl Edit<'_, '_> {
                     scratch.index_scratch_set(len + current, displaced + 1)?;
                 }
                 if !keep && live == len {
-                    scratch.mark_structural::<()>(self.values)?;
+                    scratch.mark_structural(&self.values.owner)?;
                 }
                 if current != target {
-                    scratch.swap::<()>(self.values, self.lane, current, target)?;
+                    scratch.swap(&self.values.owner, ITEMS, current, target)?;
                 }
                 if keep {
                     kept += 1;
                 } else {
                     // Commit before any further callback or cancellation poll.
-                    scratch.truncate::<()>(self.values, self.lane, target)?;
+                    scratch.truncate(&self.values.owner, ITEMS, target)?;
                     live = target;
                 }
             }

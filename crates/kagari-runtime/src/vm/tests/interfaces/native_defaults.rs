@@ -37,7 +37,7 @@ use crate::{
     code::{Bindings, LinkError, StagedProgram},
     native::binding::{
         Managed, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, ReferenceType,
-        Script,
+        Script, typed,
     },
     vm::{Argument, Limits, SharedProgram, Value, Vm, native::NativeCtx, tests::function},
 };
@@ -183,7 +183,9 @@ fn inherited_native_default_uses_the_authored_provider_at_the_exact_foreign_plac
         (wrong_binding, NativeLinkFault::Mismatch),
     ] {
         let mut bindings = NativeBindings::default();
-        bindings.bind::<Read>(declaration).unwrap();
+        bindings
+            .bind_operation(declaration, typed::<Read>())
+            .unwrap();
         assert_eq!(
             StagedProgram::link_with_bindings(
                 VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap(),
@@ -205,7 +207,9 @@ fn inherited_native_default_uses_the_authored_provider_at_the_exact_foreign_plac
     let [make, direct, bind, invoke] =
         ["make", "direct", "bind", "invoke"].map(|name| function(&verified, name).1);
     let mut bindings = NativeBindings::default();
-    bindings.bind::<Read>(authorized).unwrap();
+    bindings
+        .bind_operation(authorized, typed::<Read>())
+        .unwrap();
     let staged = StagedProgram::link_with_bindings(
         verified,
         Bindings {

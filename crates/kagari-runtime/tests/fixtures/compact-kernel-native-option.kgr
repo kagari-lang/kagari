@@ -2,13 +2,21 @@ use alloc::string::String;
 
 use core::option::{None, Option, Some};
 
+pub struct Metadata {
+    val secret: i32
+}
+
+pub enum Batch {
+    Items([u16], Metadata)
+}
+
 native fn maybe_number(mode: i32) -> Option<i32>;
 
 native fn maybe_text(present: bool) -> Option<String>;
 
 native fn maybe_pair(present: bool) -> Option<(String, bool)>;
 
-native fn project_text(value: Option<String>, number: Option<i32>) -> Option<String>;
+native fn project_text(value: Option<String>, number: Option<i32>, batch: Batch) -> Option<String>;
 
 pub fn number(mode: i32) -> i32 {
     match maybe_number(mode) {
@@ -26,5 +34,6 @@ pub fn pair(present: bool) -> Option<(String, bool)> {
 }
 
 pub fn projected() -> Option<String> {
-    project_text(maybe_text(true), maybe_number(1))
+    val batch = Batch::Items([3u16, 8u16], Metadata { secret: 5 });
+    project_text(maybe_text(true), maybe_number(1), batch)
 }

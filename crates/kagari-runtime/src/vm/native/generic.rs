@@ -6,10 +6,7 @@ use std::{
     iter::successors,
     marker::PhantomData,
     slice,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use kagari_base::cancellation::CancellationToken;
@@ -32,7 +29,10 @@ use crate::{
             PreparedRefResult,
             storage::{NativeStorageFault, PreparedStorage},
         },
-        generic::{PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedValue},
+        generic::{
+            PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedParameter,
+            PreparedValue,
+        },
         payload::NativeData,
     },
     scalar::Scalar,
@@ -43,7 +43,7 @@ mod arrays;
 mod builder;
 pub(crate) mod callbacks;
 pub(crate) mod cursor;
-mod lanes;
+pub(crate) mod lanes;
 pub(crate) mod nominal;
 mod scratch;
 mod strings;
@@ -55,18 +55,17 @@ type Brand<'scope> = PhantomData<fn(&'scope ()) -> &'scope ()>;
 
 /// An exact script value belonging to a live generic Native scope.
 /// References stay rooted until their scope ends; no heap slot is exposed.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct GenericValue<'scope> {
     data: ValueData,
     scope: u64,
     brand: Brand<'scope>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct ValueData {
     token: u32,
     carrier: LaneValue,
-    storage: Option<Arc<PreparedStorage>>,
 }
 
 /// The checked result of a generic Native provider.
@@ -79,16 +78,6 @@ pub enum GenericOutput<'scope> {
     OptionPair(Option<[GenericValue<'scope>; 2]>),
 }
 
-/// An accessor for one specific lane of one rooted managed owner.
-/// A credential from another owner or an inactive scope is not accepted.
-#[derive(Clone, Copy)]
-pub struct LaneId<'scope> {
-    owner: usize,
-    index: usize,
-    scope: u64,
-    brand: Brand<'scope>,
-}
-
 /// The checked, call-local interface for a linked generic Native provider.
 /// It owns no lasting roots and never exposes raw VM carriers or Heap loans.
 pub struct GenericCtx<'scope, 'vm> {
@@ -97,6 +86,7 @@ pub struct GenericCtx<'scope, 'vm> {
     selected: &'scope [PreparedCallback],
     bases: [usize; 2],
     scope: Scope<'scope>,
+    cursor: Option<&'scope mut Option<cursor::CursorAdvance>>,
 }
 
 struct Scope<'scope> {
@@ -105,7 +95,6 @@ struct Scope<'scope> {
     guard: Option<(GcSlot, &'scope LaneGuard)>,
     indices: Option<&'scope [Cell<usize>]>,
     string: Option<&'scope RefCell<StringScratch>>,
-    cursor: Option<cursor::CursorAdvance>,
 }
 
 impl<'scope> Scope<'scope> {
@@ -123,7 +112,6 @@ impl<'scope> Scope<'scope> {
             guard,
             indices: None,
             string: None,
-            cursor: None,
         })
     }
 
@@ -158,27 +146,54 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
 
     /// Fetch a checked argument by its zero-based position in the declaration.
     pub fn arg(&mut self, index: usize) -> Result<GenericValue<'scope>, NativeFault> {
-        let expected = self
-            .prepared
-            .params
-            .get(index)
-            .ok_or(GcError::InvalidIndex)?;
-        let bank = SlotBank::for_value(&expected.ty);
-        let offset = self.prepared.params[..index]
-            .iter()
-            .filter(|param| SlotBank::for_value(&param.ty) == bank)
-            .count();
-        let returned = match bank {
-            SlotBank::Ref => Returned::Ref(self.execution.scratch.refs[self.bases[0] + offset]),
-            SlotBank::Scalar if is_unit(&expected.ty) => Returned::Unit,
+        let param = self.parameter(index)?;
+        let expected = &param.value;
+        // Entry has already validated every argument. A retained reference must
+        // still be protected before outgoing slots are cleared.
+        let carrier = match expected.bank {
+            SlotBank::Ref => {
+                let slot = self.execution.scratch.refs[self.bases[0] + param.offset];
+                let mut root = PendingRoot::new(self.execution, true)?;
+                root.set(slot);
+                LaneValue::Ref(root.keep())
+            }
+            SlotBank::Scalar if is_unit(&expected.ty) => LaneValue::Unit,
             SlotBank::Scalar => {
-                Returned::Scalar(self.execution.scratch.scalars[self.bases[1] + offset])
+                LaneValue::Scalar(self.execution.scratch.scalars[self.bases[1] + param.offset])
             }
         };
-        let mut root = PendingRoot::new(self.execution, bank == SlotBank::Ref)?;
-        let data = capture(&mut root, expected, returned)?;
-        drop(root);
-        Ok(self.mint(data))
+        Ok(self.mint(ValueData {
+            carrier,
+            token: expected.token,
+        }))
+    }
+
+    fn parameter(&self, index: usize) -> Result<&'scope PreparedParameter, NativeFault> {
+        self.prepared
+            .params
+            .get(index)
+            .ok_or(GcError::InvalidIndex.into())
+    }
+
+    /// Read an exact scalar argument directly from its checked bank coordinate.
+    /// Fails for an absent argument or a different declared scalar type.
+    pub fn scalar_arg<T: Scalar>(&self, index: usize) -> Result<T, NativeFault> {
+        self.execution.check_reentry_failure()?;
+        let param = self.parameter(index)?;
+        if !matches!(param.value.ty.kind(), TyKind::Builtin(builtin) if *builtin == T::TYPE) {
+            return Err(type_mismatch());
+        }
+        T::decode(self.execution.scratch.scalars[self.bases[1] + param.offset])
+            .ok_or(NativeFault::InvalidScalar)
+    }
+
+    fn storage(&self, value: &GenericValue<'_>) -> Result<&'scope PreparedStorage, NativeFault> {
+        self.carrier(value)?;
+        self.execution
+            .image
+            .native_storage()
+            .storage_for(value.data.token)
+            .ok_or(NativeStorageFault::Mismatch.into())
     }
 
     /// Encode an exact Rust scalar whose type is prepared in the active image.
@@ -189,11 +204,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         } else {
             LaneValue::Scalar(value.encode())
         };
-        Ok(self.mint(ValueData {
-            token,
-            carrier,
-            storage: None,
-        }))
+        Ok(self.mint(ValueData { token, carrier }))
     }
 
     /// Decode only the exact requested scalar type; no numeric conversions occur.
@@ -210,7 +221,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         self.execution
             .image
             .native_storage()
-            .type_token(&Ty::builtin(T::TYPE))
+            .builtin_token(T::TYPE)
             .ok_or_else(type_mismatch)
     }
 
@@ -219,7 +230,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     /// values together to a checked callback.
     pub fn reborrow(&self, value: &GenericValue<'_>) -> Result<GenericValue<'scope>, NativeFault> {
         self.carrier(value)?;
-        Ok(self.mint(value.data.clone()))
+        Ok(self.mint(value.data))
     }
 
     /// Run with a fresh root suffix. Ancestor values may be used, but newly
@@ -262,6 +273,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 selected,
                 bases,
                 scope,
+                cursor: None,
             })
         })
     }
@@ -285,6 +297,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 selected,
                 bases,
                 scope,
+                cursor: None,
             };
             let Some(value) = run(&mut child)? else {
                 return Ok(None);
@@ -322,9 +335,11 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         expected: &PreparedValue,
         data: T,
     ) -> Result<GenericValue<'scope>, NativeFault> {
-        let storage = expected
-            .storage
-            .as_ref()
+        let storage = self
+            .execution
+            .image
+            .native_storage()
+            .storage_for(expected.token)
             .ok_or(NativeStorageFault::Mismatch)?;
         check_payload::<T>(storage)?;
         let mut root = PendingRoot::new(self.execution, true)?;
@@ -381,7 +396,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             {
                 Ok(carrier)
             }
-            LaneValue::Ref(index) if SlotBank::for_value(&expected.ty) == SlotBank::Ref => {
+            LaneValue::Ref(index) if expected.bank == SlotBank::Ref => {
                 if self.execution.heap.scoped_slot(index).is_null() {
                     return Err(GcError::InvalidSlot.into());
                 }
@@ -418,7 +433,13 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                     _ => return Err(type_mismatch().into()),
                 }
             }
-            (PreparedNativeResult::Ref { encoding, vtable }, value) => {
+            (
+                PreparedNativeResult::Ref {
+                    encoding,
+                    vtable: None,
+                },
+                value,
+            ) => {
                 let slot = match (encoding, value) {
                     (PreparedRefResult::Direct, GenericOutput::Value(value)) => {
                         let Returned::Ref(slot) = direct(self, &value)? else {
@@ -446,11 +467,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                     }
                     _ => return Err(type_mismatch().into()),
                 };
-                if let Some(table) = vtable {
-                    Returned::Ref(self.execution.box_native_interface(table, slot)?)
-                } else {
-                    Returned::Ref(slot)
-                }
+                Returned::Ref(slot)
             }
             _ => return Err(type_mismatch().into()),
         };
@@ -516,7 +533,9 @@ impl Execution<'_> {
                 return Err(error.into_fault());
             }
         };
+        let mut progress = None;
         let mut cx = GenericCtx {
+            cursor: Some(&mut progress),
             execution: self,
             prepared,
             selected: &linked.selected,
@@ -524,10 +543,7 @@ impl Execution<'_> {
             scope,
         };
         let output = prepared.invoke.call(&mut cx);
-        if let Some(handoff) = handoff {
-            handoff.restore(cx.execution.scratch);
-        }
-        cx.execution.check_native_exit()?;
+        cx.execution.finish_native(handoff)?;
         let output = output.map_err(NativeFault::into_fault)?;
         let returned = cx.materialize(linked.result, output)?;
         let published = publish(cx.execution, returned)?;
@@ -540,22 +556,20 @@ impl Execution<'_> {
 
 fn validate_arguments(
     execution: &Execution<'_>,
-    params: &[PreparedValue],
-    [mut r, mut s]: [usize; 2],
+    params: &[PreparedParameter],
+    [r, s]: [usize; 2],
 ) -> Result<(), NativeFault> {
     for param in params {
-        match SlotBank::for_value(&param.ty) {
+        match param.value.bank {
             SlotBank::Ref => {
-                if execution.scratch.refs[r].is_null() {
+                if execution.scratch.refs[r + param.offset].is_null() {
                     return Err(GcError::InvalidSlot.into());
                 }
-                r += 1;
             }
             SlotBank::Scalar => {
-                if !valid_scalar(&param.ty, execution.scratch.scalars[s]) {
+                if !valid_scalar(&param.value.ty, execution.scratch.scalars[s + param.offset]) {
                     return Err(NativeFault::InvalidScalar);
                 }
-                s += 1;
             }
         }
     }
@@ -596,13 +610,11 @@ fn capture(
     returned: Returned,
 ) -> Result<ValueData, NativeFault> {
     let carrier = match returned {
-        Returned::Unit if is_unit(&expected.ty) => LaneValue::Unit,
+        Returned::Unit | Returned::Scalar(0) if is_unit(&expected.ty) => LaneValue::Unit,
         Returned::Scalar(bits) if !is_unit(&expected.ty) && valid_scalar(&expected.ty, bits) => {
             LaneValue::Scalar(bits)
         }
-        Returned::Ref(slot)
-            if SlotBank::for_value(&expected.ty) == SlotBank::Ref && !slot.is_null() =>
-        {
+        Returned::Ref(slot) if expected.bank == SlotBank::Ref && !slot.is_null() => {
             root.set(slot);
             LaneValue::Ref(root.keep())
         }
@@ -612,7 +624,6 @@ fn capture(
     Ok(ValueData {
         carrier,
         token: expected.token,
-        storage: expected.storage.clone(),
     })
 }
 

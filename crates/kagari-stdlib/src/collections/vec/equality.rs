@@ -3,58 +3,51 @@
 use std::ops::ControlFlow;
 
 use kagari_runtime::{
-    compact::{
-        GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, NativeFault,
-    },
+    compact::{GenericAdapter, GenericCtx, GenericOutput, NativeFault},
     error::RuntimeError,
     native::bundled::{Binding, partial_eq_requirements},
 };
 
-use crate::collections::method;
-
-use super::{BOOL, VEC, get_at_revision, owner};
+use super::{BOOL, VEC, VecRef};
 
 pub(super) fn binding() -> Binding {
-    method::<Equal>("impl<T> PartialEq for Vec<T> where T: PartialEq", "eq").with_requirements(
-        |signature, catalog| {
-            let item = signature
-                .generic_params
-                .first()
-                .ok_or_else(|| RuntimeError::metadata_conflict("Vec item parameter"))?
-                .as_type();
-            partial_eq_requirements(catalog, vec![item])
-        },
+    Binding::method(
+        "impl<T> PartialEq for Vec<T> where T: PartialEq",
+        "eq",
+        compare(),
     )
+    .with_requirements(|signature, catalog| {
+        let item = signature
+            .generic_params
+            .first()
+            .ok_or_else(|| RuntimeError::metadata_conflict("Vec item parameter"))?
+            .as_type();
+        partial_eq_requirements(catalog, vec![item])
+    })
 }
 
-struct Equal;
-
-impl GenericNativeFn for Equal {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, VEC];
-    const RESULT: GenericResult = BOOL;
-
-    fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
+fn compare() -> GenericAdapter {
+    GenericAdapter::plain(&[VEC, VEC], BOOL, |cx| {
         let equal = equal(cx)?;
         cx.scalar(equal).map(GenericOutput::Value)
-    }
+    })
 }
 
 fn equal(cx: &mut GenericCtx<'_, '_>) -> Result<bool, NativeFault> {
-    let (left, left_lane) = owner(cx)?;
-    let right = cx.arg(1)?;
-    let right_lane = cx.lane(&right, 0)?;
-    if cx.len::<()>(&left, left_lane)? != cx.len::<()>(&right, right_lane)? {
+    let left = VecRef::argument(cx, 0)?;
+    let right = VecRef::argument(cx, 1)?;
+    if left.len(cx)? != right.len(cx)? {
         return Ok(false);
     }
-    let left_revision = cx.revision::<()>(&left)?;
-    let right_revision = cx.revision::<()>(&right)?;
+    let left_revision = left.revision(cx)?;
+    let right_revision = right.revision(cx)?;
     let mut index = 0;
     loop {
         cx.check_cancel()?;
         let step = cx.with_temp_scope(|step| {
             // The final empty reads still validate revisions, left before right.
-            let a = get_at_revision(step, &left, left_lane, index, left_revision)?;
-            let b = get_at_revision(step, &right, right_lane, index, right_revision)?;
+            let a = left.get_at_revision(step, index, left_revision)?;
+            let b = right.get_at_revision(step, index, right_revision)?;
             match (a, b) {
                 (Some(a), Some(b)) => {
                     let result = step.invoke_selected(0, &[&a, &b])?;

@@ -50,6 +50,9 @@ const KIND: GenericParam = GenericParam::exact::<NativeEnum<ErrorKind>>();
 const SITE: GenericParam = GenericParam::exact::<NativeEnum<Optional, LocationArgs>>();
 const LOCATION: GenericParam = GenericParam::exact::<NativeStruct<Location>>();
 
+// The writer receives JsonValue directly. Parsing reaches it through Result.
+const PARSE_LAYOUTS: &[GenericParam] = &[VALUE, ERROR, KIND, SITE, LOCATION];
+
 pub(crate) fn register(m: &mut NativeModule, limits: JsonLimits) {
     let input = limits.max_input_bytes.unwrap_or(u64::MAX);
     let output = limits.max_output_bytes.unwrap_or(u64::MAX);
@@ -66,7 +69,7 @@ pub(crate) fn register(m: &mut NativeModule, limits: JsonLimits) {
         ),
     ];
     for (name, adapter) in parsers {
-        let adapter = adapter.with_nominals(&[VALUE, ERROR, KIND, SITE, LOCATION]);
+        let adapter = adapter.with_nominals(PARSE_LAYOUTS);
         // Map insertion uses the same ordered protocol witnesses as HashMap.
         m.bind(
             Binding::function(name, adapter).with_requirements(|_, catalog| {
@@ -91,7 +94,7 @@ pub(crate) fn register(m: &mut NativeModule, limits: JsonLimits) {
             }),
         ),
     ] {
-        m.function(name, adapter.with_nominals(&[ERROR, KIND, SITE, LOCATION]));
+        m.function(name, adapter.with_nominals(&PARSE_LAYOUTS[1..]));
     }
 }
 

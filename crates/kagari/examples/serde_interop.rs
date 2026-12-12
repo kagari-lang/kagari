@@ -13,7 +13,7 @@ use kagari_derive::KagariSchema;
 use kagari_exec::declarations::{TypeDefKind, executable::ExecutableModule};
 use kagari_runtime::compact::{
     CompactProviders, Dto, DtoRoot, DtoSchema, Managed, ManagedOutput, NativeCtx, NativeFault,
-    NativeFn, NativeRef, Parameter, SerdeDto,
+    NativeFn, NativeRef, Parameter, SerdeDto, typed,
 };
 use kagari_types::{declaration::VariantDef, scalar::BuiltinType, ty::Ty};
 use serde::{Deserialize, Serialize};
@@ -116,7 +116,7 @@ fn main() {
         |package| {
             package.bind_dto::<RequestSchema>(request)?;
             package.bind_dto::<ResultSchema>(outcome)?;
-            package.bind_native::<Process>(&process.declaration)
+            package.bind_native(&process.declaration, typed::<Process>())
         },
     )
     .unwrap();

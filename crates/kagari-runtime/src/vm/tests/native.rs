@@ -40,7 +40,7 @@ use crate::{
     code::{Bindings, LinkError, StagedProgram},
     heap::GcHeap,
     native::{
-        binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script},
+        binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script, typed},
         bundled::CompactProviders,
     },
     scalar::Scalar,
@@ -168,8 +168,8 @@ fn bound<M: NativeFn>(
     cancel: &CancellationToken,
 ) -> Bindings {
     let mut bindings = core_native(cancel);
-    bindings.bind::<M>(mix).unwrap();
-    bindings.bind::<Label>(label).unwrap();
+    bindings.bind_operation(mix, typed::<M>()).unwrap();
+    bindings.bind_operation(label, typed::<Label>()).unwrap();
 
     Bindings {
         native: Some(Arc::new(bindings)),
@@ -281,9 +281,9 @@ fn one_provider_installation_links_two_generic_source_free_artifacts() {
         slice::from_ref(&provider),
         &cancel,
         |package| {
-            package.bind_native::<Mix>(&mix.declaration)?;
-            package.bind_native::<Mix<u32>>(&mix.declaration)?;
-            package.bind_native::<Label>(&label.declaration)
+            package.bind_native(&mix.declaration, typed::<Mix>())?;
+            package.bind_native(&mix.declaration, typed::<Mix<u32>>())?;
+            package.bind_native(&label.declaration, typed::<Label>())
         },
     )
     .unwrap();
@@ -655,7 +655,9 @@ fn link_reentry<const N: usize>(
     let mut bindings = core_native(cancel);
     let owner = draft.modules[draft.root.index()].identity.clone();
     let authorized = reentry_provider(owner).native_declarations.pop().unwrap();
-    bindings.bind::<Drive>(authorized).unwrap();
+    bindings
+        .bind_operation(authorized, typed::<Drive>())
+        .unwrap();
     let verified = VerifiedCompactProgram::new(draft, cancel).unwrap();
     let entries = names.map(|name| function(&verified, name).1);
     let linked = StagedProgram::link_with_bindings(

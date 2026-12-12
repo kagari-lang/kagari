@@ -5,7 +5,7 @@ use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
         NativeArray, NativeCtx, NativeEnum, NativeEnumField, NativeEnumVariant, NativeFault,
-        NativeFn, NativeLinkFault, NativeNominalSchema, NativeRef, NativeStruct,
+        NativeFn, NativeLinkFault, NativeNominalSchema, NativeRef, NativeStruct, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -188,21 +188,27 @@ fn engine<R: NativeFn>(cancel: &CancellationToken) -> Engine {
     let providers = CompactProviders::core(cancel).unwrap();
     HostPackage::install_with_providers(providers, &modules, cancel, |package| {
         let make = function("make");
-        package.bind_native::<MakeReference<Values>>(&make)?;
-        package.bind_native::<MakeReference<Inner>>(&make)?;
-        package.bind_native::<MakeReference<PayloadRef>>(&make)?;
-        package.bind_native::<MakeScalar<MAKE>>(&make)?;
-        package.bind_native::<MakeScalar<WRONG_PAYLOAD>>(&function("wrong_payload"))?;
-        package.bind_native::<MakeScalar<WRONG_COUNT>>(&function("wrong_count"))?;
-        package.bind_native::<MakeScalar<FOREIGN_VARIANT>>(&function("foreign_variant"))?;
-        package.bind_native::<MakeScalar<CLOSED>>(&function("closed"))?;
-        package.bind_native::<ReadScalar<false, 1>>(&function("sequence"))?;
-        package.bind_native::<ReadScalar<false, 2>>(&function("wrong_field"))?;
-        package.bind_native::<ReadScalar<true, 0>>(&function("wrong_variant"))?;
-        package.bind_native::<IsData>(&function("is_data"))?;
+        package.bind_native(&make, typed::<MakeReference<Values>>())?;
+        package.bind_native(&make, typed::<MakeReference<Inner>>())?;
+        package.bind_native(&make, typed::<MakeReference<PayloadRef>>())?;
+        package.bind_native(&make, typed::<MakeScalar<MAKE>>())?;
+        package.bind_native(
+            &function("wrong_payload"),
+            typed::<MakeScalar<WRONG_PAYLOAD>>(),
+        )?;
+        package.bind_native(&function("wrong_count"), typed::<MakeScalar<WRONG_COUNT>>())?;
+        package.bind_native(
+            &function("foreign_variant"),
+            typed::<MakeScalar<FOREIGN_VARIANT>>(),
+        )?;
+        package.bind_native(&function("closed"), typed::<MakeScalar<CLOSED>>())?;
+        package.bind_native(&function("sequence"), typed::<ReadScalar<false, 1>>())?;
+        package.bind_native(&function("wrong_field"), typed::<ReadScalar<false, 2>>())?;
+        package.bind_native(&function("wrong_variant"), typed::<ReadScalar<true, 0>>())?;
+        package.bind_native(&function("is_data"), typed::<IsData>())?;
         let roundtrip = function("roundtrip");
-        package.bind_native::<RoundtripScalar>(&roundtrip)?;
-        package.bind_native::<R>(&roundtrip)
+        package.bind_native(&roundtrip, typed::<RoundtripScalar>())?;
+        package.bind_native(&roundtrip, typed::<R>())
     })
     .unwrap()
     .0

@@ -6,17 +6,17 @@ use crate::{
     native::{
         binding::{
             ManagedOutput, NativeArray, NativeEnum, NativeFault, NativeFn, NativeNominalSchema,
-            NativeRef,
+            NativeRef, typed,
         },
-        bundled::{CompactBinding, string::text::WORK_BYTES},
-        generic::{GenericNativeFn, GenericParam, GenericResult},
+        bundled::{CompactBinding, ModuleOperation, string::text::WORK_BYTES},
+        generic::{GenericAdapter, GenericParam, GenericResult},
     },
     vm::{
         Fault,
         native::{
             NativeCtx,
             enumeration::{NativeEnumField, NativeEnumVariant},
-            generic::{GenericCtx, GenericOutput},
+            generic::GenericOutput,
         },
     },
 };
@@ -25,11 +25,11 @@ use super::{STRING, build};
 
 impl CompactBinding {
     pub(crate) fn string_utf8_error() -> Self {
-        Self::typed::<Validate>()
+        typed::<Validate>().into_binding()
     }
 
     pub(crate) fn string_copy_utf8() -> Self {
-        Self::generic::<CopyUtf8>()
+        copy_utf8().into_binding()
     }
 }
 
@@ -88,36 +88,35 @@ fn construct_error(
     }
 }
 
-struct CopyUtf8;
-
-impl GenericNativeFn for CopyUtf8 {
+fn copy_utf8() -> GenericAdapter {
     // The private Script composition instantiates T = u8; check that exact
     // scalar again while copying rather than treating a raw array as bytes.
-    const PARAMETERS: &'static [GenericParam] = &[GenericParam::Array(0)];
-    const RESULT: GenericResult = GenericResult::Value(STRING);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let bytes = cx.arg(0)?;
-        let total = cx.array_len(&bytes)?;
-        let result = build(cx, |cx| {
-            let mut offset = 0;
-            let mut buffer = [0; WORK_BYTES];
-            while offset < total {
-                cx.check_cancel()?;
-                let text = read_chunk(&mut buffer, offset, total, |index| {
-                    let value = cx.array_get(&bytes, index)?;
-                    cx.read_scalar::<u8>(&value)
-                })?
-                .map_err(|_| {
-                    NativeFault::Failed("expected UTF-8 validated by String::from_utf8")
-                })?;
-                cx.append_text(text)?;
-                offset += text.len();
-            }
-            Ok(())
-        })?;
-        Ok(GenericOutput::Value(result))
-    }
+    GenericAdapter::plain(
+        &[GenericParam::Array(0)],
+        GenericResult::Value(STRING),
+        |cx| {
+            let bytes = cx.arg(0)?;
+            let total = cx.array_len(&bytes)?;
+            let result = build(cx, |cx| {
+                let mut offset = 0;
+                let mut buffer = [0; WORK_BYTES];
+                while offset < total {
+                    cx.check_cancel()?;
+                    let text = read_chunk(&mut buffer, offset, total, |index| {
+                        let value = cx.array_get(&bytes, index)?;
+                        cx.read_scalar::<u8>(&value)
+                    })?
+                    .map_err(|_| {
+                        NativeFault::Failed("expected UTF-8 validated by String::from_utf8")
+                    })?;
+                    cx.append_text(text)?;
+                    offset += text.len();
+                }
+                Ok(())
+            })?;
+            Ok(GenericOutput::Value(result))
+        },
+    )
 }
 
 fn read_chunk(

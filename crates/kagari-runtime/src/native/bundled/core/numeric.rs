@@ -4,7 +4,7 @@ pub(super) mod conversion;
 mod float;
 mod integer;
 mod power;
-use crate::native::bundled::{Binding, CompactBinding};
+use crate::native::bundled::{Binding, CompactBinding, NativeModule};
 use kagari_types::{
     conversion::checked_conversion_fallible, scalar::BuiltinType, surface::builtin_type_spec,
 };
@@ -35,20 +35,20 @@ fn checked_conversions() -> impl Iterator<Item = (BuiltinType, BuiltinType)> {
     })
 }
 
-pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    integer::source_bindings(bindings);
-    power::source_bindings(bindings);
-    float::source_bindings(bindings);
+pub(crate) fn register(bindings: &mut NativeModule) {
+    integer::register(bindings);
+    power::register(bindings);
+    float::register(bindings);
 
     for receiver in [BuiltinType::Unit].into_iter().chain(SCALARS) {
-        bindings.push(Binding::method(
+        bindings.bind(Binding::method(
             format!("impl Default for {}", scalar_name(receiver)),
             "default",
             CompactBinding::scalars([], receiver, |[]| Ok(0)),
         ));
     }
     for (source, target) in checked_conversions() {
-        bindings.push(Binding::method(
+        bindings.bind(Binding::method(
             format!(
                 "impl TryFrom<{}> for {}",
                 scalar_name(source),
@@ -60,7 +60,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
     }
     for target in SCALARS {
         let name = scalar_name(target);
-        bindings.push(Binding::method(
+        bindings.bind(Binding::method(
             format!("impl FromStr for {name}"),
             "from_str",
             conversion::from_str_compact(target),
@@ -68,7 +68,7 @@ pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
         if target.number_type().is_some() {
             for (contract, method, product) in [("Sum", "sum", false), ("Product", "product", true)]
             {
-                bindings.push(
+                bindings.bind(
                     Binding::method(
                         format!("impl {contract}<{name}> for {name}"),
                         method,

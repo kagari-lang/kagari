@@ -1,6 +1,9 @@
 //! Prepare only the nominal layouts explicitly admitted by a scoped adapter.
 
-use std::{any::TypeId, collections::HashMap};
+use std::{
+    any::TypeId,
+    collections::{HashMap, HashSet},
+};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
@@ -11,16 +14,10 @@ use kagari_types::{
 
 use crate::{
     code::aggregate::{AggregateContracts, field_position},
-    native::binding::{
-        NativeLinkFault,
-        storage::{ManagedStorage, NativeStorageFault},
-    },
+    native::binding::{NativeLinkFault, storage::ManagedStorage},
 };
 
-use super::{
-    GenericAdapter, GenericParam, GenericResult, PreparedGenericCall, PreparedGenericResult,
-    PreparedValue,
-};
+use super::{GenericAdapter, GenericParam, GenericResult, PreparedValue, poll};
 
 pub(crate) type Nominals = HashMap<TypeId, Aggregate>;
 
@@ -53,23 +50,20 @@ pub(crate) struct Field {
 impl GenericAdapter {
     /// An opaque type parameter never grants structural access. Start at
     /// explicit nominal carriers, including exact callback arguments/results.
-    pub(in crate::native) fn nominals(
+    pub(super) fn nominals(
         &self,
-        call: &PreparedGenericCall,
+        params: &[Ty],
+        result: &Ty,
         storage: &mut ManagedStorage,
         layouts: &AggregateContracts,
         cancel: &CancellationToken,
     ) -> Result<Nominals, NativeLinkFault> {
         let mut pending = Vec::new();
-        for (param, actual) in self.params.iter().zip(&call.params) {
-            collect_roots(*param, &actual.ty, &mut pending);
+        for (param, actual) in self.params.iter().zip(params) {
+            collect_roots(*param, actual, &mut pending);
         }
-        if let (
-            GenericResult::Value(result) | GenericResult::Option(result),
-            PreparedGenericResult::Single(actual),
-        ) = (self.result, &call.result)
-        {
-            collect_roots(result, &actual.ty, &mut pending);
+        if let GenericResult::Value(schema) | GenericResult::Option(schema) = self.result {
+            collect_roots(schema, result, &mut pending);
         }
         // Rust identities select prepared plans only inside this linked call.
         // Every edge still requires an exact script type and an admitted layout.
@@ -79,24 +73,27 @@ impl GenericAdapter {
             let GenericParam::Exact { ty, carrier } = *schema else {
                 return Err(NativeLinkFault::Mismatch);
             };
-            if nested.insert(ty(), carrier).is_some() {
+            let ty = ty();
+            if !matches!(ty.kind(), TyKind::Enum(_) | TyKind::Struct(_))
+                || pending.iter().any(|(root, _)| *root == carrier)
+                || nested.insert(ty, carrier).is_some()
+            {
                 return Err(NativeLinkFault::Mismatch);
             }
         }
         let mut plans = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut carriers = Vec::new();
         while let Some((carrier, ty)) = pending.pop() {
             poll(cancel)?;
             if plans.contains_key(&carrier) {
                 continue;
             }
-            let mut field = |ty: &Ty| {
+            let mut field = |ty| {
                 poll(cancel)?;
-                storage.prepare_type_token(ty, cancel)?;
-                if matches!(ty.kind(), TyKind::NativeObject(_)) {
-                    storage.prepare_generic(ty, cancel)?;
-                } else if matches!(ty.kind(), TyKind::Enum(_) | TyKind::Struct(_))
-                    && let Some(child) = nested.remove(ty)
-                {
+                carriers.push(ty);
+                storage.prepare_carriers(&mut carriers, &mut seen, cancel)?;
+                if let Some(child) = nested.remove(ty) {
                     pending.push((child, ty.clone()));
                 }
                 PreparedValue::prepare(ty, storage).ok_or(NativeLinkFault::Mismatch)
@@ -147,7 +144,9 @@ impl GenericAdapter {
             let owner = PreparedValue::prepare(&ty, storage).ok_or(NativeLinkFault::Mismatch)?;
             plans.insert(carrier, Aggregate { owner, shape });
         }
-        if !nested.is_empty() {
+        if !nested.is_empty() || !self.nested.iter().all(|schema| {
+            matches!(schema, GenericParam::Exact { carrier, .. } if plans.contains_key(carrier))
+        }) {
             return Err(NativeLinkFault::Mismatch);
         }
         Ok(plans)
@@ -174,10 +173,4 @@ fn collect_roots(schema: GenericParam, actual: &Ty, pending: &mut Vec<(TypeId, T
         }
         _ => {}
     }
-}
-
-fn poll(cancel: &CancellationToken) -> Result<(), NativeLinkFault> {
-    cancel
-        .check()
-        .map_err(|_| NativeStorageFault::Cancelled.into())
 }

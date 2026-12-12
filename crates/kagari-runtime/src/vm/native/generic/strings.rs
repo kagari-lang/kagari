@@ -3,7 +3,7 @@
 use std::{cell::RefCell, mem, ops::Range};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::scalar::BuiltinType;
 
 use crate::{
     heap::{
@@ -71,7 +71,6 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         Ok(self.mint(ValueData {
             token,
             carrier: LaneValue::Ref(index),
-            storage: None,
         }))
     }
 
@@ -129,7 +128,6 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         Ok(self.mint(ValueData {
             token,
             carrier: LaneValue::Ref(index),
-            storage: None,
         }))
     }
 
@@ -147,7 +145,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         self.execution
             .image
             .native_storage()
-            .type_token(&Ty::builtin(BuiltinType::String))
+            .builtin_token(BuiltinType::String)
             .ok_or_else(type_mismatch)
     }
 }

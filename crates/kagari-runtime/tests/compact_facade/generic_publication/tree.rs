@@ -1,6 +1,8 @@
-use kagari_runtime::compact::{GenericCtx, GenericValue, LaneId, LaneRebuild, NativeFault};
+use kagari_runtime::compact::{BoundStorage, GenericCtx, GenericValue, LaneRebuild, NativeFault};
 
 const ROOT: u32 = 0;
+const NODES: usize = 0;
+const VALUES: usize = 1;
 const MAX_KEYS: usize = 3;
 const CHILD_OFFSET: usize = 1 + 2 * MAX_KEYS;
 const WORDS: usize = CHILD_OFFSET + MAX_KEYS + 1;
@@ -126,9 +128,7 @@ enum Edit {
 /// Node zero is always the root and is never used as a child. Each entry stores
 /// a stable index into the separate traced value lane; splits move only indices.
 pub(super) struct Tree<'a> {
-    owner: GenericValue<'a>,
-    nodes: LaneId<'a>,
-    values: LaneId<'a>,
+    owner: BoundStorage<'a, ()>,
     words: usize,
     pub(super) len: usize,
 }
@@ -136,24 +136,17 @@ pub(super) struct Tree<'a> {
 impl<'a> Tree<'a> {
     pub(super) fn open(cx: &mut GenericCtx<'a, '_>) -> Result<Self, NativeFault> {
         let owner = cx.arg(0)?;
-        let nodes = cx.lane(&owner, 0)?;
-        let values = cx.lane(&owner, 1)?;
-        let words = cx.len::<()>(&owner, nodes)?;
-        let len = cx.len::<()>(&owner, values)?;
-        Ok(Self {
-            owner,
-            nodes,
-            values,
-            words,
-            len,
-        })
+        let owner = cx.bind_storage::<()>(&owner, 2)?;
+        let words = cx.len(&owner, NODES)?;
+        let len = cx.len(&owner, VALUES)?;
+        Ok(Self { owner, words, len })
     }
 
     fn node(&self, cx: &mut GenericCtx<'a, '_>, id: u32) -> Result<Node, NativeFault> {
         cx.check_cancel()?;
         let mut words = [0; WORDS];
         for (i, word) in words.iter_mut().enumerate() {
-            let value = cx.get::<()>(&self.owner, self.nodes, id as usize * WORDS + i)?;
+            let value = cx.get(&self.owner, NODES, id as usize * WORDS + i)?;
             *word = cx.read_scalar(&value)?;
         }
         Ok(Node::decode(words))
@@ -164,7 +157,7 @@ impl<'a> Tree<'a> {
         cx: &mut GenericCtx<'a, '_>,
         slot: u32,
     ) -> Result<GenericValue<'a>, NativeFault> {
-        cx.get::<()>(&self.owner, self.values, slot as usize)
+        cx.get(&self.owner, VALUES, slot as usize)
     }
 
     pub(super) fn get(
@@ -265,7 +258,7 @@ impl<'a> Tree<'a> {
         let slot = u32::try_from(self.len).map_err(|_| INVALID_TREE)?;
         match self.plan_insert(cx, ROOT, Entry { key, slot }, &mut changes)? {
             Edit::Overwrite(slot) => {
-                return cx.set::<()>(&self.owner, self.values, slot as usize, value);
+                return cx.set(&self.owner, VALUES, slot as usize, value);
             }
             Edit::Inserted => (),
             Edit::Promote(..) => return Err(INVALID_TREE),
@@ -274,11 +267,11 @@ impl<'a> Tree<'a> {
         let value_capacity = self.len.checked_add(1).ok_or(INVALID_TREE)?;
         // This small witness rebuilds the scalar topology for new keys, not on
         // overwrite. The checked operation publishes it together with the value.
-        cx.resize_rebuild_u32_and_push_row::<(), 1>(
+        cx.resize_rebuild_u32_and_push_row(
             &self.owner,
-            &[(self.nodes, words), (self.values, value_capacity)],
-            &[self.nodes],
-            [(self.values, value)],
+            &[(NODES, words), (VALUES, value_capacity)],
+            &[NODES],
+            [(VALUES, value)],
             |staged| {
                 changes.stage(staged, self.words)?;
                 if reject_split {
@@ -353,13 +346,13 @@ impl<'a> Tree<'a> {
             .iter()
             .position(|entry| entry.slot as usize == new_len);
         let new_slot = cx.scalar(removed_slot)?;
-        cx.mark_structural::<()>(&self.owner)?;
+        cx.mark_structural(&self.owner)?;
         if let Some(moved) = moved {
-            cx.swap::<()>(&self.owner, self.values, removed_slot as usize, new_len)?;
-            cx.set::<()>(&self.owner, self.nodes, 2 + 2 * moved, &new_slot)?;
+            cx.swap(&self.owner, VALUES, removed_slot as usize, new_len)?;
+            cx.set(&self.owner, NODES, 2 + 2 * moved, &new_slot)?;
         }
-        cx.set::<()>(&self.owner, self.nodes, 0, &length)?;
-        cx.truncate::<()>(&self.owner, self.values, new_len)?;
+        cx.set(&self.owner, NODES, 0, &length)?;
+        cx.truncate(&self.owner, VALUES, new_len)?;
         Ok(Some(result))
     }
 }

@@ -1,9 +1,9 @@
 //! Integer powers use Rust's integer policy at each exact width.
-use crate::native::bundled::Binding;
+use crate::native::bundled::{Binding, NativeModule};
 
 macro_rules! powers {
     ($($integer:ident),+ $(,)?) => {
-        pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+        pub(super) fn register(bindings: &mut NativeModule) {
             $(
                 let header = concat!("impl ", stringify!($integer));
                 bindings.extend([

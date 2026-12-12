@@ -13,7 +13,7 @@ use kagari_exec::{
 };
 use kagari_runtime::compact::{
     CompactProviders, Dto, DtoRoot, ManagedOutput, NativeCtx, NativeFault, NativeFn, NativeRef,
-    Parameter, StringRoot,
+    Parameter, StringRoot, typed,
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -122,7 +122,7 @@ fn main() {
         providers,
         slice::from_ref(&contract),
         &cancel,
-        |package| package.bind_native::<SplitOnce>(&binding),
+        |package| package.bind_native(&binding, typed::<SplitOnce>()),
     )
     .unwrap();
     let (verified, source) = CompactArtifact::from_bytes(&bytes, &cancel)

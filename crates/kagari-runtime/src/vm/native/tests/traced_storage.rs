@@ -24,7 +24,7 @@ use crate::{
     },
     native::binding::{
         Managed, ManagedOutput, NativeArray, NativeBindings, NativeFault, NativeFn, NativeRef,
-        ReferenceType, Script,
+        ReferenceType, Script, typed,
     },
     native::managed::{ManagedType, NativeTarget},
     vm::{
@@ -223,10 +223,10 @@ fn traced_native_payload_preserves_array_and_callback_across_collection_and_publ
         .bind_storage::<Handler>(&contract.native_storage[0])
         .unwrap();
     bindings
-        .bind::<Hold>(contract.native_declarations[0].clone())
+        .bind_operation(contract.native_declarations[0].clone(), typed::<Hold>())
         .unwrap();
     bindings
-        .bind::<Apply>(contract.native_declarations[1].clone())
+        .bind_operation(contract.native_declarations[1].clone(), typed::<Apply>())
         .unwrap();
     let exports =
         ["retain", "use_retained", "read", "fresh", "update"].map(|name| function(&first, name).1);

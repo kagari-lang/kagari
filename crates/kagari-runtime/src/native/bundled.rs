@@ -31,11 +31,10 @@ use crate::{
     native::{
         array::ArrayOperation,
         binding::{
-            BoundAdapter, NativeBindings, NativeFault, NativeFn, NativeLinkFault,
-            scalar::ScalarOperation,
+            IntoOperation, NativeBindings, NativeFault, NativeFn, Operation,
             storage::{GenericLane, NativeStorageFault},
+            typed,
         },
-        generic::{GenericAdapter, GenericNativeFn},
         managed::NativeTarget,
         payload::NativeData,
         reduction::Reduction,
@@ -46,10 +45,9 @@ use crate::{
 use crate::{error::RuntimeError, host::HostError};
 
 use self::{
-    core::{bindings as core_adapters, identity::trait_id},
+    core::{identity::trait_id, modules},
     image::{check_cancel, conflict},
     installation::compact,
-    string::builder,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,8 +71,10 @@ pub type NativeResult<T> = Result<T, RuntimeError>;
 /// and linking checks the concrete applications before any call can execute.
 #[derive(Default)]
 pub struct NativeModule {
-    bindings: Vec<Binding>,
-    storage: Vec<StorageBinding>,
+    /// Authored selectors in registration order.
+    pub bindings: Vec<Binding>,
+    /// Storage declarations belonging to this same module.
+    pub storage: Vec<StorageBinding>,
 }
 
 #[allow(
@@ -109,11 +109,6 @@ impl NativeModule {
     pub fn storage(&mut self, storage: StorageBinding) {
         self.storage.push(storage);
     }
-
-    /// Consume the registration for offline sealing or source-free installation.
-    pub fn into_parts(self) -> (Vec<Binding>, Vec<StorageBinding>) {
-        (self.bindings, self.storage)
-    }
 }
 
 impl Extend<Binding> for NativeModule {
@@ -135,15 +130,9 @@ trait ModuleOperation<A> {
     fn into_binding(self) -> CompactBinding;
 }
 
-impl<A, F: ScalarOperation<A>> ModuleOperation<A> for F {
+impl<A, F: IntoOperation<A>> ModuleOperation<A> for F {
     fn into_binding(self) -> CompactBinding {
-        CompactBinding(Installer::Bound(self.adapter()))
-    }
-}
-
-impl ModuleOperation<()> for GenericAdapter {
-    fn into_binding(self) -> CompactBinding {
-        CompactBinding(Installer::Configured(self))
+        CompactBinding(Installer::Ordinary(self.into_operation()))
     }
 }
 
@@ -257,18 +246,10 @@ pub fn hash_requirement(
     })
 }
 
-/// Adapter selectors for the offline Core image generator. Does not install bindings.
+/// Collect each authored Core module with its operation and storage registrations.
 #[doc(hidden)]
-pub fn core_bindings() -> impl Iterator<Item = (ModuleIdentity, Vec<Binding>)> {
-    core_adapters()
-}
-
-/// Exact opaque storage descriptors for the same Core cohort as `core_bindings`.
-#[doc(hidden)]
-pub fn core_storage() -> impl Iterator<Item = StorageBinding> {
-    StorageBinding::string_cursors()
-        .into_iter()
-        .chain([builder::storage()])
+pub fn core_modules() -> impl Iterator<Item = (ModuleIdentity, NativeModule)> {
+    modules()
 }
 
 /// Checked trait headers from the selected source providers or verified image.
@@ -341,13 +322,11 @@ impl TraitReference<'_> {
     }
 }
 
-type Install = fn(&mut NativeBindings, NativeDeclaration) -> Result<(), NativeLinkFault>;
 type TextSink = dyn Fn(&str) -> Result<(), HostError> + Send + Sync;
 
 enum Installer {
-    Exact(Install),
-    Configured(GenericAdapter),
-    Bound(BoundAdapter),
+    Ordinary(Operation),
+    StringLength,
     HostText(Arc<TextSink>),
     Array(ArrayOperation),
     Reduction(Reduction),
@@ -359,12 +338,6 @@ enum Installer {
 pub struct CompactBinding(Installer);
 
 impl CompactBinding {
-    /// Prepare an open-generic thunk for a bundled selector. Installation and
-    /// linking check it through the same path as a host-registered generic thunk.
-    pub fn generic<N: GenericNativeFn>() -> Self {
-        Self(Installer::Exact(NativeBindings::bind_generic::<N>))
-    }
-
     pub fn host_text(sink: impl Fn(&str) -> Result<(), HostError> + Send + Sync + 'static) -> Self {
         Self(Installer::HostText(Arc::new(sink)))
     }
@@ -390,16 +363,11 @@ impl CompactBinding {
     }
 
     pub(crate) fn string_default() -> Self {
-        Self::typed::<StringDefault>()
+        typed::<StringDefault>().into_binding()
     }
 
     pub(crate) fn task() -> Self {
         Self(Installer::Task)
-    }
-
-    /// Prepare a typed thunk for a bundled selector using ordinary Native carriers.
-    pub fn typed<N: NativeFn>() -> Self {
-        Self(Installer::Exact(NativeBindings::bind::<N>))
     }
 }
 
@@ -489,9 +457,8 @@ impl CompactProviders {
         binding: CompactBinding,
     ) -> Result<(), RuntimeError> {
         match binding.0 {
-            Installer::Configured(adapter) => self.0.bind_configured(declaration, adapter),
-            Installer::Exact(bind) => bind(&mut self.0, declaration),
-            Installer::Bound(adapter) => self.0.bind_owned(declaration, adapter),
+            Installer::Ordinary(operation) => self.0.bind_operation(declaration, operation),
+            Installer::StringLength => self.0.bind_string_length(declaration),
             Installer::Array(operation) => self.0.bind_array(declaration, operation),
             Installer::Reduction(reduction) => self.0.bind_reduction(declaration, reduction),
             Installer::Task => return self.install_task(declaration),

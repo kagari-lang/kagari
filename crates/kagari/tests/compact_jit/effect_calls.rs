@@ -30,7 +30,7 @@ use kagari_runtime::{
     compact::{
         CompactProviders, DebugPoint, DriveStatus, ErrorSource, HostCtx, HostDeclaration, HostFn,
         HostPackage, HostRoot, Limits, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
-        StringRoot, TypedFunc, UniqueHost,
+        StringRoot, TypedFunc, UniqueHost, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -284,7 +284,10 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         |package| {
             let schema = package.bind_type::<DriverState>(&Driver::declaration())?;
             package.bind_host_native::<Drive>(&contract.native_declarations[0].declaration)?;
-            package.bind_native::<CancelHere>(&contract.native_declarations[1].declaration)?;
+            package.bind_native(
+                &contract.native_declarations[1].declaration,
+                typed::<CancelHere>(),
+            )?;
             Ok(schema)
         },
     )
@@ -737,7 +740,12 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         .unwrap(),
         slice::from_ref(&contract),
         &cancel,
-        |package| package.bind_native::<NativeStep>(&contract.native_declarations[0].declaration),
+        |package| {
+            package.bind_native(
+                &contract.native_declarations[0].declaration,
+                typed::<NativeStep>(),
+            )
+        },
     )
     .unwrap();
     let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();

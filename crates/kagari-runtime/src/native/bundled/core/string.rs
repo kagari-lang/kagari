@@ -1,7 +1,13 @@
 //! Select the exact bundled String adapters.
-use crate::native::bundled::{Binding, CompactBinding, string::builder};
+use crate::native::bundled::{
+    Binding, CompactBinding, NativeModule, StorageBinding, string::builder,
+};
 
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
+pub(super) fn register(bindings: &mut NativeModule) {
+    bindings.storage(builder::storage());
+    for cursor in StorageBinding::string_cursors() {
+        bindings.storage(cursor);
+    }
     let methods = [
         ("len", CompactBinding::string_length()),
         ("is_empty", CompactBinding::string_is_empty()),
