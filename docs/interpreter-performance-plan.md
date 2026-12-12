@@ -2225,7 +2225,7 @@ Resolve presentation on inspection, even after reload. Measure capture,
 forwarding, inspection and reclamation separately. Compare handled and
 stored errors, same-type and converting propagation, and the Option control.
 
-### P0–P5 interpreter investigation (active 2026-12-13)
+### P0–P5 interpreter investigation (2026-12-13)
 
 The user authorized sequential experiments and commits for the measured
 designs. Work through P0 arithmetic and control flow, P1 execution records,
@@ -2887,6 +2887,67 @@ all 59 guards and setup, even if an earlier suite fails. Preserve all
 ratios including regressions. Record the 39 interpreter comparisons
 separately. Run seven unpaired interpreter/Lua processes for the numeric
 matrix and fixed migration as additional context. No JIT performance claim.
+
+**2026-12-13 final image.** Same M1 Max, arm64 macOS, Rust 1.100.0,
+workspace Release, default parallelism, source/jit/stdlib and interpreter
+execution configuration as above. Reused the clean baseline code
+`5c0a775a8` (doc-only freeze `01dd4f697`, SHA-256 prefix `da834ada9f`)
+and accepted image `2c9c24583` (`872ec19fea`). Cached builds 18.2 s and
+19.14 s excluded. Matched executable path lengths, seven alternating
+pairs per suite with three warmups and eleven samples per route. Use the
+P0 reproduction selectors with the matched-path correction and 1.05
+guards. For context use `--interpreter-only --runs 7` separately with
+`--numeric-matrix` and `--shared-generic-migration=fixed`. The numeric
+matrix uses diagnostic summaries and cannot establish acceptance.
+Checksums matched the starting inventory on all 70 workloads.
+
+All 59 paired execution rows passed, including Native controls. Worst
+median was cost_array_read 1.032 [0.999, 1.033]. Original combined
+setup 1.004 [0.991, 1.013]. Among the 39 interpreter comparisons,
+37 median ratios fell and the median of the individual paired time
+ratios was 0.893. Small changes are uncertain. The two above one
+were forms_direct 1.008 [1.005, 1.011] and nested_loop 1.004
+[0.983, 1.009]. The median same-process VM/Lua ratio was 2.044
+versus 2.435 in the initial snapshot. That comparison of summaries
+is descriptive. It does not estimate a combined application speedup.
+There are now 21 above twice Lua and nine above three times. The same
+three leads remain: short-lived struct 0.655, short-lived enum 0.764,
+enum construction with match 0.851.
+
+| Case | Final / starting VM [min, max] | Final VM / Lua |
+| --- | --- | ---: |
+| Arithmetic | 0.989 [0.976, 1.180] | 1.299 |
+| Numeric control diagnostic | 0.458 [0.445, 0.459] | 1.105 |
+| Branches | 0.878 [0.815, 0.903] | 1.296 |
+| Calls | 0.943 [0.919, 0.957] | 1.659 |
+| Captured read | 0.813 [0.812, 0.815] | 3.691 |
+| Flat fields | 0.662 [0.649, 0.710] | 2.240 |
+| Scalar array | 0.861 [0.827, 0.870] | 2.619 |
+| Enum match | 0.835 [0.805, 0.841] | 2.600 |
+| Option chain | 0.933 [0.911, 0.940] | 6.041 |
+| Result chain | 0.509 [0.496, 0.515] | 9.345 |
+
+The retained changes cover control selection, generated receiver
+validation, checked bank transfers and original failure diagnostics.
+The arithmetic body itself won only four pairs. The denser cursor,
+argument placement and enum-specific trials all remain withdrawn.
+In particular the integrated enum and Option gains cannot be attributed
+to those rejected trials. Direct dispatch, poly-interface admission,
+numeric conversion and actual Try carrier allocation still cost time.
+The measured 41.38 to 20.98 ms Result reduction preserves the original
+stack. It does not justify removing checked conversions or suppressing
+diagnostics for handled values. Dedicated enum representation work
+remains with [enum layout](enum-layout-design.md). No Native, Vec/Map,
+machine backend or language-wide performance conclusion follows.
+
+Final integration sampling with runtime cancellation enabled passed
+eight tests across induction, operand selection, retained closures,
+reservation failure, array/field mutations, conversion and constructor
+provenance. The generator's combined Core and Std check passed again.
+The four local implementation checks passed on the retained image.
+Full workspace tests and exhaustive backend and platform matrices
+remain CI-only. This closes the bounded P0–P5 trials, with the remaining
+costs above, independently of the larger interpreter plan.
 
 ## Verification and performance acceptance
 
