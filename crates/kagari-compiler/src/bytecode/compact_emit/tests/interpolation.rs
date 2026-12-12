@@ -27,7 +27,7 @@ use kagari_mir::{
     passes::OptLevel,
     program::VerifiedMirProgram,
 };
-use kagari_runtime::compact::{Engine, StringRoot};
+use kagari_runtime::compact::{CompactProviders, StringRoot};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
@@ -51,23 +51,6 @@ fn authored_mir_at_level(
     let file = Arc::new(SourceFile::new("compact-interpolation.kgr", text));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    let sources = sources
-        .project_modules(
-            |file| {
-                let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(
-                            module.segment(0),
-                            Some("fmt" | "option" | "default" | "ops")
-                        )
-                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
-                .then(|| module.clone())
-            },
-            sources.packages().clone(),
-            cancel,
-        )
-        .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
@@ -189,8 +172,20 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
         .iter()
         .find(|module| &module.identity == string.module())
         .unwrap();
-    assert!(alloc.vtables.is_empty());
-    assert!(alloc.contract.public_items.iter().any(|item| matches!(item, PublicItem::InterfaceTable(table) if matches!(table.trait_type.kind(), TyKind::Trait(interface) if interface.declaration.name() == Some("Default")))));
+    // String also implements dispatchable ordering and iteration protocols.
+    // Default is static and must remain metadata-only.
+    let default = alloc.contract.public_items.iter().find_map(|item| match item {
+        PublicItem::InterfaceTable(table)
+            if matches!(table.trait_type.kind(), TyKind::Trait(interface) if interface.declaration.name() == Some("Default") && interface.declaration.module().path_eq(&["default"]))
+                && table.for_type == Ty::builtin(BuiltinType::String) => Some(&table.key),
+        _ => None,
+    }).expect("String Default contract");
+    assert!(
+        alloc
+            .vtables
+            .iter()
+            .all(|vtable| &vtable.application.key != default)
+    );
     let evidence = optimized
         .update_evidence
         .bodies
@@ -301,7 +296,11 @@ fn builtin_interpolation_keeps_exact_format_modes() {
             VerifyError::InvalidProduct(reason)
         );
     }
-    let program = Engine::default().link(verified, &cancel).unwrap();
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(verified, &cancel)
+        .unwrap();
     let render = program
         .bind::<(StringRoot, i32), StringRoot>("render_builtin")
         .unwrap();

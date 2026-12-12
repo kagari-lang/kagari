@@ -44,11 +44,11 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
     let mut call = import(Ty::native_object(nominal(DefinitionKind::NativeType)));
     call.receiver_access = Some(ReferenceAccess::Mutable);
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HeapObject]),
+        verify_native_call(ValueType::Unit, &call, &[ValueType::HeapObject]),
         Ok(())
     );
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HostHandle]),
+        verify_native_call(ValueType::Unit, &call, &[ValueType::HostHandle]),
         Err(ContractError::TypeMismatch {
             context: "native call argument",
             expected: ValueType::HeapObject,
@@ -58,7 +58,7 @@ fn native_receiver_loan_requires_an_owned_native_operand() {
     call.signature.params[0] = Ty::structure(nominal(DefinitionKind::Struct));
     assert!(call.structurally_valid());
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HeapObject]),
+        verify_native_call(ValueType::Unit, &call, &[ValueType::HeapObject]),
         Err(ContractError::InvalidOperation {
             reason: "native receiver loan requires runtime-owned native storage",
         }),
@@ -71,11 +71,11 @@ fn native_manual_host_argument_uses_its_declared_representation() {
     let host = root.child(DefinitionKind::HostType, "Host", 0).unwrap();
     let call = import(Ty::host(host));
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HostHandle]),
+        verify_native_call(ValueType::Unit, &call, &[ValueType::HostHandle]),
         Ok(())
     );
     assert_eq!(
-        verify_native_call(None, &call, &[ValueType::HeapObject]),
+        verify_native_call(ValueType::Unit, &call, &[ValueType::HeapObject]),
         Err(ContractError::TypeMismatch {
             context: "native call argument",
             expected: ValueType::HostHandle,

@@ -465,6 +465,23 @@ lowering, not script execution. Backends consume the verified handoff without
 recovering semantics from bytecode or re-resolving syntax. Runtime owns shared
 execution services; the VM supplies the interpreter frame driver.
 
+After substitution, [concrete lowering](../crates/kagari-compiler/src/source/lower/completion.rs)
+distinguishes normal completion from divergence before recording executable
+edges. Only normal paths supply join arguments or implicit Unit. For example,
+`if ok { 42 } else { fail(); }` with `fail() -> !` has one incoming value.
+The other path retains the call and ends in Unreachable. MIR
+[operation results](../crates/kagari-mir/src/instruction.rs) distinguish an SSA
+value, discarded Unit and divergence for both Call and Await. Verification
+checks the result against the signature, rejects Never temporaries and requires
+a divergent operation to be last before Unreachable. Compact assigns slots on
+this same graph and encodes the terminator as Trap.
+
+A direct Never parameter makes entry impossible. The signature, source origin
+and other parameter watches survive. An impossible field projection closes
+its path after receiver evaluation. A container such as `[!]` can still be
+empty. Its Core index call executes with a Never result contract so that
+operand faults, bounds checks and diagnostic origins remain observable.
+
 Sema scalar facts represent every integer, including i32, as an i128 payload with
 an integer-only `kagari-types::scalar::IntegerType` tag. Checked construction
 enforces the selected type's range; constant evaluation uses the shared integer

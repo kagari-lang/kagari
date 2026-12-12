@@ -1,5 +1,18 @@
-pub fn impossible(value: !, other: i32) -> i32 {
+pub fn impossible(value: !, other: i32, items: [i32]) -> i32 {
     value
 }
 
 pub fn empty(value: i32) {}
+
+struct Holder<T> {
+    val item: T
+}
+
+fn observe(value: Holder<!>, divisor: i32) -> Holder<!> {
+    42 / divisor;
+    value
+}
+
+fn project(value: Holder<!>, divisor: i32) -> ! {
+    observe(value, divisor).item
+}

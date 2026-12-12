@@ -28,10 +28,10 @@ pub enum ContractError {
     },
 }
 
-/// The signature sets call arity and operand representations. The closed engine
-/// guard independently checks its consumed storage and result shape.
+/// Check the argument and result representations against the native signature.
+/// A discarded Unit and a divergent Never result have distinct representations.
 pub fn verify_native_call(
-    dst: Option<ValueType>,
+    result: ValueType,
     import: &NativeImport,
     args: &[ValueType],
 ) -> Result<(), ContractError> {
@@ -58,7 +58,11 @@ pub fn verify_native_call(
         )?;
     }
 
-    verify_call_dst(dst, semantic_representation(&import.signature.result))
+    expect_type(
+        result,
+        semantic_representation(&import.signature.result),
+        "call dst",
+    )
 }
 
 pub fn expect_type(
@@ -141,24 +145,9 @@ fn numeric(ty: ValueType) -> bool {
 /// Validate the physical operands actually consumed by an engine operation.
 /// Ordinary native calls additionally validate their carried semantic signature.
 pub fn verify_intrinsic(
-    dst: Option<ValueType>,
+    result: ValueType,
     intrinsic: RuntimePrimitive,
     args: &[ValueType],
 ) -> Result<(), ContractError> {
-    intrinsics::verify(dst, intrinsic, args)
-}
-
-pub fn verify_call_dst(
-    dst: Option<ValueType>,
-    return_type: ValueType,
-) -> Result<(), ContractError> {
-    match (dst, return_type) {
-        (None, ValueType::Unit | ValueType::Never) => Ok(()),
-        (Some(dst), ty) => expect_type(dst, ty, "call dst"),
-        (None, ty) => Err(ContractError::TypeMismatch {
-            context: "call dst",
-            expected: ty,
-            found: ValueType::Unit,
-        }),
-    }
+    intrinsics::verify(result, intrinsic, args)
 }

@@ -1,7 +1,14 @@
 use crate::source::elaborate::model::{
     CheckedExprKind, CheckedPlaceKind, IndexWrite, ValueBinding,
 };
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
+use crate::source::lower::{
+    MirLoweringError,
+    completion::{
+        Completion::{Diverged, Normal},
+        Lowered,
+    },
+    state::FunctionLowerer,
+};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     declarations::host::HostFieldRef, numeric_exec::NumericOperation, operations::BinaryOp,
@@ -56,19 +63,12 @@ enum ProjectionKind {
 
 impl FunctionLowerer<'_, '_> {
     /// Capture identity-bearing roots and dynamic indexes once, before RHS code.
-    /// `None` means target evaluation terminated control flow; no location exists.
-    pub(super) fn prepare_place(
-        &mut self,
-        id: PlaceId,
-    ) -> Result<Option<PreparedPlace>, MirLoweringError> {
+    /// `Diverged` means target evaluation terminated control flow; no location exists.
+    pub(super) fn prepare_place(&mut self, id: PlaceId) -> Lowered<PreparedPlace> {
         self.prepare_place_inner(id, false)
     }
 
-    fn prepare_place_inner(
-        &mut self,
-        id: PlaceId,
-        projected: bool,
-    ) -> Result<Option<PreparedPlace>, MirLoweringError> {
+    fn prepare_place_inner(&mut self, id: PlaceId, projected: bool) -> Lowered<PreparedPlace> {
         let place = self.source_body().places[&id].clone();
         match place.kind {
             CheckedPlaceKind::Binding(binding) => {
@@ -77,7 +77,7 @@ impl FunctionLowerer<'_, '_> {
                         let slot = self.planner.static_slot(declaration)?;
                         // Initialization occurs before RHS evaluation, even for plain assignment.
                         let value = self.load_static(slot);
-                        return Ok(Some(PreparedPlace {
+                        return Ok(Normal(PreparedPlace {
                             root: Root::Static { slot, value },
                             projections: Vec::new(),
                         }));
@@ -104,39 +104,38 @@ impl FunctionLowerer<'_, '_> {
                 } else {
                     Root::Local(local)
                 };
-                Ok(Some(PreparedPlace {
+                Ok(Normal(PreparedPlace {
                     root,
                     projections: Vec::new(),
                 }))
             }
             CheckedPlaceKind::Value(expr) => {
-                let value = self.lower_expr(expr)?;
-                if self.current_block_terminated() {
-                    return Ok(None);
-                }
-                Ok(Some(PreparedPlace {
+                let Normal(value) = self.lower_expr(expr)? else {
+                    return Ok(Diverged);
+                };
+                Ok(Normal(PreparedPlace {
                     root: Root::Value(value),
                     projections: Vec::new(),
                 }))
             }
             CheckedPlaceKind::Field { base, field } => {
-                let Some(mut place) = self.prepare_place_inner(base, true)? else {
-                    return Ok(None);
+                let Normal(mut place) = self.prepare_place_inner(base, true)? else {
+                    return Ok(Diverged);
                 };
                 let receiver_ty = self.source_body().places[&base].ty.clone();
                 place.projections.push(Projection {
                     kind: ProjectionKind::Field(self.aggregate_field_ref(&field, &receiver_ty)?),
                     ty: self.place_semantic_type(id)?,
                 });
-                Ok(Some(place))
+                Ok(Normal(place))
             }
             CheckedPlaceKind::Index {
                 base,
                 index,
                 operation,
             } => {
-                let Some(mut place) = self.prepare_place_inner(base, true)? else {
-                    return Ok(None);
+                let Normal(mut place) = self.prepare_place_inner(base, true)? else {
+                    return Ok(Diverged);
                 };
                 let receiver_type = self.source_body().places[&base].ty.clone();
                 let receiver = self
@@ -154,10 +153,9 @@ impl FunctionLowerer<'_, '_> {
                 } = operation
                 {
                     let write = (write, setter);
-                    let index = self.lower_expr(index)?;
-                    if self.current_block_terminated() {
-                        return Ok(None);
-                    }
+                    let Normal(index) = self.lower_expr(index)? else {
+                        return Ok(Diverged);
+                    };
                     place.projections.push(Projection {
                         kind: ProjectionKind::AppliedIndex {
                             index,
@@ -167,30 +165,33 @@ impl FunctionLowerer<'_, '_> {
                         },
                         ty: self.place_semantic_type(id)?,
                     });
-                    return Ok(Some(place));
+                    return Ok(Normal(place));
                 }
                 if let IndexWrite::ReadMethod(interface) = operation {
-                    let value = self.read_prepared_place(&place)?;
-                    let index = self.lower_expr(index)?;
-                    if self.current_block_terminated() {
-                        return Ok(None);
-                    }
+                    let Normal(value) = self.read_prepared_place(&place)? else {
+                        return Ok(Diverged);
+                    };
+                    let Normal(index) = self.lower_expr(index)? else {
+                        return Ok(Diverged);
+                    };
                     let method = self.protocol_method(Protocol::Index, 0)?;
-                    let value = self.lower_applied_operator(
+                    let Normal(value) = self.lower_applied_operator(
                         interface,
                         receiver_type,
                         &method,
                         &[value, index],
-                    )?;
-                    return Ok(Some(PreparedPlace {
+                    )?
+                    else {
+                        return Ok(Diverged);
+                    };
+                    return Ok(Normal(PreparedPlace {
                         root: Root::Value(value),
                         projections: vec![],
                     }));
                 }
-                let value = self.lower_expr(index)?;
-                if self.current_block_terminated() {
-                    return Ok(None);
-                }
+                let Normal(value) = self.lower_expr(index)? else {
+                    return Ok(Diverged);
+                };
                 let kind = if matches!(receiver.kind(), TyKind::Tuple(_)) {
                     let body = self.source_body();
                     let CheckedExprKind::Constant(ScalarValue::Integer {
@@ -211,17 +212,17 @@ impl FunctionLowerer<'_, '_> {
                     kind,
                     ty: self.place_semantic_type(id)?,
                 });
-                Ok(Some(place))
+                Ok(Normal(place))
             }
             CheckedPlaceKind::HostField(checked) => {
-                let Some(mut place) = self.prepare_place_inner(checked.receiver, true)? else {
-                    return Ok(None);
+                let Normal(mut place) = self.prepare_place_inner(checked.receiver, true)? else {
+                    return Ok(Diverged);
                 };
                 place.projections.push(Projection {
                     kind: ProjectionKind::HostField(checked.field),
                     ty: self.place_semantic_type(id)?,
                 });
-                Ok(Some(place))
+                Ok(Normal(place))
             }
             CheckedPlaceKind::Diverging {
                 base,
@@ -229,18 +230,17 @@ impl FunctionLowerer<'_, '_> {
                 value,
             } => {
                 if let Some(base) = base {
-                    let Some(prepared) = self.prepare_place_inner(base, true)? else {
-                        return Ok(None);
+                    let Normal(prepared) = self.prepare_place_inner(base, true)? else {
+                        return Ok(Diverged);
                     };
-                    if read_base {
-                        self.read_prepared_place(&prepared)?;
+                    if read_base && let Diverged = self.read_prepared_place(&prepared)? {
+                        return Ok(Diverged);
                     }
                 }
-                if let Some(value) = value {
-                    self.lower_expr(value)?;
-                    if self.current_block_terminated() {
-                        return Ok(None);
-                    }
+                if let Some(value) = value
+                    && let Diverged = self.lower_expr(value)?
+                {
+                    return Ok(Diverged);
                 }
                 Err(MirLoweringError::MissingBinding(
                     "diverging place preparation completed",
@@ -250,16 +250,19 @@ impl FunctionLowerer<'_, '_> {
     }
 
     /// Resolve the current value of a captured location without recomputing root or indexes.
-    fn read_prepared_place(&mut self, place: &PreparedPlace) -> Result<MirValue, MirLoweringError> {
+    fn read_prepared_place(&mut self, place: &PreparedPlace) -> Lowered {
         let mut value = match place.root {
             Root::Static { value, .. } | Root::Value(value) => value,
             Root::Local(local) | Root::Cell(local) => self.read_local(local)?,
         };
         for projection in &place.projections {
-            value = self.read_projection(value, projection)?;
+            let Normal(next) = self.read_projection(value, projection)? else {
+                return Ok(Diverged);
+            };
+            value = next;
         }
 
-        Ok(value)
+        Ok(Normal(value))
     }
 
     pub(super) fn commit_place(
@@ -305,7 +308,10 @@ impl FunctionLowerer<'_, '_> {
         let count = place.projections.len();
         for (index, projection) in place.projections.into_iter().enumerate() {
             let next = if index + 1 < count {
-                Some(self.read_projection(base, &projection)?)
+                let Normal(next) = self.read_projection(base, &projection)? else {
+                    return Ok(());
+                };
+                Some(next)
             } else {
                 None
             };
@@ -316,7 +322,12 @@ impl FunctionLowerer<'_, '_> {
         }
         let mut result = if let Some(op) = op {
             let current = match path.last() {
-                Some((base, projection)) => self.read_projection(*base, projection)?,
+                Some((base, projection)) => {
+                    let Normal(current) = self.read_projection(*base, projection)? else {
+                        return Ok(());
+                    };
+                    current
+                }
                 None => root,
             };
             let dst = self.alloc_temp(self.register_type(current)?.clone());
@@ -362,7 +373,7 @@ impl FunctionLowerer<'_, '_> {
                     ..
                 } => {
                     let (interface, method) = write;
-                    self.lower_applied_operator(
+                    let _ = self.lower_applied_operator(
                         interface,
                         receiver,
                         &method,
@@ -375,7 +386,10 @@ impl FunctionLowerer<'_, '_> {
                     value: result,
                 }),
                 ProjectionKind::Tuple { position, .. } => {
-                    result = self.replace_tuple_element(base, position, result)?;
+                    let Normal(tuple) = self.replace_tuple_element(base, position, result)? else {
+                        return Ok(());
+                    };
+                    result = tuple;
                     continue;
                 }
             }
@@ -409,7 +423,7 @@ impl FunctionLowerer<'_, '_> {
         base: MirValue,
         position: usize,
         replacement: MirValue,
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         let ty = self.register_type(base)?.clone();
         let TyKind::Tuple(items) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding("tuple update receiver"));
@@ -425,6 +439,9 @@ impl FunctionLowerer<'_, '_> {
             if item == position {
                 elements.push(replacement);
             } else {
+                if item_ty.is_never() {
+                    return Ok(self.diverge());
+                }
                 let index = i32::try_from(item)
                     .map_err(|_| MirLoweringError::MissingBinding("valid tuple index"))?;
                 let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
@@ -435,14 +452,10 @@ impl FunctionLowerer<'_, '_> {
         }
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::MakeTuple { dst, elements });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
-    fn read_projection(
-        &mut self,
-        base: MirValue,
-        projection: &Projection,
-    ) -> Result<MirValue, MirLoweringError> {
+    fn read_projection(&mut self, base: MirValue, projection: &Projection) -> Lowered {
         if let ProjectionKind::AppliedIndex {
             index,
             receiver,
@@ -457,6 +470,9 @@ impl FunctionLowerer<'_, '_> {
                 &method,
                 &[base, *index],
             );
+        }
+        if projection.ty.is_never() {
+            return Ok(self.diverge());
         }
         let dst = self.alloc_temp(projection.ty.clone());
         match &projection.kind {
@@ -483,6 +499,6 @@ impl FunctionLowerer<'_, '_> {
                 })
             }
         }
-        Ok(dst)
+        Ok(Normal(dst))
     }
 }

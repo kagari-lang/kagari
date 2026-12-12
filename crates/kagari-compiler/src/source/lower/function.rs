@@ -3,12 +3,12 @@ use crate::source::{
     elaborate::build::Builder,
     lower::{
         MirLoweringError,
+        completion::Completion::Normal,
         instances::{Instance, InstancePlanner},
         state::{FunctionLowerer, LoweringSignature},
     },
 };
 use kagari_exec::{
-    abi::representation::ValueType,
     builtin_bridges::RuntimePrimitive,
     exec_types::{GeneratedEntry, bridges::ProtocolHelper},
 };
@@ -64,16 +64,18 @@ pub(crate) fn lower_callable<'a>(
     let mut lowerer = FunctionLowerer::new(module, catalog, &typed, None, instance, planner)?;
     lowerer.function.name = typed.name;
     lowerer.function.debug.source_span = body.span;
-    let mut values = Vec::new();
     for (index, ty) in iter::once(&body.receiver).chain(params.iter()).enumerate() {
         let name = if index == 0 {
             "receiver".into()
         } else {
             format!("arg_{}", index - 1)
         };
-        let local = lowerer.add_parameter(name, lowerer.semantic_type(ty)?, body.span, None);
-        values.push(lowerer.load_local(local)?);
+        lowerer.add_parameter(name, lowerer.semantic_type(ty)?, body.span, None);
     }
+    if lowerer.close_impossible_entry() {
+        return lowerer.finish();
+    }
+    let values = lowerer.load_parameters()?;
     let result = lowerer.with_debug_span(body.span, |lowerer| {
         let packed = lowerer.pack_arguments(values[1..].iter().copied().collect())?;
         lowerer.lower_applied_operator(
@@ -83,11 +85,9 @@ pub(crate) fn lower_callable<'a>(
             &[values[0], packed],
         )
     })?;
-    lowerer.set_terminator(if result.ty == ValueType::Never {
-        Terminator::Unreachable
-    } else {
-        Terminator::Return(Some(result))
-    });
+    if let Normal(value) = result {
+        lowerer.set_terminator(Terminator::Return(Some(value)));
+    }
     lowerer.planner.check()?;
     lowerer.finish()
 }
@@ -208,7 +208,6 @@ pub(crate) fn lower_protocol<'a>(
         protocol.name(),
         lowerer.function.id.index()
     );
-    let mut args = Vec::new();
     for index in 0..if binary { 2 } else { 1 } {
         let parameter = if protocol == Protocol::From || (protocol == Protocol::Fn && index == 1) {
             interface
@@ -218,14 +217,17 @@ pub(crate) fn lower_protocol<'a>(
         } else {
             &receiver
         };
-        let local = lowerer.add_parameter(
+        lowerer.add_parameter(
             format!("arg_{index}"),
             lowerer.semantic_type(parameter)?,
             lowerer.function.debug.source_span,
             None,
         );
-        args.push(lowerer.load_local(local)?);
     }
+    if lowerer.close_impossible_entry() {
+        return lowerer.finish();
+    }
+    let args = lowerer.load_parameters()?;
     let value = match protocol {
         Protocol::Neg
         | Protocol::Add
@@ -236,7 +238,12 @@ pub(crate) fn lower_protocol<'a>(
         | Protocol::Iterator
         | Protocol::Fn
         | Protocol::From => {
-            lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
+            let Normal(value) =
+                lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
+            else {
+                return lowerer.finish();
+            };
+            value
         }
         Protocol::PartialOrd | Protocol::Ord => {
             lowerer.lower_builtin_order(&args, protocol == Protocol::PartialOrd)?
@@ -293,6 +300,9 @@ pub(crate) fn lower_function<'a>(
         instance,
         planner,
     )?;
+    if lowerer.close_impossible_entry() {
+        return lowerer.finish();
+    }
     if is_factory {
         lowerer.lower_future_factory()?;
         return lowerer.finish();
@@ -301,15 +311,10 @@ pub(crate) fn lower_function<'a>(
     let BodyRoot::Block(body) = lowerer.source_body().root else {
         return Err(MirLoweringError::MissingBinding("function root block"));
     };
-    let tail = lowerer.lower_block(body)?;
-    if !lowerer.current_block_terminated() {
-        let value = match tail {
-            Some(temp) => Some(temp),
-            None => Some(lowerer.lower_unit()),
-        };
-        lowerer.set_terminator(Terminator::Return(value));
+    if let Normal(tail) = lowerer.lower_block(body)? {
+        let value = tail.unwrap_or_else(|| lowerer.lower_unit());
+        lowerer.set_terminator(Terminator::Return(Some(value)));
     }
-
     lowerer.planner.check()?;
     lowerer.finish()
 }
@@ -409,12 +414,14 @@ pub(crate) fn lower_closure<'a>(
         );
         lowerer.locals.insert(param.id, local);
     }
+    if lowerer.close_impossible_entry() {
+        return lowerer.finish();
+    }
     if is_factory {
         lowerer.lower_future_factory()?;
         return lowerer.finish();
     }
-    let value = lowerer.lower_expr(body)?;
-    if !lowerer.current_block_terminated() {
+    if let Normal(value) = lowerer.lower_expr(body)? {
         lowerer.set_terminator(Terminator::Return(Some(value)));
     }
     lowerer.planner.check()?;

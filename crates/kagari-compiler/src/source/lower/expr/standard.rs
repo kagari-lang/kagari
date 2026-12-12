@@ -1,5 +1,9 @@
 //! Declaration-driven enum operations used by protocol lowering.
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
+use crate::source::lower::{
+    MirLoweringError,
+    completion::{Completion::Normal, Lowered},
+    state::FunctionLowerer,
+};
 
 use kagari_exec::{builtin_bridges::RuntimePrimitive, operations::BinaryOp};
 use kagari_mir::instruction::{Instruction, MirValue, Terminator, ValueBuffer};
@@ -132,13 +136,13 @@ impl FunctionLowerer<'_, '_> {
         Ok(dst)
     }
 
-    pub(crate) fn read_enum_field(
+    pub(in crate::source::lower) fn read_enum_field(
         &mut self,
         ty: &Ty,
         value: MirValue,
         variant: usize,
         index: usize,
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(MirLoweringError::MissingBinding("enum field owner"));
         };
@@ -165,7 +169,11 @@ impl FunctionLowerer<'_, '_> {
             &self.instance.substitution,
             self.function.debug.source_span,
         )?;
-        let dst = self.alloc_temp(self.semantic_type(&member)?);
+        let ty = self.semantic_type(&member)?;
+        if ty.is_never() {
+            return Ok(self.diverge());
+        }
+        let dst = self.alloc_temp(ty);
         self.emit(Instruction::ReadEnumPayload {
             dst,
             value,
@@ -173,7 +181,7 @@ impl FunctionLowerer<'_, '_> {
             variant,
             index,
         });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 }
 

@@ -2,13 +2,14 @@ use crate::source::{
     elaborate::model::{CheckedCall, CheckedCallTarget},
     lower::{
         MirLoweringError,
+        completion::{Completion, Completion::Normal, Lowered},
         instances::methods::{MethodApplication, MethodOperation},
         state::FunctionLowerer,
     },
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    abi::representation::ValueType,
+    abi::representation::{ValueType, semantic_representation},
     builtin_bridges::RuntimePrimitive,
     operations::{BinaryOp, UnaryOp},
 };
@@ -27,7 +28,7 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         call: &CheckedCall,
         args: &[MirValue],
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         let CheckedCallTarget::Method {
             method,
             interface,
@@ -41,24 +42,24 @@ impl FunctionLowerer<'_, '_> {
         self.lower_applied_method(interface.clone(), receiver.clone(), method, arguments, args)
     }
 
-    pub(crate) fn lower_applied_operator(
+    pub(in crate::source::lower) fn lower_applied_operator(
         &mut self,
         interface: NominalTy,
         receiver: Ty,
         method: &DefinitionId,
         args: &[MirValue],
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         self.lower_applied_method(interface, receiver, method, &[], args)
     }
 
-    pub(crate) fn lower_applied_method(
+    pub(super) fn lower_applied_method(
         &mut self,
         interface: NominalTy,
         receiver: Ty,
         method: &DefinitionId,
         method_arguments: &[Ty],
         args: &[MirValue],
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         let plan = self.planner.method_plan(
             MethodApplication {
                 interface: &interface,
@@ -70,93 +71,102 @@ impl FunctionLowerer<'_, '_> {
             &self.implementation_bounds,
             self.function.debug.source_span,
         )?;
-        if matches!(plan.operation, MethodOperation::Identity) {
-            return Ok(args[0]);
-        }
-        if let MethodOperation::Protocol { protocol, receiver } = &plan.operation {
-            return self.lower_protocol(*protocol, receiver, args, 0);
-        }
-        if let MethodOperation::Call(CallTarget::RuntimePrimitive(
-            primitive @ (RuntimePrimitive::ValuePartialCmp | RuntimePrimitive::ValueCmp),
-        )) = &plan.operation
-        {
-            return self.lower_builtin_order(args, *primitive == RuntimePrimitive::ValuePartialCmp);
-        }
-        let dst = self.alloc_temp(self.planner.encode_type(&plan.result));
-        match plan.operation {
-            MethodOperation::Call(callee) => self.emit(Instruction::Call {
-                dst: Some(dst),
+        let result = self.planner.encode_type(&plan.result);
+        Ok(match plan.operation {
+            MethodOperation::Identity => Normal(args[0]),
+            MethodOperation::Protocol { protocol, receiver } => {
+                Normal(self.lower_protocol(protocol, &receiver, args, 0)?)
+            }
+            MethodOperation::Call(CallTarget::RuntimePrimitive(
+                primitive @ (RuntimePrimitive::ValuePartialCmp | RuntimePrimitive::ValueCmp),
+            )) => Normal(
+                self.lower_builtin_order(args, primitive == RuntimePrimitive::ValuePartialCmp)?,
+            ),
+            MethodOperation::Call(callee) => self.emit_operation(result, |dst| Instruction::Call {
+                dst,
                 callee,
                 args: args.iter().copied().collect(),
             }),
             MethodOperation::Callable { params } => {
-                let mut values = ValueBuffer::new();
-                let mut representations = Vec::new();
-                for (position, param) in params.iter().enumerate() {
-                    let value = self.alloc_temp(self.planner.encode_type(param));
-                    let index =
-                        self.lower_constant(Constant::I32(position as i32), BuiltinType::I32);
-                    self.emit(Instruction::ReadAggregateIndex {
-                        dst: value,
-                        base: args[1],
-                        index,
-                    });
-                    values.push(value);
-                    representations.push(value.ty);
-                }
-                self.emit(Instruction::Call {
-                    dst: Some(dst),
-                    callee: CallTarget::Closure {
-                        value: args[0],
-                        params: representations,
-                        return_type: dst.ty,
-                    },
-                    args: values,
-                });
+                self.lower_callable_method(result, &params, args)
             }
-            MethodOperation::Convert(conversion) => self.emit(Instruction::Convert {
-                dst,
-                src: args[0],
-                conversion,
-            }),
-            MethodOperation::Numeric(operation) => self.emit(Instruction::Numeric {
-                dst,
-                operation,
-                lhs: args[0],
-                rhs: args.get(1).copied(),
-            }),
+            MethodOperation::Convert(conversion) => {
+                self.emit_value(result, |dst| Instruction::Convert {
+                    dst,
+                    src: args[0],
+                    conversion,
+                })
+            }
+            MethodOperation::Numeric(operation) => {
+                self.emit_value(result, |dst| Instruction::Numeric {
+                    dst,
+                    operation,
+                    lhs: args[0],
+                    rhs: args.get(1).copied(),
+                })
+            }
             MethodOperation::NegateSmallInteger(operation) => {
                 let zero = self.lower_constant(Constant::I32(0), operation.input);
-                self.emit(Instruction::Numeric {
+                self.emit_value(result, |dst| Instruction::Numeric {
                     dst,
                     operation,
                     lhs: zero,
                     rhs: Some(args[0]),
-                });
+                })
             }
-            MethodOperation::Binary(op) => {
-                self.emit(Instruction::Binary {
-                    dst,
-                    op,
-                    lhs: args[0],
-                    rhs: args[1],
-                });
-            }
-            MethodOperation::Unary(op) => {
-                self.emit(Instruction::Unary {
-                    dst,
-                    op,
-                    operand: args[0],
-                });
-            }
-            MethodOperation::Index => self.emit(Instruction::ReadAggregateIndex {
+            MethodOperation::Binary(op) => self.emit_value(result, |dst| Instruction::Binary {
                 dst,
-                base: args[0],
-                index: args[1],
+                op,
+                lhs: args[0],
+                rhs: args[1],
             }),
-            MethodOperation::Identity | MethodOperation::Protocol { .. } => unreachable!(),
+            MethodOperation::Unary(op) => self.emit_value(result, |dst| Instruction::Unary {
+                dst,
+                op,
+                operand: args[0],
+            }),
+            MethodOperation::Index => {
+                self.emit_value(result, |dst| Instruction::ReadAggregateIndex {
+                    dst,
+                    base: args[0],
+                    index: args[1],
+                })
+            }
+        })
+    }
+
+    fn lower_callable_method(
+        &mut self,
+        result: Ty,
+        params: &[Ty],
+        args: &[MirValue],
+    ) -> Completion {
+        let mut values = ValueBuffer::new();
+        let mut representations = Vec::new();
+        for (position, param) in params.iter().enumerate() {
+            if param.is_never() {
+                return self.diverge();
+            }
+            let value = self.alloc_temp(self.planner.encode_type(param));
+            let index = self.lower_constant(Constant::I32(position as i32), BuiltinType::I32);
+            self.emit(Instruction::ReadAggregateIndex {
+                dst: value,
+                base: args[1],
+                index,
+            });
+            values.push(value);
+            representations.push(value.ty);
         }
-        Ok(dst)
+        let return_type = semantic_representation(&result);
+        self.emit_operation(result, |dst| Instruction::Call {
+            dst,
+            callee: CallTarget::Closure {
+                value: args[0],
+                params: representations,
+                return_type,
+            },
+            args: values,
+        })
     }
 
     pub(super) fn lower_ordering_operator(
@@ -191,7 +201,9 @@ impl FunctionLowerer<'_, '_> {
             return Ok(dst);
         }
 
-        let value = self.lower_selected_operator(call, args)?;
+        let value = self
+            .lower_selected_operator(call, args)?
+            .required("comparison result")?;
         let optional = traits::ordering_type(self.planner.catalog, true);
         let ordering = traits::ordering_type(self.planner.catalog, false);
         let some = self.test_enum_variant(&optional, value, 0)?;
@@ -205,7 +217,9 @@ impl FunctionLowerer<'_, '_> {
             else_block: absent,
         });
         self.switch_to_block(body);
-        let order = self.read_enum_field(&optional, value, 0, 0)?;
+        let order = self
+            .read_enum_field(&optional, value, 0, 0)?
+            .required("ordering payload")?;
         let tag = if matches!(op, HirBinaryOp::Lt | HirBinaryOp::Ge) {
             0
         } else {

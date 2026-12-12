@@ -26,7 +26,7 @@ use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
     program::ConstantOperand,
     program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
-    word::{AggregateMember, MAX_BANK, Opcode, Operands, ResultSlot, numeric::NumericOp},
+    word::{AggregateMember, MAX_BANK, Opcode, Operands, numeric::NumericOp},
 };
 use kagari_exec::{
     builtin_bridges::RuntimePrimitive,
@@ -39,7 +39,7 @@ use kagari_mir::{
     ids::{BlockId, ModuleSlotId},
     instruction::{
         AggregateFieldRef, CallTarget, Constant, Instruction as MirInstruction, MirValue,
-        StructFieldInit, Terminator,
+        OperationResult, StructFieldInit, Terminator,
     },
     program::ProgramFunctionRef,
 };
@@ -93,16 +93,6 @@ pub(super) fn lower<'p>(
     {
         return Err(unsupported("never-returning generated body"));
     }
-    let impossible_entry = signature.params.iter().any(Ty::is_never);
-    let cut = if impossible_entry {
-        Some(result::impossible_entry(function, cancel)?)
-    } else {
-        result::erase_uninhabited_results(function, module, links, cancel)?
-    };
-    let (function, optimization) = match &cut {
-        Some(lowered) => (lowered, Optimization::None),
-        None => (function, optimization),
-    };
     let mut fusions = Fusions::default();
     let ranges = match optimization {
         Optimization::None => None,
@@ -116,7 +106,9 @@ pub(super) fn lower<'p>(
     let release = matches!(optimization, Optimization::Reuse { fuse: true });
     let mut slots = Slots::new(function, ranges, release, cancel)?;
     for parameter in &function.params[count..] {
-        if matches!(slots.ty(slots.local(parameter.local)), SlotType::Cell(_)) {
+        if let Some(slot) = slots.local_if_materialized(parameter.local)
+            && matches!(slots.ty(slot), SlotType::Cell(_))
+        {
             return Err(unsupported("cell parameter"));
         }
     }
@@ -141,12 +133,7 @@ pub(super) fn lower<'p>(
         cancel,
         release,
     };
-    let emitted_blocks = if impossible_entry {
-        1
-    } else {
-        function.blocks.len()
-    };
-    let mut blocks = function.emission_order().take(emitted_blocks).peekable();
+    let mut blocks = function.emission_order().peekable();
     while let Some((index, block)) = blocks.next() {
         check_cancel(cancel)?;
         if fusions.skips(index) {
@@ -191,14 +178,10 @@ pub(super) fn lower<'p>(
                 )?,
             }
         }
-        // A cut at an impossible Result projection replaces that point with a trap.
-        let tail = points
-            .instruction(block.instructions.len())
-            .unwrap_or_else(|| points.terminator());
         watches.observe(
             lower.asm.position(),
             scope_at(block.instructions.len()),
-            tail,
+            points.terminator(),
             cancel,
         )?;
         let next = blocks
@@ -598,7 +581,7 @@ impl Lowering<'_, '_> {
 
     fn call(
         &mut self,
-        dst: Option<MirValue>,
+        dst: OperationResult,
         callee: &CallTarget,
         args: &[MirValue],
         span: Span,
@@ -627,17 +610,17 @@ impl Lowering<'_, '_> {
                 primitive @ (RuntimePrimitive::ValueDisplay | RuntimePrimitive::ValueDebug),
             ) => {
                 return self.format_builtin(
-                    dst,
+                    dst.value(),
                     args,
                     *primitive == RuntimePrimitive::ValueDebug,
                     span,
                 );
             }
             CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin) => {
-                return self.string_parts_join(dst, args, span);
+                return self.string_parts_join(dst.value(), args, span);
             }
             CallTarget::RuntimePrimitive(RuntimePrimitive::ValueHash) => {
-                return self.hash_value(dst, args, span);
+                return self.hash_value(dst.value(), args, span);
             }
             CallTarget::RuntimePrimitive(_) | CallTarget::RuntimeHelper(_) => {
                 return Err(self.unsupported(span, "runtime call"));
@@ -648,24 +631,6 @@ impl Lowering<'_, '_> {
             return Err(self.unsupported(span, "async call"));
         }
         let result_ty = callee.semantic.result.as_ref().expect("sealed result type");
-        let unit = *result_ty.kind() == TyKind::Builtin(BuiltinType::Unit);
-        let diverges = result_ty.is_never();
-        if diverges && dst.is_some() {
-            return Err(self.unsupported(span, "Never call result cannot have a destination"));
-        }
-        let dst = dst.map(|dst| self.slots.value(dst));
-        if dst.is_some_and(|dst| self.slots.ty(dst) != &SlotType::Value(result_ty.clone())) {
-            return Err(self.unsupported(span, "direct call result type"));
-        }
-        let result = if unit || diverges {
-            ResultSlot::Unit
-        } else {
-            let dst = dst.expect("sealed call destination");
-            match dst.bank {
-                SlotBank::Ref => ResultSlot::Ref(dst.index),
-                SlotBank::Scalar => ResultSlot::Scalar(dst.index),
-            }
-        };
         let [ref_base, scalar_base] = self.stage(
             args.iter()
                 .enumerate()
@@ -680,23 +645,18 @@ impl Lowering<'_, '_> {
             })) => Opcode::CallHelper,
             _ => Opcode::CallDirect,
         };
-        self.asm.op(
-            opcode,
+        let target = self
+            .links
+            .function_ref(target.module, target.function)
+            .index() as u32;
+        self.emit_result(dst, result_ty, opcode, span, |result| {
             Operands::CallDirect {
                 ref_base,
                 scalar_base,
                 result,
-                target: self
-                    .links
-                    .function_ref(target.module, target.function)
-                    .index() as u32,
-            },
-            span,
-        )?;
-        if unit && let Some(dst) = dst {
-            self.load(dst, &Constant::Unit, span)?;
-        }
-        Ok(())
+                target,
+            }
+        })
     }
 
     fn make_struct(

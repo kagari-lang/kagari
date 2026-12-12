@@ -2,7 +2,7 @@ use crate::{
     function::{MirFunction, MirModule, MirTy},
     instruction::{
         CallTarget, Constant, ConstructionTarget as MirConstruction, Instruction, MirValue,
-        RuntimeHelper,
+        OperationResult, RuntimeHelper,
     },
     verify::{
         Context, MirVerificationError, MirVerificationErrorKind as Error, constant_fits,
@@ -36,7 +36,8 @@ pub(super) fn verify(
         Some(MirTy::Value(ty)) => Ok(ty),
         _ => Err(invalid_type(context, "expected an ordinary MIR value")),
     };
-    let call_dst = |dst, result: &Ty| exact_call_dst(function, dst, result, context);
+    let call_dst =
+        |dst, result: &Ty| exact_result(function, dst, result, "call destination", context);
 
     let aggregate = match instruction {
         Instruction::MakeStruct { structure, .. } => Some(structure),
@@ -119,7 +120,6 @@ pub(super) fn verify(
             if nominal.arguments.len() != 1
                 || !nominal.associated_types.is_empty()
                 || function.semantic.registers.get(&value.temp.index()) != Some(future)
-                || function.semantic.registers.get(&dst.temp.index()) != nominal.arguments.first()
             {
                 return Err(invalid());
             }
@@ -142,10 +142,12 @@ pub(super) fn verify(
             }
             // Imported roles are checked in the complete program dependency closure.
             context.expect(value.ty, ValueType::HeapObject, "awaitable")?;
-            context.expect(
-                dst.ty,
-                semantic_representation(&nominal.arguments[0]),
+            exact_result(
+                function,
+                *dst,
+                &nominal.arguments[0],
                 "await output",
+                context,
             )?;
         }
         Instruction::Convert {
@@ -335,8 +337,7 @@ pub(super) fn verify(
                 for (arg, param) in args.iter().zip(&callee.params) {
                     context.expect(arg.ty, *param, "source call argument")?;
                 }
-                contracts::verify_call_dst(dst.map(|v| v.ty), callee.return_type)
-                    .map_err(contract)?;
+                context.expect(dst.representation(), callee.return_type, "call dst")?;
             }
             CallTarget::InterfaceMethod(interface_call) => {
                 let boxed = interface_call.receiver.is_none();
@@ -376,7 +377,7 @@ pub(super) fn verify(
             }
             CallTarget::RuntimePrimitive(intrinsic) => {
                 contracts::verify_intrinsic(
-                    dst.map(|v| v.ty),
+                    dst.representation(),
                     *intrinsic,
                     &args.iter().map(|v| v.ty).collect::<Vec<_>>(),
                 )
@@ -384,12 +385,12 @@ pub(super) fn verify(
             }
             CallTarget::Native(import) => {
                 contracts::verify_native_call(
-                    dst.map(|v| v.ty),
+                    dst.representation(),
                     import,
                     &args.iter().map(|v| v.ty).collect::<Vec<_>>(),
                 )
                 .map_err(contract)?;
-                if dst.is_none() && FoundationNative::for_id(&import.binding).is_some() {
+                if dst.value().is_none() && FoundationNative::for_id(&import.binding).is_some() {
                     return Err(invalid_type(
                         context,
                         "invalid foundation native call types",
@@ -419,7 +420,6 @@ pub(super) fn verify(
                 for (arg, ty) in args.iter().zip(params) {
                     context.expect(arg.ty, *ty, "closure argument")?;
                 }
-                contracts::verify_call_dst(dst.map(|v| v.ty), *return_type).map_err(contract)?;
                 let TyKind::Function { params, result } = value_ty(*value)?.kind() else {
                     return Err(invalid_type(
                         context,
@@ -828,18 +828,22 @@ pub(super) fn expect_value(
     Ok(())
 }
 
-fn exact_call_dst(
+fn exact_result(
     function: &MirFunction,
-    dst: Option<MirValue>,
+    dst: OperationResult,
     result: &Ty,
+    reason: &'static str,
     context: Context<'_>,
 ) -> Result<(), MirVerificationError> {
-    contracts::verify_call_dst(dst.map(|v| v.ty), semantic_representation(result))
-        .map_err(|cause| context.error(Error::Contract(cause)))?;
-    if let Some(dst) = dst {
-        expect_value(function, dst, result, "call destination", context)?;
+    if let Some(value) = dst.value() {
+        expect_value(function, value, result, reason, context)
+    } else {
+        context.expect(
+            dst.representation(),
+            semantic_representation(result),
+            reason,
+        )
     }
-    Ok(())
 }
 
 pub(super) fn invalid_type(context: Context<'_>, reason: &'static str) -> MirVerificationError {

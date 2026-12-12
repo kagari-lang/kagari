@@ -499,14 +499,12 @@ impl Adapter {
                 Some((NativeInvoker::Generic(Arc::new(prepared)), encoding))
             }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
-                Some((
-                    NativeInvoker::Array(operation.prepare(
-                        &import.signature.params,
-                        provider_result,
-                        &import.callables,
-                    )?),
-                    ResultEncoding::Direct,
-                ))
+                let (prepared, encoding) = operation.prepare(
+                    &import.signature.params,
+                    provider_result,
+                    &import.callables,
+                )?;
+                Some((NativeInvoker::Array(prepared), encoding))
             }
             Self::Task(operation)
                 if !has_host_policy

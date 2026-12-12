@@ -1,4 +1,4 @@
-use super::source::{function_index, mir, replace};
+use super::source::{function_index, mir, mir_with_level, replace};
 use crate::{
     bytecode::compact_emit::{emit, emit_with_level},
     source::{
@@ -8,10 +8,10 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::{CompactFunction, CompactProgram, Origin},
+    program::{CompactFunction, CompactProgram, Origin, SlotBank},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
-    word::{DecodedInstruction, Opcode, Operands, encode},
+    word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
@@ -63,12 +63,48 @@ fn impossible_and_empty_entries_start_at_their_real_terminators() {
         let program = emit_with_level(&mir, level, &cancel).unwrap();
         let id = function_id(&program, "impossible");
         let body = &program.functions[id.index()];
+        let i32_ty = Ty::builtin(BuiltinType::I32);
         assert_eq!(
             body.signature.params,
-            [BuiltinType::Never, BuiltinType::I32].map(Ty::builtin)
+            [
+                Ty::builtin(BuiltinType::Never),
+                i32_ty.clone(),
+                Ty::array(Box::new(i32_ty))
+            ]
         );
-        assert_eq!(body.param_counts(), (0, 1));
+        assert_eq!(body.param_counts(), (1, 1));
+        assert_eq!((body.refs.len(), body.scalars.len()), (1, 1));
+        assert_eq!(body.debug.locals.len(), 2);
+        for (name, bank) in [("other", SlotBank::Scalar), ("items", SlotBank::Ref)] {
+            let watch = body
+                .debug
+                .locals
+                .iter()
+                .find(|local| local.name == name)
+                .unwrap();
+            assert_eq!((watch.bank, watch.slot, watch.pcs.clone()), (bank, 0, 0..1));
+        }
         let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
+        let project = function_id(verified.program(), "project");
+        let code = verified.instructions(project).unwrap();
+        let call = instruction(code, Opcode::CallDirect);
+        let trap = instruction(code, Opcode::Trap);
+        assert_eq!(call.next_pc, trap.start_pc);
+        let origin = verified
+            .function(project)
+            .unwrap()
+            .debug
+            .origins
+            .iter()
+            .find(|origin| origin.pc as usize == trap.start_pc)
+            .unwrap();
+        let Origin::Source { span, .. } = &origin.origin else {
+            panic!("projection must retain its source origin");
+        };
+        assert_eq!(
+            &source[span.start as usize..span.end as usize],
+            "observe(value, divisor).item"
+        );
         let empty = function_id(verified.program(), "empty");
         for (id, opcode) in [(id, Opcode::Trap), (empty, Opcode::ReturnUnit)] {
             let body = verified.function(id).unwrap();
@@ -94,20 +130,68 @@ fn impossible_and_empty_entries_start_at_their_real_terminators() {
     }
 }
 
+#[test]
+fn diverging_calls_preserve_slot_reuse_and_fusion_even_after_pruning() {
+    let source = include_str!("../../../../tests/fixtures/compact-never.kgr");
+    let cancel = CancellationToken::default();
+    let admit = |input: &VerifiedMirProgram, level| {
+        let product = emit_with_level(input, level, &cancel).unwrap();
+        VerifiedCompactProgram::new(product, &cancel).unwrap()
+    };
+    let input = mir_with_level(source, OptLevel::None);
+    let fresh = admit(&input, OptLevel::None);
+    let reused = admit(&input, OptLevel::Debug);
+    let optimized = admit(&mir(source), OptLevel::Release);
+    for (name, survives) in [("cold", true), ("short_circuit", false)] {
+        let id = function_id(fresh.program(), name);
+        let code = fresh.instructions(id).unwrap();
+        let call = instruction(code, Opcode::CallDirect);
+        assert!(matches!(
+            call.operands,
+            Operands::CallDirect {
+                result: ResultSlot::Unit,
+                ..
+            }
+        ));
+        assert!(
+            code.iter()
+                .any(|op| op.start_pc == call.next_pc && op.opcode == Opcode::Trap)
+        );
+        assert!(
+            reused.function(id).unwrap().scalars.len() < fresh.function(id).unwrap().scalars.len()
+        );
+
+        let id = function_id(optimized.program(), name);
+        let code = optimized.instructions(id).unwrap();
+        assert_eq!(
+            code.iter().any(|op| op.opcode == Opcode::CallDirect),
+            survives
+        );
+        assert!(matches!(
+            instruction(code, Opcode::RemI32Imm).operands,
+            Operands::AluImm { imm: 97, .. }
+        ));
+    }
+}
+
 fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
     let file = Arc::new(SourceFile::new("compact-result.kgr", RESULT));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
-    // Keep the authored protocol and helpers; unrelated foundation modules
-    // require executable bridge instances outside the compact subset.
+    // Compile the authored Result protocol with the imports of core::ops, including
+    // core::option's Default dependency. Other providers require Native evidence.
+    let modules = [
+        "result", "convert", "ops", "cmp", "iter", "option", "default",
+    ];
     let sources = sources
         .project_modules(
             |file| {
                 let module = file.module_identity();
-                (file.id() == root
-                    || module.package().as_str() == "kagari-core"
-                        && matches!(module.segment(0), Some("result" | "ops" | "convert")))
-                .then(|| module.clone())
+                let dependency = module.package().as_str() == "kagari-core"
+                    && module
+                        .segment(0)
+                        .is_some_and(|name| modules.contains(&name));
+                (file.id() == root || dependency).then(|| module.clone())
             },
             sources.packages().clone(),
             cancel,
@@ -125,18 +209,49 @@ fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
 fn authored_result_protocol_roundtrips_compact() {
     let cancel = CancellationToken::default();
     let mir = authored_mir(&cancel);
-    let impossible = mir
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let never = Ty::builtin(BuiltinType::Never);
+    let residual = result(never.clone(), i32_ty.clone());
+    let forward = mir
         .modules()
         .iter()
         .flat_map(|module| &module.functions)
         .find(|body| body.instance.declaration.name() == Some("from_residual"))
         .unwrap();
-    assert!(impossible.blocks.iter().flat_map(|block| &block.instructions).any(|op| {
-        matches!(op, Instruction::ReadEnumPayload {dst, enumeration, variant: 0, ..}
-            if enumeration.declaration == result_declaration() && impossible.semantic.registers[&dst.temp.index()].is_never())
+    assert_eq!(forward.semantic.params[&0], residual);
+    // Result<!, i32> is inhabited. The Ok edge ends at its own trap before
+    // projecting the impossible value, even without any optimization.
+    let ok = forward
+        .blocks
+        .iter()
+        .find_map(|block| {
+            let Instruction::TestEnumVariant {
+                dst,
+                enumeration,
+                variant: 0,
+                ..
+            } = block.instructions.last()?
+            else {
+                return None;
+            };
+            let Terminator::Branch {
+                cond, then_block, ..
+            } = block.terminator.as_ref()?
+            else {
+                return None;
+            };
+            (cond == dst
+                && enumeration.declaration == result_declaration()
+                && enumeration.arguments == [never.clone(), i32_ty.clone()])
+            .then(|| &forward.blocks[then_block.index()])
+        })
+        .expect("Ok branch of the concrete residual");
+    assert!(ok.instructions.is_empty());
+    assert!(matches!(ok.terminator, Some(Terminator::Unreachable)));
+    assert!(forward.blocks.iter().flat_map(|block| &block.instructions).any(|op| {
+        matches!(op, Instruction::ReadEnumPayload { dst, enumeration, variant: 1, .. }
+            if enumeration.declaration == result_declaration() && forward.semantic.registers[&dst.temp.index()] == i32_ty)
     }));
-    let i32_ty = Ty::builtin(BuiltinType::I32);
-    let residual = result(Ty::builtin(BuiltinType::Never), i32_ty.clone());
     let regular = result(i32_ty.clone(), i32_ty.clone());
     for level in [OptLevel::None, OptLevel::Release] {
         let emitted = emit_with_level(&mir, level, &cancel).unwrap();

@@ -1,7 +1,7 @@
 use kagari_exec::builtin_bridges::RuntimePrimitive;
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},
-    instruction::{CallTarget, Constant, Instruction, MirValue},
+    instruction::{CallTarget, Constant, Instruction, MirValue, OperationResult},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -55,7 +55,7 @@ pub(super) fn pattern(instructions: &[Instruction]) -> Option<(Concat<'_>, MirVa
             constant: Constant::Str(text),
         },
         Instruction::Call {
-            dst: Some(dst),
+            dst: OperationResult::Value(dst),
             callee: CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin),
             args,
         },

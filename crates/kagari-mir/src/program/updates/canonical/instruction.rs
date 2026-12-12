@@ -2,7 +2,9 @@
 use crate::instruction::ConstructionTarget;
 use crate::{
     ids::{InstanceId, LocalId, ModuleSlotId},
-    instruction::{Constant, Instruction, MirValue, StructFieldInitBuffer, ValueBuffer},
+    instruction::{
+        Constant, Instruction, MirValue, OperationResult, StructFieldInitBuffer, ValueBuffer,
+    },
     program::updates::canonical::operands::{AggregateFieldRefRecord, CallTargetRecord},
 };
 use kagari_base::{
@@ -27,7 +29,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub(super) enum InstructionRecord {
     Await {
-        dst: MirValue,
+        dst: OperationResult,
         value: MirValue,
         future: WireType,
     },
@@ -79,7 +81,7 @@ pub(super) enum InstructionRecord {
         rhs: MirValue,
     },
     Call {
-        dst: Option<MirValue>,
+        dst: OperationResult,
         callee: CallTargetRecord,
         args: ValueBuffer,
     },

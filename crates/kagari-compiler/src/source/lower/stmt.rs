@@ -2,7 +2,11 @@ use crate::source::elaborate::model::CheckedStmtKind;
 use crate::source::{
     lower::{
         MirLoweringError,
-        state::{FunctionLowerer, LoopScope},
+        completion::{
+            Completion::{Diverged, Normal},
+            Lowered,
+        },
+        state::{FunctionLowerer, LoopExit, LoopScope},
     },
     types,
 };
@@ -15,41 +19,43 @@ use kagari_hir::hir::{
     expr::Condition,
     ids::{BlockId, ExprId, PatternId, StmtId},
 };
-use kagari_mir::instruction::{MirValue, Terminator};
+use kagari_mir::{
+    ids::BlockId as MirBlockId,
+    instruction::{MirValue, Terminator},
+};
 use kagari_sema::typeck::table::ResolvedIteration;
 
 impl FunctionLowerer<'_, '_> {
-    pub(crate) fn lower_block(
-        &mut self,
-        block_id: BlockId,
-    ) -> Result<Option<MirValue>, MirLoweringError> {
+    pub(super) fn lower_block(&mut self, block_id: BlockId) -> Lowered<Option<MirValue>> {
         let previous_scope = self.current_scope;
         let result = self.lower_block_inner(block_id);
         self.current_scope = previous_scope;
         result
     }
 
-    fn lower_block_inner(
-        &mut self,
-        block_id: BlockId,
-    ) -> Result<Option<MirValue>, MirLoweringError> {
+    fn lower_block_inner(&mut self, block_id: BlockId) -> Lowered<Option<MirValue>> {
         self.planner.check()?;
         let block = self.source_body().blocks[&block_id].clone();
         for stmt in &block.statements {
             if self.current_block_terminated() {
-                return Ok(None);
+                return Ok(Diverged);
             }
             self.lower_stmt(*stmt)?;
         }
 
         if self.current_block_terminated() {
-            return Ok(None);
+            return Ok(Diverged);
         }
         if let Some(expr) = block.tail {
             let span = self.expression_span(expr);
-            self.with_debug_span(span, |this| this.lower_expr(expr).map(Some))
+            Ok(
+                match self.with_debug_span(span, |this| this.lower_expr(expr))? {
+                    Normal(value) => Normal(Some(value)),
+                    Diverged => Diverged,
+                },
+            )
         } else {
-            Ok(None)
+            Ok(Normal(None))
         }
     }
 
@@ -68,10 +74,9 @@ impl FunctionLowerer<'_, '_> {
                 initializer,
                 else_block,
             } => {
-                let src = self.lower_expr(initializer)?;
-                if self.current_block_terminated() {
+                let Normal(src) = self.lower_expr(initializer)? else {
                     return Ok(());
-                }
+                };
                 let ty = self
                     .source_body()
                     .result(initializer)
@@ -80,7 +85,7 @@ impl FunctionLowerer<'_, '_> {
                     .clone();
                 let mut bindings = Vec::new();
                 let failure = else_block.map(|block| (block, self.new_block()));
-                self.lower_pattern_decision(
+                let success_path = self.lower_pattern_decision(
                     pattern,
                     src,
                     &ty,
@@ -90,22 +95,23 @@ impl FunctionLowerer<'_, '_> {
                 if let Some((block, dst)) = failure {
                     let success = self.current_block;
                     self.switch_to_block(dst);
-                    self.lower_block(block)?;
-                    if !self.current_block_terminated() {
+                    if let Normal(_) = self.lower_block(block)? {
                         return Err(MirLoweringError::MissingBinding("binding else completed"));
                     }
                     self.switch_to_block(success);
                 }
-                self.publish_declaration_bindings(pattern, bindings)
+                match success_path {
+                    Normal(()) => self.publish_declaration_bindings(pattern, bindings),
+                    Diverged => Ok(()),
+                }
             }
             CheckedStmtKind::Assign { target, value, op } => {
-                let Some(location) = self.prepare_place(target)? else {
+                let Normal(location) = self.prepare_place(target)? else {
                     return Ok(());
                 };
-                let src = self.lower_expr(value)?;
-                if self.current_block_terminated() {
+                let Normal(src) = self.lower_expr(value)? else {
                     return Ok(());
-                }
+                };
                 let numeric = match (
                     op,
                     (self
@@ -125,7 +131,7 @@ impl FunctionLowerer<'_, '_> {
                 Ok(())
             }
             CheckedStmtKind::EvaluatePlace(target) => {
-                if self.prepare_place(target)?.is_some() {
+                if let Normal(_) = self.prepare_place(target)? {
                     return Err(MirLoweringError::MissingBinding(
                         "terminating target completed",
                     ));
@@ -133,10 +139,9 @@ impl FunctionLowerer<'_, '_> {
                 Ok(())
             }
             CheckedStmtKind::EvaluateAssignment { target, value } => {
-                if self.prepare_place(target)?.is_some() {
-                    self.lower_expr(value)?;
-                }
-                if !self.current_block_terminated() {
+                if let Normal(_) = self.prepare_place(target)?
+                    && let Normal(_) = self.lower_expr(value)?
+                {
                     return Err(MirLoweringError::MissingBinding(
                         "terminating assignment completed",
                     ));
@@ -145,11 +150,11 @@ impl FunctionLowerer<'_, '_> {
             }
             CheckedStmtKind::Return(expr) => {
                 let value = match expr {
-                    Some(expr) => Some(self.lower_expr(expr)?),
-                    None => Some(self.lower_unit()),
+                    Some(expr) => self.lower_expr(expr)?,
+                    None => Normal(self.lower_unit()),
                 };
-                if !self.current_block_terminated() {
-                    self.set_terminator(Terminator::Return(value));
+                if let Normal(value) = value {
+                    self.set_terminator(Terminator::Return(Some(value)));
                 }
                 Ok(())
             }
@@ -167,34 +172,33 @@ impl FunctionLowerer<'_, '_> {
                 body,
                 iteration,
             } => self.lower_protocol_for(pattern, iterable, body, *iteration),
-            CheckedStmtKind::Break => {
+            CheckedStmtKind::Break | CheckedStmtKind::BreakValue(_) => {
                 let scope = self
                     .loops
-                    .last()
-                    .copied()
+                    .last_mut()
                     .ok_or(MirLoweringError::InvalidLoopControl)?;
-                if let Some(dst) = scope.break_value {
-                    let value = self.lower_unit();
-                    self.jump_with_arguments(scope.break_block, &[(dst, value)]);
-                } else {
-                    self.set_terminator(Terminator::Jump(scope.break_block));
+                let target = scope.break_block;
+                match &mut scope.exit {
+                    LoopExit::Value => {
+                        let value = match stmt.kind {
+                            CheckedStmtKind::BreakValue(expr) => {
+                                let Normal(value) = self.lower_expr(expr)? else {
+                                    return Ok(());
+                                };
+                                value
+                            }
+                            _ => self.lower_unit(),
+                        };
+                        self.jump_with_value(target, value)?;
+                    }
+                    LoopExit::Statement { reachable } => {
+                        if matches!(stmt.kind, CheckedStmtKind::BreakValue(_)) {
+                            return Err(MirLoweringError::InvalidLoopControl);
+                        }
+                        *reachable = true;
+                        self.set_terminator(Terminator::Jump(target));
+                    }
                 }
-                Ok(())
-            }
-            CheckedStmtKind::BreakValue(expr) => {
-                let scope = self
-                    .loops
-                    .last()
-                    .copied()
-                    .ok_or(MirLoweringError::InvalidLoopControl)?;
-                let value = self.lower_expr(expr)?;
-                if self.current_block_terminated() {
-                    return Ok(());
-                }
-                let dst = scope
-                    .break_value
-                    .ok_or(MirLoweringError::InvalidLoopControl)?;
-                self.jump_with_arguments(scope.break_block, &[(dst, value)]);
                 Ok(())
             }
             CheckedStmtKind::Continue => {
@@ -212,48 +216,26 @@ impl FunctionLowerer<'_, '_> {
     fn lower_while(&mut self, condition: Condition, body: BlockId) -> Result<(), MirLoweringError> {
         let cond_block = self.new_block();
 
-        self.ensure_jump(cond_block);
+        self.set_terminator(Terminator::Jump(cond_block));
 
         self.switch_to_block(cond_block);
-        let cond = self.lower_expr(condition.value())?;
-        if self.current_block_terminated() {
+        let Normal(cond) = self.lower_expr(condition.value())? else {
             return Ok(());
-        }
+        };
         let body_block = self.new_block();
         let exit_block = self.new_block();
-        let mut bindings = Vec::new();
-        match condition {
-            Condition::Expr(_) => self.set_terminator(Terminator::Branch {
-                cond,
-                then_block: body_block,
-                else_block: exit_block,
-            }),
-            Condition::Binding {
-                pattern,
-                initializer,
-            } => {
-                let ty = self
-                    .expression_type(initializer)
-                    .ok_or(MirLoweringError::MissingExprType(initializer))?;
-                self.lower_pattern_decision(pattern, cond, &ty, Some(exit_block), &mut bindings)?;
-                self.set_terminator(Terminator::Jump(body_block));
-            }
-        }
-
-        self.loops.push(LoopScope {
-            break_block: exit_block,
-            continue_block: cond_block,
-            break_value: None,
-        });
-        self.switch_to_block(body_block);
         let outer_scope = self.current_scope;
-        self.publish_pattern_bindings(bindings)?;
-        let _ = self.lower_block(body)?;
-        self.ensure_jump(cond_block);
-        self.loops.pop();
-
+        if let Normal(()) = self.enter_condition(condition, cond, body_block, exit_block)? {
+            self.lower_loop_body(
+                body,
+                cond_block,
+                exit_block,
+                LoopExit::Statement { reachable: true },
+            )?;
+        } else {
+            self.switch_to_block(exit_block);
+        }
         self.current_scope = outer_scope;
-        self.switch_to_block(exit_block);
         Ok(())
     }
 
@@ -261,24 +243,44 @@ impl FunctionLowerer<'_, '_> {
         let body_block = self.new_block();
         let exit_block = self.new_block();
 
-        self.ensure_jump(body_block);
-
-        self.loops.push(LoopScope {
-            break_block: exit_block,
-            continue_block: body_block,
-            break_value: None,
-        });
+        self.set_terminator(Terminator::Jump(body_block));
         self.switch_to_block(body_block);
-        let _ = self.lower_block(body)?;
-        self.ensure_jump(body_block);
-        self.loops.pop();
-
-        self.switch_to_join(exit_block);
+        self.lower_loop_body(
+            body,
+            body_block,
+            exit_block,
+            LoopExit::Statement { reachable: false },
+        )?;
         Ok(())
     }
-}
 
-impl FunctionLowerer<'_, '_> {
+    /// Conditional loops have an exit edge already. An unconditional loop
+    /// acquires one only when lowering reaches a break in its own scope.
+    pub(super) fn lower_loop_body(
+        &mut self,
+        body: BlockId,
+        continue_block: MirBlockId,
+        break_block: MirBlockId,
+        exit: LoopExit,
+    ) -> Result<(), MirLoweringError> {
+        self.loops.push(LoopScope {
+            break_block,
+            continue_block,
+            exit,
+        });
+        if let Normal(_) = self.lower_block(body)? {
+            self.set_terminator(Terminator::Jump(continue_block));
+        }
+        let scope = self.loops.pop().expect("active loop");
+        if let LoopExit::Statement { reachable } = scope.exit {
+            self.switch_to_block(break_block);
+            if !reachable {
+                self.set_terminator(Terminator::Unreachable);
+            }
+        }
+        Ok(())
+    }
+
     fn lower_protocol_for(
         &mut self,
         pattern: PatternId,
@@ -289,27 +291,34 @@ impl FunctionLowerer<'_, '_> {
         let receiver = self
             .expression_type(iterable)
             .ok_or(MirLoweringError::MissingExprType(iterable))?;
-        let source = self.lower_expr(iterable)?;
-        if self.current_block_terminated() {
+        let Normal(source) = self.lower_expr(iterable)? else {
             return Ok(());
-        }
-        let iterator = self.lower_applied_operator(
+        };
+        let Normal(iterator) = self.lower_applied_operator(
             fact.into_interface,
             receiver,
             &self.protocol_method(Protocol::Iterable, 0)?,
             &[source],
-        )?;
+        )?
+        else {
+            return Ok(());
+        };
         let next_block = self.new_block();
         let body_block = self.new_block();
         let exit = self.new_block();
-        self.ensure_jump(next_block);
+        self.set_terminator(Terminator::Jump(next_block));
         self.switch_to_block(next_block);
-        let value = self.lower_applied_operator(
+        let Normal(value) = self.lower_applied_operator(
             fact.next_interface,
             fact.iterator,
             &self.protocol_method(Protocol::Iterator, 0)?,
             &[iterator],
-        )?;
+        )?
+        else {
+            return Err(MirLoweringError::MissingBinding(
+                "Iterator::next must produce Option",
+            ));
+        };
         let option = self
             .planner
             .catalog
@@ -327,19 +336,23 @@ impl FunctionLowerer<'_, '_> {
             else_block: exit,
         });
         self.switch_to_block(body_block);
-        let item = self.read_enum_field(&optional, value, 0, 0)?;
         let mut bindings = Vec::new();
-        self.lower_pattern_decision(pattern, item, &fact.item, Some(exit), &mut bindings)?;
-        self.publish_pattern_bindings(bindings)?;
-        self.loops.push(LoopScope {
-            break_block: exit,
-            continue_block: next_block,
-            break_value: None,
-        });
-        let _ = self.lower_block(body)?;
-        self.ensure_jump(next_block);
-        self.loops.pop();
-        self.switch_to_block(exit);
+        let outer_scope = self.current_scope;
+        if let Normal(item) = self.read_enum_field(&optional, value, 0, 0)?
+            && let Normal(()) =
+                self.lower_pattern_decision(pattern, item, &fact.item, Some(exit), &mut bindings)?
+        {
+            self.publish_pattern_bindings(bindings)?;
+            self.lower_loop_body(
+                body,
+                next_block,
+                exit,
+                LoopExit::Statement { reachable: true },
+            )?;
+        } else {
+            self.switch_to_block(exit);
+        }
+        self.current_scope = outer_scope;
         Ok(())
     }
 }

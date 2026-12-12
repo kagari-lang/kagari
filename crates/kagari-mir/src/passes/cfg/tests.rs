@@ -3,7 +3,9 @@ use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{CallTarget, Constant, Instruction as I, MirValue, Terminator as T},
+    instruction::{
+        CallTarget, Constant, Instruction as I, MirValue, OperationResult, Terminator as T,
+    },
     passes::{Work, compaction, dead},
     verify::{VerifiedMirModule, verify_mir},
 };
@@ -296,7 +298,7 @@ fn a_dead_evidence_predecessor_keeps_its_unthreaded_edge() {
         callables: vec![],
     };
     let call = I::Call {
-        dst: None,
+        dst: OperationResult::DiscardUnit,
         callee: CallTarget::Native(Box::new(import.clone())),
         args: Default::default(),
     };

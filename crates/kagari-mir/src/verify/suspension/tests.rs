@@ -2,7 +2,7 @@ use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{Instruction as I, MirValue, Terminator},
+    instruction::{Instruction as I, MirValue, OperationResult, Terminator},
     verify::{Context, verify_function},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
@@ -79,7 +79,7 @@ fn only_the_edge_source_is_live_before_await() {
                 future: future.clone(),
             },
             I::Await {
-                dst: value(3),
+                dst: OperationResult::Value(value(3)),
                 value: value(2),
                 future,
             },

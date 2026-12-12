@@ -86,7 +86,10 @@ fn interpolation_steps(program: &VerifiedMirProgram) -> Vec<String> {
             Instruction::Call { args, dst, .. } => {
                 let (name, value) = pending_read.take().expect("one read per formatting call");
                 assert_eq!(args.as_slice(), &[value]);
-                assert_eq!(dst.expect("formatted String result").ty, ValueType::Str);
+                assert_eq!(
+                    dst.value().expect("formatted String result").ty,
+                    ValueType::Str
+                );
                 steps.push(format!("format {name}"));
             }
             _ => {}

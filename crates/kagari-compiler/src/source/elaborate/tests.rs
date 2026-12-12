@@ -289,7 +289,7 @@ fn main() -> i32 {
             let [(caller, dst, target, args)] = emitted.as_slice() else {
                 panic!("expected one emitted call for {spelling}: {emitted:?}");
             };
-            assert_eq!(dst.unwrap().ty, ValueType::I32);
+            assert_eq!(dst.value().unwrap().ty, ValueType::I32);
             assert_eq!(call.signature.return_type, Ty::builtin(BuiltinType::I32));
             assert_eq!(args.len(), call.signature.params.len());
             let operand_spellings = call

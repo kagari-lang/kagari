@@ -369,9 +369,9 @@ fn assert_relay_order(caller: &MirModule, baseline: &HostFieldRef, hp: &HostFiel
                 } => {
                     let name = caller.functions[id.index()].name.as_str();
                     match name {
-                        "select_target" => captured_array = *dst,
-                        "index" => index = *dst,
-                        "delta" => value = *dst,
+                        "select_target" => captured_array = dst.value(),
+                        "index" => index = dst.value(),
+                        "delta" => value = dst.value(),
                         other => panic!("unexpected relay call: {other}"),
                     }
                     steps.push(name);

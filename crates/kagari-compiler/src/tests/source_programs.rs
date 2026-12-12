@@ -611,14 +611,25 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
     let root = program.root().clone();
     let raw = program.into_unverified();
     let mut schema = raw.clone();
-    schema
+    let [field] = schema
         .modules
         .iter_mut()
         .find(|module| module.identity.path_eq(&["shared"]))
         .unwrap()
-        .structures[0]
-        .fields[0]
-        .mutable = false;
+        .structures
+        .iter_mut()
+        .find(|layout| {
+            layout.declaration.module().path_eq(&["shared"])
+                && layout.declaration.name() == Some("Data")
+        })
+        .unwrap()
+        .fields
+        .as_mut_slice()
+    else {
+        panic!("shared::Data must have one field")
+    };
+    assert!(field.mutable);
+    field.mutable = false;
     assert!(matches!(
         verify_program(schema, &Default::default())
             .unwrap_err()

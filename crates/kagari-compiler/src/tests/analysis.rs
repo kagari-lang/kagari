@@ -6,7 +6,7 @@ use kagari_mir::{
     analysis::SafepointKind,
     function::{MirModule, MirTemp},
     ids::{BlockId, LocalId, TempId},
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{Constant, Instruction, MirValue, OperationResult, Terminator},
     verify::{MirVerificationErrorKind, VerifiedMirModule},
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -45,7 +45,7 @@ fn call_operands_and_visible_heap_locals_are_roots_before_the_result_exists() {
             let point = facts.instruction(index).unwrap();
             match instruction {
                 Instruction::Call {
-                    dst: Some(dst),
+                    dst: OperationResult::Value(dst),
                     args,
                     ..
                 } => {

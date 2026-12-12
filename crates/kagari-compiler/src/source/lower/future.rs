@@ -1,5 +1,12 @@
 //! Async callables lower to an ordinary cold factory and a private resume body.
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
+use crate::source::lower::{
+    MirLoweringError,
+    completion::{
+        Completion::{Diverged, Normal},
+        Lowered,
+    },
+    state::FunctionLowerer,
+};
 
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::{
@@ -20,10 +27,7 @@ impl FunctionLowerer<'_, '_> {
         let function = self
             .planner
             .enqueue_resume(&self.instance, self.function.debug.source_span)?;
-        let mut arguments = ValueBuffer::new();
-        for parameter in self.function.params.clone() {
-            arguments.push(self.load_local(parameter.local)?);
-        }
+        let arguments = self.load_parameters()?;
         let future = self
             .function
             .semantic
@@ -51,24 +55,18 @@ impl FunctionLowerer<'_, '_> {
         dst
     }
 
-    pub(super) fn lower_await(
-        &mut self,
-        site: ExprId,
-        operand: ExprId,
-    ) -> Result<MirValue, MirLoweringError> {
+    pub(super) fn lower_await(&mut self, site: ExprId, operand: ExprId) -> Lowered {
         if !self.instance.is_future_body() {
             return Err(MirLoweringError::MissingBinding("await resume body"));
         }
-        let value = self.lower_expr(operand)?;
-        if self.current_block_terminated() {
-            return Ok(value);
-        }
+        let Normal(value) = self.lower_expr(operand)? else {
+            return Ok(Diverged);
+        };
         let ty = self
             .expression_type(operand)
             .ok_or(MirLoweringError::MissingExprType(operand))?;
         let future = self.semantic_type(&ty)?;
-        let dst = self.alloc_temp(self.expr_semantic_type(site)?);
-        self.emit(Instruction::Await { dst, value, future });
-        Ok(dst)
+        let result = self.expr_semantic_type(site)?;
+        Ok(self.emit_operation(result, |dst| Instruction::Await { dst, value, future }))
     }
 }

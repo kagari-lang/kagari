@@ -4,8 +4,8 @@ use crate::{
     function::{BasicBlock, MirFunction, MirModule, MirTemp},
     ids::{BlockId, InstanceId, TempId},
     instruction::{
-        AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, StructFieldInit,
-        Terminator,
+        AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, OperationResult,
+        StructFieldInit, Terminator,
     },
     verify::{MirVerificationErrorKind, verify_mir},
 };
@@ -424,7 +424,7 @@ fn array_forwarding_restarts_after_an_alias_write_host_field_access_or_call() {
             },
             get(14, 2),
             I::Call {
-                dst: None,
+                dst: OperationResult::DiscardUnit,
                 callee: CallTarget::Function(InstanceId::new(0)),
                 args: Default::default(),
             },
@@ -624,7 +624,7 @@ fn keeps_enum_variant_traps_and_construction_before_a_call_barrier() {
 
     let mut crossing = enum_match_module();
     let call = I::Call {
-        dst: Some(int(6)),
+        dst: OperationResult::Value(int(6)),
         callee: CallTarget::Function(InstanceId::new(0)),
         args: Default::default(),
     };

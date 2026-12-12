@@ -1,37 +1,33 @@
 use crate::source::elaborate::model::{HostField, IndexRead};
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
+use crate::source::lower::{
+    MirLoweringError,
+    completion::{
+        Completion::{Diverged, Normal},
+        Lowered,
+    },
+    state::FunctionLowerer,
+};
 use kagari_base::identity::definition::DefinitionId;
 
 use kagari_hir::hir::ids::ExprId;
-use kagari_mir::instruction::{Instruction, MirValue, StructFieldInit};
+use kagari_mir::instruction::{Instruction, StructFieldInit};
 use kagari_sema::types::TyExt;
 use kagari_types::ty::TyKind;
 use smallvec::SmallVec;
-use std::ops::ControlFlow;
 
 impl FunctionLowerer<'_, '_> {
-    pub(super) fn lower_tuple(
-        &mut self,
-        expr_id: ExprId,
-        elements: Vec<ExprId>,
-    ) -> Result<MirValue, MirLoweringError> {
-        let elements = match self.lower_values(&elements)? {
-            ControlFlow::Continue(elements) => elements,
-            ControlFlow::Break(value) => return Ok(value),
+    pub(super) fn lower_tuple(&mut self, expr_id: ExprId, elements: Vec<ExprId>) -> Lowered {
+        let Normal(elements) = self.lower_values(&elements)? else {
+            return Ok(Diverged);
         };
         let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeTuple { dst, elements });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
-    pub(super) fn lower_array(
-        &mut self,
-        expr_id: ExprId,
-        elements: Vec<ExprId>,
-    ) -> Result<MirValue, MirLoweringError> {
-        let elements = match self.lower_values(&elements)? {
-            ControlFlow::Continue(elements) => elements,
-            ControlFlow::Break(value) => return Ok(value),
+    pub(super) fn lower_array(&mut self, expr_id: ExprId, elements: Vec<ExprId>) -> Lowered {
+        let Normal(elements) = self.lower_values(&elements)? else {
+            return Ok(Diverged);
         };
         let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
         self.emit(Instruction::MakeArray {
@@ -39,7 +35,7 @@ impl FunctionLowerer<'_, '_> {
             element: self.array_element_type(expr_id)?,
             elements,
         });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
     pub(super) fn lower_range(
@@ -48,13 +44,12 @@ impl FunctionLowerer<'_, '_> {
         start: Option<ExprId>,
         end: Option<ExprId>,
         _inclusive: bool,
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         let mut values = Vec::new();
         for expr in start.iter().chain(&end) {
-            let value = self.lower_expr(*expr)?;
-            if self.current_block_terminated() {
-                return Ok(value);
-            }
+            let Normal(value) = self.lower_expr(*expr)? else {
+                return Ok(Diverged);
+            };
             values.push(value);
         }
         let ty = self.expr_semantic_type(expr_id)?;
@@ -68,7 +63,7 @@ impl FunctionLowerer<'_, '_> {
             end: last,
             ty,
         });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
     pub(super) fn lower_struct_init(
@@ -78,13 +73,12 @@ impl FunctionLowerer<'_, '_> {
         fields: Vec<(DefinitionId, ExprId)>,
         base: Option<ExprId>,
         base_fields: Vec<DefinitionId>,
-    ) -> Result<MirValue, MirLoweringError> {
+    ) -> Lowered {
         let mut lowered_fields = SmallVec::new();
         for (target, expression) in fields {
-            let value = self.lower_expr(expression)?;
-            if self.current_block_terminated() {
-                return Ok(value);
-            }
+            let Normal(value) = self.lower_expr(expression)? else {
+                return Ok(Diverged);
+            };
             lowered_fields.push(StructFieldInit {
                 slot: self
                     .planner
@@ -96,10 +90,9 @@ impl FunctionLowerer<'_, '_> {
             });
         }
         if let Some(base_id) = base {
-            let base = self.lower_expr(base_id)?;
-            if self.current_block_terminated() {
-                return Ok(base);
-            }
+            let Normal(base) = self.lower_expr(base_id)? else {
+                return Ok(Diverged);
+            };
             let receiver = self
                 .expression_type(base_id)
                 .ok_or(MirLoweringError::MissingExprType(base_id))?;
@@ -134,7 +127,11 @@ impl FunctionLowerer<'_, '_> {
                             "checked struct update field",
                         ))?;
                 let ty = signature.ty.substitute(&substitution);
-                let value = self.alloc_temp(self.semantic_type(&ty)?);
+                let ty = self.semantic_type(&ty)?;
+                if ty.is_never() {
+                    return Ok(self.diverge());
+                }
+                let value = self.alloc_temp(ty);
                 let slot = field.slot;
                 self.emit(Instruction::ReadAggregateField {
                     dst: value,
@@ -150,18 +147,17 @@ impl FunctionLowerer<'_, '_> {
             structure: self.expr_nominal_instance(expr_id)?,
             fields: lowered_fields,
         });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
     pub(super) fn lower_host_field_read(
         &mut self,
         expr_id: ExprId,
         checked: HostField<ExprId>,
-    ) -> Result<MirValue, MirLoweringError> {
-        let receiver = self.lower_expr(checked.receiver)?;
-        if self.current_block_terminated() {
-            return Ok(receiver);
-        }
+    ) -> Lowered {
+        let Normal(receiver) = self.lower_expr(checked.receiver)? else {
+            return Ok(Diverged);
+        };
         let ty = self.expr_semantic_type(expr_id)?;
         self.planner.verify_host_field(&checked.field, &ty, false)?;
         let dst = self.alloc_temp(ty);
@@ -170,7 +166,7 @@ impl FunctionLowerer<'_, '_> {
             receiver,
             field: checked.field,
         });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
     pub(super) fn lower_field(
@@ -178,18 +174,21 @@ impl FunctionLowerer<'_, '_> {
         expr_id: ExprId,
         receiver: ExprId,
         field: DefinitionId,
-    ) -> Result<MirValue, MirLoweringError> {
-        let base = self.lower_expr(receiver)?;
-        if self.current_block_terminated() {
-            return Ok(base);
-        }
+    ) -> Lowered {
+        let Normal(base) = self.lower_expr(receiver)? else {
+            return Ok(Diverged);
+        };
         let receiver_ty = self
             .expression_type(receiver)
             .ok_or(MirLoweringError::MissingExprType(receiver))?;
         let field = self.aggregate_field_ref(&field, &receiver_ty)?;
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+        let ty = self.expr_semantic_type(expr_id)?;
+        if ty.is_never() {
+            return Ok(self.diverge());
+        }
+        let dst = self.alloc_temp(ty);
         self.emit(Instruction::ReadAggregateField { dst, base, field });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 
     pub(super) fn lower_index(
@@ -198,20 +197,22 @@ impl FunctionLowerer<'_, '_> {
         receiver: ExprId,
         index: ExprId,
         operation: IndexRead,
-    ) -> Result<MirValue, MirLoweringError> {
-        let base = self.lower_expr(receiver)?;
-        if self.current_block_terminated() {
-            return Ok(base);
-        }
-        let index = self.lower_expr(index)?;
-        if self.current_block_terminated() {
-            return Ok(index);
-        }
+    ) -> Lowered {
+        let Normal(base) = self.lower_expr(receiver)? else {
+            return Ok(Diverged);
+        };
+        let Normal(index) = self.lower_expr(index)? else {
+            return Ok(Diverged);
+        };
         if let IndexRead::Method(call) = operation {
             return self.lower_selected_operator(&call, &[base, index]);
         }
-        let dst = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+        let ty = self.expr_semantic_type(expr_id)?;
+        if ty.is_never() {
+            return Ok(self.diverge());
+        }
+        let dst = self.alloc_temp(ty);
         self.emit(Instruction::ReadAggregateIndex { dst, base, index });
-        Ok(dst)
+        Ok(Normal(dst))
     }
 }

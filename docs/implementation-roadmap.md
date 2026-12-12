@@ -2113,13 +2113,22 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Runtime execution model review
 
+[IP17 normal completion](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
+moves divergence into concrete lowering and verified MIR. Compact uses the
+verified graph for slot reuse, fusion and traps. Core index installation now
+covers empty arrays of Never. Both targeted measurements passed. The default
+arrays control exceeded its regression limit, with a separate CPU-pinned run
+inside the limit. IP17 retains the open performance gate and its follow-up.
+General Compact callable adapter and associated
+output vtable support remain separate from this work.
+
 **Active user-authorized change:** [IP15 allocation-driven GC and opt-in cancellation](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
 removes non-allocation GC polling and entry/Return polls, retains the unlimited
 quota zero-estimate path, and makes automatic execution cancellation opt-in.
 The same work owns native return-PC publication and a minimal AOT mode bit.
 Core/Std products were regenerated without a version bump or compatibility bridge.
-The plan records passing focused local validation; exhaustive CI coverage and
-matched performance measurements remain separate.
+The plan records passing focused local validation and paired interpreter timing.
+Exhaustive CI coverage and native timing remain separate.
 
 **Active user-authorized change (2026-12-11):**
 [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)

@@ -3,7 +3,8 @@ use crate::{
     function::{BasicBlock, MirFunction, MirModule, MirTemp},
     ids::{BlockId, InstanceId, TempId},
     instruction::{
-        AggregateFieldRef, CallTarget, Constant, Instruction, MirValue, StructFieldInit, Terminator,
+        AggregateFieldRef, CallTarget, Constant, Instruction, MirValue, OperationResult,
+        StructFieldInit, Terminator,
     },
     verify::{MirVerificationErrorKind as Error, verify_mir},
 };
@@ -254,7 +255,7 @@ fn a_direct_call_result_must_match_the_callees_exact_result() {
     let call = append(
         caller,
         Instruction::Call {
-            dst: Some(dst),
+            dst: OperationResult::Value(dst),
             callee: CallTarget::Function(InstanceId::new(1)),
             args: Default::default(),
         },
@@ -265,6 +266,55 @@ fn a_direct_call_result_must_match_the_callees_exact_result() {
         .registers
         .insert(dst.temp.index(), Ty::builtin(BuiltinType::I32));
     assert_exact_error(good, call, "call destination");
+}
+
+#[test]
+fn divergent_call_requires_a_never_signature_and_no_continuation() {
+    let mut good = module();
+    let function = &mut good.functions[0];
+    function.semantic.result = Some(Ty::builtin(BuiltinType::Never));
+    function.return_type = ValueType::Never;
+    function.blocks = vec![block(vec![], Terminator::Unreachable)];
+    function.effects = Terminator::Unreachable.effects();
+    let call = append(
+        function,
+        Instruction::Call {
+            dst: OperationResult::Diverges,
+            callee: CallTarget::Function(function.id),
+            args: Default::default(),
+        },
+    );
+    verify_mir(good.clone(), &Default::default()).unwrap();
+
+    let mut continued = good.clone();
+    append(
+        &mut continued.functions[0],
+        Instruction::LoadConst {
+            dst: value(0),
+            constant: Constant::Bool(true),
+        },
+    );
+    let reason = "divergent operation must end its block with Unreachable";
+    assert_exact_error(continued, call, reason);
+
+    let mut jumping = good.clone();
+    jumping.functions[0].blocks[0].terminator = Some(Terminator::Jump(BlockId::new(0)));
+    assert_exact_error(jumping, call, reason);
+
+    let Instruction::Call { dst, .. } = &mut good.functions[0].blocks[0].instructions[call] else {
+        unreachable!()
+    };
+    *dst = OperationResult::DiscardUnit;
+    let error = verify_mir(good, &Default::default()).unwrap_err();
+    assert_eq!(error.instruction, Some(call));
+    assert_eq!(
+        error.kind,
+        Error::Contract(ContractError::TypeMismatch {
+            context: "call destination",
+            expected: ValueType::Never,
+            found: ValueType::Unit,
+        })
+    );
 }
 
 #[test]

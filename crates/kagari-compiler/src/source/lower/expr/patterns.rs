@@ -1,5 +1,13 @@
 use crate::source::elaborate::model::{CheckedLocal, CheckedMatchArm, CheckedPatternKind};
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer, support::lower_scalar};
+use crate::source::lower::{
+    MirLoweringError,
+    completion::{
+        Completion::{Diverged, Normal},
+        Lowered,
+    },
+    state::FunctionLowerer,
+    support::lower_scalar,
+};
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::operations::BinaryOp;
 use kagari_hir::hir::ids::{ExprId, PatternId};
@@ -16,23 +24,16 @@ use kagari_types::{
 use std::collections::HashMap;
 
 /// A checked leaf value staged outside lexical locals until extraction succeeds.
-pub(crate) struct PatternBinding {
+pub(in crate::source::lower) struct PatternBinding {
     binding: CheckedLocal,
     value: MirValue,
 }
 
 impl FunctionLowerer<'_, '_> {
-    pub(super) fn lower_match(
-        &mut self,
-        expr_id: ExprId,
-        scrutinee: ExprId,
-        arms: Vec<CheckedMatchArm>,
-    ) -> Result<MirValue, MirLoweringError> {
-        let scrutinee_temp = self.lower_expr(scrutinee)?;
-        if self.current_block_terminated() {
-            return Ok(scrutinee_temp);
-        }
-        let result = self.alloc_temp(self.expr_semantic_type(expr_id)?);
+    pub(super) fn lower_match(&mut self, scrutinee: ExprId, arms: Vec<CheckedMatchArm>) -> Lowered {
+        let Normal(scrutinee_temp) = self.lower_expr(scrutinee)? else {
+            return Ok(Diverged);
+        };
         let exit_block = self.new_block();
         let fail_block = self.new_block();
         let mut decision_block = self.current_block;
@@ -42,43 +43,43 @@ impl FunctionLowerer<'_, '_> {
 
         for arm in arms {
             let outer_scope = self.current_scope;
-            let arm_block = self.new_block();
             let next_decision = self.new_block();
 
             self.switch_to_block(decision_block);
             let mut bindings = Vec::new();
-            self.lower_pattern_decision(
+            let Normal(()) = self.lower_pattern_decision(
                 arm.pattern,
                 scrutinee_temp,
                 &scrutinee_ty,
                 Some(next_decision),
                 &mut bindings,
-            )?;
+            )?
+            else {
+                decision_block = next_decision;
+                continue;
+            };
+            let arm_block = self.new_block();
             self.set_terminator(Terminator::Jump(arm_block));
             self.switch_to_block(arm_block);
             self.publish_pattern_bindings(bindings)?;
             if let Some(guard) = arm.guard {
-                let predicate = self.lower_expr(guard)?;
-                if !self.current_block_terminated() {
-                    let body_block = self.new_block();
-                    self.set_terminator(Terminator::Branch {
-                        cond: predicate,
-                        then_block: body_block,
-                        else_block: next_decision,
-                    });
-                    self.switch_to_block(body_block);
-                }
+                let Normal(predicate) = self.lower_expr(guard)? else {
+                    self.current_scope = outer_scope;
+                    decision_block = next_decision;
+                    continue;
+                };
+                let body_block = self.new_block();
+                self.set_terminator(Terminator::Branch {
+                    cond: predicate,
+                    then_block: body_block,
+                    else_block: next_decision,
+                });
+                self.switch_to_block(body_block);
             }
-            if self.current_block_terminated() {
-                self.current_scope = outer_scope;
-                decision_block = next_decision;
-                continue;
-            }
-            let arm_value = self.lower_expr(arm.value.ok_or(
+            if let Normal(arm_value) = self.lower_expr(arm.value.ok_or(
                 MirLoweringError::MissingBinding("reachable match arm value"),
-            )?)?;
-            if !self.current_block_terminated() {
-                self.jump_with_arguments(exit_block, &[(result, arm_value)]);
+            )?)? {
+                self.jump_with_value(exit_block, arm_value)?;
             }
 
             self.current_scope = outer_scope;
@@ -92,18 +93,17 @@ impl FunctionLowerer<'_, '_> {
         self.switch_to_block(fail_block);
         self.set_terminator(Terminator::Unreachable);
 
-        self.switch_to_join(exit_block);
-        Ok(result)
+        Ok(self.finish_value_join(exit_block))
     }
 
-    pub(crate) fn lower_pattern_decision(
+    pub(in crate::source::lower) fn lower_pattern_decision(
         &mut self,
         pattern: PatternId,
         value: MirValue,
         expected: &Ty,
         fail: Option<BlockId>,
         bindings: &mut Vec<PatternBinding>,
-    ) -> Result<(), MirLoweringError> {
+    ) -> Lowered<()> {
         if fail.is_none() && !self.source_body().patterns[&pattern].irrefutable {
             return Err(MirLoweringError::MissingBinding(
                 "irrefutable pattern without failure continuation",
@@ -129,7 +129,7 @@ impl FunctionLowerer<'_, '_> {
             }
             CheckedPatternKind::Wildcard => {}
             CheckedPatternKind::Or(alternatives) => {
-                self.lower_or_pattern(alternatives.clone(), value, expected, fail, bindings)?;
+                return self.lower_or_pattern(alternatives, value, expected, fail, bindings);
             }
             CheckedPatternKind::Range {
                 start,
@@ -196,7 +196,7 @@ impl FunctionLowerer<'_, '_> {
             }
             CheckedPatternKind::Tuple(elements) => {
                 if elements.is_empty() && *expected == Ty::builtin(BuiltinType::Unit) {
-                    return Ok(());
+                    return Ok(Normal(()));
                 }
                 let TyKind::Tuple(types) = expected.kind() else {
                     return Err(MirLoweringError::MissingBinding("checked tuple pattern"));
@@ -211,13 +211,21 @@ impl FunctionLowerer<'_, '_> {
                     let index = i32::try_from(index)
                         .map_err(|_| MirLoweringError::MissingBinding("tuple pattern index"))?;
                     let index = self.lower_constant(Constant::I32(index), BuiltinType::I32);
-                    let field = self.alloc_temp(self.semantic_type(ty)?);
+                    let ty_concrete = self.semantic_type(ty)?;
+                    if ty_concrete.is_never() {
+                        return Ok(self.diverge());
+                    }
+                    let field = self.alloc_temp(ty_concrete);
                     self.emit(Instruction::ReadAggregateIndex {
                         dst: field,
                         base: value,
                         index,
                     });
-                    self.lower_pattern_decision(element, field, ty, fail, bindings)?;
+                    let Normal(()) =
+                        self.lower_pattern_decision(element, field, ty, fail, bindings)?
+                    else {
+                        return Ok(Diverged);
+                    };
                 }
             }
             CheckedPatternKind::Struct(fields) => {
@@ -246,17 +254,25 @@ impl FunctionLowerer<'_, '_> {
                         .zip(owner.arguments.iter().cloned())
                         .collect();
                     let ty = signature.ty.substitute(&substitution);
-                    let member = self.alloc_temp(self.semantic_type(&ty)?);
+                    let ty_concrete = self.semantic_type(&ty)?;
+                    if ty_concrete.is_never() {
+                        return Ok(self.diverge());
+                    }
+                    let member = self.alloc_temp(ty_concrete);
                     self.emit(Instruction::ReadAggregateField {
                         dst: member,
                         base: value,
                         field: field_ref,
                     });
-                    self.lower_pattern_decision(pattern, member, &ty, fail, bindings)?;
+                    let Normal(()) =
+                        self.lower_pattern_decision(pattern, member, &ty, fail, bindings)?
+                    else {
+                        return Ok(Diverged);
+                    };
                 }
             }
         }
-        Ok(())
+        Ok(Normal(()))
     }
 
     fn lower_or_pattern(
@@ -266,7 +282,7 @@ impl FunctionLowerer<'_, '_> {
         expected: &Ty,
         fail: Option<BlockId>,
         bindings: &mut Vec<PatternBinding>,
-    ) -> Result<(), MirLoweringError> {
+    ) -> Lowered<()> {
         if alternatives.is_empty() {
             return Err(MirLoweringError::MissingBinding(
                 "checked pattern alternatives",
@@ -285,6 +301,7 @@ impl FunctionLowerer<'_, '_> {
 
         let success = self.new_block();
         let mut canonical = HashMap::<String, MirValue>::new();
+        let mut has_success = false;
         for (index, alternative) in alternatives.iter().copied().enumerate() {
             let last = index + 1 == alternatives.len();
             let next = if last {
@@ -293,9 +310,21 @@ impl FunctionLowerer<'_, '_> {
                 Some(self.new_block())
             };
             let mut branch_bindings = Vec::new();
-            self.lower_pattern_decision(alternative, value, expected, next, &mut branch_bindings)?;
+            let Normal(()) = self.lower_pattern_decision(
+                alternative,
+                value,
+                expected,
+                next,
+                &mut branch_bindings,
+            )?
+            else {
+                if !last {
+                    self.switch_to_block(next.expect("non-final alternative"));
+                }
+                continue;
+            };
 
-            if index > 0 && branch_bindings.len() != canonical.len() {
+            if has_success && branch_bindings.len() != canonical.len() {
                 return Err(MirLoweringError::MissingBinding(
                     "checked alternative bindings",
                 ));
@@ -305,7 +334,7 @@ impl FunctionLowerer<'_, '_> {
                 let merged = if let Some(merged) = canonical.get(&binding.name) {
                     *merged
                 } else {
-                    if index > 0 {
+                    if has_success {
                         return Err(MirLoweringError::MissingBinding(
                             "checked alternative binding",
                         ));
@@ -323,6 +352,7 @@ impl FunctionLowerer<'_, '_> {
                 arguments.push((merged, value));
             }
             self.jump_with_arguments(success, &arguments);
+            has_success = true;
             if !last {
                 self.switch_to_block(
                     next.ok_or(MirLoweringError::MissingBinding("alternative continuation"))?,
@@ -330,7 +360,11 @@ impl FunctionLowerer<'_, '_> {
             }
         }
         self.switch_to_block(success);
-        Ok(())
+        if has_success {
+            Ok(Normal(()))
+        } else {
+            Ok(self.diverge())
+        }
     }
 
     /// Ignored children need no projection, but checked names that denote variants
@@ -362,7 +396,7 @@ impl FunctionLowerer<'_, '_> {
         }
     }
 
-    pub(crate) fn publish_declaration_bindings(
+    pub(in crate::source::lower) fn publish_declaration_bindings(
         &mut self,
         pattern: PatternId,
         bindings: Vec<PatternBinding>,
@@ -411,7 +445,7 @@ impl FunctionLowerer<'_, '_> {
 
     /// Finish extraction before allocating capture cells or making any new debug
     /// binding visible. Or alternatives have already merged their raw leaf values.
-    pub(crate) fn publish_pattern_bindings(
+    pub(in crate::source::lower) fn publish_pattern_bindings(
         &mut self,
         bindings: Vec<PatternBinding>,
     ) -> Result<(), MirLoweringError> {
@@ -448,7 +482,7 @@ impl FunctionLowerer<'_, '_> {
         expected: &Ty,
         fail: BlockId,
         bindings: &mut Vec<PatternBinding>,
-    ) -> Result<(), MirLoweringError> {
+    ) -> Lowered<()> {
         let signature = self
             .planner
             .catalog
@@ -493,6 +527,12 @@ impl FunctionLowerer<'_, '_> {
             else_block: fail,
         });
         self.switch_to_block(next);
+        // A binding-free pattern still cannot enter an uninhabited variant.
+        for member in &payload {
+            if self.semantic_type(member)?.is_never() {
+                return Ok(self.diverge());
+            }
+        }
         for (index, field) in fields {
             let ty = payload.get(index).ok_or(MirLoweringError::MissingBinding(
                 "checked variant pattern slot",
@@ -500,9 +540,15 @@ impl FunctionLowerer<'_, '_> {
             if !self.pattern_requires_value(field) {
                 continue;
             }
-            let member = self.read_enum_field(expected, value, slot, index)?;
-            self.lower_pattern_decision(field, member, ty, Some(fail), bindings)?;
+            let Normal(member) = self.read_enum_field(expected, value, slot, index)? else {
+                return Ok(Diverged);
+            };
+            let Normal(()) =
+                self.lower_pattern_decision(field, member, ty, Some(fail), bindings)?
+            else {
+                return Ok(Diverged);
+            };
         }
-        Ok(())
+        Ok(Normal(()))
     }
 }

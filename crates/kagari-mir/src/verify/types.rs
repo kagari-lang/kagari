@@ -5,7 +5,10 @@ use crate::{
     instruction::{CallTarget, Instruction, MirValue, Terminator},
     verify::{Context, MirVerificationError, MirVerificationErrorKind as Error},
 };
-use kagari_exec::{abi::representation::semantic_representation, contracts::ContractError};
+use kagari_exec::{
+    abi::representation::{ValueType, semantic_representation},
+    contracts::ContractError,
+};
 
 pub(super) fn verify_frame(
     function: &MirFunction,
@@ -14,9 +17,10 @@ pub(super) fn verify_frame(
     for (index, local) in function.locals.iter().enumerate() {
         context.check_cancel()?;
         let id = LocalId::new(index);
-        if function
-            .local_type(id)
-            .is_none_or(|ty| ty.representation() != local.ty)
+        if local.ty == ValueType::Never && index >= function.params.len()
+            || function
+                .local_type(id)
+                .is_none_or(|ty| !matches_slot(ty, local.ty))
         {
             return Err(context.error(Error::InvalidLocal(id)));
         }
@@ -43,7 +47,7 @@ pub(super) fn verify_frame(
         if function.temps.get(*index).is_none_or(|slot| {
             function
                 .temp_type(id)
-                .is_none_or(|ty| ty.representation() != slot.ty)
+                .is_none_or(|ty| !matches_slot(ty, slot.ty))
         }) {
             return Err(context.error(Error::InvalidTemp(id)));
         }
@@ -66,6 +70,11 @@ pub(super) fn verify_frame(
         return Err(context.error(Error::InvalidParameterLayout));
     }
     Ok(())
+}
+
+fn matches_slot(ty: MirTy<'_>, representation: ValueType) -> bool {
+    ty.representation() == representation
+        && !matches!(ty, MirTy::Cell(payload) if payload.is_never())
 }
 
 pub(super) fn value(

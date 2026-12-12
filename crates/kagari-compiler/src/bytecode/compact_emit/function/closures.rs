@@ -9,17 +9,14 @@ use crate::bytecode::compact_emit::{
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
 use kagari_bytecode::{
     program::{SlotBank, SlotType},
-    word::{Opcode, Operands, ResultSlot},
+    word::{Opcode, Operands},
 };
 use kagari_mir::{
     function::MirFunction,
     ids::InstanceId,
-    instruction::{Constant, MirValue},
+    instruction::{MirValue, OperationResult},
 };
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::{Ty, TyKind};
 
 pub(super) fn emit_captures(
     function: &MirFunction,
@@ -111,49 +108,29 @@ impl<'a> Lowering<'a, '_> {
 
     pub(super) fn call_closure(
         &mut self,
-        dst: Option<MirValue>,
+        dst: OperationResult,
         receiver: MirValue,
         args: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
         let (params, result_ty) = self.function_value(receiver, span)?;
-        if params.len() != args.len() || (result_ty.is_never() && dst.is_some()) {
+        if params.len() != args.len() {
             return Err(self.unsupported(span, "closure call signature"));
         }
-        let dst = dst.map(|dst| self.slots.value(dst));
-        if dst.is_some_and(
-            |dst| !matches!(self.slots.ty(dst), SlotType::Value(ty) if ty == result_ty),
-        ) {
-            return Err(self.unsupported(span, "closure result exact type"));
-        }
-        let unit = *result_ty.kind() == TyKind::Builtin(BuiltinType::Unit);
-        let result = match (unit || result_ty.is_never(), dst) {
-            (true, _) => ResultSlot::Unit,
-            (false, Some(dst)) => match dst.bank {
-                SlotBank::Scalar => ResultSlot::Scalar(dst.index),
-                SlotBank::Ref => ResultSlot::Ref(dst.index),
-            },
-            (false, None) => return Err(self.unsupported(span, "missing closure result")),
-        };
         let [ref_base, scalar_base] = self.stage(
             args.iter().copied().zip(params),
             "closure argument exact type",
             span,
         )?;
-        self.asm.op(
-            Opcode::CallClosure,
+        let receiver = self.slots.value(receiver).index;
+        self.emit_result(dst, result_ty, Opcode::CallClosure, span, |result| {
             Operands::CallClosure {
-                receiver: self.slots.value(receiver).index,
+                receiver,
                 ref_base,
                 scalar_base,
                 result,
-            },
-            span,
-        )?;
-        if unit && let Some(dst) = dst {
-            self.load(dst, &Constant::Unit, span)?;
-        }
-        Ok(())
+            }
+        })
     }
 
     pub(super) fn cell(

@@ -1,4 +1,4 @@
-//! Array providers are parametric in element type; only the bank affects execution.
+//! Prepare the element bank and result contract for a concrete Core array operation.
 
 use kagari_bytecode::program::SlotBank;
 use kagari_exec::native_import::callables::NativeCallableApplication;
@@ -6,6 +6,8 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+
+use super::binding::ResultEncoding;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ArrayOperation {
@@ -27,7 +29,7 @@ impl ArrayOperation {
         params: &[Ty],
         result: &Ty,
         selected: &[NativeCallableApplication],
-    ) -> Option<PreparedArray> {
+    ) -> Option<(PreparedArray, ResultEncoding)> {
         let (receiver, rest) = params.split_first()?;
         let TyKind::Array(element) = receiver.kind() else {
             return None;
@@ -47,9 +49,20 @@ impl ArrayOperation {
             }
             _ => false,
         };
-        expected.then(|| PreparedArray {
+        if !expected {
+            return None;
+        }
+        let prepared = PreparedArray {
             operation: self,
             bank: SlotBank::for_value(element),
-        })
+        };
+        // An array of Never can exist, but its checked index can only fail.
+        // Length and emptiness still return ordinary scalar values.
+        let encoding = if matches!(self, Self::Index) && element.is_never() {
+            ResultEncoding::Never
+        } else {
+            ResultEncoding::Direct
+        };
+        Some((prepared, encoding))
     }
 }

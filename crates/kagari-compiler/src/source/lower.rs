@@ -34,6 +34,7 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::collections::HashMap;
 
 mod abi;
+mod completion;
 mod debug;
 mod expr;
 mod finish;

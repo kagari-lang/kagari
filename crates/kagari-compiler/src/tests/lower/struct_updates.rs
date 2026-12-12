@@ -1,7 +1,7 @@
 use crate::tests::common;
 use crate::tests::common::lower_root;
 use kagari_exec::abi::representation::ValueType;
-use kagari_mir::instruction::{CallTarget, Instruction, Terminator};
+use kagari_mir::instruction::{CallTarget, Instruction, OperationResult, Terminator};
 
 #[test]
 fn struct_update_initializers_use_checked_projections_and_complete_typed_slots() {
@@ -56,7 +56,7 @@ fn main() -> P<i32> {{ {expression} }}
         for instruction in instructions {
             match instruction {
                 Instruction::Call {
-                    dst: Some(dst),
+                    dst: OperationResult::Value(dst),
                     callee: CallTarget::Function(id),
                     ..
                 } => {

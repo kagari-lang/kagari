@@ -10,7 +10,7 @@ use kagari_exec::{
 use kagari_mir::{
     function::{MirModule, MirTemp},
     ids::{LocalId, TempId},
-    instruction::{Instruction, MirValue},
+    instruction::{Instruction, MirValue, OperationResult},
     program::{VerifiedMirProgram, records::MirProgram, updates, verify_program},
 };
 use kagari_types::ty::{Ty, TyKind};
@@ -86,9 +86,11 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
         dst: value,
         local: LocalId::new(0),
     };
-    block
-        .instructions
-        .push(Instruction::Await { dst, value, future });
+    block.instructions.push(Instruction::Await {
+        dst: OperationResult::Value(dst),
+        value,
+        future,
+    });
     block.instruction_spans.push(block.instruction_spans[0]);
     block.instruction_scopes.push(block.instruction_scopes[0]);
     for instruction in &block.instructions {
@@ -149,7 +151,7 @@ fn async_mir_suspension_contract() {
                 let Instruction::Await { dst, value, .. } = &mut block.instructions[1] else {
                     unreachable!();
                 };
-                *value = *dst;
+                *value = dst.value().unwrap();
             }
             2 => {
                 let PublicItem::Type(ty) = module

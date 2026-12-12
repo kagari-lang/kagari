@@ -40,6 +40,35 @@ pub struct MirValue {
     pub ty: ValueType,
 }
 
+/// Normal completion and SSA definition for a call or await.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum OperationResult {
+    /// The operation completes with a value, including a materialized Unit.
+    Value(MirValue),
+    /// The operation returns Unit without defining a temporary.
+    DiscardUnit,
+    /// The operation returns Never and ends the block at Unreachable.
+    Diverges,
+}
+
+impl OperationResult {
+    /// The SSA destination, if normal completion defines one.
+    pub fn value(self) -> Option<MirValue> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::DiscardUnit | Self::Diverges => None,
+        }
+    }
+
+    pub(crate) fn representation(self) -> ValueType {
+        match self {
+            Self::Value(value) => value.ty,
+            Self::DiscardUnit => ValueType::Unit,
+            Self::Diverges => ValueType::Never,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AggregateFieldRef {
     pub owner: NominalTy,
@@ -49,7 +78,7 @@ pub struct AggregateFieldRef {
 #[derive(Debug, Clone)]
 pub enum Instruction {
     Await {
-        dst: MirValue,
+        dst: OperationResult,
         value: MirValue,
         future: Ty,
     },
@@ -101,7 +130,7 @@ pub enum Instruction {
         rhs: MirValue,
     },
     Call {
-        dst: Option<MirValue>,
+        dst: OperationResult,
         callee: CallTarget,
         args: ValueBuffer,
     },

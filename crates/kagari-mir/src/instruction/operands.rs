@@ -100,8 +100,7 @@ impl Instruction {
     /// Temporary defined only after this instruction completes successfully.
     pub fn output(&self) -> Option<MirValue> {
         match self {
-            Instruction::Await { dst, .. }
-            | Instruction::LoadConst { dst, .. }
+            Instruction::LoadConst { dst, .. }
             | Instruction::LoadLocal { dst, .. }
             | Instruction::LoadModule { dst, .. }
             | Instruction::Move { dst, .. }
@@ -126,7 +125,7 @@ impl Instruction {
             | Instruction::ReadAggregateField { dst, .. }
             | Instruction::ReadAggregateIndex { dst, .. }
             | Instruction::HostGetField { dst, .. } => Some(*dst),
-            Instruction::Call { dst, .. } => *dst,
+            Instruction::Call { dst, .. } | Instruction::Await { dst, .. } => dst.value(),
             Instruction::StoreLocal { .. }
             | Instruction::StoreModule { .. }
             | Instruction::WriteAggregateField { .. }

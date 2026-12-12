@@ -13,8 +13,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
 };
-use kagari_runtime::compact::Engine;
 use kagari_source::source_database::SourceDatabase;
+use kagari_stdlib::portable;
 use kagari_types::{
     language::Protocol,
     scalar::BuiltinType,
@@ -95,7 +95,9 @@ fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
             "compact protocol helper exact signature or proof"
         ))
     ));
-    let result = Engine::default()
+    let result = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine()
         .link(verified, &cancel)
         .unwrap()
         .runtime(Default::default())
@@ -115,7 +117,9 @@ fn boxed_tuple_hash_uses_the_selected_core_enum_variant() {
     );
     let source = checked(&db, root);
     let mir = lower_program_with_demands(&compilation(&source), &Default::default(), None).unwrap();
-    let result = Engine::default()
+    let result = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine()
         .link(stripped(&mir, &cancel), &cancel)
         .unwrap()
         .runtime(Default::default())

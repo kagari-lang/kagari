@@ -18,7 +18,7 @@ use kagari_types::{
 };
 
 use kagari_mir::instruction::{
-    CallTarget, Constant, Instruction, MirValue, Terminator, ValueBuffer,
+    CallTarget, Constant, Instruction, MirValue, OperationResult, Terminator, ValueBuffer,
 };
 use std::{collections::HashSet, fmt::Write};
 
@@ -53,7 +53,7 @@ impl FunctionLowerer<'_, '_> {
         };
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::Call {
-            dst: Some(dst),
+            dst: OperationResult::Value(dst),
             callee: CallTarget::RuntimePrimitive(intrinsic),
             args: args.iter().copied().collect(),
         });
@@ -84,7 +84,7 @@ impl FunctionLowerer<'_, '_> {
             )?;
             let dst = self.alloc_builtin(protocol_result(protocol));
             self.emit(Instruction::Call {
-                dst: Some(dst),
+                dst: OperationResult::Value(dst),
                 callee: CallTarget::Function(function),
                 args: args.iter().copied().collect(),
             });
@@ -136,9 +136,9 @@ impl FunctionLowerer<'_, '_> {
             return Ok(self.emit_intrinsic(RuntimePrimitive::ValueHash, args));
         }
         match plan {
-            ProtocolPlan::Method { interface, method } => {
-                self.lower_applied_method(interface, ty.clone(), &method, &[], args)
-            }
+            ProtocolPlan::Method { interface, method } => self
+                .lower_applied_method(interface, ty.clone(), &method, &[], args)?
+                .required("equality or hash result"),
             ProtocolPlan::Primitive => unreachable!(),
             ProtocolPlan::Tuple(members) => {
                 let mut inputs = Vec::new();
@@ -256,7 +256,10 @@ impl FunctionLowerer<'_, '_> {
             for (index, member) in members.iter().enumerate() {
                 let values = args
                     .iter()
-                    .map(|arg| self.read_enum_field(ty, *arg, *variant, index))
+                    .map(|arg| {
+                        self.read_enum_field(ty, *arg, *variant, index)?
+                            .required("inhabited protocol payload")
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 inputs.push((member.clone(), values));
             }

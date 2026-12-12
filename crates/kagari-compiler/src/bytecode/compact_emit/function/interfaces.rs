@@ -3,16 +3,13 @@ use crate::bytecode::compact_emit::{EmitError, check_limit, function_error};
 use kagari_base::span::Span;
 use kagari_bytecode::{
     program::{SlotBank, SlotType},
-    word::{MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot},
+    word::{MAX_INTERFACE_CONTRACT, Opcode, Operands},
 };
 use kagari_exec::{
     call_contracts::interface::InterfaceCallContract, exec_types::InterfaceTableApplication,
 };
-use kagari_mir::instruction::{Constant, ConstructionTarget, MirValue};
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_mir::instruction::{ConstructionTarget, MirValue, OperationResult};
+use kagari_types::ty::TyKind;
 
 impl Lowering<'_, '_> {
     pub(super) fn make_interface(
@@ -77,7 +74,7 @@ impl Lowering<'_, '_> {
 
     pub(super) fn call_interface(
         &mut self,
-        dst: Option<MirValue>,
+        dst: OperationResult,
         contract: &InterfaceCallContract,
         args: &[MirValue],
         span: Span,
@@ -103,26 +100,10 @@ impl Lowering<'_, '_> {
         if receiver.bank != SlotBank::Ref
             || !matches!(self.slots.ty(receiver), SlotType::Value(ty) if matches!(ty.kind(), TyKind::Trait(_)))
             || !signature.has_receiver
-            || (signature.result.is_never() && dst.is_some())
             || params.len() != args.len()
         {
             return Err(self.unsupported(span, "compact interface call signature"));
         }
-        let dst = dst.map(|dst| self.slots.value(dst));
-        if dst.is_some_and(|dst| self.slots.ty(dst) != &SlotType::Value(signature.result.clone())) {
-            return Err(self.unsupported(span, "compact interface call result type"));
-        }
-        let unit = signature.result == Ty::builtin(BuiltinType::Unit);
-        let result = if unit || signature.result.is_never() {
-            ResultSlot::Unit
-        } else {
-            let dst =
-                dst.ok_or_else(|| self.unsupported(span, "compact interface call result slot"))?;
-            match dst.bank {
-                SlotBank::Ref => ResultSlot::Ref(dst.index),
-                SlotBank::Scalar => ResultSlot::Scalar(dst.index),
-            }
-        };
         let [ref_base, scalar_base] = self.stage(
             args.iter().copied().zip(params),
             "compact interface argument type",
@@ -145,20 +126,18 @@ impl Lowering<'_, '_> {
             self.interface_call_ids.insert(key, index as u32);
             index as u32
         };
-        self.asm.op(
+        self.emit_result(
+            dst,
+            &signature.result,
             Opcode::CallInterface,
-            Operands::CallInterface {
+            span,
+            |result| Operands::CallInterface {
                 receiver: receiver.index,
                 ref_base,
                 scalar_base,
                 result,
                 contract: index,
             },
-            span,
-        )?;
-        if unit && let Some(dst) = dst {
-            self.load(dst, &Constant::Unit, span)?;
-        }
-        Ok(())
+        )
     }
 }

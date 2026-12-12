@@ -1,7 +1,14 @@
 //! Lower checked propagation facts through ordinary selected calls and enum layouts.
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
+use crate::source::lower::{
+    MirLoweringError,
+    completion::{
+        Completion::{Diverged, Normal},
+        Lowered,
+    },
+    state::FunctionLowerer,
+};
 use kagari_hir::hir::ids::ExprId;
-use kagari_mir::instruction::{MirValue, Terminator};
+use kagari_mir::instruction::Terminator;
 use kagari_sema::typeck::table::{CallTarget, ResolvedCall, propagation::ResolvedPropagation};
 
 impl FunctionLowerer<'_, '_> {
@@ -9,11 +16,10 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         operand: ExprId,
         fact: ResolvedPropagation,
-    ) -> Result<MirValue, MirLoweringError> {
-        let value = self.lower_expr(operand)?;
-        if self.current_block_terminated() {
-            return Ok(value);
-        }
+    ) -> Lowered {
+        let Normal(value) = self.lower_expr(operand)? else {
+            return Ok(Diverged);
+        };
         let receiver = self
             .expression_type(operand)
             .ok_or(MirLoweringError::MissingExprType(operand))?;
@@ -27,7 +33,10 @@ impl FunctionLowerer<'_, '_> {
         let CallTarget::TraitMethod { method, interface } = fact.branch.target else {
             return Err(MirLoweringError::MissingBinding("checked Try branch"));
         };
-        let branch = self.lower_applied_operator(interface, receiver, &method, &[value])?;
+        let Normal(branch) = self.lower_applied_operator(interface, receiver, &method, &[value])?
+        else {
+            return Ok(Diverged);
+        };
         let success_variant = self
             .planner
             .catalog
@@ -53,19 +62,22 @@ impl FunctionLowerer<'_, '_> {
             else_block: failure,
         });
         self.switch_to_block(failure);
-        let residual = self.read_enum_field(&branch_type, branch, failure_variant, 0)?;
-        let ResolvedCall {
-            target: CallTarget::TraitMethod { method, interface },
-            ..
-        } = fact.from_residual
-        else {
-            return Err(MirLoweringError::MissingBinding(
-                "checked FromResidual call",
-            ));
-        };
-        let returned =
-            self.lower_applied_operator(interface, fact.return_type, &method, &[residual])?;
-        self.set_terminator(Terminator::Return(Some(returned)));
+        if let Normal(residual) = self.read_enum_field(&branch_type, branch, failure_variant, 0)? {
+            let ResolvedCall {
+                target: CallTarget::TraitMethod { method, interface },
+                ..
+            } = fact.from_residual
+            else {
+                return Err(MirLoweringError::MissingBinding(
+                    "checked FromResidual call",
+                ));
+            };
+            if let Normal(returned) =
+                self.lower_applied_operator(interface, fact.return_type, &method, &[residual])?
+            {
+                self.set_terminator(Terminator::Return(Some(returned)));
+            }
+        }
         self.switch_to_block(success);
         self.read_enum_field(&branch_type, branch, success_variant, 0)
     }

@@ -47,6 +47,10 @@ loop/call cancellation checks; the `cancellation` feature opts in. Compilation,
 task lifecycle and explicit provider token checks remain separate. JIT/AOT return
 PC publication and one AOT cancellation-mode bit are part of the same finite cut.
 
+On 2026-12-12 the user authorized the six [IP17](#ip17-normal-completion-in-concrete-mir)
+steps after the post-IP16 review of Never, cold branches and array linking.
+Earlier lifecycle gates are independent.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating
@@ -607,8 +611,8 @@ Run focused tests plus workspace Clippy, structure, formatting and diff checks;
 full workspace and exhaustive backend/platform matrices remain CI-only. No
 speedup is claimed without a separate matched measurement.
 
-**Local evidence (Windows, x86-64):** implementation and Core/Std regeneration
-are in the worktree. The selected checks below passed; no phase-owned build or
+**Local evidence (Windows, x86-64):** `243a39447` includes the implementation
+and regenerated Core/Std images. The selected checks passed; no phase-owned build or
 focused test failure is carried. In the fused loop witness the `counted` source
 exit still executes a separate `JumpBack` due to block layout; the single-iteration
 `rotated_literal` route reaches Return without another cancellation checkpoint.
@@ -625,8 +629,59 @@ policies by committed swaps/RNG state, not by whether success is published.
 | Quality gates | Repository structure, Rust formatting, workspace all-target Clippy, and `git diff --check` passed. The feature-check script's three Python unit tests also passed. |
 
 Full workspace tests and exhaustive feature, browser and platform coverage remain
-CI-only. No paired performance measurement was taken for this cut; do not infer a
-speedup from removed checks or instruction count alone.
+CI-only.
+
+#### IP15 paired interpreter timing — 2026-12-12
+
+Compared `ba7113123` with `243a39447` on Windows 11 build 26300 / i9-12900K
+(24 logical CPUs), Rust/Cargo 1.100.0, workspace Release (`opt-level=3`), default
+Cargo parallelism, no affinity override, and sequential single-thread benchmark
+processes. Both images used the same lockfile and benchmark features (SDK source,
+JIT and Std linked, vendored Lua 5.4.9); `--interpreter-only` disabled native
+execution. The candidate Exec graph did not enable `cancellation`.
+
+Ran the original and micro-op suites with seven alternating process pairs, three
+warmups and eleven samples per route. Build caches were reused for the measured
+images (roughly 20–24 s build wall time per command, excluded); each process used
+fresh runtime state with setup measured separately. Strict pairing initially
+rejected the original suite before timing: its seven `.kgr` files had CRLF in the
+candidate checkout and LF in the detached baseline. Verified newline-only diffs and
+copied the candidate bytes into the temporary baseline checkout before freezing;
+all other measured inputs were unchanged. Workload bytes and checksums matched
+under the unmodified driver and checker. To reproduce, match fixture bytes across
+checkouts, then freeze at `ba7113123` and pair at `243a39447` using these flags:
+
+```text
+uv run python scripts/benchmark_lua.py --interpreter-only --freeze-baseline <original-exe>
+uv run python scripts/benchmark_lua.py --micro-ops --interpreter-only --freeze-baseline <micro-exe>
+uv run python scripts/benchmark_lua.py --interpreter-only --baseline-executable <original-exe>
+uv run python scripts/benchmark_lua.py --micro-ops --interpreter-only --baseline-executable <micro-exe>
+uv run python scripts/check_benchmark.py <paired-results.json>
+```
+
+All 36 execution medians passed the 1.05 regression gate and were below 1.0
+(0.82039–0.98914); 30 workloads were faster in every pair. Representative ratios
+are medians of candidate/baseline process-median ratios; ranges are not confidence
+intervals:
+
+| Workload | Ratio [range] | Faster pairs |
+| --- | ---: | ---: |
+| `tail_recursion` | 0.8204 [0.8088, 0.8333] | 7/7 |
+| `fibonacci` | 0.8369 [0.8091, 0.8506] | 7/7 |
+| `string_concat` | 0.8443 [0.8302, 0.8614] | 7/7 |
+| `call_one_arg_scalar` | 0.8564 [0.8474, 0.8771] | 7/7 |
+| `calls` | 0.8778 [0.8520, 0.9065] | 7/7 |
+| `nested_loop` | 0.9108 [0.9058, 0.9282] | 7/7 |
+| `arithmetic` | 0.9228 [0.8795, 0.9519] | 7/7 |
+| `maps` | 0.9891 [0.9594, 1.0180] | 6/7 |
+
+The largest consistent reductions are in call/return-heavy workloads. The full
+cut also changes bytecode and allocation boundaries, so this does not isolate
+individual mechanisms. Source-to-artifact paired medians ranged from 0.973 to
+1.051 across both suites; no setup improvement established. Vendored Lua diagnostic
+ratios also shifted (1.033–1.275 across rows), so do not interpret changes in the
+Kagari/Lua ratio as the IP15 effect. No timing claim for JIT/AOT, opt-in cancellation,
+retained memory, or unmeasured workloads.
 
 #### Windows interpreter hotspot attribution — 2026-12-12
 
@@ -746,6 +801,176 @@ and backward bases, verification, reload, calls, numeric errors, control flow,
 tail reuse, resume and reentry); three cancellation-enabled loop cases; structure,
 formatting, workspace all-target Clippy and diff checks. This does not cover other
 CPUs, JIT/AOT timing or opt-in cancellation timing. Full test matrices remain CI-only.
+
+### IP17 normal completion in concrete MIR
+
+**2026-12-12.** The [baseline investigation](runtime-architecture-review.md#75-never-and-normal-completion-in-mir)
+found that an extra semicolon could make an unoptimized function fail to
+compile. Even after pruning the call, a leftover Never temporary disabled
+slot reuse and fusion in an unrelated hot loop. The [architecture](architecture.md)
+now assigns normal completion to concrete lowering before update evidence.
+
+1. [Lowering](../crates/kagari-compiler/src/source/lower/completion.rs)
+   distinguishes a normal block without a tail from a closed path. Only
+   normal paths can synthesize Unit or supply SSA join arguments. Value joins
+   allocate their parameter on the first incoming edge. Statement loops track
+   their own breaks without scanning the function. The builder rejects writes
+   to a closed block.
+2. [MIR](../crates/kagari-mir/src/instruction.rs) carries Value, DiscardUnit
+   or Diverges on Call and Await. Operand enumeration, signature checking,
+   imported targets, generated bridges and canonical update records agree.
+   Divergence defines no temporary and requires an immediate Unreachable.
+   The verifier also rejects Never temporaries and ordinary Never locals.
+3. An impossible parameter closes entry with the original signature, scope
+   and materializable parameter watches. Checked layout projections close
+   after receiver effects and before dependent calls, including patterns and
+   both exits of propagation. A tag test still distinguishes the inhabited
+   variant of `Result<!, i32>`. The projection fixture checks the preceding
+   receiver call and the precise trap span on the same path.
+4. [Compact](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs)
+   assigns physical slots to verified results. Removed the per-body clone,
+   graph cuts, table edits, point substitution and optimization fallback.
+   The existing bytecode verifier independently checks the Trap continuation.
+   Regenerated and checked the Core/Std image pairs without changing format
+   or runtime identifiers.
+5. [Core array installation](../crates/kagari-runtime/src/native/array.rs)
+   selects Never only for the checked index specialization of `[!]`. In the
+   [source-free test](../crates/kagari-runtime/tests/core_foundation.rs),
+   `values[values.len() / divisor]` traps at division for zero and reports
+   bounds failure at the index for two. Length still returns a number.
+6. Compared the pre-change Release interpreter with the revised implementation
+   on identical inputs and checked the semantic boundaries below.
+
+Rust 1.90.0 [MIR calls](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_middle/src/mir/syntax.rs#L765-L780)
+keep a destination place and model divergence by omitting the normal successor.
+Its [enum branch pass](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/unreachable_enum_branching.rs#L47-L75)
+uses layout information to identify feasible variants. Kagari already has
+instruction results and block terminators. A divergent operation can use the
+existing Unreachable terminator without defining a temporary, moving every call
+to a separate block or assuming foreign inputs are trusted. Mandatory lowering
+must work without optimization. Independent Compact verification still checks
+the trap continuation.
+
+#### Release comparison
+
+Use the IP16 method with the seven original controls (median ratio at most
+1.05 each). For each cold arm below require a paired ratio at most 0.98,
+at least five faster pairs and restored fusion. Keep setup separate.
+Wrap the existing arithmetic body in the else arm of `if n < 0`, using
+`fail()` or `val x = false && fail(); 0` on the cold side and the §7.5
+definition of `fail`. Freeze each temporary input separately with the original
+driver and `--workload arithmetic`, restore exact fixture bytes between
+experiments and use unchanged checksums and evidence checks.
+
+Measured against the frozen pre-change executable at `0ec9a0e3d` on an
+i9-12900K (24 logical CPUs), Windows 11 build 26300, Rust/Cargo 1.100.0.
+Workspace Release opt-level 3, Cargo default parallelism and reused build
+cache, Kagari source/jit/stdlib and vendored Lua 5.4, interpreter-only route,
+automatic cancellation off. Seven alternating process pairs with fresh state,
+three warmups and eleven samples per route, single-threaded. Report execution
+time per invocation as medians of process medians. Ratios are the medians of
+within-pair candidate/baseline times. Build, compilation and loading are excluded.
+
+| Cold branch | Instructions / words / scalar locals before → after | Before → after (µs) | Paired ratio [range] | Faster |
+| --- | --- | --- | --- | --- |
+| Direct `fail()` | 34 / 36 / 24 → 16 / 21 / 7 | 1510.5 → 348.2 | 0.2304 [0.2295, 0.2330] | 7/7 |
+| `false && fail()` | 41 / 42 / 29 → 20 / 24 / 10 | 1507.9 → 346.8 | 0.2299 [0.2230, 0.2404] | 7/7 |
+
+Both pass the targeted gate. Both regained `RemI32Imm` and `ForLoopI32`.
+The direct call still precedes Trap. The short-circuited call is absent.
+The i32 and bool controls stayed at 17 / 22 / 7 and 20 / 24 / 10.
+The measured improvement applies to this loop with an untaken arm. It
+does not estimate the latency of executing a failing call.
+
+Setup diagnostics use one sample per process. For direct and short circuit
+respectively, source-to-artifact medians were 292.75 → 294.19 and
+336.69 → 313.74 ms, artifact preparation 59.65 → 58.88 and 63.40 → 62.60 ms,
+and program link 10.16 → 10.52 and 11.84 → 11.25 ms. No setup speedup claim.
+
+The default scheduling run **failed the arrays control**. Its seven pair
+ratios in order were 1.209, 1.392, 1.774, 1.071, 0.842, 1.013 and 0.975.
+Pair three was also above 1.6 for calls, entry, Fibonacci and maps.
+This is evidence of large shared fluctuations. It does not establish a cause.
+
+The [arrays workload](../benchmarks/lua-comparison/workloads/arrays.kgr)
+uses Std `Vec<i32>`. It never indexes a Core `[!]`. With `__N__ = 2000`,
+`kg build` and `kg inspect --function` on both CLIs showed identical `run`
+disassembly, including slots, all 39 instructions, 54 words and five Native
+call sites. Only the artifact fingerprint differed in that listing. The
+runtime change selects the result encoding at Core installation and does
+not modify the Vec invocation loop. These observations rule out extra
+dispatches in `run`. They do not rule out native code placement or scheduling.
+
+To test sensitivity to placement, we ran the entire original suite once more as
+a separate experiment. We fixed Windows process affinity to mask 4 (logical CPU 2)
+for all 14 benchmark children by setting the driver's mask immediately before
+the first benchmark spawn, after the ordinary Cargo build. We preserved the same
+driver, frozen baseline, workload order, samples, thresholds and checksum validation.
+The reports remain separate. The diagnostic cannot replace the original gate.
+
+| Original workload | Default paired ratio [range] | CPU 2 diagnostic [range] |
+| --- | --- | --- |
+| arithmetic | 1.0041 [0.8031, 1.1813] | 1.0089 [1.0029, 1.0308] |
+| arrays | 1.0714 [0.8424, 1.7740] | 1.0043 [0.9918, 1.0479] |
+| branches | 1.0129 [0.9963, 1.2097] | 1.0028 [0.9965, 1.0345] |
+| calls | 0.8509 [0.6420, 1.6241] | 0.9910 [0.9616, 1.0594] |
+| entry | 0.9977 [0.6018, 1.7066] | 1.0058 [0.9907, 1.0292] |
+| fibonacci | 0.9950 [0.8782, 2.0615] | 1.0059 [0.9998, 1.0081] |
+| maps | 1.0222 [0.9784, 1.7387] | 1.0136 [0.9632, 1.0837] |
+
+All checksums passed. Use `scripts/check_benchmark.py` on each report with
+`--target arithmetic=0.98` only on the cold probes. The diagnostic passed all
+seven controls and substantially narrowed the range for arrays. The frozen
+baseline binary, workloads and lockfile matched. The driver rebuilt the
+candidate from the same sources and its executable hash changed, so this
+does not isolate CPU placement conclusively. All six implementation and
+measurement steps ran. Default-scheduling performance acceptance remains
+open. The next investigation should use a retained binary pair with processor
+residency evidence before considering changes to dispatch or Vec.
+
+#### Local correctness and limits
+
+Across selected runs, 27 compiler cases, two Bytecode cases, seven Runtime
+unit cases, one Core integration case and three SDK cases passed. The MIR
+and Exec checks separately exercised the new result rules and affected
+passes. Cancellation-enabled execution adds a second configuration of the
+SDK cleanup case.
+
+The [cold-branch fixture](../crates/kagari-compiler/tests/fixtures/compact-never.kgr)
+checks the semicolon case without optimization, Debug slot reuse and Release
+fusion with a surviving or deleted call. MIR tests reject malformed result
+and continuation edits. Source lowering tests check specialization limits,
+implicit bridges, SSA roots, static interpolation, host places and struct
+updates. The independent Bytecode tests reject destinations and missing
+trap continuations for Never calls and awaits. Runtime coverage includes
+ordinary, indirect and Native faults, a real pending await, saved watches
+and reload. The source-free Core scenario passed before and after KBC
+serialization. A stripped probe rejected absent providers. The Native
+installation test separately rejected a mismatched Unit provider.
+
+Selected SDK checks include the authored language export suite, old async
+bodies calling current targets after reload and Never effects/cleanup with
+cancellation off and on. Built the CLI and checked all four affected Kagari
+fixtures with LF formatting. Structure, Rust formatting, workspace all-target
+Clippy with warnings denied and diff checks passed locally. Full workspace,
+platform and backend test matrices remain CI-only.
+
+Initial integration failures identified stale test assumptions. The Result
+projection now includes the transitive imports of Core ops and option.
+Interpolation uses the foundation snapshot, checks the static Default table
+by identity alongside real iteration and ordering tables, and installs Core
+providers for execution. Hash bridge tests install the portable provider set.
+The negative schema witness selects mutable `shared::Data.x` instead of
+modifying the first layout, which could already be immutable. All affected
+assertions ran against the corrected inputs. The generator initially reported
+stale Core bytes and passed after regenerating both image pairs.
+
+The existing Compact admission limits on user-defined callable adapters and
+vtables with associated outputs remain. The [unused adapter fixture](../crates/kagari/tests/fixtures/language/never/never_survives_trait_dispatch_and_callable_adapters.kgr)
+fails at closure creation on both CLIs. Boxing an ordinary function as
+`Fn<(), Output = !>` now passes MIR verification and reaches the same Compact
+closed-method restriction as the i32 control. The MIR bridge test covers
+forwarding and its terminator. General adapter execution remains outside IP17.
 
 ## Verification and performance acceptance
 

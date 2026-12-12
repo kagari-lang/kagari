@@ -97,6 +97,11 @@ pub fn check_array(index: u64, expected_len: u64, expected_value: i32) -> bool {
     length == expected_len && value == expected_value
 }
 
+pub fn index_empty(divisor: u64) -> i32 {
+    val values: [!] = [];
+    values[values.len() / divisor]
+}
+
 struct ArrayItem {
     var value: i32
 }

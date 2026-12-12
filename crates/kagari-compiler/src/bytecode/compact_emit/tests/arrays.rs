@@ -13,7 +13,7 @@ use kagari_exec::{
     updates::{CallRequirement, UnknownReason},
 };
 use kagari_mir::{
-    instruction::{CallTarget, Constant, Instruction},
+    instruction::{CallTarget, Constant, Instruction, OperationResult},
     passes::OptLevel,
     program::{
         VerifiedMirProgram,
@@ -412,7 +412,7 @@ fn with_join_intrinsic(cancel: &CancellationToken) -> VerifiedMirProgram {
         unreachable!()
     };
     *read = Instruction::Call {
-        dst: Some(dst),
+        dst: OperationResult::Value(dst),
         callee: CallTarget::RuntimePrimitive(RuntimePrimitive::StringPartsJoin),
         args: [base, separator].into_iter().collect(),
     };

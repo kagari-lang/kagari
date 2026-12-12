@@ -3,7 +3,7 @@ use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{CallTarget, Constant, Instruction, MirValue, Terminator},
+    instruction::{CallTarget, Constant, Instruction, MirValue, OperationResult, Terminator},
     passes::{PassStatistics, Work},
     verify::{MirVerificationErrorKind, verify_mir},
 };
@@ -161,7 +161,7 @@ fn same_target_arms_keep_their_arguments_and_calls_do_not_kill_ssa_facts() {
             value(5, ValueType::Bool)
         };
         instructions.push(Instruction::Call {
-            dst: Some(call_result),
+            dst: OperationResult::Value(call_result),
             callee: CallTarget::Function(InstanceId::new(1)),
             args: Default::default(),
         });
@@ -209,7 +209,7 @@ fn same_target_arms_keep_their_arguments_and_calls_do_not_kill_ssa_facts() {
         let (module, statistics) = run(module(vec![main, callee]));
         let blocks = &module.functions[0].blocks;
         assert!(
-            matches!(blocks[0].instructions.last(), Some(Instruction::Call { dst: Some(dst), .. }) if *dst == call_result)
+            matches!(blocks[0].instructions.last(), Some(Instruction::Call { dst: OperationResult::Value(dst), .. }) if *dst == call_result)
         );
         if opaque_flag {
             assert_eq!(statistics.branches_simplified, 0);

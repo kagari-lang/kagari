@@ -52,10 +52,16 @@ impl From<&TypedFunction> for LoweringSignature {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LoopScope {
-    pub(crate) break_block: BlockId,
-    pub(crate) continue_block: BlockId,
-    pub(crate) break_value: Option<MirValue>,
+pub(super) enum LoopExit {
+    Statement { reachable: bool },
+    Value,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LoopScope {
+    pub(super) break_block: BlockId,
+    pub(super) continue_block: BlockId,
+    pub(super) exit: LoopExit,
 }
 
 pub(crate) struct FunctionLowerer<'a, 'p> {
@@ -72,7 +78,7 @@ pub(crate) struct FunctionLowerer<'a, 'p> {
     pub(crate) params: HashMap<ParamId, LocalId>,
     pub(crate) locals: HashMap<HirLocalId, LocalId>,
     pub(crate) cell_locals: HashSet<HirLocalId>,
-    pub(crate) loops: Vec<LoopScope>,
+    pub(super) loops: Vec<LoopScope>,
     pub(crate) effects: EffectSet,
     pub(crate) current_scope: usize,
     current_debug_span: Option<Span>,
@@ -274,27 +280,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         self.current_block = block;
     }
 
-    /// All incoming edges to a structured join have been emitted at this point.
-    pub(crate) fn switch_to_join(&mut self, block: BlockId) {
-        let has_predecessor =
-            self.function
-                .blocks
-                .iter()
-                .any(|candidate| match candidate.terminator.as_ref() {
-                    Some(Terminator::Jump(target)) => *target == block,
-                    Some(Terminator::Branch {
-                        then_block,
-                        else_block,
-                        ..
-                    }) => *then_block == block || *else_block == block,
-                    _ => false,
-                });
-        self.switch_to_block(block);
-        if !has_predecessor {
-            self.set_terminator(Terminator::Unreachable);
-        }
-    }
-
     pub(crate) fn current_block_terminated(&self) -> bool {
         self.function.blocks[self.current_block.index()]
             .terminator
@@ -311,6 +296,10 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         }
         self.effects = self.effects.union(instruction.effects());
         let block = &mut self.function.blocks[self.current_block.index()];
+        assert!(
+            block.terminator.is_none(),
+            "cannot extend a terminated MIR block"
+        );
         block
             .instruction_spans
             .push(self.current_debug_span.unwrap_or_default());
@@ -328,6 +317,10 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
         }
         self.effects = self.effects.union(terminator.effects());
         let block = &mut self.function.blocks[self.current_block.index()];
+        assert!(
+            block.terminator.is_none(),
+            "cannot extend a terminated MIR block"
+        );
         block.terminator = Some(terminator);
         block.terminator_span = self.current_debug_span;
         block.terminator_scope = Some(self.current_scope);
@@ -340,12 +333,6 @@ impl<'a, 'p> FunctionLowerer<'a, 'p> {
             local: Some(local),
         });
         self.current_scope = scope;
-    }
-
-    pub(crate) fn ensure_jump(&mut self, target: BlockId) {
-        if !self.current_block_terminated() {
-            self.set_terminator(Terminator::Jump(target));
-        }
     }
 
     /// Pass already evaluated values to the destination's ordered SSA parameters.

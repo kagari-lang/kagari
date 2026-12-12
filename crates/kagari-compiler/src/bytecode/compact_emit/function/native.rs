@@ -1,13 +1,9 @@
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{Opcode, Operands, ResultSlot},
-};
+use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::native_import::{
     NativeImport, callables::NativeCallableOrigin, foundation::FoundationNative,
 };
-use kagari_mir::instruction::{Constant, MirValue};
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use kagari_mir::instruction::{MirValue, OperationResult};
 
 use super::Lowering;
 use crate::bytecode::compact_emit::EmitError;
@@ -15,17 +11,17 @@ use crate::bytecode::compact_emit::EmitError;
 impl Lowering<'_, '_> {
     pub(super) fn call_native(
         &mut self,
-        dst: Option<MirValue>,
+        dst: OperationResult,
         import: &NativeImport,
         args: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
         match FoundationNative::for_id(&import.instance.declaration) {
             Some(FoundationNative::MakeErrResidual | FoundationNative::ForwardErrOrigin) => {
-                return self.result_origin(dst, import, args, span);
+                return self.result_origin(dst.value(), import, args, span);
             }
             Some(FoundationNative::RangeBound(_)) => {
-                return self.range_bound(dst, import, args, span);
+                return self.range_bound(dst.value(), import, args, span);
             }
             None => {}
         }
@@ -50,25 +46,9 @@ impl Lowering<'_, '_> {
             }
         }
         let signature = &import.signature;
-        let diverges = signature.result.is_never();
-        if args.len() != signature.params.len() || (diverges && dst.is_some()) {
+        if args.len() != signature.params.len() {
             return Err(self.unsupported(span, "native call signature"));
         }
-        let dst = dst.map(|dst| self.slots.value(dst));
-        if dst.is_some_and(|slot| self.slots.ty(slot) != &SlotType::Value(signature.result.clone()))
-        {
-            return Err(self.unsupported(span, "native call signature"));
-        }
-        let unit = *signature.result.kind() == TyKind::Builtin(BuiltinType::Unit);
-        let result = if unit || diverges {
-            ResultSlot::Unit
-        } else {
-            let dst = dst.expect("sealed native result destination");
-            match dst.bank {
-                SlotBank::Ref => ResultSlot::Ref(dst.index),
-                SlotBank::Scalar => ResultSlot::Scalar(dst.index),
-            }
-        };
         let index = self
             .links
             .native_import(self.module, import)
@@ -78,19 +58,13 @@ impl Lowering<'_, '_> {
             "native call argument type",
             span,
         )?;
-        self.asm.op(
-            Opcode::CallNative,
+        self.emit_result(dst, &signature.result, Opcode::CallNative, span, |result| {
             Operands::CallNative {
                 ref_base,
                 scalar_base,
                 result,
                 import: index as u32,
-            },
-            span,
-        )?;
-        if unit && let Some(dst) = dst {
-            self.load(dst, &Constant::Unit, span)?;
-        }
-        Ok(())
+            }
+        })
     }
 }

@@ -2,18 +2,15 @@ use super::Lowering;
 use crate::bytecode::compact_emit::{EmitError, slots::slot_type};
 use kagari_base::span::Span;
 use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{Opcode, Operands, ResultSlot},
+    program::SlotType,
+    word::{Opcode, Operands},
 };
 use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_mir::{
     ids::InstanceId,
-    instruction::{Constant, MirValue},
+    instruction::{MirValue, OperationResult},
 };
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::{Ty, TyKind};
 
 impl Lowering<'_, '_> {
     pub(super) fn make_future(
@@ -69,7 +66,7 @@ impl Lowering<'_, '_> {
 
     pub(super) fn await_value(
         &mut self,
-        dst: MirValue,
+        dst: OperationResult,
         operand: MirValue,
         awaitable: &Ty,
         span: Span,
@@ -80,42 +77,15 @@ impl Lowering<'_, '_> {
         else {
             return Err(self.unsupported(span, "Await operand exact Future or Task type"));
         };
-        let dst = self
-            .function
-            .temp_type(dst.temp)
-            .map(|_| self.slots.value(dst));
         if !self.function.effects.may_suspend
             || !matches!(self.slots.ty(operand), SlotType::Value(ty) if ty == awaitable)
-            || match dst {
-                None => !output.is_never(),
-                Some(dst) => {
-                    output.is_never()
-                        || !matches!(self.slots.ty(dst), SlotType::Value(ty) if ty == output)
-                }
-            }
         {
-            return Err(self.unsupported(span, "Await resume role or exact operand/result type"));
+            return Err(self.unsupported(span, "Await resume role or exact operand type"));
         }
-        let unit = *output.kind() == TyKind::Builtin(BuiltinType::Unit);
-        let result = match (unit, dst) {
-            (true, _) | (_, None) => ResultSlot::Unit,
-            (false, Some(dst)) => match dst.bank {
-                SlotBank::Ref => ResultSlot::Ref(dst.index),
-                SlotBank::Scalar => ResultSlot::Scalar(dst.index),
-            },
-        };
-        self.asm.op(
-            Opcode::Await,
-            Operands::Await {
-                future: operand.index,
-                result,
-            },
-            span,
-        )?;
-        if unit && let Some(dst) = dst {
-            self.load(dst, &Constant::Unit, span)?;
-        }
-        Ok(())
+        self.emit_result(dst, output, Opcode::Await, span, |result| Operands::Await {
+            future: operand.index,
+            result,
+        })
     }
 }
 

@@ -1,5 +1,19 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> [§7.5](#75-never-and-normal-completion-in-mir) follows the cold-loop regression
+> through MIR and records the original compilation and Native linking failures.
+> [IP17](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
+> covers their resolution and measurements.
+
+> **Fourth pass (2026-12-12):** [§7](#7-fourth-pass-after-ip16) records the
+> compiler size boundary, cold-branch regressions, remaining suspension analysis
+> and cross-layer costs. [§7.4](#74-recommended-order) gives the revised order.
+
+> **Post-IP16 priorities (2026-12-12):** See [§6.5](#65-post-ip16-interpreter-and-native-priorities)
+> for the current register-window, execution-PC and Native validation questions.
+> IP16 removed the `resolved` table described in §§1.4 and 5.6, not the repeated
+> instruction records or the checked scalar indexing.
+
 > **Implementation status (2026-12-11):** This is a historical architectural
 > review, not the current driving contract. [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
 > has removed transfer slicing and budgeted drive APIs, with selected native,
@@ -13,12 +27,12 @@
 > is added. Proposals and timings below retain their historical context, not a
 > claim that all proposed work or full site/CI acceptance has passed.
 
-**Status:** Architectural review in three passes: the original performance-first
+**Status:** Architectural review in four passes: the original performance-first
 snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
 `SL01`–`SL03`), a second pass at `68c48f666` focused on architecture,
 execution flows and core data structures (§5), and an independent source-first
-review at `c22ba3a6a` (§6). The third pass preserves the existing decision to
-remove VM transfer slicing, but qualifies its scheduling and JIT consequences.
+review at `c22ba3a6a` (§6). The fourth pass at `0ec9a0e3d` (§7) follows IP14–16
+and J07. Older sections describe their respective revisions, not current costs.
 This document records structural
 findings, measured baselines already captured in
 [performance-baseline.md](performance-baseline.md), cross-cutting language-feature
@@ -28,7 +42,7 @@ implementation phase on its own; adopted work moves into the
 Factual errors are corrected in place where they would mislead implementation;
 §5.1 records the second-pass corrections and §6.2 records the third-pass
 corrections, including limitations of the proposed simplified reload design.
-§6.4 supersedes the prerequisite ordering in §4.3 and §5.9.
+§7.4 updates the prerequisite ordering in §6.4, which superseded §4.3 and §5.9.
 
 **Methodology & Limits:** Static code audit across `kagari-runtime`,
 `kagari-codegen-cranelift`, `kagari-exec`, `kagari-bytecode`, `kagari-stdlib`,
@@ -38,13 +52,14 @@ interpreter core, heap/GC, linking, the verifier, the native call paths, the
 stdlib collections and the async scheduler first-hand, and covered the
 contracts/reload pipeline, Host boundary, task system and JIT backend with
 parallel full-file deep reads whose claims were re-verified against source
-before acceptance. No new benchmarks were run
-for this review; all speedups or targets mentioned in §4 are engineering
+before acceptance. The first two passes ran no new benchmarks;
+all speedups or targets mentioned in §4 are engineering
 estimates that must be validated by paired measurements. Quantities in §5 were
 counted from source, not measured. The third pass read the core implementations
 before comparing the two review documents, modified no source, and ran no builds,
 tests or benchmarks. §6 labels recorded measurements separately from static
-inferences and proposed semantic changes; its experiments remain unrun.
+inferences and proposed semantic changes. §7 distinguishes new CLI probes from
+prior Release measurements, disassembly and unmeasured hypotheses.
 
 ---
 
@@ -721,8 +736,9 @@ Ordered by removability:
   bincode-serialized headers runs three `correspondence.import` passes per
   publication (`RT/code/reload.rs:126,199,228`). `BodyRecord` ships two
   canonical instruction listings (`instructions` + `actual_instructions`,
-  `EX/updates.rs:129-142`), the second with no non-test reader beyond a budget
-  charge. `DemandEnvelope` is a monotone union that grows with reload history
+  `EX/updates.rs:129-142`). The second listing is compared against independently
+  extracted instructions, not just charged to a budget (see §7.2).
+  `DemandEnvelope` is a monotone union that grows with reload history
   (`EX/updates.rs:234-246`), unlike Erlang's two-generation bound.
 - **JIT bridge structure.** Every general vmctx helper wraps `catch_unwind`
   (`RT/vm/jit.rs:274-290`). Moving it outside the generated entry is **not safe
@@ -1324,3 +1340,580 @@ live images pointer-equal without a shared identity/lifetime domain.
 unnecessary full preparation first. Do not make all useful work wait for a new
 type system, object header, reload model or collector; do not trade the retained
 correctness model for an unmeasured instruction-count promise.
+
+### 6.5 Post-IP16 interpreter and Native priorities
+
+**Measured at `0ec9a0e3d` vs. `52cc9cf69`:** Direct checked remainder and
+pre-resolved fixed branch targets together reduced `arithmetic` time by 12.6%
+and `branches` by 6.4% (7/7 faster pairs each, Windows x64 interpreter).
+Scalar indexing and instruction fetch remain checked. The [IP16 experiments](interpreter-performance-plan.md#ip16--scalar-loop-attribution-and-verified-operands-2026-12-12)
+separate these results from the rejected unchecked-local trial. The priorities
+below are review recommendations, not measured gains or an implementation plan.
+
+#### P0 — Redesign access to the active register window
+
+The [verifier](../crates/kagari-bytecode/src/verify/structure.rs#L189-L213)
+proves that a local belongs to the body. [Frame entry](../crates/kagari-runtime/src/vm.rs#L702-L715)
+establishes where that body lives in `Scratch` **now**. These are different
+proofs. Removing integer-local checks alone saved only 1.34% on `arithmetic`
+against direct remainder, missing the 2% gate. `fibonacci` slowed 2.70% (7/7).
+Disassembly showed a scalar-base stack reload and address calculation in all
+three loop handlers; it did not establish a cycle cost for either.
+
+Test a frame-relative scalar window for straight-line execution, not another
+blanket `get_unchecked` substitution. Reacquire it on [frame switches](../crates/kagari-runtime/src/vm/dispatch.rs#L88-L124),
+[resume](../crates/kagari-runtime/src/vm/parking.rs#L128-L155) and after any
+callback or bank growth that can invalidate it. Keep outgoing slots and GC roots
+separate. Compare addressing, spills and checks in Release assembly alongside
+`arithmetic`, `calls` and `fibonacci`; exercise reentry and wider caller restore.
+
+#### P0 — Use a dense logical instruction PC inside the interpreter
+
+[Linking](../crates/kagari-runtime/src/code.rs#L1154-L1161) still repeats each
+record for every word it spans. For `RemI32Imm; AddI32; ForLoopI32`, five word
+positions hold only three distinct records. Test three execution records with
+`ip += 1` instead of [loading `len` on fallthrough](../crates/kagari-runtime/src/vm/dispatch.rs#L572).
+Translate fixed branches and `Switch` targets at link time. Keep the original
+word PC for faults, `Wide` and fused-edge origins, watches, call continuations,
+[parking](../crates/kagari-runtime/src/code.rs#L1265-L1267) and native return PCs.
+Measure link time and total retained bytes **including mappings**, especially
+on mostly single-word bodies. Isolate this from the register-window trial.
+
+#### P1 — Revisit PC fetch bounds only after choosing the PC model
+
+Keep [checked fetch](../crates/kagari-runtime/src/code.rs#L1207-L1209) as the
+control. [Branch verification](../crates/kagari-bytecode/src/verify/structure/control.rs#L37-L45)
+alone does not cover every way to enter the loop. Account for entry, fallthrough,
+`Switch`, returns, restored frames and the selected body's retained image. Only
+then isolate the fetch check in a paired trial. A sample at `record()` is not a
+measurement of the bounds check. Keep arbitrary external PC lookups checked.
+
+#### P1 — Separate static Native argument facts from live value checks
+
+Start with generic collection calls. [`GenericCtx::arg`](../crates/kagari-runtime/src/vm/native/generic.rs#L158-L180)
+recomputes the bank and counts preceding same-bank parameters for each lookup.
+Prepare `(bank, offset)` once per linked signature. Separately audit which
+[argument checks](../crates/kagari-runtime/src/vm/native/generic.rs#L542-L564)
+are already guaranteed by **every** producer. A known parameter type alone does
+not establish a non-null reference or valid scalar bits. Compare mixed-bank
+argument access and `Vec`/`HashMap` workloads with and without the descriptor;
+separate lookup, growth, callback and result costs before attributing a gain.
+
+#### Retain — Dynamic array bounds, object liveness and Host borrows
+
+A verified array element type does not bound today's index. A matching type or
+lane layout cannot prove a live object, the [current scope and owner](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L519-L545),
+or a valid Host borrow after reentry. Keep these checks. Study range proofs,
+root lifetimes and scoped borrowing independently, with out-of-bounds, forced
+GC, wrong-owner and conflicting-borrow witnesses as described in §6.2.
+
+---
+
+## 7. Fourth pass after IP16
+
+**Scope: `0ec9a0e3d`, 2026-12-12.** Source-first review, then comparison with
+§§1–6 and the [reload proposal](simplified-hot-reload-design.md). A recurring
+problem is that the cost of a local operation depends on unrelated state: a
+cold error path changes a hot loop, a wide constructor changes every small one,
+and a temporary buffer can repeatedly trigger a whole-heap collection. P0/P1/P2
+rank investigation priority, not measured shares of CPU time.
+
+**New probe method.** Windows 11 build 26300, i9-12900K (24 logical CPUs),
+Rust/Cargo 1.100.0 MSVC. `cargo build --locked -p kagari-cli --bin kg`, default
+parallelism and features (no JIT or automatic cancellation), reused build cache,
+[workspace dev profile](../Cargo.toml#L76-L77), `opt-level=1`. Generate standalone
+sources under `target/`, use `kg build probe.kgr -o case.kbc` and `kg inspect
+case.kbc`. Time `kg run --no-jit case.kbc` in fresh sequential processes, one
+warmup per case then seven pairs alternating order. Source compilation is
+excluded; process startup, KBC loading, verification, linking and execution are
+included. No OS cache flush. Report process medians and the median of within-pair
+ratios, not a ratio of medians. These are diagnostic comparisons, **not** warmed
+Release VM timings, isolated mechanism costs or measured gains from proposed fixes.
+No new JIT/AOT timings, GC counters or full CI run.
+
+### 7.1 New findings
+
+#### P0 — A reload operand limits ordinary function size before optimization
+
+**Reproduced.** In `fn run(n: i32) -> i32 { var s = n; ...; s }` called by
+`main` with 42, generate N copies of `s = s + 1;`, or N consecutive
+`if s < k { s = s + 1; } else { s = s - 1; }` with `k = 0..N` exclusive.
+Both first failures report `KG_COMPILE_IR_LOWERING` with `capture preoptimization
+evidence: update evidence: LimitExceeded`, without requesting a reload.
+
+| Input | Last success / first failure | Successful pre-optimization header samples (N: temps, bytes) |
+| --- | ---: | --- |
+| Additions | 337 / 338 | 336: 1,010, 4,084; 337: 1,013, 4,096 |
+| Conditional diamonds | 84 / 85 | 83: 998, 4,036; 84: 1,010, 4,084 |
+
+[Candidate construction](../crates/kagari-compiler/src/source/program/candidate.rs#L52-L91)
+requests [update evidence](../crates/kagari-mir/src/program/updates.rs#L69-L129)
+**before** the initial MIR analysis discussed in N3. The [canonical header](../crates/kagari-mir/src/program/updates/canonical.rs#L70-L101)
+serializes parameters, return type, locals and all temp representations into one
+`Bytes` operand. [Inventory admission](../crates/kagari-exec/src/updates/admission.rs#L164-L180)
+visits and encodes it. Both [reference traversal](../crates/kagari-exec/src/updates/references.rs#L238-L257)
+and [wire charging](../crates/kagari-exec/src/updates/wire/values.rs#L130-L137)
+apply the [4,096 nested limit](../crates/kagari-exec/src/updates/limits.rs#L10-L13)
+to the **individual byte string**, independently of the 64 MiB total budget.
+
+Successful KBC header bytes match `44 + 4 × temps` for these inputs. Extrapolating
+one more statement gives 4,108 and 4,132 bytes respectively. This strongly
+implicates the per-operand limit; the exact rejecting check was not trapped in a
+debugger. These are not language-wide statement limits. Separate function-sized
+data from small nested operands while bounding total bytes, records and work.
+Name the exhausted resource. Longer term, decide which publication invariants
+actually require instruction listings rather than increasing every limit.
+
+#### P0 — A cold Never call disables slot reuse and fusion for the whole body
+
+**Measured and disassembled.** Wrap the [arithmetic loop](../benchmarks/lua-comparison/workloads/arithmetic.kgr#L1-L9)
+in `if n < 0 { fail() } else { ... }`. Keep `fail`'s body identical
+(`val z = 0; 1 / z; loop {}`); change only its result type from `i32` to `!`.
+Run with `n = 3,000,000`, trapping on a sum other than 143,999,352. Neither run
+enters the cold branch.
+
+| `fail` result | `run` instructions / words | Scalar locals | Taken loop iteration | Process median |
+| --- | ---: | ---: | ---: | ---: |
+| `i32` | 17 / 22 | 7 | 3 instructions | 245.41 ms |
+| `!` | 34 / 36 | 24 | 13 instructions | 318.00 ms |
+
+Paired time ratio **1.2911**, slower 7/7. `RemI32Imm; AddI32; ForLoopI32`
+becomes moves, constant loads, `NumericBinary` remainder, two adds, comparison
+and separate branches. This is not the intrinsic cost of a diverging call.
+[Erasure](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs#L74-L116)
+clones the function even without an enum projection cut. It can merely [drop a
+phantom call destination](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs#L157-L185),
+yet [emission](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs#L96-L117)
+selects `Optimization::None` for every rewritten body, losing fusion and
+[interval-based reuse](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs#L73-L130).
+
+Distinguish destination-only erasure from an actual CFG cut. Preserve analysis
+only with a proven point/slot correspondence; otherwise normalize before final
+analysis or recompute it. Do not just delete the fallback. Compare the above
+pair with an uninhabited enum projection and a diverging await; check cold-path
+effects, trap locations, hot opcodes, frame widths and warmed execution.
+
+#### P0 — Synchronous calls still receive suspension records after IP14
+
+**Artifact count plus static inference.** `fn main() -> i32 { 42 }` produced a
+1,170,380-byte standalone KBC including bundled libraries: 129 functions, 1,902
+instructions, 41 `CallDirect`, 24 `CallClosure`, 96 `CallNative`, no `Await`.
+120 functions had reference locals. The 65 direct/closure sites qualify for
+**derived** continuation records; the KBC size is not their storage cost.
+
+[Every function](../crates/kagari-bytecode/src/verify/structure.rs#L118-L135)
+requests [backward liveness](../crates/kagari-bytecode/src/verify/liveness.rs#L20-L99).
+[Park collection](../crates/kagari-bytecode/src/verify/liveness.rs#L102-L143)
+includes direct, closure and interface calls even before the zero-width return.
+With refs, the fixed point runs even if there are no savepoints. Yet
+[direct](../crates/kagari-bytecode/src/catalog.rs#L111-L120),
+[closure](../crates/kagari-bytecode/src/verify/structure/closures.rs#L22-L35),
+[named value](../crates/kagari-bytecode/src/verify/product.rs#L120-L136) and
+[interface](../crates/kagari-bytecode/src/catalog/interfaces.rs#L593-L605)
+script targets are synchronous. An async factory returns a Future; it is not
+its resume body. Only [Future bodies may await](../crates/kagari-bytecode/src/verify/structure/ops.rs#L431-L454).
+A [nested script Future](../crates/kagari-runtime/src/vm/futures.rs#L193-L195)
+enters from `Await`, so its parent also remains at `Await`. Only a [pending
+await](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L132-L145) reaches
+[chain capture](../crates/kagari-runtime/src/vm/driver.rs#L832-L844).
+
+Test skipping park analysis entirely without `Await` and saving only `Await`
+masks elsewhere. Still propagate all reads/writes through calls and keep flow,
+watch and outgoing-window verification. This changes the [public derived-data
+contract](../crates/kagari-bytecode/src/verify.rs#L412-L416) and [sync call](../crates/kagari-bytecode/src/verify/tests/park_cases.rs#L76-L135),
+[mixed-site](../crates/kagari-bytecode/src/evidence/tests.rs#L463-L475) and
+[linked PC](../crates/kagari-runtime/src/code/tests.rs#L244-L258) assertions.
+Preserve their live-result, watch and instruction-start coverage at real waits.
+Measure verifier work, retained masks and load time, not loop throughput.
+
+#### P0 — A cold wide constructor sets the clearing cost of every small one
+
+**Disassembled; noisy timing.** In a cold `n < 0` arm return `a[0]` from an
+array literal containing 1 or 240 copies of `n`. In the hot arm create `[i]`
+and add `a[0]` for `i = 0..50,000` exclusive; check 1,249,975,000 on each of
+40 calls. Both bodies have eight scalar locals and hot `MakeArrayScalar count=1`.
+Scalar outgoing width changes from 1 to 240. Process medians 390.51 vs. 420.75 ms,
+paired ratio 1.0490 (5/7 slower, substantial outliers): **no stable timing claim**.
+
+[Bank ends](../crates/kagari-runtime/src/vm.rs#L621-L630) use maximum outgoing
+width. [Array construction](../crates/kagari-runtime/src/vm/arrays.rs#L179-L193)
+reaches [`publish_tail`](../crates/kagari-runtime/src/vm/aggregate.rs#L296-L304),
+which fills both outgoing suffixes. The additional scalar range is
+`239 × 8 × 2,000,000 = 3.824 GB` of logical writes, not measured DRAM traffic.
+[Closures](../crates/kagari-runtime/src/vm/closures.rs#L47-L60) share this path.
+
+[Logical consumption](../crates/kagari-bytecode/src/verify/flow.rs#L112-L125)
+invalidates the **whole** window. Test omitting only the scalar fill first;
+check JIT effects, watches and restoration. Clearing only consumed arguments is
+not sufficient for refs: stage an extra ref, construct an empty value and force
+GC to check that stale roots do not survive. Keep Rust storage initialized.
+
+#### P1 — Temporary scratch can repeatedly trigger unproductive full collections
+
+**Static inference.** A [long pattern](../crates/kagari-runtime/src/native/bundled/string/text.rs#L81-L87)
+uses [one index per byte](../crates/kagari-runtime/src/native/bundled/string/stateless/search.rs#L61-L78).
+[`with_index_scratch`](../crates/kagari-runtime/src/vm/native/generic/scratch.rs#L22-L35)
+polls with the full temporary size. [Collection pressure](../crates/kagari-runtime/src/heap.rs#L726-L735)
+combines soft pacing and hard quota; [sweep](../crates/kagari-runtime/src/heap.rs#L802-L813)
+resets the threshold and [scope exit](../crates/kagari-runtime/src/heap.rs#L487-L494)
+refunds the bytes. With 128 KiB stable live, 256 KiB threshold and a 64 KiB
+pattern requiring 512 KiB on x64, each search can start another full collection
+even with unlimited quota and no new persistent garbage.
+
+Separate transient peak admission from persistent allocation pressure. Keep
+scratch charged across nested callbacks and collections, and still collect for
+existing pressure or recoverable quota shortage. Repeat identical scopes with a
+fixed live set; count collections, reclaimed bytes, peak charge and refunds.
+[Go's GC guide](https://go.dev/doc/gc-guide) motivates measuring live-set work
+and memory targets separately, not adopting its concurrent collector.
+
+#### P1 — Native self-tail restart still materializes arguments twice in Scratch
+
+**Static inference.** [Cranelift staging](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L78-L89)
+writes a native stack snapshot. The [Runtime helper](../crates/kagari-runtime/src/vm/jit/call.rs#L63-L87)
+[copies it to outgoing slots](../crates/kagari-runtime/src/vm/jit/call.rs#L159-L181)
+before [tail restart](../crates/kagari-runtime/src/vm/call.rs#L140-L168) copies
+those slots to the parameter prefix. Generated code then [rebinds SSA from the
+original snapshot](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L166-L190).
+One native entry does not imply zero callbacks. Compare certified scalar tail
+recursion with `while` at 1/4/8 arguments. Count helpers and copied words; test
+eligibility before copying. Preserve parallel moves, current-target selection,
+frame metadata, cancellation, later effects and fault observability.
+
+#### P1 — A Script callback can check the same returned graph twice
+
+**Static inference, Host store present.** [`drive_scoped`](../crates/kagari-runtime/src/vm/reentry.rs#L143-L159)
+uses an [external return boundary](../crates/kagari-runtime/src/vm/dispatch.rs#L577-L585).
+After scoped handoff, [Generic callback capture](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs#L102-L119)
+checks the reference again. Each [retention walk](../crates/kagari-runtime/src/vm/host.rs#L279-L322)
+builds a fresh worklist and set, enqueuing entire edge slices before deduplication.
+Count walks, edges and peak queue length for repeated aliases vs. distinct nodes.
+Give one boundary responsibility for each result route, including Native callbacks.
+Reuse proof only across an unchanged handoff, never across user code, mutation or
+[borrow changes](../crates/kagari-runtime/src/host/store.rs#L253-L264).
+
+#### P1 — Incremental Vec reserve defeats geometric growth
+
+**Measured; complexity from source.** From an empty `Vec<i32>`, run
+`a.reserve(k); a.push(i);` for successive `i` from zero. Both cases pay a reserve
+call. Check length, first and last values. No claim about isolated resize time.
+
+| N | `reserve(0)` median | `reserve(1)` median | Paired time ratio |
+| ---: | ---: | ---: | ---: |
+| 8,000 | 246.94 ms | 258.77 ms | 1.0457 |
+| 16,000 | 239.07 ms | 260.11 ms | 1.0770 |
+| 32,000 | 243.56 ms | 293.06 ms | 1.2114 (7/7 slower) |
+
+[Push doubles capacity](../crates/kagari-stdlib/src/collections/vec.rs#L101-L114);
+[reserve requests exactly `len + additional`](../crates/kagari-stdlib/src/collections/vec.rs#L338-L353).
+[Exact resize](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L302-L342)
+[replaces and copies the live prefix](../crates/kagari-runtime/src/heap/storage/native/lanes/resize.rs#L127-L155).
+At 32,000 elements, `N(N−1)/2` [four-byte elements](../crates/kagari-runtime/src/heap/storage/native/lanes.rs#L50-L58)
+mean about 2.048 GB of logical copying for 128 KB of final data. Share growth
+policy in Std, not in the exact Runtime primitive. As with [Rust Vec reserve](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.reserve),
+spare capacity need not equal the minimum request. Preserve cursor revision,
+atomic failure and cases where only the exact replacement fits the heap quota.
+
+#### P1 — AOT admission constructs a compiler projection and discards it
+
+**Static inference.** Before DLL loading, [deployment verification](../crates/kagari/src/aot/compact.rs#L128-L144)
+invokes [`verify_bodies`](../crates/kagari-bytecode/src/native/bundle.rs#L183-L220).
+Every listed body calls `project` and discards `Ok(Some(_))`, after constructing
+[slots](../crates/kagari-bytecode/src/native/jit.rs#L60-L107), [block starts,
+targets and reachable blocks](../crates/kagari-bytecode/src/native/jit.rs#L151-L241).
+Measure projection separately from digests, KBC verification, DLL load and symbol
+resolution at 100/1,000/10,000 functions. Share eligibility rules with projection
+without materializing unused output IR; keep independent owner, ABI, entry and
+eligibility checks. This is not deployment-time Cranelift machine-code generation.
+
+#### P1 — Rotation may repeatedly search an acyclic CFG
+
+**Static inference.** [Candidate filtering](../crates/kagari-mir/src/passes/rotation.rs#L28-L57)
+does not require a loop. [Each closed candidate](../crates/kagari-mir/src/passes/rotation.rs#L78-L130)
+rebuilds a visited set and searches from entry excluding that header, before the
+duplication limit applies. Worst case `O(H × (B + E))` for H candidates, B blocks
+and E edges, against a [one-million-unit default budget](../crates/kagari-mir/src/passes.rs#L42-L47).
+The source probes above failed **earlier**, not in this pass. Try [LICM's DFS
+prefilter](../crates/kagari-mir/src/passes/licm.rs#L107-L128); a DFS back edge
+alone does not prove dominance. Compare searches and work on diamonds, real
+loops and irreducible CFGs, accounting for graph changes during rotation.
+
+#### P1 — JSON object encoding throws away values and looks them up again
+
+**Static inference.** [`object_keys`](../library/std/std/json.kgr#L350-L359)
+discards the value from each cursor pair and builds a key Vec. The [writer](../crates/kagari-stdlib/src/json/write.rs#L250-L269)
+calls `key_at` and [script lookup](../library/std/std/json.kgr#L287-L313) per
+member, redoing [Hash/Eq dispatch](../crates/kagari-stdlib/src/collections/hash/table.rs#L101-L144).
+Try one traversal delivering complete entries before changing Serde. Count
+callbacks, options, pairs and peak bytes on wide objects; preserve ordering,
+cycle detection, error precedence and limits. [Historical codec timings](performance-baseline.md#sl03-default-serde-codec-replacement-windows-x64)
+compare whole codecs, not this change, and did not install Host schemas.
+
+#### P2 — Task completion repeats retirement in Drop
+
+**Static inference.** [Normal finish and Drop](../crates/kagari-runtime/src/vm/driver.rs#L910-L944)
+both retire the ticket. [Retirement](../crates/kagari-runtime/src/task/ready.rs#L141-L155)
+takes the queue and ticket locks before detecting `Retired`. Host tasks also
+attempt cancellation publication after success; [the publication lock](../crates/kagari-runtime/src/vm/driver.rs#L316-L336)
+prevents a second outcome, not a second attempt. [Scope close](../crates/kagari-runtime/src/vm/driver.rs#L423-L445)
+can repeatedly filter the ready queue for queued members, bounded by the
+[256-task cap](../crates/kagari-runtime/src/vm/driver.rs#L56). Measure terminal
+lock acquisitions and bulk close. Disarm only completed cleanup responsibilities;
+keep unwind, shutdown, join retirement and cancellation arbitration intact.
+
+#### P2 — Slice and trim copy through a temporary Rust String
+
+**Static inference.** [Typed providers](../crates/kagari-runtime/src/native/bundled/string.rs#L217-L245)
+copy into Rust `String`; [return conversion](../crates/kagari-runtime/src/vm/native.rs#L840-L844)
+[copies into a GC builder](../crates/kagari-runtime/src/vm/native.rs#L923-L940).
+Compare unchanged 1 MiB text and short slices against the existing [direct range
+construction](../crates/kagari-runtime/src/vm/native/generic/strings.rs#L97-L132).
+Measure copied bytes and peak allocations; preserve UTF-8 boundaries, cancellation
+and reborrowing after allocation. Returning the same object is a separate decision.
+
+### 7.2 Corrections and constraints
+
+- **Evidence has consumers.** Contrary to the earlier §5.5 wording,
+  [MIR](../crates/kagari-mir/src/program/updates.rs#L195-L201) and
+  [Bytecode](../crates/kagari-bytecode/src/evidence.rs#L138-L153) both call
+  [`validate_executable_edges`](../crates/kagari-exec/src/updates/admission.rs#L104-L145),
+  comparing `actual_instructions` and call references. However, [initial extraction](../crates/kagari-mir/src/program/updates/canonical.rs#L208-L214)
+  duplicates the listing, and [refresh](../crates/kagari-mir/src/program/updates.rs#L146-L158)
+  clones prior evidence before replacing the actual listing. Dropping executable
+  equality is a contract change, not dead-field cleanup. It need not wait for a
+  generation cap. The observed operand limit precedes N3's dense MIR budget.
+- **Samples are not instruction costs.** Rechecking the [IP16 profiling run](interpreter-performance-plan.md#ip16--scalar-loop-attribution-and-verified-operands-2026-12-12)
+  with `llvm-objdump -d` on the matching optimized profiling image found 1,337 of
+  4,189 arithmetic samples (31.9%) at `movslq %edx, %rax`, immediately after
+  `idivl %r9d` at the [remainder site](../crates/kagari-runtime/src/vm/dispatch.rs#L242-L248).
+  This is the first dependent use, not a cycle breakdown for sign extension or
+  division. The 36.62% source-line share includes multiple instructions.
+- **Dense PC has a storage break-even.** The same image loads `len`, adds it
+  to PC, checks the index, forms `3 × PC` with a scale of four and loads the
+  opcode. Fixed stride can shorten that dependency. With today's 12-byte record
+  and a hypothetical 4-byte reverse map per logical instruction, retained bytes
+  improve only above 4/3 words per instruction, before other tables. Prefer
+  translating sparse metadata where possible. The [native return](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L445-L457)
+  no longer polls, but [success validation](../crates/kagari-runtime/src/vm/jit.rs#L205-L239)
+  uses [origin binary search](../crates/kagari-runtime/src/code.rs#L1302-L1307)
+  to distinguish starts from repeated records. Replace that proof only with an
+  equally precise executable identity; preserve the terminal PC for arbitration.
+- **Publication is not adoption.** The [proposal](simplified-hot-reload-design.md#32-atomic-publication-boundary-preserved)
+  must distinguish [shared publication](../crates/kagari-runtime/src/vm/publication.rs#L108-L148)
+  from [actor adoption](../crates/kagari-runtime/src/vm.rs#L470-L478). A publisher
+  can advance while another actor executes its snapshot. Bind native entry tables
+  to immutable actor-selected images, not a global table patched mid-execution.
+- **Closure dispatch need not wait for two generations.** [Named callables](../crates/kagari-runtime/src/heap.rs#L353-L357)
+  already have inline payloads. In an eligible interpreter activation the [fast
+  path](../crates/kagari-runtime/src/vm/closures.rs#L75-L102) can resolve a generated
+  closure before discovering a retained lease or admission miss. [Fallback](../crates/kagari-runtime/src/vm/closures.rs#L112-L133)
+  resolves it again. Count lookups for current vs. old closures and bank growth;
+  try one plan for both paths without retaining heap borrows across a safepoint.
+
+### 7.3 Foundation assessment
+
+Keep the [split banks](../crates/kagari-runtime/src/vm/scratch.rs#L8-L23),
+[24-byte frames](../crates/kagari-runtime/src/vm.rs#L533-L542), overlapping
+windows and [image/lease separation](../crates/kagari-runtime/src/code.rs#L281-L343).
+Keep [small object headers](../crates/kagari-runtime/src/heap/storage.rs#L86-L140),
+[bitmap pages](../crates/kagari-runtime/src/heap/page.rs#L153-L207), [explicit
+root sources](../crates/kagari-runtime/src/heap.rs#L859-L889) and [weak pruning
+before finalization and address reuse](../crates/kagari-runtime/src/heap.rs#L759-L783).
+First reduce allocation, repeated graph walks and inappropriate collection
+pressure; no evidence here requires a moving or generational collector.
+
+Use actual capabilities rather than provider ownership to choose a Native path:
+scalar leaves, short bounded loans, rooted allocations, reentrant callbacks,
+external Host access and real suspension have different obligations. Extend
+[existing leaf selection](../crates/kagari-runtime/src/vm/native.rs#L629-L668)
+where justified, not a second trusted Std framework. The Lua stack-window,
+JNI local-root, V8 Fast API and OTP retirement comparisons in §§1 and 6.3 are
+mechanism references, not performance predictions or permission to omit checks.
+
+### 7.4 Recommended order
+
+This is a review recommendation, **not an activated phase**. Keep independent
+experiments separate and move accepted scope into the owning plan.
+
+1. **Remove demonstrated regressions first.** Start with `Never` emission, then
+   separate the evidence size limit from ordinary function scale. Independently
+   narrow park facts to actual waits and test scalar staging cleanup. Vec growth,
+   callback handoff and task cleanup are separable local changes.
+2. **Stabilize interpreter execution state.** If serialized, test dense PC before
+   the active scalar window, since both affect register allocation. Keep checked
+   fetch as control; revisit bounds only after proving all entries and restores
+   in §6.5. Compare assembly, retained bytes, linking and paired Release workloads.
+3. **Separate execution safety, publication compatibility and retirement.**
+   Preserve independent executable validation. Decide what must survive reload
+   before shrinking certificates. Measure phase costs and test old closures,
+   resumed Futures, Cold statics and lagging actors before imposing a code cap.
+4. **Reduce Native and GC work at its owner.** Separate transient admission,
+   prepare fixed argument positions, use scoped results and short bulk loans,
+   then measure String, JSON and non-escaping result materialization separately.
+5. **Narrow the native bridge incrementally.** Start with certified tail restart,
+   then [call-site staging](#n5--an-unrelated-reference-slot-changes-scalar-call-lowering-for-the-whole-body).
+   Define activation, roots, stack bounds, exact code ownership, fallback and
+   fault PCs before direct native calls or inline heap access. Never keep a
+   Scratch pointer across a helper that can grow the bank.
+
+### 7.5 Never and normal completion in MIR
+
+**Baseline at `0ec9a0e3d`, 2026-12-12.** The following observations
+describe that revision. [IP17](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
+records the implementation, regression coverage and paired measurements. See
+[architecture](architecture.md) for the current ownership contract.
+
+The [language rule](spec/syntax.md#never-type)
+distinguishes a normal `()` result from the absence of normal completion.
+The current pipeline sometimes fabricates a value for the latter and later
+tries to recover control flow from the register types. This can prevent a
+valid program from compiling even before considering performance.
+
+#### One extra instruction changes acceptance
+
+Use the [bare source setup](../crates/kagari-compiler/src/tests/common.rs)
+and vary the level in `MirLoweringOptions` separately from
+[`emit_with_level`](../crates/kagari-compiler/src/bytecode/compact_emit.rs).
+Inspect the returned verified MIR and independently verify each emitted product.
+
+```text
+fn fail() -> ! { val z = 0; 1 / z; loop {} }
+fn run(n: bool) -> i32 {
+    if n { 42 } else { fail(); }
+}
+```
+
+| Else arm | MIR level | End of the verified else block | Compact None / Release |
+| --- | --- | --- | --- |
+| `fail()` | None | Call with a `!` destination, Unreachable | both pass |
+| `fail();` | None | Call with a `!` destination, LoadConst Unit, Unreachable | both fail |
+| `fail();` | Debug or Release | Call with a `!` destination, Unreachable | both pass |
+
+The error is `Never call requires an unreachable continuation`. The semicolon
+is valid. [Block lowering](../crates/kagari-compiler/src/source/lower/stmt.rs)
+uses `None` for both a terminated block and a normal block without a tail.
+[Block expression lowering](../crates/kagari-compiler/src/source/lower/expr.rs)
+fills either with [Unit](../crates/kagari-compiler/src/source/lower/support.rs).
+[Emission](../crates/kagari-compiler/src/source/lower/state.rs)
+can append it even after the terminator has been set. [MIR verification](../crates/kagari-mir/src/verify.rs)
+checks the operation and terminator separately. Only the [Compact rewrite](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs)
+requires the call to be last. Optional optimization happens to remove the extra
+instruction. Changing the Compact optimization level alone cannot repair it.
+
+#### A removed call still changes unrelated code
+
+Rebuild the CLI as in §7. Use the §7.1 arithmetic loop and the same `fail`
+body. In the short-circuit pair, replace the entire cold arm with
+`{ val x = false && fail(); 0 }`. Only change the declared result of `fail`
+within each pair. Build with `kg build`, locate `run` with `kg inspect --list-functions`
+and disassemble that slot. Counts below describe the whole `run` body.
+
+| Cold arm | Result | Instructions / words | Scalar locals | Call in run | RemI32Imm and ForLoopI32 |
+| --- | --- | ---: | ---: | --- | --- |
+| Direct call | i32 | 17 / 22 | 7 | yes | both |
+| Direct call | ! | 34 / 36 | 24 | yes | neither |
+| Short circuit | bool | 20 / 24 | 10 | no | both |
+| Short circuit | ! | 41 / 42 | 29 | no | neither |
+
+A separate bare MIR probe used `n: bool`, `if n` and `while n` to avoid Core
+comparison imports. With Debug and Release MIR, the short-circuit `!` case
+retained a Never register with **no defining instruction**. The call was gone.
+This explains why changing just the handling of surviving calls misses the
+regression. [Compaction](../crates/kagari-mir/src/passes/compaction.rs)
+can remove operations without renumbering every temporary. That is valid.
+[Scanning all registered types](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs)
+still triggers a whole-function clone. [Every such clone](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
+loses slot reuse, fusion and fallthrough selection. No new timing claim follows
+from these counts.
+
+#### Three different kinds of missing result
+
+**A call or await can execute.** Keep operand effects, the actual operation,
+any suspension and the original failure. No result can be read on success.
+The [bytecode verifier](../crates/kagari-bytecode/src/verify/structure.rs)
+requires a destination-free encoding immediately followed by Trap.
+
+**An impossible projection requires a layout proof.** This source passes MIR
+verification but fails Compact with `surviving uninhabited operand` at all
+three matching optimization levels.
+
+```text
+struct Foo { val x: ! }
+fn run(a: Foo) -> ! { a.x }
+fn main() -> i32 { 42 }
+```
+
+The CLI also rejects the equivalent generic field access on `Foo<!>`. Replacing
+the read with `fn run(a: Foo) -> i32 { 3 }` builds. [Field lowering](../crates/kagari-compiler/src/source/lower/expr/aggregates.rs)
+creates a result. The backend only cuts [enum payload reads](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs).
+Preserve receiver evaluation and layout authority. Only a proven impossible
+path may end at its source location.
+
+**A reachable operation can fail dynamically.** An empty array exists even
+though its element type has no values.
+
+```text
+fn run(a: [!]) -> ! { a[0] }
+fn main() -> i32 { val a: [!] = []; run(a) }
+```
+
+The KBC verifies. `kg run --no-jit` fails to link Core's `index` even if the
+body of `main` is replaced by `{ 42 }`. With `i32` replacing `!`, the invoked
+empty array reports `KG_RUNTIME_INDEX_OUT_OF_BOUNDS`. Preserve receiver and
+index evaluation, bounds failure and origin.
+
+The array case has a distinct owner. This input emits a [method call](../crates/kagari-compiler/src/source/lower/expr/aggregates.rs)
+to [Core array indexing](../crates/kagari-runtime/src/native/array.rs).
+The [array adapter](../crates/kagari-runtime/src/native/binding.rs)
+always reports `Direct`. [Linking](../crates/kagari-runtime/src/code/native.rs)
+requires `Never` for a `!` result. The array provider must establish that exact
+contract for this specialization and still perform [checked indexing](../crates/kagari-runtime/src/vm/native.rs).
+Keep rejecting unrelated adapter mismatches.
+
+#### Where the contract belongs
+
+1. **Elaboration and concrete lowering.** Retain [checked operand prefixes](../crates/kagari-compiler/src/source/elaborate/build/completion.rs).
+   A [generic callback](../crates/kagari-compiler/src/tests/never.rs)
+   can first become divergent after substitution. Today [calls](../crates/kagari-compiler/src/source/lower/expr/calls.rs)
+   and [awaits](../crates/kagari-compiler/src/source/lower/future.rs)
+   allocate a destination before the [expression wrapper](../crates/kagari-compiler/src/source/lower/expr.rs)
+   terminates the block. Return an explicit completion outcome from lowering.
+   Only normal continuation supplies a value to a parent or join. Synthesize
+   Unit only on a normal path. Reject appending to a closed block at its owner.
+2. **Concrete MIR.** Represent a produced value, discarded Unit and divergence
+   distinctly for calls and awaits. [Absent call destinations](../crates/kagari-exec/src/contracts.rs)
+   currently admit both Unit and Never. Require a divergent operation to end
+   its block with Unreachable and define no SSA value. Check local signatures
+   and [imported contracts](../crates/kagari-mir/src/program.rs)
+   independently. Keep signatures, effects, origin spans, lexical scopes and
+   materializable parameters even for an impossible entry. Resolve impossible
+   projections using instantiated layouts before scheduling dependent work.
+   Include [pattern reads](../crates/kagari-compiler/src/source/lower/expr/standard.rs)
+   and [both exits of propagation](../crates/kagari-compiler/src/source/lower/expr/propagation.rs).
+   A nested `!` alone never establishes divergence of its container.
+3. **Evidence and optimization.** Establish the shape before [initial evidence](../crates/kagari-compiler/src/source/program/candidate.rs).
+   Update [canonical instruction encoding](../crates/kagari-mir/src/program/updates/canonical/instruction.rs)
+   and check publication demands and executable edges. A final optional pass
+   would miss [direct verification and unoptimized programs](../crates/kagari-mir/src/program.rs).
+   Preserve the [existing revalidation](../crates/kagari-mir/src/passes.rs)
+   after optimizing edits. No third whole-program analysis is needed for this design.
+4. **Compact.** Consume the exact blocks and points that verification analyzed.
+   Remove the clone, before/after reachability walks, type deletion, [manual
+   point substitution](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
+   and whole-body optimization fallback. Continue to encode physical result slots
+   and defensive traps. Simply enabling reuse today is unsafe for [awaits](../crates/kagari-compiler/src/bytecode/compact_emit/function/futures.rs).
+   The rewrite erases the result type but [output enumeration](../crates/kagari-mir/src/instruction/operands.rs)
+   still exposes the destination. [Intervals](../crates/kagari-compiler/src/bytecode/compact_emit/liveness.rs)
+   can then reach a [required type lookup](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs)
+   with no type. This is a static risk of deleting the fallback in isolation.
+
+**Original acceptance criteria.** Start with the semicolon pair and a
+malformed MIR continuation. Preserve the [specialization](../crates/kagari-compiler/src/tests/never.rs),
+[real pending await](../crates/kagari-runtime/src/vm/tests/async_execution/never.rs)
+and [impossible entry](../crates/kagari-compiler/src/bytecode/compact_emit/tests/result.rs)
+oracles. Move the [Result projection assertion](../crates/kagari-compiler/src/bytecode/compact_emit/tests/result.rs)
+to the concrete layout decision when that projection leaves executable MIR.
+Keep the independent wire, origin, update and malformed-product checks.
+Compare both cold-arm pairs for fused operations, frame sizes and warmed Release
+time, keeping compilation and loading separate. Exercise the array fix through
+source-free linking with valid, mismatched and missing providers.

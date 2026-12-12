@@ -5,6 +5,7 @@ use crate::source::{
     elaborate::build::Builder,
     lower::{
         MirLoweringError,
+        completion::Completion::Normal,
         instances::{Instance, InstancePlanner},
         state::{FunctionLowerer, LoweringSignature},
     },
@@ -70,8 +71,7 @@ pub(super) fn lower_initializer<'a>(
     let body = Builder::new(input, catalog, &planner.options.cancel)?.finish()?;
     let mut lowerer =
         FunctionLowerer::new(module, catalog, &signature, Some(body), instance, planner)?;
-    let value = lowerer.lower_expr(root)?;
-    if !lowerer.current_block_terminated() {
+    if let Normal(value) = lowerer.lower_expr(root)? {
         lowerer.set_terminator(Terminator::Return(Some(value)));
     }
     lowerer.planner.check()?;

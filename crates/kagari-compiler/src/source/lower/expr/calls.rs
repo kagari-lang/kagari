@@ -2,13 +2,19 @@
 
 use crate::source::{
     elaborate::model::{CheckedCall, CheckedCallTarget, MethodOperands},
-    lower::{MirLoweringError, state::FunctionLowerer},
+    lower::{
+        completion::{
+            Completion::{Diverged, Normal},
+            Lowered,
+        },
+        state::FunctionLowerer,
+    },
 };
 
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{CallTarget, Instruction, MirValue};
 use kagari_types::ty::{Ty, TyKind};
-use std::{ops::ControlFlow, slice};
+use std::slice;
 
 impl FunctionLowerer<'_, '_> {
     pub(super) fn call_function_value(
@@ -16,41 +22,34 @@ impl FunctionLowerer<'_, '_> {
         callback: MirValue,
         result: &Ty,
         args: &[MirValue],
-    ) -> Result<MirValue, MirLoweringError> {
-        let dst = self.alloc_temp(self.semantic_type(result)?);
-        self.emit(Instruction::Call {
-            dst: Some(dst),
+    ) -> Lowered {
+        let return_type = self.value_type(result)?;
+        let result = self.semantic_type(result)?;
+        Ok(self.emit_operation(result, |dst| Instruction::Call {
+            dst,
             callee: CallTarget::Closure {
                 value: callback,
                 params: args.iter().map(|v| v.ty).collect(),
-                return_type: dst.ty,
+                return_type,
             },
             args: args.iter().copied().collect(),
-        });
-
-        Ok(dst)
+        }))
     }
 
-    pub(super) fn lower_call(
-        &mut self,
-        expr: ExprId,
-        call: CheckedCall,
-    ) -> Result<MirValue, MirLoweringError> {
+    pub(super) fn lower_call(&mut self, expr: ExprId, call: CheckedCall) -> Lowered {
         let span = self.expression_span(expr);
         // A callable value is evaluated before its arguments. A selected method's
         // receiver is already the first ordinary operand in the checked contract.
         let callback = if let CheckedCallTarget::Value { callee } = call.target {
-            let value = self.lower_expr(callee)?;
-            if self.current_block_terminated() {
-                return Ok(value);
-            }
+            let Normal(value) = self.lower_expr(callee)? else {
+                return Ok(Diverged);
+            };
             Some(value)
         } else {
             None
         };
-        let mut values = match self.lower_values(&call.operands)? {
-            ControlFlow::Break(value) => return Ok(value),
-            ControlFlow::Continue(values) => values,
+        let Normal(mut values) = self.lower_values(&call.operands)? else {
+            return Ok(Diverged);
         };
         let target = match call.target {
             CheckedCallTarget::Direct {
@@ -100,12 +99,11 @@ impl FunctionLowerer<'_, '_> {
                     .lower_applied_method(interface, receiver, &method, &arguments, &values);
             }
         };
-        let dst = self.alloc_temp(self.expr_semantic_type(expr)?);
-        self.emit(Instruction::Call {
-            dst: Some(dst),
+        let result = self.expr_semantic_type(expr)?;
+        Ok(self.emit_operation(result, |dst| Instruction::Call {
+            dst,
             callee: target,
             args: values,
-        });
-        Ok(dst)
+        }))
     }
 }

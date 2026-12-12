@@ -3,7 +3,9 @@ use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{CallTarget, Constant, Instruction as I, MirValue, Terminator as T},
+    instruction::{
+        CallTarget, Constant, Instruction as I, MirValue, OperationResult, Terminator as T,
+    },
     passes::{Work, compaction},
     program::{
         records::MirProgram,
@@ -394,7 +396,7 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
             ),
             block(
                 vec![I::Call {
-                    dst: None,
+                    dst: OperationResult::DiscardUnit,
                     callee: CallTarget::Native(Box::new(import.clone())),
                     args: Default::default(),
                 }],

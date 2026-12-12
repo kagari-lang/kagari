@@ -49,24 +49,15 @@ impl Slots {
             scratch: HashMap::new(),
         };
         let at_function = |e| function_error(function, function.debug.source_span, e);
-        // ABI parameters get the first slots of each bank, in signature order.
-        for param in &function.params {
-            check_cancel(cancel)?;
-            slots.locals[param.local.index()] = Some(
-                slots
-                    .allocate(slot_type(
-                        function.local_type(param.local).expect("sealed parameter"),
-                    ))
-                    .map_err(at_function)?,
-            );
-        }
-        // Keep mutable storage (including all debugger-visible bindings) out
-        // of the SSA pools, whether or not a particular local has a name.
+        // Verified MIR places parameters first, in signature order. Each bank
+        // gets its own prefix excluding Never, even for an uncallable entry.
+        // Keep all materialized locals out of the reusable SSA pools.
         for index in 0..function.locals.len() {
             check_cancel(cancel)?;
-            if slots.locals[index].is_none()
-                && let Some(ty) = function.local_type(LocalId::new(index))
-            {
+            let ty = function
+                .local_type(LocalId::new(index))
+                .expect("sealed local");
+            if !matches!(ty, MirTy::Value(ty) if ty.is_never()) {
                 slots.locals[index] = Some(slots.allocate(slot_type(ty)).map_err(at_function)?);
             }
         }

@@ -19,7 +19,7 @@ use kagari_mir::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{CallTarget, Instruction, MirValue, Terminator},
+    instruction::{CallTarget, Instruction, MirValue, OperationResult, Terminator},
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
@@ -148,17 +148,25 @@ impl InterfaceBridges {
                 });
                 arguments.push(value);
             }
-            let result = MirValue {
-                temp: TempId::new(temps.len()),
-                ty: semantic_representation(&result_type),
+            let return_type = semantic_representation(&result_type);
+            let (dst, terminator) = if result_type.is_never() {
+                (OperationResult::Diverges, Terminator::Unreachable)
+            } else {
+                let result = MirValue {
+                    temp: TempId::new(temps.len()),
+                    ty: return_type,
+                };
+                temps.push(MirTemp { ty: return_type });
+                (
+                    OperationResult::Value(result),
+                    Terminator::Return(Some(result)),
+                )
             };
-            temps.push(MirTemp { ty: result.ty });
             instructions.push(Instruction::Call {
-                dst: Some(result),
+                dst,
                 callee,
                 args: arguments.into(),
             });
-            let terminator = Terminator::Return(Some(result));
             let count = instructions.len();
             let effects = instructions
                 .iter()
@@ -186,7 +194,7 @@ impl InterfaceBridges {
                     registers: params
                         .iter()
                         .map(|p| p.ty.clone())
-                        .chain([result_type.clone()])
+                        .chain(dst.value().map(|_| result_type.clone()))
                         .enumerate()
                         .collect(),
                 },
@@ -207,7 +215,7 @@ impl InterfaceBridges {
                         local: LocalId::new(index),
                     })
                     .collect(),
-                return_type: result.ty,
+                return_type,
                 locals: params
                     .iter()
                     .map(|param| MirLocal {

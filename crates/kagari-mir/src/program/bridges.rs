@@ -1,7 +1,7 @@
 //! Verify intrinsic interface shims without treating them as new implementations.
 use crate::{
     function::MirModule,
-    instruction::{CallTarget, Instruction, Terminator},
+    instruction::{CallTarget, Instruction, OperationResult, Terminator},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::exec_types::{GeneratedEntry, PublicItem};
@@ -49,19 +49,25 @@ pub(crate) fn valid(
             if block.instructions.len() != count + 1 {
                 return Ok(false);
             }
-            let Instruction::Call {
-                dst: Some(result),
-                callee,
-                args,
-            } = &block.instructions[count]
-            else {
+            let Instruction::Call { dst, callee, args } = &block.instructions[count] else {
                 return Ok(false);
+            };
+            let forwarded_result = match (dst, &block.terminator) {
+                (OperationResult::Value(result), Some(Terminator::Return(Some(value)))) => {
+                    value == result
+                }
+                (OperationResult::Diverges, Some(Terminator::Unreachable)) => function
+                    .semantic
+                    .result
+                    .as_ref()
+                    .is_some_and(|ty| ty.is_never()),
+                _ => false,
             };
             let forwarded = args.len() == count
                 && block.instructions[..count].iter().zip(args).enumerate().all(|(index, (instruction, arg))| {
                     matches!(instruction, Instruction::LoadLocal { dst, local } if dst == arg && local.index() == index)
                 })
-                && matches!(&block.terminator, Some(Terminator::Return(Some(value))) if value == result);
+                && forwarded_result;
             let target_matches = match callee {
                 CallTarget::Function(target) if table.generic_params.is_empty() => module
                     .functions

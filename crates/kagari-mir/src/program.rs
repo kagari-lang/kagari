@@ -14,7 +14,9 @@ pub mod updates;
 use crate::{
     function::{MirFunction, MirTy},
     ids::InstanceId,
-    instruction::{CallTarget, ConstructionTarget as MirConstruction, Instruction, MirValue},
+    instruction::{
+        CallTarget, ConstructionTarget as MirConstruction, Instruction, OperationResult,
+    },
     passes::{OptLevel, PassOptions, optimize_with_budget},
     program::{construction::UpdateCoverage, proofs::ProofResources, records::MirProgram},
     verify::{
@@ -29,7 +31,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::semantic_representation,
-    contracts, exec_types as abi,
+    exec_types as abi,
     exec_types::{
         ConcreteFunctionIdentity, PublicItem, materialization,
         named::{correspondence::validate_inventory, origins},
@@ -900,7 +902,9 @@ fn link_program(
     })
 }
 
-fn linked_result(caller: &MirFunction, dst: Option<MirValue>, result: &Ty) -> bool {
-    contracts::verify_call_dst(dst.map(|value| value.ty), semantic_representation(result)).is_ok()
-        && dst.is_none_or(|value| caller.temp_type(value.temp) == Some(MirTy::Value(result)))
+fn linked_result(caller: &MirFunction, dst: OperationResult, result: &Ty) -> bool {
+    dst.representation() == semantic_representation(result)
+        && dst
+            .value()
+            .is_none_or(|value| caller.temp_type(value.temp) == Some(MirTy::Value(result)))
 }

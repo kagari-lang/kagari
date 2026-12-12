@@ -2,12 +2,12 @@ use {
     crate::abi::representation::ValueType,
     crate::{
         builtin_bridges::RuntimePrimitive as Intrinsic,
-        contracts::{ContractError, verify_call_dst},
+        contracts::{ContractError, expect_type},
     },
 };
 
 pub(super) fn verify(
-    dst: Option<ValueType>,
+    dst: ValueType,
     intrinsic: Intrinsic,
     args: &[ValueType],
 ) -> Result<(), ContractError> {
@@ -40,5 +40,5 @@ pub(super) fn verify(
             });
         }
     };
-    verify_call_dst(dst, result)
+    expect_type(dst, result, "call dst")
 }

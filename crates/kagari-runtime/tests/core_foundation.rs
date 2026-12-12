@@ -19,6 +19,8 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 
+const FOUNDATION: &str = include_str!("fixtures/core-foundation.kgr");
+
 fn core_input(name: &str, text: &str, cancel: &CancellationToken) -> (SourceSnapshot, FileId) {
     let mut sources = SourceDatabase::default();
     let root = sources.set(name, text.into(), SourceLayer::Base).unwrap();
@@ -31,11 +33,7 @@ fn core_input(name: &str, text: &str, cancel: &CancellationToken) -> (SourceSnap
 #[test]
 fn core_without_stdlib_executes_verified_and_source_free_kbc() {
     let cancel = CancellationToken::default();
-    let (sources, root) = core_input(
-        "core-foundation.kgr",
-        include_str!("fixtures/core-foundation.kgr"),
-        &cancel,
-    );
+    let (sources, root) = core_input("core-foundation.kgr", FOUNDATION, &cancel);
     let checked = SemanticDb::default()
         .snapshot(sources, &cancel)
         .unwrap()
@@ -122,6 +120,22 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         let location = error.location().unwrap();
         assert_eq!(location.function().declaration.name(), Some("array"));
         assert!(location.source().is_some());
+    }
+    let empty = program.bind::<(u64,), i32>("index_empty").unwrap();
+    for (divisor, kind, site) in [
+        (0, RuntimeErrorKind::ScriptTrap, "values.len() / divisor"),
+        (
+            2,
+            RuntimeErrorKind::IndexOutOfBounds,
+            "values[values.len() / divisor]",
+        ),
+    ] {
+        let error = actor.call(empty, (divisor,), cancel).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        let location = error.location().unwrap();
+        assert_eq!(location.function().declaration.name(), Some("index_empty"));
+        let span = location.source().unwrap().span();
+        assert_eq!(&FOUNDATION[span.start as usize..span.end as usize], site);
     }
     assert!(actor.call(array, (1, 3, 22), cancel).unwrap());
 

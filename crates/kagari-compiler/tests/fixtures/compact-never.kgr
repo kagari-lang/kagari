@@ -1,0 +1,16 @@
+fn fail() -> ! {
+    loop {}
+}
+
+pub fn cold(ok: bool, n: i32) -> i32 {
+    if ok {
+        (n % 97 + 5) * 2
+    } else {
+        fail();
+    }
+}
+
+pub fn short_circuit(n: i32) -> i32 {
+    val skipped = false && fail();
+    (n % 97 + 1) * 3
+}

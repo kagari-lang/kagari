@@ -2,7 +2,7 @@ use crate::{
     analysis::FunctionAnalysis,
     function::{MirFunction, MirModule},
     ids::{BlockId, InstanceId, LocalId, TempId},
-    instruction::{Constant, MirValue, Terminator},
+    instruction::{Constant, Instruction, MirValue, OperationResult, Terminator},
     program::bridges,
     verify::{
         analysis::Budget,
@@ -458,13 +458,25 @@ fn verify_function(
         || function
             .temps
             .iter()
-            .any(|temp| temp.ty == ValueType::Generic)
+            .any(|temp| matches!(temp.ty, ValueType::Generic | ValueType::Never))
     {
         return Err(context.error(MirVerificationErrorKind::InvalidParameterLayout));
     }
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
     let tuple_fields = verify_body(function, module, context, budget)?;
+    if function
+        .params
+        .iter()
+        .any(|param| param.ty == ValueType::Never)
+        && !matches!(function.blocks.as_slice(), [entry] if entry.instructions.is_empty()
+            && matches!(entry.terminator, Some(Terminator::Unreachable)))
+    {
+        return Err(operation::invalid_type(
+            context,
+            "uninhabited entry must be unreachable",
+        ));
+    }
     let mut analysis = derive_analysis(function, context, budget)?;
     for (block, point, field) in tuple_fields {
         context.check_cancel()?;
@@ -617,6 +629,16 @@ fn verify_body(
                 definitions.instruction(function, instruction, dst, context, budget)?;
             }
             operation::verify(module, function, instruction, context)?;
+            if let Instruction::Call { dst, .. } | Instruction::Await { dst, .. } = instruction
+                && *dst == OperationResult::Diverges
+                && (index + 1 != block.instructions.len()
+                    || !matches!(terminator, Terminator::Unreachable))
+            {
+                return Err(operation::invalid_type(
+                    context,
+                    "divergent operation must end its block with Unreachable",
+                ));
+            }
             types::verify_instruction(function, instruction, &operands, output, context)?;
             effects = effects.union(instruction.effects());
         }
