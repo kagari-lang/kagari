@@ -2625,6 +2625,68 @@ Host rejection, compound assignment order and reflected access.
 Structure, formatting, workspace Clippy and diff checks passed.
 Full feature and platform matrices remain for CI.
 
+#### P4 — Enum match and propagation control flow
+
+The P0 instrumented Option chain has 225,012 TestEnumVariant operations,
+275,015 conditional false jumps and 100,007 payload loads in 2,125,135
+events. The corresponding construction and call counts are 175,010 and
+175,011. [Lua 5.4.9 conditional jumps](https://www.lua.org/source/5.4/lvm.c.html#donextjump)
+consume the following jump with the test. Here both Compact operations
+remain valid independent entry points. Try resolving the two verified
+successor word PCs on the test site when the immediately following
+branch uses its exact destination. Still write the bool and check the
+ordinal. An alternate edge entering the branch observes its actual input.
+Keep standalone steps under observation, all back-edge polls and all
+JIT and artifact PCs. This does not change enum representation, carrier
+identity or the script implementation of Try.
+
+Require at least 3% lower median time on enum_match and option_chain,
+five wins each and the 1.05 execution and original setup guards. No
+increase in site size, prepared instruction size or retained table count.
+Verify both ordinals, bad payload access, tracing and actual propagation.
+
+**Withdraw the paired jump.** Cached 19.53 s build `72d2efb5df`.
+All other guards passed, setup 1.007. Both targets lost every pair:
+enum_match 1.030 [1.018, 1.058], option_chain 1.026 [1.014, 1.041].
+Result 1.003 [0.991, 1.014]. The site still writes the boolean and
+loads an optional successor pair before advancing the cursor. A compiler
+transformation would need to prove exclusive use and eliminate the
+intermediate itself. The measured interpreter shortcut offers no gain.
+No runtime change retained from this trial.
+
+**Checked enum payloads.** Separate the control decision from value
+transport. P3 now has one checked nonallocating transfer. A linked enum
+payload has the same bank and offset proof and a dynamic expected tag.
+Keep checking this tag on every read, including when control flow happened
+to test it earlier. Extend the same transfer to these reads with no new
+mechanism or representation. Wrong variants must take the ordinary effect
+path without touching the destination. Retain the same 0.97 targets on
+enum_match and option_chain and the same five-pair, 1.05 and size gates.
+
+**Withdraw the dynamic tag model.** Cached 19.41 s build `99b48ec170`
+passed original, setup 1.002, but forms_field took 1.187 [1.164, 1.188],
+all seven slower. Stop there. Outside acceptance, ten-second windows
+for P3 and this trial produced 2,294 → 2,379 enum matches and 767 → 791
+Option chains. The shared check lost the statically known struct tag.
+This is a real change on the regressed path. Isolate that cost by
+specializing only the verified field kind at dispatch. The reference
+and scalar transfers, layout check and diagnostic retry stay shared.
+Keep the same two 0.97 targets and guards. Stop this line after the
+static trial, including if just one locality regression remains.
+
+**Static field kind withheld.** The cached 19.70 s build `7d458d616b`
+restored forms_field to 1.001 [1.000, 1.013]. Setup 1.001. The enum
+match reached 0.945 [0.929, 0.949]. All guards passed, including
+result_chain 0.974 [0.951, 0.986]. Option improved in every pair but
+only reached 0.975 [0.958, 0.993], missing the 0.97 target. Withdraw
+the code. Even the checked payload path affects only 100,007 of
+2,125,135 events in the Option chain. It leaves all allocation, carrier
+transport and Try call obligations. The representation problem belongs
+to the existing enum layout design. None of these probes grants
+permission to erase heap identity, observation or call boundaries.
+The rejected P4 builds ran ordinary checked workloads, with no claim
+of test or CI acceptance. P3 stays the baseline for propagation.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
