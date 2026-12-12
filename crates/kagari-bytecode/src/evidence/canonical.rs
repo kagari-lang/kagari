@@ -595,15 +595,16 @@ impl<'a, 'g> Context<'a, 'g> {
                 Operands::ResultOrigin {
                     dst,
                     original,
-                    replacement,
+                    payload,
                     import,
+                    ..
                 } => {
                     let native = origin_import(body.module, opcode, import)?;
                     record_native(body.module, import, native, edges, budget)?;
                     vec![
                         Operand::Local(dst),
                         Operand::Local(original),
-                        Operand::Local(replacement),
+                        Operand::Local(payload),
                         Operand::Application(native.instance.clone()),
                         Operand::Declaration(native.binding.clone()),
                     ]

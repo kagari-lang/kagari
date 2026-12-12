@@ -144,7 +144,7 @@ impl FoundationNative {
                 let residual = result(never, parameter(1));
                 (
                     2,
-                    vec![result(parameter(0), parameter(1)), residual.clone()],
+                    vec![result(parameter(0), parameter(1)), parameter(1)],
                     residual,
                 )
             }
@@ -152,7 +152,7 @@ impl FoundationNative {
                 let converted = result(parameter(0), parameter(2));
                 (
                     3,
-                    vec![result(never, parameter(1)), converted.clone()],
+                    vec![result(never, parameter(1)), parameter(2)],
                     converted,
                 )
             }

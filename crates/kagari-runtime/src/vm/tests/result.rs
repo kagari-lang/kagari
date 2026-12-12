@@ -121,7 +121,7 @@ fn transfer_slots(image: &ProgramImage, frame: CallFrame) -> (usize, usize, usiz
     (
         local(instruction.a()),
         local(instruction.b()),
-        local(instruction.c()),
+        frame.scalar_base as usize + instruction.c() as usize,
     )
 }
 
@@ -135,7 +135,7 @@ fn assert_payload(heap: &GcHeap, result: &TypedRoot, ordinal: u16, payload: u64)
 }
 
 #[test]
-fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfers() {
+fn authored_try_constructs_both_results_with_the_original_trace() {
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
     let propagate = identity(&product, "propagate");
@@ -154,22 +154,28 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
             &propagate,
             &cancel,
             |heap, scratch, frame, op| {
-                if let Some((function, dst, replacement)) = pending.take() {
+                if let Some((function, dst, input)) = pending.take() {
                     assert_eq!(frame.body, function);
-                    assert_eq!(scratch.refs[dst], replacement);
+                    let replacement = scratch.refs[dst];
+                    assert_ne!(replacement, input);
+                    // SAFETY: the published destination is a live Result<i32> error.
+                    unsafe {
+                        assert_eq!(heap.layout_tag(replacement).unwrap(), 1);
+                        assert_eq!(heap.scalars(replacement).unwrap(), [42]);
+                    }
                     assert!(Arc::ptr_eq(
                         trace(heap, replacement).unwrap(),
                         first.as_ref().unwrap()
                     ));
                 }
                 if matches!(op, Opcode::MakeErrResidual | Opcode::ForwardErrOrigin) {
-                    let (dst, original, replacement) = transfer_slots(&image.image, frame);
-                    let original = trace(heap, scratch.refs[original]).unwrap();
+                    let (dst, original, payload) = transfer_slots(&image.image, frame);
+                    let input = scratch.refs[original];
+                    let original = trace(heap, input).unwrap();
                     let first = first.get_or_insert_with(|| original.clone());
                     assert!(Arc::ptr_eq(first, original));
-                    let replacement = scratch.refs[replacement];
-                    assert!(!Arc::ptr_eq(first, trace(heap, replacement).unwrap()));
-                    pending = Some((frame.body, dst, replacement));
+                    assert_eq!(scratch.scalars[payload], 42);
+                    pending = Some((frame.body, dst, input));
                     transfers.push(op);
                 }
             },
@@ -254,7 +260,38 @@ fn authored_try_preserves_the_original_trace_and_replacement_across_both_transfe
 }
 
 #[test]
-fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
+fn conversion_preserves_origin_but_rebuilding_and_trapping_select_new_locations() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../../../tests/fixtures/execution/authored-result-origin.kgr");
+    let product = compile(source, &cancel);
+    let [propagated, rebuilt, trap] =
+        ["propagated", "rebuilt", "conversion_trap"].map(|name| identity(&product, name));
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    for (entry, payload, constructor) in [(propagated, 43, "origin"), (rebuilt, 42, "rebuilt")] {
+        let value = rooted(
+            vm.run_named(&image.bind_named(&entry).unwrap(), &[], &cancel)
+                .unwrap(),
+        );
+        assert_payload(&vm.heap, &value, 1, payload);
+        let slot = vm.heap.root_slot(&value.root).unwrap();
+        let frames = trace(&vm.heap, slot).unwrap().frames();
+        assert_eq!(frames[0].function().declaration.name(), Some(constructor));
+        assert_eq!(frames.last().unwrap().function(), &entry);
+    }
+    let Err(error) = vm.run_named(&image.bind_named(&trap).unwrap(), &[], &cancel) else {
+        panic!("overflow in From must trap");
+    };
+    assert!(matches!(error.fault, Fault::Overflow));
+    assert_eq!(
+        error.location.unwrap().function.declaration.name(),
+        Some("from")
+    );
+    assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
+fn propagation_checks_original_ordinal_and_copies_absence_exactly() {
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
     let propagate = identity(&product, "propagate");
@@ -266,43 +303,35 @@ fn transfer_checks_both_actual_ordinals_and_copies_absence_exactly() {
             .unwrap(),
     );
     let ok_slot = vm.heap.root_slot(&ok.root).unwrap();
-    for transfer in [Opcode::MakeErrResidual, Opcode::ForwardErrOrigin] {
-        let Err(error) = run_observed(
-            &mut vm,
-            &image,
-            &propagate,
-            &cancel,
-            |_heap, scratch, frame, op| {
-                if op == transfer {
-                    let (_, original, replacement) = transfer_slots(&image.image, frame);
-                    // Substitute a valid value of the same regular Result type,
-                    // not a malformed value or an impossible residual Ok(!).
-                    let regular = if op == Opcode::MakeErrResidual {
-                        original
-                    } else {
-                        replacement
-                    };
-                    scratch.refs[regular] = ok_slot;
-                }
-            },
-        ) else {
-            panic!("a same-type Ok must fail the dynamic ordinal check")
-        };
-        assert!(matches!(
-            error.fault,
-            Fault::WrongEnumVariant {
-                expected: 1,
-                actual: 0
+    let transfer = Opcode::MakeErrResidual;
+    let Err(error) = run_observed(
+        &mut vm,
+        &image,
+        &propagate,
+        &cancel,
+        |_heap, scratch, frame, op| {
+            if op == transfer {
+                let (_, original, _) = transfer_slots(&image.image, frame);
+                // Only the source of the first step admits a well-typed Ok.
+                scratch.refs[original] = ok_slot;
             }
-        ));
-        let location = error.location.unwrap();
-        let body = image.image.code.body(location.body).unwrap();
-        assert_eq!(body.instruction(location.pc).opcode, transfer);
-        assert!(trace(&vm.heap, ok_slot).is_none());
-    }
-
+        },
+    ) else {
+        panic!("a same-type Ok must fail the dynamic ordinal check")
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::WrongEnumVariant {
+            expected: 1,
+            actual: 0
+        }
+    ));
+    let location = error.location.unwrap();
+    let body = image.image.code.body(location.body).unwrap();
+    assert_eq!(body.instruction(location.pc).opcode, transfer);
+    assert!(trace(&vm.heap, ok_slot).is_none());
     // Model a same-heap Result whose origin is unavailable. Keep it live while
-    // both authored transfers overwrite their freshly captured replacements.
+    // both authored constructors propagate the absence of a trace.
     let absent = vm.heap.alloc_leaf(1, &[42]).unwrap();
     // SAFETY: this is the just-allocated canonical Err scalar tail.
     let _lease = unsafe { vm.heap.root(absent) }.unwrap();

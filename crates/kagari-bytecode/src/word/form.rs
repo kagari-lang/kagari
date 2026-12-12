@@ -252,7 +252,8 @@ impl Form {
                 Operands::ResultOrigin {
                     dst,
                     original,
-                    replacement,
+                    payload,
+                    bank,
                     import,
                 },
             ) => {
@@ -261,7 +262,10 @@ impl Form {
                     import,
                     u32::from(u16::MAX),
                 )?;
-                Ok(([dst, original, replacement], import))
+                Ok((
+                    [dst, original, payload],
+                    import | (u32::from(bank == SlotBank::Scalar) << 16),
+                ))
             }
             (
                 Self::Concat,
@@ -645,14 +649,15 @@ impl Form {
                 }
             }
             Self::ResultOrigin => {
-                if bits > u32::from(u16::MAX) {
+                if bits >> 17 != 0 {
                     return Err(DecodeError::ReservedExtensionBits { opcode });
                 }
                 Operands::ResultOrigin {
                     dst: a,
                     original: b,
-                    replacement: c,
-                    import: bits,
+                    payload: c,
+                    bank: Extension(CompactOp(bits)).result_payload_bank(),
+                    import: bits & u32::from(u16::MAX),
                 }
             }
             Self::Array => {

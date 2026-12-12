@@ -229,11 +229,7 @@ impl Execution<'_> {
             Opcode::MakeErrResidual | Opcode::ForwardErrOrigin => {
                 // The sealed site has already authenticated the reserved
                 // import and exact types. This does not dispatch a native.
-                self.forward_error_trace(
-                    r(instruction.a()),
-                    self.scratch.refs[r(instruction.b())],
-                    self.scratch.refs[r(instruction.c())],
-                )?;
+                self.make_propagated_err(frame, instruction)?;
             }
             Opcode::GetStructFieldScalar
             | Opcode::GetStructFieldRef

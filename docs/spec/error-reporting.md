@@ -30,9 +30,11 @@ does not acquire conversion frames. If the conversion itself traps, that trap ha
 its own execution stack, including the conversion call.
 
 The heap stores optional origin beside ordinary nominal enum values. Core's
-Script implementations of `branch` and `from_residual` explicitly transfer this
-metadata between checked Result values; matching and constructing a new `Err`
-in user code does not perform that transfer.
+Script implementations of `branch` and `from_residual` use private checked
+constructors. Each takes the original failure and the evaluated error payload,
+then constructs a new Result with the same optional trace. A missing trace
+stays missing. The conversion runs in script before construction. Matching
+and constructing a new `Err` in user code captures a fresh origin.
 Unmarked source/native enum variants capture no origin and do not become CLI
 failures automatically. Reporting policy is checked against carried declarations.
 

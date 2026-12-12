@@ -378,17 +378,6 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// Both slots must be live objects of this heap, already checked to be the
-    /// actual reporting variants of their respective exact Result types.
-    pub(super) unsafe fn transfer_error_trace(
-        &mut self,
-        original: GcSlot,
-        replacement: GcSlot,
-    ) -> Result<(), GcError> {
-        self.error_origins.transfer(original, replacement)
-    }
-
-    /// # Safety
     /// `slot` must refer to its original live object in this heap.
     pub(super) unsafe fn error_trace(&self, slot: GcSlot) -> Option<&Arc<ErrorTrace>> {
         self.error_origins.trace(slot)

@@ -154,11 +154,12 @@ impl fmt::Display for DecodedInstruction {
             Operands::ResultOrigin {
                 dst,
                 original,
-                replacement,
+                payload,
+                bank,
                 import,
             } => write!(
                 f,
-                " dst=ref[{dst}], original=ref[{original}], replacement=ref[{replacement}], import={import}"
+                " dst=ref[{dst}], original=ref[{original}], payload={bank:?}[{payload}], import={import}"
             ),
             Operands::StrConcatN {
                 dst,

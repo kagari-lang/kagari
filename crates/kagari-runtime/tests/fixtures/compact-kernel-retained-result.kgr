@@ -11,8 +11,13 @@ pub fn make() -> fn(bool) -> Result<i32, i32> {
     |fail: bool| {
         if fail {
             val original = origin(fail);
-            val residual: Result<!, i32> = make_err_residual(original, Err(0));
-            forward_err_origin(residual, original)
+            match original {
+                Err(payload) => {
+                    val residual: Result<!, i32> = make_err_residual(original, payload);
+                    forward_err_origin::<i32, i32, i32>(residual, payload)
+                },
+                Ok(value) => Ok(value)
+            }
         } else {
             Ok(2)
         }

@@ -2687,6 +2687,100 @@ permission to erase heap identity, observation or call boundaries.
 The rejected P4 builds ran ordinary checked workloads, with no claim
 of test or CI acceptance. P3 stays the baseline for propagation.
 
+#### P5 — Direct construction of a propagated failure
+
+The checked Core branch and from_residual bodies create replacement
+Errs and transfer immediately. Their payloads and already-materialized
+traces are never observed before overwrite in the authored program.
+[Rust 1.100.0 Result](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/result.rs)
+does the conversion in FromResidual and returns a new error. Kagari
+also carries the original diagnostic. Keep conversion and control flow
+in Core. Give each of its two private constructors the exact original
+Result and the already-evaluated error payload, with a verified local
+bank and exact native application. The destination type is fixed by the
+reserved signature. Build one reporting object with the original optional
+trace from the start. Only the original needs a dynamic ordinal check.
+User-authored Err and independent conversion traps keep their own PCs.
+Drop the now-unnecessary ability to mutate published origins. Keep weak
+keys, GC polling, quota failures, Host rejection and rooted operands through
+publication. Compiled effects must marshal scalar payloads as well.
+
+For example, an i32 error crossing one converting question mark should
+capture at its constructor once, allocate the residual and converted
+objects with that same trace, and still run From exactly once. Do not
+special-case function names or look ahead through debug steps. Invalidate
+old products with the affected private Core signature. No published ABI
+change. Target 25,001 fresh captures instead of 75,003 in result_chain
+with both 25,001 propagation steps retained, at least 20% lower paired
+median, five wins and all 1.05 guards as above. Verify wrong original,
+payload bank/type, reserved import, source-free execution, managed and
+scalar payloads, absent metadata, GC/reload and compiled calls.
+
+The count run with `--interpreter-only --micro-ops --micro-counts`
+reached 2,425,147 events, down from 2,500,150 in the P0 instrumented
+snapshot. The exact reporting constructors fell from 75,003 to 25,001.
+Each propagation operation still ran 25,001 times. Direct calls stayed
+at 175,011 and ordinary MakeEnum at 100,007. The created objects are
+still individually allocated and reclaimable. The seven matched micro
+pairs (`148117f4e5`, cached 30.09 s Release build, against P3) gave
+result_chain 0.629 [0.619, 0.640], all faster, 39.97 to 25.38 ms.
+Option 0.997 [0.962, 1.001]. All 29 micro gates passed. The 11.20
+ratio to Lua still includes checked calls, allocation and full
+diagnostics. It is not an isolated cost of tracing.
+
+**Retain direct propagation.** All 59 timing gates passed, entry 1.002,
+original setup 0.998 [0.988, 1.018]. Only the prepared payload bank bit
+is new. Compact instruction length, import authority, checked allocation,
+weak-key table value and frame size remain unchanged. The verifier checks
+the exact payload type in the selected bank. Its reserved native signature
+also determines that bank for canonical update evidence.
+
+**Contract validation.** The first runtime run rejected the stale
+embedded Core native schema in all six selected tests. Regenerated
+the Core pair, then both Core and Std, via
+`cargo run --locked -p kagari --features stdlib --example generate_standard_image`
+with `-- --core-only`, then without the flag, then `-- --check`.
+All four files are required by the change. An initial fixture migration
+also supplied a constant payload in the retained closure. This failed
+the assertion that an ordinary inner call sees the replacement value
+50. Now the fixture takes the actual payload from the current Result.
+Kept the reload and cumulative-demand assertions.
+
+Passing selections after those repairs: one wire test, two compiler
+tests including independent reserved authority and typed operand rejection,
+six runtime tests and the required-JIT constructor case. The runtime
+selection includes a previously unused converting fixture, checking
+a managed input converted once to a scalar, explicit reconstruction
+and an overflow in From at its own location. The source-free entry
+exercise uses a managed String and checks the detached payload after GC.
+The lifecycle test observes a fresh destination sharing the original
+trace after each propagation. Missing origins remain absent. Formatted
+all three changed Kagari sources and checked them individually with
+`kg fmt --check`. Structure, fmt, workspace Clippy and diff checks passed.
+Full workspace and platform matrices are CI-only.
+
+**Lifecycle probe protocol.** Separately from Release timing, use the
+runtime's test profile (dev opt-level 1 with assertions) on the same
+machine, toolchain and default features. A temporary focused lib test
+uses the source-free round trip of
+[compact-result.kgr](../crates/kagari-compiler/tests/fixtures/compact-result.kgr).
+In a dedicated VM call origin(true) or propagate(true) 8,192 times per
+batch and hold every returned root. Resolve traces outside the timer,
+collect with roots held and check 8,192 live keys. Time two traversal
+passes calling black-boxed frames() separately. Release all handles
+and time an idle collection, verifying zero remaining keys. One warm
+batch, medians of seven batches, single test, cached builds excluded.
+This measures API access without formatting, whole calls including
+root publication and a full GC after dropping handles. Sub-nanosecond
+access estimates are near the loop floor.
+
+| Image | Operation | Execute ns | First ns | Repeat ns | Sweep ns |
+| --- | --- | ---: | ---: | ---: | ---: |
+| P3 | origin | 237 | 0.71 | 0.71 | 46.9 |
+| P3 | propagate | 1,288 | 0.73 | 0.72 | 60.0 |
+| Direct | origin | 243 | 0.71 | 0.70 | 47.5 |
+| Direct | propagate | 886 | 0.71 | 0.70 | 61.9 |
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)

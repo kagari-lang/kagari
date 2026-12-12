@@ -3,6 +3,8 @@ mod native;
 mod ranges;
 mod rejection;
 
+use crate::program::SlotBank;
+
 use super::{
     AggregateMember, CompactOp, DecodeError, EncodeError, MAX_FUNCTION_WORDS, Opcode, Operands,
     ResultSlot, check_function_word_count, decode_at, encode,
@@ -349,14 +351,15 @@ fn string_display_and_concat_keep_exact_registers_and_count() {
 }
 
 #[test]
-fn result_origin_words_preserve_explicit_refs_and_reject_reserved_bits() {
+fn result_origin_words_preserve_payload_banks_and_reject_reserved_bits() {
     golden(
         Opcode::MakeErrResidual,
         Opcode::MakeErrResidual,
         Operands::ResultOrigin {
             dst: 0x101,
             original: 0x203,
-            replacement: 0x305,
+            payload: 0x305,
+            bank: SlotBank::Ref,
             import: 0x9876,
         },
         &[[0, 1, 2, 3], [0x4b, 1, 3, 5], [0x76, 0x98, 0, 0]],
@@ -367,10 +370,11 @@ fn result_origin_words_preserve_explicit_refs_and_reject_reserved_bits() {
         Operands::ResultOrigin {
             dst: 1,
             original: 2,
-            replacement: 3,
+            payload: 3,
+            bank: SlotBank::Scalar,
             import: 4,
         },
-        &[[0x4c, 1, 2, 3], [4, 0, 0, 0]],
+        &[[0x4c, 1, 2, 3], [4, 0, 1, 0]],
     );
     golden(
         Opcode::MakeResultErr,
@@ -385,7 +389,7 @@ fn result_origin_words_preserve_explicit_refs_and_reject_reserved_bits() {
         &[[0x4d, 1, 2, 3], [4, 3, 1, 0]],
     );
     assert_eq!(
-        decode_at(&[CompactOp(0x4c), CompactOp(0x10000)], 0),
+        decode_at(&[CompactOp(0x4c), CompactOp(0x20000)], 0),
         Err(DecodeError::ReservedExtensionBits {
             opcode: Opcode::ForwardErrOrigin
         }),

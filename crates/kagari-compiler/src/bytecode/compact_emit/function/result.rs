@@ -60,19 +60,21 @@ impl Lowering<'_, '_> {
             Some(FoundationNative::ForwardErrOrigin) => Opcode::ForwardErrOrigin,
             _ => return Err(self.unsupported(span, "native call")),
         };
-        let (Some(dst), [original, replacement], [from, to]) =
+        let (Some(dst), [original, payload], [from, to]) =
             (dst, args, native.signature.params.as_slice())
         else {
             return Err(self.unsupported(span, "Result origin transfer arity"));
         };
-        let [dst, original, replacement] =
-            [dst, *original, *replacement].map(|value| self.slots.value(value));
+        let [dst, original, payload] =
+            [dst, *original, *payload].map(|value| self.slots.value(value));
         for (slot, ty) in [
             (dst, &native.signature.result),
             (original, from),
-            (replacement, to),
+            (payload, to),
         ] {
-            if slot.bank != SlotBank::Ref || self.slots.ty(slot) != &SlotType::Value(ty.clone()) {
+            if slot.bank != SlotBank::for_value(ty)
+                || self.slots.ty(slot) != &SlotType::Value(ty.clone())
+            {
                 return Err(self.unsupported(span, "Result origin transfer exact type"));
             }
         }
@@ -92,7 +94,8 @@ impl Lowering<'_, '_> {
             Operands::ResultOrigin {
                 dst: dst.index,
                 original: original.index,
-                replacement: replacement.index,
+                payload: payload.index,
+                bank: payload.bank,
                 import: import as u32,
             },
             span,

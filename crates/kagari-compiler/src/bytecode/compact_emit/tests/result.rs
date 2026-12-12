@@ -273,13 +273,28 @@ fn authored_result_protocol_roundtrips_compact() {
             panic!("expected origin, branch, and residual calls")
         };
         assert_eq!(origin, function_id(program, "origin"));
+        let construct = instruction(
+            verified.instructions(origin).unwrap(),
+            Opcode::MakeResultErr,
+        );
+        let Operands::Construct {
+            layout,
+            variant: Some(1),
+            ..
+        } = construct.operands
+        else {
+            panic!("not the reporting variant")
+        };
+        let layout = verified.enum_layout(origin, layout).unwrap();
+        assert_eq!(layout.declaration, result_declaration());
+        assert!(layout.variants[1].reports_failure);
         for (body_id, name, opcode, capability, arguments, result) in [
             (
                 branch,
                 "branch",
                 Opcode::MakeErrResidual,
                 FoundationNative::MakeErrResidual,
-                [regular.clone(), residual.clone()],
+                [regular.clone(), i32_ty.clone()],
                 &residual,
             ),
             (
@@ -287,7 +302,7 @@ fn authored_result_protocol_roundtrips_compact() {
                 "from_residual",
                 Opcode::ForwardErrOrigin,
                 FoundationNative::ForwardErrOrigin,
-                [residual.clone(), regular.clone()],
+                [residual.clone(), i32_ty.clone()],
                 &regular,
             ),
         ] {
@@ -319,19 +334,14 @@ fn authored_result_protocol_roundtrips_compact() {
             assert_eq!(FoundationNative::for_id(&native.binding), Some(capability));
             assert_eq!(native.signature.params, arguments);
             assert_eq!(&native.signature.result, result);
-            let construct = instruction(code, Opcode::MakeResultErr);
-            let Operands::Construct {
-                layout,
-                variant: Some(1),
-                ..
-            } = construct.operands
-            else {
-                panic!("not the reporting variant")
-            };
-            assert!(construct.start_pc < transfer.start_pc);
-            let layout = verified.enum_layout(body_id, layout).unwrap();
-            assert_eq!(layout.declaration, result_declaration());
-            assert!(layout.variants[1].reports_failure);
+            assert!(matches!(
+                transfer.operands,
+                Operands::ResultOrigin {
+                    bank: SlotBank::Scalar,
+                    ..
+                }
+            ));
+            assert!(!code.iter().any(|op| op.opcode == Opcode::MakeResultErr));
             let evidence = program
                 .update_evidence
                 .bodies
@@ -388,7 +398,8 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
     let Operands::ResultOrigin {
         dst,
         original,
-        replacement,
+        payload,
+        bank,
         import,
     } = transfer.operands
     else {
@@ -402,7 +413,8 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
         import: other,
         dst: forward_dst,
         original: forward_original,
-        replacement: forward_replacement,
+        payload: forward_payload,
+        bank: forward_bank,
     } = forward_transfer.operands
     else {
         unreachable!()
@@ -424,7 +436,8 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
         Operands::ResultOrigin {
             dst,
             original,
-            replacement,
+            payload,
+            bank,
             import: other,
         },
     );
@@ -434,7 +447,8 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
         Operands::ResultOrigin {
             dst: forward_dst,
             original: forward_original,
-            replacement: forward_replacement,
+            payload: forward_payload,
+            bank: forward_bank,
             import,
         },
     );
@@ -454,7 +468,8 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
         Operands::ResultOrigin {
             dst,
             original,
-            replacement,
+            payload,
+            bank,
             import: other,
         },
     );
@@ -466,12 +481,27 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
         transfer,
         Operands::ResultOrigin {
             dst,
-            original: replacement,
-            replacement,
+            original: dst,
+            payload,
+            bank,
             import,
         },
     );
     reject(wrong_operand, "local operand exact type");
+
+    let mut wrong_payload = program.clone();
+    replace(
+        &mut wrong_payload.functions[branch.index()],
+        transfer,
+        Operands::ResultOrigin {
+            dst,
+            original,
+            payload: original,
+            bank: SlotBank::Ref,
+            import,
+        },
+    );
+    reject(wrong_payload, "local operand exact type");
 
     let mut foreign = program.clone();
     foreign.modules[foreign.root.index()]
@@ -480,9 +510,13 @@ fn result_authority_and_origin_evidence_are_independently_verified() {
     reject(foreign, "reserved Foundation import ownership");
 
     let mut bypass = program;
-    let reporting = instruction(code, Opcode::MakeResultErr);
+    let origin = function_id(&bypass, "origin");
+    let reporting = instruction(
+        verified.instructions(origin).unwrap(),
+        Opcode::MakeResultErr,
+    );
     patch_opcode(
-        &mut bypass.functions[branch.index()],
+        &mut bypass.functions[origin.index()],
         reporting,
         Opcode::MakeEnum,
     );

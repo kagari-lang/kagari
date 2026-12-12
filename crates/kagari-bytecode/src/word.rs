@@ -48,7 +48,7 @@
 //! | `LoadStringWide` | ref dst, 0, 0 | `[0:8][constant index:24]` |
 //! | `ArrayGetScalar/Ref`, `ArraySetScalar/Ref` | array ref, index scalar, element dst (get) or src (set) in the opcode's bank | — |
 //! | `ArrayRepeatScalar/Ref` | dst ref, local element src in the opcode's bank, local `u64` count scalar | — |
-//! | `MakeErrResidual`, `ForwardErrOrigin` | ref dst, original ref, replacement ref | `[0:16][owning-module native import:16]` |
+//! | `MakeErrResidual`, `ForwardErrOrigin` | ref dst, original ref, payload local | `[0:15][scalar:1][owning-module native import:16]` |
 //! | `MakeResultErr` | ref base, scalar base, ref dst | `[variant:16][layout:16]` |
 //! | `MakeInterface` | ref dst, concrete receiver, receiver bank (0 ref, 1 scalar) | `[0:16][owning-module vtable:16]` |
 //! | `UpcastInterface` | ref dst, boxed ref src, 0 (exact views from slot types) | — |
@@ -129,9 +129,9 @@
 //! `MakeResultErr` is reserved for the canonical reporting `Result::Err` and
 //! captures the current origin with the new object. `MakeEnum` cannot build it.
 //! Both origin-transfer opcodes require their exact private Result-module import
-//! and exact Result applications. They must check that both values are the
-//! expected `Err` variants before copying the original origin onto the replacement
-//! and returning that replacement. Neither opcode is a generic native call.
+//! and exact Result applications. They check the original Err and construct
+//! the destination Err with the supplied payload and original optional trace.
+//! Neither operation makes a generic native call.
 //!
 //! `MakeInterface` boxes a concrete receiver with the selected local table.
 //! The verifier derives its bank from the applied receiver type and checks the
@@ -565,11 +565,12 @@ pub enum Operands {
         array: u32,
         count: u32,
     },
-    /// Two exact Result operands, a ref destination and the owning-module import.
+    /// Original Result, typed payload, ref destination and owning-module import.
     ResultOrigin {
         dst: u32,
         original: u32,
-        replacement: u32,
+        payload: u32,
+        bank: SlotBank,
         import: u32,
     },
     /// Outgoing field windows and a local ref destination. `variant` is present

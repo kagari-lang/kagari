@@ -1,8 +1,4 @@
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
@@ -57,27 +53,6 @@ impl ErrorOrigins {
 
     pub(super) fn trace(&self, slot: GcSlot) -> Option<&Arc<ErrorTrace>> {
         self.0.get(&slot)
-    }
-
-    pub(super) fn transfer(
-        &mut self,
-        original: GcSlot,
-        replacement: GcSlot,
-    ) -> Result<(), GcError> {
-        let Some(trace) = self.0.get(&original).cloned() else {
-            self.0.remove(&replacement);
-            return Ok(());
-        };
-        match self.0.entry(replacement) {
-            Entry::Occupied(mut entry) => {
-                entry.insert(trace);
-            }
-            Entry::Vacant(_) => {
-                self.reserve()?;
-                self.0.insert(replacement, trace);
-            }
-        }
-        Ok(())
     }
 
     /// Call after a complete mark and before reclaiming any object in this heap.

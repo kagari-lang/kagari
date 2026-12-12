@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
-use kagari_bytecode::program::Origin;
+use kagari_bytecode::{
+    program::{Origin, SlotBank},
+    word::read::PreparedInstruction,
+};
 
 use crate::{
     code::CodeLease,
     heap::{
-        GcError, GcSlot,
+        GcError,
         error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
     },
 };
@@ -36,27 +39,37 @@ impl Execution<'_> {
         Ok(())
     }
 
-    pub(super) fn forward_error_trace(
+    /// Core has already evaluated the payload, including any From call.
+    /// The two input locals remain roots until publication. Unlike a window
+    /// constructor this operation does not consume staged call arguments.
+    pub(super) fn make_propagated_err(
         &mut self,
-        destination: usize,
-        original: GcSlot,
-        replacement: GcSlot,
+        frame: CallFrame,
+        instruction: PreparedInstruction,
     ) -> Result<(), Fault> {
-        for slot in [original, replacement] {
-            // SAFETY: both slots come from live, exact Result locals. The
-            // verifier checks the nominal contracts but not the actual variants.
-            let actual = unsafe { self.heap.layout_tag(slot) }?;
-            if actual != REPORTING_ERR {
-                return Err(Fault::WrongEnumVariant {
-                    expected: REPORTING_ERR,
-                    actual,
-                });
-            }
+        let (bases, counts) = match instruction.extension().result_payload_bank() {
+            SlotBank::Ref => ([instruction.c(), 0], [1, 0]),
+            SlotBank::Scalar => ([0, instruction.c()], [0, 1]),
+        };
+        self.poll_tail(counts)?;
+        let base = frame.ref_base as usize;
+        let original = self.scratch.refs[base + instruction.b() as usize];
+        // SAFETY: the reserved import verifies the exact original Result
+        // and payload types. The variant is a dynamic property of the value.
+        let actual = unsafe { self.heap.layout_tag(original) }?;
+        if actual != REPORTING_ERR {
+            return Err(Fault::WrongEnumVariant {
+                expected: REPORTING_ERR,
+                actual,
+            });
         }
-        // SAFETY: the active banks protect both reporting objects; no GC or
-        // reentry happens between the checks and metadata replacement.
-        unsafe { self.heap.transfer_error_trace(original, replacement) }?;
-        self.scratch.refs[destination] = replacement;
+        // SAFETY: the verified original is live and no collection intervenes.
+        let allocation = match unsafe { self.heap.error_trace(original) } {
+            Some(trace) => TailAllocation::Reporting(REPORTING_ERR, Arc::clone(trace)),
+            None => TailAllocation::Ordinary(REPORTING_ERR),
+        };
+        let result = self.allocate_tail(frame, bases, counts, allocation)?;
+        self.scratch.refs[base + instruction.a() as usize] = result;
         Ok(())
     }
 

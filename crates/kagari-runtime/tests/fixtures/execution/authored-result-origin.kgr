@@ -28,6 +28,10 @@ fn converted(input: Outcome<bool, Cause>) -> Outcome<bool, i32> {
     Ok(input?)
 }
 
+pub fn conversion_trap() -> Outcome<bool, i32> {
+    converted(Err(Cause { code: 2147483647 }))
+}
+
 pub fn success() -> bool {
     val input = <Outcome<bool, Cause> as Try>::from_output(true);
     match converted(input) {

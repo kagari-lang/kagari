@@ -574,7 +574,8 @@ impl Checker<'_, '_> {
                 Operands::ResultOrigin {
                     dst,
                     original,
-                    replacement,
+                    payload,
+                    bank,
                     import,
                 },
             ) => {
@@ -583,7 +584,7 @@ impl Checker<'_, '_> {
                     return Err(VerifyError::InvalidProduct("Result origin signature arity"));
                 };
                 effect.reads[0] = Some(layout.value(SlotBank::Ref, original, from)?);
-                effect.reads[1] = Some(layout.value(SlotBank::Ref, replacement, to)?);
+                effect.reads[1] = Some(layout.value(bank, payload, to)?);
                 effect.write = Some(layout.value(SlotBank::Ref, dst, &native.signature.result)?);
                 origin = true;
             }

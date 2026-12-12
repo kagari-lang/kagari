@@ -514,6 +514,14 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
     // consume Runtime's already-staged slots rather than marshalling their bases.
     let (inputs, output) = match (instruction.opcode, instruction.operands) {
         (
+            Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
+            Operands::ResultOrigin {
+                bank: SlotBank::Scalar,
+                payload,
+                ..
+            },
+        ) => ([Some(payload), None], None),
+        (
             Opcode::MoveToOutScalar | Opcode::MakeCellScalar | Opcode::WriteCellScalar,
             Operands::Ab { b: src, .. },
         )
@@ -588,9 +596,13 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
         | (Opcode::GetTupleFieldRef, Operands::TupleField { .. })
         | (Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef, Operands::AggregateRead { .. })
         | (Opcode::SetStructFieldRef, Operands::StructFieldWrite { .. })
-        | (Opcode::MakeErrResidual | Opcode::ForwardErrOrigin, Operands::ResultOrigin { .. }) => {
-            ([None, None], None)
-        }
+        | (
+            Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
+            Operands::ResultOrigin {
+                bank: SlotBank::Ref,
+                ..
+            },
+        ) => ([None, None], None),
         _ => return None,
     };
     Some(ScalarInstruction::Effect {
