@@ -2133,6 +2133,10 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Runtime execution model review
 
+[IP18 suspension at Await](interpreter-performance-plan.md#ip18-suspension-at-await)
+narrows derived masks to actual await instructions and stores parked locals once
+per chain. The current review's scalar staging cleanup remains separate.
+
 [IP17 normal completion](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
 moves divergence into concrete lowering and verified MIR. Compact uses the
 verified graph for slot reuse, fusion and traps. Core index installation now

@@ -1,11 +1,10 @@
-use super::{call_fixture, check, check_body, emit, fixture, with_origin};
+use super::{check, check_body, emit, fixture, with_origin};
 use crate::{
-    program::{DebugLocal, Origin, PcOrigin, SlotBank, SlotType},
+    program::{Origin, PcOrigin},
     verify::VerifyError,
-    word::{Opcode, Operands, ResultSlot, encode},
+    word::{Opcode, Operands, encode},
 };
-use kagari_exec::exec_types::named::NamedContract;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::scalar::BuiltinType;
 
 #[test]
 fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
@@ -70,68 +69,4 @@ fn taken_back_edges_require_a_clean_window_at_a_partial_write_join() {
             "back edges are not continuation savepoints"
         );
     }
-}
-
-#[test]
-fn sync_call_continuation_excludes_transferred_input_and_overwritten_result() {
-    let mut program = call_fixture();
-    let text = Ty::builtin(BuiltinType::String);
-    let callee = &mut program.functions[1];
-    callee.signature.params = vec![text.clone()];
-    callee.signature.result = text.clone();
-    callee.refs = vec![SlotType::Value(text.clone())];
-    callee.scalars.clear();
-    callee.words.clear();
-    callee.debug.origins.clear();
-    with_origin(callee, Opcode::ReturnRef, Operands::A { a: 0 });
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        panic!("call fixture declaration");
-    };
-    declaration.signature.params[0].ty = text.clone();
-    declaration.signature.return_type = text.clone();
-
-    let body = &mut program.functions[0];
-    body.signature.params = vec![text.clone(); 5];
-    body.signature.result = text.clone();
-    body.refs = vec![SlotType::Value(text); 5];
-    body.scalars.clear();
-    body.max_out_refs = 1;
-    body.max_out_scalars = 0;
-    emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 5, b: 0 });
-    let call = with_origin(
-        body,
-        Opcode::CallDirect,
-        Operands::CallDirect {
-            ref_base: 5,
-            scalar_base: 0,
-            result: ResultSlot::Ref(1),
-            target: 1,
-        },
-    );
-    let resume = emit(body, Opcode::MoveRef, Operands::Ab { a: 3, b: 2 });
-    let ret = with_origin(body, Opcode::ReturnRef, Operands::A { a: 1 });
-    body.debug.locals = [
-        ("old_result", 1, call..resume),
-        ("also_program_live", 2, resume..ret),
-        ("resume_only", 4, resume..ret),
-    ]
-    .into_iter()
-    .map(|(name, slot, pcs)| DebugLocal {
-        name: name.into(),
-        bank: SlotBank::Ref,
-        slot,
-        pcs,
-    })
-    .collect();
-
-    let caller = check_body(&program, 0).unwrap().park_liveness;
-    assert_eq!(caller.len(), 1);
-    assert_eq!(caller[0].pc, call);
-    assert_eq!(caller[0].ref_mask(), &[0b00100]);
-    assert_eq!(caller[0].watch_mask(), &[0b10010]);
-
-    let callee = check_body(&program, 1).unwrap().park_liveness;
-    assert!(callee.is_empty());
 }

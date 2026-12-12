@@ -1484,38 +1484,16 @@ analysis or recompute it. Do not just delete the fallback. Compare the above
 pair with an uninhabited enum projection and a diverging await; check cold-path
 effects, trap locations, hot opcodes, frame widths and warmed execution.
 
-#### P0 — Synchronous calls still receive suspension records after IP14
+#### Resolved — Suspension records belong to Await
 
-**Artifact count plus static inference.** `fn main() -> i32 { 42 }` produced a
-1,170,380-byte standalone KBC including bundled libraries: 129 functions, 1,902
-instructions, 41 `CallDirect`, 24 `CallClosure`, 96 `CallNative`, no `Await`.
-120 functions had reference locals. The 65 direct/closure sites qualify for
-**derived** continuation records; the KBC size is not their storage cost.
-
-[Every function](../crates/kagari-bytecode/src/verify/structure.rs#L118-L135)
-requests [backward liveness](../crates/kagari-bytecode/src/verify/liveness.rs#L20-L99).
-[Park collection](../crates/kagari-bytecode/src/verify/liveness.rs#L102-L143)
-includes direct, closure and interface calls even before the zero-width return.
-With refs, the fixed point runs even if there are no savepoints. Yet
-[direct](../crates/kagari-bytecode/src/catalog.rs#L111-L120),
-[closure](../crates/kagari-bytecode/src/verify/structure/closures.rs#L22-L35),
-[named value](../crates/kagari-bytecode/src/verify/product.rs#L120-L136) and
-[interface](../crates/kagari-bytecode/src/catalog/interfaces.rs#L593-L605)
-script targets are synchronous. An async factory returns a Future; it is not
-its resume body. Only [Future bodies may await](../crates/kagari-bytecode/src/verify/structure/ops.rs#L431-L454).
-A [nested script Future](../crates/kagari-runtime/src/vm/futures.rs#L193-L195)
-enters from `Await`, so its parent also remains at `Await`. Only a [pending
-await](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L132-L145) reaches
-[chain capture](../crates/kagari-runtime/src/vm/driver.rs#L832-L844).
-
-Test skipping park analysis entirely without `Await` and saving only `Await`
-masks elsewhere. Still propagate all reads/writes through calls and keep flow,
-watch and outgoing-window verification. This changes the [public derived-data
-contract](../crates/kagari-bytecode/src/verify.rs#L412-L416) and [sync call](../crates/kagari-bytecode/src/verify/tests/park_cases.rs#L76-L135),
-[mixed-site](../crates/kagari-bytecode/src/evidence/tests.rs#L463-L475) and
-[linked PC](../crates/kagari-runtime/src/code/tests.rs#L244-L258) assertions.
-Preserve their live-result, watch and instruction-start coverage at real waits.
-Measure verifier work, retained masks and load time, not loop throughput.
+[IP18](interpreter-performance-plan.md#ip18-suspension-at-await) removed the
+65 unused continuation records in the bundled `fn main() -> i32 { 42 }` probe.
+[Verification](../crates/kagari-bytecode/src/verify/structure.rs) collects only
+`Await` sites. [Backward analysis](../crates/kagari-bytecode/src/verify/liveness.rs)
+still follows every call's effects in bodies with awaits. The
+[parked chain](../crates/kagari-runtime/src/vm/parking.rs) now stores locals
+across frames in two shared banks. The measured reduction is in verification
+work and derived storage. Load timing was inconclusive.
 
 #### P0 — A cold wide constructor sets the clearing cost of every small one
 
@@ -1726,9 +1704,9 @@ mechanism references, not performance predictions or permission to omit checks.
 This is a review recommendation, **not an activated phase**. Keep independent
 experiments separate and move accepted scope into the owning plan.
 
-1. **Remove demonstrated regressions first.** With `Never` emission and
-   frame evidence addressed, narrow park facts to actual waits and test
-   scalar staging cleanup. Vec growth,
+1. **Remove demonstrated regressions first.** With `Never` emission,
+   frame evidence and suspension records addressed, test scalar staging cleanup.
+   Vec growth,
    callback handoff and task cleanup are separable local changes.
 2. **Stabilize interpreter execution state.** If serialized, test dense PC before
    the active scalar window, since both affect register allocation. Keep checked

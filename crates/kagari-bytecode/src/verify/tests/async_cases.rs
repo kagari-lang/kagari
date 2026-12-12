@@ -341,15 +341,20 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
     let mut program = call_fixture();
     let text = Ty::builtin(String);
     let callee = &mut program.functions[1];
+    callee.signature.params = vec![text.clone()];
+    callee.signature.result = text.clone();
+    callee.refs = vec![SlotType::Value(text.clone())];
     callee.scalars.clear();
-    callee.refs.push(SlotType::Value(text.clone()));
-    callee.signature.params[0] = text.clone();
+    callee.words.clear();
+    callee.debug.origins.clear();
+    with_origin(callee, Opcode::ReturnRef, Operands::A { a: 0 });
     let NamedContract::Function(declaration) =
         &mut program.modules[0].contract.named_declarations[0].contract
     else {
         panic!("call fixture declaration");
     };
     declaration.signature.params[0].ty = text.clone();
+    declaration.signature.return_type = text.clone();
 
     let body = &mut program.functions[0];
     mark_resume(body);
@@ -387,10 +392,11 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
         Operands::CallDirect {
             ref_base: 65,
             scalar_base: 0,
-            result: ResultSlot::Unit,
+            result: ResultSlot::Ref(2),
             target: 1,
         },
     );
+    let after_call = emit(body, Opcode::MoveRef, Operands::Ab { a: 6, b: 2 });
     emit(
         body,
         Opcode::JumpIfTrue,
@@ -399,13 +405,15 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
             offset: 2,
         },
     );
-    with_origin(body, Opcode::JumpBack, Operands::Jump { offset: -5 });
+    with_origin(body, Opcode::JumpBack, Operands::Jump { offset: -6 });
     let ret = with_origin(body, Opcode::ReturnRef, Operands::A { a: 3 });
     let dead = await_(body, 0, ResultSlot::Ref(3));
     let dead_return = with_origin(body, Opcode::ReturnRef, Operands::A { a: 3 });
     body.debug.locals = [
         ("old_result", 3, first..first + 1),
-        ("watched", 64, loop_await..ret),
+        ("old_call_result", 2, call..after_call),
+        ("also_program_live", 3, after_call..ret),
+        ("watched", 64, after_call..ret),
         ("unreachable", 6, dead..dead_return),
     ]
     .into_iter()
@@ -432,11 +440,12 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
     let parks = check_body(&program, 0).unwrap().park_liveness;
     // The staged call argument crosses both awaits. The first awaitable is
     // separately rooted; slot 4 is needed again on the loop back edge.
+    // The call writes slot 2 before the next read. Only the pre-call watch
+    // needs its old value. Slot 3 is overwritten by the first Await, then live.
     let loop_refs = (1 << 1) | (1 << 3) | (1 << 4);
     let expected = [
-        (first, [(1 << 1) | (1 << 4), 0], [1 << 3, 1]),
-        (loop_await, [loop_refs, 0], [0, 1]),
-        (call, [loop_refs, 0], [0, 1]),
+        (first, [(1 << 1) | (1 << 4), 0], [(1 << 2) | (1 << 3), 1]),
+        (loop_await, [loop_refs, 0], [1 << 2, 1]),
         (dead, [0, 0], [0, 0]),
     ];
     assert_eq!(parks.len(), expected.len());
@@ -453,19 +462,20 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
     let flag = Ty::builtin(Bool);
     let mut program = await_fixture(text.clone());
     let body = &mut program.functions[0];
-    body.signature
-        .params
-        .extend([text.clone(), text.clone(), flag.clone()]);
-    body.refs.extend([text.clone(), text].map(SlotType::Value));
+    let inputs = [text.clone(), text, future(Ty::builtin(Unit))];
+    body.signature.params.extend(inputs.iter().cloned());
+    body.signature.params.push(flag.clone());
+    body.refs.extend(inputs.map(SlotType::Value));
     body.scalars.push(SlotType::Value(flag));
     emit(
         body,
         Opcode::JumpIfTrue,
         Operands::Branch {
             condition: 0,
-            offset: 2,
+            offset: 3,
         },
     );
+    let first = await_(body, 3, ResultSlot::Unit);
     let park = await_(body, 0, ResultSlot::Ref(1));
     let resume = with_origin(body, Opcode::ReturnUnit, Operands::None);
     body.debug.locals = [
@@ -485,10 +495,16 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
     // The resume join needs slot 2 solely for Watch. Slot 1 will be written by
     // Await, and the scalar watch sharing the packed word isn't a GC root.
     let masks = check_body(&program, 0).unwrap().park_liveness;
-    assert_eq!(masks.len(), 1);
-    assert_eq!(masks[0].pc, park);
-    assert_eq!(masks[0].ref_mask(), &[0]);
-    assert_eq!(masks[0].watch_mask(), &[1 << 2]);
+    // The two awaits share one block. Only the first must keep slot 0.
+    let [before, at_result] = &*masks else {
+        panic!("expected both awaits");
+    };
+    assert_eq!((before.pc, at_result.pc), (first, park));
+    assert_eq!(before.ref_mask(), &[1]);
+    assert_eq!(at_result.ref_mask(), &[0]);
+    for site in &masks {
+        assert_eq!(site.watch_mask(), &[1 << 2]);
+    }
 
     program.functions[0].debug.locals.push(DebugLocal {
         name: "old_result".into(),
@@ -497,8 +513,10 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
         pcs: park..resume,
     });
     let masks = check_body(&program, 0).unwrap().park_liveness;
-    assert_eq!(masks[0].ref_mask(), &[0]);
-    assert_eq!(masks[0].watch_mask(), &[(1 << 1) | (1 << 2)]);
+    assert_eq!(masks[1].ref_mask(), &[0]);
+    for site in &masks {
+        assert_eq!(site.watch_mask(), &[(1 << 1) | (1 << 2)]);
+    }
 }
 
 #[test]

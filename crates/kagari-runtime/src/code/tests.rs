@@ -241,15 +241,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
         assert_eq!(call.extension().function_target() as usize, slot.index());
         assert_eq!(call.direct_result(), Some(ResultSlot::Scalar(0)));
         assert_eq!(call.next_pc(0), 2);
-        let continuation = caller.park(0).unwrap();
-        assert_eq!(continuation.pc, 0);
-        assert!(continuation.ref_mask().is_empty());
-        assert!(continuation.watch_mask().is_empty());
-        // An extension word, a non-call instruction and an out-of-body PC
-        // must not resolve to the call's continuation record.
-        for pc in [1, call.next_pc(0) as u32, caller.word_count() as u32] {
-            assert!(caller.park(pc).is_none(), "unexpected savepoint at {pc}");
-        }
+        assert!(caller.park(0).is_none());
         assert_eq!(caller.word_count(), 3);
     }
     let old_body = first.image.function(slot).unwrap();

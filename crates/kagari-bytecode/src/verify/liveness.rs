@@ -3,8 +3,8 @@ use super::{
     flow::{Cfg, Step},
     origins::Watches,
 };
-use crate::word::{DecodedInstruction, Opcode};
-use std::{collections::VecDeque, mem::size_of, ops::Range};
+use crate::word::DecodedInstruction;
+use std::{collections::VecDeque, mem::size_of};
 
 const MAX_LIVE_STATE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -13,27 +13,41 @@ struct Block {
     predecessors: Vec<usize>,
     // Program demand followed by Watch demand (the latter only if watches exist).
     live_out: Box<[u64]>,
-    parks: Range<usize>,
     queued: bool,
 }
 
+pub(super) fn await_site(
+    pc: u32,
+    ref_count: usize,
+    watches: &Watches,
+    budget: &mut Budget<'_>,
+) -> Result<ParkLiveness, VerifyError> {
+    let width = ref_count.div_ceil(64);
+    let watch_width = if watches.is_empty() { 0 } else { width };
+    let words = width + watch_width;
+    budget.park_bytes(size_of::<ParkLiveness>() + words * size_of::<u64>())?;
+    budget.work(words)?;
+    Ok(ParkLiveness {
+        pc,
+        refs: vec![0; width].into_boxed_slice(),
+        watched: vec![0; watch_width].into_boxed_slice(),
+    })
+}
+
 pub(super) fn derive(
+    mut parks: &mut [ParkLiveness],
     ref_count: usize,
     decoded: &[DecodedInstruction],
     steps: &[Step],
     flow: &Cfg,
     watches: &Watches,
     budget: &mut Budget<'_>,
-) -> Result<Box<[ParkLiveness]>, VerifyError> {
-    let width = ref_count.div_ceil(64);
-    let watch_width = if watches.is_empty() { 0 } else { width };
+) -> Result<(), VerifyError> {
+    let Some(first) = parks.first() else {
+        return Ok(());
+    };
+    let state_words = first.refs.len() + first.watched.len();
     let mut blocks: Vec<Block> = (0..flow.block_count()).map(|_| Block::default()).collect();
-    let mut parks = collect_parks([width, watch_width], decoded, flow, &mut blocks, budget)?;
-    if width == 0 {
-        return Ok(parks.into_boxed_slice());
-    }
-
-    let state_words = width + watch_width;
     let state_bytes = state_words * size_of::<u64>();
     let mut bytes_left = MAX_LIVE_STATE_BYTES - state_bytes;
     let mut pending = VecDeque::new();
@@ -80,15 +94,34 @@ pub(super) fn derive(
             }
         }
     }
-    for (id, range) in flow.reachable() {
-        let block = &blocks[id];
-        if !block.parks.is_empty() {
+    // Sites and blocks are both in instruction order. Leave unreachable sites
+    // zeroed, and replay only the blocks containing a suspension point.
+    for (id, range, reachable) in flow.blocks() {
+        if parks.is_empty() {
+            break;
+        }
+        budget.check()?;
+        let end = decoded[range.end - 1].next_pc;
+        let mut count = 0;
+        while parks
+            .get(count)
+            .is_some_and(|park| (park.pc as usize) < end)
+        {
+            budget.work(1)?;
+            count += 1;
+        }
+        if count == 0 {
+            continue;
+        }
+        let (sites, rest) = parks.split_at_mut(count);
+        parks = rest;
+        if reachable {
             budget.work(state_words)?;
-            live.copy_from_slice(&block.live_out);
+            live.copy_from_slice(&blocks[id].live_out);
             visit_block(
                 &steps[range.clone()],
                 &decoded[range],
-                &mut parks[block.parks.clone()],
+                sites,
                 &mut live,
                 ref_count,
                 watches,
@@ -96,49 +129,7 @@ pub(super) fn derive(
             )?;
         }
     }
-    Ok(parks.into_boxed_slice())
-}
-
-fn collect_parks(
-    widths: [usize; 2],
-    decoded: &[DecodedInstruction],
-    flow: &Cfg,
-    blocks: &mut [Block],
-    budget: &mut Budget<'_>,
-) -> Result<Vec<ParkLiveness>, VerifyError> {
-    let mut parks = Vec::new();
-    for (id, range, _) in flow.blocks() {
-        let block = &mut blocks[id];
-        let start = parks.len();
-        for index in range.clone() {
-            budget.work(1)?;
-            let instruction = &decoded[index];
-            if matches!(
-                instruction.opcode,
-                Opcode::Await | Opcode::CallDirect | Opcode::CallClosure | Opcode::CallInterface
-            ) {
-                push_park(&mut parks, instruction, widths, budget)?;
-            }
-        }
-        block.parks = start..parks.len();
-    }
-    Ok(parks)
-}
-
-fn push_park(
-    parks: &mut Vec<ParkLiveness>,
-    instruction: &DecodedInstruction,
-    [width, watch_width]: [usize; 2],
-    budget: &mut Budget<'_>,
-) -> Result<(), VerifyError> {
-    let words = width + watch_width;
-    budget.park_bytes(size_of::<ParkLiveness>() + words * size_of::<u64>())?;
-    budget.work(words)?;
-    parks.push(ParkLiveness {
-        pc: instruction.start_pc as u32,
-        refs: vec![0; width].into_boxed_slice(),
-        watched: vec![0; watch_width].into_boxed_slice(),
-    });
+    debug_assert!(parks.is_empty());
     Ok(())
 }
 
@@ -156,7 +147,6 @@ fn visit_block(
     let full_words = ref_count / 64;
     let tail_mask = (1u64 << (ref_count % 64)) - 1;
     for (step, instruction) in steps.iter().zip(decoded).rev() {
-        let pc = instruction.start_pc as u32;
         let watched = watches.words(step.watch);
         budget.work(1 + watched.len())?;
         let effect = &step.effect;
@@ -182,11 +172,11 @@ fn visit_block(
                 bits & tail_mask
             };
         }
-        if let Some(park) = parks.next_if(|park| park.pc == pc) {
+        if let Some(park) = parks.next_if(|park| park.pc == instruction.start_pc as u32) {
             save(park, refs, watched_refs, budget)?;
         }
-        // Propagate inputs to earlier savepoints, not the in-flight snapshot:
-        // the admitted callee or pending awaitable owns this operation's inputs.
+        // Earlier awaits need all inputs, including those of synchronous calls.
+        // The current pending awaitable has its own root.
         for slot in effect
             .reads
             .into_iter()

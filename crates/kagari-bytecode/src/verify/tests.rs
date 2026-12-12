@@ -474,7 +474,7 @@ fn call_requires_the_exact_slot_and_type_and_consumes_the_window() {
     emit(body, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
     call(body, 0);
     with_origin(body, Opcode::ReturnUnit, Operands::None);
-    assert!(check(&program).is_ok());
+    assert!(check_body(&program, 0).unwrap().park_liveness.is_empty());
 
     for operands in [Operands::Ab { a: 3, b: 0 }, Operands::Ab { a: 2, b: 1 }] {
         program.functions[0].words[0] = encode(Opcode::MoveToOutScalar, operands)

@@ -90,13 +90,21 @@ pub(super) fn verify_function<'a>(
     };
     let mut steps = Vec::with_capacity(decoded.len());
     let mut used_calls = vec![false; function.interface_calls.len()];
+    let mut parks = Vec::new();
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.work(1)?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
         let (mut step, origin_required) = checker.instruction(instruction, next, budget)?;
-        if let Operands::CallInterface { contract, .. } = instruction.operands {
-            used_calls[contract as usize] = true;
+        match instruction.operands {
+            Operands::CallInterface { contract, .. } => used_calls[contract as usize] = true,
+            Operands::Await { .. } => parks.push(liveness::await_site(
+                instruction.start_pc as u32,
+                function.refs.len(),
+                &watches,
+                budget,
+            )?),
+            _ => {}
         }
         if step.control.falls_through() {
             require(
@@ -125,12 +133,14 @@ pub(super) fn verify_function<'a>(
             .map(|slot| slot as u32),
         budget,
     )?;
-    let park_liveness = liveness::derive(ref_count, &decoded, &steps, &flow, &watches, budget)?;
+    liveness::derive(
+        &mut parks, ref_count, &decoded, &steps, &flow, &watches, budget,
+    )?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     Ok(VerifiedBody {
         decoded,
         owner,
-        park_liveness,
+        park_liveness: parks.into_boxed_slice(),
         self_tail_calls,
     })
 }

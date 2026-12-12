@@ -1261,7 +1261,7 @@ impl PreparedFunc {
         self.switches[table as usize].offset(selector)
     }
 
-    /// Verified continuation liveness, or `None` if no such site is certified.
+    /// Verified continuation liveness at an `Await`, or `None` at all other PCs.
     /// The PC is the logical instruction start, including any `Wide` prefix.
     pub(super) fn park(&self, pc: u32) -> Option<&ParkLiveness> {
         let index = self.parks.binary_search_by_key(&pc, |park| park.pc).ok()?;

@@ -105,6 +105,12 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         })
         .find_map(|(pc, opcode)| (opcode == Opcode::Await).then_some(pc))
         .unwrap();
+    // Only the start of chain's single Await should resolve. Include extension
+    // words, synchronous calls, and the first PC beyond the body.
+    let sites: Vec<_> = (0..=resume.word_count() as u32)
+        .filter_map(|word| resume.park(word).map(|site| (word, site.pc)))
+        .collect();
+    assert_eq!(sites, [(pc, pc)]);
     let park = resume.park(pc).unwrap();
     let watched = |name| {
         let local = resume

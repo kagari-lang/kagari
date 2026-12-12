@@ -67,9 +67,21 @@ attached to a call or back edge.
 
 `drive_ready()` and `drive_observed(observer)` drain the actor's ready FIFO.
 A dispatch runs until completion, failure or an unfinished await; only the latter
-captures a `ParkedChain`. Bytecode supplies continuation masks at call/Await PCs,
-not slice-resumption masks at entries and back edges. The awaited operand has its
-own root while saved live values and exact code leases belong to the chain.
+captures a `ParkedChain`. A script Future entered by `Await` leaves the parent
+at that instruction. Every frame in the captured chain therefore has a verified
+[`Await` mask](../spec/bytecode.md#async-execution-contract). A synchronous call
+to an async factory only constructs a cold Future.
+
+Future entry takes its inputs from captures. The root starts at zero in both
+banks and each child starts immediately after the parent's locals. The chain
+owns one scalar prefix and one ordered list of retained references indexed by
+absolute slot. Each saved frame keeps its exact code lease for resume and
+debugging. The awaited operand has its own root. Program edges are checked
+together, then optional watch-only edges are filtered before registration.
+
+Restore reserves the maximum bank ends across all frames, since a caller can
+have a wider outgoing window than its child. Only the top frame determines the
+initial bank lengths. Outgoing windows carry no saved values.
 
 The scheduler has no paid-but-unexecuted dispatch slot or budget-yield phase.
 Completion notifications still coalesce through `Queued/Running/Notified` tickets;

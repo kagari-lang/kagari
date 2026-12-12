@@ -102,7 +102,7 @@ fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
     }
 }
 
-/// Reference-local liveness while a verified call or `Await` is in flight.
+/// Reference-local liveness while a verified `Await` is pending.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ParkLiveness {
     /// Function-relative word PC of the instruction start (including a `Wide` prefix).
@@ -113,8 +113,8 @@ pub struct ParkLiveness {
 
 impl ParkLiveness {
     /// Bit `slot % 64` of word `slot / 64` identifies a program-live reference local.
-    /// Continuations exclude the old result value and do not retain operands just
-    /// for the pending operation: callee inputs and pending awaitables are owned separately.
+    /// Excludes the overwritten result and the independently rooted awaitable
+    /// unless the continuation itself needs that operand.
     pub fn ref_mask(&self) -> &[u64] {
         &self.refs
     }
@@ -202,8 +202,8 @@ pub struct VerifiedCompactParts {
     pub vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     /// Capture layouts indexed by program-wide `FunctionRef`.
     pub closures: Vec<Option<ClosureEntry>>,
-    /// Continuation savepoints indexed by program-wide `FunctionRef`.
-    /// Every verified body has a slice sorted by PC, including synchronous bodies.
+    /// One PC-ordered slice of `Await` masks per program-wide `FunctionRef`.
+    /// Bodies without `Await` have an empty slice.
     pub park_liveness: Vec<Box<[ParkLiveness]>>,
     /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
@@ -409,8 +409,8 @@ impl VerifiedCompactProgram {
         self.function(function)?.interface_calls.get(index as usize)
     }
 
-    /// Derived continuation masks sorted by PC. Unreachable call/await sites
-    /// have empty live sets. Returns `None` for unknown function IDs.
+    /// One mask per `Await` in PC order. Unreachable awaits have empty live sets.
+    /// Returns an empty slice for bodies without awaits and `None` for unknown IDs.
     pub fn park_liveness(&self, function: FunctionRef) -> Option<&[ParkLiveness]> {
         self.park_liveness.get(function.index()).map(Box::as_ref)
     }

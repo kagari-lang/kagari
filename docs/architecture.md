@@ -2122,8 +2122,10 @@ protects the awaitable, snapshots verified continuation locals and validates the
 retained graph before committing `Phase::Waiting`. Capture failure leaves the
 running chain intact for fault cleanup, not continued execution. Readiness and
 cancellation notifications remain durable across wait registration and parking.
-Call depth, exact code leases and live values are restored without letting a dead
-slot overwrite another frame's live overlapping slot.
+Each parked frame is at an Await and retains its exact code lease. Future entry
+places child locals directly after the parent's locals, allowing the
+[chain snapshot](architecture/runtime.md#owned-task-driving) to preserve call
+depth with one scalar prefix and one sparse list of live references.
 
 Parking checks the retained program graph together across frames and aliases;
 optional debugger-only roots are admitted separately. Native trace hooks remain

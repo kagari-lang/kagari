@@ -51,6 +51,9 @@ On 2026-12-12 the user authorized the six [IP17](#ip17-normal-completion-in-conc
 steps after the post-IP16 review of Never, cold branches and array linking.
 Earlier lifecycle gates are independent.
 
+On 2026-12-12 the user authorized [IP18](#ip18-suspension-at-await) to review
+and simplify suspension from bytecode admission through parked-chain restore.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating
@@ -490,8 +493,8 @@ scheduled execution. Keep observer/Step matching observational.
 
 - Runtime owns execution/driver simplification, await-only root snapshots and
   `drive_ready` / unbudgeted `drive_observed`. Bytecode removes entry/back-edge
-  park maps and `ParkKind`, retaining call/Await continuation liveness and all
-  typed flow/window validation. No serialized ABI/version change is required.
+  park maps and `ParkKind`. IP18 later confines continuation records to Await.
+  Typed flow and window validation remain. The serialized ABI is unchanged.
 - Replace slicing-dependent lifecycle arrangements with real pending inputs or
   deterministic cancellation observers. Retire pure slicing/fairness tests, not
   their source-free, root, reload or cleanup assertions.
@@ -521,8 +524,8 @@ exhaustive feature/backend/platform matrices remain CI-only.
 follow-up below are locally accepted; full CI acceptance remains pending. No
 measured speedup is claimed. IP14 removes transfer-budget and budget-yield paths;
 separately authorized J07 owns subsequent scheduler JIT capability. `ParkKind`
-and slice-only entry/back-edge facts are gone;
-call/Await masks and typed flow/window validation remain.
+and slice-only entry/back-edge facts are gone. IP18 supersedes the initial
+choice to retain call masks alongside Await masks.
 
 The lifecycle tests now use actual pending inputs or deterministic observers.
 The partial-mutation GC case retains its `index == 1`, two collections, final
@@ -971,6 +974,78 @@ fails at closure creation on both CLIs. Boxing an ordinary function as
 `Fn<(), Output = !>` now passes MIR verification and reaches the same Compact
 closed-method restriction as the i32 control. The MIR bridge test covers
 forwarding and its terminator. General adapter execution remains outside IP17.
+
+### IP18 suspension at Await
+
+**Scope and decision (2026-12-12).** The fourth review found that calling
+`child(x)` and awaiting its result both received continuation records. The
+factory returns a cold Future synchronously. Only `Await` can enter its body,
+leaving the parent at the same instruction. If the child waits, the parent and
+child both need masks at their respective awaits. A ready result needs no
+snapshot. Direct, closure and interface targets cannot enter a resume body.
+
+[Rust 1.90 coroutine lowering](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/coroutine.rs)
+computes which locals cross suspension points and moves them into the coroutine
+layout. Kagari shares that selection rule. Its source-free verifier derives
+reference masks from checked bytecode, while the VM owns a dynamic chain,
+separate debugger demand and GC roots. No generated resume state machine or
+additional product metadata is needed.
+
+- [Structure](../crates/kagari-bytecode/src/verify/structure.rs) records Await
+  starts in the existing instruction walk. [Liveness](../crates/kagari-bytecode/src/verify/liveness.rs)
+  skips the entire backward analysis for empty site lists. It consumes ordered
+  sites without a separate opcode scan or stored per-block site ranges. Calls
+  still propagate inputs, destination kills and watches. Definite assignment,
+  outgoing windows, origins, tail analysis and verification limits remain.
+- [Future placement](../crates/kagari-runtime/src/vm/call.rs) makes adjacent
+  local ranges contiguous in both banks. [Capture](../crates/kagari-runtime/src/vm/parking.rs)
+  checks that invariant and the static-initializer exclusion during the frame
+  walk. It replaces each frame's two buffers with one scalar prefix and one
+  sparse reference list per chain. The temporary edge slice supports a shared
+  program graph check and aggregate rooting after optional watch filtering.
+  Keep per-frame leases for mixed revisions, a separate awaited root, maximum
+  restore capacity for wider callers and actual top lengths for the resumed VM.
+  The [runtime contract](architecture/runtime.md#owned-task-driving) and
+  [derived-data contract](spec/bytecode.md#async-execution-contract) own the details.
+
+**Matched probe.** Baseline `f83691e00` and IP18 on Windows 11, i9-12900K,
+Rust/Cargo 1.100.0 x86_64 MSVC. Build once with `kg build main.kgr -o main.kbc`
+for `fn main() -> i32 { 42 }`. Both versions admitted the same 940,364 bytes
+including bundled libraries (129 functions, 1,836 instructions, 41 direct,
+24 closure, 96 native calls, zero awaits). A temporary test read the shared
+verification work budget before reload evidence verification. Count retained
+bytes as `size_of::<ParkLiveness>()` plus both masks per site, excluding the
+unchanged outer function table and allocator overhead.
+
+| Measure | Baseline | IP18 |
+|---|---:|---:|
+| Function verification work units | 36,047 | 20,339 |
+| Sites | 65 | 0 |
+| Mask payload bytes | 1,040 | 0 |
+| Site bytes including masks | 3,640 | 0 |
+
+Build the library with `cargo build --release --locked -p kagari-bytecode`
+(default features and build parallelism, reused build and OS caches). Link a
+single-threaded probe with `rustc --edition=2024 -O`. Use
+seven alternating process pairs, three warmups then eleven samples per process.
+For verification, clone the input before timing `VerifiedCompactProgram::new`.
+For loading, time `CompactArtifact::from_bytes` on pre-read bytes. Exclude
+builds, file IO and result destruction. Median process medians were 35.30 →
+34.98 ms and 51.23 → 51.19 ms respectively. Paired candidate/baseline ratios
+had medians 1.004 and 1.023, with improvements in only 2/7 and 3/7 pairs.
+No reliable speedup is established. This measures admission only. Runtime
+capture, linking and execution were outside the timing probe.
+
+**Local acceptance.** Bytecode tests covered wide and dead awaits, distinct
+masks for two awaits in one block, loop joins,
+staged arguments, overwritten call results, watches and source-free closure
+evidence. Compiler coverage sampled dual-bank resume emission. Runtime sampled
+linked PCs, nested scalar/reference watches across GC, Host filtering,
+cancellation, join cleanup, capacity failure, wider callers and old leases
+calling new implementations. Structure, formatting, workspace all-target
+Clippy and diff checks passed. Full workspace tests and exhaustive backend,
+feature and platform matrices remain CI-only. Scalar staging and earlier
+performance gates remain independent.
 
 ## Verification and performance acceptance
 

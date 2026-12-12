@@ -455,13 +455,11 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         SlotType::Cell(output.clone())
     );
     let parks = verified.park_liveness(resume_id).unwrap();
-    let expected = [(await_pc, 0b110, 0b001), (call_pc, 0b010, 0)];
-    assert_eq!(parks.len(), expected.len());
-    for (park, (pc, refs, watches)) in parks.iter().zip(expected) {
-        assert_eq!(park.pc, pc);
-        assert_eq!(park.ref_mask(), &[refs]);
-        assert_eq!(park.watch_mask(), &[watches]);
-    }
+    // The closure and its cell cross Await. Invoking the closure is synchronous.
+    assert_eq!(parks.len(), 1);
+    assert_eq!(parks[0].pc, await_pc);
+    assert_eq!(parks[0].ref_mask(), &[0b110]);
+    assert_eq!(parks[0].watch_mask(), &[0b001]);
     let closure_id = FunctionRef::new(2);
     let entry = verified.closure_entry(closure_id).unwrap();
     assert_eq!(entry.captures(), &[SlotType::Cell(output)]);

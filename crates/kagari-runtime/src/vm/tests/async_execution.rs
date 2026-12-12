@@ -132,6 +132,10 @@ fn generated_futures_keep_both_capture_banks_and_share_cells_across_parking() {
         assert!(task.outcome().is_none());
         // SAFETY: both generated frames are parked with registered live roots.
         unsafe { vm.heap.collect(&[]) }.unwrap();
+        assert_eq!(
+            vm.watch_parked(&task, 0, "delta").unwrap().scalar::<i32>(),
+            Some(7)
+        );
         assert!(completion.complete(Value::Scalar(13)).unwrap());
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
         // Child result: 12 + 13 + 17 + 19 + 4. Parent observes the child's
@@ -173,15 +177,12 @@ fn nested_await_releases_dead_caller_refs_and_caches_the_exact_callee_result() {
     drop((dead, kept, watched, holder, pending, future));
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(task.outcome().is_none());
-    let watch = vm
-        .watch_parked(&task, 1, "watched")
-        .unwrap()
-        .root()
-        .expect("the outer frame must expose its debug-only parameter")
-        .root()
-        .clone();
-    assert_eq!(vm.heap.root_slot(&watch).unwrap(), watch_slot);
-    drop(watch);
+    // Check both frames and release the debugger roots before observing GC.
+    for (depth, name, expected) in [(1, "watched", watch_slot), (0, "kept", kept_slot)] {
+        let watch = vm.watch_parked(&task, depth, name).unwrap();
+        let root = watch.root().expect("outer watch and inner live input");
+        assert_eq!(vm.heap.root_slot(root.root()).unwrap(), expected);
+    }
     // `outer` removed both boxes from the holder. Only the live callee input
     // and the debug-only parameter should survive this collection.
     // SAFETY: no automatic sweep ran, all three keys were live when captured,

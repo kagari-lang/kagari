@@ -1140,11 +1140,18 @@ initialization. Independent verification derives initialized live slots, rejects
 direct resume-body calls and non-suspendable resources, and permits rooted cursors.
 Runtime also checks actual reachable mutable/host state.
 
-Derived `ParkLiveness` records are indexed by call/Await word PC and describe the
-continuation after input transfer, excluding overwritten destinations. They are
-not serialized in `.kbc`. Function entries and back-edge targets no longer carry
-slice-resumption records: execution does not suspend there. Removing these records
-does not relax definite assignment, outgoing-window or cancellation checks.
+Independent verification derives one `ParkLiveness` record per `Await`, ordered by
+the instruction's starting word PC (including a `Wide` prefix). Unreachable awaits
+have empty live sets. A body without `Await` has no records and needs no backward
+suspension analysis. All bodies still undergo control-flow, initialization,
+debug-local and outgoing-window checks. These records are absent from `.kbc`.
+
+The program mask describes reference locals needed after resumption. A result
+write kills the old destination. The pending operand is independently rooted
+and appears in this mask only if used again. A second, disjoint mask covers
+debugger-only demand, including pre-instruction watches of the old destination.
+Synchronous calls have no suspension record. Their inputs, writes and watches
+still affect earlier awaits.
 
 MakeFuture records a local private resume target, all captured arguments and the
 nominal Future type. Verification requires exact physical/semantic capture types,

@@ -1,9 +1,13 @@
 //! The verified logical locals of a suspended call chain. Scratch capacity,
 //! outgoing windows and dead ref locals are not part of a continuation.
+//!
+//! Every parked frame is at an Await. A nested Future takes all inputs from
+//! its captures, so CallHandoff places it immediately after the caller's
+//! locals in both banks. Save that single prefix, sparsely for references.
 
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::program::SlotBank;
+use kagari_bytecode::{program::SlotBank, verify::ParkLiveness};
 
 use crate::{
     code::CodeLease,
@@ -17,6 +21,8 @@ use super::{
 
 pub(super) struct ParkedChain {
     frames: Vec<ParkedFrame>,
+    refs: Vec<ParkedRef>,
+    scalars: Vec<u64>,
     max_ends: [usize; 2],
     top_ends: [usize; 2],
     // These registrations cover every collection path, not only scheduler polls.
@@ -27,8 +33,6 @@ pub(super) struct ParkedChain {
 struct ParkedFrame {
     frame: CallFrame,
     lease: Arc<CodeLease>,
-    refs: Vec<ParkedRef>,
-    scalars: Vec<u64>,
 }
 
 struct ParkedRef {
@@ -43,75 +47,51 @@ impl ParkedChain {
     pub(super) fn capture(execution: &mut Execution<'_>, awaited: GcSlot) -> Result<Self, Fault> {
         let count = execution.scratch.frames.len();
         assert!(count != 0, "park requires a running frame");
-        assert!(
-            execution
-                .scratch
-                .frames
-                .iter()
-                .all(|frame| !matches!(frame.destination(), ReturnTo::Static(_))),
-            "active static initializers cannot park"
-        );
         // SAFETY: the operand was taken from the active chain. Root it before
         // considering its local slot dead, independent of the Await mask.
         let awaited_root = unsafe { execution.heap.root(awaited) }?;
         let mut frames = Vec::new();
         reserve(&mut frames, count)?;
+        let mut refs = Vec::new();
+        let mut locals = [0, 0];
         let mut max_ends = [0, 0];
         let mut top_ends = [0, 0];
         for &frame in &execution.scratch.frames {
-            top_ends = frame.bank_ends(execution.body(frame))?;
+            assert!(
+                matches!(frame.destination(), ReturnTo::Caller(_)),
+                "active static initializers cannot park"
+            );
+            let bases = [frame.ref_base as usize, frame.scalar_base as usize];
+            assert_eq!(bases, locals, "noncontiguous Future frames");
+            let lease = execution.frame_lease(frame);
+            let body = lease.body(frame.body).expect("linked Future body");
+            let mask = body.park(frame.pc).expect("verified Await site");
+            top_ends = frame.bank_ends(body)?;
             max_ends[0] = max_ends[0].max(top_ends[0]);
             max_ends[1] = max_ends[1].max(top_ends[1]);
-            frames.push(ParkedFrame::snapshot(execution, frame)?);
+            locals = [bases[0] + body.total_refs, bases[1] + body.total_scalars];
+            save_refs(
+                &mut refs,
+                bases[0],
+                &execution.scratch.refs[bases[0]..locals[0]],
+                mask,
+            )?;
+            frames.push(ParkedFrame {
+                frame: CallFrame { image: 0, ..frame },
+                lease: lease.clone(),
+            });
         }
-        let mut edges = Vec::new();
-        for frame in &frames {
-            reserve(&mut edges, frame.refs.len())?;
-            edges.extend(
-                frame
-                    .refs
-                    .iter()
-                    .filter(|value| !value.watch_only)
-                    .map(|value| value.slot),
-            );
-        }
-        reserve(&mut edges, 1)?;
-        edges.push(awaited);
-        // Program edges are checked together so the retention walk can share
-        // visitation across frames and aliases. Watch-only edges are optional.
-        execution.check_parkable(&edges, false)?;
-        edges.pop();
-        for frame in &mut frames {
-            reserve(&mut edges, frame.refs.len())?;
-            let mut kept = 0;
-            for index in 0..frame.refs.len() {
-                let value = &frame.refs[index];
-                if !value.watch_only
-                    || execution.check_parkable(slice::from_ref(&value.slot), true)?
-                {
-                    if value.watch_only {
-                        edges.push(value.slot);
-                    }
-                    frame.refs.swap(kept, index);
-                    kept += 1;
-                }
-            }
-            frame.refs.truncate(kept);
-        }
-        let refs = if edges.is_empty() {
-            None
-        } else {
-            execution.poll_tail([edges.len(), 0])?;
-            // SAFETY: the banks are still intact through admission, and neither
-            // allocation nor root registration collects. The aggregate owns the edges.
-            let aggregate = unsafe { execution.heap.alloc_parked_refs(&edges) }?;
-            Some(unsafe { execution.heap.root(aggregate) }?)
-        };
+        let mut scalars = Vec::new();
+        reserve(&mut scalars, locals[1])?;
+        scalars.extend_from_slice(&execution.scratch.scalars[..locals[1]]);
+        let root = root_refs(execution, &mut refs, awaited)?;
         Ok(Self {
             frames,
+            refs,
+            scalars,
             max_ends,
             top_ends,
-            _refs: refs,
+            _refs: root,
             _awaited: awaited_root,
         })
     }
@@ -135,6 +115,10 @@ impl ParkedChain {
         debug_assert!(scratch.refs.is_empty() && scratch.scalars.is_empty());
         scratch.reserve_chain(ends, frames, images, execution.limits)?;
         scratch.refs.resize(self.top_ends[0], GcSlot::NULL);
+        for value in &self.refs {
+            scratch.refs[value.index] = value.slot;
+        }
+        scratch.scalars.extend_from_slice(&self.scalars);
         scratch.scalars.resize(self.top_ends[1], 0);
         for saved in &self.frames {
             let mut frame = saved.frame;
@@ -144,13 +128,6 @@ impl ParkedChain {
                 scratch.images.push(saved.lease.clone());
                 scratch.images.len() as u32
             };
-            let base = frame.scalar_base as usize;
-            scratch.scalars[base..base + saved.scalars.len()].copy_from_slice(&saved.scalars);
-            // Do not restore dead entries: another frame may own a live entry
-            // at that physical index. The outgoing areas were already consumed.
-            for value in &saved.refs {
-                scratch.refs[value.index] = value.slot;
-            }
             scratch.frames.push(frame);
         }
         Ok(())
@@ -162,10 +139,33 @@ impl ParkedChain {
         depth: usize,
         name: &str,
     ) -> Result<WatchValue, Fault> {
-        let Some(frame) = self.frames.iter().rev().nth(depth) else {
+        let Some(saved) = self.frames.iter().rev().nth(depth) else {
             return Ok(WatchValue::UNAVAILABLE);
         };
-        frame.watch(heap, name)
+        let frame = saved.frame;
+        let body = saved.lease.body(frame.body).expect("retained parked body");
+        let Some((local, ty)) = binding(body, frame, name) else {
+            return Ok(WatchValue::UNAVAILABLE);
+        };
+        let slot = usize::from(local.slot);
+        match local.bank {
+            SlotBank::Scalar => {
+                let index = frame.scalar_base as usize + slot;
+                Ok(WatchValue::scalar_value(ty.clone(), self.scalars[index]))
+            }
+            SlotBank::Ref => {
+                let index = frame.ref_base as usize + slot;
+                let Ok(found) = self.refs.binary_search_by_key(&index, |value| value.index) else {
+                    // Includes watch-only values filtered by the retention check.
+                    return Ok(WatchValue::UNAVAILABLE);
+                };
+                // SAFETY: the snapshot's aggregate root protects this saved
+                // edge in the same actor heap until registration succeeds.
+                Ok(WatchValue::reference(ty.clone(), unsafe {
+                    heap.root(self.refs[found].slot)
+                }?))
+            }
+        }
     }
 
     pub(super) fn location(&self, depth: usize) -> Option<Location> {
@@ -174,71 +174,69 @@ impl ParkedChain {
     }
 }
 
-impl ParkedFrame {
-    fn watch(&self, heap: &mut GcHeap, name: &str) -> Result<WatchValue, Fault> {
-        let body = self
-            .lease
-            .body(self.frame.body)
-            .expect("retained parked body");
-        let Some((local, ty)) = binding(body, self.frame, name) else {
-            return Ok(WatchValue::UNAVAILABLE);
-        };
-        let slot = usize::from(local.slot);
-        match local.bank {
-            SlotBank::Scalar => Ok(WatchValue::scalar_value(ty.clone(), self.scalars[slot])),
-            SlotBank::Ref => {
-                let index = self.frame.ref_base as usize + slot;
-                let Some(value) = self.refs.iter().find(|value| value.index == index) else {
-                    // Includes watch-only values filtered by the retention check.
-                    return Ok(WatchValue::UNAVAILABLE);
-                };
-                // SAFETY: the snapshot's aggregate root protects this saved
-                // edge in the same actor heap until registration succeeds.
-                Ok(WatchValue::reference(ty.clone(), unsafe {
-                    heap.root(value.slot)
-                }?))
-            }
+fn save_refs(
+    saved: &mut Vec<ParkedRef>,
+    base: usize,
+    slots: &[GcSlot],
+    mask: &ParkLiveness,
+) -> Result<(), Fault> {
+    let watch_mask = mask.watch_mask();
+    for (offset, &slot) in slots.iter().enumerate() {
+        if slot.is_null() {
+            continue;
+        }
+        let program_live = bit(mask.ref_mask(), offset);
+        if program_live || (!watch_mask.is_empty() && bit(watch_mask, offset)) {
+            reserve(saved, 1)?;
+            saved.push(ParkedRef {
+                index: base + offset,
+                slot,
+                watch_only: !program_live,
+            });
         }
     }
+    Ok(())
+}
 
-    fn snapshot(execution: &Execution<'_>, mut frame: CallFrame) -> Result<Self, Fault> {
-        let body = execution.body(frame);
-        let mask = body
-            .park(frame.pc)
-            .expect("verified continuation savepoint");
-        let base = frame.ref_base as usize;
-        let watch_mask = mask.watch_mask();
-        let mut refs = Vec::new();
-        for (offset, &slot) in execution.scratch.refs[base..base + body.total_refs]
-            .iter()
-            .enumerate()
-        {
-            if slot.is_null() {
+fn root_refs(
+    execution: &mut Execution<'_>,
+    refs: &mut Vec<ParkedRef>,
+    awaited: GcSlot,
+) -> Result<Option<Root>, Fault> {
+    // Program edges share one retention walk across frames and aliases.
+    let mut edges = Vec::new();
+    reserve(&mut edges, refs.len() + 1)?;
+    edges.extend(
+        refs.iter()
+            .filter(|value| !value.watch_only)
+            .map(|value| value.slot),
+    );
+    edges.push(awaited);
+    execution.check_parkable(&edges, false)?;
+    edges.pop();
+
+    // Omit inaccessible watches, preserving absolute index order for lookup.
+    let mut kept = 0;
+    for index in 0..refs.len() {
+        let value = &refs[index];
+        if value.watch_only {
+            if !execution.check_parkable(slice::from_ref(&value.slot), true)? {
                 continue;
             }
-            let program_live = bit(mask.ref_mask(), offset);
-            if program_live || (!watch_mask.is_empty() && bit(watch_mask, offset)) {
-                reserve(&mut refs, 1)?;
-                refs.push(ParkedRef {
-                    index: base + offset,
-                    slot,
-                    watch_only: !program_live,
-                });
-            }
+            edges.push(value.slot);
         }
-        let base = frame.scalar_base as usize;
-        let mut scalars = Vec::new();
-        reserve(&mut scalars, body.total_scalars)?;
-        scalars.extend_from_slice(&execution.scratch.scalars[base..base + body.total_scalars]);
-        let lease = execution.frame_lease(frame).clone();
-        frame.image = 0;
-        Ok(Self {
-            frame,
-            lease,
-            refs,
-            scalars,
-        })
+        refs.swap(kept, index);
+        kept += 1;
     }
+    refs.truncate(kept);
+    if edges.is_empty() {
+        return Ok(None);
+    }
+    execution.poll_tail([edges.len(), 0])?;
+    // SAFETY: the banks are still intact through admission, and neither
+    // allocation nor root registration collects. The aggregate owns the edges.
+    let aggregate = unsafe { execution.heap.alloc_parked_refs(&edges) }?;
+    Ok(Some(unsafe { execution.heap.root(aggregate) }?))
 }
 
 fn bit(mask: &[u64], index: usize) -> bool {
