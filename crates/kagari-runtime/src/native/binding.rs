@@ -334,6 +334,8 @@ pub(crate) struct PreparedNativeCall {
     pub(crate) selected: Box<[PreparedCallback]>,
     pub(crate) signature: Signature,
     pub(crate) argument_counts: [usize; 2],
+    /// Exact managed payloads by source parameter, empty for calls without them.
+    pub(crate) payload_tags: Box<[Option<u16>]>,
     pub(crate) result: PreparedNativeResult,
 }
 

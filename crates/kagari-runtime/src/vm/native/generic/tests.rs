@@ -899,6 +899,7 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
             result: option_ty,
         },
         argument_counts: [1, 0],
+        payload_tags: Box::default(),
         result: PreparedNativeResult::Ref {
             encoding: PreparedRefResult::Option(NativeOptionLayout {
                 some: 0,
@@ -981,6 +982,7 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
         .heap
         .alloc_lane_native(1, (), &[LaneLayout::Prefix(LaneKind::U32)])
         .unwrap();
+        payload_tags: Box::default(),
     let borrow = PreparedBorrow {
         projection: Projection {
             lane: 0,

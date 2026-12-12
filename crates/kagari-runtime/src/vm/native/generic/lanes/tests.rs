@@ -430,6 +430,7 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
         invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
         selected: Box::new([]),
         signature,
+        payload_tags: Box::default(),
         argument_counts: [1, 0],
         result: PreparedNativeResult::Ref {
             encoding: PreparedRefResult::Option(NativeOptionLayout {

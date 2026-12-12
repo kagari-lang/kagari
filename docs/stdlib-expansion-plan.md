@@ -1709,6 +1709,144 @@ The safe paths compare different rooting, error, quota, hash, result and
 reload contracts. None of these ratios isolates an ABI cost. Track the
 idiomatic and callback comparisons independently.
 
+#### Native calls without container work
+
+Use the same post-P1 [interpreter configuration](#matched-inputs-and-timings),
+warm Release dependencies, CPU 2 and one opt-level 3 Rust driver. Use
+the provider installation from [forms](../benchmarks/lua-comparison/src/forms.rs)
+and the [internal calls fixture](../crates/kagari-runtime/tests/internal_calls.rs)
+for a checked, source-free program. Compare it with Lua 5.4.9 and mlua
+0.12.2 in the same process. Compile, verify, bind and initialize once.
+Keep the same three non-inlined Rust functions across routes, returning
+`black_box(i)`, `i.wrapping_add(7)` with 7 passed as the second argument,
+or the i32 field of an existing Point. Values fit in i32 throughout.
+
+- For each invocation start at 20,000, decrement before use and sum the
+  result once per iteration. Check 199,990,000, 200,130,000 and 140,000
+  respectively outside timing. Pair each route with that interpreter
+  summing `i`, `i + 7` or an already loaded 7. The Kagari field control
+  reads the field once before the loop. Lua captures the value in advance.
+- For Kagari use inferred function bindings, explicit `typed::<N>()`
+  and [GenericAdapter](../crates/kagari-runtime/tests/compact_facade/generic_native.rs)
+  with type parameter T instantiated as i32. The generic scalar callbacks
+  use `scalar_arg` and `scalar`. Compare a shared `NativeLoanFn` method on
+  Point with `get<T>(Holder<T>)` using the same Point payload, one unused
+  T lane, `arg`, `bind_storage`, `read` and `scalar`. Neither searches a table.
+- Lua closures capture the function and object. Use `create_c_function`
+  with integer and i32 range checks or `luaL_checkudata` on full userdata.
+  For safe `create_function` use i32 arguments or `AnyUserData::borrow`.
+  Type representation, failure, rooting and reload contracts differ.
+- Pin 12 fresh processes in succession. Rotate 20 cases over five blocks,
+  reversing order on alternate processes. Take each case's median of 11
+  invocations after three warmups per block. Subtract its matched control
+  within each block, then take medians over blocks and processes. Report
+  ns per operation as **whole loop / paired increment**. Increments
+  include script argument setup, conversions and changes to dispatch.
+
+| Route | Identity | Add | Field read |
+| --- | ---: | ---: | ---: |
+| Kagari inline | 17.03 | 19.82 | 17.05 |
+| Kagari inferred | 33.89 / 16.89 | 36.70 / 16.89 | — |
+| Kagari NativeFn or shared NativeLoanFn | 33.92 / 16.88 | 36.76 / 16.79 | 129.94 / 112.71 |
+| Kagari GenericAdapter | 42.85 / 25.80 | 51.14 / 31.25 | 55.46 / 38.44 |
+| Lua inline | 4.28 | 6.95 | 6.94 |
+| Lua checked C API | 19.65 / 15.36 | 25.80 / 18.85 | 43.60 / 36.61 |
+| Lua safe mlua | 29.40 / 25.12 | 36.04 / 29.24 | 73.78 / 66.84 |
+
+Repeat in a separate link with four identical expressions per iteration,
+10,000 iterations, four times the corresponding checksums for that count,
+and Lua capture loads hoisted into locals. Paired increments in ns for
+identity, add and read were 20.20, 17.13 and 119.41 for typed Kagari,
+32.27, 34.31 and 44.06 for generic Kagari, 13.15, 17.30 and 37.99 for
+the C API and 24.69, 32.09 and 68.79 for safe mlua. Loop shape affects
+small differences. Ordinary scalar bindings are competitive here. The
+generic scalar cost is closer to safe mlua. These measurements cannot
+predict a Map speedup or isolate the cost of an indirect machine call.
+
+**Shared receiver anomaly.** In a separate instrumented build count Rust
+global allocator calls, requested bytes, frees and Rust body entries
+around a warmed invocation. All callback cases entered Rust 20,000 times.
+The shared loan allocated and freed 20,000 times (800,000 bytes). Kagari
+scalar and generic cases allocated zero times. The field control made
+one allocation of 40 bytes. These counts exclude Lua's own allocator.
+
+In a separate [stack sample](#where-the-remaining-map-time-goes) of the
+original timed build, 76.6% of 1,840 shared read samples were under
+`NativeCtx::borrow`. Of the total, 27.6% were under `GcHeap::root`,
+14.3% under `Arc<Lease>::drop_slow` and 14.5% under
+`ManagedStorage::application`. These are inclusive sample shares.
+Release x64 disassembly of the Point borrow confirmed calls to root,
+application and lease drop. The [loan thunk](../crates/kagari-runtime/src/native/binding.rs)
+passes an already staged receiver to [borrow](../crates/kagari-runtime/src/vm/native.rs).
+It constructs a typed root with a fresh [Arc lease](../crates/kagari-runtime/src/heap/roots.rs),
+looks up the [registration](../crates/kagari-runtime/src/native/binding/storage.rs)
+by declaration, then drops the root. The lease queues a release under
+a mutex. The next insertion drains releases. The
+[generic read](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+uses a scoped slot and prepared storage.
+
+#### Scoped exact payload loans
+
+Implement the [scoped loan](architecture/runtime.md#exact-native-payload-loans)
+for shared and mutable receivers and ordinary typed arguments. As in
+the [earlier boundary review](#native-provider-boundary-review), keep
+the critical section bounded by the Rust loan. The VM already protects
+the outgoing argument bank through the call. It resolves the coordinate
+after any nested work and keeps references inside the exclusive context
+borrow. No public unsafe API, extra root, pinning scheme or new dispatch
+kind is needed. Linking stores optional tags by original parameter
+position only for plain typed calls with Native object arguments. Reload
+prepares them with the image. Independently owned values and traced
+edges keep their existing checks.
+
+Strengthen the [source-free allocation test](../crates/kagari-runtime/tests/internal_calls.rs)
+by comparing 64 reads against zero reads with the same single Point
+construction. Before the change the extra cost was exactly 64 allocations
+and 2,560 bytes. With the change all allocator counts match. In the
+separate counter build above, 20,000 field callbacks on an existing
+Point went from 20,000 allocations and frees to zero. In the Release
+x64 disassembly of the Point borrow, the successful path loads the tag
+and live slot, then checks the header and vtable. Calls to root creation,
+registration lookup and lease destruction disappeared. An intermediate
+eager error value still emitted a call to drop glue on success. Matching
+the tag before constructing the error removed that call.
+
+Repeat the [matched Native controls](#native-calls-without-container-work)
+with fresh pairs of old and new executables, alternating process order
+for each of 12 seeds per loop shape. Retain the same post-P1 baseline,
+driver source, settings, checksums and statistical method. Report ns per
+operation, with each ratio the median of paired process ratios.
+
+| Shared field read | Before | After | Paired speedup |
+| --- | ---: | ---: | ---: |
+| One per iteration, whole loop | 129.06 | 35.14 | 3.67× |
+| One per iteration, increment | 112.13 | 18.09 | 6.20× |
+| Four per iteration, whole loop | 124.53 | 26.67 | 4.70× |
+| Four per iteration, increment | 118.46 | 20.57 | 5.81× |
+
+For one call per iteration the new shared increment ranged from 17.73
+to 21.62 ns across processes. Typed identity changed from 16.57 to
+16.54 ns, typed add from 16.62 to 16.52 ns and the generic read from
+38.38 to 38.22 ns. In the new executable the checked C API field read
+added 36.61 ns and the safe mlua read added 68.95 ns.
+
+The C API checks a Lua userdata metatable. Kagari has already admitted
+a typed receiver. This test establishes the cost of those specific paths.
+It measures neither mutable throughput nor a Map speedup. Map uses
+generic storage.
+
+**Validation.** With cancellation enabled, 19 Runtime unit and three
+integration cases covered linker admission, shared and mutable loans,
+mixed-bank arguments after reentry, GC, reload, errors and cleanup.
+Ten default-feature SDK artifact cases covered prepared Native members
+and interface results. Four strict-provenance Miri tests on
+`x86_64-unknown-linux-gnu` exercised the shared and mutable heap
+projections, type and tag mismatch, traced access and alias guards.
+Miri covered the pointer operations, not the full interpreter. Structure,
+formatting, workspace all-target Clippy with warnings denied, local
+document links and diff checks passed. The full workspace tests and
+exhaustive matrices remain CI work.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:

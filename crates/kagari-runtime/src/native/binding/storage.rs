@@ -198,6 +198,21 @@ impl ManagedStorage {
         self.application(&usage.ty)
             .is_some_and(|entry| entry.rust_type == usage.rust_type)
     }
+    /// Exact adapters already checked the Rust identities during admission.
+    /// Keep the source ordinal even when scalars and references are interleaved.
+    pub(crate) fn payload_tags(&self, params: &[Ty]) -> Box<[Option<u16>]> {
+        if !params
+            .iter()
+            .any(|ty| matches!(ty.kind(), TyKind::NativeObject(_)))
+        {
+            return Box::default();
+        }
+        params
+            .iter()
+            .map(|ty| self.application(ty).map(|entry| entry.tag))
+            .collect()
+    }
+
 
     pub(crate) fn link_type(
         &mut self,

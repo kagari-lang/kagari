@@ -168,6 +168,27 @@ and are reached through validated capabilities. The collector can finalize
 Native-owned storage after it detaches the object's traceable state. See the
 [Runtime model](../spec/runtime.md#gc-heap).
 
+### Exact Native payload loans
+
+An exact callback borrows an edge-free payload from its live argument
+window. After matching the declared access and Rust types, the
+[linker](../../crates/kagari-runtime/src/code/native.rs) records storage
+tags by source parameter ordinal on that image's prepared call. A
+`NativeRef` carries both that ordinal and the reference bank index.
+For `score(receiver, delta, other)`, the second object has ordinal two
+even though it occupies the second reference slot. Resolve the slot
+when borrowing so a previous nested call can move the banks.
+
+[NativeCtx](../../crates/kagari-runtime/src/vm/native.rs) keeps the
+context exclusively borrowed for the lifetime of a shared or mutable
+payload loan. Collection and reentry cannot overlap the loan. The
+[heap](../../crates/kagari-runtime/src/heap/storage/native.rs) checks
+quarantine, presence, object kind, tag, Rust type and absence of traced
+edges. These payloads cannot retain a Host graph. A value returned or
+retained independently still needs its own root and retention checks.
+Host-facing rooted access checks owner and generation before using the
+same payload projection. Traced fields keep their scoped edit protocol.
+
 ### Open-generic Native storage
 
 `HostPackage::bind_generic_storage` authorizes one lane template for an opaque

@@ -239,10 +239,9 @@ impl GcHeap {
         owner: &Root,
         tag: u16,
     ) -> Result<&T, GcError> {
-        let payload = self.checked_native::<T>(owner, tag, false)?;
-        // SAFETY: the root resolves to the checked inline T, and the shared
-        // heap borrow excludes mutation and GC even if the root is dropped.
-        Ok(unsafe { &*payload.as_ptr() })
+        let slot = self.root_slot(owner)?;
+        // SAFETY: resolution checked the owner and generation of the live root.
+        unsafe { self.borrow_native_slot(slot, tag) }
     }
 
     /// Exclusively borrow a rooted, edge-free Native payload. Traced payloads
@@ -252,20 +251,43 @@ impl GcHeap {
         owner: &Root,
         tag: u16,
     ) -> Result<&mut T, GcError> {
-        let mut payload = self.checked_native::<T>(owner, tag, false)?;
-        // SAFETY: this is the checked inline T and the heap loan is exclusive.
-        Ok(unsafe { payload.as_mut() })
+        let slot = self.root_slot(owner)?;
+        // SAFETY: resolution checked the owner and generation of the live root.
+        unsafe { self.borrow_native_slot_mut(slot, tag) }
     }
 
-    fn checked_native<T: NativePayload>(
+    /// # Safety
+    /// A non-null slot must be live in this heap or a leased literal.
+    pub(crate) unsafe fn borrow_native_slot<T: NativePayload>(
+        &self,
+        slot: GcSlot,
+        tag: u16,
+    ) -> Result<&T, GcError> {
+        // SAFETY: the caller provides liveness. The shared heap loan excludes
+        // mutation and collection after the exact, edge-free type check.
+        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.as_ref()) }
+    }
+
+    /// # Safety
+    /// A non-null slot must be live in this heap or a leased literal.
+    pub(crate) unsafe fn borrow_native_slot_mut<T: NativePayload>(
+        &mut self,
+        slot: GcSlot,
+        tag: u16,
+    ) -> Result<&mut T, GcError> {
+        // SAFETY: the caller provides liveness. The exclusive heap loan
+        // protects the checked, edge-free payload for the whole borrow.
+        unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.as_mut()) }
+    }
+
+    fn checked_traced_native<T: NativePayload>(
         &self,
         owner: &Root,
         tag: u16,
-        traced: bool,
     ) -> Result<NonNull<T>, GcError> {
         let slot = self.root_slot(owner)?;
         // SAFETY: resolving the lease establishes a readable header.
-        unsafe { self.checked_native_slot(slot, tag, traced) }
+        unsafe { self.checked_native_slot(slot, tag, true) }
     }
 
     /// # Safety
@@ -335,7 +357,7 @@ impl HandleScope<'_> {
         index: usize,
     ) -> Result<Root, GcError> {
         let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
-        let mut payload = self.heap.checked_native::<T>(owner, tag, true)?;
+        let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
         // SAFETY: the exclusive scope borrow protects the exact live payload.
         // Copy its edge and end the payload loan before rooting it.
         let slot = (edges.field)(unsafe { payload.as_mut() }, index)
@@ -397,7 +419,7 @@ impl HandleScope<'_> {
         protect: impl FnOnce(&mut Self, GcSlot) -> Result<R, GcError>,
     ) -> Result<R, GcError> {
         let edges = T::EDGES.ok_or(GcError::InvalidSlot)?;
-        let mut payload = self.heap.checked_native::<T>(owner, tag, true)?;
+        let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
         let next = if let Some(root) = replacement {
             let slot = self.heap.root_slot(root)?;
             let ptr = slot.0.ok_or(GcError::InvalidSlot)?;

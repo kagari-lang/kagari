@@ -531,18 +531,33 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<&T, NativeFault> {
-        let owner = self.root_argument(owner)?;
-        let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
-        Ok(self.execution.heap.borrow_native(owner.root(), tag)?)
+        let (slot, tag) = self.payload_argument(owner)?;
+        // SAFETY: the branded argument is live in the current scratch window.
+        // The context remains borrowed until the returned reference expires.
+        Ok(unsafe { self.execution.heap.borrow_native_slot(slot, tag) }?)
     }
 
     pub(crate) fn borrow_mut<T: NativePayload + ReferenceType>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<&mut T, NativeFault> {
-        let owner = self.root_argument(owner)?;
-        let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
-        Ok(self.execution.heap.borrow_native_mut(owner.root(), tag)?)
+        let (slot, tag) = self.payload_argument(owner)?;
+        // SAFETY: the staged argument stays live, and the exclusive context
+        // loan excludes collection, reentry and access through any alias.
+        Ok(unsafe { self.execution.heap.borrow_native_slot_mut(slot, tag) }?)
+    }
+
+    fn payload_argument<T: NativePayload + ReferenceType>(
+        &self,
+        owner: &NativeRef<'call, Managed<T>>,
+    ) -> Result<(GcSlot, u16), NativeFault> {
+        self.check_cancel()?;
+        let Some(&Some(tag)) = self.linked.payload_tags.get(owner.parameter()) else {
+            return Err(Fault::InvalidEntry.into());
+        };
+        // Resolve after any previous reentry. Only edge-free payloads may be
+        // lent, so no Host graph can be retained through this borrow.
+        Ok((self.execution.scratch.refs[owner.index()], tag))
     }
 
     /// Replace or clear an indexed traced field without lending the payload.

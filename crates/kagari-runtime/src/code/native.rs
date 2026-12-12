@@ -483,7 +483,13 @@ impl<'a> NativeTargets<'a> {
                 Err(error) => return Ok(PendingImport::unavailable(error)),
             }
         }
+        let payload_tags = if matches!(invoker, NativeInvoker::Plain(_)) {
+            storage.payload_tags(&import.signature.params)
+        } else {
+            Box::default()
+        };
         Ok(PendingImport::Ordinary(PendingCall {
+            payload_tags,
             invoker,
             selected,
             result,
@@ -597,6 +603,7 @@ enum PendingCallback {
 }
 
 struct PendingCall {
+    payload_tags: Box<[Option<u16>]>,
     invoker: NativeInvoker,
     selected: Vec<PendingCallback>,
     result: PreparedNativeResult,
@@ -631,6 +638,7 @@ impl PendingCall {
             argument_counts[bank] += 1;
         }
         Ok(PreparedNativeCall {
+            payload_tags: self.payload_tags,
             invoker: self.invoker,
             selected: selected.into_boxed_slice(),
             signature: import.signature.clone(),
@@ -762,6 +770,7 @@ mod tests {
         }
 
         PendingImport::Ordinary(PendingCall {
+            payload_tags: Box::default(),
             invoker: NativeInvoker::Plain(invoke),
             selected: targets
                 .iter()

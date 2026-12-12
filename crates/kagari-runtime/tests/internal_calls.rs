@@ -189,6 +189,19 @@ fn source_free_entries_call_inferred_scalars_and_a_shared_native_payload_loan() 
         assert_eq!(actor.call(entry, (2,), &cancel).unwrap(), expected);
         assert_eq!(CALLBACKS.get() - previous, 2);
     }
+
+    // Each invocation constructs one Point. Taking more loans on that same
+    // Point must not allocate a root per iteration.
+    let borrowed = program.bind::<(i32,), i32>("borrowed").unwrap();
+    let mut cost = |count| {
+        let before = CALLBACKS.get();
+        let (counts, _) = measured(|| {
+            assert_eq!(actor.call(borrowed, (count,), &cancel).unwrap(), 7 * count);
+        });
+        assert_eq!(CALLBACKS.get() - before, count as usize);
+        counts
+    };
+    assert_eq!(cost(64), cost(0));
 }
 
 #[test]
