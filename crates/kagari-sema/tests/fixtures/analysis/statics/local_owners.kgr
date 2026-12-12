@@ -1,0 +1,17 @@
+fn next<T>(unused: T) -> i32 {
+    static val seed: i32 = 1;
+    static var count: i32 = seed;
+    val read = || count;
+    count += 1;
+    read()
+}
+
+struct Reader {}
+
+impl Reader {
+    fn next(self) -> i32 {
+        static var count: i32 = 0;
+        count += 1;
+        count
+    }
+}

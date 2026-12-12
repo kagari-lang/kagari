@@ -284,8 +284,7 @@ reported command may additionally print its short final error on stderr.
 
 ## Static initializer tooling
 
-Formatting preserves dedicated module-level static declarations rather than
-rewriting them as constants. Checking includes every initializer in the checked
+Formatting preserves module and function-local static declarations. Checking includes every initializer in the checked
 closure even when execution never accesses its cell. Eligible initializer bodies
 participate in ordinary local/parameter usage lints, including captured reads and
 writes. HIR navigation, reference-to-definition facts and lexical/method completion

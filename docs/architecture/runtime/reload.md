@@ -3,9 +3,18 @@
 `Engine::link` validates a verified code image against the selected sealed providers.
 `Program::into_shared` exposes a shared installation for independent actors.
 `SharedProgram::prepare_update` stages a candidate against one base publication.
-The source SDK can lower a detached checked candidate against the admitted demand
-envelope before preparing the update. `publish` rechecks compatibility, retained
-demands and the base generation before changing the live code selection.
+The source SDK lowers a checked candidate against the installation's cumulative
+concrete requests. Exec checks candidate-local body references and visits every
+body's outgoing requirements once per admission. Named targets and checked
+selections remain required even if no current call site mentions them. The
+linker checks every candidate method table, including new receivers. Each
+interface call retains its own typed operation and construction proofs.
+
+Runtime projects requirements, classifications, targets and selections into
+the comparison scope. It keeps the deduplicated obligations and implementation
+headers alongside the staged image. No historical body inventory is replayed.
+`publish` checks the exact base under the publication lock and commits the
+already checked image and its requirements together.
 
 ## Actor entry and the published epoch
 

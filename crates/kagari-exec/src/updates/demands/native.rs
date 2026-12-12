@@ -4,7 +4,7 @@ use crate::{
     native_import::{NativeImport, foundation::FoundationNative},
     updates::{
         NativeWitness,
-        demands::{NativeClosure, Walker, requests::Request},
+        demands::{CoverageCheck, NativeClosure, requests::Request},
         limits::{Budget, UpdateError},
         wire::shape::LeafShape,
     },
@@ -62,7 +62,7 @@ impl<'a> NativeIndex<'a> {
     }
 }
 
-impl Walker<'_> {
+impl CoverageCheck<'_> {
     pub(super) fn native_witness(
         &mut self,
         witness: &NativeWitness,

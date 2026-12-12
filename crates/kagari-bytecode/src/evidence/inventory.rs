@@ -1,6 +1,6 @@
 use crate::{
     catalog::{
-        check, direct_script, graph::Graph, interfaces, local_callable_owner, named_application,
+        check, direct_script, graph::Graph, interfaces, local_script_arity, named_application,
         native_callable_access, protocol_helper, require, strings::format_member,
     },
     evidence::{canonical::Context, update_error},
@@ -8,7 +8,10 @@ use crate::{
     verify::{ClosureEntry, VerifyError},
     word::DecodedInstruction,
 };
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionSelection,
     declarations::{TypeDefKind, callable::CallableImplementation, host::HostTypeOwnership},
@@ -63,7 +66,7 @@ impl<'a> Index<'a> {
                 {
                     index.sources.push(record.declaration.clone());
                 }
-                if direct_script(record) || local_callable_owner(record).is_some() {
+                if direct_script(record) || local_script_arity(record).is_some() {
                     index.direct.insert(record.declaration.clone());
                 }
             }
@@ -576,11 +579,15 @@ enum DemandOrigin<'a> {
 }
 
 impl DemandOrigin<'_> {
-    fn declaring_body(&self) -> Option<&DefinitionId> {
+    fn permits_local(
+        &self,
+        graph: &Graph<'_>,
+        local: &DefinitionId,
+        supplier: &ModuleIdentity,
+    ) -> bool {
         match self {
-            Self::Source(id) => Some(id),
-            Self::Body(body) if body.generated.is_none() => Some(&body.declaration),
-            Self::Body(_) => None,
+            Self::Source(source) => local.parent().is_some_and(|owner| owner.contains(source)),
+            Self::Body(caller) => graph.local_access(local, caller, supplier),
         }
     }
 
@@ -614,21 +621,15 @@ fn validate_preserved_calls(
             CallRequirement::Direct(instance) => {
                 let id = &instance.declaration;
                 if let Some(placement) = checks.relocated.get(instance) {
-                    let accessible = match origin {
-                        DemandOrigin::Source(source) => Graph::relocated_local_visible(id, source),
-                        DemandOrigin::Body(caller) => {
-                            graph.relocated_access(id, caller, placement.module())
-                        }
-                    };
                     require(
-                        accessible,
+                        origin.permits_local(graph, id, placement.module()),
                         "preserved relocated call outside authored scope",
                     )?;
                     continue;
                 }
                 let arity = if let Some(record) = graph.named(id) {
-                    let locally_owned = local_callable_owner(record)
-                        .is_some_and(|owner| origin.declaring_body() == Some(owner));
+                    let locally_owned = local_script_arity(record).is_some()
+                        && origin.permits_local(graph, id, instance.module());
                     match &record.contract {
                         NamedContract::Function(function)
                             if direct_script(record) || locally_owned =>

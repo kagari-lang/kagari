@@ -90,6 +90,52 @@ fn runtime_static_initializers_have_distinct_owners_and_ordinary_inference() {
 }
 
 #[test]
+fn local_statics_follow_named_owners_without_capturing_frames() {
+    let result = analyze(include_str!(
+        "../../../tests/fixtures/analysis/statics/local_owners.kgr"
+    ));
+    assert!(
+        result.diagnostics().is_empty(),
+        "{:?}",
+        result.diagnostics()
+    );
+    let facts = result.facts();
+    let module = &facts.lowered.module;
+    assert_eq!(module.headers.statics.len(), 3);
+    for item in &module.headers.statics {
+        let owner = item.owner.expect("function-local static");
+        assert!(!module.headers.items.contains(&Item::Static(item.id)));
+        let declaration = facts
+            .declarations
+            .definition(ResolvedName::Static(item.id))
+            .unwrap();
+        assert_eq!(
+            declaration.parent(),
+            facts.declarations.definition(ResolvedName::Function(owner))
+        );
+        assert_eq!(item.ty.unwrap().owner(), HirOwner::Declaration);
+        let root = module.static_initializer(item.id);
+        assert_eq!(root.owner(), HirOwner::Body(BodyOwner::Static(item.id)));
+    }
+    let initial = module.headers.statics[0].id;
+    let local = module.headers.statics[1].id;
+    assert_eq!(
+        facts
+            .names
+            .expr_resolution(module.static_initializer(local)),
+        Some(ResolvedName::Static(initial))
+    );
+    let closure = module
+        .nodes
+        .expressions()
+        .find(|(_, expression)| matches!(expression.kind, ExprKind::Closure { .. }))
+        .unwrap()
+        .0;
+    assert!(facts.names.closure_captures(closure).is_empty());
+    assert!(result.into_codegen().is_ok());
+}
+
+#[test]
 fn static_cycles_and_runtime_traps_are_checked_without_const_evaluation() {
     let result = analyze(include_str!(
         "../../../tests/fixtures/analysis/statics/cycles_and_runtime_traps.kgr"
@@ -131,6 +177,22 @@ fn static_annotations_initializers_and_rebinding_are_fully_checked() {
             "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
         ),
         ("static val x: i32 = missing();", "KG_RESOLVE_UNKNOWN_NAME"),
+        (
+            "fn f(x: i32) { static val s: i32 = x; }",
+            "KG_RESOLVE_UNKNOWN_NAME",
+        ),
+        (
+            "fn f<T>() { static val s: T = 1; }",
+            "KG_TYPE_UNKNOWN_ANNOTATION",
+        ),
+        (
+            "fn f() -> i32 { { static var x: i32 = 1; } x }",
+            "KG_RESOLVE_UNKNOWN_NAME",
+        ),
+        (
+            "fn f() { static val s: i32 = 1; { static var s: i32 = 2; } }",
+            "KG_RESOLVE_DUPLICATE_DECLARATION",
+        ),
     ] {
         let result = analyze(text);
         assert!(result.clone().into_codegen().is_err(), "accepted {text}");

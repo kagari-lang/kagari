@@ -248,10 +248,7 @@ mod tests {
         native_bundle::{
             MAX_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest, symbol,
         },
-        updates::{
-            BodyClassification, BodyRecord, BodyRequirement, CanonicalInstruction, SourceRecord,
-            UpdateEvidence,
-        },
+        updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
     };
     use kagari_types::{
         callable::Signature,
@@ -674,11 +671,7 @@ mod tests {
             classification,
             signature,
             captures,
-            format: 19,
-            instructions: vec![CanonicalInstruction {
-                opcode: 91,
-                operands: vec![],
-            }],
+            initializer_code: None,
             actual_format: 0,
             actual_instructions: vec![],
         }

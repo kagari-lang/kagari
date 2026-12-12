@@ -24,7 +24,7 @@ use kagari_types::ty::{
 };
 use std::slice;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InterfaceCallContract {
     /// Construction capabilities supplied independently of member operations.
     pub constructions: Vec<ConstructionWitness>,
@@ -42,7 +42,7 @@ pub struct InterfaceCallContract {
     pub arguments: Vec<Ty>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeNormalization {
     pub source: Ty,
     pub result: Ty,

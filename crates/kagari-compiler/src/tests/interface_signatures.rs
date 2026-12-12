@@ -6,10 +6,12 @@ use kagari_bytecode::{
     word::Operands,
 };
 use kagari_exec::{call_contracts::interface::TypeNormalization, ids::FunctionRef};
-use kagari_runtime::compact::Engine;
 use kagari_types::ty::{NominalTy, Ty};
 
-use crate::tests::common::{compact_from_mir, mir_ok, source_free_compact};
+use crate::tests::{
+    common::{compact_from_mir, mir_ok, source_free_compact},
+    standard,
+};
 
 const SOURCE: &str = include_str!("../../tests/fixtures/interface-signature-normalizations.kgr");
 
@@ -53,7 +55,7 @@ fn applied_interface_associated_signatures_survive_the_artifact_boundary() {
         )
     );
 
-    let program = Engine::default().link(product, &cancel).unwrap();
+    let program = standard::engine(&cancel).link(product, &cancel).unwrap();
     let main = program.bind::<(), i32>("main").unwrap();
     assert_eq!(
         program

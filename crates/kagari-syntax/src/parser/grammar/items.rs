@@ -192,7 +192,7 @@ impl Parser<'_> {
             if native_keyword.is_some() {
                 self.error_here(DiagnosticKind::UnexpectedToken);
             }
-            let body = self.parse_block();
+            let body = self.with_local_statics(true, Self::parse_block);
             FunctionBody::Block(body.node.map(Box::new))
         };
         let site = self.end(mark);
@@ -267,7 +267,7 @@ impl Parser<'_> {
             self.parse_type_ref().node
         };
         let equal = self.expect(TokenKind::Eq, DiagnosticKind::ExpectedAssignmentOperator);
-        let initializer = self.parse_expr().node;
+        let initializer = self.with_local_statics(false, Self::parse_expr).node;
         let terminator = self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator);
         if matches!(terminator, Required::Missing { .. }) {
             self.position(9, 0); // StaticDef.terminator owns the rejected tail.

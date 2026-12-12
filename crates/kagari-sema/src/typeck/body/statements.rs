@@ -31,7 +31,7 @@ impl<'a> BodyChecker<'a> {
         }
         let stmt = self.lowered.module.stmt(stmt_id);
         match &stmt.kind {
-            StmtKind::Function(_) => {}
+            StmtKind::Function(_) | StmtKind::Static(_) => {}
             StmtKind::Binding {
                 pattern,
                 writeability,

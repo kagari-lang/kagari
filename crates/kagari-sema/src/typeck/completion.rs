@@ -409,7 +409,7 @@ impl<'a> Completion<'a> {
                             )
                         }
                         Node::Stmt(id) => match &self.nodes.stmt(id).kind {
-                            StmtKind::Function(_) => {
+                            StmtKind::Function(_) | StmtKind::Static(_) => {
                                 value = Exits::NORMAL;
                                 continue;
                             }

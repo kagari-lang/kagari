@@ -208,20 +208,33 @@ pub(super) fn native_callable_access(graph: &Graph<'_>, owner: usize, id: &Defin
         }
 }
 
-/// Named values for this slice come from unambiguous monomorphic local functions.
-/// A local declaration gives authority only to code in its declaring body.
-pub(super) fn local_callable_owner(record: &NamedDeclaration) -> Option<&DefinitionId> {
+/// A named local owns its own generic parameters. The caller must also
+/// establish lexical visibility from the declaration's authored parent.
+pub(super) fn local_script_arity(record: &NamedDeclaration) -> Option<usize> {
     let id = &record.declaration;
-    let parent = id.parent()?;
-    (id.depth() == 2
-        && id.kind() == Some(DefinitionKind::Function)
+    let NamedContract::Function(function) = &record.contract else {
+        return None;
+    };
+    (id.kind() == Some(DefinitionKind::Function)
         && id.occurrence() == Some(0)
-        && parent.kind() == Some(DefinitionKind::Function)
+        && matches!(
+            id.parent().and_then(DefinitionId::kind),
+            Some(
+                DefinitionKind::Function
+                    | DefinitionKind::Method
+                    | DefinitionKind::Static
+                    | DefinitionKind::Const
+            )
+        )
         && record.visibility == Visibility::Private
         && record.ambiguous_local_body.is_none()
-        && matches!(&record.contract, NamedContract::Function(decl)
-            if decl.implementation == CallableImplementation::Script && decl.signature.generic_params.is_empty()))
-        .then_some(parent)
+        && function.implementation == CallableImplementation::Script
+        && function
+            .signature
+            .generic_params
+            .iter()
+            .all(|param| param.owner.authored() == Some(id)))
+    .then_some(function.signature.generic_params.len())
 }
 
 pub(super) fn direct_script(record: &NamedDeclaration) -> bool {

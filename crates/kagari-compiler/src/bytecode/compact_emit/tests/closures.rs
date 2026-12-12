@@ -93,7 +93,7 @@ fn closures_keep_captured_carriers_separate_from_user_arguments_and_named_values
         );
         assert_eq!(record.signature, preserved.signature);
         assert_eq!(record.captures, preserved.captures);
-        assert_eq!(record.instructions, preserved.instructions);
+        assert_eq!(record.requirement.calls, preserved.requirement.calls);
         assert!(
             !program
                 .update_evidence

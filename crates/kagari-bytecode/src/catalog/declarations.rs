@@ -2,7 +2,7 @@ use crate::{
     catalog::{
         check, direct_script,
         graph::Graph,
-        interfaces, layout_error, local_callable_owner, native_callable_access, protocol_helper,
+        interfaces, layout_error, local_script_arity, native_callable_access, protocol_helper,
         require,
         storage::{self, Storage},
         type_error,
@@ -648,7 +648,8 @@ fn verify_callable(
             "body has no callable declaration",
         ));
     };
-    if local_callable_owner(record).is_some() {
+    let local = local_script_arity(record);
+    if local == Some(0) {
         require(
             function.identity.arguments.is_empty()
                 && function.signature.params.iter().eq(declaration
@@ -662,7 +663,7 @@ fn verify_callable(
         return Ok(());
     }
     require(
-        direct_script(record),
+        local.is_some() || direct_script(record),
         "body has no checked direct script declaration",
     )?;
     require(

@@ -123,9 +123,8 @@ impl Lowerer {
                     self.module.headers.consts.push(hir_const);
                 }
                 ItemView::StaticDef(definition) => {
-                    let item = self.lower_static(&definition);
-                    self.module.headers.items.push(Item::Static(item.id));
-                    self.module.headers.statics.push(item);
+                    let id = self.lower_static(&definition, None);
+                    self.module.headers.items.push(Item::Static(id));
                 }
                 ItemView::StructDef(struct_def) => {
                     let hir_struct = self.lower_struct(&struct_def);
@@ -707,7 +706,12 @@ impl Lowerer {
         item
     }
 
-    fn lower_static(&mut self, definition: &Ast<'_, StaticDef>) -> StaticItem {
+    pub(crate) fn lower_static(
+        &mut self,
+        definition: &Ast<'_, StaticDef>,
+        owner: Option<FunctionId>,
+    ) -> StaticId {
+        let previous = self.set_owner(HirOwner::Declaration);
         let id = StaticId::new(self.module.headers.statics.len());
         self.record_header(
             AttributeTarget::Item(Item::Static(id)),
@@ -720,6 +724,7 @@ impl Lowerer {
             .static_initializers
             .push(initializer.as_ref().map(syntax_span));
         let item = StaticItem {
+            owner,
             id,
             visibility: lower_visibility(definition.visibility()),
             name: definition
@@ -733,8 +738,11 @@ impl Lowerer {
             },
             ty: definition.ty().map(|ty| self.lower_type(&ty)),
         };
+        // A named function inside this initializer can declare another static.
+        self.module.headers.statics.push(item);
         self.lower_initializer(BodyOwner::Static(id), initializer);
-        item
+        self.set_owner(previous);
+        id
     }
 
     fn lower_initializer(&mut self, owner: BodyOwner, initializer: Option<ExprView<'_>>) {

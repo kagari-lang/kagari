@@ -404,8 +404,7 @@ mod source {
             assert_eq!(projected.classification, body.classification);
             assert_eq!(projected.signature, body.signature);
             assert_eq!(projected.captures, body.captures);
-            assert_eq!(projected.format, body.format);
-            assert_eq!(projected.instructions, body.instructions);
+            assert_eq!(projected.initializer_code, body.initializer_code);
             assert_ne!(projected.actual_format, body.actual_format);
         }
         for target in &after.targets {

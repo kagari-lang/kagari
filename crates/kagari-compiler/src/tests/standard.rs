@@ -1,6 +1,7 @@
+use kagari_base::cancellation::CancellationToken;
 use kagari_core_source::add_foundation;
 use kagari_exec::declarations::executable::ExecutableModule;
-
+use kagari_runtime::compact::Engine;
 use kagari_source::source_database::SourceSnapshot;
 use kagari_std_source::{add_standard, output_modules};
 use kagari_stdlib::portable;
@@ -23,4 +24,11 @@ pub(super) fn capture_with_io(source: SourceSnapshot) -> SourceSnapshot {
 
 pub(crate) fn evidence() -> &'static [ProviderEvidence] {
     portable::evidence(&Default::default()).unwrap()
+}
+
+/// Link products compiled against the bundled Core, Alloc and Std providers.
+pub(super) fn engine(cancel: &CancellationToken) -> Engine {
+    portable::installation(Default::default(), cancel)
+        .unwrap()
+        .into_engine()
 }

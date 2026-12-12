@@ -184,6 +184,11 @@ fn static_malformed_headers_preserve_following_functions_and_methods() {
     ] {
         for (prefix, suffix, kind) in [
             ("", "fn next() {}", SyntaxKind::FnDef),
+            (
+                "fn outer() { val pending = async {",
+                "val next = 1; }; }",
+                SyntaxKind::BindingStmt,
+            ),
             ("trait T {", "fn next(self); }", SyntaxKind::MethodDef),
             ("impl S {", "fn next(self) {} }", SyntaxKind::MethodDef),
         ] {
@@ -259,9 +264,13 @@ fn static_recovery_accessors_do_not_invent_missing_parts() {
 }
 
 #[test]
-fn static_local_and_associated_forms_are_errors_without_losing_following_members() {
+fn static_recovery_rejects_unnamed_owners_and_associated_forms() {
     for (prefix, suffix, follower) in [
-        ("fn outer() {", "val next = 1; }", SyntaxKind::BindingStmt),
+        (
+            "const SEED: i32 = {",
+            "val next = 1; 1 };",
+            SyntaxKind::BindingStmt,
+        ),
         (
             "fn outer() { val closure = || {",
             "val next = 1; }; }",

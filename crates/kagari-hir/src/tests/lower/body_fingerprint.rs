@@ -69,7 +69,9 @@ fn body_content_hash_ignores_lowering_identity_trivia_and_shifted_function_links
     );
     assert_eq!(shifted.module.nodes.try_expr_span(old_tail), None);
 
-    let inserted = lower_ok(&format!("fn sibling(other: bool) {{ other; }}\n\n{SOURCE}"));
+    let inserted = lower_ok(&format!(
+        "fn sibling(other: bool) {{ static val moved: i32 = 0; other; }}\n\n{SOURCE}"
+    ));
     let (old_link, _) = inspect_parts(&original.module);
     let (new_link, _) = inspect_parts(&inserted.module);
     assert_ne!(old_link, new_link);
@@ -100,6 +102,7 @@ fn body_content_hash_tracks_retained_structure_and_local_function_content() {
     let expected = hash(&original.module, "inspect");
     for (from, to) in [
         ("input + 1", "input - 1"),
+        ("seed: i32 = 1", "seed: i32 = 2"),
         ("input: i32", "input: i64"),
         ("api::tag", "api::other"),
         ("api::run", "api::start"),

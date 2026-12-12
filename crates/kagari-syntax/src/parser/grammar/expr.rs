@@ -453,7 +453,7 @@ impl Parser<'_> {
                 let mark = self.begin();
                 let keyword = self.take();
                 let body = if self.at(TokenKind::LBrace) {
-                    self.parse_block()
+                    self.with_local_statics(false, Self::parse_block)
                 } else {
                     self.error_here(DiagnosticKind::ExpectedExpression);
                     Built::missing(self.anchor())
@@ -824,7 +824,7 @@ impl Parser<'_> {
             self.error_here(DiagnosticKind::ExpectedExpression);
             Required::Missing { at: self.anchor() }
         };
-        let body = self.parse_expr();
+        let body = self.with_local_statics(false, Self::parse_expr);
         let site = self.end(mark);
         Built::present(
             Expr::ClosureExpr(Box::new(ClosureExpr {

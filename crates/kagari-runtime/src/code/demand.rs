@@ -13,8 +13,8 @@ use kagari_bytecode::{program::CompactProgram, verify::VerifiedVTableAbi};
 use kagari_exec::{
     exec_types::named::{NamedDeclaration, correspondence::DeclarationCorrespondence},
     updates::{
-        BodyRecord, DemandEnvelope, UpdateEvidence,
-        demands::{Coverage, Publication, check_coverage, publication_demands, union_demands},
+        CallRequirement, CurrentTarget, DemandEnvelope, UpdateEvidence,
+        demands::{Coverage, DemandBody, Publication, check_coverage},
         limits::{Budget, UpdateError},
     },
 };
@@ -49,10 +49,12 @@ impl RetainedDemands {
     }
 }
 
-/// A transient view of an admitted publication for the shared walker. The
-/// walker reads body classifications, requirements, targets and selections;
-/// source provenance and canonical instructions are not part of this projection.
-pub(super) struct PublicationDemands(UpdateEvidence);
+/// Only the checked calls and target inventory need correspondence mapping.
+pub(super) struct PublicationDemands {
+    bodies: Vec<DemandBody>,
+    targets: Vec<CurrentTarget>,
+    selections: Vec<CallRequirement>,
+}
 
 impl PublicationDemands {
     pub(super) fn project(
@@ -62,25 +64,16 @@ impl PublicationDemands {
     ) -> Result<Self, LinkError> {
         let mut bodies = Vec::with_capacity(evidence.bodies.len());
         for body in &evidence.bodies {
-            bodies.push(BodyRecord {
+            bodies.push(DemandBody {
                 requirement: projection.normalize(&body.requirement, cancel)?,
                 classification: projection.normalize(&body.classification, cancel)?,
-                signature: projection.normalize(&body.signature, cancel)?,
-                captures: projection.normalize(&body.captures, cancel)?,
-                format: body.format,
-                instructions: Vec::new(),
-                actual_format: body.actual_format,
-                actual_instructions: Vec::new(),
             });
         }
-        Ok(Self(UpdateEvidence {
-            source_manifest: None,
-            sources: Vec::new(),
-            initializers: Vec::new(),
+        Ok(Self {
             bodies,
             targets: projection.normalize(&evidence.targets, cancel)?,
             selections: projection.normalize(&evidence.selections, cancel)?,
-        }))
+        })
     }
 
     pub(super) fn check(
@@ -94,8 +87,6 @@ impl PublicationDemands {
     ) -> Result<RetainedDemands, LinkError> {
         let snapshot = || {
             let mut budget = Budget::new(Default::default(), cancel)?;
-            let published = publication_demands(&self.0, &mut budget)?;
-            let envelope = union_demands(&plan.history, &published, &mut budget)?;
             let coverage = CoverageFacts::project(
                 program,
                 vtable_abis,
@@ -105,10 +96,18 @@ impl PublicationDemands {
                 cancel,
             )?;
             let catalog = coverage.catalog(cancel)?;
-            check_coverage(
-                &envelope,
+            let envelope = check_coverage(
+                &plan.history,
                 &Coverage {
-                    publication: Publication::Evidence(&self.0),
+                    publication: Publication {
+                        bodies: self
+                            .bodies
+                            .iter()
+                            .map(|body| (&body.requirement, &body.classification))
+                            .collect(),
+                        targets: Some(&self.targets),
+                        selections: &self.selections,
+                    },
                     methods: &coverage.methods,
                     constructions: &coverage.constructions,
                     layouts: &coverage.layouts,

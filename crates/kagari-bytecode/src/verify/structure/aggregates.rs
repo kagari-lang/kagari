@@ -64,7 +64,7 @@ impl Checker<'_, '_> {
                 structure.fields.iter().all(|field| {
                     field
                         .visibility
-                        .allows(structure.declaration.module(), self.accessor)
+                        .allows(structure.declaration.module(), self.accessor.module())
                 }),
                 "struct field construction access",
             )?;
@@ -217,7 +217,7 @@ impl Checker<'_, '_> {
         require(
             field
                 .visibility
-                .allows(structure.declaration.module(), self.accessor),
+                .allows(structure.declaration.module(), self.accessor.module()),
             if write {
                 "struct field write access"
             } else {
@@ -232,7 +232,7 @@ impl Checker<'_, '_> {
 
     fn require_nominal_access(&self, declaration: &DefinitionId) -> Result<(), VerifyError> {
         require(
-            Visibility::Private.allows(declaration.module(), self.accessor)
+            Visibility::Private.allows(declaration.module(), self.accessor.module())
                 || self
                     .product
                     .graph()

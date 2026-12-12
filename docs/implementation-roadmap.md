@@ -1942,6 +1942,26 @@ remain outside this delivered scope.
 
 ## Host API and update execution
 
+The [publication architecture](architecture/runtime/reload.md) owns concrete
+coverage, exact leases and actor adoption. [Function-local statics](spec/modules.md#function-local-statics)
+share the existing actor cells. The [activation contract](spec/module-activation.md#retained-demand-coverage-and-bounds)
+defines the bounds and compatibility rules. The [frame representation](runtime-architecture-review.md#71-new-findings)
+separates ordinary function size from the nested operand limit. The
+unpublished core and standard images and maps were rebuilt together.
+External products using the previous evidence layout require a rebuild.
+
+An isolated migration check compared the historical walker at `790e55fbb`
+and the new coverage algorithm. Both gave equal missing function and layout
+counts and equal admission results for 64 generated cases. Each removed a
+child while varying layout demand, call order, unknown reentry, target
+availability, candidate order and supplied layouts. The permanent
+[Exec test](../crates/kagari-exec/src/updates/tests.rs) checks local references,
+deduplication and missing products. The [SDK tests](../crates/kagari/tests/compact_composition.rs)
+check selected old work with a new implementation and generic static cells
+across actors. Targeted local tests and repository checks passed. The full
+workspace test suite and platform matrix remain CI work. No runtime
+speedup has been measured.
+
 Installed Program/live Module navigation, relative sync/async and object-type
 binding, source-free type exports and exact executable ownership are implemented.
 Their lasting owners are the [embedding API](spec/embedding-api.md#installed-programs-and-public-paths),

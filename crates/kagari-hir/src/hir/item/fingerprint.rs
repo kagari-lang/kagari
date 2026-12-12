@@ -27,7 +27,7 @@ impl Module {
     ///
     /// Includes authored order as retained in the header collections, imports, and
     /// attributes attached to headers. Excludes source identity, spans, child module
-    /// contents, local functions, and executable bodies. Whether a trait member has
+    /// contents, local functions, local statics and executable bodies. Whether a trait member has
     /// a default is part of its header; the default's contents are not.
     ///
     /// This is a syntax fingerprint, not a digest of checked declarations or a
@@ -61,8 +61,8 @@ impl Module {
     /// Computes the BLAKE3 digest of the lowered executable body at this declaration
     /// slot, or returns `None` if the slot has no body in this module.
     ///
-    /// Includes retained recovery syntax and declarations of named local functions,
-    /// including their signatures, attributes and executable bodies. Excludes the
+    /// Includes retained recovery syntax, local static headers and initializers,
+    /// and named local function signatures, attributes and bodies. Excludes the
     /// selected owner's own header, spans, global slots and resolved bindings.
     /// This is a structural fingerprint, not a standalone semantic cache key or
     /// a persistence format. It is recomputed on demand from the current HIR.
@@ -267,6 +267,14 @@ impl HeaderEncoder<'_> {
                     .expect("script local function has a body");
             }
         });
+        self.sequence(
+            self.module.nodes.local_statics(owner).iter().copied(),
+            |e, id| {
+                e.item(Item::Static(id));
+                e.body(BodyOwner::Static(id))
+                    .expect("local static has an initializer");
+            },
+        );
         Some(())
     }
 

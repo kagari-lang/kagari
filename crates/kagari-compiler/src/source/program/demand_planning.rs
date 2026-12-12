@@ -65,7 +65,7 @@ impl DemandSummaries {
             // so distinct witness environments are not merged by application ID.
             for body in demands.ordinary.iter().chain(&demands.bridges) {
                 budget.visit().map_err(error)?;
-                bodies.push(body);
+                bodies.push((&body.requirement, &body.classification));
                 for call in &body.requirement.calls {
                     budget.visit().map_err(error)?;
                     if let CallRequirement::Native(witness) = call
@@ -97,7 +97,11 @@ impl DemandSummaries {
         expand_requests(
             retained,
             &Coverage {
-                publication: Publication::Lowered(&bodies),
+                publication: Publication {
+                    bodies,
+                    targets: None,
+                    selections: &[],
+                },
                 methods,
                 constructions: &constructions,
                 layouts: &layouts,

@@ -1,8 +1,14 @@
 //! Persistent storage contracts, independent of executable generation and live state.
-use crate::exec_types::{
-    ConcreteFunctionIdentity,
-    identity::last_segment,
-    named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+use crate::{
+    declarations::callable::CallableImplementation,
+    exec_types::{
+        ConcreteFunctionIdentity, ModuleContract, PublicItem,
+        identity::last_segment,
+        named::{
+            NamedContract,
+            correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
+        },
+    },
 };
 pub mod wire;
 
@@ -18,7 +24,7 @@ use kagari_types::{
     ty::{Ty, validation::types_in_scope},
     visibility::Visibility,
 };
-use std::slice;
+use std::{collections::HashSet, slice};
 
 /// A closed storage contract. Initializer code and current values are not public ABI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +43,14 @@ impl StaticContract {
         let view = &self.declaration;
 
         view.module() == &self.supplier
-            && view.depth() == 1
+            && view.parent().is_some_and(|owner| {
+                owner.is_root()
+                    || (self.visibility == Visibility::Private
+                        && matches!(
+                            owner.kind(),
+                            Some(DefinitionKind::Function | DefinitionKind::Method)
+                        ))
+            })
             && last_segment(view).is_some_and(|part| {
                 part.kind == DefinitionKind::Static
                     && part.name == self.name
@@ -53,8 +66,15 @@ impl StaticContract {
         identity.initializes_static(&self.declaration)
     }
 
-    pub fn accessible_from(&self, module: &ModuleIdentity) -> bool {
-        self.visibility.allows(&self.supplier, module)
+    /// A local cell follows the authored function, including its lexical children.
+    pub fn local_owner(&self) -> Option<&DefinitionId> {
+        self.declaration.parent().filter(|owner| !owner.is_root())
+    }
+
+    /// Check lexical ownership independently of the module's descriptor table.
+    pub fn permits_body(&self, source: &DefinitionId) -> bool {
+        self.local_owner()
+            .is_none_or(|owner| owner.contains(source))
     }
 }
 
@@ -64,6 +84,68 @@ impl StaticContract {
 pub struct StaticDescriptor<I> {
     pub contract: StaticContract,
     pub initializer: I,
+}
+
+/// Check declaration access once for the module's complete descriptor table.
+/// An unused generic function can own a cell without a concrete application.
+/// Inherited methods and relocated locals carry their authored lexical scope.
+/// Each instruction must also pass [`StaticContract::permits_body`].
+pub fn validate_access<I>(
+    module: &ModuleIdentity,
+    abi: &ModuleContract,
+    slots: &[StaticDescriptor<I>],
+    cancel: &CancellationToken,
+) -> Result<(), DefinitionReferenceError> {
+    let mut pending = HashSet::new();
+    for slot in slots {
+        check_cancel(cancel)?;
+        let contract = &slot.contract;
+        if let Some(owner) = contract.local_owner() {
+            pending.insert(owner);
+        } else if !contract.visibility.allows(&contract.supplier, module) {
+            return Err(DefinitionReferenceError::InvalidContract);
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for record in &abi.named_declarations {
+        check_cancel(cancel)?;
+        if matches!(&record.contract, NamedContract::Function(function)
+            if function.implementation == CallableImplementation::Script)
+        {
+            pending.remove(&record.declaration);
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for item in &abi.public_items {
+        check_cancel(cancel)?;
+        if let PublicItem::InterfaceTable(table) = item {
+            for origin in &table.method_origins {
+                check_cancel(cancel)?;
+                if origin.authored.module() != module {
+                    pending.remove(&origin.authored);
+                }
+            }
+        }
+    }
+    for origin in &abi.function_origins {
+        check_cancel(cancel)?;
+        if origin.authored.module() != module {
+            let mut source = Some(&origin.authored);
+            while let Some(id) = source {
+                pending.remove(id);
+                source = id.parent();
+            }
+        }
+    }
+    if pending.is_empty() {
+        Ok(())
+    } else {
+        Err(DefinitionReferenceError::InvalidContract)
+    }
 }
 
 impl NormalizeDefinitions for StaticContract {

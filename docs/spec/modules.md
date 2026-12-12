@@ -116,27 +116,57 @@ static val INITIAL_COUNT: i32 = 1;
 pub static var COUNT: i32 = INITIAL_COUNT;
 ```
 
-A static declares one name in the Value namespace. It requires an explicit closed
-semantic type and an initializer expression; it is allowed only at module scope.
-There are no local, associated, generic or thread-local statics, destructuring
-static declarations, or default initialization. Ordinary visibility and import
-rules apply. Imports and re-exports alias the original declaration, not a copy of
-its storage.
+A static declares one name in the Value namespace and requires an explicit
+closed semantic type and an initializer expression. A module static follows
+ordinary visibility and import rules. Imports and re-exports refer to the
+same cell. [Function-local statics](#function-local-statics) use the same
+storage rules with lexical visibility. There are no associated, generic or
+thread-local static declarations, destructuring or default initializers.
 
 `static val` forbids rebinding the cell; it does not freeze a referenced object or
 prevent mutation through another writable alias. `static var` permits checked
 replacement after initialization. Values retain ordinary identity, aliasing and
 durable-storage rules; storing them does not deep-copy or reset them.
 
-Each installation owns a cell for the logical module/declaration identity.
-Repeated imports in that installation share it. Independently loaded roots and
-separate runtimes do not, even when they share immutable prepared code. Compatible
+Each actor owns a cell for the logical declaration identity. Repeated imports
+in that actor share it. Independently loaded roots and separate actors have
+independent state, even when they share immutable prepared code. Compatible
 generations bind to the same cell. Created closures/Futures and admitted computations
 keep their selected bodies, while ordinary calls use current implementations. See [activation and reload](module-activation.md)
 for fixed initializer recipes and publication, [assignment ordering](value-semantics.md#evaluation-and-assignment)
 for access effects, and [runtime ownership](runtime.md#persistent-static-cells)
 for retention. Persistent means continuity within an installation, not persistence
 to disk or automatic state snapshot/restore.
+
+### Function-local statics
+
+```kagari
+fn next_id() -> i32 {
+    static var count: i32 = 0;
+    count += 1;
+    count
+}
+```
+
+A named function or method may declare a static inside its body. The name
+is visible from the declaration, including its initializer, through the
+remainder of the enclosing block and nested lexical scopes. The declaration
+takes no visibility modifier or attributes. Anonymous closures and anonymous
+async blocks can use an enclosing static but cannot own one.
+
+The owning named declaration and static name determine identity. Static names
+must be unique within that owner, even in disjoint blocks. Recursion and all
+generic applications of the same owner share one cell per actor. The type and
+initializer must be independent of enclosing type arguments, parameters,
+`self` values and captured locals. Other visible statics may be referenced.
+Execution of the declaration alone does not initialize the cell.
+
+A replacement body may introduce a static. Existing cells follow the
+[initializer compatibility rules](module-activation.md#local-initializer-comparison-and-body-provenance).
+Moving source lines preserves identity. Removing or renaming a cell, changing
+its type or changing its direct initializer is incompatible. For example, if
+`next_id()` returned 1 before publication and the increment changes to 2,
+the next ordinary invocation returns 3 in that actor and 2 in a fresh actor.
 
 ## Visibility
 

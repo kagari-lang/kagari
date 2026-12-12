@@ -212,10 +212,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   initializer helpers may change; users own stable key semantics. The
   [roadmap](implementation-roadmap.md#host-api-and-update-execution) records the
   narrowed update scope and pending validation, not a queued migration framework.
-  A proposed performance-first simplification (flat dispatch table + Erlang-style
-  two-generation retention, retiring `UpdateEvidence`, `RetainedDemands` and
-  `StructureOrigins`) is documented in
-  [simplified hot-reload design](simplified-hot-reload-design.md).
+  The [reload design](simplified-hot-reload-design.md) describes compatible
+  additions, cumulative concrete requirements, actor snapshots and exact
+  leases. [Function-local statics](spec/modules.md#function-local-statics)
+  share the existing actor-local cells and initialization rules.
 - [Interactive debugger](debugger-design.md): synchronous waiting on the executing
   host thread, Launch + TCP Attach DAP service, two-tier expression evaluation,
   async tasks as threads and per-function JIT coexistence; not implemented.

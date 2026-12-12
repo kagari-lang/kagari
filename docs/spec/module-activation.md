@@ -59,6 +59,7 @@ artifact equality, public ABI equality alone or a test of currently live values.
 | Existing trait members, parents or associated-type requirements | Frozen |
 | Existing implementation receiver, trait, associated outputs or dispatch relationship | Frozen; method bodies may change |
 | Existing named constant value/type | Frozen |
+| New module or [function-local static](modules.md#function-local-statics) | Allowed with a new checked cell and lazy recipe per actor |
 | Existing static's direct initializer expression and checked direct bindings | Frozen, ignoring trivia, independently of initialization state; ordinary called helpers may change |
 | Existing public function alias | May retarget under the separate public-namespace contract; retained bindings keep their declaration |
 
@@ -217,8 +218,10 @@ freeze. Dynamic/interface/native calls do not expand local initializer ownership
 
 Frozen declarations, signatures, types, layouts and trait relationships remain
 mandatory. MIR/bytecode validation independently reconciles explicit authored
-provenance, preoptimization body evidence, surviving executable instructions and
-checked selections with the executable inventory. Missing or forged evidence is
+provenance, preoptimization call requirements, surviving executable instructions
+and checked selections with the executable inventory. Only an initializer and
+its lexically owned children also carry a full preoptimization instruction
+record for comparison. Missing or forged evidence is
 not accepted as an empty record. Source-free evidence declares compiler facts,
 not authenticated original source; removing transitive protection does not remove
 executable verification or [retained-demand coverage](#retained-demand-coverage-and-bounds).
@@ -234,14 +237,20 @@ publication never implicitly migrates state.
 
 ## Retained-demand coverage and bounds
 
-The installation retains a deduplicated, monotonic union of previously published
-application/body requirements and each successful candidate's requirements. These
-summaries are metadata, not executable leases. Candidate staging keeps prospective
-history separate; rejection cannot advance the installation's authoritative envelope.
-Historical generated bodies contribute their old call/creation edges, but ordinary
-callee requirements must resolve to **candidate** implementations. A generic
-application no longer reachable from new source still needs current executable
-coverage if old retained work can call it.
+The installation retains a deduplicated, monotonic union of concrete
+obligations. Each publication contributes every named application and checked
+selection, plus the outgoing obligations of every body, including generated
+children, callbacks and initializer recipes. Local body references must resolve
+in their own candidate. The installation can discard their edges after
+validation because the exact old code stays with its execution owners.
+Unknown reentry cannot drop a published target. A change in call order or
+multiplicity alone adds no historical obligations.
+
+Staging checks the union against the complete candidate, including all
+admissible method targets and importer-specific Native witnesses. Rejection
+leaves the committed set untouched. An old task can still call a generic
+application no longer reachable from new source. That application must resolve
+to the current implementation. The retained set owns no executable leases.
 
 Compiler preparation closes concrete function, interface, construction and
 layout demands with checked type and selection evidence. Dynamic receiver coverage includes
@@ -254,7 +263,9 @@ way that hides its required current-version selection from retained callers.
 
 Shared hard admission limits are 64 MiB of canonical records, 1,000,000 records/edges
 and fixed-point work visits, 65,536 body applications and 4,096 entries per nested
-list, with existing type depth/transform limits. An opaque byte operand has one
+list, with existing type depth/transform limits. Ordered MIR frame records
+and the full initializer input table use aggregate limits. Individual
+instruction operands and nested facts remain bounded. An opaque byte operand has one
 record and no edges; its full encoded length counts against the byte budget and
 its payload remains subject to the nested length cap. Requests may tighten the
 admission bounds. Traversal observes cancellation and rejects overflow or

@@ -144,6 +144,7 @@ borrowed_enum!(
         BreakStmt: BreakStmt,
         ContinueStmt: ContinueStmt,
         FnDef: FnDef,
+        StaticDef: StaticDef,
     }
 );
 

@@ -1,5 +1,7 @@
 //! Block ownership, tail classification and syntactically spelled assignments.
 
+use std::mem;
+
 use kagari_source::diagnostic::DiagnosticKind;
 
 use crate::{
@@ -18,6 +20,19 @@ use crate::{
 };
 
 impl Parser<'_> {
+    /// A named body owns local statics. Anonymous bodies and initializer
+    /// expressions must not inherit the enclosing declaration's identity.
+    pub(crate) fn with_local_statics<T>(
+        &mut self,
+        allowed: bool,
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = mem::replace(&mut self.allow_local_statics, allowed);
+        let result = parse(self);
+        self.allow_local_statics = previous;
+        result
+    }
+
     pub(crate) fn parse_block(&mut self) -> Built<BlockExpr> {
         self.with_struct_literals(true, |parser| {
             parser
@@ -50,6 +65,13 @@ impl Parser<'_> {
                     ) =>
                 {
                     Some(self.local_function())
+                }
+                TokenKind::StaticKw if self.allow_local_statics => {
+                    let item = self.parse_static();
+                    Some(Built::present(
+                        Stmt::StaticDef(Box::new(item)),
+                        self.completed_depth,
+                    ))
                 }
                 TokenKind::StaticKw | TokenKind::Hash | TokenKind::PubKw
                     if self.attributed_item_kind() == Some(TokenKind::StaticKw) =>

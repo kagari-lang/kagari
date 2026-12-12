@@ -18,7 +18,7 @@ use crate::{
     program::{CompactFunction, SlotBank, SlotType},
     word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot},
 };
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::exec_types::GeneratedEntry;
 use kagari_types::{
     scalar::BuiltinType,
@@ -59,7 +59,7 @@ pub(super) fn verify_function<'a>(
     let accessor = product
         .graph()
         .authored_source(&function.identity)
-        .map_or(function.identity.module(), DefinitionId::module);
+        .unwrap_or(&function.identity.declaration);
     let mut origins = Origins::new(product, function);
     let entry_pc = entry.map_or(0, ClosureEntry::entry_pc);
     let (decoded, starts) = scan(function, entry_pc, budget)?;
@@ -236,7 +236,7 @@ struct Checker<'a, 'b> {
     layout: Layout<'a>,
     entry: Option<&'a ClosureEntry>,
     owner: usize,
-    accessor: &'a ModuleIdentity,
+    accessor: &'a DefinitionId,
     types: HashMap<SlotType, u32>,
     starts: &'b Starts,
 }

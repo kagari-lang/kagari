@@ -130,7 +130,11 @@ impl Parser<'_> {
             if native_keyword.is_some() {
                 self.error_here(DiagnosticKind::UnexpectedToken);
             }
-            FunctionBody::Block(self.parse_block().node.map(Box::new))
+            FunctionBody::Block(
+                self.with_local_statics(true, Self::parse_block)
+                    .node
+                    .map(Box::new),
+            )
         } else {
             FunctionBody::Declaration(
                 self.expect(TokenKind::Semi, DiagnosticKind::ExpectedStatementTerminator),

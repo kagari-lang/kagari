@@ -24,7 +24,7 @@ use crate::hir::{
     path::NameStorage,
     pattern::{PatternKind, PatternView},
     place::PlaceView,
-    stmt::{BlockView, LocalFunctionSlot, StmtView, StoredStmtKind},
+    stmt::{BlockView, LocalFunctionSlot, LocalStaticSlot, StmtView, StoredStmtKind},
     ty::{LoweredType, TypeView},
 };
 
@@ -107,6 +107,7 @@ pub struct HirNodes {
     statics: Vec<Option<BodyEntry>>,
     // These links depend on module declaration order, unlike the body payloads.
     local_functions: HashMap<BodyOwner, Vec<FunctionId>>,
+    local_statics: HashMap<BodyOwner, Vec<StaticId>>,
 }
 
 impl HirNodes {
@@ -277,13 +278,34 @@ impl HirNodes {
         parent.alloc_local_function_stmt(span, slot)
     }
 
+    pub(crate) fn alloc_local_static_stmt(
+        &mut self,
+        parent: &mut BodyBuilder,
+        block: BlockId,
+        span: Span,
+        id: StaticId,
+    ) -> StmtId {
+        assert_eq!(self.arena, parent.arena(), "foreign HIR body builder");
+        parent.check_block(block);
+        let links = self.local_statics.entry(parent.owner()).or_default();
+        let slot = LocalStaticSlot::new(links.len());
+        links.push(id);
+        parent.alloc_local_static_stmt(span, slot)
+    }
+
+    pub(crate) fn local_statics(&self, owner: BodyOwner) -> &[StaticId] {
+        self.local_statics.get(&owner).map_or(&[], Vec::as_slice)
+    }
+
     fn stmt_view(&self, id: StmtId, node: &StoredStmtKind) -> StmtView {
-        node.view(id, |slot| {
-            let HirOwner::Body(owner) = id.owner() else {
-                unreachable!("validated statement owner")
-            };
-            self.local_functions[&owner][slot.index()]
-        })
+        let HirOwner::Body(owner) = id.owner() else {
+            unreachable!("validated statement owner")
+        };
+        node.view(
+            id,
+            |slot| self.local_functions[&owner][slot.index()],
+            |slot| self.local_statics[&owner][slot.index()],
+        )
     }
 
     /// Decodes a statement in its qualified lowering and body, or returns `None`.

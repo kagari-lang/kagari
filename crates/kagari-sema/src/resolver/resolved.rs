@@ -28,7 +28,7 @@ use body::BodyNameFacts;
 pub struct Binding {
     /// Unqualified local spelling.
     pub name: String,
-    /// Parameter, local or named-local-function identity selected by lexical resolution.
+    /// Parameter, automatic local, named function or static selected by lexical resolution.
     pub resolved: ResolvedName,
     /// Semantic body containing the declaration (not the body of a named local function).
     pub owner: BodyOwner,
@@ -51,7 +51,7 @@ pub enum ResolvedName {
     Function(FunctionId),
     /// A local constant slot.
     Const(ConstId),
-    /// A module-owned runtime static slot; never a closure capture.
+    /// A module or function static slot, never a closure capture.
     Static(StaticId),
     /// A parameter in the current body's function.
     Param(ParamId),

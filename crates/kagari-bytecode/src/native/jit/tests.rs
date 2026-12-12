@@ -22,10 +22,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{ScalarInstruction, ScalarTerminator},
     native_import::NativeImport,
-    updates::{
-        BodyClassification, BodyRecord, BodyRequirement, CanonicalInstruction, SourceRecord,
-        UpdateEvidence,
-    },
+    updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
 use kagari_types::{
     callable::Signature,
@@ -477,11 +474,7 @@ impl Fixture {
             ),
             signature,
             captures,
-            format: 19,
-            instructions: vec![CanonicalInstruction {
-                opcode: 91,
-                operands: vec![],
-            }],
+            initializer_code: None,
             actual_format: 0,
             actual_instructions: vec![],
         });

@@ -435,6 +435,7 @@ impl<'a> FileQueries<'a> {
                 let declaration = facts.declarations.target(binding.resolved.clone())?.clone();
                 let ty = match binding.resolved {
                     ResolvedName::Local(id) => facts.typed.type_table().local_type(id),
+                    ResolvedName::Static(id) => facts.typed.signatures().static_type(id).cloned(),
                     ResolvedName::Param(id) => facts
                         .typed
                         .signatures()

@@ -189,6 +189,9 @@ impl SourceDeclarations {
             )?;
         }
         for item in &module.headers.statics {
+            if item.owner.is_some() {
+                continue;
+            }
             cancel
                 .check()
                 .map_err(|_| DefinitionReferenceError::Cancelled)?;
@@ -408,31 +411,48 @@ impl SourceDeclarations {
                 }
             }
         }
+        // Function slots are reserved before descending into a body. Install its
+        // statics before any local functions nested inside their initializers.
         for function in &module.headers.functions {
-            let FunctionKind::Local { block } = function.kind else {
-                continue;
-            };
-            let parent = match block.owner() {
-                HirOwner::Body(BodyOwner::Function(id)) => {
-                    builder.result.definition(SourceItem::Function(id)).cloned()
+            check_cancel(cancel)?;
+            if let FunctionKind::Local { block } = function.kind {
+                let parent = match block.owner() {
+                    HirOwner::Body(BodyOwner::Function(id)) => {
+                        builder.result.definition(SourceItem::Function(id)).cloned()
+                    }
+                    HirOwner::Body(BodyOwner::Const(id)) => {
+                        builder.result.definition(SourceItem::Const(id)).cloned()
+                    }
+                    HirOwner::Body(BodyOwner::Static(id)) => {
+                        builder.result.definition(SourceItem::Static(id)).cloned()
+                    }
+                    _ => None,
                 }
-                HirOwner::Body(BodyOwner::Const(id)) => {
-                    builder.result.definition(SourceItem::Const(id)).cloned()
-                }
-                HirOwner::Body(BodyOwner::Static(id)) => {
-                    builder.result.definition(SourceItem::Static(id)).cloned()
-                }
-                _ => None,
+                .ok_or(DefinitionReferenceError::InvalidContract)?;
+                let owner = builder.definition(
+                    SourceItem::Function(function.id),
+                    &parent,
+                    DefinitionKind::Function,
+                    &function.name,
+                    module.item_site(Item::Function(function.id)).name_or_full(),
+                )?;
+                builder.generic_params(&owner, &function.generic_params);
             }
-            .ok_or(DefinitionReferenceError::InvalidContract)?;
-            let owner = builder.definition(
-                SourceItem::Function(function.id),
-                &parent,
-                DefinitionKind::Function,
-                &function.name,
-                module.item_site(Item::Function(function.id)).name_or_full(),
-            )?;
-            builder.generic_params(&owner, &function.generic_params);
+            for &id in module.nodes.local_statics(BodyOwner::Function(function.id)) {
+                check_cancel(cancel)?;
+                let parent = builder
+                    .result
+                    .definition(SourceItem::Function(function.id))
+                    .cloned()
+                    .ok_or(DefinitionReferenceError::InvalidContract)?;
+                builder.definition(
+                    SourceItem::Static(id),
+                    &parent,
+                    DefinitionKind::Static,
+                    &module.static_item(id).name,
+                    module.item_site(Item::Static(id)).name_or_full(),
+                )?;
+            }
         }
         for (members, owner, source_owner) in module
             .headers

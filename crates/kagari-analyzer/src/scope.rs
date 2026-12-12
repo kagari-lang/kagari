@@ -51,6 +51,9 @@ impl<'a> ScopeIndex<'a> {
             );
         }
         for item in &lowered.module.headers.statics {
+            if item.owner.is_some() {
+                continue;
+            }
             index.initializer(
                 BodyOwner::Static(item.id),
                 lowered.module.static_initializer(item.id),
@@ -225,6 +228,17 @@ impl<'a> ScopeIndex<'a> {
             }
             StmtKind::Expr(expr) | StmtKind::BreakValue(expr) => self.expr(*expr, scope),
             StmtKind::Function(id) => self.function(*id, Some(scope)),
+            StmtKind::Static(id) => {
+                let module = &self.lowered.module;
+                let root = module.static_initializer(*id);
+                self.binding(
+                    scope,
+                    ResolvedName::Static(*id),
+                    module.item_site(Item::Static(*id)).name_or_full().start,
+                );
+                let child = self.scope(BodyOwner::Static(*id), module.expr_span(root), Some(scope));
+                self.expr(root, child);
+            }
             StmtKind::Break | StmtKind::Continue => {}
         }
     }

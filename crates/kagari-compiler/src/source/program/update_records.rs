@@ -18,7 +18,10 @@ use kagari_exec::{
         ConcreteFunctionIdentity,
         named::{NamedContract, NamedDeclaration},
     },
-    updates::{CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, limits::MAX_NESTED},
+    updates::{
+        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer,
+        limits::{MAX_NESTED, MAX_RECORDS},
+    },
 };
 
 use std::collections::HashMap;
@@ -195,11 +198,14 @@ fn append_fact(
                 .and_then(|related| count.checked_add(related))
         })
         .ok_or(DefinitionReferenceError::LimitExceeded)?;
-    if record
-        .inputs
-        .len()
-        .checked_add(added)
-        .is_none_or(|length| length > MAX_NESTED)
+    // One fact is a bounded nested value. The ordered stream covers the
+    // entire initializer and shares the artifact-wide record budget.
+    if added > MAX_NESTED
+        || record
+            .inputs
+            .len()
+            .checked_add(added)
+            .is_none_or(|length| length > MAX_RECORDS)
     {
         return Err(DefinitionReferenceError::LimitExceeded);
     }

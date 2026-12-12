@@ -218,8 +218,7 @@ impl<'a, 'g> Context<'a, 'g> {
             classification,
             signature,
             captures,
-            format: FORMAT,
-            instructions: Vec::new(),
+            initializer_code: None,
             actual_format: FORMAT,
             actual_instructions: instructions,
         })

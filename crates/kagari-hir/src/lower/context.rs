@@ -9,7 +9,7 @@ use crate::hir::{
     expr::{LoweredExpr, ops::BinaryOp},
     ids::{
         BlockId, BodyOwner, ExprId, FunctionId, GenericParamId, HirOwner, LocalId, PatternId,
-        PlaceId, StmtId, TypeRefId,
+        PlaceId, StaticId, StmtId, TypeRefId,
     },
     item::{Module, behavior::GenericParam, function::Function, source_map::DeclarationSite},
     nodes::{BodyRoot, DeclarationTypesBuilder, storage::BodyBuilder},
@@ -111,6 +111,18 @@ impl Lowerer {
         self.module
             .nodes
             .alloc_local_function_stmt(body, block, span, function)
+    }
+
+    pub(crate) fn alloc_local_static_stmt(
+        &mut self,
+        block: BlockId,
+        span: Span,
+        id: StaticId,
+    ) -> StmtId {
+        let body = self.body.as_mut().expect("active body builder");
+        self.module
+            .nodes
+            .alloc_local_static_stmt(body, block, span, id)
     }
 
     /// Reserves a function slot before lowering its children.

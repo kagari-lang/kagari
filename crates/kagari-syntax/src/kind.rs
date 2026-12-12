@@ -253,7 +253,7 @@ pub enum SyntaxKind {
     FnDef,
     /// A constant declaration; associated constants can omit their initializer. See [`ConstDef`](crate::ast::item::ConstDef).
     ConstDef,
-    /// A module static with an explicit type and initializer. See [`StaticDef`](crate::ast::item::StaticDef).
+    /// A module or named-function static with an explicit type and initializer. See [`StaticDef`](crate::ast::item::StaticDef).
     StaticDef,
     /// A nominal struct declaration with named fields. See [`StructDef`](crate::ast::item::StructDef).
     StructDef,

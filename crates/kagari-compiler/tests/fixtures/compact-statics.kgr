@@ -1,4 +1,11 @@
 mod storage {
+    pub trait Sequence {
+        fn next(self) -> i32 {
+            static var position: i32 = 0;
+            position += 1;
+            position
+        }
+    }
     pub static var COUNT: i32 = seed();
     pub static val FIXED: i32 = 8;
     pub static var OTHER: i32 = FIXED;
@@ -18,6 +25,28 @@ mod storage {
         SAVED = next;
         previous
     }
+}
+
+struct Counter {}
+
+impl storage::Sequence for Counter {}
+
+fn sequence() -> i32 {
+    val counter: storage::Sequence = Counter {};
+    counter.next()
+}
+
+fn nested_recipe() -> i32 {
+    static val start: i32 = 1;
+    static val answer: i32 = {
+        fn nested<T>(unused: T) -> i32 {
+            static val increment: i32 = 7;
+            start + increment
+        }
+        val compute = || nested(true);
+        compute()
+    };
+    answer
 }
 
 fn plain(_flag: bool) {

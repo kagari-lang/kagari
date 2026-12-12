@@ -1,6 +1,7 @@
 fn inspect(value: i32) -> i32 {
     #[meta(api::tag)]
     fn inner(input: i32) -> i32 {
+        static val seed: i32 = 1;
         input + 1
     }
     val bytes = b"AB";

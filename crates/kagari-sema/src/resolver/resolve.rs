@@ -69,10 +69,8 @@ impl<'a> BodyResolver<'a> {
         };
         for item in &module.headers.consts {
             cancel.check()?;
-            resolver.resolve_top_level_expr(
-                BodyOwner::Const(item.id),
-                module.const_initializer(item.id),
-            );
+            resolver
+                .resolve_initializer(BodyOwner::Const(item.id), module.const_initializer(item.id));
         }
         cancel.check()?;
         Ok(resolver)
@@ -87,9 +85,14 @@ impl<'a> BodyResolver<'a> {
     pub(crate) fn finish(mut self, selection: BodySelection) -> Result<ResolvedNames, Cancelled> {
         debug_assert!(!matches!(selection, BodySelection::Constants));
         let module = self.module;
+        let mut static_owners = HashSet::default();
         for item in &module.headers.statics {
             self.cancel.check()?;
-            self.resolve_top_level_expr(
+            if let Some(owner) = item.owner {
+                static_owners.insert(owner);
+                continue;
+            }
+            self.resolve_initializer(
                 BodyOwner::Static(item.id),
                 module.static_initializer(item.id),
             );
@@ -100,6 +103,7 @@ impl<'a> BodyResolver<'a> {
         for function in &module.headers.functions {
             self.cancel.check()?;
             if !selection.includes(function.id)
+                && !static_owners.contains(&function.id)
                 && module
                     .static_initializer_for_function(function.id)
                     .is_none()
@@ -163,7 +167,7 @@ impl<'a> BodyResolver<'a> {
     }
 
     /// Resolves an initializer under its asserted constant or runtime static owner.
-    fn resolve_top_level_expr(&mut self, owner: BodyOwner, expr: ExprId) {
+    fn resolve_initializer(&mut self, owner: BodyOwner, expr: ExprId) {
         assert_eq!(
             expr.owner(),
             HirOwner::Body(owner),
@@ -257,6 +261,16 @@ impl<'a> BodyResolver<'a> {
                 self.pop_scope();
             }
             StmtKind::Expr(expr) => self.resolve_expr(*expr),
+            StmtKind::Static(id) => {
+                let item = self.module.static_item(*id);
+                self.bind_name(&item.name, ResolvedName::Static(*id), item.writeability);
+                // Preserve lexical visibility for earlier statics and local functions.
+                // The fresh owner blocks reads of parameters and automatic locals.
+                self.resolve_initializer(
+                    BodyOwner::Static(*id),
+                    self.module.static_initializer(*id),
+                );
+            }
             StmtKind::Function(id) => {
                 self.local_scopes.insert(*id, self.scopes.clone());
             }
@@ -581,7 +595,7 @@ impl<'a> BodyResolver<'a> {
         match resolved {
             ResolvedName::Param(id) => self.assert_current_owner(id.owner()),
             ResolvedName::Local(id) => self.assert_current_owner(id.owner()),
-            ResolvedName::Function(_) => {}
+            ResolvedName::Function(_) | ResolvedName::Static(_) => {}
             _ => unreachable!("only lexical declarations enter a body scope"),
         }
         if let Some(scope) = self.scopes.last_mut() {

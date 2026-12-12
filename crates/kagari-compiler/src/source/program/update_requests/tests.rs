@@ -110,7 +110,7 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         arguments: vec![],
     };
     let coverage = Coverage {
-        publication: Publication::Evidence(&evidence),
+        publication: Publication::verified(&evidence),
         methods: slice::from_ref(&method),
         constructions: &[],
         layouts: &[],
@@ -141,7 +141,6 @@ fn contract_batches_materialize_each_concrete_demand_product() {
             })),
             CallRequirement::Layout(layout.clone()),
         ],
-        ..Default::default()
     };
     let cancel = CancellationToken::default();
     let mut budget = Budget::new(Default::default(), &cancel).unwrap();
@@ -336,7 +335,6 @@ fn retained_impl_members_follow_semantic_headers_after_reordering() {
             declaration: old,
             arguments: vec![Ty::builtin(BuiltinType::I32)],
         })],
-        ..Default::default()
     };
     let imported = import_retained(
         &history,

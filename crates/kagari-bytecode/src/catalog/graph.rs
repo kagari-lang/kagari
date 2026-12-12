@@ -1,5 +1,5 @@
 use crate::{
-    catalog::{check, layout_error, local_callable_owner, reference_error, require},
+    catalog::{check, layout_error, local_script_arity, reference_error, require},
     program::CompactProgram,
     verify::VerifyError,
     word::MAX_INTERFACE_CONTRACT,
@@ -376,33 +376,19 @@ impl<'a> Graph<'a> {
         Some(inherited.table.generic_params.len() + member.signature.generic_params.len())
     }
 
-    /// A relocated local remains scoped to its authored lexical declaration.
-    /// The receiving module owns the body, but does not declare a new callable.
-    pub(crate) fn relocated_local_visible(local: &DefinitionId, mut source: &DefinitionId) -> bool {
-        let Some(owner) = local.parent() else {
-            return false;
-        };
-        loop {
-            if source == owner {
-                return true;
-            }
-            let Some(parent) = source.parent() else {
-                return false;
-            };
-            source = parent;
-        }
-    }
-
-    pub(crate) fn relocated_access(
+    /// Direct and relocated locals share the lexical scope of the authored
+    /// parent. A receiving module only authorizes its own body placements.
+    pub(crate) fn local_access(
         &self,
         local: &DefinitionId,
         caller: &ConcreteFunctionIdentity,
         supplier: &ModuleIdentity,
     ) -> bool {
         caller.module() == supplier
-            && self
-                .authored_source(caller)
-                .is_some_and(|source| Self::relocated_local_visible(local, source))
+            && local
+                .parent()
+                .zip(self.authored_source(caller))
+                .is_some_and(|(owner, source)| owner.contains(source))
     }
 
     pub(crate) fn named_value_access(
@@ -411,15 +397,12 @@ impl<'a> Graph<'a> {
         target: &ConcreteFunctionIdentity,
     ) -> bool {
         if let Some(local) = target.relocated_local() {
-            return self.relocated_access(local, caller, target.module());
+            return self.local_access(local, caller, target.module());
         }
         target.generated.is_none()
-            && target.arguments.is_empty()
-            && caller.generated.is_none()
-            && self
-                .named(&target.declaration)
-                .and_then(local_callable_owner)
-                == Some(&caller.declaration)
+            && self.named(&target.declaration).and_then(local_script_arity)
+                == Some(target.arguments.len())
+            && self.local_access(&target.declaration, caller, target.module())
     }
 
     pub(super) fn inherited_access(&self, id: &DefinitionId, accessor: usize) -> bool {
@@ -452,7 +435,7 @@ impl<'a> Graph<'a> {
             return access(owner);
         };
         if let Some(local) = target.relocated_local() {
-            return self.relocated_access(local, caller, target.module());
+            return self.local_access(local, caller, target.module());
         }
         if let Some(source) = caller
             .enclosing_declaration()

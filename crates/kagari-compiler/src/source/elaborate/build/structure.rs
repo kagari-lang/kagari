@@ -57,7 +57,7 @@ impl Builder<'_, '_> {
         let span = self.require(self.input.statement_span(id), None, "foreign statement")?;
         let node = self.require(self.input.statement(id), Some(span), "missing statement")?;
         let kind = match node.kind {
-            StmtKind::Function(_) => CheckedStmtKind::Function,
+            StmtKind::Function(_) | StmtKind::Static(_) => CheckedStmtKind::Declaration,
             StmtKind::Binding {
                 pattern,
                 initializer,

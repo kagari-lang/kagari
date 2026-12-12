@@ -27,7 +27,7 @@ use std::mem;
 /// Refresh current targets and actual compact body records after emission.
 ///
 /// The caller supplies pre-optimization evidence for the same bodies and source
-/// inventory. This preserves its vocabulary, instructions and call obligations;
+/// inventory. This preserves its initializer code and call obligations;
 /// it does not authenticate them or grant executable verification authority.
 /// Malformed words, mismatched inventory and bounded-work exhaustion fail without
 /// modifying `program`.
@@ -85,15 +85,12 @@ pub fn project_evidence(
                     "missing preserved compact body",
                 ))?;
         require(
-            previous.classification == actual.classification
-                && previous.signature == actual.signature
-                && previous.captures == actual.captures,
+            previous.same_contract(&actual),
             "preserved compact body contract",
         )?;
         let mut body = actual;
         let actual_calls = mem::take(&mut body.requirement.calls);
-        body.format = previous.format;
-        body.instructions.clone_from(&previous.instructions);
+        body.initializer_code.clone_from(&previous.initializer_code);
         body.requirement
             .calls
             .clone_from(&previous.requirement.calls);

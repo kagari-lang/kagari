@@ -16,6 +16,14 @@ fn generated_body(
         generated: Some(entry.into()),
     };
     body.classification = classification;
+    if body
+        .requirement
+        .origin
+        .enclosing_declaration()
+        .is_some_and(|id| id.kind() == Some(DefinitionKind::Static))
+    {
+        Fixture::preserve_initializer(&mut body);
+    }
     body
 }
 
@@ -105,6 +113,18 @@ fn lexical_generated_bodies_are_local_but_retained_calls_do_not_establish_owners
             }),
         );
     }
+    let mut missing = old.clone();
+    missing.bodies[first_owned].initializer_code = None;
+    assert_eq!(
+        validate_shape(&missing, &mut f.budget()),
+        Err(UpdateError::InvalidEvidence)
+    );
+    let mut extra = old.clone();
+    Fixture::preserve_initializer(extra.bodies.last_mut().unwrap());
+    assert_eq!(
+        validate_shape(&extra, &mut f.budget()),
+        Err(UpdateError::InvalidEvidence)
+    );
     let mut forged = old.clone();
     // The call record is not authority to claim a callee-owned closure as initializer code.
     let foreign = forged.bodies.last().unwrap().requirement.origin.clone();
@@ -161,6 +181,7 @@ fn new_statics_are_allowed_without_replacing_existing_recipes() {
         .unwrap();
     body.requirement.origin.declaration = declaration.clone();
     body.classification = BodyClassification::StaticInitializer(declaration.clone());
+    Fixture::preserve_initializer(&mut body);
     candidate.initializers.push(StaticInitializer {
         declaration: declaration.clone(),
     });
@@ -216,8 +237,21 @@ fn checked_calls_preserved_instructions_and_owned_provenance_are_expression_iden
                 candidate.bodies[0].requirement.calls[0] =
                     CallRequirement::Direct(f.identity("handler"));
             }
-            2 => candidate.bodies[0].instructions[0].opcode = 99,
-            3 => candidate.bodies[0].format += 1,
+            2 => {
+                candidate.bodies[0]
+                    .initializer_code
+                    .as_mut()
+                    .unwrap()
+                    .instructions[0]
+                    .opcode = 99
+            }
+            3 => {
+                candidate.bodies[0]
+                    .initializer_code
+                    .as_mut()
+                    .unwrap()
+                    .format += 1
+            }
             4 => {
                 let parent = old.bodies[0].requirement.origin.clone();
                 let closure = generated_body(

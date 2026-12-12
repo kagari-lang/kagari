@@ -144,11 +144,7 @@ fn add_body(
         classification: BodyClassification::Named(declaration.clone()),
         signature,
         captures: Vec::new(),
-        format: 19,
-        instructions: vec![CanonicalInstruction {
-            opcode: 91,
-            operands: Vec::new(),
-        }],
+        initializer_code: None,
         actual_format: 0,
         actual_instructions: Vec::new(),
     });
@@ -209,10 +205,8 @@ fn canonical_body_ignores_table_renumbering_and_word_width_but_not_payload() {
         .scalars
         .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
     load_and_branch(&mut program.functions[0], 0, false);
-    let preserved = program.update_evidence.bodies[0].instructions.clone();
     project_evidence(&mut program, &cancel).unwrap();
-    assert_eq!(program.update_evidence.bodies[0].format, 19);
-    assert_eq!(program.update_evidence.bodies[0].instructions, preserved);
+    assert!(program.update_evidence.bodies[0].initializer_code.is_none());
     let bytes = wire::encode(&program, &cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
 

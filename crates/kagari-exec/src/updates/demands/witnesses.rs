@@ -7,12 +7,12 @@ use crate::{
     },
     native_import::callables::NativeCallableApplication,
     updates::{
-        demands::{Walker, requests::Request},
+        demands::{CoverageCheck, requests::Request},
         limits::{Budget, UpdateError},
     },
 };
 
-impl Walker<'_> {
+impl CoverageCheck<'_> {
     pub(super) fn operation(
         &mut self,
         value: &NativeCallableApplication,
@@ -40,17 +40,19 @@ impl Walker<'_> {
             budget.visit()?;
             match node {
                 EvidenceRef::Operation(call) => {
-                    let instance = call.instance.clone();
+                    let instance = &call.instance;
                     match call.implementation {
                         CallableImplementation::Script => self.direct(instance, budget)?,
                         CallableImplementation::Native(ref binding) => {
                             if !self.native_application(
-                                &instance,
+                                instance,
                                 Some((binding, &call.signature)),
                                 budget,
                             )? {
-                                self.requests
-                                    .missing(Request::NativeApplication(instance), budget)?;
+                                self.requests.missing(
+                                    Request::NativeApplication(instance.clone()),
+                                    budget,
+                                )?;
                             }
                         }
                         _ => return Err(UpdateError::InvalidEvidence),

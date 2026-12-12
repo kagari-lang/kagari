@@ -1,6 +1,5 @@
 //! Inventory reconciliation and local evidence validation, shared by extractors.
 mod semantic;
-use crate::exec_types::identity::wire_error;
 use crate::{
     exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     native_import::NativeImport,
@@ -8,13 +7,10 @@ use crate::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, CurrentTarget,
         StaticInitializer, UpdateEvidence,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
-        wire::UpdateEvidenceRecord,
+        wire::{UpdateEvidenceRecord, accounting_encoding},
     },
 };
-use kagari_base::identity::{
-    ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
-    references::DefinitionReferences, wire::PortableDefinitionTable,
-};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use std::collections::{HashMap, HashSet};
 
 /// Independent inventories obtained from checked declarations and actual executable
@@ -110,10 +106,7 @@ pub fn validate_executable_edges(
     actual: &BodyRecord,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    if declared.requirement.origin != actual.requirement.origin
-        || declared.classification != actual.classification
-        || declared.signature != actual.signature
-        || declared.captures != actual.captures
+    if !declared.same_contract(actual)
         || declared.actual_format != actual.actual_format
         || declared.actual_instructions.len() != actual.actual_instructions.len()
     {
@@ -165,27 +158,9 @@ pub(crate) fn charge_evidence(
     evidence: &UpdateEvidence,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    let mut references = HashSet::new();
-    let cancel = budget.cancel;
-    evidence.visit_definition_ids(
-        &mut |id| {
-            budget.visit().map_err(mapping_error)?;
-            references.insert(id.clone());
-            Ok(())
-        },
-        cancel,
-    )?;
-    let encoding = PortableDefinitionTable::encode(&references).map_err(wire_error)?;
+    let encoding = accounting_encoding([evidence], budget)?;
     let _ = UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
     Ok(())
-}
-
-fn mapping_error(error: UpdateError) -> DefinitionReferenceError {
-    match error {
-        UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
-        UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
-        _ => DefinitionReferenceError::InvalidContract,
-    }
 }
 
 pub(crate) fn nested(length: usize) -> Result<(), UpdateError> {
@@ -220,10 +195,11 @@ pub(crate) fn validate_shape(
     }
     for source in &evidence.sources {
         budget.visit()?;
-        nested(source.inputs.len())?;
+        budget.records(source.inputs.len())?;
         nested(source.calls.len())?;
         nested(source.bodies.len())?;
         for operand in &source.inputs {
+            budget.visit()?;
             operand_valid(operand, source.calls.len())?;
         }
     }
@@ -247,7 +223,13 @@ pub(crate) fn validate_shape(
         nested(body.captures.len())?;
         nested(body.requirement.calls.len())?;
         nested(body.signature.params.len())?;
-        for instruction in body.instructions.iter().chain(&body.actual_instructions) {
+        let owned = body.belongs_to_initializer();
+        match &body.initializer_code {
+            Some(recipe) if owned && !recipe.instructions.is_empty() => {}
+            None if !owned => {}
+            _ => return Err(UpdateError::InvalidEvidence),
+        }
+        for instruction in body.instruction_streams().flatten() {
             budget.visit()?;
             nested(instruction.operands.len())?;
             for operand in &instruction.operands {

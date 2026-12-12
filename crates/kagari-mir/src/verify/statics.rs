@@ -6,9 +6,10 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
     abi::representation::semantic_representation, exec_types::PublicItem, exports::ProgramExports,
+    statics::validate_access,
 };
 use kagari_types::visibility::Visibility;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) fn valid(
     modules: &[&MirModule],
@@ -29,14 +30,31 @@ pub(crate) fn valid_module(
 ) -> bool {
     let local = [module];
     let modules = program.map_or(local.as_slice(), |(modules, _)| modules);
+    if validate_access(&module.identity, &module.abi, &module.module_slots, cancel).is_err() {
+        return false;
+    }
+    let mut inherited = HashMap::new();
+    if module
+        .module_slots
+        .iter()
+        .any(|slot| slot.contract.local_owner().is_some())
+    {
+        for item in &module.abi.public_items {
+            if let PublicItem::InterfaceTable(table) = item {
+                for origin in &table.method_origins {
+                    if cancel.check().is_err() {
+                        return false;
+                    }
+                    inherited.insert(&origin.placement, &origin.authored);
+                }
+            }
+        }
+    }
     let mut seen = HashSet::new();
     let mut initializers = HashSet::new();
     for descriptor in &module.module_slots {
         let contract = &descriptor.contract;
-        if cancel.check().is_err()
-            || !contract.valid(cancel)
-            || !contract.accessible_from(&module.identity)
-            || !seen.insert(&contract.declaration)
+        if cancel.check().is_err() || !contract.valid(cancel) || !seen.insert(&contract.declaration)
         {
             return false;
         }
@@ -100,7 +118,7 @@ pub(crate) fn valid_module(
                         .any(|namespace| namespace.functions.values().any(|entry| entry == id))
             }) || module.abi.public_items.iter().any(|item| {
                 matches!(item, PublicItem::Function(value) if value.signature.name == initializer.name
-                || id.name() == Some(value.signature.name.as_str()))
+                || (contract.local_owner().is_none() && id.name() == Some(value.signature.name.as_str())))
             }) {
                 return false;
             }
@@ -123,11 +141,26 @@ pub(crate) fn valid_module(
         {
             return false;
         }
+        let source = function
+            .instance
+            .enclosing_declaration()
+            .map(|id| inherited.get(id).copied().unwrap_or(id))
+            .unwrap_or(&function.instance.declaration);
         for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
             if cancel.check().is_err() {
                 return false;
             }
             let target = match instruction {
+                Instruction::LoadModule { slot, .. } | Instruction::StoreModule { slot, .. } => {
+                    if !module
+                        .module_slots
+                        .get(slot.index())
+                        .is_some_and(|slot| slot.contract.permits_body(source))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 Instruction::Call {
                     callee: CallTarget::Function(function),
                     ..

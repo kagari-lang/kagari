@@ -14,11 +14,7 @@ use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
     exports::ProgramExports,
     source::manifest::SourceManifest,
-    updates::{
-        DemandEnvelope,
-        demands::{check_coverage, publication_demands, union_demands},
-        limits::Budget,
-    },
+    updates::{DemandEnvelope, demands::check_coverage, limits::Budget},
 };
 use kagari_mir::program::{VerifiedMirProgram, optimize_program, records::MirProgram, updates};
 
@@ -98,23 +94,6 @@ pub(super) fn check_retained(
     inputs: &CandidateInputs<'_>,
 ) -> Result<(), SourceProgramError> {
     let options = inputs.options;
-    let current =
-        publication_demands(candidate.update_evidence(), update_budget).map_err(|error| {
-            SourceProgramError::Update {
-                stage: "collect publication demands",
-                error,
-            }
-        })?;
-    let demands = if retained.is_empty() {
-        current
-    } else {
-        union_demands(retained, &current, update_budget).map_err(|error| {
-            SourceProgramError::Update {
-                stage: "union retained demands",
-                error,
-            }
-        })?
-    };
     let proofs = update_requests::proof_catalog(
         candidate.modules().iter().map(|module| {
             (
@@ -130,11 +109,12 @@ pub(super) fn check_retained(
         error: error.into(),
     })?;
     check_coverage(
-        &demands,
+        retained,
         &candidate.update_coverage(),
         &proofs,
         update_budget,
     )
+    .map(|_| ())
     .map_err(|error| SourceProgramError::Update {
         stage: "validate final retained coverage",
         error,

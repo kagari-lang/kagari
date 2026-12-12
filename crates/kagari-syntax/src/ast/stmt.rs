@@ -12,7 +12,7 @@
 
 use crate::ast::{
     expr::{BinaryOp, BlockExpr, Condition, Expr, Pattern},
-    item::FnDef,
+    item::{FnDef, StaticDef},
     misc::{BindingKeyword, TypeAnnotation},
     site::{Required, SyntaxSite},
     tokens::{self, OperatorToken, Token},
@@ -21,7 +21,8 @@ use crate::ast::{
 /// A block statement alternative, distinct from its final expression.
 ///
 /// `val x = 1;` selects `BindingStmt`, `x = 2;` selects `AssignStmt`, and
-/// `fn f() {}` selects `FnDef`. [`BlockExpr::tail`] stores a final expression;
+/// `fn f() {}` selects `FnDef`. A local `static var x: i32 = 1;` selects
+/// `StaticDef` with the same syntax fields as a module declaration. [`BlockExpr::tail`] stores a final expression;
 /// `Error` retains damaged-source coverage.
 #[derive(Debug)]
 pub enum Stmt {
@@ -35,6 +36,7 @@ pub enum Stmt {
     BreakStmt(Box<BreakStmt>),
     ContinueStmt(Box<ContinueStmt>),
     FnDef(Box<FnDef>),
+    StaticDef(Box<StaticDef>),
     Error(SyntaxSite),
 }
 

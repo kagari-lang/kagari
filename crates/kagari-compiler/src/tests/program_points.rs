@@ -1,8 +1,9 @@
-use crate::tests::common;
-use crate::tests::common::lower_root;
+use crate::tests::{
+    common::{self, lower_root},
+    standard,
+};
 use kagari_bytecode::program::Origin;
 use kagari_mir::{function::BasicBlock, ids::BlockId, instruction::Terminator};
-use kagari_runtime::compact::Engine;
 use std::mem;
 
 #[test]
@@ -56,7 +57,7 @@ fn semantic_origins_survive_selection_and_nonzero_entry_order() {
             "missing origin for {text}"
         );
     }
-    let linked = Engine::default().link(emitted, &cancel).unwrap();
+    let linked = standard::engine(&cancel).link(emitted, &cancel).unwrap();
     let result = linked
         .runtime(Default::default())
         .run_entry(&cancel)

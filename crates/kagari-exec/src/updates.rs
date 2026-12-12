@@ -1,7 +1,7 @@
 //! Bounded publication evidence, independent of source analysis and executable storage.
 //!
 //! Producers supply complete authored provenance, canonical static initializer facts,
-//! pre-simplification canonical bodies, and checked selections. Executable verifiers must
+//! checked selections and complete emitted bodies. Executable verifiers must
 //! reconcile these records with their own inventory and surviving instructions; wire
 //! records never certify their own completeness. Import publications and retained
 //! demands through one `DeclarationCorrespondence` before comparing them.
@@ -18,6 +18,7 @@ mod references;
 pub mod wire;
 
 use crate::{
+    abi::representation::ValueType,
     call_contracts::{
         construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
@@ -28,9 +29,10 @@ use crate::{
     native_import::NativeImport,
     source::manifest::SourceManifest,
 };
-use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Deserialize, Serialize};
+use std::iter;
 
 /// Mandatory publication record. An empty record is valid only for an actually empty
 /// installation, as established by `admission::validate_inventory`, not by a flag.
@@ -123,22 +125,53 @@ impl BodyClassification {
     }
 }
 
-/// Canonical executable before optional simplification. `format` identifies the
-/// producer's instruction vocabulary. Registers/blocks are locally numbered;
-/// references to definitions and types must use typed operands, never raw slots.
+/// Exact executable contract. Keep pre-optimization calls in the requirement
+/// even when a simplification removes their instructions from the emitted body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyRecord {
     pub requirement: BodyRequirement,
     pub classification: BodyClassification,
     pub signature: Signature,
     pub captures: Vec<Ty>,
-    pub format: u32,
-    pub instructions: Vec<CanonicalInstruction>,
-    /// Vocabulary and complete instruction record of the emitted executable, checked
-    /// by independent backend extraction. Equal to the preserved fields when no
-    /// simplification/lowering changes the canonical executable representation.
+    /// Present exactly for static recipes and their lexical generated children.
+    pub initializer_code: Option<InitializerCode>,
+    /// The backend independently reconciles this vocabulary and instruction stream.
     pub actual_format: u32,
     pub actual_instructions: Vec<CanonicalInstruction>,
+}
+
+/// Recipe-local executable before optional simplification. Cross-body references
+/// use typed operands while registers and blocks have local numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitializerCode {
+    pub format: u32,
+    pub instructions: Vec<CanonicalInstruction>,
+}
+
+impl BodyRecord {
+    /// Include generated children of the recipe, excluding ordinary callees.
+    pub fn belongs_to_initializer(&self) -> bool {
+        self.requirement
+            .origin
+            .enclosing_declaration()
+            .is_some_and(|id| id.kind() == Some(DefinitionKind::Static))
+    }
+
+    /// Compare the callable identity, lexical role and checked value contract
+    /// that lowering and executable projection must preserve.
+    pub fn same_contract(&self, other: &Self) -> bool {
+        self.requirement.origin == other.requirement.origin
+            && self.classification == other.classification
+            && self.signature == other.signature
+            && self.captures == other.captures
+    }
+
+    pub(super) fn instruction_streams(&self) -> impl Iterator<Item = &[CanonicalInstruction]> {
+        self.initializer_code
+            .iter()
+            .map(|code| code.instructions.as_slice())
+            .chain(iter::once(self.actual_instructions.as_slice()))
+    }
 }
 
 /// Historical body edges survive replacement without retaining executable leases.
@@ -162,6 +195,7 @@ pub struct CanonicalInstruction {
 pub enum CanonicalOperand {
     Local(u32),
     Block(u32),
+    Representation(ValueType),
     Unsigned(u64),
     Signed(i64),
     Bytes(Vec<u8>),
@@ -175,7 +209,7 @@ pub enum CanonicalOperand {
 /// Existing semantic contracts are the sole authority for application/witness types.
 /// Interface coverage uses the candidate's checked selection catalog, not a recorded
 /// finite target list that could silently omit a newly admissible implementation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CallRequirement {
     Direct(ConcreteFunctionIdentity),
     Interface(Box<InterfaceCallContract>),
@@ -205,7 +239,7 @@ impl NativeWitness {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnknownReason {
     FunctionValue,
     InterfaceDispatch,
@@ -233,15 +267,14 @@ pub struct CurrentTarget {
 /// Monotonic union owned by the installation, never a candidate-supplied baseline.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DemandEnvelope {
-    /// Exact body origins retained across publications.
-    pub applications: Vec<ConcreteFunctionIdentity>,
-    pub bodies: Vec<BodyRequirement>,
+    /// Concrete obligations in first-publication order. Exact lexical edges
+    /// are checked locally and never pin a historical body graph.
     pub requirements: Vec<CallRequirement>,
 }
 
 impl DemandEnvelope {
     pub fn is_empty(&self) -> bool {
-        self.applications.is_empty() && self.bodies.is_empty() && self.requirements.is_empty()
+        self.requirements.is_empty()
     }
 }
 

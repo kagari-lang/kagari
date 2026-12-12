@@ -5,8 +5,8 @@ use crate::exec_types::named::correspondence::normalization::{
 use crate::native_import::callables::NativeCallableApplication;
 use crate::updates::{
     BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-    CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests, NativeWitness, SourceRecord,
-    StaticInitializer, UpdateEvidence,
+    CanonicalOperand, CurrentTarget, DemandEnvelope, DemandRequests, InitializerCode,
+    NativeWitness, SourceRecord, StaticInitializer, UpdateEvidence,
     admission::nested,
     limits::{Budget, Limits, MAX_APPLICATIONS, UpdateError},
 };
@@ -69,6 +69,7 @@ delegate!(
     UpdateEvidence,
     SourceRecord,
     BodyRecord,
+    InitializerCode,
     BodyRequirement,
     CanonicalInstruction,
     StaticInitializer,
@@ -223,7 +224,7 @@ fn body_guard(
 
 fn source_plain(value: &SourceRecord, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
     budget.records(value.tokens.len())?;
-    nested(value.inputs.len())?;
+    budget.records(value.inputs.len())?;
     nested(value.calls.len())?;
     nested(value.bodies.len())?;
     for token in &value.tokens {
@@ -236,10 +237,11 @@ fn source_plain(value: &SourceRecord, budget: &mut Budget<'_>) -> Result<(), Upd
 }
 
 fn body_plain(value: &BodyRecord, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
-    budget.records(value.instructions.len())?;
-    budget.records(value.actual_instructions.len())?;
+    for stream in value.instruction_streams() {
+        budget.records(stream.len())?;
+    }
     nested(value.requirement.calls.len())?;
-    for instruction in value.instructions.iter().chain(&value.actual_instructions) {
+    for instruction in value.instruction_streams().flatten() {
         nested(instruction.operands.len())?;
         budget.records(instruction.operands.len())?;
         for operand in &instruction.operands {
@@ -317,12 +319,14 @@ macro_rules! variants {
 record!(UpdateEvidence { source_manifest, sources, bodies, initializers, targets, selections; } guard evidence_guard);
 record!(SourceRecord { declaration, inputs, calls, bodies; tokens } guard source_guard);
 
-record!(BodyRecord { requirement, classification, signature, captures, instructions, actual_instructions; format, actual_format } guard body_guard);
+record!(BodyRecord { requirement, classification, signature, captures, initializer_code, actual_instructions; actual_format } guard body_guard);
+
+record!(InitializerCode { instructions; format });
 record!(BodyRequirement { origin, calls; });
 record!(CanonicalInstruction { operands; opcode });
 record!(StaticInitializer { declaration; });
 record!(CurrentTarget { application, body; module, function });
-record!(DemandEnvelope { applications, bodies, requirements; });
+record!(DemandEnvelope { requirements; });
 record!(DemandRequests { functions, native_witnesses, constructions, layouts; });
 
 impl DefinitionReferences for NativeWitness {
@@ -357,5 +361,5 @@ impl NormalizeDefinitions for NativeWitness {
     }
 }
 variants!(BodyClassification { Named, Closure, Async, Resume, Adapter, StaticInitializer, IntrinsicAdapter; });
-variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Unsigned, Signed, Bytes, Call });
+variants!(CanonicalOperand { Declaration, Type, Application, Table; Local, Block, Representation, Unsigned, Signed, Bytes, Call });
 variants!(CallRequirement { Direct, Interface, RetainedBody, Native, Operation, Construction, Layout; Unknown });

@@ -10,7 +10,7 @@ mod type_exports;
 mod update_demands;
 mod worklist;
 
-use crate::tests::standard::capture;
+use crate::tests::standard::{self, capture};
 use crate::{
     bytecode::compact_emit,
     source::{
@@ -35,7 +35,6 @@ use kagari_mir::{
     program::{ProgramErrorKind, VerifiedMirProgram, verify_program},
     verify::{MirVerificationError, MirVerificationErrorKind},
 };
-use kagari_runtime::compact::Engine;
 use kagari_sema::{
     db::{ProjectView, SemanticDb},
     program::{CheckedProgram, ProgramCheckError},
@@ -213,7 +212,7 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
         [Ty::builtin(BuiltinType::I32)]
     );
     let cancel = CancellationToken::default();
-    let program = Engine::default()
+    let program = standard::engine(&cancel)
         .link(stripped(&mir, &cancel), &cancel)
         .unwrap();
     let integer = program.bind::<(), i32>("integer").unwrap();
@@ -594,7 +593,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
             .any(|f| !f.instance.arguments.is_empty())
     );
     let cancel = CancellationToken::default();
-    let program = Engine::default()
+    let program = standard::engine(&cancel)
         .link(stripped(&program, &cancel), &cancel)
         .unwrap();
     let result = program
@@ -1206,7 +1205,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     ));
 
     drop((checked, db));
-    let program = Engine::default().link(verified, &cancel).unwrap();
+    let program = standard::engine(&cancel).link(verified, &cancel).unwrap();
     let result = program
         .runtime(Default::default())
         .run_entry(&cancel)

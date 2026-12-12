@@ -1,4 +1,5 @@
 //! Complete normalized MIR instructions, not a digest or an edge-only summary.
+mod frame;
 mod instruction;
 mod operands;
 
@@ -62,43 +63,11 @@ pub(super) fn extract(
         classification,
         signature,
         captures,
-        format: FORMAT,
-        instructions: vec![],
+        initializer_code: None,
         actual_format: FORMAT,
         actual_instructions: vec![],
     };
-    let mut header = vec![CanonicalOperand::Block(function.entry.index() as u32)];
-    header.push(bytes(
-        &(
-            function
-                .params
-                .iter()
-                .map(|p| (p.ty, p.local))
-                .collect::<Vec<_>>(),
-            function.return_type,
-            function.locals.iter().map(|l| l.ty).collect::<Vec<_>>(),
-            function.temps.iter().map(|t| t.ty).collect::<Vec<_>>(),
-        ),
-        budget,
-    )?);
-    for map in [
-        &function.semantic.params,
-        &function.semantic.locals,
-        &function.semantic.registers,
-    ] {
-        header.push(CanonicalOperand::Unsigned(map.len() as u64));
-        for (index, ty) in map {
-            budget.visit()?;
-            header.extend([
-                CanonicalOperand::Local(*index as u32),
-                CanonicalOperand::Type(ty.clone()),
-            ]);
-        }
-    }
-    body.actual_instructions.push(CanonicalInstruction {
-        opcode: 0,
-        operands: header,
-    });
+    frame::encode(function, &mut body.actual_instructions, budget)?;
     for (block_index, block) in function.blocks.iter().enumerate() {
         budget.visit()?;
         let mut operands = vec![CanonicalOperand::Block(block_index as u32)];
@@ -210,7 +179,6 @@ pub(super) fn extract(
             operands,
         });
     }
-    body.instructions = body.actual_instructions.clone();
     Ok(body)
 }
 

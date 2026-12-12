@@ -4,6 +4,7 @@ use crate::native_import::{
 };
 use crate::updates::wire::shape::LeafShape;
 use crate::{
+    abi::representation::ValueType,
     call_contracts::{
         construction::evidence::ConstructionWitness,
         interface::InterfaceCallContract,
@@ -103,7 +104,7 @@ macro_rules! plain {
     )* };
 }
 
-plain!(u32, u64, i64, String, FunctionRef, UnknownReason);
+plain!(u32, u64, i64, String, FunctionRef, UnknownReason, ValueType);
 
 impl WireValue for Vec<u8> {
     type Record = Self;

@@ -4,7 +4,7 @@ use std::{marker::PhantomData, num::NonZeroU32};
 
 use crate::hir::{
     expr::{Condition, ops::BinaryOp},
-    ids::{BlockId, ExprId, FunctionId, PatternId, PlaceId, StmtId, TypeRefId},
+    ids::{BlockId, ExprId, FunctionId, PatternId, PlaceId, StaticId, StmtId, TypeRefId},
     writeability::Writeability,
 };
 
@@ -100,6 +100,7 @@ impl<T> LocalSlot<T> {
 
 pub(super) type LocalExprSlot = LocalSlot<ExprId>;
 pub(super) type LocalFunctionSlot = LocalSlot<FunctionId>;
+pub(super) type LocalStaticSlot = LocalSlot<StaticId>;
 type LocalPatternSlot = LocalSlot<PatternId>;
 type LocalTypeSlot = LocalSlot<TypeRefId>;
 type LocalBlockSlot = LocalSlot<BlockId>;
@@ -172,13 +173,15 @@ pub struct StmtView {
 // Keep the stored and public statement forms in sync; only the links differ.
 macro_rules! statement_kind {
     ($(#[$meta:meta])* $vis:vis enum $name:ident {
-        $function:ty, $pattern:ty, $ty:ty, $expr:ty, $block:ty, $place:ty, $condition:ty
+        $function:ty, $static_id:ty, $pattern:ty, $ty:ty, $expr:ty, $block:ty, $place:ty, $condition:ty
     }) => {
         $(#[$meta])*
         #[derive(Debug, Clone)]
         $vis enum $name {
             /// `fn inner() {}` links a separately owned callable; it executes no statement.
             Function($function),
+            /// `static var n: i32 = 0;` links an independent lazy initializer.
+            Static($static_id),
             /// A `val` or `var` local binding, such as `val y = x + 1;`.
             Binding {
                 /// Pattern containing the declaration's local binding identities.
@@ -272,13 +275,13 @@ statement_kind! {
 /// value-position loop uses ExprKind::Loop. Lowering records syntax; checking
 /// validates writes, conditions, iteration and loop-control scope. Function
 /// statements link separately checked bodies and emit no runtime instruction.
-pub enum StmtKind { FunctionId, PatternId, TypeRefId, ExprId, BlockId, PlaceId, Condition }
+pub enum StmtKind { FunctionId, StaticId, PatternId, TypeRefId, ExprId, BlockId, PlaceId, Condition }
 }
 
 statement_kind! {
     #[derive(Copy)]
     pub(super) enum StoredStmtKind {
-        LocalFunctionSlot, LocalPatternSlot, LocalTypeSlot, LocalExprSlot,
+        LocalFunctionSlot, LocalStaticSlot, LocalPatternSlot, LocalTypeSlot, LocalExprSlot,
         LocalBlockSlot, LocalPlaceSlot, StoredCondition
     }
 }
@@ -297,6 +300,7 @@ impl StoredStmtKind {
         &self,
         id: StmtId,
         function: impl FnOnce(LocalFunctionSlot) -> FunctionId,
+        static_id: impl FnOnce(LocalStaticSlot) -> StaticId,
     ) -> StmtView {
         let (arena, owner) = (id.arena(), id.owner());
         let expr = |slot: LocalExprSlot| ExprId::new(arena, owner, slot.index());
@@ -304,6 +308,7 @@ impl StoredStmtKind {
         let block = |slot: LocalBlockSlot| BlockId::new(arena, owner, slot.index());
         let kind = match *self {
             Self::Function(slot) => StmtKind::Function(function(slot)),
+            Self::Static(slot) => StmtKind::Static(static_id(slot)),
             Self::Binding {
                 pattern,
                 writeability,

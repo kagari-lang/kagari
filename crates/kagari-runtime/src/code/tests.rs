@@ -33,10 +33,7 @@ use kagari_exec::{
     },
     exports::ExportNamespace,
     ids::FunctionRef,
-    updates::{
-        BodyClassification, BodyRecord, BodyRequirement, CanonicalInstruction, SourceRecord,
-        UpdateEvidence,
-    },
+    updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -133,11 +130,7 @@ pub(crate) fn add_body(program: &mut CompactProgram, name: &str, result: Ty) -> 
         classification: BodyClassification::Named(declaration.clone()),
         signature,
         captures: Vec::new(),
-        format: 19,
-        instructions: vec![CanonicalInstruction {
-            opcode: 91,
-            operands: Vec::new(),
-        }],
+        initializer_code: None,
         actual_format: 0,
         actual_instructions: Vec::new(),
     });

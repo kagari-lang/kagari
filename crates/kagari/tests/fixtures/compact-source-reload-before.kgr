@@ -1,7 +1,23 @@
-fn retained<T>(value: T) -> i32 {
-    1
+trait Read {
+    fn read(self) -> i32;
+}
+
+struct Initial {}
+
+impl Read for Initial {
+    fn read(self) -> i32 {
+        1
+    }
+}
+
+fn initial() -> Read {
+    Initial {}
+}
+
+fn retained<T>(value: T) -> Read {
+    initial()
 }
 
 pub async fn work() -> i32 {
-    10 + retained(7i32)
+    10 + retained(7i32).read()
 }

@@ -16,6 +16,8 @@ static val wrong: i32 = true;
 static val invalid_annotation: Outer<Erased<f32>> = 1;
 
 fn neighbor() -> i32 {
+    static val start: i32 = 1;
+    static val following: i32 = start;
     missing
 }
 

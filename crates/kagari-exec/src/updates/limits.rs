@@ -35,6 +35,8 @@ impl Default for Limits {
 pub enum UpdateError {
     Cancelled,
     LimitExceeded,
+    /// The remaining record allowance cannot represent this complete MIR frame.
+    FrameRecordLimit,
     InvalidEvidence,
     Identity(DefinitionReferenceError),
     MissingBody(ConcreteFunctionIdentity),
@@ -50,7 +52,12 @@ pub enum UpdateError {
 
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "update evidence: {self:?}")
+        match self {
+            Self::FrameRecordLimit => {
+                f.write_str("MIR frame exceeds the remaining update record budget")
+            }
+            _ => write!(f, "update evidence: {self:?}"),
+        }
     }
 }
 

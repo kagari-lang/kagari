@@ -238,8 +238,7 @@ fn fixture(cancel: &CancellationToken) -> (CompactProgram, SourcePackage) {
             classification,
             signature,
             captures: vec![],
-            format: 1,
-            instructions: vec![],
+            initializer_code: None,
             actual_format: 0,
             actual_instructions: vec![],
         });

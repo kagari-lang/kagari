@@ -33,8 +33,8 @@ use crate::hir::{
     },
     place::{LoweredPlace, Place, PlaceKind, PlaceView},
     stmt::{
-        BlockData, BlockView, IdRange, LocalExprSlot, LocalFunctionSlot, LocalSlot, LocalStmtSlot,
-        StmtKind, StoredCondition, StoredStmtKind,
+        BlockData, BlockView, IdRange, LocalExprSlot, LocalFunctionSlot, LocalSlot,
+        LocalStaticSlot, LocalStmtSlot, StmtKind, StoredCondition, StoredStmtKind,
     },
     ty::{LoweredType, TypeSlot},
 };
@@ -224,6 +224,14 @@ impl BodyBuilder {
         )
     }
 
+    pub(super) fn alloc_local_static_stmt(&mut self, span: Span, slot: LocalStaticSlot) -> StmtId {
+        StmtId::new(
+            self.arena,
+            self.owner,
+            self.stmts.push(StoredStmtKind::Static(slot), span),
+        )
+    }
+
     pub(crate) fn alloc_local(&mut self, span: Span, name: String) -> LocalId {
         let name = self.names.intern(name);
         LocalId::new(self.arena, self.owner, self.locals.push(name, span))
@@ -257,7 +265,9 @@ impl BodyBuilder {
         }
 
         match kind {
-            StmtKind::Function(_) => unreachable!("local functions require a parent link"),
+            StmtKind::Function(_) | StmtKind::Static(_) => {
+                unreachable!("local declarations require a parent link")
+            }
             StmtKind::Binding {
                 pattern,
                 writeability,

@@ -282,7 +282,8 @@ pub struct CheckedStmt {
 
 #[derive(Debug, Clone)]
 pub enum CheckedStmtKind {
-    Function,
+    /// Nested functions and persistent declarations have independent bodies.
+    Declaration,
     Binding {
         pattern: PatternId,
         initializer: ExprId,

@@ -153,8 +153,8 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
     missing.update_evidence = empty();
     assert!(verify_program(missing, &Default::default()).is_err());
 
-    // The preserved stream can differ from current MIR after optimization, but
-    // cannot introduce a stale declaration with the same module, kind and name.
+    // Preserved source references must still pass identity validation even
+    // when no emitted instruction mentions the stale declaration.
     let mut stale = program.clone();
     let declaration = &program.modules[0].functions[0].instance.declaration;
     let old = declaration
@@ -162,14 +162,29 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
         .unwrap()
         .child(DefinitionKind::Function, declaration.name().unwrap(), 1)
         .unwrap();
-    stale.update_evidence.bodies[0].instructions[0]
-        .operands
+    stale.update_evidence.sources[0]
+        .inputs
         .push(CanonicalOperand::Declaration(old));
     assert!(matches!(
         verify_program(stale, &Default::default()).unwrap_err().kind,
         ProgramErrorKind::Updates(UpdateError::Identity(
             DefinitionReferenceError::InvalidContract
         ))
+    ));
+
+    let mut stale_frame = program.clone();
+    let frame = &mut stale_frame.update_evidence.bodies[0].actual_instructions;
+    let representation = frame
+        .iter_mut()
+        .flat_map(|record| &mut record.operands)
+        .find(|operand| matches!(operand, CanonicalOperand::Representation(ValueType::I32)))
+        .unwrap();
+    *representation = CanonicalOperand::Representation(ValueType::F32);
+    assert!(matches!(
+        verify_program(stale_frame, &Default::default())
+            .unwrap_err()
+            .kind,
+        ProgramErrorKind::Updates(UpdateError::InvalidEvidence)
     ));
 
     let mut changed = program.clone();
@@ -187,10 +202,7 @@ fn update_evidence_mir_is_mandatory_and_checks_the_complete_body() {
     )
     .unwrap();
     verify_program(changed.clone(), &Default::default()).unwrap();
-    assert_eq!(
-        program.update_evidence.bodies[0].instructions,
-        changed.update_evidence.bodies[0].instructions
-    );
+    assert!(changed.update_evidence.bodies[0].initializer_code.is_none());
     assert_ne!(
         program.update_evidence.bodies[0].actual_instructions,
         changed.update_evidence.bodies[0].actual_instructions
@@ -851,11 +863,37 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
 fn update_evidence_mir_bounds_inventory_before_scoped_references() {
     let cancel = CancellationToken::default();
     let mut program = fixture();
+    let modules = [&program.modules[0]];
+    let extraction = Context::new(
+        &modules,
+        &cancel,
+        &mut Budget::new(Limits::default(), &cancel).unwrap(),
+    )
+    .unwrap();
+    let mut short = Budget::new(
+        Limits {
+            records: 2,
+            ..Limits::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(
+        canonical::extract(
+            &extraction,
+            modules[0],
+            &modules[0].functions[0],
+            program.update_evidence.bodies[0].classification.clone(),
+            None,
+            &mut short,
+        ),
+        Err(UpdateError::FrameRecordLimit)
+    );
     let missing = DefinitionId::root(program.root.clone())
         .unwrap()
         .child(DefinitionKind::Function, "missing", 0)
         .unwrap();
-    program.update_evidence.bodies[0].instructions[0]
+    program.update_evidence.bodies[0].actual_instructions[0]
         .operands
         .push(CanonicalOperand::Declaration(missing));
 

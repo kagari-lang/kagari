@@ -198,6 +198,7 @@ fn range_refuses_malformed_source_even_outside_the_selection() {
     "#[tag] pub(crate) static val cache: Vec<i32> = make(); // retained\n"
 )]
 #[case::parent_visible_static_in_module("mod state { pub(super) static var count: i32 = 0; }")]
+#[case::local_static("fn f(){static var count:i32=0;count+=1;}")]
 fn static_visibility_is_idempotent(#[case] input: &str) {
     let once = formatted(input, 40);
     assert_eq!(formatted(&once, 40), once);
@@ -206,7 +207,7 @@ fn static_visibility_is_idempotent(#[case] input: &str) {
 #[rstest]
 #[case::missing_type("static val count = 0;")]
 #[case::missing_initializer("static var count: i32;")]
-#[case::local_static("fn f() { static val count: i32 = 0; }")]
+#[case::public_local_static("fn f() { pub static val count: i32 = 0; }")]
 #[case::impl_static("impl S { static var count: i32 = 0; }")]
 fn static_invalid_declarations_are_not_formatted(#[case] input: &str) {
     assert!(

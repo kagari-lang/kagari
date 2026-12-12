@@ -299,8 +299,8 @@ impl Declarations {
             let range = match binding.resolved {
                 ResolvedName::Param(id) => lowered.module.parameter_site(id).name_or_full(),
                 ResolvedName::Local(id) => lowered.module.nodes.local_span(id),
-                ResolvedName::Function(_) => continue,
-                _ => unreachable!("directory binds parameters, locals and local functions"),
+                ResolvedName::Function(_) | ResolvedName::Static(_) => continue,
+                _ => unreachable!("directory binds parameters, locals and named declarations"),
             };
             records.insert(
                 binding.resolved.clone(),

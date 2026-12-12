@@ -121,6 +121,12 @@ static val RESULT: i32 = {
     callback(value)
 };
 static val EDITING: i32 = { val packet = Packet { value: SEED }; packet. };
+fn read_local(arg: i32) -> i32 {
+    static val seed: i32 = SEED;
+    static var total: i32 = seed;
+    total += arg;
+    total
+}
 "#;
     let mut sources = SourceDatabase::default();
     let root = insert(&mut sources, "tooling", text);
@@ -128,6 +134,22 @@ static val EDITING: i32 = { val packet = Packet { value: SEED }; packet. };
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     let file = snapshot.module(root).unwrap();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
+    let initializer = text.find("= seed;").unwrap() + 2;
+    let bindings = queries.visible_bindings(initializer);
+    assert!(!bindings.iter().any(|item| item.declaration.name == "arg"));
+    let seed = bindings
+        .iter()
+        .find(|item| item.declaration.name == "seed")
+        .unwrap();
+    assert_eq!(seed.ty, Ty::builtin(BuiltinType::I32));
+    assert_eq!(queries.definition_at(initializer), Some(&seed.declaration));
+    assert!(
+        queries
+            .visible_bindings(text.find("total +=").unwrap())
+            .iter()
+            .any(|item| item.declaration.name == "arg")
+    );
     let outer = FileQueries::new(file, &Default::default())
         .unwrap()
         .definition_at(text.find("value + 1").unwrap())

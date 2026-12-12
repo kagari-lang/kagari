@@ -13,7 +13,7 @@ use kagari_exec::{
     exec_types::{PublicItem, proofs::ProofCatalog, verify::private_types},
     ids::FunctionRef,
     layout::{self, EnumLayout, StructLayout},
-    statics::StaticDescriptor,
+    statics::{StaticDescriptor, validate_access},
 };
 use kagari_types::{
     ty::{Ty, substitution::TypeSubstitution},
@@ -80,6 +80,8 @@ impl<'a> Storage<'a> {
         }
         for module in &program.modules {
             check(cancel)?;
+            validate_access(&module.identity, &module.contract, &module.statics, cancel)
+                .map_err(reference_error)?;
             let mut seen = HashSet::new();
             let mut public = HashMap::new();
             for item in &module.contract.public_items {
@@ -101,7 +103,6 @@ impl<'a> Storage<'a> {
                 let supplier = graph.owner(&contract.supplier)?;
                 require(
                     seen.insert(&contract.declaration)
-                        && contract.accessible_from(&module.identity)
                         && owned.get(&contract.declaration) == Some(&slot)
                         && if local {
                             public.contains_key(&contract.declaration)

@@ -472,7 +472,9 @@ impl Checker<'_, '_> {
                 require(
                     field.host_policy.is_some_and(|policy| policy.readable)
                         && (!write_field || field.mutable)
-                        && field.visibility.allows(id.owner().module(), self.accessor),
+                        && field
+                            .visibility
+                            .allows(id.owner().module(), self.accessor.module()),
                     "host field access",
                 )?;
                 let (local, ty) = layout.local(SlotBank::Ref, receiver)?;
@@ -689,6 +691,10 @@ impl Checker<'_, '_> {
             .statics
             .get(index as usize)
             .ok_or(VerifyError::InvalidProduct("static descriptor index"))?;
+        require(
+            slot.contract.permits_body(self.accessor),
+            "function-local static access",
+        )?;
         let bank = if matches!(opcode, Opcode::LoadStaticRef | Opcode::StoreStaticRef) {
             SlotBank::Ref
         } else {

@@ -2,7 +2,7 @@
 
 use crate::{
     hir::{
-        ids::{BlockId, PlaceId, StmtId},
+        ids::{BlockId, BodyOwner, HirOwner, PlaceId, StmtId},
         item::function::FunctionKind,
         pattern::LoweredPattern,
         place::LoweredPlace,
@@ -52,6 +52,14 @@ impl Lowerer {
                 let block = self.current_block.expect("statement block");
                 let id = self.lower_function(function, FunctionKind::Local { block });
                 return self.alloc_local_function_stmt(block, syntax_span(stmt), id);
+            }
+            StmtView::StaticDef(definition) => {
+                let block = self.current_block.expect("statement block");
+                let HirOwner::Body(BodyOwner::Function(owner)) = block.owner() else {
+                    unreachable!("parser restricts local statics to named bodies")
+                };
+                let id = self.lower_static(definition, Some(owner));
+                return self.alloc_local_static_stmt(block, syntax_span(stmt), id);
             }
             StmtView::BindingStmt(stmt) => StmtKind::Binding {
                 pattern: stmt

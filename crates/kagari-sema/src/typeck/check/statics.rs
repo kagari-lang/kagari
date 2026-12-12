@@ -34,9 +34,25 @@ pub(super) fn signatures(
     cancel: &CancellationToken,
 ) -> HashMap<StaticId, Ty> {
     let mut result = HashMap::default();
+    let mut local_names = HashSet::default();
     for item in &lowered.module.headers.statics {
         if cancel.check().is_err() {
             break;
+        }
+        if let Some(owner) = item.owner
+            && !local_names.insert((owner, item.name.as_str()))
+        {
+            diagnostics.push(
+                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                    name: item.name.clone(),
+                })
+                .with_span(
+                    lowered
+                        .module
+                        .item_site(Item::Static(item.id))
+                        .name_or_full(),
+                ),
+            );
         }
         let ty = if let Some(annotation) = item.ty {
             let ty = resolve_type(&lowered.module, annotation, declarations, table, cancel);

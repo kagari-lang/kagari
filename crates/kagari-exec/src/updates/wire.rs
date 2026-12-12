@@ -6,64 +6,65 @@ use crate::native_import::callables::NativeCallableApplication;
 pub(super) mod shape;
 mod values;
 use crate::{
+    abi::representation::ValueType,
     call_contracts::{
         construction::evidence::ConstructionWitness, interface::InterfaceCallContract,
     },
-    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
+    exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, identity::wire_error},
     ids::FunctionRef,
     native_import::NativeImport,
     source::manifest::SourceManifest,
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, CurrentTarget, DemandEnvelope, NativeWitness, SourceRecord, SourceToken,
-        StaticInitializer, UnknownReason, UpdateEvidence,
+        CanonicalOperand, CurrentTarget, DemandEnvelope, InitializerCode, NativeWitness,
+        SourceRecord, SourceToken, StaticInitializer, UnknownReason, UpdateEvidence,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
     },
 };
-use bincode::{DefaultOptions, Options};
 use kagari_base::identity::{
     ModuleIdentity,
     definition::DefinitionId,
-    wire::{DefinitionDecoding, DefinitionEncoding},
+    references::{DefinitionReferenceError, DefinitionReferences},
+    wire::{DefinitionDecoding, DefinitionEncoding, PortableDefinitionTable},
 };
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
-fn canonical_key<T: WireValue>(
-    value: &T,
-    encoding: &DefinitionEncoding,
+/// Use the same bounded definition table for accounting at every admission
+/// boundary. A batch shares one table regardless of duplicated call sites.
+pub(super) fn accounting_encoding<'a, T: DefinitionReferences + 'a>(
+    values: impl IntoIterator<Item = &'a T>,
     budget: &mut Budget<'_>,
-) -> Result<Vec<u8>, UpdateError> {
-    let record = value.encode_value(encoding, budget)?;
-    DefaultOptions::new()
-        .with_fixint_encoding()
-        .with_little_endian()
-        .serialize(&record)
-        .map_err(|_| UpdateError::InvalidEvidence)
+) -> Result<DefinitionEncoding, UpdateError> {
+    let mut references = HashSet::new();
+    let cancel = budget.cancel;
+    for value in values {
+        value.visit_definition_ids(
+            &mut |id| {
+                budget.visit().map_err(|error| match error {
+                    UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
+                    UpdateError::LimitExceeded => DefinitionReferenceError::LimitExceeded,
+                    _ => DefinitionReferenceError::InvalidContract,
+                })?;
+                references.insert(id.clone());
+                Ok(())
+            },
+            cancel,
+        )?;
+    }
+    Ok(PortableDefinitionTable::encode(&references).map_err(wire_error)?)
 }
 
-pub(crate) fn body_key(
-    value: &BodyRequirement,
-    encoding: &DefinitionEncoding,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<u8>, UpdateError> {
-    canonical_key(value, encoding, budget)
-}
-
-pub(crate) fn call_key(
+/// Charge exactly the wire record shape and size. Membership and equality use
+/// checked semantic values, so no serialized byte key is materialized.
+pub(super) fn account_call(
     value: &CallRequirement,
     encoding: &DefinitionEncoding,
     budget: &mut Budget<'_>,
-) -> Result<Vec<u8>, UpdateError> {
-    canonical_key(value, encoding, budget)
-}
-
-pub(crate) fn application_key(
-    value: &ConcreteFunctionIdentity,
-    encoding: &DefinitionEncoding,
-    budget: &mut Budget<'_>,
-) -> Result<Vec<u8>, UpdateError> {
-    canonical_key(value, encoding, budget)
+) -> Result<(), UpdateError> {
+    value.encode_value(encoding, budget)?;
+    Ok(())
 }
 
 pub(super) fn account_construction_request(
@@ -144,10 +145,6 @@ record!(UpdateEvidence => UpdateEvidenceRecord {
     selections: Vec<CallRequirement>,
 });
 record!(DemandEnvelope => DemandEnvelopeRecord {
-    #[serde(deserialize_with = "crate::decode_limits::functions", serialize_with = "crate::decode_limits::write_functions")]
-    applications: Vec<ConcreteFunctionIdentity> => MAX_APPLICATIONS,
-    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
-    bodies: Vec<BodyRequirement>,
     #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     requirements: Vec<CallRequirement>,
 });
@@ -156,8 +153,8 @@ record!(SourceRecord => SourceRecordWire {
 
     #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
     tokens: Vec<SourceToken>,
-    #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
-    inputs: Vec<CanonicalOperand> => MAX_NESTED,
+    #[serde(deserialize_with = "crate::decode_limits::table", serialize_with = "crate::decode_limits::write_table")]
+    inputs: Vec<CanonicalOperand>,
     #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     calls: Vec<CallRequirement> => MAX_NESTED,
     #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
@@ -171,12 +168,15 @@ record!(BodyRecord => BodyRecordWire {
     signature: Signature,
     #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
     captures: Vec<Ty> => MAX_NESTED,
-    format: u32,
-    #[serde(deserialize_with = "crate::decode_limits::instructions", serialize_with = "crate::decode_limits::write_instructions")]
-    instructions: Vec<CanonicalInstruction>,
+    initializer_code: Option<InitializerCode>,
     actual_format: u32,
     #[serde(deserialize_with = "crate::decode_limits::instructions", serialize_with = "crate::decode_limits::write_instructions")]
     actual_instructions: Vec<CanonicalInstruction>,
+});
+record!(InitializerCode => InitializerCodeWire {
+    format: u32,
+    #[serde(deserialize_with = "crate::decode_limits::instructions", serialize_with = "crate::decode_limits::write_instructions")]
+    instructions: Vec<CanonicalInstruction>,
 });
 record!(BodyRequirement => BodyRequirementWire {
     origin: ConcreteFunctionIdentity,
@@ -202,7 +202,7 @@ variants!(BodyClassification => BodyClassificationWire {
     IntrinsicAdapter: ConcreteFunctionIdentity,
 });
 variants!(CanonicalOperand => CanonicalOperandWire {
-    Local: u32, Block: u32, Unsigned: u64, Signed: i64,
+    Local: u32, Block: u32, Representation: ValueType, Unsigned: u64, Signed: i64,
         #[serde(deserialize_with = "crate::decode_limits::nested", serialize_with = "crate::decode_limits::write_nested")]
         Bytes: Vec<u8>,
     Declaration: DefinitionId, Type: Ty, Application: ConcreteFunctionIdentity, Call: u32, Table: InterfaceTableApplication,

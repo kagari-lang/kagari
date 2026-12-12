@@ -4,7 +4,7 @@ use crate::source::{
     program::{SourceProgramError, lower_program_with_demands},
     work_metrics,
 };
-use crate::tests::common::compilation;
+use crate::tests::{common::compilation, standard};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     exec_types::named::{
@@ -123,8 +123,7 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
         .iter()
         .zip(&bytecode.program().update_evidence.bodies)
     {
-        assert_eq!(before.format, after.format);
-        assert_eq!(before.instructions, after.instructions);
+        assert_eq!(before.initializer_code, after.initializer_code);
         assert_eq!(before.classification, after.classification);
     }
     let limited = MirLoweringOptions {
@@ -170,6 +169,35 @@ fn retained_cross_module_calls_compile_after_source_use_disappears() {
 }
 
 #[test]
+fn large_frames_keep_static_recipes_and_execute_after_stripped_roundtrip() {
+    // A frame can exceed both the opaque-byte and operand-list bounds while
+    // every individual instruction stays small. Exercise the preserved recipe
+    // and a replaceable body through the same source-free installation.
+    let source = format!(
+        "static val SEED: i32 = {{ {} 42 }};
+         fn run(n: i32) -> i32 {{ var s = n; {} s }}
+         pub fn result() -> i32 {{ run(SEED) }}",
+        "1 + 2;".repeat(700),
+        "s = s + 1;".repeat(700),
+    );
+    let mut sources = SourceDatabase::default();
+    let root = insert(&mut sources, "root", &source);
+    let program = lower_program_with_demands(
+        &compilation(&checked(&sources, root)),
+        &MirLoweringOptions::default(),
+        None,
+    )
+    .unwrap();
+    let cancel = CancellationToken::default();
+    let installed = standard::engine(&cancel)
+        .link(stripped(&program, &cancel), &cancel)
+        .unwrap();
+    let result = installed.bind::<(), i32>("result").unwrap();
+    let mut actor = installed.runtime(Default::default());
+    assert_eq!(actor.call(result, (), &cancel).unwrap(), 742);
+}
+
+#[test]
 fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
     let mut sources = SourceDatabase::default();
     let root = insert(
@@ -199,7 +227,14 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
                 .is_some_and(|name| name == "folded")
         })
         .unwrap();
-    assert_ne!(body.instructions, body.actual_instructions);
+    assert!(body.initializer_code.is_none());
+    let recipe = program
+        .update_evidence()
+        .bodies
+        .iter()
+        .find(|record| record.requirement.origin.declaration.name() == Some("N"))
+        .unwrap();
+    assert!(recipe.initializer_code.is_some());
     let initializer = program
         .update_evidence()
         .sources
@@ -220,8 +255,15 @@ fn publication_keeps_preoptimization_tokens_and_executable_recipe() {
         .iter()
         .find(|candidate| candidate.requirement.origin == body.requirement.origin)
         .unwrap();
-    assert_eq!(projected.instructions, body.instructions);
-    assert_eq!(projected.format, body.format);
+    assert!(projected.initializer_code.is_none());
+    let compact_recipe = bytecode
+        .program()
+        .update_evidence
+        .bodies
+        .iter()
+        .find(|record| record.requirement.origin == recipe.requirement.origin)
+        .unwrap();
+    assert_eq!(compact_recipe.initializer_code, recipe.initializer_code);
     assert_ne!(projected.actual_format, body.actual_format);
     let classifications = bytecode
         .program()

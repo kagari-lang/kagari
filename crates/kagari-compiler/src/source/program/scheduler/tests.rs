@@ -86,12 +86,12 @@ fn removed_iterator_reductions_retain_native_witnesses_in_the_original_importer(
     )
     .unwrap();
     let required = retained
-        .bodies
+        .requirements
         .iter()
-        .filter(|body| body.origin.module().path_eq(&["first"]))
-        .flat_map(|body| &body.calls)
         .filter_map(|edge| match edge {
-            CallRequirement::Native(witness) => Some(witness.as_ref()),
+            CallRequirement::Native(witness) if witness.importer.path_eq(&["first"]) => {
+                Some(witness.as_ref())
+            }
             _ => None,
         })
         .collect::<Vec<_>>();

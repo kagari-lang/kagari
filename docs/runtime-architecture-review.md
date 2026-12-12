@@ -1,5 +1,9 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> [Shared program publication](architecture/runtime/reload.md) supersedes the
+> two-generation sketch. The evidence model now separates frame records and
+> persistent recipes from concrete coverage. See [§7.1](#71-new-findings).
+>
 > [§7.5](#75-never-and-normal-completion-in-mir) follows the cold-loop regression
 > through MIR and records the original compilation and Native linking failures.
 > [IP17](interpreter-performance-plan.md#ip17-normal-completion-in-concrete-mir)
@@ -453,7 +457,7 @@ fall into clear cost tiers:
 | Always-boxed `Option`/`Result` + eager 128-frame `Err` trace | **Extreme** (7×–19.5× Lua) | Medium | **Redesign:** make `Err` trace capture opt-in/trap-only; unbox `Option`/`Result` via multi-value/register returns in MIR + calling convention. |
 | 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` when enabled (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
 | Per-call/loop `poll_pending()` (`CancellationToken` + non-alloc GC check + `Opcode::Poll`) | **High** (3 polls per call: `CallDirect`, entry `Opcode::Poll`, `Return*`, plus every loop back-edge; touches both `Arc<Cancellation>` and `GcHeap`; C-ABI FFI in current JIT) | Moderate | **Decided — Allocation-only GC checks + `#[cfg(feature = "cancellation")]`:** (1) Since each actor heap is single-threaded, remove `heap.collection_due_for(0)` from all non-allocating paths and check GC **only at heap allocation sites**; (2) retire `Opcode::Poll` and `Return*` polling; (3) gate execution-time `CancellationToken` polling behind an opt-in Cargo `#[cfg(feature = "cancellation")]` feature so normal trusted scripts pay **zero** cancellation instructions on loops/calls, while sandbox/timeout hosts and `kagari-web` opt in (checking only loop back-edges and calls via a standalone flag, never mixed with GC checks). |
-| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | **Re-evaluate scope:** remove unneeded instance-generation tracking; evaluate [simplified hot reload](simplified-hot-reload-design.md) only with the data/code lifetime, actor-retirement and ABI constraints in §6.2. |
+| Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | [Cumulative concrete coverage](simplified-hot-reload-design.md#concrete-obligations). Preserve allocation generation for bound fields, exact code leases and the actor-retirement and ABI constraints in §6.2. |
 
 The table describes the reviewed baseline, not the current implementation.
 [IP14](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
@@ -550,7 +554,8 @@ reload. The existing transfer-slicing removal decision remains intact.
 3. **Step 3 — Tighten GC & object layouts**
    - Replace hardware division in `PageHeader::slot_bit` with power-of-2 shifts
      or reciprocal multiplication; reuse a persistent `gray` buffer; pack
-     scalar arrays/structs (`1/2/4/8 B`); remove `StructureOrigins` `HashMap`.
+     scalar arrays/structs (`1/2/4/8 B`). Preserve the [allocation generation contract](simplified-hot-reload-design.md#keep-the-observable-boundaries)
+     if changing the representation of `StructureOrigins`.
    - Evaluate adding a small bump-pointer young generation (or Immix-style
      bump-in-line nursery) with a lightweight card-table barrier so short-lived
      allocations become 2-instruction bumps and stop triggering full-heap STW
@@ -875,7 +880,7 @@ and removing transfer slicing does not itself enable scheduled JIT execution.
 
 This pass independently read the execution, heap, Native, backend and compiler
 paths before comparing §1–§5 and
-[simplified-hot-reload-design.md](simplified-hot-reload-design.md). Its priority is
+the earlier reload sketch, now replaced by the [publication architecture](simplified-hot-reload-design.md). Its priority is
 a small, fast, understandable core; changing existing language or embedding
 semantics is an option, but must be distinguished from an equivalent optimization.
 
@@ -1095,8 +1100,8 @@ has six native wins and 41 slower workloads: 17 below 2×, 23 at 2–5× and one
 script frames, not the absence of Rust helpers, providers or GC. The original
 measurement explicitly does not isolate their costs.
 
-The simplified design's [~42 ms attribution](simplified-hot-reload-design.md#1-motivation--design-goal)
-likewise overstates canonical re-encoding. The
+The earlier reload sketch attributed ~42 ms to canonical re-encoding.
+That attribution overstated the cost. The
 [recorded breakdown](compact-performance-review.md#6-windows-follow-up-instruction-counts-samples-and-cold-startup)
 measures ~42.29 ms bundled installation, with a separate embedded-image probe of
 ~7.05 ms decode, ~27.77 ms verification and ~5.85 ms re-encode. These are historical
@@ -1170,8 +1175,8 @@ across actor moves, reentry and pooled Scratch reuse.
 
 #### Two generations need a retirement protocol, not a relative role bit
 
-The [two-generation proposal](simplified-hot-reload-design.md#5-lifecycle-of-live-state-closures-async-tasks--two-generation-bound)
-omits N1's Cold recipes, lagging actors and escaped literal data from its owner
+The earlier two-generation proposal, superseded by [lease-based retirement](simplified-hot-reload-design.md#retirement),
+omitted N1's Cold recipes, lagging actors and escaped literal data from its owner
 model. A publisher does not own every actor heap mutably; “one GC” cannot
 synchronously prove all old owners absent without an actor acknowledgement policy.
 
@@ -1412,7 +1417,7 @@ GC, wrong-owner and conflicting-borrow witnesses as described in §6.2.
 ## 7. Fourth pass after IP16
 
 **Scope: `0ec9a0e3d`, 2026-12-12.** Source-first review, then comparison with
-§§1–6 and the [reload proposal](simplified-hot-reload-design.md). A recurring
+§§1–6 and the earlier reload proposal (see the [revised design](simplified-hot-reload-design.md)). A recurring
 problem is that the cost of a local operation depends on unrelated state: a
 cold error path changes a hot loop, a wide constructor changes every small one,
 and a temporary buffer can repeatedly trigger a whole-heap collection. P0/P1/P2
@@ -1433,36 +1438,22 @@ No new JIT/AOT timings, GC counters or full CI run.
 
 ### 7.1 New findings
 
-#### P0 — A reload operand limits ordinary function size before optimization
+#### Resolved — A reload operand limited ordinary function size
 
-**Reproduced.** In `fn run(n: i32) -> i32 { var s = n; ...; s }` called by
-`main` with 42, generate N copies of `s = s + 1;`, or N consecutive
-`if s < k { s = s + 1; } else { s = s - 1; }` with `k = 0..N` exclusive.
-Both first failures report `KG_COMPILE_IR_LOWERING` with `capture preoptimization
-evidence: update evidence: LimitExceeded`, without requesting a reload.
-
-| Input | Last success / first failure | Successful pre-optimization header samples (N: temps, bytes) |
-| --- | ---: | --- |
-| Additions | 337 / 338 | 336: 1,010, 4,084; 337: 1,013, 4,096 |
-| Conditional diamonds | 84 / 85 | 83: 998, 4,036; 84: 1,010, 4,084 |
-
-[Candidate construction](../crates/kagari-compiler/src/source/program/candidate.rs#L52-L91)
-requests [update evidence](../crates/kagari-mir/src/program/updates.rs#L69-L129)
-**before** the initial MIR analysis discussed in N3. The [canonical header](../crates/kagari-mir/src/program/updates/canonical.rs#L70-L101)
-serializes parameters, return type, locals and all temp representations into one
-`Bytes` operand. [Inventory admission](../crates/kagari-exec/src/updates/admission.rs#L164-L180)
-visits and encodes it. Both [reference traversal](../crates/kagari-exec/src/updates/references.rs#L238-L257)
-and [wire charging](../crates/kagari-exec/src/updates/wire/values.rs#L130-L137)
-apply the [4,096 nested limit](../crates/kagari-exec/src/updates/limits.rs#L10-L13)
-to the **individual byte string**, independently of the 64 MiB total budget.
-
-Successful KBC header bytes match `44 + 4 × temps` for these inputs. Extrapolating
-one more statement gives 4,108 and 4,132 bytes respectively. This strongly
-implicates the per-operand limit; the exact rejecting check was not trapped in a
-debugger. These are not language-wide statement limits. Separate function-sized
-data from small nested operands while bounding total bytes, records and work.
-Name the exhausted resource. Longer term, decide which publication invariants
-actually require instruction listings rather than increasing every limit.
+At `790e55fbb`, 338 additions or 85 consecutive conditional diamonds in
+one function could exceed the 4,096-byte nested operand limit before any
+reload. The old MIR header packed a whole frame into one byte string.
+[Ordered frame records](../crates/kagari-mir/src/program/updates/canonical/frame.rs)
+now separate the entry and return contract, parameters, locals and temporaries.
+They preserve checked types, positions, carriers and representations under
+the aggregate admission budgets. The nested operand bound remains in force.
+The [source-free regression](../crates/kagari-compiler/src/tests/source_programs/update_demands.rs)
+includes a large initializer and a replaceable function in one installation.
+The original 338-addition and 85-diamond inputs now compile and run with
+results 380 and 83 for input 42. A stripped program with 700 arithmetic
+expressions in a static initializer and 700 additions in the callee returns
+742. These probes exercise the former limits without establishing a new
+general statement limit.
 
 #### P0 — A cold Never call disables slot reuse and fusion for the whole body
 
@@ -1698,8 +1689,8 @@ and reborrowing after allocation. Returning the same object is a separate decisi
   uses [origin binary search](../crates/kagari-runtime/src/code.rs#L1302-L1307)
   to distinguish starts from repeated records. Replace that proof only with an
   equally precise executable identity; preserve the terminal PC for arbitration.
-- **Publication is not adoption.** The [proposal](simplified-hot-reload-design.md#32-atomic-publication-boundary-preserved)
-  must distinguish [shared publication](../crates/kagari-runtime/src/vm/publication.rs#L108-L148)
+- **Publication is not adoption.** The [publication protocol](simplified-hot-reload-design.md#publication-and-adoption)
+  distinguishes [shared publication](../crates/kagari-runtime/src/vm/publication.rs#L108-L148)
   from [actor adoption](../crates/kagari-runtime/src/vm.rs#L470-L478). A publisher
   can advance while another actor executes its snapshot. Bind native entry tables
   to immutable actor-selected images, not a global table patched mid-execution.
@@ -1735,18 +1726,18 @@ mechanism references, not performance predictions or permission to omit checks.
 This is a review recommendation, **not an activated phase**. Keep independent
 experiments separate and move accepted scope into the owning plan.
 
-1. **Remove demonstrated regressions first.** Start with `Never` emission, then
-   separate the evidence size limit from ordinary function scale. Independently
-   narrow park facts to actual waits and test scalar staging cleanup. Vec growth,
+1. **Remove demonstrated regressions first.** With `Never` emission and
+   frame evidence addressed, narrow park facts to actual waits and test
+   scalar staging cleanup. Vec growth,
    callback handoff and task cleanup are separable local changes.
 2. **Stabilize interpreter execution state.** If serialized, test dense PC before
    the active scalar window, since both affect register allocation. Keep checked
    fetch as control; revisit bounds only after proving all entries and restores
    in §6.5. Compare assembly, retained bytes, linking and paired Release workloads.
 3. **Separate execution safety, publication compatibility and retirement.**
-   Preserve independent executable validation. Decide what must survive reload
-   before shrinking certificates. Measure phase costs and test old closures,
-   resumed Futures, Cold statics and lagging actors before imposing a code cap.
+   Preserve independent executable validation. Measure phase costs and retained
+   owners across edits with old closures, resumed Futures, Cold statics and
+   lagging actors before considering any further lifetime changes.
 4. **Reduce Native and GC work at its owner.** Separate transient admission,
    prepare fixed argument positions, use scoped results and short bulk loans,
    then measure String, JSON and non-escaping result materialization separately.

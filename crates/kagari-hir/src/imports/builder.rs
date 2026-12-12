@@ -318,6 +318,9 @@ fn add_declarations(
     }
     for item in &module.module.headers.statics {
         cancel.check()?;
+        if item.owner.is_some() {
+            continue;
+        }
         add_source(
             &mut names,
             &unit,

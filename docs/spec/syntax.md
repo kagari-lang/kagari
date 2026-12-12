@@ -395,12 +395,13 @@ attribute_value ::= literal
 Notes:
 
 - `const` is the syntax for compile-time immutable values.
-- `static val` and `static var` declare [persistent module storage](modules.md#persistent-module-statics),
-  not compile-time values. Each requires one identifier, an explicit closed type
-  valid for durable storage, and an initializer. No destructuring, omitted/default
-  initializer, local/associated/generic or thread-local static form is supported.
-  The initializer is checked even when unused and runs lazily on executing access,
-  not during import or publication. `val` restricts rebinding, not object aliases.
+- `static val` and `static var` declare [persistent storage](modules.md#persistent-module-statics).
+  Each requires one identifier, an explicit closed type valid for durable
+  storage and an initializer. Destructuring, omitted initializers, associated,
+  generic and thread-local static declarations are unsupported. The initializer
+  is checked even when unused and runs lazily on access. See
+  [function-local statics](modules.md#function-local-statics) for lexical
+  visibility, owner restrictions and sharing across generic applications.
 - attributes provide the extensibility point for features such as reflection and tooling annotations
 - `#[lang = "role"]` binds a reserved language role only on the canonical owning
   module's trait declaration. Common HIR checking rejects unknown, duplicate,
@@ -1003,6 +1004,7 @@ existing closures. New values use the new implementation.
 block           ::= "{" stmt* expr? "}" ;
 
 stmt            ::= attribute* function_decl
+                  | "static" ("val" | "var") IDENT type_annotation "=" expr ";"
                   | binding_stmt
                   | assign_stmt
                   | expr_stmt

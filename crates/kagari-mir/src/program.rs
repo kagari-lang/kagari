@@ -106,7 +106,7 @@ impl VerifiedMirProgram {
     /// Verified products for the final retained-coverage check.
     pub fn update_coverage(&self) -> Coverage<'_> {
         Coverage {
-            publication: Publication::Evidence(&self.update_evidence),
+            publication: Publication::verified(&self.update_evidence),
             methods: &self.update_coverage.methods,
             constructions: &self.update_coverage.constructions,
             layouts: &self.update_coverage.layouts,

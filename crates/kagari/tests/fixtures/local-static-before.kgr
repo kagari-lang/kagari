@@ -1,0 +1,11 @@
+fn next<T>(unused: T) -> i32 {
+    0
+}
+
+pub fn run(flag: bool) -> i32 {
+    if flag {
+        next(true)
+    } else {
+        next(1)
+    }
+}

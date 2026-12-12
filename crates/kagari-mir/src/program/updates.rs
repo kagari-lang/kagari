@@ -32,8 +32,8 @@ use kagari_base::{
 use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, proofs::ProofCatalog},
     updates::{
-        BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, SourceRecord,
-        StaticInitializer, UpdateEvidence,
+        BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, InitializerCode,
+        SourceRecord, StaticInitializer, UpdateEvidence,
         admission::{self, Inventory},
         limits::{Budget, Limits, MAX_NESTED, UpdateError},
         wire::UpdateEvidenceRecord,
@@ -74,14 +74,21 @@ pub fn build(
             let classification = classifications
                 .remove(&function.instance)
                 .ok_or(UpdateError::InvalidEvidence)?;
-            evidence.bodies.push(canonical::extract(
+            let mut body = canonical::extract(
                 &extraction,
                 module,
                 function,
                 classification,
                 None,
                 &mut budget,
-            )?);
+            )?;
+            if body.belongs_to_initializer() {
+                body.initializer_code = Some(InitializerCode {
+                    format: body.actual_format,
+                    instructions: body.actual_instructions.clone(),
+                });
+            }
+            evidence.bodies.push(body);
         }
     }
     if !classifications.is_empty() {
@@ -129,7 +136,7 @@ pub fn build(
     Ok(evidence)
 }
 
-/// Rebuild emitted MIR while retaining the pre-optimization executable and edges.
+/// Rebuild emitted MIR while retaining pre-optimization edges and exact static recipes.
 pub fn refresh(
     modules: &[MirModule],
     previous: &UpdateEvidence,
@@ -145,15 +152,23 @@ pub(super) fn refresh_borrowed(
 ) -> Result<UpdateEvidence, UpdateError> {
     let mut budget = Budget::new(Limits::default(), cancel)?;
     preflight(previous, cancel, &mut budget)?;
-    let actual = extract(modules, previous, cancel, &mut budget)?;
-    let mut evidence = previous.clone();
-    for (body, actual) in evidence.bodies.iter_mut().zip(actual) {
-        body.actual_format = actual.actual_format;
-        body.actual_instructions = actual.actual_instructions;
-        body.requirement.calls = actual.requirement.calls;
+    let mut bodies = extract(modules, previous, cancel, &mut budget)?;
+    for (body, declared) in bodies.iter_mut().zip(&previous.bodies) {
+        budget.visit()?;
+        if !declared.same_contract(body) {
+            return Err(UpdateError::InvalidEvidence);
+        }
+        body.initializer_code.clone_from(&declared.initializer_code);
     }
-    let index = inventory::collect(modules, &evidence.bodies, cancel, &mut budget)?;
-    evidence.targets = index.targets.clone();
+    let index = inventory::collect(modules, &bodies, cancel, &mut budget)?;
+    let evidence = UpdateEvidence {
+        source_manifest: previous.source_manifest.clone(),
+        sources: previous.sources.clone(),
+        bodies,
+        initializers: previous.initializers.clone(),
+        targets: index.targets.clone(),
+        selections: previous.selections.clone(),
+    };
     admission::validate_inventory(&evidence, &index.borrowed(), &mut budget)?;
     Ok(evidence)
 }

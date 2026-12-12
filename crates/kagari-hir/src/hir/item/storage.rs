@@ -1,7 +1,7 @@
 //! Constant declarations and their semantic owners.
 
 use crate::hir::{
-    ids::{ConstId, ImplId, StaticId, TraitId, TypeRefId},
+    ids::{ConstId, FunctionId, ImplId, StaticId, TraitId, TypeRefId},
     writeability::Writeability,
 };
 use kagari_types::visibility::Visibility;
@@ -55,7 +55,9 @@ pub enum ConstOwner {
     Impl(ImplId),
 }
 
-/// A module-owned runtime cell declaration, not a compile-time constant.
+/// A persistent cell declared at module scope or in a named function.
+/// A block's `static val x: i32 = 1;` has `owner: Some(function)` and a
+/// `StmtKind::Static(id)` link. Its initializer has an independent body.
 ///
 /// `pub static var count: i64 = seed();` produces a public `StaticItem` named
 /// `count`, with `Writeability::Var`, an annotation type reference and a call
@@ -66,6 +68,8 @@ pub enum ConstOwner {
 /// executes this initializer or publishes a constant value for the declaration.
 #[derive(Debug, Clone)]
 pub struct StaticItem {
+    /// The enclosing named function or method for a block-local declaration.
+    pub owner: Option<FunctionId>,
     /// Slot in `ModuleItems.statics` within this lowering.
     pub id: StaticId,
     /// Declared visibility, including through imports.

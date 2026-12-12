@@ -162,7 +162,8 @@ enum_sites!(Stmt {
     ForStmt,
     BreakStmt,
     ContinueStmt,
-    FnDef
+    FnDef,
+    StaticDef
 });
 enum_sites!(Item {
     ModuleDef,

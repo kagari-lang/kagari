@@ -537,8 +537,8 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
         evidence.bodies[0].actual_instructions
     );
     assert_eq!(
-        refreshed.bodies[0].instructions,
-        evidence.bodies[0].instructions
+        refreshed.bodies[0].requirement.calls,
+        evidence.bodies[0].requirement.calls
     );
     verify_program(
         MirProgram {

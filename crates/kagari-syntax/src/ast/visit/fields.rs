@@ -89,7 +89,8 @@ recovered_walk!(stmt::Stmt {
     ForStmt,
     BreakStmt,
     ContinueStmt,
-    FnDef
+    FnDef,
+    StaticDef
 });
 alternative_walk!(expr::Condition {
     Expression,

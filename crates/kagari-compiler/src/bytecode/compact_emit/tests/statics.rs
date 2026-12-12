@@ -86,6 +86,8 @@ fn static_assignment_preserves_the_pre_rhs_load_and_the_compound_snapshot() {
             }
         }
 
+        assert_recipe_ownership(program);
+
         let exchange = FunctionRef::new(function_index(&program.functions, "exchange"));
         let code = verified.instructions(exchange).unwrap();
         let (previous, index) = index_operand(instruction(code, Opcode::LoadStaticRef));
@@ -127,6 +129,10 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
     for (index, error) in [
         (fixed, "store to immutable static"),
         (other, "compact update evidence"),
+        (
+            static_index(module, "position"),
+            "function-local static access",
+        ),
         (module.statics.len() as u32, "static descriptor index"),
     ] {
         let mut corrupt = program.clone();
@@ -235,6 +241,34 @@ fn static_admission_checks_access_and_canonicalizes_the_declaration_not_the_slot
     }
     VerifiedCompactProgram::new(relocated, &cancel)
         .expect("local descriptor renumbering should preserve evidence");
+}
+
+fn assert_recipe_ownership(program: &CompactProgram) {
+    // The initializer owns its generated closure. Its named local callee
+    // has a separate script identity and a separate nested recipe.
+    let module = &program.modules[program.root.index()];
+    let declaration = |name| {
+        &module.statics[static_index(module, name) as usize]
+            .contract
+            .declaration
+    };
+    let answer = declaration("answer");
+    let increment = declaration("increment");
+    let nested = increment.parent().unwrap();
+    assert_eq!(nested.parent(), Some(answer));
+    let records = &program.update_evidence.bodies;
+    let body = |id| {
+        records
+            .iter()
+            .find(|body| &body.requirement.origin.declaration == id)
+            .unwrap()
+    };
+    assert!(body(nested).initializer_code.is_none());
+    assert!(body(increment).initializer_code.is_some());
+    assert!(records.iter().any(|body| {
+        matches!(&body.classification, BodyClassification::Closure(parent) if &parent.declaration == answer)
+            && body.initializer_code.is_some()
+    }));
 }
 
 fn static_index(module: &CompactModule, name: &str) -> u32 {

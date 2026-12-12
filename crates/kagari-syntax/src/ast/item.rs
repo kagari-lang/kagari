@@ -416,7 +416,7 @@ pub enum ConstInitializer {
 }
 
 node!(
-    /// A module static with a required binding kind, type and initializer.
+    /// A module or named-function static with a required binding kind, type and initializer.
     ///
     /// ```text
     /// static var count: i32 = 0;

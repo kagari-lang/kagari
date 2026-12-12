@@ -81,6 +81,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) cancel: CancellationToken,
 
     pub(crate) allow_struct_literals: bool,
+    pub(crate) allow_local_statics: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -106,6 +107,7 @@ impl<'a> Parser<'a> {
             cancel,
 
             allow_struct_literals: true,
+            allow_local_statics: false,
         }
     }
 

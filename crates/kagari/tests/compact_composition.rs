@@ -27,8 +27,9 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_bytecode::artifact::CompactArtifact;
+#[cfg(feature = "stdlib")]
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },
@@ -237,6 +238,54 @@ fn bundled_core_compiles_for_independent_source_free_engine() {
 }
 
 #[test]
+fn source_reload_adds_one_local_static_across_generic_instances_and_preserves_it_per_actor() {
+    let cancel = CancellationToken::default();
+    let source = SourceSession::core(None, &cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
+    let uri = "memory://local-static.kgr";
+    let first = source
+        .compile_source(SourceFile::new(
+            uri,
+            include_str!("fixtures/local-static-before.kgr"),
+        ))
+        .unwrap();
+    let lowering = ArtifactOptions::default().lowering;
+    let shared = engine
+        .link(prepare(&first, &lowering).unwrap(), &cancel)
+        .unwrap()
+        .into_shared();
+    let run = shared.bind::<(bool,), i32>("run").unwrap();
+    let mut active = shared.runtime(Default::default());
+    let mut idle = shared.runtime(Default::default());
+    assert_eq!(active.call(run, (false,), &cancel).unwrap(), 0);
+
+    let replace = |text: &str| {
+        let candidate = source
+            .check_file_replacement(&first, uri.into(), text.into(), &cancel)
+            .unwrap();
+        source.prepare_update(&shared, &candidate, &lowering)
+    };
+    let added = replace(include_str!("fixtures/local-static-added.kgr")).unwrap();
+    shared.publish(added).unwrap();
+    assert_eq!(active.call(run, (false,), &cancel).unwrap(), 1);
+
+    // Reorder declarations, read through a closure and change the step.
+    // The other specialization should see the same cell on the active actor.
+    let changed = replace(include_str!("fixtures/local-static-updated.kgr")).unwrap();
+    shared.publish(changed).unwrap();
+    assert_eq!(active.call(run, (true,), &cancel).unwrap(), 3);
+    assert_eq!(idle.call(run, (true,), &cancel).unwrap(), 2);
+
+    let removal = source.prepare_update(&shared, &first, &lowering);
+    assert!(matches!(
+        removal,
+        Err(SourceUpdateError::Link(LinkError::IncompatibleStatic(ref id)))
+            if id.name() == Some("count") && id.parent().and_then(|owner| owner.name()) == Some("next")
+    ));
+    assert_eq!(active.call(run, (false,), &cancel).unwrap(), 5);
+}
+
+#[test]
 fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_target() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -274,7 +323,8 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
     assert!(
         matches!(rejected, Err(LinkError::RetainedDemand(UpdateError::MissingTarget(ref id)))
         if id.declaration.name() == Some("retained")),
-        "an ordinary build must omit the old application"
+        "an ordinary build must omit the old application, got {:?}",
+        rejected.as_ref().err()
     );
 
     let mut cancelled = lowering.clone();

@@ -1,16 +1,11 @@
 //! The admission walker either reports a missing product or batches it for the planner.
-use crate::exec_types::identity::wire_error;
 use crate::{
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     updates::{
         CallRequirement, DemandRequests, NativeWitness,
         limits::{Budget, UpdateError},
-        wire::{account_construction_request, call_key},
+        wire::{account_call, account_construction_request, accounting_encoding},
     },
-};
-use kagari_base::identity::{
-    references::{DefinitionReferenceError, DefinitionReferences},
-    wire::{DefinitionEncoding, PortableDefinitionTable},
 };
 use kagari_types::ty::Ty;
 use std::collections::HashSet;
@@ -29,42 +24,20 @@ impl Request {
         // Accounting uses bounded semantic codecs without authenticating the request.
         let call = match self {
             Self::Construction(application) => {
-                let encoding = request_encoding(application, budget)?;
+                let encoding = accounting_encoding([application], budget)?;
                 return account_construction_request(application, &encoding, budget);
             }
             Self::Function(id) | Self::NativeApplication(id) => CallRequirement::Direct(id.clone()),
             Self::NativeWitness(witness) => CallRequirement::Native(witness.clone()),
             Self::Layout(ty) => CallRequirement::Layout(ty.clone()),
         };
-        let encoding = request_encoding(&call, budget)?;
-        call_key(&call, &encoding, budget)?;
-        Ok(())
+        let encoding = accounting_encoding([&call], budget)?;
+        account_call(&call, &encoding, budget)
     }
-}
-
-fn request_encoding(
-    value: &impl DefinitionReferences,
-    budget: &mut Budget<'_>,
-) -> Result<DefinitionEncoding, UpdateError> {
-    let mut references = HashSet::new();
-    let cancel = budget.cancel;
-    value.visit_definition_ids(
-        &mut |id| {
-            budget.visit().map_err(|error| match error {
-                UpdateError::Cancelled => DefinitionReferenceError::Cancelled,
-                _ => DefinitionReferenceError::LimitExceeded,
-            })?;
-            references.insert(id.clone());
-            Ok(())
-        },
-        cancel,
-    )?;
-    Ok(PortableDefinitionTable::encode(&references).map_err(wire_error)?)
 }
 
 pub(super) struct Requests {
     collect: bool,
-
     seen: HashSet<Request>,
     result: DemandRequests,
 }
@@ -73,7 +46,6 @@ impl Requests {
     pub(super) fn new(collect: bool) -> Self {
         Self {
             collect,
-
             seen: HashSet::new(),
             result: DemandRequests::default(),
         }

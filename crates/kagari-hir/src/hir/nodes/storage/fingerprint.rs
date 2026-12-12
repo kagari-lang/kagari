@@ -323,6 +323,10 @@ impl BodyEncoder<'_, '_> {
                 self.tag(0);
                 self.slot(slot);
             }
+            StoredStmtKind::Static(slot) => {
+                self.tag(11);
+                self.slot(slot);
+            }
             StoredStmtKind::Binding {
                 pattern,
                 writeability,

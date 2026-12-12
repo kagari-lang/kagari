@@ -549,8 +549,13 @@ binders; reachable executable bodies, calls and table applications are closed.
 
 [Candidate assembly](../crates/kagari-compiler/src/source/program/candidate.rs)
 snapshots unoptimized products only after demand closure, completes dependencies
-and private traits, captures preoptimization update evidence, optimizes candidate
-copies and obtains fresh verification seals. Publication/retained-demand coverage
+and private traits, captures checked call commitments and original static
+recipes, optimizes candidate copies and obtains fresh verification seals.
+[Frame records](../crates/kagari-mir/src/program/updates/canonical/frame.rs)
+describe the entry and result, parameter bindings, local and temporary slots
+with ordered typed operands. Only initializer-owned bodies retain a full
+preoptimization listing. All bodies retain independently reconciled emitted
+instructions and checked provenance. Publication/retained-demand coverage
 may require another candidate; it resumes the same lowering state rather than
 regenerating bodies. Uncovered non-progressing demands fail. State is discarded
 on completion, cancellation or error, and incomplete candidates cannot publish.
@@ -1469,8 +1474,9 @@ are necessary for Kagari's shared-state/pinned-code boundary, not performance sh
 the expected base. Publication atomically changes the selected executable after
 checking retained demands and unchanged declaration contracts. Preparing and
 publishing run no script or Host callbacks. Existing actor-local statics retain
-their value and original lazy initializer contract. See
-[module activation](spec/module-activation.md#live-installations-and-call-selection).
+their value and original lazy initializer contract. Module and function-local
+statics share the same storage model. See [shared program publication](architecture/runtime/reload.md)
+and [module activation](spec/module-activation.md#live-installations-and-call-selection).
 
 ## Runtime Model
 

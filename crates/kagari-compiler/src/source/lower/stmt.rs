@@ -68,7 +68,7 @@ impl FunctionLowerer<'_, '_> {
     fn lower_stmt_inner(&mut self, stmt_id: StmtId) -> Result<(), MirLoweringError> {
         let stmt = self.source_body().statements[&stmt_id].clone();
         match stmt.kind {
-            CheckedStmtKind::Function => Ok(()),
+            CheckedStmtKind::Declaration => Ok(()),
             CheckedStmtKind::Binding {
                 pattern,
                 initializer,
