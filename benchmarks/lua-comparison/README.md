@@ -840,17 +840,36 @@ uv run python scripts/profile_lua_comparison.py --source-forms byte_state
 uv run python scripts/profile_lua_comparison.py --source-forms byte_state --executable <saved.exe> --pdb <matching.pdb>
 ```
 
-The current driver uses the workspace release profile without overrides, or
-accepts an existing executable and matching PDB without rebuilding. Each invocation
-saves both files, hashes and raw results in a fresh timestamped directory under
-`target/lua-comparison/profile/`. Source-form sampling uses `--source-forms`.
-Sampling durations never enter the ordinary speed ratios. Symbol names enter
-the summary only when their explicit size or matching x64 unwind range covers
-the sampled address. Unverified nearest-symbol matches remain raw diagnostic
-candidates and count as unresolved; reports retain the unresolved fraction.
-Ordinary release PDBs can omit private functions, so low coverage limits any
-hotspot conclusion. See Microsoft's [symbol record](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/ns-dbghelp-symbol_info)
-and [function table API](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-symfunctiontableaccess64).
+By default the driver builds just the benchmark with the workspace
+[`profiling` profile](../../Cargo.toml) (inherits Release, `debug = 2`). Pass
+`--executable` and `--pdb` together to sample a saved pair without rebuilding.
+Each invocation saves the pair, hashes, metadata and per-workload `samples.json`
+under `target/lua-comparison/profile/`. Use `--source-forms` or `--micro-ops`
+for the other matrices. Keep ordinary Release timing separate: optimized images
+with and without debug information need not have the same machine code or RVAs.
+
+Read the three views as **overlapping**, not additive, percentages of all RIP
+samples:
+
+- `symbols`: physical functions. DbgHelp must report a covering symbol size or a
+  matching x64 unwind range. Unverified nearest symbols remain diagnostic candidates
+  only; `unresolved_fraction` includes these samples. Ordinary Release PDBs may
+  omit private functions.
+- `source_lines`: physical source locations (often the call site of an inline).
+  `missing_source_fraction` includes both unresolved functions and missing lines.
+- `inline_leaves`: only the innermost inline per sampled address. Inspect
+  `addresses[].inline_frames` for the full innermost-first chain, not a runtime
+  call stack. Optimized line tables, instruction scheduling and sampling skid
+  limit attribution; a line's share is not its independent cost.
+
+The Windows sampler uses [DbgHelp symbol ranges](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/ns-dbghelp-symbol_info),
+[function tables](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-symfunctiontableaccess64)
+and [inline contexts](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-symqueryinlinetrace).
+If [`llvm-symbolizer`](https://llvm.org/docs/CommandGuide/llvm-symbolizer.html) is
+on `PATH`, it also checks verified main-image RVAs where DbgHelp returned no
+inline chain. The outer name or source location must agree. `llvm_inline_samples`
+counts samples enriched this way. Without LLVM, or on a reported symbolizer
+failure, DbgHelp alone may miss inlines even when physical coverage is high.
 
 The historical BP02 run below used `CARGO_PROFILE_RELEASE_DEBUG=2` for private
 Rust symbols at optimization level 3. Its first symbol build took 106.228 seconds;

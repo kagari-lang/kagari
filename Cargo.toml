@@ -75,3 +75,7 @@ rstest = { version = "0.28.0", default-features = false }
 
 [profile.dev]
 opt-level = 1
+
+[profile.profiling]
+inherits = "release"
+debug = 2

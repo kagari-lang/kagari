@@ -629,6 +629,40 @@ Full workspace tests and exhaustive feature, browser and platform coverage remai
 CI-only. No paired performance measurement was taken for this cut; do not infer a
 speedup from removed checks or instruction count alone.
 
+#### Windows interpreter hotspot attribution — 2026-12-12
+
+The ordinary Release PDB omitted `drive_until_boundary`: the closest public
+symbol was `drive_from` in a different unwind range. Keep rejecting that match.
+The [Windows sampler](../scripts/profile_lua_comparison.py) now defaults to a
+separate optimized `profiling` image with full debug information. DbgHelp alone
+missed inline sites even on the live process (e.g. `reduced_remainder` inside
+`drive_until_boundary`). Optional LLVM symbolization fills missing contexts for
+verified main-image samples with a corroborating outer frame. The [sampling
+guide](../benchmarks/lua-comparison/README.md#interpreter-diagnosis-bp02-2026-10-03)
+defines counting and coverage. No Runtime or ordinary timing changes.
+
+Reproduce with `uv run python scripts/profile_lua_comparison.py arithmetic fibonacci maps`.
+Windows 11 build 26300 / i9-12900K, Rust/Cargo 1.100.0, LLVM 16.0.4, default
+Cargo parallelism, benchmark package only (`profiling`, 2m41s initial build, cached
+artifacts for sampling). Interpreter only, one fresh process per workload,
+three warmups then ten seconds of jittered main-thread RIP sampling each.
+Selected straight-line arithmetic, recursive transfers and Std/native work to
+exercise both inlined and out-of-line attribution. No thread-context errors.
+
+| Workload | Samples | Verified function | Physical source line | Inline context present |
+| --- | ---: | ---: | ---: | ---: |
+| `arithmetic` | 4,235 | 4,235 | 4,156 | 2,129 |
+| `fibonacci` | 4,233 | 4,233 | 4,202 | 1,420 |
+| `maps` | 4,185 | 4,182 | 4,078 | 2,485 |
+
+These are overlapping views, not additive time shares. The arithmetic run
+attributed 4,225 samples to `drive_until_boundary` and exposed `reduced_remainder`
+and `PreparedFunc::record` as inlines. Reusing the saved profiling EXE/PDB also
+resolved both. Neither coverage nor source-line counts establish a speedup.
+Two focused Python tests cover adjacent-symbol rejection and verified, rebased
+inline counting. Structure, formatting and workspace Clippy passed locally;
+full workspace testing remains CI-only.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
