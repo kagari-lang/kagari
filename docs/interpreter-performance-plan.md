@@ -2328,6 +2328,71 @@ cargo clippy --workspace --all-targets -- -D warnings
 git diff --check
 ```
 
+#### P1 — Execution cursor
+
+[Ertl and Paysan, EuroForth 2024](https://www.complang.tuwien.ac.at/anton/euroforth/ef24/papers/ertl-ip-updates.pdf)
+show that the instruction-pointer dependency can be critical on some
+Gforth programs. Their code-copying implementation differs from Kagari's
+safe indexed dispatch. Lua's signed offsets and extra words likewise do
+not justify dropping our original word PCs.
+
+First isolate the loaded length on the fallthrough path. Compare one
+record per instruction with the word-indexed baseline. Let the linked
+body own conversion to and from the execution index. Only the dispatch
+loop may hold that index. Frames, effect handlers, observation, faults,
+parking and published origins keep verified word PCs. Include wide
+branches, mixed scalar and effect instructions, and call re-entry. A
+probe must preserve checked indexing and all observation boundaries.
+Keep the probe out of production if its maps exceed the memory gate.
+
+Use the accepted P0 code as control. Require median paired ratios at
+most 0.95 on both original arithmetic and cost_numeric_control, each
+faster in five or more pairs. Inspect branches, calls and forms_byte_state
+for transfer. Stop a losing probe at its first failed suite. Keep the
+usual 1.05 guard on execution and original total setup, unchanged frame
+size, and no more than 5% growth in retained instruction records and PC
+maps across original bodies. Measure retained bytes separately if timing
+qualifies. Do not change call ownership or relax cancellation, debug,
+wire or safety contracts.
+
+**Withheld.** All three trials used the above environment and paired
+procedure against the clean P0 image `f0a03b838` (SHA-256 prefix
+`8965cb4165`, identical to the measured P0 candidate). Use
+`--interpreter-only`, seven pairs, `--cost-breakdown` or the original
+suite and the two 0.95 targets above. Cached candidate builds took
+19.4, 19.2 and 19.5 seconds respectively. Checksums passed on measured
+suites. The following ratios are candidate / P0.
+
+1. A dense cursor alongside the published word PC decoupled fetch from
+   the instruction length. Mapping each word to a u32 ordinal improved
+   numeric_control to 0.790 [0.788, 0.791] and call_inline to 0.774
+   [0.764, 0.777], both faster than Lua. Script calls regressed to
+   1.052 [1.037, 1.075]. Entry and return translated word PCs, including
+   two dependent translations on return. A separate original `--check`
+   build counted 688 linked bodies, 8,808 decoded instructions and
+   11,567 words. Even excluding headers, 12 bytes per instruction plus
+   four per word exceeded the old 12 bytes per word by 9.5%.
+2. Making executable ordinal zero the entry, advancing the caller's
+   ordinal on return and sizing the map to each body (u16 or u32)
+   brought script calls to 0.988 [0.982, 1.003], numeric_control to
+   0.809 [0.808, 0.811] and arithmetic to 0.857 [0.825, 0.873].
+   All cost gates passed. Original setup was 1.001 [0.994, 1.007].
+   The original entry gate failed at 1.220 [0.719, 1.240].
+3. Centralizing cursor construction, using known entry positions on
+   outer admission and handing the fetched record to effects removed
+   redundant translations. Original arithmetic was 0.858 [0.848, 0.866],
+   branches 0.875 [0.872, 0.926], calls 0.948 [0.944, 0.961] and setup
+   1.005 [0.992, 1.015]. Entry failed at 1.175 [0.677, 1.210].
+
+Entry is a 1,000-invocation batch. In both latter trials P0 took 75–79 ns
+in forward processes and 103–107 ns in reversed processes. The candidates
+lost all four forward and won all three reverse pairs. Order correlates
+with the split but does not prove its cause. Retain the gate and the
+word-indexed production model. No favorable reruns, forms/micro claims,
+retained-memory acceptance or correctness signoff for these discarded
+probes. Consider the dense approach again only with an independently
+justified change in frame admission or transfer ownership.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
