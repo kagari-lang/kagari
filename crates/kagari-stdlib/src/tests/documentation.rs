@@ -1,6 +1,7 @@
-use crate::{authored_standard, source};
+use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_sema::db::SemanticDb;
+use kagari_std_source::LIBRARY;
 use std::collections::BTreeSet;
 
 #[test]
@@ -11,16 +12,13 @@ fn standard_documentation_examples_check_against_the_authored_library() {
     let snapshot = analysis.snapshot(input, &cancel).unwrap();
     let queries = snapshot.queries();
     let mut examples = BTreeSet::new();
-    for module in source::modules() {
-        let documentation = queries.module_documentation(&module.identity).unwrap();
-        assert!(
-            !documentation.documentation.is_empty(),
-            "{}",
-            module.identity
-        );
+    for (package, module) in LIBRARY.modules() {
+        let identity = package.identity(module).unwrap();
+        let documentation = queries.module_documentation(&identity).unwrap();
+        assert!(!documentation.documentation.is_empty(), "{}", identity);
         let file = snapshot
             .modules()
-            .find(|file| file.source().module_identity() == &module.identity)
+            .find(|file| file.source().module_identity() == &identity)
             .unwrap();
         assert_eq!(documentation.location.file, file.source().id());
         assert!(

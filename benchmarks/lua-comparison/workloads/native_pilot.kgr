@@ -1,0 +1,59 @@
+use std::json::{JsonValue, parse, stringify};
+
+use std::math::{FloatMath, gcd};
+
+static var VALUES: Vec<i32> = Vec::new();
+
+static var DOM: JsonValue = JsonValue::Null;
+
+pub fn sum_gcd(count: i64) -> u64 {
+    var i = 0i64;
+    var sum = 0u64;
+    while i < count {
+        sum += gcd(i, 2520i64);
+        i += 1i64;
+    }
+    sum
+}
+
+pub fn sum_lerp(count: i64) -> f64 {
+    var i = 0i64;
+    var sum = 0.0f64;
+    while i < count {
+        sum += (i as f64).lerp(0.0f64, 0.5f64);
+        i += 1i64;
+    }
+    sum
+}
+
+pub fn prepare_sort(count: i32) {
+    VALUES = Vec::new();
+    var i = 0;
+    while i < count {
+        VALUES.push(i);
+        i += 1;
+    }
+}
+
+pub fn sort_values() {
+    VALUES.sort_by(|a, b| (a % 17).cmp(b % 17));
+}
+
+pub fn sorted_at(index: u64) -> i32 {
+    VALUES[index]
+}
+
+pub fn read_json(text: String) -> bool {
+    val Ok(value) = parse(text) else {
+        return false;
+    };
+    DOM = value;
+    true
+}
+
+pub fn write_json() -> String {
+    match stringify(DOM) {
+        Ok(text) => text,
+        Err(_) => "",
+    }
+}

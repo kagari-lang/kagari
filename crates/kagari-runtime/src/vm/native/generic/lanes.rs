@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    GenericCtx, GenericValue, LaneId, PendingRoot, ValueData, check_payload, lane_fault,
+    GenericCtx, GenericValue, LaneId, PendingRoot, Scope, ValueData, check_payload, lane_fault,
     poll_allocation,
 };
 
@@ -440,36 +440,30 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
 
     /// Exclude reentrant access to this owner. Only the closure and its child
     /// scopes can access it. The guard releases on success, failure or unwind.
-    pub fn with_exclusive<T: NativeData>(
+    pub fn with_exclusive<T: NativeData, R>(
         &mut self,
         owner: &GenericValue<'_>,
-        run: impl for<'inner> FnOnce(
-            &mut GenericCtx<'inner, 'vm>,
-        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
-    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
-        self.with_lane_guard::<T>(owner, LaneGuardMode::Exclusive, run)
+        run: impl for<'inner> FnOnce(&mut GenericCtx<'inner, 'vm>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        self.with_lane_guard::<T, _>(owner, LaneGuardMode::Exclusive, run)
     }
 
     /// Permit reentrant reads of this owner but reject all writes while probing.
     /// The guard releases on success, failure or unwind.
-    pub fn with_probe<T: NativeData>(
+    pub fn with_probe<T: NativeData, R>(
         &mut self,
         owner: &GenericValue<'_>,
-        run: impl for<'inner> FnOnce(
-            &mut GenericCtx<'inner, 'vm>,
-        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
-    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
-        self.with_lane_guard::<T>(owner, LaneGuardMode::Probe, run)
+        run: impl for<'inner> FnOnce(&mut GenericCtx<'inner, 'vm>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        self.with_lane_guard::<T, _>(owner, LaneGuardMode::Probe, run)
     }
 
-    fn with_lane_guard<T: NativeData>(
+    fn with_lane_guard<T: NativeData, R>(
         &mut self,
         owner: &GenericValue<'_>,
         mode: LaneGuardMode,
-        run: impl for<'inner> FnOnce(
-            &mut GenericCtx<'inner, 'vm>,
-        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
-    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
+        run: impl for<'inner> FnOnce(&mut GenericCtx<'inner, 'vm>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
         let owner = self.owner::<T>(owner)?;
         // SAFETY: the enclosing root scope stays live until this local guard drops.
         let guard = unsafe {
@@ -478,7 +472,15 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .enter_lane_guard::<T>(owner.slot, owner.storage.tag, mode)
         }
         .map_err(lane_fault)?;
-        self.with_promoted_value(Some((owner.slot, &guard)), run)
+        let scope = Scope::new(Some(&self.scope), Some((owner.slot, &guard)))?;
+        Self::run_temp_scope(
+            self.execution,
+            self.prepared,
+            self.selected,
+            self.bases,
+            scope,
+            run,
+        )
     }
 
     fn lane_owner<'a>(

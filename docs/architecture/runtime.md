@@ -220,6 +220,31 @@ results use the linked tuple field types and bank positions; Runtime roots the
 tuple until the outer Option is ready. The [generic provider witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs)
 uses the same lane and callback checks from source and stripped `.kbc`.
 
+### Scoped Native values
+
+The [module inventory](../../crates/kagari-stdlib/src/source.rs) supplies both
+source image construction and portable installation. Scalar operations infer
+a sealed parameter and result adapter once at registration. Generic operations
+declare relationships between values, lanes and callbacks. The linked call
+owns the exact carrier tokens, function signatures and
+[nominal layouts](../../crates/kagari-runtime/src/native/generic/nominal.rs).
+Exact enum and struct carriers come from the authenticated parameters,
+callbacks and result. An adapter must request nested types explicitly.
+Linking follows only matching payloads and public records, rejecting
+unreachable requests. Rust `TypeId` selects a plan within a linked call.
+It never supplies script identity or crosses the artifact boundary.
+A type parameter alone gives no structural authority. Opaque managed storage
+still requires its registered data type.
+Runtime validates scope, type, tag and field position on access. Construction
+uses the aggregate allocator shared with DTOs, including failure origins.
+
+A `GenericCallback` borrows the function and its prepared signature. Only
+reference results need a reserved return root. Guards that return plain Rust
+data release their entire child scope. Promoting one managed result is an
+explicit operation. A direct Native member with no script frame uses the
+invocation image for enum and DTO layouts. An admitted script frame retains
+its own lease.
+
 ### Library-owned collections
 
 [Std](../../crates/kagari-stdlib/src/collections.rs) uses the public Native
@@ -227,8 +252,10 @@ boundary available to external providers. It owns the collection declarations,
 concrete storage algorithms and cursor policy. Runtime supplies no
 collection-specific opcode, heap kind or legacy shape adapter. Ordinary
 checked Native methods link directly for both inherent and interface calls;
-Script still owns actual adapters (such as `Ordering` to the Vec sort
-predicate) and interface content helpers. Core's fixed arrays and bounded
+Both `Vec.sort_by` and `MutableList.sort_by` enter the same provider with
+the original comparator. It checks the `Ordering.Less` variant on each
+callback result. Default and key-based comparators and interface content
+helpers remain in Script. Core's fixed arrays and bounded
 integer ranges use authored iterators and do not depend on Std.
 
 Vec stores elements in one typed lane. Stable merge sort uses `O(n log n)`

@@ -4,7 +4,6 @@ mod core;
 mod image;
 pub mod installation;
 mod numeric;
-pub mod scalars;
 mod string;
 
 #[cfg(test)]
@@ -20,7 +19,6 @@ use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
 use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy};
 use kagari_types::{
-    callable::Signature,
     declaration::{FnSignatureCore, TraitDef},
     language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
@@ -33,10 +31,11 @@ use crate::{
     native::{
         array::ArrayOperation,
         binding::{
-            BoundThunk, NativeBindings, NativeFault, NativeFn, NativeLinkFault, ResultEncoding,
+            BoundAdapter, NativeBindings, NativeFault, NativeFn, NativeLinkFault,
+            scalar::ScalarOperation,
             storage::{GenericLane, NativeStorageFault},
         },
-        generic::GenericNativeFn,
+        generic::{GenericAdapter, GenericNativeFn},
         managed::NativeTarget,
         payload::NativeData,
         reduction::Reduction,
@@ -69,6 +68,60 @@ pub type Requirements = Box<
 /// Result of preparing a bundled Native provider.
 pub type NativeResult<T> = Result<T, RuntimeError>;
 
+/// One module's Native implementations and storage requirements.
+/// Registration records selectors only. Sealing checks the exact declarations
+/// and linking checks the concrete applications before any call can execute.
+#[derive(Default)]
+pub struct NativeModule {
+    bindings: Vec<Binding>,
+    storage: Vec<StorageBinding>,
+}
+
+#[allow(
+    private_bounds,
+    reason = "only checked Native adapters can be registered"
+)]
+impl NativeModule {
+    /// Start an empty registration for one module.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a function with inferred scalar carriers or an explicit scoped
+    /// `GenericAdapter`. Scalar signatures accept up to four arguments and
+    /// return a scalar, an optional scalar or a fallible scalar.
+    pub fn function<A>(&mut self, name: &str, operation: impl ModuleOperation<A>) {
+        self.bind(Binding::function(name, operation));
+    }
+
+    /// Register an associated or instance method under its authored impl
+    /// header. The receiver of an instance method is the first Rust argument.
+    pub fn method<A>(&mut self, header: &str, name: &str, operation: impl ModuleOperation<A>) {
+        self.bind(Binding::method(header, name, operation));
+    }
+
+    /// Register a binding with explicit carrier or callback requirements.
+    pub fn bind(&mut self, binding: Binding) {
+        self.bindings.push(binding);
+    }
+
+    /// Register the layout of one declared opaque Native type.
+    pub fn storage(&mut self, storage: StorageBinding) {
+        self.storage.push(storage);
+    }
+
+    /// Consume the registration for offline sealing or source-free installation.
+    pub fn into_parts(self) -> (Vec<Binding>, Vec<StorageBinding>) {
+        (self.bindings, self.storage)
+    }
+}
+
+impl Extend<Binding> for NativeModule {
+    fn extend<I: IntoIterator<Item = Binding>>(&mut self, bindings: I) {
+        self.bindings.extend(bindings);
+    }
+}
+
 pub struct Binding {
     pub target: Target,
     pub requirements: Option<Requirements>,
@@ -76,22 +129,50 @@ pub struct Binding {
     pub compact: CompactBinding,
 }
 
+/// Select the checked adapter at registration. The argument tuple distinguishes
+/// ordinary Rust functions of different arities without any run-time inspection.
+trait ModuleOperation<A> {
+    fn into_binding(self) -> CompactBinding;
+}
+
+impl<A, F: ScalarOperation<A>> ModuleOperation<A> for F {
+    fn into_binding(self) -> CompactBinding {
+        CompactBinding(Installer::Bound(self.adapter()))
+    }
+}
+
+impl ModuleOperation<()> for GenericAdapter {
+    fn into_binding(self) -> CompactBinding {
+        CompactBinding(Installer::Configured(self))
+    }
+}
+
+impl ModuleOperation<()> for CompactBinding {
+    fn into_binding(self) -> CompactBinding {
+        self
+    }
+}
+
+#[allow(
+    private_bounds,
+    reason = "only checked Native adapters can be registered"
+)]
 impl Binding {
-    pub fn function(name: impl Into<String>, compact: CompactBinding) -> Self {
-        Self::new(Target::Function(name.into()), compact)
+    pub fn function<A>(name: impl Into<String>, operation: impl ModuleOperation<A>) -> Self {
+        Self::new(Target::Function(name.into()), operation.into_binding())
     }
 
-    pub fn method(
+    pub fn method<A>(
         header: impl Into<String>,
         name: impl Into<String>,
-        compact: CompactBinding,
+        operation: impl ModuleOperation<A>,
     ) -> Self {
         Self::new(
             Target::Method {
                 header: header.into(),
                 method: name.into(),
             },
-            compact,
+            operation.into_binding(),
         )
     }
 
@@ -265,11 +346,8 @@ type TextSink = dyn Fn(&str) -> Result<(), HostError> + Send + Sync;
 
 enum Installer {
     Exact(Install),
-    Bound {
-        signature: Signature,
-        invoke: Arc<BoundThunk>,
-        encoding: ResultEncoding,
-    },
+    Configured(GenericAdapter),
+    Bound(BoundAdapter),
     HostText(Arc<TextSink>),
     Array(ArrayOperation),
     Reduction(Reduction),
@@ -411,12 +489,9 @@ impl CompactProviders {
         binding: CompactBinding,
     ) -> Result<(), RuntimeError> {
         match binding.0 {
+            Installer::Configured(adapter) => self.0.bind_configured(declaration, adapter),
             Installer::Exact(bind) => bind(&mut self.0, declaration),
-            Installer::Bound {
-                signature,
-                invoke,
-                encoding,
-            } => self.0.bind_owned(declaration, signature, invoke, encoding),
+            Installer::Bound(adapter) => self.0.bind_owned(declaration, adapter),
             Installer::Array(operation) => self.0.bind_array(declaration, operation),
             Installer::Reduction(reduction) => self.0.bind_reduction(declaration, reduction),
             Installer::Task => return self.install_task(declaration),

@@ -1,5 +1,5 @@
 //! Source-free installation of the optional standard providers.
-use crate::{io::OutputBindings, namespaces, source};
+use crate::{io::OutputBindings, source};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{CompactArtifact, CompactArtifactError, provider};
 use kagari_core_image::{self as core_image, EmbeddedImage, PAIR as CORE_PAIR};
@@ -109,18 +109,13 @@ fn install(
     cancel: &CancellationToken,
 ) -> NativeResult<CompactProviders> {
     let omit_output = options.output.is_none();
-    let adapters = source::bindings(options.json).chain(options.output.map(|entries| {
-        (
-            namespaces::module("std", "io").expect("bundled I/O owner"),
-            Vec::from(entries),
-        )
-    }));
+    let inventory = source::inventory(options);
     compact::install(
         core,
         Some(StandardImage {
             pair,
-            adapters: adapters.collect(),
-            storage: source::storage(),
+            adapters: inventory.adapters,
+            storage: inventory.storage,
             omit_output,
         }),
         cancel,
@@ -154,8 +149,9 @@ mod tests {
     #[test]
     fn portable_image_rejects_stale_adapter_callable_requirements() {
         let cancel = Default::default();
-        let mut adapters: Vec<_> = source::bindings(Default::default()).collect();
-        let comparison = adapters
+        let mut inventory = source::inventory(Default::default());
+        let comparison = inventory
+            .adapters
             .iter_mut()
             .flat_map(|(_, bindings)| bindings)
             .find(|binding| binding.requirements.is_some())
@@ -163,8 +159,8 @@ mod tests {
         comparison.requirements = None;
         let standard = StandardImage {
             pair: (verified(&cancel).unwrap(), PAIR.1),
-            adapters,
-            storage: source::storage(),
+            adapters: inventory.adapters,
+            storage: inventory.storage,
             omit_output: true,
         };
         let core = core_image::verified(&cancel).unwrap();

@@ -173,7 +173,7 @@ impl AggregateContracts {
         self.0.entry(key).or_insert(contract);
     }
 
-    pub(super) fn struct_fields(&self, application: &NominalTy) -> Option<&[StructFieldLayout]> {
+    pub(crate) fn struct_fields(&self, application: &NominalTy) -> Option<&[StructFieldLayout]> {
         if !application.associated_types.is_empty() {
             return None;
         }

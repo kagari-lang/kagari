@@ -90,11 +90,7 @@ pub(crate) struct Conversion<'scope, 'vm> {
 
 impl<'scope, 'vm> Conversion<'scope, 'vm> {
     pub(super) fn new(execution: &'scope mut Execution<'vm>, limits: DtoLimits) -> Self {
-        // A Native callback may be executing an older admitted body.
-        let lease = match execution.scratch.frames.last().copied() {
-            Some(frame) => Arc::clone(execution.frame_lease(frame)),
-            None => Arc::clone(&execution.image.code),
-        };
+        let lease = Arc::clone(execution.native_lease());
         Self {
             execution,
             lease,

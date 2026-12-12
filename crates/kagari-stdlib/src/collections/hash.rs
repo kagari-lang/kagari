@@ -3,7 +3,7 @@
 mod debug;
 mod equality;
 mod index;
-mod table;
+pub(crate) mod table;
 
 use kagari_runtime::{
     compact::{
@@ -12,7 +12,7 @@ use kagari_runtime::{
     },
     error::RuntimeError,
     native::bundled::{
-        Binding, NativeResult, RequirementCatalog, StorageBinding, hash_requirement,
+        Binding, NativeModule, NativeResult, RequirementCatalog, StorageBinding, hash_requirement,
         partial_eq_requirements,
     },
 };
@@ -44,23 +44,18 @@ const HASH_LANE: GenericLane = GenericLane::Scalar(BuiltinType::I64);
 const KEY_LANE: GenericLane = GenericLane::TypeParam(0);
 const VALUE_LANE: GenericLane = GenericLane::TypeParam(1);
 
-pub(super) fn storage() -> [StorageBinding; 2] {
-    [
-        StorageBinding::generic::<()>(
-            MAP_TARGET,
-            &[
-                U32_LANE, U32_LANE, U32_LANE, HASH_LANE, KEY_LANE, VALUE_LANE,
-            ],
-        ),
-        StorageBinding::generic::<()>(
-            SET_TARGET,
-            &[U32_LANE, U32_LANE, U32_LANE, HASH_LANE, KEY_LANE],
-        ),
-    ]
-}
-
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
-    bindings.extend([
+pub(super) fn register(m: &mut NativeModule) {
+    m.storage(StorageBinding::generic::<()>(
+        MAP_TARGET,
+        &[
+            U32_LANE, U32_LANE, U32_LANE, HASH_LANE, KEY_LANE, VALUE_LANE,
+        ],
+    ));
+    m.storage(StorageBinding::generic::<()>(
+        SET_TARGET,
+        &[U32_LANE, U32_LANE, U32_LANE, HASH_LANE, KEY_LANE],
+    ));
+    m.extend([
         debug::binding::<MAP>(),
         debug::binding::<SET>(),
         equality::binding::<MAP>(),
@@ -255,10 +250,7 @@ impl<const MAP: bool, const FLUENT: bool> GenericNativeFn for Insert<MAP, FLUENT
         let (hash, row) = table.probe(cx, &key)?;
         let value = if MAP { Some(cx.arg(2)?) } else { None };
         let out = edit_result::<FLUENT>(cx)?;
-        match row {
-            Some(row) => table.overwrite(cx, row, value.as_ref())?,
-            None => table.append(cx, hash, &key, value.as_ref())?,
-        }
+        table.commit_insert(cx, hash, row, &key, value.as_ref())?;
         Ok(out)
     }
 }

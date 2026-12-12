@@ -2,15 +2,24 @@
 
 use kagari_runtime::{
     compact::{
-        GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, GenericValue,
-        LaneId, NativeFault,
+        GenericAdapter, GenericCallback, GenericCtx, GenericOutput, GenericParam, GenericValue,
+        GenericVariant, LaneId, NativeEnum, NativeFault, NativeNominalSchema,
     },
-    native::bundled::Binding,
+    native::bundled::NativeModule,
 };
 use kagari_types::scalar::BuiltinType;
 
-use super::{ITEM, VEC, VEC_IMPL, owner};
-use crate::collections::{UNIT, function, method};
+use super::{ITEM, MUTABLE_LIST_IMPL, VEC, VEC_IMPL, owner};
+use crate::collections::UNIT;
+
+struct Ordering;
+
+impl NativeNominalSchema for Ordering {
+    const PACKAGE: &'static str = "kagari-core";
+    const MODULE: &'static [&'static str] = &["cmp"];
+    const NAME: &'static str = "Ordering";
+}
+
 const BOOL: GenericParam = GenericParam::Builtin(BuiltinType::Bool);
 const UNARY: GenericParam = GenericParam::Function {
     params: &[ITEM],
@@ -20,49 +29,39 @@ const BINARY: GenericParam = GenericParam::Function {
     params: &[ITEM, ITEM],
     result: &BOOL,
 };
+const COMPARE: GenericParam = GenericParam::Function {
+    params: &[ITEM, ITEM],
+    result: &GenericParam::exact::<NativeEnum<Ordering>>(),
+};
 const POLL_CHUNK: usize = 256;
 
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
-    bindings.extend([
-        function::<Sort>("vec_sort"),
-        method::<Retain>(VEC_IMPL, "retain"),
-        function::<DedupBy>("vec_dedup_by"),
-    ]);
+pub(super) fn register(m: &mut NativeModule) {
+    let sort = || GenericAdapter::plain(&[VEC, COMPARE], UNIT, sort_by);
+    m.method(VEC_IMPL, "sort_by", sort());
+    m.method(MUTABLE_LIST_IMPL, "sort_by", sort());
+    m.method(
+        VEC_IMPL,
+        "retain",
+        GenericAdapter::plain(&[VEC, UNARY], UNIT, retain),
+    );
+    m.function(
+        "vec_dedup_by",
+        GenericAdapter::plain(&[VEC, BINARY], UNIT, dedup_by),
+    );
 }
 
-struct Sort;
-
-impl GenericNativeFn for Sort {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, BINARY];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        exclusive(cx, |guarded, edit| edit.sort(guarded))
-    }
+fn sort_by<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+    exclusive(cx, |guarded, edit| edit.sort(guarded))
 }
 
-struct Retain;
-
-impl GenericNativeFn for Retain {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, UNARY];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        exclusive(cx, |guarded, edit| {
-            edit.compact(guarded, Compaction::Retain)
-        })
-    }
+fn retain<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+    exclusive(cx, |guarded, edit| {
+        edit.compact(guarded, Compaction::Retain)
+    })
 }
 
-struct DedupBy;
-
-impl GenericNativeFn for DedupBy {
-    const PARAMETERS: &'static [GenericParam] = &[VEC, BINARY];
-    const RESULT: GenericResult = UNIT;
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        exclusive(cx, |guarded, edit| edit.compact(guarded, Compaction::Dedup))
-    }
+fn dedup_by<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
+    exclusive(cx, |guarded, edit| edit.compact(guarded, Compaction::Dedup))
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +72,7 @@ enum Compaction {
 
 struct Edit<'args, 'call> {
     values: &'args GenericValue<'call>,
-    callback: &'args GenericValue<'call>,
+    callback: GenericCallback<'call>,
     lane: LaneId<'call>,
 }
 
@@ -85,20 +84,34 @@ fn exclusive<'call, 'vm>(
     ) -> Result<(), NativeFault>,
 ) -> Result<GenericOutput<'call>, NativeFault> {
     let (values, lane) = owner(cx)?;
-    let callback = cx.arg(1)?;
-    cx.with_exclusive::<()>(&values, |guarded| {
+    let callback = cx.callback_arg(1)?;
+    cx.with_exclusive::<(), _>(&values, |guarded| {
         let edit = Edit {
             values: &values,
-            callback: &callback,
+            callback,
             lane,
         };
-        run(guarded, edit)?;
-        Ok(None)
+        run(guarded, edit)
     })?;
     Ok(GenericOutput::Value(cx.scalar(())?))
 }
 
 impl Edit<'_, '_> {
+    fn less(
+        &self,
+        cx: &mut GenericCtx<'_, '_>,
+        first: usize,
+        second: usize,
+        less: &GenericVariant<'_>,
+    ) -> Result<bool, NativeFault> {
+        cx.with_temp_scope(|inner| {
+            let first = inner.get::<()>(self.values, self.lane, first)?;
+            let second = inner.get::<()>(self.values, self.lane, second)?;
+            let ordering = self.callback.call(inner, &[&first, &second])?;
+            inner.enum_is_variant(&ordering, less)
+        })
+    }
+
     fn test(
         &self,
         cx: &mut GenericCtx<'_, '_>,
@@ -109,9 +122,9 @@ impl Edit<'_, '_> {
             let first = inner.get::<()>(self.values, self.lane, first)?;
             let result = if let Some(second) = second {
                 let second = inner.get::<()>(self.values, self.lane, second)?;
-                inner.invoke_closure(self.callback, &[&first, &second])?
+                self.callback.call(inner, &[&first, &second])?
             } else {
-                inner.invoke_closure(self.callback, &[&first])?
+                self.callback.call(inner, &[&first])?
             };
             inner.read_scalar(&result)
         })
@@ -122,6 +135,7 @@ impl Edit<'_, '_> {
         if len < 2 {
             return Ok(());
         }
+        let less = cx.enum_variant::<Ordering, ()>("Less")?;
         cx.with_index_scratch(len, |scratch| {
             let mut moved = false;
             let mut width = 1;
@@ -130,7 +144,7 @@ impl Edit<'_, '_> {
                 while width < len - start {
                     let mid = start + width;
                     let end = mid + width.min(len - mid);
-                    self.plan_merge(scratch, start, mid, end)?;
+                    self.plan_merge(scratch, start, mid, end, &less)?;
                     self.apply_merge(scratch, start, end, &mut moved)?;
                     start = end;
                 }
@@ -146,13 +160,14 @@ impl Edit<'_, '_> {
         start: usize,
         mid: usize,
         end: usize,
+        less: &GenericVariant<'_>,
     ) -> Result<(), NativeFault> {
         let (mut left, mut right) = (start, mid);
         // Map each original slot to its destination. Use live lane values and
         // exhaust the comparison phase before moving anything in this merge.
         for dest in start..end {
             poll_chunk(cx, dest - start)?;
-            let source = if left == mid || (right != end && self.test(cx, right, Some(left))?) {
+            let source = if left == mid || (right != end && self.less(cx, right, left, less)?) {
                 let source = right;
                 right += 1;
                 source

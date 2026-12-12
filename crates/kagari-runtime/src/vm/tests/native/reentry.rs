@@ -17,7 +17,10 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     statics::{StaticContract, StaticDescriptor},
-    updates::{BodyClassification, SourceRecord, SourceToken, StaticInitializer},
+    updates::{
+        BodyClassification, CanonicalInstruction, CanonicalOperand, InitializerCode, SourceRecord,
+        SourceToken, StaticInitializer,
+    },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
@@ -289,6 +292,21 @@ fn reentry_product() -> (CompactProgram, NativeBindings) {
         },
     );
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    // The synthetic source has a recipe for each initializer and its nested closure.
+    // Compact projection independently decodes the emitted instructions.
+    for body in &mut program.update_evidence.bodies {
+        if body.belongs_to_initializer() {
+            body.initializer_code = Some(InitializerCode {
+                format: 1,
+                instructions: vec![CanonicalInstruction {
+                    opcode: 1,
+                    operands: vec![CanonicalOperand::Application(
+                        body.requirement.origin.clone(),
+                    )],
+                }],
+            });
+        }
+    }
     (program, bindings)
 }
 
@@ -382,7 +400,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
             .reenter_scoped(
                 ClosureTarget::Named(run),
                 EntryArguments::Ingress(&[]),
-                result_slot,
+                Some(result_slot),
             )
             .unwrap();
         assert!(matches!(result, ScopedReturn::Ref));
@@ -418,7 +436,7 @@ fn scoped_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
         execution.with_temp_roots(|execution| {
             let result_slot = execution.heap.scoped_reserve(1).unwrap();
             let result = execution
-                .reenter_scoped(target, EntryArguments::Ingress(&[]), result_slot)
+                .reenter_scoped(target, EntryArguments::Ingress(&[]), Some(result_slot))
                 .unwrap();
             assert!(matches!(result, ScopedReturn::Ref));
             assert_idle(execution.scratch);
@@ -439,7 +457,7 @@ fn scoped_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
                         refs: &[array],
                         scalars: &[1],
                     },
-                    result_slot,
+                    None,
                 )
                 .unwrap();
             assert!(matches!(result, ScopedReturn::Scalar(8)));
@@ -489,7 +507,7 @@ fn scoped_callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
         let unwound = catch_unwind(AssertUnwindSafe(|| {
             execution.with_temp_roots(|execution| {
                 execution.heap.scoped_reserve(1).unwrap();
-                execution.reenter_scoped(target, args, result_slot)
+                execution.reenter_scoped(target, args, Some(result_slot))
             })
         }));
         assert!(unwound.is_err());
@@ -499,7 +517,7 @@ fn scoped_callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
         assert!(execution.heap.scoped_slot(result_slot).is_null());
 
         panic_at_return.set(false);
-        let result = execution.reenter_scoped(target, args, result_slot);
+        let result = execution.reenter_scoped(target, args, Some(result_slot));
         assert!(matches!(result, Ok(ScopedReturn::Ref)));
         assert!(cancel.check().is_err());
         assert_idle(execution.scratch);

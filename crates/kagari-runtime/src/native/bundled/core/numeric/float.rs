@@ -1,49 +1,42 @@
 //! Width-matched float utilities use ordinary exact scalar native bindings.
-use crate::native::bundled::{
-    Binding,
-    scalars::{binary, ternary, unary},
-};
+use crate::native::{binding::NativeFault, bundled::Binding};
 
 macro_rules! float_operations {
-    ($float:ident) => {
-        [
-            ("abs", unary($float::abs)),
-            ("sqrt", unary($float::sqrt)),
-            ("floor", unary($float::floor)),
-            ("ceil", unary($float::ceil)),
-            ("round", unary($float::round)),
-            ("trunc", unary($float::trunc)),
-            ("fract", unary($float::fract)),
-            ("is_nan", unary($float::is_nan)),
-            ("is_infinite", unary($float::is_infinite)),
-            ("is_finite", unary($float::is_finite)),
-            ("min", binary($float::min)),
-            ("max", binary($float::max)),
-            (
+    ($bindings:ident, $float:ident) => {{
+        let header = concat!("impl ", stringify!($float));
+        $bindings.extend([
+            Binding::method(header, "abs", $float::abs),
+            Binding::method(header, "sqrt", $float::sqrt),
+            Binding::method(header, "floor", $float::floor),
+            Binding::method(header, "ceil", $float::ceil),
+            Binding::method(header, "round", $float::round),
+            Binding::method(header, "trunc", $float::trunc),
+            Binding::method(header, "fract", $float::fract),
+            Binding::method(header, "is_nan", $float::is_nan),
+            Binding::method(header, "is_infinite", $float::is_infinite),
+            Binding::method(header, "is_finite", $float::is_finite),
+            Binding::method(header, "min", $float::min),
+            Binding::method(header, "max", $float::max),
+            Binding::method(
+                header,
                 "clamp",
-                ternary(|value: $float, min: $float, max: $float| {
+                |value: $float, min: $float, max: $float| {
                     if min.is_nan() || max.is_nan() || min > max {
-                        return Err(concat!(
+                        return Err(NativeFault::Failed(concat!(
                             stringify!($float),
                             "::clamp requires non-NaN bounds with min <= max"
-                        ));
+                        )));
                     }
                     Ok(value.clamp(min, max))
-                }),
+                },
             ),
-            ("to_bits", unary($float::to_bits)),
-            ("from_bits", unary($float::from_bits)),
-        ]
-    };
+            Binding::method(header, "to_bits", $float::to_bits),
+            Binding::method(header, "from_bits", $float::from_bits),
+        ]);
+    }};
 }
 
 pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
-    for (header, operations) in [
-        ("impl f32", float_operations!(f32)),
-        ("impl f64", float_operations!(f64)),
-    ] {
-        for (name, binding) in operations {
-            bindings.push(binding.method(header, name));
-        }
-    }
+    float_operations!(bindings, f32);
+    float_operations!(bindings, f64);
 }

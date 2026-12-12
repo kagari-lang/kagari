@@ -172,7 +172,7 @@ impl AdmittedNatives {
         targets: &NativeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let storage = storage::link(
+        let mut storage = storage::link(
             program,
             bindings.map(NativeBindings::storage),
             previous.map(|(_, storage)| storage),
@@ -182,7 +182,7 @@ impl AdmittedNatives {
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
-            pending.push(targets.prepare(bindings, &storage, import, cancel)?);
+            pending.push(targets.prepare(bindings, &mut storage, import, cancel)?);
         }
         reject_unavailable(&mut pending, cancel)?;
         Self::relocate(
@@ -421,7 +421,7 @@ impl<'a> NativeTargets<'a> {
     fn prepare(
         &self,
         bindings: Option<&NativeBindings>,
-        storage: &ManagedStorage,
+        storage: &mut ManagedStorage,
         import: &NativeImport,
         cancel: &CancellationToken,
     ) -> Result<PendingImport, LinkError> {
@@ -439,13 +439,20 @@ impl<'a> NativeTargets<'a> {
         let Some(&authored) = self.declarations.get(&import.instance.declaration) else {
             return Ok(PendingImport::unavailable(NativeLinkFault::Unsupported));
         };
-        let (invoker, encoding) =
-            match NativeBindings::link(bindings, import, authored, storage, |ty| {
-                self.aggregates.native_option(ty)
-            }) {
-                Ok(linked) => linked,
-                Err(error) => return Ok(PendingImport::unavailable(error)),
-            };
+        let (invoker, encoding) = match NativeBindings::link(
+            bindings,
+            import,
+            authored,
+            storage,
+            self.aggregates,
+            cancel,
+        ) {
+            Ok(linked) => linked,
+            Err(error) => {
+                poll(cancel)?;
+                return Ok(PendingImport::unavailable(error));
+            }
+        };
         if matches!(invoker, NativeInvoker::Task(_)) && !self.task_storage {
             return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
         }

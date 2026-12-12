@@ -18,11 +18,11 @@ use kagari_exec::{
 use kagari_runtime::{
     compact::{
         CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
-        ManagedType, MutableReceiver, NativeCtx, NativeFault, NativeFn, NativeLoanFn,
-        NativeMemberBindError,
+        ManagedType, MutableReceiver, NativeCtx, NativeEnumVariant, NativeFault, NativeFn,
+        NativeLoanFn, NativeMemberBindError,
         NativeMemberSelector::{Declaration, Name},
-        NativeRef, NativeRoot, NativeStorageFault, NativeTarget, Parameter, SharedReceiver,
-        StringRoot,
+        NativeNominalSchema, NativeRef, NativeRoot, NativeStorageFault, NativeTarget, Parameter,
+        SharedReceiver, StringRoot,
     },
     native_data,
 };
@@ -54,6 +54,14 @@ impl ManagedType for WrongPlayer {
     const TARGET: NativeTarget = Player::TARGET;
 }
 
+struct Ordering;
+
+impl NativeNominalSchema for Ordering {
+    const PACKAGE: &'static str = "kagari-core";
+    const MODULE: &'static [&'static str] = &["cmp"];
+    const NAME: &'static str = "Ordering";
+}
+
 struct New;
 
 impl NativeFn for New {
@@ -61,6 +69,10 @@ impl NativeFn for New {
     type Output = ManagedOutput<Player>;
 
     fn call(cx: &mut NativeCtx<'_, '_>, (hp,): (i32,)) -> Result<Self::Output, NativeFault> {
+        // Exercise the same layout from a script frame and frame-free Rust entry.
+        drop(
+            cx.construct_enum::<Ordering, (), 0>(&NativeEnumVariant::new::<Ordering>("Equal"), [])?,
+        );
         cx.alloc_payload(Player { hp })
     }
 }
@@ -201,7 +213,7 @@ fn provider() -> Provider {
 
 fn engine(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
     let (engine, ()) = HostPackage::install_with_providers(
-        CompactProviders::default(),
+        CompactProviders::core(cancel).unwrap(),
         slice::from_ref(provider),
         cancel,
         |host| {
@@ -318,6 +330,10 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });
+    let make = program.bind::<(), NativeRoot<Player>>("make").unwrap();
+    let scripted = actor.call(make, (), &cancel).unwrap();
+    assert_eq!(actor.read_native(&scripted, |state| state.hp).unwrap(), 100);
+    drop(scripted);
     let player = actor
         .call_native_associated(&construct, (100,), &cancel)
         .unwrap();

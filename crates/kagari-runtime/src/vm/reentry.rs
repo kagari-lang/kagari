@@ -103,16 +103,16 @@ impl Execution<'_> {
     }
 
     /// Run a selected script callback, publishing a reference result into an
-    /// existing slot in the caller's temporary-root scope. Scalar, unit and
-    /// fault exits leave that slot unchanged.
+    /// caller root before releasing the nested frame. Scalar and Unit
+    /// results do not require a destination.
     pub(super) fn reenter_scoped(
         &mut self,
         target: ClosureTarget,
         arguments: EntryArguments<'_>,
-        result_slot: usize,
+        result_slot: Option<usize>,
     ) -> Result<ScopedReturn, ExecutionError> {
         self.reenter_selected(target, arguments, |execution, floor, origin| {
-            execution.drive_scoped(floor, origin, Some(result_slot))
+            execution.drive_scoped(floor, origin, result_slot)
         })
     }
 

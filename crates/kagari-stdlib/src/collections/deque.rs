@@ -7,7 +7,7 @@ use kagari_runtime::{
         GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
         GenericValue, LaneId, NativeFault, NativeTarget,
     },
-    native::bundled::{Binding, StorageBinding},
+    native::bundled::{NativeModule, StorageBinding},
 };
 use kagari_types::scalar::BuiltinType;
 
@@ -23,12 +23,12 @@ const ITEM: GenericParam = GenericParam::TypeParam(0);
 const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
 const OPTIONAL_ITEM: GenericResult = GenericResult::Option(ITEM);
 
-pub(super) fn storage() -> StorageBinding {
-    StorageBinding::generic::<()>(TARGET, &[GenericLane::RingTypeParam(0)])
-}
-
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
-    bindings.extend([
+pub(super) fn register(m: &mut NativeModule) {
+    m.storage(StorageBinding::generic::<()>(
+        TARGET,
+        &[GenericLane::RingTypeParam(0)],
+    ));
+    m.extend([
         traits::debug_binding(),
         traits::equality_binding(),
         function::<Revision>("deque_revision"),

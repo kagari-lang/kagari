@@ -11,7 +11,7 @@ source = ["dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "
 aot-load = ["dep:libloading", "dep:blake3"]
 aot-build = ["dep:kagari-codegen-cranelift", "aot-load"]
 serde = ["kagari-runtime/serde"]
-stdlib = ["source", "dep:kagari-stdlib", "dep:kagari-std-source", "kagari-stdlib/authored-source"]
+stdlib = ["source", "dep:kagari-stdlib", "dep:kagari-std-source"]
 native = ["dep:kagari-codegen", "dep:kagari-compiler", "dep:kagari-mir"]
 jit = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift"]
 
@@ -44,7 +44,7 @@ smallvec = { workspace = true, optional = true }
 
 [dev-dependencies]
 kagari-analyzer.workspace = true
-kagari-stdlib = { workspace = true, features = ["authored-source"] }
+kagari-stdlib.workspace = true
 kagari-std-source.workspace = true
 rstest.workspace = true
 serde.workspace = true

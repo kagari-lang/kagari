@@ -1,6 +1,7 @@
 //! Typed Native adapters and link-time matching against checked imports.
 
 pub(crate) mod host;
+pub(crate) mod scalar;
 pub(crate) mod storage;
 
 use kagari_base::{
@@ -33,7 +34,10 @@ use std::{
 use thiserror::Error;
 
 use crate::{
-    code::{ClosureTarget, aggregate::NativeOptionLayout},
+    code::{
+        ClosureTarget,
+        aggregate::{AggregateContracts, NativeOptionLayout},
+    },
     heap::{GcError, roots::Root},
     host::HostError,
     host::HostHandle,
@@ -208,6 +212,13 @@ pub(crate) enum NativeValue {
 type NativeThunk = fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault>;
 pub(crate) type BoundThunk =
     dyn Fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault> + Send + Sync;
+
+/// A captured operation paired with the exact signature it can decode.
+pub(crate) struct BoundAdapter {
+    pub(crate) signature: Signature,
+    pub(crate) invoke: Arc<BoundThunk>,
+    pub(crate) encoding: ResultEncoding,
+}
 
 type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + Send + Sync;
 
@@ -469,9 +480,10 @@ impl Adapter {
         &self,
         import: &NativeImport,
         has_host_policy: bool,
-        storage: &ManagedStorage,
-        option_layout: &impl Fn(&Ty) -> Result<NativeOptionLayout, NativeLinkFault>,
-    ) -> Option<(NativeInvoker, ResultEncoding)> {
+        storage: &mut ManagedStorage,
+        aggregates: &AggregateContracts,
+        cancel: &CancellationToken,
+    ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider_result = import
             .result_adapter
             .as_ref()
@@ -492,19 +504,20 @@ impl Adapter {
                     NativeInvoker::HostText(_) | NativeInvoker::HostHandles(_)
                 ) == has_host_policy =>
             {
-                Some((invoker.clone(), *encoding))
+                Ok((invoker.clone(), *encoding))
             }
             Self::Generic(adapter) if !has_host_policy => {
-                let (prepared, encoding) = adapter.prepare(import, storage)?;
-                Some((NativeInvoker::Generic(Arc::new(prepared)), encoding))
+                let (mut prepared, encoding) = adapter
+                    .prepare(import, storage)
+                    .ok_or(NativeLinkFault::Mismatch)?;
+                prepared.nominals = adapter.nominals(&prepared, storage, aggregates, cancel)?;
+                Ok((NativeInvoker::Generic(Arc::new(prepared)), encoding))
             }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
-                let (prepared, encoding) = operation.prepare(
-                    &import.signature.params,
-                    provider_result,
-                    &import.callables,
-                )?;
-                Some((NativeInvoker::Array(prepared), encoding))
+                let (prepared, encoding) = operation
+                    .prepare(&import.signature.params, provider_result, &import.callables)
+                    .ok_or(NativeLinkFault::Mismatch)?;
+                Ok((NativeInvoker::Array(prepared), encoding))
             }
             Self::Task(operation)
                 if !has_host_policy
@@ -512,23 +525,31 @@ impl Adapter {
                     && import.result_adapter.is_none()
                     && import.callables.is_empty() =>
             {
-                Some((
-                    NativeInvoker::Task(operation.prepare(&import.signature)?),
+                Ok((
+                    NativeInvoker::Task(
+                        operation
+                            .prepare(&import.signature)
+                            .ok_or(NativeLinkFault::Mismatch)?,
+                    ),
                     ResultEncoding::Direct,
                 ))
             }
             Self::Reduction(reduction) if !has_host_policy && import.receiver_access.is_none() => {
-                Some((
-                    NativeInvoker::Reduction(reduction.prepare(
-                        &import.signature.params,
-                        provider_result,
-                        &import.callables,
-                        option_layout,
-                    )?),
+                Ok((
+                    NativeInvoker::Reduction(
+                        reduction
+                            .prepare(
+                                &import.signature.params,
+                                provider_result,
+                                &import.callables,
+                                &|ty| aggregates.native_option(ty),
+                            )
+                            .ok_or(NativeLinkFault::Mismatch)?,
+                    ),
                     ResultEncoding::Direct,
                 ))
             }
-            _ => None,
+            _ => Err(NativeLinkFault::Mismatch),
         }
     }
 }
@@ -583,6 +604,15 @@ impl NativeBindings {
         authorized: NativeDeclaration,
     ) -> Result<(), NativeLinkFault> {
         let adapter = GenericAdapter::new::<N>(&authorized)?;
+        self.insert(authorized, Adapter::Generic(adapter))
+    }
+
+    pub(crate) fn bind_configured(
+        &mut self,
+        authorized: NativeDeclaration,
+        adapter: GenericAdapter,
+    ) -> Result<(), NativeLinkFault> {
+        let adapter = adapter.validate(&authorized)?;
         self.insert(authorized, Adapter::Generic(adapter))
     }
 
@@ -675,10 +705,13 @@ impl NativeBindings {
     pub(crate) fn bind_owned(
         &mut self,
         authorized: NativeDeclaration,
-        signature: Signature,
-        invoke: Arc<BoundThunk>,
-        encoding: ResultEncoding,
+        adapter: BoundAdapter,
     ) -> Result<(), NativeLinkFault> {
+        let BoundAdapter {
+            signature,
+            invoke,
+            encoding,
+        } = adapter;
         // Only the typed adapter can attest to an uninhabited Rust output.
         if signature.result.is_never() || matches!(encoding, ResultEncoding::Never) {
             return Err(NativeLinkFault::Unsupported);
@@ -773,8 +806,9 @@ impl NativeBindings {
         bindings: Option<&Self>,
         import: &NativeImport,
         authored: &NativeDeclaration,
-        storage: &ManagedStorage,
-        option_layout: impl Fn(&Ty) -> Result<NativeOptionLayout, NativeLinkFault>,
+        storage: &mut ManagedStorage,
+        aggregates: &AggregateContracts,
+        cancel: &CancellationToken,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider = bindings
             .and_then(|bindings| bindings.providers.get(&authored.declaration))
@@ -787,18 +821,19 @@ impl NativeBindings {
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        provider
-            .adapters
-            .iter()
-            .find_map(|adapter| {
-                adapter.prepare(
-                    import,
-                    authored.function.host_policy.is_some(),
-                    storage,
-                    &option_layout,
-                )
-            })
-            .ok_or(NativeLinkFault::Mismatch)
+        for adapter in &provider.adapters {
+            match adapter.prepare(
+                import,
+                authored.function.host_policy.is_some(),
+                storage,
+                aggregates,
+                cancel,
+            ) {
+                Err(NativeLinkFault::Mismatch) => continue,
+                outcome => return outcome,
+            }
+        }
+        Err(NativeLinkFault::Mismatch)
     }
 }
 

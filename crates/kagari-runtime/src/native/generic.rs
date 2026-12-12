@@ -1,7 +1,11 @@
 //! Exact carrier schemas for open-generic Native adapters.
 
+pub(crate) mod nominal;
+
 use std::{
+    any::TypeId,
     collections::{HashMap, HashSet},
+    fmt,
     sync::Arc,
 };
 
@@ -18,7 +22,7 @@ use crate::{
     code::aggregate::field_position,
     native::{
         binding::{
-            NativeFault, NativeLinkFault, ResultEncoding,
+            NativeFault, NativeLinkFault, ReferenceType, ResultEncoding,
             storage::{ManagedStorage, PreparedStorage},
         },
         managed::NativeTarget,
@@ -35,6 +39,9 @@ pub enum GenericParam {
     Array(usize),
     /// An exact builtin type, including `Unit` and the reference type `String`.
     Builtin(BuiltinType),
+    /// An exact closed reference type built by [`Self::exact`].
+    #[non_exhaustive]
+    Exact { ty: fn() -> Ty, carrier: TypeId },
     /// A lane-backed Native storage application with the given type argument indices.
     Managed {
         target: NativeTarget,
@@ -48,8 +55,19 @@ pub enum GenericParam {
 }
 
 impl GenericParam {
+    /// Bind an exact closed reference such as `NativeEnum<Schema>`, including
+    /// as a callback result. Both installation and linking check its full type.
+    #[allow(private_bounds, reason = "Native reference carriers are sealed")]
+    pub const fn exact<T: ReferenceType>() -> Self {
+        Self::Exact {
+            ty: T::ty,
+            carrier: TypeId::of::<T>(),
+        }
+    }
+
     fn valid(self, arity: usize) -> bool {
         match self {
+            Self::Exact { .. } => true,
             Self::TypeParam(index) | Self::Array(index) => index < arity,
             Self::Builtin(builtin) => builtin != BuiltinType::Never,
             Self::Managed { arguments, .. } => arguments.iter().all(|&index| index < arity),
@@ -66,6 +84,7 @@ impl GenericParam {
         is_managed: impl Fn(&Ty) -> bool + Copy,
     ) -> bool {
         match self {
+            Self::Exact { ty: expected, .. } => expected() == *ty,
             Self::TypeParam(index) => argument_matches(index, ty),
             Self::Array(index) => {
                 matches!(ty.kind(), TyKind::Array(element) if argument_matches(index, element))
@@ -179,7 +198,7 @@ impl GenericResult {
 fn needs_authored_match(schema: GenericParam) -> bool {
     matches!(
         schema,
-        GenericParam::Function { .. } | GenericParam::Array(_)
+        GenericParam::Function { .. } | GenericParam::Array(_) | GenericParam::Exact { .. }
     )
 }
 
@@ -201,11 +220,45 @@ pub trait GenericNativeFn: 'static {
     fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault>;
 }
 
-type Invoke =
+type Bound = dyn for<'call, 'vm> Fn(&mut GenericCtx<'call, 'vm>) -> Result<GenericOutput<'call>, NativeFault>
+    + Send
+    + Sync;
+
+#[derive(Clone)]
+pub(crate) enum Invoke {
+    Plain(Plain),
+    Bound(Arc<Bound>),
+}
+
+impl fmt::Debug for Invoke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Plain(_) => "Plain",
+            Self::Bound(_) => "Bound",
+        })
+    }
+}
+
+impl Invoke {
+    pub(crate) fn call<'call>(
+        &self,
+        cx: &mut GenericCtx<'call, '_>,
+    ) -> Result<GenericOutput<'call>, NativeFault> {
+        match self {
+            Self::Plain(f) => f(cx),
+            Self::Bound(f) => f(cx),
+        }
+    }
+}
+
+type Plain =
     for<'call, 'vm> fn(&mut GenericCtx<'call, 'vm>) -> Result<GenericOutput<'call>, NativeFault>;
 
 #[derive(Debug)]
-pub(super) struct GenericAdapter {
+/// A scoped provider with installation-owned configuration. Its signature is
+/// checked against the authorized declaration and each concrete import.
+pub struct GenericAdapter {
+    nested: &'static [GenericParam],
     params: &'static [GenericParam],
     result: GenericResult,
     invoke: Invoke,
@@ -215,6 +268,53 @@ impl GenericAdapter {
     pub(super) fn new<N: GenericNativeFn>(
         decl: &NativeDeclaration,
     ) -> Result<Self, NativeLinkFault> {
+        Self::plain(N::PARAMETERS, N::RESULT, N::call).validate(decl)
+    }
+
+    /// Register a scoped function pointer without captured state.
+    pub fn plain(
+        params: &'static [GenericParam],
+        result: GenericResult,
+        call: for<'call, 'vm> fn(
+            &mut GenericCtx<'call, 'vm>,
+        ) -> Result<GenericOutput<'call>, NativeFault>,
+    ) -> Self {
+        Self {
+            params,
+            result,
+            nested: &[],
+            invoke: Invoke::Plain(call),
+        }
+    }
+
+    /// Capture provider state once. The closure receives a fresh scope on every call.
+    pub fn configured(
+        params: &'static [GenericParam],
+        result: GenericResult,
+        call: impl for<'call, 'vm> Fn(
+            &mut GenericCtx<'call, 'vm>,
+        ) -> Result<GenericOutput<'call>, NativeFault>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            params,
+            result,
+            nested: &[],
+            invoke: Invoke::Bound(Arc::new(call)),
+        }
+    }
+
+    /// Bind additional exact enum or struct carriers reached through payloads or
+    /// public fields. Linking rejects duplicate or unreachable nested requests.
+    /// Exact carriers already named in the signature need no extra registration.
+    pub fn with_nominals(mut self, nested: &'static [GenericParam]) -> Self {
+        self.nested = nested;
+        self
+    }
+
+    pub(super) fn validate(self, decl: &NativeDeclaration) -> Result<Self, NativeLinkFault> {
         let signature = &decl.function.signature;
         let arity = signature.generic_params.len();
         let authored_argument = |index, ty: &Ty| {
@@ -224,30 +324,28 @@ impl GenericAdapter {
         if decl.function.host_policy.is_some()
             || decl.function.method_policy.receiver_access.is_some()
             || decl.concrete_result.is_some()
-            || N::PARAMETERS.len() != signature.params.len()
-            || !N::PARAMETERS.iter().all(|param| param.valid(arity))
-            || !N::RESULT.valid(arity)
-            || !N::PARAMETERS
+            || self.params.len() != signature.params.len()
+            || !self.params.iter().all(|param| param.valid(arity))
+            || !self.result.valid(arity)
+            || !self
+                .params
                 .iter()
                 .zip(&signature.params)
                 .all(|(&schema, param)| {
                     !needs_authored_match(schema)
                         || schema.matches(&param.ty, authored_argument, |_| true)
                 })
-            || (N::RESULT.needs_authored_match()
-                && !N::RESULT
+            || (self.result.needs_authored_match()
+                && !self
+                    .result
                     .payload(&signature.return_type)
                     .is_some_and(|(ty, _)| {
-                        N::RESULT.matches_payload(ty, authored_argument, |_| true)
+                        self.result.matches_payload(ty, authored_argument, |_| true)
                     }))
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        Ok(Self {
-            params: N::PARAMETERS,
-            result: N::RESULT,
-            invoke: N::call,
-        })
+        Ok(self)
     }
 
     pub(super) fn prepare(
@@ -321,7 +419,8 @@ impl GenericAdapter {
             .collect::<Option<_>>()?;
         Some((
             PreparedGenericCall {
-                invoke: self.invoke,
+                invoke: self.invoke.clone(),
+                nominals: Default::default(),
                 params: prepare_values(&signature.params, storage)?,
                 result,
                 callbacks,
@@ -336,6 +435,7 @@ impl GenericAdapter {
 #[derive(Debug)]
 pub(crate) struct PreparedGenericCall {
     pub(crate) invoke: Invoke,
+    pub(crate) nominals: nominal::Nominals,
     pub(crate) params: Box<[PreparedValue]>,
     pub(crate) result: PreparedGenericResult,
     pub(crate) callbacks: Box<[PreparedCallbackSignature]>,
@@ -383,6 +483,7 @@ impl PreparedPair {
 
 #[derive(Debug)]
 pub(crate) struct PreparedCallbackSignature {
+    pub(crate) reference_count: usize,
     pub(crate) params: Box<[PreparedValue]>,
     pub(crate) result: PreparedValue,
 }
@@ -394,6 +495,10 @@ impl PreparedCallbackSignature {
 
     fn prepare_types(params: &[Ty], result: &Ty, storage: &ManagedStorage) -> Option<Self> {
         Some(Self {
+            reference_count: params
+                .iter()
+                .filter(|ty| SlotBank::for_value(ty) == SlotBank::Ref)
+                .count(),
             params: prepare_values(params, storage)?,
             result: PreparedValue::prepare(result, storage)?,
         })
@@ -452,7 +557,7 @@ pub(crate) struct PreparedValue {
 }
 
 impl PreparedValue {
-    fn prepare(ty: &Ty, storage: &ManagedStorage) -> Option<Self> {
+    pub(crate) fn prepare(ty: &Ty, storage: &ManagedStorage) -> Option<Self> {
         if ty.is_never() || matches!(ty.kind(), TyKind::Host(_)) {
             return None;
         }
@@ -486,6 +591,15 @@ mod tests {
     };
 
     use super::*;
+    use crate::native::binding::{NativeEnum, NativeNominalSchema};
+
+    struct OptionSchema;
+
+    impl NativeNominalSchema for OptionSchema {
+        const PACKAGE: &'static str = "kagari-core";
+        const MODULE: &'static [&'static str] = &["option"];
+        const NAME: &'static str = "Option";
+    }
 
     struct KeySelector;
 
@@ -495,7 +609,7 @@ mod tests {
             result: &GenericParam::TypeParam(1),
         }];
         const RESULT: GenericResult =
-            GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
+            GenericResult::Value(GenericParam::exact::<NativeEnum<OptionSchema, (i32,)>>());
 
         fn call<'call>(_: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
             unreachable!("schema test does not execute the provider")
@@ -698,7 +812,8 @@ mod tests {
             owner: binding.clone().into(),
             position,
         });
-        let unit = Ty::builtin(BuiltinType::Unit);
+        let output = option(Ty::builtin(BuiltinType::I32));
+        let wrong_output = option(Ty::builtin(BuiltinType::U32));
         let function = |param, result| {
             Ty::new(TyKind::Function {
                 params: vec![param],
@@ -722,11 +837,17 @@ mod tests {
                         ty: function(t.as_type(), k.as_type()),
                         mutable: false,
                     }],
-                    return_type: unit.clone(),
+                    return_type: output.clone(),
                 },
             },
         };
         let adapter = GenericAdapter::new::<KeySelector>(&decl).unwrap();
+        decl.function.signature.return_type = wrong_output.clone();
+        assert!(matches!(
+            GenericAdapter::new::<KeySelector>(&decl),
+            Err(NativeLinkFault::Mismatch)
+        ));
+        decl.function.signature.return_type = output.clone();
         decl.function.signature.params[0].ty = function(k.as_type(), t.as_type());
         assert!(matches!(
             GenericAdapter::new::<KeySelector>(&decl),
@@ -738,7 +859,7 @@ mod tests {
         let callable = function(element.clone(), key.clone());
         let reversed = function(key.clone(), element.clone());
         let mut storage = ManagedStorage::default();
-        for ty in [&unit, &element, &key, &callable, &reversed] {
+        for ty in [&output, &wrong_output, &element, &key, &callable, &reversed] {
             storage.prepare_type_token(ty, &cancel).unwrap();
         }
         let mut import = NativeImport {
@@ -752,7 +873,7 @@ mod tests {
             binding,
             signature: Signature {
                 params: vec![callable],
-                result: unit,
+                result: output.clone(),
             },
             requirements: vec![],
             callables: vec![],
@@ -765,6 +886,9 @@ mod tests {
         );
         assert_eq!(Some(signature.result.token), storage.type_token(&key));
         assert_ne!(signature.params[0].token, signature.result.token);
+        import.signature.result = wrong_output;
+        assert!(adapter.prepare(&import, &storage).is_none());
+        import.signature.result = output;
         import.signature.params[0] = reversed;
         assert!(adapter.prepare(&import, &storage).is_none());
     }

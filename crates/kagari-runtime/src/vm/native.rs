@@ -26,7 +26,7 @@ use crate::{
         runtime::{ScalarCompletion, StringCompletion},
         value::{NativeRoot, StringRoot},
     },
-    code::{ClosureTarget, NativeMemberEntry, aggregate::NativeOptionLayout},
+    code::{ClosureTarget, CodeLease, NativeMemberEntry, aggregate::NativeOptionLayout},
     heap::{
         GcError, GcSlot,
         roots::Root,
@@ -603,6 +603,14 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 }
 
 impl Execution<'_> {
+    /// An admitted caller may still use a retained layout. A host entry has no caller.
+    pub(super) fn native_lease(&self) -> &Arc<CodeLease> {
+        self.scratch
+            .frames
+            .last()
+            .map_or(&self.image.code, |frame| self.frame_lease(*frame))
+    }
+
     pub(super) fn call_native(
         &mut self,
         frame: CallFrame,

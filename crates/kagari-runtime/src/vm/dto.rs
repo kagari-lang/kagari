@@ -11,6 +11,7 @@ use kagari_types::{
 
 use crate::{
     code::aggregate::{FieldTag, field_position},
+    heap::GcSlot,
     scalar::Scalar,
 };
 
@@ -261,35 +262,45 @@ impl Execution<'_> {
                 DtoValue::Scalar { bits, .. } => scalars.push(*bits),
             }
         }
-        self.check_parkable(&refs, false)?;
-        if !matches!(layout.tag, FieldTag::Tuple) {
-            self.reject_host_storage(&refs)?;
-        }
-        let trace = if layout.reports_failure && !self.scratch.frames.is_empty() {
-            Some(self.capture_error_trace()?)
-        } else {
-            None
-        };
-        self.poll_tail(layout.counts)?;
-        // SAFETY: the verified layout fixes the tag and bank order. The
-        // validated input roots keep every copied slot live through allocation
-        // and no collection occurs between allocating and rooting the result.
-        let slot = unsafe {
-            match (layout.tag, trace) {
-                (FieldTag::Tuple, _) => self.heap.alloc_tuple(&refs, &scalars),
-                (FieldTag::Struct, _) => {
-                    self.heap.alloc_struct(self.image.epoch(), &refs, &scalars)
-                }
-                (FieldTag::Enum(tag), None) => self.heap.alloc(tag, &refs, &scalars),
-                (FieldTag::Enum(tag), Some(trace)) => self
-                    .heap
-                    .alloc_with_error_trace(tag, &refs, &scalars, trace),
-            }
-        }?;
+        let slot = self.allocate_aggregate(layout.tag, layout.reports_failure, &refs, &scalars)?;
         Ok(TypedRoot {
             ty: layout.ty.clone(),
             // SAFETY: this fresh allocation is live and the heap has not collected.
             root: unsafe { self.heap.root(slot) }?,
         })
+    }
+
+    /// Allocate after validating the exact field banks. The caller keeps all
+    /// incoming edges rooted and roots the result before the next safepoint.
+    pub(super) fn allocate_aggregate(
+        &mut self,
+        tag: FieldTag,
+        reports_failure: bool,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<GcSlot, Fault> {
+        self.check_parkable(refs, false)?;
+        if !matches!(tag, FieldTag::Tuple) {
+            self.reject_host_storage(refs)?;
+        }
+        let trace = if reports_failure && !self.scratch.frames.is_empty() {
+            Some(self.capture_error_trace()?)
+        } else {
+            None
+        };
+        self.poll_tail([refs.len(), scalars.len()])?;
+        // SAFETY: the verified layout fixes the tag and bank order. The
+        // validated input roots keep every copied slot live through allocation
+        // and no collection occurs between allocating and rooting the result.
+        Ok(unsafe {
+            match (tag, trace) {
+                (FieldTag::Tuple, _) => self.heap.alloc_tuple(refs, scalars),
+                (FieldTag::Struct, _) => self.heap.alloc_struct(self.image.epoch(), refs, scalars),
+                (FieldTag::Enum(tag), None) => self.heap.alloc(tag, refs, scalars),
+                (FieldTag::Enum(tag), Some(trace)) => {
+                    self.heap.alloc_with_error_trace(tag, refs, scalars, trace)
+                }
+            }
+        }?)
     }
 }

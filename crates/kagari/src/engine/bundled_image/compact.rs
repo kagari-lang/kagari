@@ -29,7 +29,7 @@ use kagari_std_source::{
     STD_PACKAGE_ID, add_standard_defaults, output_modules, packaged_modules as standard_modules,
 };
 #[cfg(feature = "stdlib")]
-use kagari_stdlib::{io, source};
+use kagari_stdlib::{io, portable::InstallationOptions, source};
 
 pub(super) fn generate(
     core_only: bool,
@@ -146,12 +146,14 @@ fn prepare_standard(
 ) -> CompileResult<PreparedImage> {
     let source = standard_sources(core, cancel)?;
     let mut analysis = SemanticDb::default();
-    let adapters = source::modules()
-        .into_iter()
-        .chain([source::output(output)])
-        .map(|module| (module.identity, module.bindings));
+    let source::Inventory {
+        adapters,
+        storage: std_storage,
+    } = source::inventory(InstallationOptions {
+        output: Some(output),
+        ..Default::default()
+    });
     let std_owners = standard_owners().collect::<BTreeSet<_>>();
-    let std_storage = source::storage();
     for binding in &std_storage {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let id = binding.declaration();

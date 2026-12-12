@@ -9,7 +9,7 @@ use kagari_runtime::{
         GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
         GenericValue, LaneId, NativeFault, NativeTarget, Scalar,
     },
-    native::bundled::{Binding, StorageBinding},
+    native::bundled::{NativeModule, StorageBinding},
 };
 use kagari_types::scalar::BuiltinType;
 
@@ -30,12 +30,12 @@ const OPTIONAL_ITEM: GenericResult = GenericResult::Option(ITEM);
 const BOUNDS: NativeFault = NativeFault::Failed("Vec index out of bounds");
 const CAPACITY: NativeFault = NativeFault::Failed("Vec capacity does not fit the machine");
 
-pub(super) fn storage() -> StorageBinding {
-    StorageBinding::generic::<()>(VEC_TARGET, &[GenericLane::TypeParam(0)])
-}
-
-pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
-    bindings.extend([
+pub(super) fn register(m: &mut NativeModule) {
+    m.storage(StorageBinding::generic::<()>(
+        VEC_TARGET,
+        &[GenericLane::TypeParam(0)],
+    ));
+    m.extend([
         debug::binding(),
         equality::binding(),
         function::<Revision>("vec_revision"),
@@ -64,7 +64,7 @@ pub(super) fn source_bindings(bindings: &mut Vec<Binding>) {
         method::<Clear>(MUTABLE_LIST_IMPL, "clear"),
         method::<Set>(MUTABLE_LIST_IMPL, "set"),
     ]);
-    sort::source_bindings(bindings);
+    sort::register(m);
 }
 
 fn scalar_arg<T: Scalar>(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<T, NativeFault> {
@@ -205,6 +205,44 @@ impl GenericNativeFn for Index {
     }
 }
 
+/// A rooted vector and its element lane, with no outstanding payload loan.
+pub(crate) struct VecRef<'a> {
+    owner: GenericValue<'a>,
+    lane: LaneId<'a>,
+}
+
+impl<'a> VecRef<'a> {
+    pub(crate) fn new(
+        cx: &GenericCtx<'a, '_>,
+        owner: GenericValue<'a>,
+    ) -> Result<Self, NativeFault> {
+        let lane = cx.lane(&owner, 0)?;
+        Ok(Self { owner, lane })
+    }
+
+    pub(crate) fn len(&self, cx: &mut GenericCtx<'_, '_>) -> Result<usize, NativeFault> {
+        cx.len::<()>(&self.owner, self.lane)
+    }
+
+    pub(crate) fn at<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        index: usize,
+    ) -> Result<GenericValue<'s>, NativeFault> {
+        cx.get::<()>(&self.owner, self.lane, index)
+    }
+
+    pub(crate) fn push(
+        &self,
+        cx: &mut GenericCtx<'_, '_>,
+        value: &GenericValue<'_>,
+    ) -> Result<(), NativeFault> {
+        let len = self.len(cx)?;
+        reserve_one(cx, &self.owner, self.lane, len)?;
+        cx.push_row::<(), 1>(&self.owner, [(self.lane, value)])
+    }
+}
+
 struct Push<const FLUENT: bool>;
 
 impl<const FLUENT: bool> GenericNativeFn for Push<FLUENT> {
@@ -212,12 +250,11 @@ impl<const FLUENT: bool> GenericNativeFn for Push<FLUENT> {
     const RESULT: GenericResult = mutation_result(VEC, FLUENT);
 
     fn call<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-        let (owner, lane) = owner(cx)?;
+        let owner = cx.arg(0)?;
+        let values = VecRef::new(cx, owner)?;
         let value = cx.arg(1)?;
-        let len = cx.len::<()>(&owner, lane)?;
-        reserve_one(cx, &owner, lane, len)?;
-        cx.push_row::<(), 1>(&owner, [(lane, &value)])?;
-        fluent::<FLUENT>(cx, owner)
+        values.push(cx, &value)?;
+        fluent::<FLUENT>(cx, values.owner)
     }
 }
 

@@ -10,7 +10,7 @@ use kagari_runtime::{
         GenericCtx, GenericLane, GenericNativeFn, GenericOutput, GenericParam, GenericResult,
         NativeFault, NativeTarget, Scalar,
     },
-    native::bundled::{Binding, CompactBinding, StorageBinding},
+    native::bundled::{CompactBinding, NativeModule, StorageBinding},
     native_data,
 };
 use kagari_types::scalar::BuiltinType;
@@ -84,25 +84,25 @@ impl State {
     }
 }
 
-pub(crate) fn storage() -> StorageBinding {
+pub(crate) fn register(m: &mut NativeModule) {
     // The bundled checked storage API requires a lane. This Unit lane stays empty;
     // the entire stream state is in the fixed-size payload.
-    StorageBinding::generic::<State>(RNG_TARGET, &[GenericLane::Scalar(BuiltinType::Unit)])
-}
+    m.storage(StorageBinding::generic::<State>(
+        RNG_TARGET,
+        &[GenericLane::Scalar(BuiltinType::Unit)],
+    ));
 
-pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    fn method<N: GenericNativeFn>(name: &str) -> Binding {
-        Binding::method("impl Rng", name, CompactBinding::generic::<N>())
-    }
-
-    bindings.extend([
-        method::<FromSeed>("from_seed"),
-        method::<NextU64>("next_u64"),
-        method::<NextF64>("next_f64"),
-        method::<NextBool>("next_bool"),
-        method::<RangeI64>("range_i64"),
-        method::<SampleBelow>("sample_below"),
-    ]);
+    let header = "impl Rng";
+    m.method(header, "from_seed", CompactBinding::generic::<FromSeed>());
+    m.method(header, "next_u64", CompactBinding::generic::<NextU64>());
+    m.method(header, "next_f64", CompactBinding::generic::<NextF64>());
+    m.method(header, "next_bool", CompactBinding::generic::<NextBool>());
+    m.method(header, "range_i64", CompactBinding::generic::<RangeI64>());
+    m.method(
+        header,
+        "sample_below",
+        CompactBinding::generic::<SampleBelow>(),
+    );
 }
 
 fn scalar_arg<T: Scalar>(cx: &mut GenericCtx<'_, '_>, index: usize) -> Result<T, NativeFault> {

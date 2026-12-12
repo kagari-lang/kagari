@@ -42,9 +42,12 @@ pub use crate::{
 pub use crate::{
     native::{
         binding::storage::GenericLane,
-        generic::{GenericNativeFn, GenericParam, GenericResult},
+        generic::{GenericAdapter, GenericNativeFn, GenericParam, GenericResult},
     },
-    vm::native::generic::{GenericCtx, GenericOutput, GenericValue, LaneId},
+    vm::native::generic::{
+        GenericCtx, GenericOutput, GenericValue, LaneId, callbacks::GenericCallback,
+        nominal::GenericVariant,
+    },
 };
 
 /// Temporary access to one managed owner's original and staged scalar lanes.

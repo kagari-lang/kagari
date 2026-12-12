@@ -16,7 +16,7 @@ use kagari_types::{
 
 use crate::{
     native::binding::{
-        BoundThunk, NativeFault, NativeFn, NativeOutput, NativeValue, ResultEncoding,
+        BoundAdapter, BoundThunk, NativeFault, NativeFn, NativeOutput, NativeValue, ResultEncoding,
     },
     vm::{Fault, native::NativeCtx},
 };
@@ -160,11 +160,11 @@ impl CompactBinding {
         invoke: Arc<BoundThunk>,
         encoding: ResultEncoding,
     ) -> Self {
-        Self(Installer::Bound {
+        Self(Installer::Bound(BoundAdapter {
             signature: Signature { params, result },
             invoke,
             encoding,
-        })
+        }))
     }
 }
 

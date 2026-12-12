@@ -103,8 +103,10 @@ through a codec call. Actor heap and stack quotas can fail independently of the
 JSON limits. Temporary Rust Serde values and buffered bytes are not charged to
 the Actor's managed heap. An input ceiling limits the source bytes; an output
 ceiling limits the serialized bytes and bounds staging by a lower bound on the
-output size. Neither is an exact Rust memory quota. All managed outputs and key
-snapshots use Runtime's checked quota and root interfaces. Runtime failures and cooperative cancellation are not JSON errors.
+output size. Neither is an exact Rust memory quota. All managed outputs use Runtime's checked quota and root interfaces.
+Serialization visits each object's stored key and value together, without a
+separate key snapshot. Only a backing collection already on the active path
+forms a cycle. Runtime failures and cooperative cancellation are not JSON errors.
 
 ## Explicit conversions
 

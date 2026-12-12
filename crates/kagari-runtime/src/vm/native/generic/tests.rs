@@ -59,7 +59,7 @@ use crate::{
             PreparedNativeResult, PreparedRefResult, storage::PreparedStorage,
         },
         generic::{
-            GenericNativeFn, GenericParam, GenericResult, PreparedCallbackSignature,
+            GenericNativeFn, GenericParam, GenericResult, Invoke, PreparedCallbackSignature,
             PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedValue,
         },
         managed::NativeTarget,
@@ -96,7 +96,8 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
         })),
     };
     let prepared = PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(expected),
         callbacks: Box::new([]),
@@ -140,7 +141,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
                 assert_eq!(cx.execution.heap.scoped_base(), base + 1);
             }
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                let _ = cx.with_exclusive::<u32>(&owner, |guarded| {
+                let _ = cx.with_exclusive::<u32, ()>(&owner, |guarded| {
                     assert_eq!(guarded.len::<u32>(&owner, lane)?, 0);
                     let _transient = guarded.alloc(5_u32)?;
                     panic!("unwind guarded scope");
@@ -151,13 +152,13 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
                 Some(&"unwind guarded scope"),
             );
             assert_eq!(cx.execution.heap.scoped_base(), base + 1);
-            cx.with_probe::<u32>(&owner, |guarded| {
+            cx.with_probe::<u32, _>(&owner, |guarded| {
                 assert!(matches!(
                     guarded.mark_structural::<u32>(&owner),
                     Err(NativeFault::Failed(_))
                 ));
                 assert_eq!(guarded.revision::<u32>(&owner)?, 0);
-                Ok(None)
+                Ok(())
             })
             .unwrap();
             cx.mark_structural::<u32>(&owner).unwrap();
@@ -180,7 +181,8 @@ fn generic_array_reads_check_bounds_and_domains_and_root_replaced_elements() {
         storage: None,
     };
     let prepared = PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 3)),
         callbacks: Box::new([]),
@@ -287,6 +289,7 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
     vm.adopt().unwrap();
     let baseline = vm.heap.live_bytes();
     let signature = || PreparedCallbackSignature {
+        reference_count: 0,
         params: Box::new([builtin(BuiltinType::I32, 3)]),
         result: PreparedValue {
             ty: array.clone(),
@@ -295,7 +298,8 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
         },
     };
     let prepared = PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 0)),
         callbacks: Box::new([signature()]),
@@ -326,12 +330,13 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
                 inner.index_scratch_set(1023, 41)?;
                 assert!(matches!(inner.index_scratch_get(1024), Err(NativeFault::Heap(GcError::InvalidIndex))));
                 let callable = named_callable(inner, slot, 2)?;
-                assert!(matches!(inner.invoke_closure(&first, &[]),
+                assert!(matches!(inner.callback(&first),
                     Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::InvalidCallable)));
-                assert!(matches!(inner.invoke_closure(&callable, &[]),
+                let callback = inner.callback(&callable)?;
+                assert!(matches!(callback.call(inner, &[]),
                     Err(NativeFault::Failed("wrong generic Native callback arity"))));
                 let wrong = inner.mint(ValueData { token: 4, carrier: LaneValue::Scalar(3), storage: None });
-                assert!(matches!(inner.invoke_closure(&callable, &[&wrong]),
+                assert!(matches!(callback.call(inner, &[&wrong]),
                     Err(NativeFault::Failed("generic Native value has the wrong exact type or output shape"))));
                 let before_nested = inner.execution.heap.live_bytes();
                 let nested_bytes = 3 * size_of::<usize>();
@@ -345,7 +350,7 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
                     assert!(nested.execution.heap.collection_due_for(0));
                     let second = nested.with_temp_value(|call| {
                         assert_eq!(call.index_scratch_get(2)?, 73);
-                        call.invoke_closure(&callable, &[&input]).map(Some)
+                        callback.call(call, &[&input]).map(Some)
                     })?.unwrap();
                     let after = nested.execution.heap.live_bytes();
                     let array_bytes = before_scratch - baseline;
@@ -412,7 +417,8 @@ fn index_scratch_checks_budget_and_refunds_errors_and_unwind() {
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.heap = GcHeap::with_limit(9 * size_of::<usize>());
     let prepared = PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 0)),
         callbacks: Box::new([]),
@@ -564,7 +570,8 @@ fn string_builder_keeps_loans_rooted_across_growth_and_refunds_unwind() {
     let linked = string_builder_image(&cancel);
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     let prepared = PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 0)),
         callbacks: Box::new([]),
@@ -633,7 +640,8 @@ fn first_lease(heap: &mut GcHeap) -> String {
 
 fn option_pair_call(first: PreparedValue, second: PreparedValue) -> PreparedGenericCall {
     PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::OptionPair(PreparedPair {
             fields: [first, second],
@@ -862,7 +870,8 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
     let payload = builtin(BuiltinType::U64, 1);
     let option_ty = option(payload.ty.clone());
     let prepared = Arc::new(PreparedGenericCall {
-        invoke: next,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(next),
         params: Box::new([PreparedValue {
             ty: owner_type.clone(),
             token: 0,
@@ -944,7 +953,8 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
     let staged = StagedProgram::link(verify(empty_product("generic-scalar")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
     let prepared = Arc::new(PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([builtin(BuiltinType::Bool, 0)]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 1)),
         callbacks: Box::new([]),
@@ -1015,7 +1025,8 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
         associated_types: Default::default(),
     });
     let prepared = PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(PreparedValue {
             ty: Ty::native_object(NominalTy {

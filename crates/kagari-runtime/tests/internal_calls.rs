@@ -160,8 +160,11 @@ fn program(cancel: &CancellationToken) -> Program {
         slice::from_ref(&provider),
         cancel,
         |package| {
-            package.bind_native::<Empty>(&raw_empty)?;
-            package.bind_native::<Scalar>(&raw_scalar)?;
+            package.bind_scalar(&raw_empty, callback)?;
+            package.bind_scalar(&raw_scalar, |value: i32| {
+                callback();
+                value
+            })?;
             package.bind_native::<Empty>(&typed_empty)?;
             package.bind_native::<Scalar>(&typed_scalar)?;
             package.bind_native::<Owned>(&owned)?;
@@ -176,14 +179,16 @@ fn program(cancel: &CancellationToken) -> Program {
 }
 
 #[test]
-fn source_free_entry_invokes_a_shared_native_payload_loan() {
+fn source_free_entries_call_inferred_scalars_and_a_shared_native_payload_loan() {
     let cancel = CancellationToken::default();
     let program = program(&cancel);
     let mut actor = program.runtime(Default::default());
-    let entry = program.bind::<(i32,), i32>("borrowed").unwrap();
-    let previous = CALLBACKS.get();
-    assert_eq!(actor.call(entry, (2,), &cancel).unwrap(), 14);
-    assert_eq!(CALLBACKS.get() - previous, 2);
+    for (name, expected) in [("raw_empty", 0), ("raw_scalar", 14), ("borrowed", 14)] {
+        let entry = program.bind::<(i32,), i32>(name).unwrap();
+        let previous = CALLBACKS.get();
+        assert_eq!(actor.call(entry, (2,), &cancel).unwrap(), expected);
+        assert_eq!(CALLBACKS.get() - previous, 2);
+    }
 }
 
 #[test]

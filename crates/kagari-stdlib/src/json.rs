@@ -1,32 +1,127 @@
-//! Use Serde's JSON codecs through the bundled Std Native registration.
+//! Serde codecs over the declared Kagari DOM. No VM callback implements a DOM accessor.
 mod parse;
 mod write;
 
 use kagari_runtime::{
-    compact::GenericParam,
-    native::bundled::{Binding, CompactBinding, scalars::unary},
+    compact::{
+        GenericAdapter, GenericCtx, GenericOutput, GenericParam, GenericResult, GenericValue,
+        GenericVariant, Managed, NativeEnum, NativeFault, NativeNominalSchema, NativeStruct,
+    },
+    native::bundled::{Binding, NativeModule, hash_requirement, partial_eq_requirements},
 };
-use kagari_types::scalar::BuiltinType;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use self::{parse::Parse, write::WriteJson};
 use crate::portable::JsonLimits;
-const BOOL: GenericParam = GenericParam::Builtin(BuiltinType::Bool);
+
+macro_rules! schema {
+    ($name:ident, $package:literal, $module:literal, $item:literal) => {
+        struct $name;
+
+        impl NativeNominalSchema for $name {
+            const PACKAGE: &'static str = $package;
+            const MODULE: &'static [&'static str] = &[$module];
+            const NAME: &'static str = $item;
+        }
+    };
+}
+
+schema!(Dom, "kagari-std", "json", "JsonValue");
+schema!(ErrorKind, "kagari-std", "json", "JsonErrorKind");
+schema!(Error, "kagari-std", "json", "JsonError");
+schema!(Location, "kagari-std", "json", "JsonLocation");
+schema!(Outcome, "kagari-core", "result", "Result");
+schema!(Optional, "kagari-core", "option", "Option");
+
+type LocationArgs = (Managed<NativeStruct<Location>>,);
+type ErrorValue = Managed<NativeStruct<Error>>;
+type ParseArgs = (Managed<NativeEnum<Dom>>, ErrorValue);
+type WriteArgs = (&'static str, ErrorValue);
+
 const STRING: GenericParam = GenericParam::Builtin(BuiltinType::String);
 const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
-const T: GenericParam = GenericParam::TypeParam(0);
+const VALUE: GenericParam = GenericParam::exact::<NativeEnum<Dom>>();
+const PARSED: GenericResult =
+    GenericResult::Value(GenericParam::exact::<NativeEnum<Outcome, ParseArgs>>());
+const WRITTEN: GenericResult =
+    GenericResult::Value(GenericParam::exact::<NativeEnum<Outcome, WriteArgs>>());
 
-pub(crate) fn source_bindings(bindings: &mut Vec<Binding>, limits: JsonLimits) {
-    let byte_limit = move |output: bool| {
-        (if output {
-            limits.max_output_bytes
-        } else {
-            limits.max_input_bytes
-        })
-        .unwrap_or(u64::MAX)
+const ERROR: GenericParam = GenericParam::exact::<NativeStruct<Error>>();
+const KIND: GenericParam = GenericParam::exact::<NativeEnum<ErrorKind>>();
+const SITE: GenericParam = GenericParam::exact::<NativeEnum<Optional, LocationArgs>>();
+const LOCATION: GenericParam = GenericParam::exact::<NativeStruct<Location>>();
+
+pub(crate) fn register(m: &mut NativeModule, limits: JsonLimits) {
+    let input = limits.max_input_bytes.unwrap_or(u64::MAX);
+    let output = limits.max_output_bytes.unwrap_or(u64::MAX);
+    let parsers = [
+        (
+            "parse",
+            GenericAdapter::configured(&[STRING], PARSED, move |cx| parse::parse(cx, input, false)),
+        ),
+        (
+            "parse_with_limits",
+            GenericAdapter::configured(&[STRING, U64, U64], PARSED, move |cx| {
+                parse::parse(cx, input, true)
+            }),
+        ),
+    ];
+    for (name, adapter) in parsers {
+        let adapter = adapter.with_nominals(&[VALUE, ERROR, KIND, SITE, LOCATION]);
+        // Map insertion uses the same ordered protocol witnesses as HashMap.
+        m.bind(
+            Binding::function(name, adapter).with_requirements(|_, catalog| {
+                let key = Ty::builtin(BuiltinType::String);
+                let mut requirements = vec![hash_requirement(catalog, key.clone())?];
+                requirements.extend(partial_eq_requirements(catalog, vec![key])?);
+                Ok(requirements)
+            }),
+        );
+    }
+    for (name, adapter) in [
+        (
+            "stringify",
+            GenericAdapter::configured(&[VALUE], WRITTEN, move |cx| {
+                write::stringify(cx, output, false)
+            }),
+        ),
+        (
+            "stringify_pretty",
+            GenericAdapter::configured(&[VALUE, U64], WRITTEN, move |cx| {
+                write::stringify(cx, output, true)
+            }),
+        ),
+    ] {
+        m.function(name, adapter.with_nominals(&[ERROR, KIND, SITE, LOCATION]));
+    }
+}
+
+fn finish<'a>(
+    cx: &mut GenericCtx<'a, '_>,
+    variant: GenericVariant<'a>,
+    payload: GenericValue<'a>,
+) -> Result<GenericOutput<'a>, NativeFault> {
+    cx.construct_enum(&variant, [&payload])
+        .map(GenericOutput::Value)
+}
+
+fn error<'a>(
+    cx: &mut GenericCtx<'a, '_>,
+    kind: &str,
+    location: Option<[u64; 3]>,
+) -> Result<GenericValue<'a>, NativeFault> {
+    let kind = cx.construct_enum(&cx.enum_variant::<ErrorKind, ()>(kind)?, [])?;
+    let location = if let Some([offset, line, column]) = location {
+        let value = cx.construct_struct::<Location, (), 3>([
+            ("byte_offset", &cx.scalar(offset)?),
+            ("line", &cx.scalar(line)?),
+            ("column", &cx.scalar(column)?),
+        ])?;
+        cx.construct_enum(
+            &cx.enum_variant::<Optional, LocationArgs>("Some")?,
+            [&value],
+        )?
+    } else {
+        cx.construct_enum(&cx.enum_variant::<Optional, LocationArgs>("None")?, [])?
     };
-    bindings.extend([
-        unary(byte_limit).function("byte_limit"),
-        Binding::function("parse_native", CompactBinding::generic::<Parse>()),
-        Binding::function("stringify_native", CompactBinding::generic::<WriteJson>()),
-    ]);
+    cx.construct_struct::<Error, (), 2>([("kind", &kind), ("location", &location)])
 }

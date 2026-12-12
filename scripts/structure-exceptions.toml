@@ -56,7 +56,7 @@ evidence = "docs/architecture/hir.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericNativeFn, GenericParam, GenericResult}, }, vm::native::generic::{GenericCtx, GenericOutput, GenericValue, LaneId}, };"
+declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericAdapter, GenericNativeFn, GenericParam, GenericResult}, }, vm::native::generic::{ GenericCtx, GenericOutput, GenericValue, LaneId, callbacks::GenericCallback, nominal::GenericVariant, }, };"
 reason = "An external Compact provider registers one open storage schema and uses checked Native applications without accessing heap slots, bank coordinates, or type registries."
 evidence = "docs/architecture/runtime.md"
 

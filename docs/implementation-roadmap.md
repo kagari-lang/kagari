@@ -2133,6 +2133,13 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Runtime execution model review
 
+The [post-IP19 Native and Std review](runtime-architecture-review.md#8-native-runtime-and-std-after-ip19)
+records the pre-pilot failures and collection costs. The
+[Native provider pilot](stdlib-expansion-plan.md#native-provider-pilot)
+covers scalar functions, comparator calls and JSON traversal. It also
+resolves the direct Native member enum layout failure. Shared argument
+and storage costs on general collection workloads remain open.
+
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation
 and GC root retirement remain in force.

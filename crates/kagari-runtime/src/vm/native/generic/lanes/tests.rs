@@ -25,7 +25,7 @@ use crate::{
             NativeFault, NativeInvoker, PreparedNativeCall, PreparedNativeResult,
             PreparedRefResult, storage::PreparedStorage,
         },
-        generic::{PreparedGenericCall, PreparedGenericResult, PreparedValue},
+        generic::{Invoke, PreparedGenericCall, PreparedGenericResult, PreparedValue},
         managed::NativeTarget,
     },
     vm::{
@@ -45,7 +45,8 @@ fn prepare_owner(
 ) -> PreparedGenericCall {
     let tokens = (1..=layouts.len() as u32).collect();
     PreparedGenericCall {
-        invoke: uninvoked,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(uninvoked),
         params: Box::new([]),
         result: PreparedGenericResult::Single(PreparedValue {
             ty: Ty::native_object(NominalTy {
@@ -110,9 +111,9 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
             })?;
             assert_eq!(cx.revision::<()>(&owner)?, 3);
             assert_eq!(cx.execution.heap.scoped_base(), root_count);
-            cx.with_probe::<()>(&owner, |probe| {
+            cx.with_probe::<(), _>(&owner, |probe| {
                 assert!(matches!(probe.remove::<()>(&owner, lane, 1), Err(NativeFault::Failed(_))));
-                Ok(None)
+                Ok(())
             })?;
             let removed = cx.remove::<()>(&owner, lane, 1)?.unwrap();
             assert_eq!(cx.revision::<()>(&owner)?, 4);
@@ -349,7 +350,8 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
         result: option(result.clone()),
     };
     let prepared = Arc::new(PreparedGenericCall {
-        invoke: pop,
+        nominals: Default::default(),
+        invoke: Invoke::Plain(pop),
         params: Box::new([owner_type]),
         result: PreparedGenericResult::Single(PreparedValue {
             ty: result,

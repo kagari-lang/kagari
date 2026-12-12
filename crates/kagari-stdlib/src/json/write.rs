@@ -1,4 +1,4 @@
-//! Bounded serialization of the authored JSON DOM through checked callbacks.
+//! Bounded serialization through scoped access to the original Kagari DOM.
 
 use std::{
     io::{Error as IoError, Result as IoResult, Write},
@@ -7,99 +7,60 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
-use kagari_runtime::compact::{
-    GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, GenericValue,
-    NativeFault,
-};
+use kagari_runtime::compact::{GenericCtx, GenericOutput, GenericValue, NativeFault};
 use serde::Serialize;
 use serde_json::{Map, Number, Serializer, Value, ser::PrettyFormatter};
 
-use crate::json::{BOOL, STRING, T, U64};
+use crate::collections::{hash::table::Table, vec::VecRef};
 
-const K: GenericParam = GenericParam::TypeParam(1);
-const R: GenericParam = GenericParam::TypeParam(2);
+use super::{Dom, Outcome, WriteArgs, error, finish};
+
 const MAX_DEPTH: usize = 128;
 const INDENT: [u8; 16] = [b' '; 16];
 
-const fn closure(params: &'static [GenericParam], result: &'static GenericParam) -> GenericParam {
-    GenericParam::Function { params, result }
+pub(super) fn stringify<'a>(
+    cx: &mut GenericCtx<'a, '_>,
+    output_limit: u64,
+    pretty: bool,
+) -> Result<GenericOutput<'a>, NativeFault> {
+    let indent = if pretty {
+        let arg = cx.arg(1)?;
+        let width = cx.read_scalar::<u64>(&arg)?;
+        if width > INDENT.len() as u64 {
+            return failure(cx, "InvalidIndent");
+        }
+        Some(&INDENT[..width as usize])
+    } else {
+        None
+    };
+    let limit = usize::try_from(output_limit).unwrap_or(usize::MAX);
+    if limit == 0 {
+        return failure(cx, "SizeLimit");
+    }
+    let value = cx.with_temp_scope(|stage| {
+        let root = stage.arg(0)?;
+        let mut staging = Staging {
+            remaining: limit - 1,
+        };
+        Ok(staging.value(stage, &root, 0, &|_, _| Ok(false)))
+    })?;
+    match value.and_then(|value| encode(cx, &value, indent, limit)) {
+        Ok(bytes) => {
+            let text = str::from_utf8(&bytes)
+                .map_err(|_| NativeFault::Failed("serde_json emitted invalid UTF-8"))?;
+            let text = cx.with_string_builder(|builder| builder.append_text(text))?;
+            finish(cx, cx.enum_variant::<Outcome, WriteArgs>("Ok")?, text)
+        }
+        Err(Stop::Size) => failure(cx, "SizeLimit"),
+        Err(Stop::Depth) => failure(cx, "DepthLimit"),
+        Err(Stop::Cycle) => failure(cx, "Cycle"),
+        Err(Stop::Native(error)) => Err(error),
+    }
 }
 
-pub(super) struct WriteJson;
-
-impl GenericNativeFn for WriteJson {
-    const PARAMETERS: &'static [GenericParam] = &[
-        T,
-        STRING,
-        BOOL,
-        U64,
-        closure(&[T, BOOL], &U64),
-        closure(&[T], &STRING),
-        closure(&[T, U64], &T),
-        closure(&[T], &K),
-        closure(&[K, U64], &STRING),
-        closure(&[T, STRING], &T),
-        closure(&[T, BOOL], &BOOL),
-        closure(&[U64, STRING], &R),
-        U64,
-    ];
-    const RESULT: GenericResult = GenericResult::Value(R);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        cx.check_cancel()?;
-        let pretty = cx.arg(2)?;
-        let indent = if cx.read_scalar::<bool>(&pretty)? {
-            let width = cx.arg(3)?;
-            let width = cx.read_scalar::<u64>(&width)?;
-            if width > INDENT.len() as u64 {
-                return Err(NativeFault::Failed("invalid JSON indentation"));
-            }
-            Some(&INDENT[..width as usize])
-        } else {
-            None
-        };
-        let limit = cx.arg(12)?;
-        let limit = usize::try_from(cx.read_scalar::<u64>(&limit)?).unwrap_or(usize::MAX);
-        let bytes = if limit == 0 {
-            Err(Stop::Size)
-        } else {
-            let value = cx.with_temp_scope(|stage| {
-                let root = stage.arg(0)?;
-                let mut staging = Staging {
-                    remaining: limit - 1,
-                    info: stage.arg(4)?,
-                    text: stage.arg(5)?,
-                    indexed: stage.arg(6)?,
-                    keys: stage.arg(7)?,
-                    key_at: stage.arg(8)?,
-                    lookup: stage.arg(9)?,
-                    path: stage.arg(10)?,
-                };
-                Ok(staging.value(stage, &root, 0))
-            })?;
-            value.and_then(|value| encode(cx, &value, indent, limit))
-        };
-        cx.check_cancel()?;
-        let (status, text) = match bytes {
-            Ok(bytes) => {
-                let text = str::from_utf8(&bytes)
-                    .map_err(|_| NativeFault::Failed("serde_json emitted invalid UTF-8"))?;
-                (
-                    0_u64,
-                    cx.with_string_builder(|builder| builder.append_text(text))?,
-                )
-            }
-            Err(Stop::Size) => (1, cx.arg(1)?),
-            Err(Stop::Depth) => (2, cx.arg(1)?),
-            Err(Stop::Cycle) => (3, cx.arg(1)?),
-            Err(Stop::Native(error)) => return Err(error),
-        };
-        cx.check_cancel()?;
-        let status = cx.scalar(status)?;
-        let finish = cx.arg(11)?;
-        cx.invoke_closure(&finish, &[&status, &text])
-            .map(GenericOutput::Value)
-    }
+fn failure<'a>(cx: &mut GenericCtx<'a, '_>, kind: &str) -> Result<GenericOutput<'a>, NativeFault> {
+    let payload = error(cx, kind, None)?;
+    finish(cx, cx.enum_variant::<Outcome, WriteArgs>("Err")?, payload)
 }
 
 enum Stop {
@@ -115,43 +76,19 @@ impl From<NativeFault> for Stop {
     }
 }
 
-struct Staging<'call> {
+// Each predicate borrows an ancestor's rooted backing collection. It cannot
+// escape the visit or keep siblings alive after the child scope retires.
+type Ancestors<'a> =
+    dyn Fn(&GenericCtx<'_, '_>, &GenericValue<'_>) -> Result<bool, NativeFault> + 'a;
+
+struct Staging {
     remaining: usize,
-    info: GenericValue<'call>,
-    text: GenericValue<'call>,
-    indexed: GenericValue<'call>,
-    keys: GenericValue<'call>,
-    key_at: GenericValue<'call>,
-    lookup: GenericValue<'call>,
-    path: GenericValue<'call>,
 }
 
-impl Staging<'_> {
+impl Staging {
     fn charge(&mut self, bytes: usize) -> Result<(), Stop> {
         self.remaining = self.remaining.checked_sub(bytes).ok_or(Stop::Size)?;
         Ok(())
-    }
-
-    fn info<'scope>(
-        &self,
-        cx: &mut GenericCtx<'scope, '_>,
-        value: &GenericValue<'scope>,
-        payload: bool,
-    ) -> Result<u64, NativeFault> {
-        let payload = cx.scalar(payload)?;
-        let info = cx.invoke_closure(&self.info, &[value, &payload])?;
-        cx.read_scalar(&info)
-    }
-
-    fn path<'scope>(
-        &self,
-        cx: &mut GenericCtx<'scope, '_>,
-        value: &GenericValue<'scope>,
-        push: bool,
-    ) -> Result<bool, NativeFault> {
-        let push = cx.scalar(push)?;
-        let changed = cx.invoke_closure(&self.path, &[value, &push])?;
-        cx.read_scalar(&changed)
     }
 
     fn copy_text(
@@ -166,121 +103,118 @@ impl Staging<'_> {
         })?
     }
 
-    fn value<'scope>(
+    fn value(
         &mut self,
-        cx: &mut GenericCtx<'scope, '_>,
-        value: &GenericValue<'scope>,
+        cx: &mut GenericCtx<'_, '_>,
+        value: &GenericValue<'_>,
         depth: usize,
+        ancestors: &Ancestors<'_>,
     ) -> Result<Value, Stop> {
         cx.check_cancel()?;
-        match self.info(cx, value, false)? {
-            0 => {
+        let case = cx.enum_case::<Dom, ()>(value)?;
+        match case.name() {
+            "Null" => {
                 self.charge(3)?;
                 Ok(Value::Null)
             }
-            tag @ (1 | 2) => {
-                self.charge(if tag == 1 { 4 } else { 3 })?;
-                Ok(Value::Bool(tag == 2))
+            "Bool" => {
+                let field = cx.enum_field(value, &case, 0)?;
+                let flag = cx.read_scalar::<bool>(&field)?;
+                self.charge(if flag { 3 } else { 4 })?;
+                Ok(Value::Bool(flag))
             }
-            3 => Ok(Value::from(self.info(cx, value, true)? as i64)),
-            4 => Ok(Value::from(self.info(cx, value, true)?)),
-            5 => {
-                let number = f64::from_bits(self.info(cx, value, true)?);
-                if let Some(number) = Number::from_f64(number) {
-                    Ok(Value::Number(number))
-                } else {
-                    self.charge(3)?;
-                    Ok(Value::Null)
+            "Int" => {
+                let field = cx.enum_field(value, &case, 0)?;
+                Ok(Value::from(cx.read_scalar::<i64>(&field)?))
+            }
+            "Uint" => {
+                let field = cx.enum_field(value, &case, 0)?;
+                Ok(Value::from(cx.read_scalar::<u64>(&field)?))
+            }
+            "Float" => {
+                let field = cx.enum_field(value, &case, 0)?;
+                if let Some(number) = Number::from_f64(cx.read_scalar::<f64>(&field)?) {
+                    return Ok(Value::Number(number));
                 }
+                self.charge(3)?;
+                Ok(Value::Null)
             }
-            6 => {
-                let text = cx.invoke_closure(&self.text, &[value])?;
-                Ok(Value::String(self.copy_text(cx, &text, 1)?))
+            "String" => {
+                let field = cx.enum_field(value, &case, 0)?;
+                Ok(Value::String(self.copy_text(cx, &field, 1)?))
             }
-            tag @ (7 | 8) => self.container(cx, value, depth, tag == 8),
-            _ => Err(NativeFault::Failed("invalid JSON value tag").into()),
+            "Array" | "Object" => {
+                if depth == MAX_DEPTH {
+                    return Err(Stop::Depth);
+                }
+                let parent = cx.enum_field(value, &case, 0)?;
+                self.container(cx, parent, depth, ancestors, case.name() == "Object")
+            }
+            _ => Err(NativeFault::Failed("Unknown JsonValue variant").into()),
         }
     }
 
-    fn container<'scope>(
+    fn container<'a>(
         &mut self,
-        cx: &mut GenericCtx<'scope, '_>,
-        value: &GenericValue<'scope>,
+        cx: &mut GenericCtx<'a, '_>,
+        parent: GenericValue<'a>,
         depth: usize,
+        ancestors: &Ancestors<'_>,
         object: bool,
     ) -> Result<Value, Stop> {
-        if depth == MAX_DEPTH {
-            return Err(Stop::Depth);
-        }
-        let len = self.info(cx, value, true)?;
-        self.charge_entries(len, object)?;
-        if !self.path(cx, value, true)? {
-            return Err(Stop::Cycle);
-        }
-        let result = self.entries(cx, value, depth + 1, len, object);
-        // The authored path is call-local. A native failure may already have
-        // poisoned reentry; only normal and recoverable exits may call pop.
-        if !matches!(&result, Err(Stop::Native(_))) {
-            cx.check_cancel()?;
-            if !self.path(cx, value, false)? {
-                return Err(NativeFault::Failed("could not pop JSON ancestor").into());
-            }
-        }
-        result
-    }
-
-    fn charge_entries(&mut self, len: u64, object: bool) -> Result<(), Stop> {
-        let count = usize::try_from(len).map_err(|_| Stop::Size)?;
-        // The parent prepays one byte for each value (including this container).
-        // Reserve the other delimiter, commas, and child bytes, plus two quotes
-        // and a colon per object entry, before acquiring any key snapshot.
-        let commas = count.saturating_sub(1);
-        let entries = count.saturating_mul(if object { 4 } else { 1 });
-        self.charge(1_usize.saturating_add(commas).saturating_add(entries))
-    }
-
-    fn entries<'scope>(
-        &mut self,
-        cx: &mut GenericCtx<'scope, '_>,
-        value: &GenericValue<'scope>,
-        depth: usize,
-        len: u64,
-        object: bool,
-    ) -> Result<Value, Stop> {
+        let path = |cx: &GenericCtx<'_, '_>, candidate: &GenericValue<'_>| {
+            Ok(cx.same_reference(candidate, &parent)? || ancestors(cx, candidate)?)
+        };
         if object {
-            let keys = cx.invoke_closure(&self.keys, &[value])?;
+            let map = Table::map(cx, parent.clone())?;
+            let count = map.len(cx)?;
+            self.admit_container(cx, ancestors, &parent, count, true)?;
             let mut items = Map::new();
-            for index in 0..len {
+            for index in 0..count {
                 cx.check_cancel()?;
                 let (key, child) = cx.with_temp_scope(|entry| {
-                    let index = entry.scalar(index)?;
-                    let keys = entry.reborrow(&keys)?;
-                    let key = entry.invoke_closure(&self.key_at, &[&keys, &index])?;
-                    let text = match self.copy_text(entry, &key, 0) {
-                        Ok(text) => text,
-                        Err(error) => return Ok(Err(error)),
-                    };
-                    let value = entry.reborrow(value)?;
-                    let child = entry.invoke_closure(&self.lookup, &[&value, &key])?;
-                    Ok(self.value(entry, &child, depth).map(|child| (text, child)))
+                    let (key, child) = map.entry(entry, index)?;
+                    Ok(self.copy_text(entry, &key, 0).and_then(|text| {
+                        self.value(entry, &child, depth + 1, &path)
+                            .map(|value| (text, value))
+                    }))
                 })??;
                 items.insert(key, child);
             }
             Ok(Value::Object(items))
         } else {
+            let array = VecRef::new(cx, parent.clone())?;
+            let count = array.len(cx)?;
+            self.admit_container(cx, ancestors, &parent, count, false)?;
             let mut items = Vec::new();
-            for index in 0..len {
+            for index in 0..count {
                 cx.check_cancel()?;
-                let child = cx.with_temp_scope(|entry| {
-                    let index = entry.scalar(index)?;
-                    let value = entry.reborrow(value)?;
-                    let child = entry.invoke_closure(&self.indexed, &[&value, &index])?;
-                    Ok(self.value(entry, &child, depth))
-                })??;
-                items.push(child);
+                items.push(cx.with_temp_scope(|entry| {
+                    let child = array.at(entry, index)?;
+                    Ok(self.value(entry, &child, depth + 1, &path))
+                })??);
             }
             Ok(Value::Array(items))
         }
+    }
+
+    fn admit_container(
+        &mut self,
+        cx: &GenericCtx<'_, '_>,
+        ancestors: &Ancestors<'_>,
+        parent: &GenericValue<'_>,
+        count: usize,
+        object: bool,
+    ) -> Result<(), Stop> {
+        // One byte per child, the closing delimiter, separators, and the
+        // opening and closing quotes and colon for every object key.
+        let commas = count.saturating_sub(1);
+        let entries = count.saturating_mul(if object { 4 } else { 1 });
+        self.charge(1_usize.saturating_add(commas).saturating_add(entries))?;
+        if ancestors(cx, parent)? {
+            return Err(Stop::Cycle);
+        }
+        Ok(())
     }
 }
 

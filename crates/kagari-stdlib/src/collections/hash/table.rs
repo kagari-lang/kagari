@@ -14,7 +14,7 @@ const EQ_CALLBACK: usize = 1;
 
 type PreparedLinks<'a, const N: usize> = [Option<(LinkWrite, GenericValue<'a>)>; N];
 
-pub(super) struct Table<'a> {
+pub(crate) struct Table<'a> {
     owner: GenericValue<'a>,
     lanes: [LaneId<'a>; VALUE],
     values: Option<LaneId<'a>>,
@@ -30,6 +30,51 @@ impl<'a> Table<'a> {
     pub(super) fn new(cx: &mut GenericCtx<'a, '_>, map: bool) -> Result<Self, NativeFault> {
         let owner = cx.arg(0)?;
         Self::from_owner(cx, owner, map)
+    }
+
+    /// Bind an existing map once for a traversal or a sequence of insertions.
+    pub(crate) fn map(
+        cx: &GenericCtx<'a, '_>,
+        owner: GenericValue<'a>,
+    ) -> Result<Self, NativeFault> {
+        Self::from_owner(cx, owner, true)
+    }
+
+    /// Return both fields without probing. The caller must visit dense rows
+    /// without allowing a structural edit between visits.
+    pub(crate) fn entry<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        index: usize,
+    ) -> Result<(GenericValue<'s>, GenericValue<'s>), NativeFault> {
+        let row = Row(index);
+        Ok((self.key(cx, row)?, self.value(cx, row)?))
+    }
+
+    /// Use the same selected Hash and PartialEq witnesses as a public insertion.
+    pub(crate) fn insert<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        key: &GenericValue<'s>,
+        value: &GenericValue<'s>,
+    ) -> Result<(), NativeFault> {
+        self.check_edit(cx)?;
+        let (hash, row) = self.probe(cx, key)?;
+        self.commit_insert(cx, hash, row, key, Some(value))
+    }
+
+    pub(super) fn commit_insert<'s>(
+        &self,
+        cx: &mut GenericCtx<'s, '_>,
+        hash: i64,
+        row: Option<Row>,
+        key: &GenericValue<'s>,
+        value: Option<&GenericValue<'s>>,
+    ) -> Result<(), NativeFault> {
+        match row {
+            Some(row) => self.overwrite(cx, row, value),
+            None => self.append(cx, hash, key, value),
+        }
     }
 
     pub(super) fn from_owner(
@@ -57,7 +102,7 @@ impl<'a> Table<'a> {
         cx.edit::<(), _>(&self.owner, |_| ())
     }
 
-    pub(super) fn len(&self, cx: &mut GenericCtx<'_, '_>) -> Result<usize, NativeFault> {
+    pub(crate) fn len(&self, cx: &mut GenericCtx<'_, '_>) -> Result<usize, NativeFault> {
         cx.len::<()>(&self.owner, self.lanes[KEY])
     }
 
@@ -103,15 +148,13 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'_, '_>,
         key: &GenericValue<'_>,
     ) -> Result<(i64, Option<Row>), NativeFault> {
-        let mut found = (0, None);
-        cx.with_probe::<()>(&self.owner, |probe| {
+        cx.with_probe::<(), _>(&self.owner, |probe| {
             let hash_value = probe.invoke_selected(HASH_CALLBACK, &[key])?;
             let hash = probe.read_scalar(&hash_value)?;
-            found = (hash, self.find(probe, key, hash)?);
+            let row = self.find(probe, key, hash)?;
             probe.check_cancel()?;
-            Ok(None)
-        })?;
-        Ok(found)
+            Ok((hash, row))
+        })
     }
 
     fn find(

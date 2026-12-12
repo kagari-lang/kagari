@@ -11,8 +11,21 @@ use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{Bindings, LinkError, StagedProgram},
-    native::binding::{ManagedOutput, NativeFault, NativeFn, NativeLinkFault, ReferenceType},
-    vm::{Argument, Fault, Limits, Value, Vm, dto::types::Dto, native::NativeCtx},
+    native::{
+        binding::{
+            Managed, ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeLinkFault,
+            NativeNominalSchema, ReferenceType,
+        },
+        generic::{GenericAdapter, GenericParam, GenericResult},
+    },
+    vm::{
+        Argument, Fault, Limits, Value, Vm,
+        dto::types::Dto,
+        native::{
+            NativeCtx,
+            generic::{GenericCtx, GenericOutput},
+        },
+    },
 };
 
 use super::{compile_with, core_native, declaration, function, native_import, param, verify};
@@ -66,23 +79,63 @@ impl NativeFn for MaybePair {
     }
 }
 
-fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 3] {
-    [
-        (
-            "maybe_number",
-            "mode",
-            BuiltinType::I32,
-            Ty::builtin(BuiltinType::I32),
-        ),
-        (
-            "maybe_text",
-            "present",
-            BuiltinType::Bool,
-            Ty::builtin(BuiltinType::String),
-        ),
-        ("maybe_pair", "present", BuiltinType::Bool, Pair::ty()),
-    ]
-    .map(|(name, parameter, input, payload)| {
+struct OptionSchema;
+
+impl NativeNominalSchema for OptionSchema {
+    const PACKAGE: &'static str = "kagari-core";
+    const MODULE: &'static [&'static str] = &["option"];
+    const NAME: &'static str = "Option";
+}
+
+const OPTIONAL_TEXT: GenericParam =
+    GenericParam::exact::<NativeEnum<OptionSchema, (&'static str,)>>();
+
+const PROJECT_PARAMS: &[GenericParam] = &[
+    OPTIONAL_TEXT,
+    GenericParam::exact::<NativeEnum<OptionSchema, (i32,)>>(),
+];
+
+fn project_text<'scope>(
+    cx: &mut GenericCtx<'scope, '_>,
+) -> Result<GenericOutput<'scope>, NativeFault> {
+    let value = cx.arg(0)?;
+    let other = cx.arg(1)?;
+    // The image also contains Option<(String, bool)> for a different import.
+    assert!(matches!(
+        cx.enum_variant::<OptionSchema, (Managed<Pair>,)>("Some"),
+        Err(NativeFault::Failed(
+            "generic Native value has the wrong exact type or output shape"
+        ))
+    ));
+    let some = cx.enum_variant::<OptionSchema, (&'static str,)>("Some")?;
+    let number = cx.enum_variant::<OptionSchema, (i32,)>("Some")?;
+    let rebuilt = cx
+        .with_temp_value(|child| {
+            assert!(child.enum_is_variant(&other, &number)?);
+            // Both applications have the same tag, but only one authorizes this field.
+            assert!(matches!(
+                child.enum_is_variant(&value, &number),
+                Err(NativeFault::Failed(
+                    "generic Native value has the wrong exact type or output shape"
+                ))
+            ));
+            let payload = child.enum_field(&value, &some, 0)?;
+            assert!(matches!(
+                child.construct_enum(&number, [&payload]),
+                Err(NativeFault::Failed(
+                    "generic Native value has the wrong exact type or output shape"
+                ))
+            ));
+            child.construct_enum(&some, [&payload]).map(Some)
+        })?
+        .unwrap();
+    assert!(cx.enum_is_variant(&rebuilt, &some)?);
+    assert!(!cx.same_reference(&value, &rebuilt)?);
+    Ok(GenericOutput::Value(rebuilt))
+}
+
+fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 4] {
+    let maybe = |name: &str, parameter: &str, input: BuiltinType, payload: Ty| {
         let input = Ty::builtin(input);
         declaration(
             native_import(
@@ -95,7 +148,30 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 3] {
             vec![param(parameter, input)],
             vec![],
         )
-    })
+    };
+    let number = Ty::builtin(BuiltinType::I32);
+    let text = Ty::builtin(BuiltinType::String);
+    let optional_number = binding::option(number.clone());
+    let optional_text = binding::option(text.clone());
+    [
+        maybe("maybe_number", "mode", BuiltinType::I32, number),
+        maybe("maybe_text", "present", BuiltinType::Bool, text),
+        maybe("maybe_pair", "present", BuiltinType::Bool, Pair::ty()),
+        declaration(
+            native_import(
+                owner,
+                "project_text",
+                vec![],
+                vec![optional_text.clone(), optional_number.clone()],
+                optional_text.clone(),
+            ),
+            vec![
+                param("value", optional_text),
+                param("number", optional_number),
+            ],
+            vec![],
+        ),
+    ]
 }
 
 fn provider(identity: ModuleIdentity) -> ExecutableModule {
@@ -112,13 +188,43 @@ fn provider(identity: ModuleIdentity) -> ExecutableModule {
 fn source_free_native_option_uses_checked_boxed_layouts() {
     let cancel = CancellationToken::default();
     let draft = compile_with(URI, SOURCE, provider, &cancel);
-    let [number, text, pair] = declarations(&draft.modules[draft.root.index()].identity);
+    let [number, text, pair, project] = declarations(&draft.modules[draft.root.index()].identity);
     let pair_declaration = pair.declaration.clone();
-    let mut native = core_native(&cancel);
-    native.bind::<MaybeNumber>(number).unwrap();
-    native.bind::<MaybeText>(text).unwrap();
-    native.bind::<MaybePair>(pair).unwrap();
-    let native = Arc::new(native);
+    let bind = |nested| {
+        let mut native = core_native(&cancel);
+        native.bind::<MaybeNumber>(number.clone()).unwrap();
+        native.bind::<MaybeText>(text.clone()).unwrap();
+        native.bind::<MaybePair>(pair.clone()).unwrap();
+        native
+            .bind_configured(
+                project.clone(),
+                GenericAdapter::plain(
+                    PROJECT_PARAMS,
+                    GenericResult::Value(OPTIONAL_TEXT),
+                    project_text,
+                )
+                .with_nominals(nested),
+            )
+            .unwrap();
+        Arc::new(native)
+    };
+
+    // An explicit request cannot borrow authority from another import either.
+    const UNREACHABLE: &[GenericParam] = &[GenericParam::exact::<
+        NativeEnum<OptionSchema, (Managed<Pair>,)>,
+    >()];
+    let excessive = Bindings {
+        native: Some(bind(UNREACHABLE)),
+        ..Bindings::default()
+    };
+    assert_eq!(
+        StagedProgram::link_with_bindings(verify(&draft, &cancel), excessive, &cancel).unwrap_err(),
+        LinkError::NativeImport {
+            declaration: project.declaration.clone(),
+            source: NativeLinkFault::Mismatch,
+        },
+    );
+    let native = bind(&[]);
     let bindings = || Bindings {
         native: Some(native.clone()),
         ..Bindings::default()
@@ -170,9 +276,11 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
     ));
 
     let verified = verify(&draft, &cancel);
-    let [number, text] = ["number", "text"].map(|name| function(&verified, name).1);
+    let [number, text, projected] =
+        ["number", "text", "projected"].map(|name| function(&verified, name).1);
     let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
-    let [number, text] = [number, text].map(|identity| linked.bind_named(&identity).unwrap());
+    let [number, text, projected] =
+        [number, text, projected].map(|identity| linked.bind_named(&identity).unwrap());
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     let cancelled = CancellationToken::default();
     let result = vm.run_named(&number, &[Argument::Scalar(2)], &cancelled);
@@ -189,11 +297,12 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
         ));
     }
 
-    for present in [true, false] {
-        let Value::Ref(result) = vm
-            .run_named(&text, &[Argument::Scalar(u64::from(present))], &cancel)
-            .unwrap()
-        else {
+    for (entry, args, present) in [
+        (&text, &[Argument::Scalar(1)][..], true),
+        (&text, &[Argument::Scalar(0)][..], false),
+        (&projected, &[][..], true),
+    ] {
+        let Value::Ref(result) = vm.run_named(entry, args, &cancel).unwrap() else {
             panic!("Option<String> must have a boxed result in both variants");
         };
         assert_eq!(result.ty(), &binding::option(string.clone()));

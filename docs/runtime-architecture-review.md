@@ -1,5 +1,9 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **Fifth pass (2026-12-12).** [§8](#8-native-runtime-and-std-after-ip19)
+> covers Native entry, generic storage, callbacks and Std after IP19. It
+> includes a reproduced frame-free entry fault and new collection profiles.
+
 > [Shared program publication](architecture/runtime/reload.md) supersedes the
 > two-generation sketch. The evidence model now separates frame records and
 > persistent recipes from concrete coverage. See [§7.1](#71-new-findings).
@@ -31,12 +35,13 @@
 > is added. Proposals and timings below retain their historical context, not a
 > claim that all proposed work or full site/CI acceptance has passed.
 
-**Status:** Architectural review in four passes: the original performance-first
-snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
+**Status:** This review spans five passes. The first three were the original
+performance-first snapshot at commit `6eb7c931d` (post-`IP13`, `NC01`–`NC06`, `J01`–`J06`, and
 `SL01`–`SL03`), a second pass at `68c48f666` focused on architecture,
 execution flows and core data structures (§5), and an independent source-first
 review at `c22ba3a6a` (§6). The fourth pass at `0ec9a0e3d` (§7) follows IP14–16
-and J07. Older sections describe their respective revisions, not current costs.
+and J07. The fifth pass at `97353144a` (§8) follows IP17–19. Earlier sections
+describe the costs at their respective revisions.
 This document records structural
 findings, measured baselines already captured in
 [performance-baseline.md](performance-baseline.md), cross-cutting language-feature
@@ -1243,11 +1248,11 @@ Removing the budget does not change
 Scheduled synchronous native callees need separate capability/admission work;
 resume bodies and debugger-driven execution still need their own eligibility.
 
-Nor does every stdlib operation need the generic protocol. Scalar Math binds
-through [`unary`](../crates/kagari-stdlib/src/math.rs#L112-L159),
-[scalar decoding](../crates/kagari-runtime/src/native/bundled/scalars.rs#L29-L38)
-and [`CompactBinding::scalars`](../crates/kagari-runtime/src/native/bundled/numeric.rs#L26-L41).
-The Arc is prepared at installation, not allocated per call. This route avoids
+Scalar Math already had a separate route through unary and binary wrappers.
+[Current Math registration](../crates/kagari-stdlib/src/math.rs) infers the
+[scalar adapter](../crates/kagari-runtime/src/native/binding/scalar.rs)
+from ordinary Rust functions and shares the typed Native argument decoder.
+The Arc is prepared once at registration. This route avoids
 generic scope IDs, type-token maps, HostLoans and external roots. `checked_add`
 returns an Option and `overflowing_add` a tuple, so their carrier costs differ.
 Separate paths by allocation, borrowing, reentry and result lifetime, not merely
@@ -1873,3 +1878,514 @@ Keep the independent wire, origin, update and malformed-product checks.
 Compare both cold-arm pairs for fused operations, frame sizes and warmed Release
 time, keeping compilation and loading separate. Exercise the array fix through
 source-free linking with valid, mismatched and missing providers.
+
+## 8. Native, Runtime and Std after IP19
+
+**Baseline at `97353144a`, 2026-12-12.** The observations and API sketches
+below describe that revision. The [provider pilot](stdlib-expansion-plan.md#native-provider-pilot)
+supersedes the direct member failure, guard promotion, comparator and JSON
+wrapper findings. See [current APIs](native-registration.md#registering-operations-in-a-bundled-module)
+for the implemented surface.
+
+One correctness defect was reproduced.
+The first shared performance change worth testing is how a linked Native call
+carries its arguments and accesses managed storage. Both expensive collection
+workloads exercise it. This refines §§3, 6.5 and 7.1 without activating a phase.
+
+### 8.1 A Native member can run without a script frame
+
+**Reproduced.** A Rust provider can construct `Ordering::Equal` inside
+`Player::new(100)` when called by script `make()`. Calling that same retained
+member from Rust through `call_native_associated` fails inside `construct_enum`
+with `InvalidEntry` and no source location. A subsequent `hit` on the first
+player returns 95. A control that discards the enum error lets the direct
+constructor succeed. The adapter itself was reached on both routes.
+
+[Native member entry](../crates/kagari-runtime/src/vm/native.rs)
+admits a linked call without pushing a script frame.
+[Enum lookup](../crates/kagari-runtime/src/vm/native/enumeration.rs)
+requires the last frame to select its aggregate layouts. The same helper
+serves variant tests and field reads. Only construction was reproduced.
+Give Execution one layout selection rule, following
+[DTO conversion](../crates/kagari-runtime/src/vm/dto/types.rs).
+Use the admitted frame's lease when present and the current image otherwise.
+Keep nominal, variant, field and tag checks. A synthetic script frame would
+distort depth and diagnostics. Separately, reading one scalar currently
+[snapshots every field](../crates/kagari-runtime/src/vm/native/enumeration.rs).
+Project just the selected field when no visitor can intervene.
+
+**Existing test failure and reproduction.** On the unchanged checkout,
+`cargo test --locked -p kagari --test artifact_features native_results::members::native_inherent_members_support_prepared_calls_and_method_parameters -- --exact`
+failed at [linking](../crates/kagari/tests/artifact_features/native_results/members.rs).
+The fixture compiles with Core but installs `CompactProviders::default()`.
+The artifact requires `kagari-alloc::string::utf8_error` and linking correctly
+reported a missing provider. In an isolated copy the full scenario passed with
+`CompactProviders::core(cancel)`. Keep missing-provider rejection intact.
+
+To reproduce the separate execution fault, use that Core installation and
+the same stripped artifact. In the [constructor](../crates/kagari/tests/artifact_features/native_results/members.rs)
+construct and drop the fieldless `Equal` variant using the
+[Core Ordering schema](../crates/kagari-runtime/src/native/bundled/string.rs#L87-L113)
+before allocating the player. Propagate the error. Bind `make` and `new` on
+the same program and invoke both on one actor. The isolated probes used the
+workspace profiling dependencies. Neither fix is applied here.
+
+### 8.2 What the Lua comparison measures
+
+The two rows use ordinary Std generic providers. The [arrays workload](../benchmarks/lua-comparison/workloads/arrays.kgr)
+uses `Vec<i32>`, independently of the fixed `[T]` scalar index leaf and the
+`reserve(1)` issue in §7.1. The [maps workload](../benchmarks/lua-comparison/workloads/maps.kgr)
+uses `HashMap<i32, i32>`. The [Lua 5.4.9 interpreter](https://github.com/lua/lua/blob/v5.4.9/lvm.c)
+has direct table access with a fallback for more general semantics. The Lua
+inputs use plain tables. They do not exercise Kagari's selected key protocols,
+mutation revisions or materialized Option results.
+
+| Workload | Kagari µs | Lua µs | Paired ratio range and median | Compact instructions | CallNative |
+| --- | ---: | ---: | --- | ---: | ---: |
+| arrays, 2,000 elements | 1,181.3 | 79.6 | 14.16–15.77, **15.05×** | 54,015 | 8,001 |
+| maps, 1,000 keys | 2,879.2 | 90.6 | 30.99–35.40, **33.26×** | 52,016 | 4,001 |
+
+Separate [Windows sampling](../scripts/profile_lua_comparison.py) of the Kagari
+interpreter gave these disjoint groups of physical symbols. Rows omit other
+symbols. Inline contexts overlap these samples and are excluded.
+
+| Symbols, abbreviated | arrays (4,217 samples) | maps (4,164 samples) |
+| --- | ---: | ---: |
+| `GenericCtx::arg`, generic `capture` | 698 (16.6%) | 253 (6.1%) |
+| Vec `owner`, `Table::from_owner`, `lane`, `lane_owner`, `lane_index` | 493 (11.7%) | 294 (7.1%) |
+| `Ty::builtin`, `ManagedStorage::type_token`, `hash_one<&Ty>` | 270 (6.4%) | 339 (8.1%) |
+| `GenericCtx::get`, `take_lane_value` | 273 (6.5%) | 399 (9.6%) |
+| `invoke_callback`, `reenter_scoped`, `drive_scoped` | 0 | 409 (9.8%) |
+| Generic `validate_arguments` | 122 (2.9%) | 29 (0.7%) |
+| `GenericCtx::materialize` | 218 (5.2%) | 58 (1.4%) |
+
+`capture` includes callback results. Type hashing can have several callers.
+These are sampled instruction locations, with inlining and shared code,
+not inclusive costs or removable percentages. The callback row excludes
+execution of the callback bodies. The evidence favors investigating shared
+argument and storage traffic before specializing key functions or changing
+the table. It cannot predict a speedup or close the IP17 regression gate.
+
+**Method.** Clean revision above, Windows 11 build 26300, i9-12900K, 24 logical
+CPUs, Rust/Cargo 1.100.0 x86_64 MSVC, default Cargo parallelism and build
+cache reuse. Kagari source, JIT, Std and AOT build support linked, interpreter
+execution with JIT and automatic cancellation off, vendored PUC Lua 5.4.9.
+`uv run python scripts/benchmark_lua.py --interpreter-only --runs 7` used
+Release defaults, fresh serial processes, one execution thread, three warmups
+and eleven samples per process. Times are medians of process medians and
+ratios use paired process medians. Checksums passed. The Windows console
+failed to encode µ after writing the reports. UTF-8 rendering from the saved
+results matched the report. Use `PYTHONUTF8=1` for both commands.
+`uv run python scripts/profile_lua_comparison.py arrays maps` used Release
+with debug info, three warmups and one roughly ten-second run per workload,
+jittered 1.5–2.5 ms main-thread samples, zero sampling errors and at most
+0.10% unresolved symbols. Instruction counts come from separate observation.
+Build, compilation, loading and profiling are excluded from the timings.
+
+### 8.3 Boundaries to keep
+
+[Std installation](../crates/kagari-stdlib/src/portable.rs) binds an optional
+image, adapters, storage and host-selected options. [Bundled selectors](../crates/kagari-runtime/src/native/bundled.rs)
+and [external registration](../crates/kagari-runtime/src/api/engine/registration.rs)
+converge on the same binding machinery. Closed `NativeFn` and loan adapters
+already use plain function pointers. Captured configuration, such as
+[JSON byte limits](../crates/kagari-stdlib/src/json.rs), has a reason to keep
+state. [Random](../crates/kagari-stdlib/src/random.rs) also uses generic managed
+access. A trusted Std bypass would split this contract and leave external
+providers with the original problem.
+
+* Installation authorizes a declaration and its Rust storage. Linking proves
+  the exact application, result layout and callback signatures. Neither
+  establishes a live receiver or valid bits at a later invocation.
+* Runtime owns scope identity, GC, admission, layout, reentry and publication.
+  Std owns indexing, capacity policy, hashing, equality use, collision order
+  and iteration. The heap owns traced backing and commit invariants.
+* Keep the narrow [scalar array and String length leaves](../crates/kagari-runtime/src/vm/native.rs).
+  A general collection call can allocate, trap, return its receiver or reenter.
+  Do not add collection opcodes, a second registration API or a VM hash table.
+
+### 8.4 Recommended simplifications in order
+
+**1. Finish argument preparation at link time.** [Prepared signatures](../crates/kagari-runtime/src/native/generic.rs)
+already describe concrete types. [Argument access](../crates/kagari-runtime/src/vm/native/generic.rs)
+still classifies the bank and counts preceding arguments in the same bank.
+Scalar encode and decode use `Ty::builtin` and a type hash lookup. Callback
+staging recounts references. A reference value can carry its own cloned
+`Arc<PreparedStorage>` and [reading a reference lane](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+looks up storage again by type.
+
+Give each parameter a bank and offset and each callback its bank counts
+and result bank. Have [image storage](../crates/kagari-runtime/src/native/binding/storage.rs#L132-L167)
+own one immutable description per type token, with optional storage and
+direct lookup for prepared builtins. Keep type interning on the cold path.
+A generic value then needs its scope, token and carrier. Remove per-value
+ownership of the descriptor. Preserve absence of an unprepared type, the
+difference between Unit and scalar zero, and exact scalar validation even
+for unused arguments. An image token expires with its image. Only the
+concrete storage tag persists across the installation lineage.
+
+[Vec](../crates/kagari-stdlib/src/collections/vec.rs),
+[deque](../crates/kagari-stdlib/src/collections/deque.rs),
+[hash](../crates/kagari-stdlib/src/collections/hash.rs) and
+[random](../crates/kagari-stdlib/src/random.rs) each define the
+same two-step scalar argument helper. One exact scalar read against the
+prepared parameter can remove all four wrappers and the intermediate
+generic value. Keep opaque values for forwarding arbitrary element types.
+
+Do not replace scoped roots with addresses into scratch. Reentry may move
+scratch and [handoff restoration](../crates/kagari-runtime/src/vm/native/generic.rs)
+retires argument references before result materialization. Reuse a receiver
+already held by the provider. For instance, [fluent map insert](../crates/kagari-stdlib/src/collections/hash.rs)
+takes argument zero again after `Table::new` has rooted it. Returning the
+existing owner removes 2,000 duplicate captures per maps invocation. Keep
+fallible Unit preparation before the non-fluent mutation.
+
+**2. Bind the owner once and borrow storage briefly.** Today each [lane operation](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+receives an owner and a separate credential already tied to that owner. It
+reconstructs the association and resolves the layout again. Replace this
+pair with access through one checked, scoped owner and lane selection within
+its prepared layout. Keep credentials opaque. Bind payload type, shape and
+element token there. Check scope, current guard, live storage, bounds,
+capacity and incoming values where each operation actually uses them.
+Never hold a Rust loan across an allocation, callback or VM entry.
+
+* [Vec](../crates/kagari-stdlib/src/collections/vec.rs) currently needs at
+  least **18,000** storage accesses for the 8,000 operations after construction,
+  excluding growth. Each push reads length and capacity then appends. Each
+  of 4,000 reads and 2,000 writes checks length then accesses the element.
+  Return absence or the value from one checked read. Let Std map absence to
+  `None` or the index trap. Preserve bounds before retention failures on writes.
+  Attempt an in-capacity row append under a short loan. On full capacity,
+  release it, let Std choose growth, admit the peak, then commit once.
+  Preserve failure order and advance the structural revision only on success.
+* [HashMap](../crates/kagari-stdlib/src/collections/hash/table.rs)
+  builds six lane IDs per operation, 24,000 per invocation. After binding the
+  owner, keep the algorithm in Std. Have [probe](../crates/kagari-stdlib/src/collections/hash/table.rs)
+  return a hit or a vacancy with the hash, bucket count, bucket and head when
+  present. [Append](../crates/kagari-stdlib/src/collections/hash/table.rs)
+  can reuse those facts until growth or another mutation. Discard them on
+  rebuild. Prepare scalar link edits together and commit them with the row
+  without a fallible or interruptible gap. Retain the initial write check
+  even for a missed remove or an equal key. Preserve the stored key on overwrite.
+
+[Rust 1.90 Entry](https://github.com/rust-lang/rust/blob/1.90.0/library/std/src/collections/hash/map.rs#L1716-L1723)
+models occupied and vacant outcomes under exclusive access. Kagari can carry
+short-lived facts inside one operation. Aliases and callbacks rule out
+holding the equivalent mutable Rust borrow or publishing a durable entry.
+
+**3. Separate access guards from escaping values.** The two production
+[probe](../crates/kagari-stdlib/src/collections/hash/table.rs) and
+[sort](../crates/kagari-stdlib/src/collections/vec/sort.rs) guards
+both return `Ok(None)`. A probe writes its actual result through an outer
+variable. [Guard entry](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+forces [promotion](../crates/kagari-runtime/src/vm/native/generic.rs)
+and reserves a parent root even for this empty result. Let the child scope
+return ordinary `R` independent of the child's lifetime. Keep explicit
+`with_temp_value` for [real escaping values](../crates/kagari-runtime/tests/compact_facade/generic_native.rs).
+Preserve shared probe reads, exclusive sort access and unwind cleanup.
+
+Maps performs 4,000 hashes and at least 3,000 equality checks, with scalar
+results. [Selected Script callbacks](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+also reserve a result root regardless of bank. Pass the optional destination
+already supported by [scoped return](../crates/kagari-runtime/src/vm/reentry.rs).
+This removes 4,000 empty probe reservations plus one per scalar Script callback.
+These are temporary root slots. The small argument banks are already inline.
+[OpenJDK 21 build 35](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/prims/jni.cpp#L609-L624)
+protects a surviving reference while retiring a JNI handle block. Kagari
+uses a traced parent slot reserved before reentry and needs it only for
+reference results.
+
+**4. Publish each result once.** [Direct and selected calls](../crates/kagari-runtime/src/vm/native.rs)
+have different argument windows, but repeat the split between generic and
+closed invocation. Share execution after argument admission, with explicit
+destinations for frame, scoped callback and external root. Keep the distinct
+provider decoders. Share the final Option allocation for already protected
+payloads between [closed](../crates/kagari-runtime/src/vm/native.rs)
+and [generic](../crates/kagari-runtime/src/vm/native/generic.rs)
+results. Preserve string rooting, the intermediate tuple root, quota and
+cancellation order, Err trace capture and cursor commit after publication.
+Maps materializes 2,000 successful gets. Sharing code alone saves no boxes.
+
+Script and closure returns already write a parent root. [Callback capture](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+reads it back and writes it again. Use the existing scoped return for all
+three callback routes. Populate the parent slot before child roots retire
+and let the caller claim that existing slot.
+Assign the retention check to one boundary per route. Closed Native returns
+still need coverage. [Parkability and storage exclusion](../crates/kagari-runtime/src/vm/host.rs#L279-L361)
+answer different questions. Both short-circuit without a Host store.
+Never reuse a check across mutation or reentry.
+Preserve sticky callback faults, diagnostic origin, depth and cancellation.
+Named targets select current code. Actual closures keep their captured lease.
+The [selected exact target](../crates/kagari-runtime/src/vm/reentry.rs)
+can avoid constructing a temporary closure lease for the very same image.
+
+**Library-specific follow-ups.** The [JSON writer](../crates/kagari-stdlib/src/json/write.rs)
+still collects [only keys](../library/std/std/json.kgr) and looks
+up each value again. A single ordered traversal could remove a temporary
+vector and those lookups. Preserve cycle detection, byte limits and error
+order. Core [slice and trim](../crates/kagari-runtime/src/native/bundled/string.rs#L217-L245)
+still copy through a Rust String. A rooted source and checked range could
+enable one final copy without borrowing text across GC. Measure both
+separately from the collection workloads.
+
+**Separate Host work.** [Host loans](../crates/kagari-runtime/src/host/store/loans.rs#L18-L39)
+can use the [four-parameter bound](../crates/kagari-runtime/src/native/binding.rs)
+to remove a separately counted
+reservation vector and duplicate entry lookup at admission. Keep reverse
+release on partial failure, generation, schema, scope, alias and Rust payload
+checks, reacquisition after reentry and validation of the entire returned
+value. These costs do not explain the two collection rows.
+
+### 8.5 Acceptance evidence for a future change
+
+First restore the member witness and cover both entry routes and retained
+layouts. Then compare each shared change against the same parent with paired
+Release runs. Separate mixed-bank access, in-capacity reads and writes,
+growth, hit, miss, collision, callback and result allocation. Track link time
+and image size alongside execution. Use the [generic provider](../crates/kagari-runtime/tests/compact_facade/generic_native.rs),
+[scope and cursor](../crates/kagari-runtime/src/vm/native/generic/tests.rs),
+[reentry](../crates/kagari-runtime/src/vm/tests/native/reentry.rs) and
+[hash table](../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
+witnesses for wrong owners, invalid scalars, GC, quotas, callback mutation,
+cancellation, traps and reload. Include reference elements, user keys,
+external providers and stripped artifacts. Only the member test and isolated
+probes above were exercised for correctness in this review.
+
+Reprofile before changing table layout, eliding Option allocation or removing
+a Script adapter frame. The [collection constraints](implementation-roadmap.md#collection-follow-ups)
+still apply. Primitive types or `ProtocolAdapter` origin alone cannot prove
+which executable the program selected.
+
+### 8.6 Native API complexity and call cost
+
+**Authoring.** The [typed extension example](../crates/kagari/examples/typed_native.rs)
+already has a [script declaration](../crates/kagari/examples/typed_native/text.kgr)
+and a Rust implementation, yet the author also constructs `ExecutableModule`,
+`NativeDeclaration` and `FnSignatureCore` by hand. Package setup, export and
+source-free loading in that example are separate concerns. Make the verified
+declaration the source for the executable contract and derive the adapter
+shape from the Rust signature for ordinary functions. Compare the two during
+installation. Preserve explicit Host access and generic storage contracts,
+and keep standalone linking independent of source. This would remove repeated
+authorship. The work happens outside the execution loop.
+
+**Calling.** [Rust to script](../crates/kagari-runtime/src/api/runtime.rs#L110-L121)
+already uses a bound typed handle and [fixed argument arrays](../crates/kagari-runtime/src/api/value.rs#L393-L438).
+[Direct Native method entry](../crates/kagari-runtime/src/api/runtime/native.rs#L15-L48)
+creates a Vec on every call to prepend the receiver. Pass receiver and tail
+to admission without allocating this combined buffer. Associated functions
+already pass the array directly. This is distinct from the measured direction
+below and has no isolated timing here.
+
+**Script to Rust.** The [typed adapter](../crates/kagari-runtime/src/native/binding.rs)
+decodes the prepared argument banks into Rust types. A scalar call needs
+neither a generic value per parameter nor a lookup by declaration name.
+The [source forms](../benchmarks/lua-comparison/workloads/source_forms.kgr)
+repeat the same checked recurrence and accumulation 5,000 times.
+
+| Route | Kagari µs per loop | Lua µs per loop |
+| --- | ---: | ---: |
+| Direct expression | 60.1 | 55.6 |
+| Local script helper | 139.7 | 113.0 |
+| Both call the same Rust function | 168.6 | 162.6 |
+
+`uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --runs 7`
+used the timing setup of §8.2, with only review documentation changed.
+Compilation and installation were excluded. The matched `forms_host_callback`
+ratio was 1.05× [1.01, 1.12]. Despite the name, Kagari uses [ordinary NativeFn](../benchmarks/lua-comparison/src/forms.rs#L64-L80)
+and Lua uses [mlua](../benchmarks/lua-comparison/src/forms.rs#L299-L308).
+The separate `forms_native` row compares Kagari calling Rust with Lua calling
+a Lua helper. Its 1.46× ratio measures different boundaries. The matched
+comparison includes loop and arithmetic costs. It cannot isolate raw dispatch,
+price Host loans, or explain generic collection performance.
+
+### 8.7 Draft provider API for a standard library module
+
+**Proposal only.** Keep one public Kagari declaration per operation, one Rust
+implementation for each Native operation and one registration site per module.
+A declaration is compiler input and documentation. It contributes no script
+frame. Place paired files together, with larger algorithms in ordinary Rust
+child modules. For example, this is a proposed layout relative to the library
+source root.
+
+```text
+std/
+  random.kgr
+  random.rs
+  collections.kgr
+  collections.rs
+  collections/
+    vec.rs
+    vec/sort.rs
+    hash.rs
+    hash/table.rs
+  json.kgr
+  json.rs
+  json/
+    parse.rs
+    write.rs
+```
+
+Maintain the separate build inputs of [the source inventory](../library/std/src/lib.rs)
+and [portable installation](../crates/kagari-stdlib/src/portable.rs). The
+analyzer reads declarations without building Rust providers. A stripped
+consumer installs compiled adapters and the verified product without parsing
+source. Moving directories alone buys no execution time.
+
+**Authoring sketch.** Use ordinary Rust functions in a module-local registrar.
+The example shows selected methods. `RngRef` and `VecRef` are branded handles
+for installed storage. Neither contains a borrowed Rust payload. `T` in the
+Kagari declaration is supplied by the linked application. One erased Rust
+body can work with every element type.
+
+```text
+// random.kgr
+pub native struct Rng;
+
+impl Rng {
+    pub native fn from_seed(seed: u64) -> Self;
+    pub native fn next_u64(self) -> u64;
+    pub native fn range_i64(self, min: i64, max: i64) -> i64;
+}
+
+pub native fn shuffle<T>(rng: Rng, values: Vec<T>);
+```
+
+```text
+// random.rs, proposed Rust API
+fn register(m: &mut NativeModule) -> InstallResult<()> {
+    let mut rng = m.storage::<State>("Rng")?;
+    rng.associated("from_seed", from_seed)?;
+    rng.method("next_u64", next_u64)?;
+    rng.method("range_i64", range_i64)?;
+    m.function("shuffle", shuffle)
+}
+
+fn shuffle(
+    cx: &mut NativeCtx<'_>,
+    rng: RngRef<'_>,
+    values: VecRef<'_>,
+) -> Result<(), NativeFault> {
+    let mut remaining = values.len(cx)?;
+    while remaining > 1 {
+        let index = rng.sample_below(cx, remaining)?;
+        remaining -= 1;
+        cx.check_cancel()?;
+        values.swap(cx, remaining, index)?;
+    }
+    Ok(())
+}
+```
+
+The module installer owns the identity. It collects storage and operations
+once, replacing separate [binding and storage lists](../crates/kagari-stdlib/src/source.rs).
+For example, `m.function("gcd", gcd)` accepts an ordinary checked scalar
+function in the math module. Context, installation configuration and
+protocol requirements are explicit only where used. Resolve selectors to
+exact declaration IDs before execution. Distinguish inherent, associated
+and trait members, including `Vec.push -> Self` and `MutableList.push -> Unit`.
+The typed adapter must independently check receiver, argument relationships,
+permissions and result against the verified declaration. An erased handle
+cannot authorize an arbitrary element type. Require explicit parameter
+relationships where Rust types alone cannot express them. Reject missing,
+ambiguous, duplicate or mismatched bindings at installation or linking.
+
+Generate or infer the thin Rust adapter once, with an ordinary function
+pointer for stateless code. Do not interpret a registration list, box each
+argument, look up names or allocate a callback closure per call. Rust
+helpers share the implementation of an operation without dispatching back
+through the VM. Keep the original receiver guards, cancellation checks and
+commit rules in those helpers. Only share provider-internal behavior that
+cannot be replaced independently. Ordinary calls to replaceable script code
+must still resolve through the current publication.
+
+**Example execution.** [Shuffle](../library/std/std/random.kgr) currently
+calls length once and enters Native twice per step for sampling and swap.
+For 1,000 elements that is 1,999 Native entries on the successful source
+path. The proposed direct entry makes one Native call and still performs
+999 samples and swaps. These are structural counts, with no measured speedup.
+Reuse the [sampler](../crates/kagari-stdlib/src/random.rs) and the checked
+[structural swap](../crates/kagari-stdlib/src/collections/vec.rs)
+as Rust helpers. Never borrow two payloads across VM entry. Fixed state
+alone should not require registering an empty Unit lane.
+
+Keep [draw and swap commits](spec/builtins.md#deterministic-random-streams)
+separate. Poll inside rejection sampling and before draw commit, and allow
+cancellation after a committed draw. Preserve the unsigned bound, revision
+changes and the zero-draw case. Moving the loop removes script stepping
+inside `shuffle`. The [existing cancellation witness](../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs#L105-L166)
+observes the local `remaining`. Before moving it, decide whether this
+debugger visibility is required. If it is, retain the script loop. Otherwise
+exercise the same precise cancellation point at the Rust operation boundary
+and retain the observed task, permutation and next-word assertions in both
+modes. No second production implementation for debugging.
+
+**Apply selectively.**
+
+| Current operation | Candidate boundary | Required evidence |
+| --- | --- | --- |
+| [Vec indexing, push and get](../library/std/std/collections.kgr) | Already direct. Simplify checked storage access within the adapter as in §8.4. | No extra script frame, correct bounds, returned owner and revision. |
+| [Vec sorting](../library/std/std/collections.kgr) | Accept the actual comparator returning Ordering. Inspect the checked variant in Rust. Use a linked Ord requirement for default sort. Drop the boolean adapter closure and `is_less`. | Same stable order and comparator calls. Bind both inherent and trait entries. Preserve left-to-right key evaluation without caching, traps and guard release. |
+| [JSON parse and write](../library/std/std/json.kgr) | Bind all four public functions directly. Capture per-installation limits once. Keep ordinary Kagari enums, accessors and conversion traits. | Needs scoped nominal projection and construction, exact Result publication, and shared checked Std collection operations. No Runtime knowledge of JSON. |
+| User predicates, selected Hash/Eq, custom collection defaults | Retain real user dispatch and algorithms expressed against public traits. | Current named targets, retained closures, alias behavior, cancellation and diagnostics. |
+
+For the sort pilot, both public declarations select one Rust function.
+The following names illustrate typed declaration selectors and scoped handles.
+The registrar derives the element relationship from the shared parameter
+marker `T0` and checks it against each declaration. It never treats a
+Rust function name as authority for method access.
+
+```text
+// collections.rs, proposed registration excerpts
+m.inherent(VEC).method("sort_by", sort_by)?;
+m.trait_impl(VEC, MUTABLE_LIST).method("sort_by", sort_by)?;
+
+// collections/vec/sort.rs, proposed adapter
+fn sort_by<'call>(
+    cx: &mut NativeCtx<'call>,
+    values: VecRef<'call, T0>,
+    compare: Callback<'call, (T0, T0), OrderingRef>,
+) -> Result<(), NativeFault> {
+    stable_sort(cx, values, |cx, left, right| {
+        compare.call(cx, (left, right))?.is_less(cx)
+    })
+}
+```
+
+Here `stable_sort` owns the existing exclusive guard, charged scratch,
+short element reads and a child scope per comparison. The adapter accepts
+the user's original callable. The checked Ordering projection consumes
+its result in that scope. It makes no assumption about the ordinal of Less.
+The host-language closure is a local Rust argument to the algorithm and
+requires no script closure object. This shape needs a nominal result
+descriptor beyond the [current generic vocabulary](../crates/kagari-runtime/src/native/generic.rs).
+
+JSON is the larger boundary change. [Parsing](../library/std/std/json.kgr)
+takes eight arguments including three callbacks.
+[Writing](../library/std/std/json.kgr) takes thirteen including eight
+callbacks. Each object currently loses values during key collection and
+looks them up again. Give the writer one checked entry traversal with rooted
+children and no active storage loan during recursion. Decode directly into
+the same GC-backed types, retaining Serde's syntax, numeric, duplicate-key
+and formatting rules. Track container identity on the active path so that
+aliases remain valid and cycles fail. Keep [limits and diagnostics](spec/json.md),
+quota accounting, Err origin and partial-root cleanup. Do not hide the
+callback protocol behind a new script wrapper or copy the entire graph
+into a new DTO just to cross the boundary.
+
+[Lua 5.4.9's table library](https://github.com/lua/lua/blob/v5.4.9/ltablib.c#L390-L405)
+groups exports by module and keeps the sort loop in the provider with a
+[comparator boundary](https://github.com/lua/lua/blob/v5.4.9/ltablib.c#L256-L267).
+[PyO3 0.23.5](https://github.com/PyO3/pyo3/blob/v0.23.5/guide/src/function.md#L124-L138)
+illustrates deriving adapters from ordinary Rust functions. Kagari needs
+independently verified typed declarations, scoped roots and reload-aware
+calls. Neither precedent predicts throughput.
+
+**Pilot.** Compare one scalar export and one existing callback operation,
+`Vec.sort_by`, before widening the API. Inspect emitted calls, count real
+callbacks, temporary roots and allocations, and measure paired Release
+runs including the §8.6 control. Separate linking costs. Require the same
+adapter path for an external module and a stripped Std artifact. Keep the
+template, registration and storage interfaces only if they remove existing
+provider work. The subsequent pilot includes JSON and leaves the physical package layout
+unchanged.

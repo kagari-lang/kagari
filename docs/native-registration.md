@@ -660,6 +660,33 @@ native helpers' polling, rooting and cleanup behavior. Cancellation/traps retain
 completed script and host effects; neither registration nor cancellation promises
 rollback of those effects. See [execution](spec/execution.md) for execution policy.
 
+### Registering operations in a bundled module
+
+A module registers operations and storage together in `NativeModule`. The
+[Std installer](../crates/kagari-stdlib/src/source.rs) assigns the module
+identity. The independently checked declaration remains authoritative for
+both source preparation and portable linking.
+
+- [Math](../crates/kagari-stdlib/src/math.rs) registers
+  `m.function("gcd", integer::gcd)` and `m.method(header, "lerp", lerp_f64)`.
+  Scalar parameters and the return encoding follow the Rust signature.
+  External providers can use `HostPackage::bind_scalar` with a sealed declaration.
+- [Vec](../crates/kagari-stdlib/src/collections/vec/sort.rs) uses
+  `GenericAdapter::plain` with explicit element and callback relationships.
+  `cx.callback_arg(1)?` resolves the comparator once. Each call checks the
+  arguments and returns a scoped `Ordering`. Only the actual comparator
+  reenters script.
+- [JSON](../crates/kagari-stdlib/src/json.rs) uses
+  `GenericAdapter::configured` to capture installation byte limits.
+  `with_nominals` lists the nested carriers the provider needs. Linking
+  checks their reachability from the exact signature. For example, parsing
+  reaches `JsonValue` through `Result` while writing receives it directly.
+  `cx.enum_case` reads an admitted enum's active variant and `cx.enum_field`
+  checks the tag before projecting a field. A constructor uses
+  `cx.enum_variant` and `cx.construct_enum`, or `cx.construct_struct` for
+  public fields in declaration order. Temporary scopes bound the lifetime
+  of each visited child. See [scoped values](architecture/runtime.md#scoped-native-values).
+
 ### Regenerate the bundled images
 
 The [generator](../crates/kagari/examples/generate_standard_image.rs) checks the

@@ -8,7 +8,7 @@
 
 use alloc::string::String;
 
-use core::cmp::{Eq, Less, Ord, Ordering, PartialEq};
+use core::cmp::{Eq, Ord, Ordering, PartialEq};
 
 use core::fmt::Debug;
 
@@ -598,8 +598,6 @@ native fn vec_revision<T>(values: Vec<T>) -> u64;
 
 native fn vec_at_revision<T>(values: Vec<T>, index: u64, revision: u64) -> Option<T>;
 
-native fn vec_sort<T>(values: Vec<T>, less: fn(T, T) -> bool);
-
 native fn vec_dedup_by<T>(values: Vec<T>, same: fn(T, T) -> bool);
 
 impl<T> Vec<T> {
@@ -650,17 +648,15 @@ impl<T> Vec<T> {
 
     /// Sorts in place by the element order, stably.
     pub fn sort(self) where T: Ord {
-        vec_sort(self, |left, right| is_less(left.cmp(right)));
+        self.sort_by(|left, right| left.cmp(right));
     }
 
     /// Sorts in place with `compare`, preserving the order of equal elements.
-    pub fn sort_by(self, compare: fn(T, T) -> Ordering) {
-        vec_sort(self, |left, right| is_less(compare(left, right)));
-    }
+    pub native fn sort_by(self, compare: fn(T, T) -> Ordering);
 
     /// Sorts in place by keys computed during each comparison, without caching.
     pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        vec_sort(self, |left, right| is_less(key(left).cmp(key(right))));
+        self.sort_by(|left, right| key(left).cmp(key(right)));
     }
 
     /// Keeps the elements accepted by `keep`, in their original order.
@@ -670,13 +666,6 @@ impl<T> Vec<T> {
     pub fn dedup(self) where T: Eq {
         vec_dedup_by(self, |left, right| left == right);
     }
-}
-
-fn is_less(ordering: Ordering) -> bool {
-    if val Less = ordering {
-        return true;
-    }
-    false
 }
 
 fn vec_iter<T>(values: Vec<T>) -> VecIter<T> {
@@ -738,9 +727,7 @@ impl<T> MutableList<T> for Vec<T> {
 
     native fn set(self, index: u64, value: T);
 
-    fn sort_by(self, compare: fn(T, T) -> Ordering) {
-        vec_sort(self, |left, right| is_less(compare(left, right)));
-    }
+    native fn sort_by(self, compare: fn(T, T) -> Ordering);
 }
 
 impl<T> FromIterator<T> for Vec<T> {

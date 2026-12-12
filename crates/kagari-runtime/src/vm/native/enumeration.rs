@@ -170,15 +170,9 @@ impl<'call> NativeCtx<'call, '_> {
                 "Native enum variant belongs to a different declaration",
             ));
         }
-        let frame = *self
-            .execution
-            .scratch
-            .frames
-            .last()
-            .ok_or(Fault::InvalidEntry)?;
         let variants = self
             .execution
-            .frame_lease(frame)
+            .native_lease()
             .aggregates
             .variants(ty)
             .map_err(|_| Fault::InvalidAggregateLayout)?;

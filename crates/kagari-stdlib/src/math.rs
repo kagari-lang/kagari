@@ -4,15 +4,7 @@ mod integer;
 #[cfg(test)]
 mod tests;
 
-use std::marker::PhantomData;
-
-use kagari_runtime::{
-    compact::{NativeCtx, NativeFault, NativeFn},
-    native::bundled::{
-        Binding, CompactBinding,
-        scalars::{binary, unary},
-    },
-};
+use kagari_runtime::native::bundled::NativeModule;
 
 fn powf_f32(base: f32, exponent: f32) -> f32 {
     if exponent == 0.0 || base == 1.0 {
@@ -75,10 +67,8 @@ fn powi_f64(base: f64, exponent: i32) -> f64 {
     }
 }
 
-struct Lerp<T>(PhantomData<T>);
-
 macro_rules! float_policies {
-    ($float:ident, $log:ident) => {
+    ($float:ident, $log:ident, $lerp:ident) => {
         fn $log(value: $float, base: $float) -> $float {
             if base <= 0.0 || base == 1.0 || value < 0.0 {
                 return $float::NAN;
@@ -86,75 +76,59 @@ macro_rules! float_policies {
             value.ln() / base.ln()
         }
 
-        impl NativeFn for Lerp<$float> {
-            type Args = ($float, $float, $float);
-            type Output = $float;
-
-            fn call(
-                _: &mut NativeCtx<'_, '_>,
-                (value, target, t): Self::Args,
-            ) -> Result<$float, NativeFault> {
-                Ok(if t == 0.0 {
-                    value
-                } else if t == 1.0 {
-                    target
-                } else {
-                    value + (target - value) * t
-                })
+        fn $lerp(value: $float, target: $float, t: $float) -> $float {
+            if t == 0.0 {
+                value
+            } else if t == 1.0 {
+                target
+            } else {
+                value + (target - value) * t
             }
         }
     };
 }
 
-float_policies!(f32, log_f32);
-float_policies!(f64, log_f64);
+float_policies!(f32, log_f32, lerp_f32);
+float_policies!(f64, log_f64, lerp_f64);
 
 macro_rules! bind_float_math {
-    ($bindings:ident, $float:ident, $powf:path, $powi:path, $log:path) => {{
+    ($m:ident, $float:ident, $powf:path, $powi:path, $log:path, $lerp:path) => {{
         let header = concat!("impl FloatMath for ", stringify!($float));
-        let operations = [
-            ("sin", unary($float::sin)),
-            ("cos", unary($float::cos)),
-            ("tan", unary($float::tan)),
-            ("asin", unary($float::asin)),
-            ("acos", unary($float::acos)),
-            ("atan", unary($float::atan)),
-            ("exp", unary($float::exp)),
-            ("ln", unary($float::ln)),
-            ("atan2", binary($float::atan2)),
-            ("powf", binary($powf)),
-            ("powi", binary($powi)),
-            ("log2", unary($float::log2)),
-            ("log10", unary($float::log10)),
-            ("log", binary($log)),
-            ("exp2", unary($float::exp2)),
-            ("exp_m1", unary($float::exp_m1)),
-            ("ln_1p", unary($float::ln_1p)),
-            ("cbrt", unary($float::cbrt)),
-            ("hypot", binary($float::hypot)),
-            ("sinh", unary($float::sinh)),
-            ("cosh", unary($float::cosh)),
-            ("tanh", unary($float::tanh)),
-            ("asinh", unary($float::asinh)),
-            ("acosh", unary($float::acosh)),
-            ("atanh", unary($float::atanh)),
-            ("signum", unary($float::signum)),
-            ("to_radians", unary($float::to_radians)),
-            ("to_degrees", unary($float::to_degrees)),
-        ];
-        for (name, binding) in operations {
-            $bindings.push(binding.method(header, name));
-        }
-        $bindings.push(Binding::method(
-            header,
-            "lerp",
-            CompactBinding::typed::<Lerp<$float>>(),
-        ));
+        $m.method(header, "sin", $float::sin);
+        $m.method(header, "cos", $float::cos);
+        $m.method(header, "tan", $float::tan);
+        $m.method(header, "asin", $float::asin);
+        $m.method(header, "acos", $float::acos);
+        $m.method(header, "atan", $float::atan);
+        $m.method(header, "exp", $float::exp);
+        $m.method(header, "ln", $float::ln);
+        $m.method(header, "atan2", $float::atan2);
+        $m.method(header, "powf", $powf);
+        $m.method(header, "powi", $powi);
+        $m.method(header, "log2", $float::log2);
+        $m.method(header, "log10", $float::log10);
+        $m.method(header, "log", $log);
+        $m.method(header, "exp2", $float::exp2);
+        $m.method(header, "exp_m1", $float::exp_m1);
+        $m.method(header, "ln_1p", $float::ln_1p);
+        $m.method(header, "cbrt", $float::cbrt);
+        $m.method(header, "hypot", $float::hypot);
+        $m.method(header, "sinh", $float::sinh);
+        $m.method(header, "cosh", $float::cosh);
+        $m.method(header, "tanh", $float::tanh);
+        $m.method(header, "asinh", $float::asinh);
+        $m.method(header, "acosh", $float::acosh);
+        $m.method(header, "atanh", $float::atanh);
+        $m.method(header, "signum", $float::signum);
+        $m.method(header, "to_radians", $float::to_radians);
+        $m.method(header, "to_degrees", $float::to_degrees);
+        $m.method(header, "lerp", $lerp);
     }};
 }
 
-pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    integer::source_bindings(bindings);
-    bind_float_math!(bindings, f32, powf_f32, powi_f32, log_f32);
-    bind_float_math!(bindings, f64, powf_f64, powi_f64, log_f64);
+pub(crate) fn register(m: &mut NativeModule) {
+    m.function("gcd", integer::gcd);
+    m.function("lcm", integer::lcm);
+    bind_float_math!(m, f32, powf_f32, powi_f32, log_f32, lerp_f32);
+    bind_float_math!(m, f64, powf_f64, powi_f64, log_f64, lerp_f64);
 }

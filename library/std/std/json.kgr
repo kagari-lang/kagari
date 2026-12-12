@@ -9,19 +9,13 @@ use core::convert::TryFrom;
 
 use core::hash as _;
 
-use core::iter::Iterator;
-
 use core::num as _;
 
 use core::option::{None, Option, Some};
 
 use core::result::{Err, Ok, Result};
 
-use crate::collections::{HashMap, MutableList, MutableMap, Vec};
-
-const MAX_DEPTH: u64 = 128u64;
-
-const MAX_INDENT: u64 = 16u64;
+use crate::collections::{HashMap, Vec};
 
 /// JSON values with exact signed and unsigned integer storage.
 pub enum JsonValue {
@@ -78,48 +72,18 @@ pub trait FromJson {
 }
 
 /// Parse a Serde JSON value, subject to the installed host's input limit, if any.
-pub fn parse(text: String) -> Result<JsonValue, JsonError> {
-    decode(text, MAX_DEPTH, byte_limit(false))
-}
+pub native fn parse(text: String) -> Result<JsonValue, JsonError>;
 
 /// Limit this input and its retained DOM depth without raising the host's input limit.
-pub fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
+pub native fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
     JsonValue, JsonError
-> {
-    val host_limit = byte_limit(false);
-    val effective = if max_bytes < host_limit {
-        max_bytes
-    } else {
-        host_limit
-    };
-    decode(text, max_depth, effective)
-}
-
-fn decode(text: String, max_depth: u64, limit: u64) -> Result<JsonValue, JsonError> {
-    parse_native(
-        text,
-        "",
-        JsonValue::Null,
-        max_depth,
-        limit,
-        |op, bits, text| build_node(op, bits, text),
-        |parent, key, child| add_child(parent, key, child),
-        |value, code, offset, line, column| parse_result(value, code, offset, line, column)
-    )
-}
+>;
 
 /// Serialize using Serde's compact formatter and the installed host's output limit, if any.
-pub fn stringify(value: JsonValue) -> Result<String, JsonError> {
-    encode(value, false, 0u64)
-}
+pub native fn stringify(value: JsonValue) -> Result<String, JsonError>;
 
 /// Serialize using Serde's pretty formatter with 0–16 spaces per indentation level.
-pub fn stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError> {
-    if indent > MAX_INDENT {
-        return Err(JsonError::new(JsonErrorKind::InvalidIndent));
-    }
-    encode(value, true, indent)
-}
+pub native fn stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError>;
 
 impl JsonValue {
     pub fn is_null(self) -> bool {
@@ -203,208 +167,5 @@ impl JsonValue {
             JsonValue::Array(values) => values.get(index),
             _ => None,
         }
-    }
-}
-
-native fn byte_limit(output: bool) -> u64;
-
-native fn parse_native<T, R>(
-    text: String,
-    empty: String,
-    null: T,
-    depth: u64,
-    bytes: u64,
-    build: fn(u64, u64, String) -> T,
-    insert: fn(T, String, T) ->(),
-    finish: fn(T, u64, u64, u64, u64) -> R
-) -> R;
-
-fn build_node(op: u64, bits: u64, text: String) -> JsonValue {
-    match op {
-        0u64 => JsonValue::Bool(bits != 0u64),
-        1u64 => JsonValue::Int(bits as i64),
-        2u64 => JsonValue::Uint(bits),
-        3u64 => JsonValue::Float(f64::from_bits(bits)),
-        4u64 => JsonValue::String(text),
-        5u64 => JsonValue::Array(Vec::new()),
-        6u64 => JsonValue::Object(HashMap::new()),
-        _ => JsonValue::Null,
-    }
-}
-
-fn append_item<T, L: MutableList<T>>(items: L, value: T) {
-    items.push(value);
-}
-
-fn insert_member<M: MutableMap<String, JsonValue>>(items: M, key: String, value: JsonValue) {
-    items.insert(key, value);
-}
-
-fn add_child(parent: JsonValue, key: String, child: JsonValue) {
-    // A Unit result avoids sending the growing container through Host retention checks.
-    match parent {
-        JsonValue::Array(items) => append_item(items, child),
-        JsonValue::Object(items) => insert_member(items, key, child),
-        _ => (),
-    }
-}
-
-fn parse_result(value: JsonValue, code: u64, byte_offset: u64, line: u64, column: u64) -> Result<
-    JsonValue, JsonError
-> {
-    if code == 0u64 {
-        return Ok(value);
-    }
-    val kind = match code {
-        2u64 => JsonErrorKind::SizeLimit,
-        3u64 => JsonErrorKind::DepthLimit,
-        _ => JsonErrorKind::Syntax,
-    };
-    val location = if line == 0u64 {
-        None
-    } else {
-        Some(JsonLocation { byte_offset, line, column })
-    };
-    Err(JsonError { kind, location })
-}
-
-native fn stringify_native<T, K, R>(
-    value: T,
-    empty: String,
-    pretty: bool,
-    indent: u64,
-    info: fn(T, bool) -> u64,
-    text: fn(T) -> String,
-    indexed: fn(T, u64) -> T,
-    keys: fn(T) -> K,
-    key_at: fn(K, u64) -> String,
-    lookup: fn(T, String) -> T,
-    path: fn(T, bool) -> bool,
-    finish: fn(u64, String) -> R,
-    limit: u64
-) -> R;
-
-fn encode(value: JsonValue, pretty: bool, indent: u64) -> Result<String, JsonError> {
-    val ancestors = AncestorPath { top: None };
-    val key_at: fn(Vec<String>, u64) -> String = |keys, index| keys[index];
-    stringify_native(
-        value,
-        "",
-        pretty,
-        indent,
-        |item, payload| node_info(item, payload),
-        |item| match item {
-            JsonValue::String(text) => text,
-            _ => "",
-        },
-        |item, index| match item {
-            JsonValue::Array(values) => values[index],
-            _ => JsonValue::Null,
-        },
-        |item| object_keys(item),
-        key_at,
-        |item, key| match item.get(key) {
-            Some(child) => child,
-            None => JsonValue::Null,
-        },
-        |item, enter| update_path(ancestors, item, enter),
-        |code, text| write_result(code, text),
-        byte_limit(true)
-    )
-}
-
-fn node_info(value: JsonValue, payload: bool) -> u64 {
-    match value {
-        JsonValue::Null => 0u64,
-        JsonValue::Bool(false) => 1u64,
-        JsonValue::Bool(true) => 2u64,
-        JsonValue::Int(number) => if payload {
-            number as u64
-        } else {
-            3u64
-        },
-        JsonValue::Uint(number) => if payload {
-            number
-        } else {
-            4u64
-        },
-        JsonValue::Float(number) => if payload {
-            number.to_bits()
-        } else {
-            5u64
-        },
-        JsonValue::String(_) => 6u64,
-        JsonValue::Array(items) => if payload {
-            items.len()
-        } else {
-            7u64
-        },
-        JsonValue::Object(items) => if payload {
-            items.len()
-        } else {
-            8u64
-        },
-    }
-}
-
-fn object_keys(value: JsonValue) -> Vec<String> {
-    val keys: Vec<String> = Vec::new();
-    if val JsonValue::Object(items) = value {
-        val cursor = items.iter();
-        while val Some((key, _)) = cursor.next() {
-            append_item(keys, key);
-        }
-    }
-    keys
-}
-
-struct Ancestor {
-    val value: JsonValue,
-    val previous: Option<Ancestor>
-}
-
-struct AncestorPath {
-    var top: Option<Ancestor>
-}
-
-fn update_path(path: AncestorPath, value: JsonValue, enter: bool) -> bool {
-    if !enter {
-        val Some(top) = path.top else {
-            return false;
-        };
-        path.top = top.previous;
-        return true;
-    }
-    var previous = path.top;
-    while val Some(ancestor) = previous {
-        if same_container(value, ancestor.value) {
-            return false;
-        }
-        previous = ancestor.previous;
-    }
-    path.top = Some(Ancestor { value, previous: path.top });
-    true
-}
-
-fn same_container(left: JsonValue, right: JsonValue) -> bool {
-    match left {
-        JsonValue::Array(items) => match right {
-            JsonValue::Array(ancestor) => items === ancestor,
-            _ => false,
-        },
-        JsonValue::Object(items) => match right {
-            JsonValue::Object(ancestor) => items === ancestor,
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn write_result(code: u64, text: String) -> Result<String, JsonError> {
-    match code {
-        0u64 => Ok(text),
-        1u64 => Err(JsonError::new(JsonErrorKind::SizeLimit)),
-        2u64 => Err(JsonError::new(JsonErrorKind::DepthLimit)),
-        _ => Err(JsonError::new(JsonErrorKind::Cycle)),
     }
 }

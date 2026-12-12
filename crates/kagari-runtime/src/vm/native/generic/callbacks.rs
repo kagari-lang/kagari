@@ -21,6 +21,31 @@ enum Callback {
     Closure(GcSlot),
 }
 
+/// A rooted function value and its exact linked signature, reusable within
+/// the owner scope and its children. It does not freeze a named target.
+pub struct GenericCallback<'scope> {
+    callable: GenericValue<'scope>,
+    signature: &'scope PreparedCallbackSignature,
+}
+
+impl GenericCallback<'_> {
+    /// Invoke with exact argument types in source order. References are rooted
+    /// in `cx`, so a loop can use a fresh temporary scope per invocation.
+    /// Named functions select the current body, while closures retain their
+    /// original body and captures. A trap fails the enclosing Native call.
+    pub fn call<'scope>(
+        &self,
+        cx: &mut GenericCtx<'scope, '_>,
+        args: &[&GenericValue<'_>],
+    ) -> Result<GenericValue<'scope>, NativeFault> {
+        let LaneValue::Ref(index) = cx.carrier(&self.callable)? else {
+            return Err(Fault::InvalidCallable.into());
+        };
+        let receiver = cx.execution.heap.scoped_slot(index);
+        cx.invoke_callback(Callback::Closure(receiver), self.signature, args)
+    }
+}
+
 impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     /// Call the script or Native target selected by a linked callable requirement.
     /// Arguments must match its exact signature in source order. Reference results
@@ -40,27 +65,28 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         self.invoke_callback(Callback::Selected(target), signature, args)
     }
 
-    /// Invoke a live function value with its exact prepared signature.
-    /// Named functions select the current body; generated closures retain their
-    /// original body and captures. Arguments are in source order and must have
-    /// the exact types; there are no conversions. A reference result is rooted
-    /// in this scope without an external lease. Use `with_temp_scope` to bound
-    /// reference roots in a loop. A script trap fails the enclosing Native call.
-    pub fn invoke_closure(
-        &mut self,
-        callable: &GenericValue<'_>,
-        args: &[&GenericValue<'_>],
-    ) -> Result<GenericValue<'scope>, NativeFault> {
-        let LaneValue::Ref(index) = self.carrier(callable)? else {
-            return Err(Fault::InvalidCallable.into());
-        };
+    /// Bind a function argument once before using it in a loop.
+    pub fn callback_arg(&mut self, index: usize) -> Result<GenericCallback<'scope>, NativeFault> {
+        let callable = self.arg(index)?;
+        self.callback(&callable)
+    }
+
+    /// Bind an active function value with the exact signature prepared
+    /// for this invocation. Its original root remains in the owning scope.
+    pub fn callback(
+        &self,
+        value: &GenericValue<'_>,
+    ) -> Result<GenericCallback<'scope>, NativeFault> {
+        let callable = self.reborrow(value)?;
         let signature = self
             .prepared
             .closures
             .get(&callable.data.token)
             .ok_or(Fault::InvalidCallable)?;
-        let receiver = self.execution.heap.scoped_slot(index);
-        self.invoke_callback(Callback::Closure(receiver), signature, args)
+        Ok(GenericCallback {
+            callable,
+            signature,
+        })
     }
 
     fn invoke_callback(
@@ -73,11 +99,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         if args.len() != signature.params.len() {
             return Err(NativeFault::Failed("wrong generic Native callback arity"));
         }
-        let ref_count = signature
-            .params
-            .iter()
-            .filter(|param| SlotBank::for_value(&param.ty) == SlotBank::Ref)
-            .count();
+        let ref_count = signature.reference_count;
         let mut refs = StagedBank::new(ref_count, GcSlot::NULL)?;
         let mut scalars = StagedBank::new(args.len() - ref_count, 0)?;
         let (mut r, mut s) = (
@@ -99,8 +121,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             refs: refs.as_mut_slice(),
             scalars: scalars.as_mut_slice(),
         };
-        let reserve = SlotBank::for_value(&signature.result.ty) == SlotBank::Ref
-            || matches!(target, Callback::Selected(PreparedCallback::Script(_)));
+        let reserve = SlotBank::for_value(&signature.result.ty) == SlotBank::Ref;
         let mut root = PendingRoot::new(self.execution, reserve)?;
         let returned = target.run(&mut root, signature, args).map_err(|error| {
             let error = Arc::new(error);
@@ -144,11 +165,9 @@ impl Callback {
                     })
                     .map_err(ExecutionError::from);
             }
-            Self::Selected(PreparedCallback::Script(target)) => root.execution.reenter_scoped(
-                target,
-                args,
-                dst.expect("selected script result slot reserved"),
-            )?,
+            Self::Selected(PreparedCallback::Script(target)) => {
+                root.execution.reenter_scoped(target, args, dst)?
+            }
             Self::Closure(receiver) => {
                 // SAFETY: the checked receiver and arguments are rooted in the
                 // enclosing scope. Admission also checks the body's exact signature.

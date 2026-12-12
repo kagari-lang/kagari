@@ -1,16 +1,15 @@
 //! Bind the authored collection storage operations and length-contract trap.
 
 mod deque;
-mod hash;
-mod vec;
+pub(crate) mod hash;
+pub(crate) mod vec;
 
 use std::convert::Infallible;
 
 use kagari_runtime::{
     compact::{GenericNativeFn, GenericParam, GenericResult, NativeCtx, NativeFault, NativeFn},
     native::bundled::{
-        Binding, CompactBinding, NativeResult, RequirementCatalog, StorageBinding,
-        debug_requirement,
+        Binding, CompactBinding, NativeModule, NativeResult, RequirementCatalog, debug_requirement,
     },
 };
 use kagari_types::{
@@ -48,16 +47,11 @@ const fn mutation_result(owner: GenericParam, fluent: bool) -> GenericResult {
     }
 }
 
-pub(crate) fn storage() -> Vec<StorageBinding> {
-    let [map, set] = hash::storage();
-    vec![vec::storage(), map, set, deque::storage()]
-}
-
-pub(crate) fn source_bindings(bindings: &mut Vec<Binding>) {
-    vec::source_bindings(bindings);
-    hash::source_bindings(bindings);
-    deque::source_bindings(bindings);
-    bindings.push(Binding::function(
+pub(crate) fn register(m: &mut NativeModule) {
+    vec::register(m);
+    hash::register(m);
+    deque::register(m);
+    m.bind(Binding::function(
         "inconsistent_collection_length",
         CompactBinding::typed::<InconsistentCollectionLength>(),
     ));

@@ -41,9 +41,10 @@ use crate::{
 
 mod arrays;
 mod builder;
-mod callbacks;
+pub(crate) mod callbacks;
 pub(crate) mod cursor;
 mod lanes;
+pub(crate) mod nominal;
 mod scratch;
 mod strings;
 
@@ -273,17 +274,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             &mut GenericCtx<'inner, 'vm>,
         ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
     ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
-        self.with_promoted_value(None, run)
-    }
-
-    fn with_promoted_value(
-        &mut self,
-        guard: Option<(GcSlot, &LaneGuard)>,
-        run: impl for<'inner> FnOnce(
-            &mut GenericCtx<'inner, 'vm>,
-        ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
-    ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
-        let scope = Scope::new(Some(&self.scope), guard)?;
+        let scope = Scope::new(Some(&self.scope), None)?;
         let (prepared, selected, bases) = (self.prepared, self.selected, self.bases);
         let mut root = PendingRoot::new(self.execution, true)?;
         let dst = root.index.expect("parent transfer slot reserved");
@@ -323,6 +314,14 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     pub fn alloc<T: NativeData>(&mut self, data: T) -> Result<GenericValue<'scope>, NativeFault> {
         self.execution.check_reentry_failure()?;
         let expected = self.prepared.result.single().ok_or(type_mismatch())?;
+        self.alloc_prepared(expected, data)
+    }
+
+    fn alloc_prepared<T: NativeData>(
+        &mut self,
+        expected: &PreparedValue,
+        data: T,
+    ) -> Result<GenericValue<'scope>, NativeFault> {
         let storage = expected
             .storage
             .as_ref()
@@ -524,7 +523,7 @@ impl Execution<'_> {
             bases,
             scope,
         };
-        let output = (prepared.invoke)(&mut cx);
+        let output = prepared.invoke.call(&mut cx);
         if let Some(handoff) = handoff {
             handoff.restore(cx.execution.scratch);
         }

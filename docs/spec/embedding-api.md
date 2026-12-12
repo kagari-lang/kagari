@@ -16,6 +16,17 @@ acquired `ProgramInputs` package selection, physical source bytes and aliases.
 Each result pins the checked capture and its environment. Runtime linking remains
 independent of source acquisition.
 
+## Native operation adapters
+
+`HostPackage::bind_scalar` accepts zero through four sealed scalar arguments
+and a scalar, `Option<scalar>` or `Result<scalar, NativeFault>` return.
+`bind_configured_native` accepts a `GenericAdapter` with explicit parameter
+and result schemas. Registration and linking check the installed declaration
+and exact applications. A provider receives no raw slots or unrestricted
+references. A scoped value, callback or variant may be used only in its
+invocation and live descendant scopes. See the
+[module examples](../native-registration.md#registering-operations-in-a-bundled-module).
+
 ## Direct source preparation
 
 `engine::source::prepare(&checked, &lowering)` returns a verified executable

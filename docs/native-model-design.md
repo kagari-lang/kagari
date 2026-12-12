@@ -81,12 +81,15 @@ from the [verified core image and map](spec/standard-declarations.md#core-image-
 optional Rust adapters and the separate std provider image. I/O remains a separately
 selected source contribution, not an automatically installed module.
 
-The Rust crate's authored binding path uses its opt-in `authored-source`
-feature. It consumes the source inventory and attaches adapters by canonical
-module identity; it does not maintain a second list of `.kgr` files. SDK std
-installation, export and image authoring use the same authored inventory. SDK
-`source` without its `stdlib` feature and portable installation do not activate
-that authored feature or depend normally on `kagari-std-source`.
+The SDK takes the authored Std modules directly from `kagari-std-source`.
+Each Rust provider registers operations and storage together in one
+[Native module](../crates/kagari-runtime/src/native/bundled.rs).
+[Image generation](../crates/kagari/src/engine/bundled_image/compact.rs)
+and [portable installation](../crates/kagari-stdlib/src/portable.rs) consume
+the same [registration inventory](../crates/kagari-stdlib/src/source.rs).
+Generation checks selectors against the canonical module sources. Portable
+installation uses the verified image and map. The Std provider crate needs
+the authored source crate only in tests.
 
 #### Data and lifetime
 

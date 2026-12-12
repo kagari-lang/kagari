@@ -7,75 +7,59 @@ use std::io::{BufReader, Error as IoError, Read, Result as IoResult};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::compact::{
-    GenericCtx, GenericNativeFn, GenericOutput, GenericParam, GenericResult, GenericValue,
-    NativeFault,
+    GenericCtx, GenericOutput, GenericValue, GenericVariant, NativeFault,
 };
-use kagari_types::scalar::BuiltinType;
-use serde_json::{Error, Number, Value, from_reader};
+use serde_json::{Error, Value, from_reader};
 
-use crate::json::{STRING, T, U64};
+use crate::collections::{hash::table::Table, vec::VecRef};
+
+use super::{Dom, Outcome, ParseArgs, error, finish};
 
 const READ_CHUNK_BYTES: usize = 4096;
 const DEFAULT_DEPTH: u64 = 128;
-const R: GenericParam = GenericParam::TypeParam(1);
-const UNIT: GenericParam = GenericParam::Builtin(BuiltinType::Unit);
 
-pub(super) struct Parse;
-
-impl GenericNativeFn for Parse {
-    const PARAMETERS: &'static [GenericParam] = &[
-        STRING,
-        STRING,
-        T,
-        U64,
-        U64,
-        GenericParam::Function {
-            params: &[U64, U64, STRING],
-            result: &T,
-        },
-        GenericParam::Function {
-            params: &[T, STRING, T],
-            result: &UNIT,
-        },
-        GenericParam::Function {
-            params: &[T, U64, U64, U64, U64],
-            result: &R,
-        },
-    ];
-    const RESULT: GenericResult = GenericResult::Value(R);
-
-    fn call<'call>(cx: &mut GenericCtx<'call, '_>) -> Result<GenericOutput<'call>, NativeFault> {
-        let text = cx.arg(0)?;
-        let depth_arg = cx.arg(3)?;
-        let bytes_arg = cx.arg(4)?;
-        let depth: u64 = cx.read_scalar(&depth_arg)?;
-        let bytes: u64 = cx.read_scalar(&bytes_arg)?;
-        cx.check_cancel()?;
-        let parsed = cx.with_string(&text, |text| parse_text(text, bytes, cx.cancel()))?;
-        // The reader stops Serde with an I/O error; report cancellation as a VM fault.
-        cx.check_cancel()?;
-
-        let null = cx.arg(2)?;
-        let result = match parsed {
-            // Serde already imposes its default recursion bound. A tighter limit
-            // applies only to retained containers, before any builder callbacks.
-            Ok(value) if depth < DEFAULT_DEPTH && !within_depth(cx, &value, depth)? => {
-                Err(Failure::DepthLimit)
-            }
-            Ok(value) => {
-                let projector = Projector {
-                    empty: cx.arg(1)?,
-                    null: &null,
-                    build: cx.arg(5)?,
-                    insert: cx.arg(6)?,
-                };
-                Ok(projector.emit(cx, value)?)
-            }
-            Err(error) => Err(error),
-        };
-        let finish = cx.arg(7)?;
-        finish_result(cx, &finish, &null, result).map(GenericOutput::Value)
-    }
+pub(super) fn parse<'a>(
+    cx: &mut GenericCtx<'a, '_>,
+    input_limit: u64,
+    limited: bool,
+) -> Result<GenericOutput<'a>, NativeFault> {
+    let text = cx.arg(0)?;
+    let (depth, bytes) = if limited {
+        let depth = cx.arg(1)?;
+        let bytes = cx.arg(2)?;
+        (
+            cx.read_scalar::<u64>(&depth)?,
+            input_limit.min(cx.read_scalar(&bytes)?),
+        )
+    } else {
+        (DEFAULT_DEPTH, input_limit)
+    };
+    cx.check_cancel()?;
+    let parsed = cx.with_string(&text, |text| parse_text(text, bytes, cx.cancel()))?;
+    // A cancelled reader reports an I/O error. Preserve cancellation before
+    // translating any recoverable syntax error.
+    cx.check_cancel()?;
+    let result = match parsed {
+        Ok(value) if depth < DEFAULT_DEPTH && !within_depth(cx, &value, depth)? => {
+            Err(Failure::DepthLimit)
+        }
+        other => other,
+    };
+    let (name, payload) = match result {
+        Ok(value) => ("Ok", Variants::new(cx)?.emit(cx, value)?),
+        Err(failure) => {
+            let (kind, location) = match failure {
+                Failure::SizeLimit => ("SizeLimit", None),
+                Failure::DepthLimit => ("DepthLimit", None),
+                Failure::Syntax(loc) => (
+                    "Syntax",
+                    (loc.line != 0).then_some([loc.offset, loc.line, loc.column]),
+                ),
+            };
+            ("Err", error(cx, kind, location)?)
+        }
+    };
+    finish(cx, cx.enum_variant::<Outcome, ParseArgs>(name)?, payload)
 }
 
 fn parse_text(text: &str, max_bytes: u64, cancel: &CancellationToken) -> Result<Value, Failure> {
@@ -178,130 +162,85 @@ fn children_within_depth<'a>(
     Ok(true)
 }
 
-fn finish_result<'call>(
-    cx: &mut GenericCtx<'call, '_>,
-    finish: &GenericValue<'call>,
-    null: &GenericValue<'call>,
-    result: Result<GenericValue<'call>, Failure>,
-) -> Result<GenericValue<'call>, NativeFault> {
-    cx.check_cancel()?;
-    // Status ordinals match the authored finish callback; line zero is unlocated.
-    let (value, kind, location) = match &result {
-        Ok(value) => (value, 0u64, Location::default()),
-        Err(Failure::Syntax(location)) => (null, 1, *location),
-        Err(Failure::SizeLimit) => (null, 2, Location::default()),
-        Err(Failure::DepthLimit) => (null, 3, Location::default()),
-    };
-    let kind = cx.scalar(kind)?;
-    let offset = cx.scalar(location.offset)?;
-    let line = cx.scalar(location.line)?;
-    let column = cx.scalar(location.column)?;
-    cx.invoke_closure(finish, &[value, &kind, &offset, &line, &column])
+/// Resolve by name once per traversal. Declaration order is not a wire tag.
+struct Variants<'a> {
+    null: GenericVariant<'a>,
+    boolean: GenericVariant<'a>,
+    int: GenericVariant<'a>,
+    uint: GenericVariant<'a>,
+    float: GenericVariant<'a>,
+    string: GenericVariant<'a>,
+    array: GenericVariant<'a>,
+    object: GenericVariant<'a>,
 }
 
-// Operation ordinals match the authored build callback.
-enum Op {
-    Bool = 0,
-    Int = 1,
-    Uint = 2,
-    Float = 3,
-    String = 4,
-    Array = 5,
-    Object = 6,
+impl<'a> Variants<'a> {
+    fn new(cx: &GenericCtx<'a, '_>) -> Result<Self, NativeFault> {
+        Ok(Self {
+            null: cx.enum_variant::<Dom, ()>("Null")?,
+            boolean: cx.enum_variant::<Dom, ()>("Bool")?,
+            int: cx.enum_variant::<Dom, ()>("Int")?,
+            uint: cx.enum_variant::<Dom, ()>("Uint")?,
+            float: cx.enum_variant::<Dom, ()>("Float")?,
+            string: cx.enum_variant::<Dom, ()>("String")?,
+            array: cx.enum_variant::<Dom, ()>("Array")?,
+            object: cx.enum_variant::<Dom, ()>("Object")?,
+        })
+    }
 }
 
-struct Projector<'a, 'call> {
-    empty: GenericValue<'call>,
-    null: &'a GenericValue<'call>,
-    build: GenericValue<'call>,
-    insert: GenericValue<'call>,
-}
-
-impl Projector<'_, '_> {
-    fn emit<'scope>(
+impl Variants<'_> {
+    fn emit<'a>(
         &self,
-        cx: &mut GenericCtx<'scope, '_>,
+        cx: &mut GenericCtx<'a, '_>,
         value: Value,
-    ) -> Result<GenericValue<'scope>, NativeFault> {
-        let (op, bits, text) = match value {
-            Value::Null => return cx.reborrow(self.null),
-            Value::Bool(value) => (Op::Bool, u64::from(value), None),
+    ) -> Result<GenericValue<'a>, NativeFault> {
+        cx.check_cancel()?;
+        let (variant, field) = match value {
+            Value::Null => return cx.construct_enum(&self.null, []),
+            Value::Bool(flag) => (&self.boolean, cx.scalar(flag)?),
             Value::Number(number) => {
-                let (op, bits) = number_parts(&number)?;
-                (op, bits, None)
+                if let Some(value) = number.as_i64() {
+                    (&self.int, cx.scalar(value)?)
+                } else if let Some(value) = number.as_u64() {
+                    (&self.uint, cx.scalar(value)?)
+                } else {
+                    (
+                        &self.float,
+                        cx.scalar(number.as_f64().ok_or(NativeFault::InvalidScalar)?)?,
+                    )
+                }
             }
-            Value::String(text) => (Op::String, 0, Some(text)),
-            Value::Array(values) => {
-                return self.emit_container(cx, Op::Array, values.into_iter().map(|v| (None, v)));
+            Value::String(text) => (
+                &self.string,
+                cx.with_string_builder(|builder| builder.append_text(&text))?,
+            ),
+            Value::Array(items) => {
+                let owner = cx.alloc_enum_field(&self.array, 0, ())?;
+                let array = VecRef::new(cx, owner.clone())?;
+                for item in items {
+                    cx.with_temp_scope(|entry| {
+                        let child = self.emit(entry, item)?;
+                        array.push(entry, &child)
+                    })?;
+                }
+                (&self.array, owner)
             }
-            Value::Object(values) => {
-                return self.emit_container(
-                    cx,
-                    Op::Object,
-                    values.into_iter().map(|(key, value)| (Some(key), value)),
-                );
+            Value::Object(items) => {
+                let owner = cx.alloc_enum_field(&self.object, 0, ())?;
+                let map = Table::map(cx, owner.clone())?;
+                for (key, item) in items {
+                    cx.with_temp_scope(|entry| {
+                        let child = self.emit(entry, item)?;
+                        let key = entry.with_string_builder(|builder| builder.append_text(&key))?;
+                        map.insert(entry, &key, &child)
+                    })?;
+                }
+                (&self.object, owner)
             }
         };
-        self.build(cx, op, bits, text.as_deref())
+        cx.construct_enum(variant, [&field])
     }
-
-    fn emit_container<'scope>(
-        &self,
-        cx: &mut GenericCtx<'scope, '_>,
-        op: Op,
-        entries: impl IntoIterator<Item = (Option<String>, Value)>,
-    ) -> Result<GenericValue<'scope>, NativeFault> {
-        let parent = self.build(cx, op, 0, None)?;
-        for (key, value) in entries {
-            cx.check_cancel()?;
-            cx.with_temp_scope(|entry| {
-                let child = self.emit(entry, value)?;
-                let key = self.text(entry, key.as_deref())?;
-                let parent = entry.reborrow(&parent)?;
-                // The Unit callback updates the parent without returning its growing graph.
-                entry.invoke_closure(&self.insert, &[&parent, &key, &child])?;
-                Ok(())
-            })?;
-        }
-        Ok(parent)
-    }
-
-    fn build<'scope>(
-        &self,
-        cx: &mut GenericCtx<'scope, '_>,
-        op: Op,
-        bits: u64,
-        text: Option<&str>,
-    ) -> Result<GenericValue<'scope>, NativeFault> {
-        let op = cx.scalar(op as u64)?;
-        let bits = cx.scalar(bits)?;
-        let text = self.text(cx, text)?;
-        cx.invoke_closure(&self.build, &[&op, &bits, &text])
-    }
-
-    fn text<'scope>(
-        &self,
-        cx: &mut GenericCtx<'scope, '_>,
-        text: Option<&str>,
-    ) -> Result<GenericValue<'scope>, NativeFault> {
-        match text {
-            Some(text) => cx.with_string_builder(|builder| builder.append_text(text)),
-            None => cx.reborrow(&self.empty),
-        }
-    }
-}
-
-fn number_parts(number: &Number) -> Result<(Op, u64), NativeFault> {
-    if let Some(value) = number.as_i64() {
-        return Ok((Op::Int, u64::from_ne_bytes(value.to_ne_bytes())));
-    }
-    if let Some(value) = number.as_u64() {
-        return Ok((Op::Uint, value));
-    }
-    number
-        .as_f64()
-        .map(|value| (Op::Float, value.to_bits()))
-        .ok_or(NativeFault::InvalidScalar)
 }
 
 #[cfg(test)]

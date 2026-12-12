@@ -311,6 +311,163 @@ Std I/O source/artifact regression, fixture formatting, and all four local
 quality gates passed. The full workspace tests and platform execution matrix
 remain CI scope.
 
+## Native provider pilot
+
+**Scope on 2026-12-12.** This is the bounded follow-up to the
+[post-IP19 review](runtime-architecture-review.md#8-native-runtime-and-std-after-ip19).
+It covers math, the Vec comparator and JSON. SL04 sequencing is unchanged.
+
+- A single [inventory](../crates/kagari-stdlib/src/source.rs) collects each
+  module's operations and storage for image construction and portable use.
+  The source package still owns declarations, documentation and script
+  policy. Std no longer needs its own `authored-source` feature. Physical
+  co-location would change the build boundary and is deferred. Existing
+  core numeric operations use the same inferred scalar bindings as math.
+- `gcd(i, 2520)` decodes the exact scalar arguments and encodes the checked
+  result through the ordinary typed adapter. The Rust function is captured
+  once at registration. There is no per-call argument boxing. Scoped
+  providers use a plain function pointer or installation-owned configuration.
+  The [provider guide](native-registration.md#registering-operations-in-a-bundled-module)
+  shows each route.
+- `v.sort_by(cmp)` and its trait entry share a stable Rust merge sort.
+  The original comparator returns `Ordering` directly. The scoped callback
+  holds the linked signature and rooted callable. Named calls still select
+  current code and closures keep their captured body. The default and key
+  comparators keep their script semantics. A guard returning plain Rust data
+  no longer reserves a promoted root. Scalar callbacks need no result root.
+- Four JSON entry points now bind directly. The parser builds the same
+  ordinary GC objects from the call-local Serde tree using checked Vec and
+  map operations. String Hash and PartialEq still use selected witnesses.
+  The writer visits dense entries without collecting keys or looking values
+  up again. Scoped child roots and active-path identity checks allow shared
+  subtrees and reject cycles. Serde staging and output buffering remain.
+  Per-installation limits, cancellation, quota failures and Err traces use
+  their existing owners. No JSON or Ordering opcode was introduced.
+- The first implementation resolved a Rust nominal carrier into a full script
+  type on every variant request. A separate allocation probe showed 11 Rust
+  allocations per sort and 1,999 per parse, up from 6 and 1,912. Linking now
+  admits only exact signature carriers and requested nested types reachable
+  through their checked layouts. A call-local plan maps Rust carrier identities
+  to the linked script type and layout. This removes repeated type construction
+  while preventing an unrelated import from granting access. See
+  [scoped values](architecture/runtime.md#scoped-native-values).
+
+The [review's source comparison](runtime-architecture-review.md#87-draft-provider-api-for-a-standard-library-module)
+documents Lua 5.4.9 module registration and comparator calls and PyO3 0.23.5
+function adapters. The [scope review](runtime-architecture-review.md#84-recommended-simplifications-in-order)
+uses OpenJDK 21 build 35 local-frame return promotion. Kagari additionally
+authenticates typed imports, checks actor-local roots and keeps selected
+bodies alive across reload. No foreign VM handle or dynamic dispatch model
+was adopted.
+
+### Pilot measurements
+
+The [harness](../benchmarks/lua-comparison/examples/native_pilot/main.rs)
+compiles and exports the [same source](../benchmarks/lua-comparison/workloads/native_pilot.kgr)
+on both builds. It verifies a source-free artifact, links it, binds handles
+and checks sums, stable element order and exact round-trip text outside the
+timed calls. The sort input is 256 ascending i32 values keyed modulo 17.
+JSON uses a canonical 2,979-byte document with 64 keys, nested objects,
+arrays and Unicode. Parsing stores the DOM and writing uses that stored DOM.
+Scalar batches each run 16,384 calls from a script loop.
+
+Compare `97353144a` with the harness overlaid against the working tree.
+Use Windows 11 Pro 26300, i9-12900K (24 logical CPUs), Rust and Cargo 1.100.0,
+x86_64 MSVC, default Cargo parallelism and reused build caches. Both drivers
+link the same Rust source at `-C opt-level=3` against their own Cargo Release
+libraries. The benchmark enables SDK source, stdlib, jit, aot-build and
+aot-load. Execution is single-threaded in the interpreter, with JIT and
+automatic cancellation off. Build and run the equivalent targets with
+
+```text
+cargo build --release --locked -p kagari-lua-benchmark --example native_pilot --bin kagari-lua-benchmark
+target/release/examples/native_pilot
+target/release/kagari-lua-benchmark --interpreter-only --source-forms
+target/release/kagari-lua-benchmark --interpreter-only --workload=arrays
+target/release/kagari-lua-benchmark --interpreter-only --workload=maps
+```
+
+Run seven fresh process pairs per command, alternating baseline-first and
+candidate-first. For the Lua controls use `--reverse` on pairs 3, 4 and 7.
+Each execution time is a median of seven process medians, with three warmups
+and eleven samples per process. Speed ratios are the median and range of the
+seven paired baseline/candidate times. Setup is measured once per process.
+The five pilot cases compare Kagari revisions. Only the three controls use
+vendored PUC Lua 5.4.9 via mlua.
+
+| Workload | Baseline µs | Pilot µs | Paired speed ratio [min, max] | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| gcd batch | 1,154.7 | 1,151.9 | 1.000 [0.852, 1.019] | 4/7 |
+| f64 lerp batch | 814.2 | 802.1 | 1.015 [0.745, 1.054] | 4/7 |
+| Vec.sort_by | 597.0 | 405.9 | 1.491 [0.956, 1.548] | 6/7 |
+| JSON parse | 635.9 | 309.3 | 2.045 [1.350, 2.180] | 7/7 |
+| JSON stringify | 959.6 | 104.3 | 9.233 [7.148, 9.644] | 7/7 |
+| forms_host_callback | 169.3 | 167.8 | 1.006 [0.990, 1.079] | 5/7 |
+| arrays | 1,113.8 | 1,146.6 | 0.996 [0.948, 1.004] | 1/7 |
+| maps | 2,731.4 | 2,641.6 | 1.024 [1.005, 1.049] | 7/7 |
+
+Pilot pair five slowed across workloads and remains in the sample. Installation,
+compilation and export together took 368.40 → 340.88 ms. Decode, verification
+and linking together took 60.23 → 56.37 ms. Each improved in six pairs.
+These timings include changes in reachable script code and metadata. They
+do not isolate compiler or linker performance.
+
+For the three controls, candidate-group Lua medians were 166.7, 77.4 and
+72.9 µs. Paired Kagari/Lua times were 1.013× [0.975, 1.107] for the shared
+Rust callback, 14.639× [14.320, 15.043] for arrays and 36.199× [34.093, 37.598]
+for maps. The scalar inference change has no clear throughput effect.
+The arrays control was slightly slower in six pairs. Its repeated Vec
+operations still use the existing argument, ownership and lane checks.
+Maps still perform hash, probe and access work per operation. Focus the next
+investigation on shared carrier and storage access in the
+[open review](runtime-architecture-review.md#84-recommended-simplifications-in-order).
+These controls provide no direct Lua JSON or comparator comparison.
+
+Separate probes exported the harness artifact and inspected it with
+`kg inspect`. The two math loops kept `CallNative`. The sort and JSON callers
+changed from `CallDirect` into script wrappers to `CallNative`. Counting
+comparisons with a script static in a separate run gave 1,592 calls per sort
+on both builds. The new reference result uses one scoped root per comparison,
+retired with that comparison. The old Bool wrapper needed a second script
+call. For allocation diagnostics, wrap Rust's system allocator and count
+`alloc`, `alloc_zeroed` and `realloc` only around each operation. The warmed
+medians per batch or call were zero on both scalar paths, 6 → 3 for sorting,
+1,912 → 1,910 for parsing and 744 → 409 for writing. These are Rust allocator
+requests, excluding managed objects allocated within existing GC pages.
+Parsing still constructs the full DOM. The largest gain came from eliminating
+writer accessor callbacks, key snapshots and repeated map lookup together.
+
+### Pilot validation
+
+The stripped artifact tests cover inferred scalar calls, nested access
+rejection, wrong payloads, exact applications and direct Native member calls
+without a script frame. A missing UTF-8 provider had masked the member
+failure. Direct calls now take the invocation lease when no script frame
+exists. The synthetic reentry fixture also needed initializer evidence for
+its two statics and nested closure before verification would reach the VM.
+No verifier checks were removed.
+
+Transient build failures included an omitted `Err` import during image
+generation and short-lived parameter or traversal borrows. Restoring the
+import, binding the parameter slice as a constant and tying the collection
+to its traversal scope resolved them. The facade whitelist matches the
+formatted public declaration. The Std image and map were regenerated
+without changing format or ABI identifiers.
+
+Local checks passed for the runtime source-free Option and callback contracts,
+the external provider and scalar cases in `core_calls`, the SDK member
+regression, Std math, sort, hash, JSON, documentation and portable installation.
+Cancellation-enabled runs sampled the sort and JSON contracts, including
+bounded reader and writer cancellation. Four focused reentry, reference
+callback, scope and structural edit tests also passed strict-provenance Miri
+(2026-11-25 nightly targeting x86_64 Linux). This sampled root handling and
+did not run the full Serde or compiler pipeline under Miri.
+
+Std image consistency, the feature boundary check, formatting of the four
+changed Kagari sources, structure checks, workspace formatting, all-target
+workspace Clippy with warnings denied and diff checks passed. The full
+workspace tests and platform/backend matrix remain CI scope.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:

@@ -8,6 +8,8 @@ native fn maybe_text(present: bool) -> Option<String>;
 
 native fn maybe_pair(present: bool) -> Option<(String, bool)>;
 
+native fn project_text(value: Option<String>, number: Option<i32>) -> Option<String>;
+
 pub fn number(mode: i32) -> i32 {
     match maybe_number(mode) {
         Some(value) => value,
@@ -21,4 +23,8 @@ pub fn text(present: bool) -> Option<String> {
 
 pub fn pair(present: bool) -> Option<(String, bool)> {
     maybe_pair(present)
+}
+
+pub fn projected() -> Option<String> {
+    project_text(maybe_text(true), maybe_number(1))
 }

@@ -7,12 +7,10 @@ license.workspace = true
 
 [features]
 cancellation = ["kagari-runtime/cancellation", "kagari-exec/cancellation"]
-authored-source = ["dep:kagari-std-source"]
 
 [dependencies]
 kagari-bytecode.workspace = true
 kagari-core-image.workspace = true
-kagari-std-source = { workspace = true, optional = true }
 kagari-base.workspace = true
 kagari-exec.workspace = true
 kagari-types.workspace = true
