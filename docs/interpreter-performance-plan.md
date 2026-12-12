@@ -2472,6 +2472,104 @@ staging modes. Focused bytecode and compiler tests (7), compact JIT (3),
 structure, fmt, workspace Clippy and diff checks passed. No code or wire
 contract change retained. CI was not run.
 
+**Final matched cursor review.** Rebuilt the third P1 candidate with
+identical SHA-256 prefix `9a624a5955` on unchanged P0 code. Equal-length
+paths resolved the entry discrepancy (0.957 [0.949, 1.001]). Setup was
+0.999 [0.993, 1.015]. Arithmetic reached 0.858 [0.838, 0.868] and
+1.101 times Lua. Branches reached 0.891 [0.870, 0.906], calls 0.946
+[0.930, 0.960]. Stop at forms_byte_state, 1.075 [1.056, 1.083] in
+contrast to forms_direct at 0.812 [0.810, 0.828]. The split cursor
+removes a fetch dependency but keeps a second live position and maps
+every explicit back edge. The checked conversion/array body did not
+benefit. Relative contributions remain unmeasured. Withdraw the model,
+including the map, and keep the word-indexed P0 control for frames.
+
+#### P2 — Closure call admission
+
+Repeated calls through the same immutable receiver currently hash the
+weak key, check lineage and compare the same signature on every admission.
+[OpenJDK 21 GA compiled inline caches](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/code/compiledIC.hpp#L30-L56)
+associate a receiver class with a target. Different closures of a single
+Kagari function type can select different bodies and epochs. Experiment
+with a single actor-local weak resolution for a verified receiver slot,
+exact caller body, exact receiver object and non-recycled active image ID.
+Only the call with this complete identity can reuse the proof. Invalidate
+before any sweep can recycle an address. No captured data or executable
+lease may be retained by the proof. Reacquire both capture slices, enforce
+shape, stack and cancellation checks on use. Retained, observed and
+reentrant calls keep their existing resolution and handoff.
+
+Target at least 10% lower paired median on each of stateless, captured
+read and captured cell, with five faster pairs each, at most 48 bytes of
+fixed actor storage, no per-site allocations and unchanged object and
+frame sizes. Require 1.05 on all four suites and aggregate original setup
+with the matched-path procedure. Inspect GC invalidation, receiver changes,
+reload, captured mutation, faults and reservation failure.
+
+**Single weak key withdrawn.** The cached 19.14 s build `47937aec3e`
+failed matched entry at 1.267 [0.823, 1.334], with opposite directions
+by --reverse (forward 76–79 to 99–102 ns, reversed 103–107 to 87–89 ns).
+All other original rows passed, aggregate setup 1.010. Adding inline
+state changed the heap footprint even on actors with no closures.
+It is unclear whether that explains the split. Stop paired timing.
+One separate ten-second profile per image and case saw 2,537 → 5,278,
+2,456 → 4,670 and 1,934 → 3,029 runs respectively. These diagnostics
+support further work on resolution. No accepted speedup.
+
+**Generated receiver ownership trial.** Put the last successful signature
+proof on the existing weak generated-callable record instead. This gives
+alternating closures independent proofs. Retain the hash lookup. The
+immutable lease itself must match the active image and supplies the
+exact target. Compare caller body and verified source slot in that image.
+Named calls still resolve fully. Sweeping a dead key drops the proof
+with its lease. No additional per-actor state or allocations. Limit
+additional storage to eight bytes per generated map entry on arm64,
+unchanged GC object, frame and prepared code. Keep every timing and
+correctness gate above. Investigate entry admission independently.
+
+The first implementation (`4e6173c290`, cached 19.34 s build) achieved
+0.897/0.890/0.897 respectively, seven wins each. Setup 1.007, entry
+1.008. Reject on struct_field_rw, just over 1.05 before rounding
+[1.028, 1.075], all seven slower. This case does not execute closure
+admission. No field implementation change or causal explanation for
+the timing shift has been established.
+
+The prototype routed named values to general frame admission on a map
+miss and repeated the generated lookup when installing a proof. Both
+are avoidable. Evaluate the actual single-lookup design separately,
+under the same time and space gates. Decode the named tag first and
+keep its existing active frame route. Check a borrowed generated entry
+in place. Only a successful canonical signature and lineage check on
+that exact lease can authorize subsequent reuse. Keep capture checks,
+ordinary reservations and retained calls independent of this proof.
+
+**Retain the per-generated receiver proof.** The single lookup image
+`76dcbbc4a2` (cached 19.67 s build) passed all 59 execution gates,
+entry 1.011 and original setup 1.012. Stateless 0.873 [0.843, 0.904],
+captured read 0.866 [0.844, 0.880], cell 0.879 [0.849, 0.908], each
+seven of seven faster. Still 4.08, 3.70 and 4.14 times Lua. The cost
+suite closure call took 0.869. The generated entry value grew from
+16 to 24 bytes (temporary arm64 size assertions). Hashing, capture
+binding, GC root retirement, stack capacity and checked script dispatch
+remain per-call costs. No claim about creation-heavy workloads or many
+distinct invoking slots.
+
+The validated lease pins an immutable body. For example, a call from
+slot 2 in body 3 can reuse that receiver's signature proof on the next
+iteration while seeing the new cell contents. A different image, receiver
+or source requires independent validation. Keep frame placement and
+clearing with CallHandoff and ReservedCall. Active placement uses the
+outgoing base for an empty bank, and committed references must clear
+both the prefix gap and stale locals. A retained lease or growth still
+uses full reservation. Synchronous embedding repeats entry resolution
+for type, scratch and admission. That is a once-per-invocation cost,
+outside the repeated script call target. Defer embedding changes.
+
+Six focused runtime tests with cancellation passed including the expanded
+weak-key lifecycle, alternating named and generated values, reload,
+reentry, quota, reservation and mutation cases. Structure, formatting,
+workspace Clippy and diff checks passed. Full matrices remain for CI.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)

@@ -28,7 +28,9 @@ use crate::{
 
 use super::{
     GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool, StringBuilder,
-    callables::Callable, repeat::RepeatValue, strings::StringLiteralPool,
+    callables::{Callable, CallerSlot},
+    repeat::RepeatValue,
+    strings::StringLiteralPool,
 };
 
 #[cfg(not(debug_assertions))]
@@ -378,11 +380,36 @@ fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     let old_code = Arc::downgrade(&lease);
     let slot = heap.alloc_leaf(0, &[]).unwrap();
     heap.callables.reserve().unwrap();
+    let image = lease.image_id();
+    let site = CallerSlot {
+        caller: body,
+        source: 0,
+    };
     heap.callables.insert_new(slot, lease, body);
+    // SAFETY: model successful admission of this live receiver at one
+    // verified slot. Failed validation at a second slot must not publish.
+    unsafe {
+        assert_eq!(
+            heap.active_callable(slot, image, site, |_| Some(body)),
+            Some(body)
+        );
+        let other = CallerSlot { source: 1, ..site };
+        assert_eq!(heap.active_callable(slot, image, other, |_| None), None);
+        assert_eq!(heap.active_callable(slot, image, other, |_| None), None);
+        assert_eq!(
+            heap.active_callable(slot, image.wrapping_add(1), site, |_| panic!("stale image")),
+            None
+        );
+    }
 
     // SAFETY: the registered callable is live and rooted by the first sweep.
     unsafe { heap.collect(&[slot]) }.unwrap();
     // SAFETY: the rooted callable survived collection and is still readable.
+    assert_eq!(
+        unsafe { heap.active_callable(slot, image, site, |_| panic!("lost live proof")) },
+        Some(body)
+    );
+    // SAFETY: the successful lookup above cannot collect.
     let target = unsafe { heap.callable(slot) };
     let Some(Callable::Generated {
         lease,

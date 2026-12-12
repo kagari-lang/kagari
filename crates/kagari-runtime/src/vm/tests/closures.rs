@@ -74,7 +74,10 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
             .unwrap(),
     );
     let named = rooted(vm.run_named(&make_named, &[], &cancel).unwrap());
-    invoke(&mut vm, &call, &generated, 2, 25);
+    invoke(&mut vm, &call, &generated, 1, 24);
+    invoke(&mut vm, &call, &generated, 1, 25);
+    invoke(&mut vm, &call, &named, 4, 104);
+    invoke(&mut vm, &call, &generated, 0, 25);
 
     let (prefix, factory) = SOURCE.split_once("pub fn make(").unwrap();
     let (_, rest) = factory.split_once("pub fn make_named").unwrap();

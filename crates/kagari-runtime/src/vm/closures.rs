@@ -5,7 +5,10 @@ use kagari_types::{callable::Signature, ty::TyKind};
 
 use crate::{
     code::{BodyIndex, ClosureTarget, CodeLease, PreparedFunc, ProgramImage},
-    heap::{GcError, GcHeap, GcSlot, callables::Callable},
+    heap::{
+        GcError, GcHeap, GcSlot,
+        callables::{Callable, CallerSlot},
+    },
 };
 
 use super::{
@@ -77,22 +80,41 @@ impl Execution<'_> {
             return false;
         }
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        let Ok(plan) = closure_plan(
-            self.image,
-            self.heap,
-            caller_body,
-            instruction.a(),
-            receiver,
-        ) else {
+        let site = CallerSlot {
+            caller: caller.body,
+            source: instruction.a(),
+        };
+        // SAFETY: this verified caller keeps the receiver rooted through
+        // admission. A new proof requires the same checks as a retained call.
+        let Some(index) = (unsafe {
+            self.heap
+                .active_callable(receiver, self.image.image_id(), site, |target| {
+                    check_callable(self.image, target, |signature| {
+                        matches_slot(caller_body, site.source, signature)
+                    })
+                    .ok()
+                    .map(|resolved| resolved.index)
+                })
+        }) else {
             return false;
         };
-        if plan.retained.is_some() {
+        let body = self
+            .image
+            .code
+            .body(index)
+            .expect("resolved active callable");
+        let Ok(prefix) = capture_prefix(self.heap, receiver, body) else {
             return false;
-        }
+        };
         CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .try_enter_active(
                 self.scratch,
-                plan.script(),
+                ScriptCall {
+                    index,
+                    body,
+                    retained: None,
+                    prefix,
+                },
                 instruction
                     .extension()
                     .closure_result()
@@ -111,13 +133,12 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        let plan = closure_plan(
-            self.image,
-            self.heap,
-            caller_body,
-            instruction.a(),
-            receiver,
-        )?;
+        // SAFETY: the caller keeps the receiver live through admission and handoff.
+        let target = unsafe {
+            resolve_closure(self.image, self.heap, receiver, |signature| {
+                matches_slot(caller_body, instruction.a(), signature)
+            })
+        }?;
         let result = instruction
             .extension()
             .closure_result()
@@ -125,7 +146,12 @@ impl Execution<'_> {
         let call = CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .reserve(
                 self.scratch,
-                plan.script(),
+                ScriptCall {
+                    index: target.index,
+                    body: target.body,
+                    retained: target.retained.cloned(),
+                    prefix: capture_prefix(self.heap, receiver, target.body)?,
+                },
                 ReturnTo::Caller(result),
                 self.limits,
             )?;
@@ -190,44 +216,18 @@ impl Execution<'_> {
     }
 }
 
-struct ClosurePlan<'a> {
-    index: BodyIndex,
-    body: &'a PreparedFunc,
-    retained: Option<&'a Arc<CodeLease>>,
-    prefix: CallPrefix<'a>,
-}
-
-impl<'a> ClosurePlan<'a> {
-    fn script(self) -> ScriptCall<'a, 'a> {
-        ScriptCall {
-            index: self.index,
-            body: self.body,
-            retained: self.retained.cloned(),
-            prefix: self.prefix,
-        }
-    }
-}
-
-fn closure_plan<'a>(
-    image: &'a ProgramImage,
-    heap: &'a GcHeap,
-    caller_body: &PreparedFunc,
-    source: u32,
-    receiver: GcSlot,
-) -> Result<ClosurePlan<'a>, Fault> {
-    let TyKind::Function { params, result } = caller_body.closure_type(source).kind() else {
+fn matches_slot(caller: &PreparedFunc, source: u32, signature: &Signature) -> bool {
+    let TyKind::Function { params, result } = caller.closure_type(source).kind() else {
         unreachable!("verified closure receiver type");
     };
-    // SAFETY: the caller keeps the receiver live through admission and handoff.
-    let ResolvedClosure {
-        index,
-        body,
-        retained,
-    } = unsafe {
-        resolve_closure(image, heap, receiver, |signature| {
-            signature.params == *params && signature.result == **result
-        })
-    }?;
+    signature.params == *params && signature.result == **result
+}
+
+fn capture_prefix<'a>(
+    heap: &'a GcHeap,
+    receiver: GcSlot,
+    body: &PreparedFunc,
+) -> Result<CallPrefix<'a>, Fault> {
     let prefix = if let Some(counts) = body.closure_captures {
         // SAFETY: the same immutable tails remain rooted by the receiver.
         let captures = unsafe {
@@ -243,12 +243,7 @@ fn closure_plan<'a>(
     } else {
         CallPrefix::None
     };
-    Ok(ClosurePlan {
-        index,
-        body,
-        retained,
-        prefix,
-    })
+    Ok(prefix)
 }
 
 pub(super) struct ResolvedClosure<'a> {
@@ -267,6 +262,14 @@ pub(super) unsafe fn resolve_closure<'a>(
 ) -> Result<ResolvedClosure<'a>, Fault> {
     // SAFETY: the receiver is live and this lookup cannot collect.
     let target = unsafe { heap.callable(receiver) }.ok_or(Fault::InvalidCallable)?;
+    check_callable(image, target, matches_signature)
+}
+
+fn check_callable<'a>(
+    image: &'a ProgramImage,
+    target: Callable<&'a Arc<CodeLease>>,
+    matches_signature: impl FnOnce(&Signature) -> bool,
+) -> Result<ResolvedClosure<'a>, Fault> {
     let (owner, index, generated) = match target {
         Callable::Named(slot) => (
             &image.code,

@@ -4,7 +4,7 @@ use kagari_exec::{decode_limits::MAX_FUNCTIONS, ids::FunctionRef};
 
 use crate::code::{BodyIndex, CodeLease};
 
-use super::{GcError, GcSlot};
+use super::{GcError, GcHeap, GcSlot};
 
 /// An actor-local callable capability. Named slots select the active image;
 /// a generated closure selects its exact image, including zero-capture bodies.
@@ -36,9 +36,57 @@ pub(super) unsafe fn read_named(slot: GcSlot) -> Option<FunctionRef> {
     (*slot < MAX_FUNCTIONS as u64).then(|| FunctionRef::new(*slot as usize))
 }
 
+/// A verified receiver slot in the generated closure's own image.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CallerSlot {
+    pub(crate) caller: BodyIndex,
+    pub(crate) source: u32,
+}
+
+struct Generated {
+    lease: Arc<CodeLease>,
+    body: BodyIndex,
+    checked: Option<CallerSlot>,
+}
+
 /// Weak keys own only generated code leases, not their capture graphs.
 #[derive(Default)]
-pub(super) struct CallableTable(HashMap<GcSlot, (Arc<CodeLease>, BodyIndex)>);
+pub(super) struct CallableTable(HashMap<GcSlot, Generated>);
+
+impl GcHeap {
+    /// Reuse a successful signature check only within the closure's exact
+    /// image. The receiver's weak entry expires before address reuse.
+    /// Named values always select through the current image.
+    ///
+    /// # Safety
+    /// The receiver must be a live slot of verified callable type. The
+    /// validator must check this slot's signature in the active image.
+    #[inline]
+    pub(crate) unsafe fn active_callable(
+        &mut self,
+        receiver: GcSlot,
+        image: u64,
+        site: CallerSlot,
+        verify: impl FnOnce(Callable<&Arc<CodeLease>>) -> Option<BodyIndex>,
+    ) -> Option<BodyIndex> {
+        // SAFETY: the caller keeps the exact typed receiver live.
+        if let Some(slot) = unsafe { read_named(receiver) } {
+            return verify(Callable::Named(slot));
+        }
+        let entry = self.callables.0.get_mut(&receiver)?;
+        if entry.lease.image_id() != image {
+            return None;
+        }
+        if entry.checked != Some(site) {
+            verify(Callable::Generated {
+                lease: &entry.lease,
+                body: entry.body,
+            })?;
+            entry.checked = Some(site);
+        }
+        Some(entry.body)
+    }
+}
 
 impl CallableTable {
     pub(super) fn reserve(&mut self) -> Result<(), GcError> {
@@ -48,7 +96,14 @@ impl CallableTable {
     }
 
     pub(super) fn insert_new(&mut self, slot: GcSlot, lease: Arc<CodeLease>, body: BodyIndex) {
-        let previous = self.0.insert(slot, (lease, body));
+        let previous = self.0.insert(
+            slot,
+            Generated {
+                lease,
+                body,
+                checked: None,
+            },
+        );
         debug_assert!(
             previous.is_none(),
             "sweep must release a prior occupant's callable"
@@ -56,7 +111,7 @@ impl CallableTable {
     }
 
     pub(super) fn get(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
-        let (lease, body) = self.0.get(&slot)?;
+        let Generated { lease, body, .. } = self.0.get(&slot)?;
         Some(Callable::Generated { lease, body: *body })
     }
 
