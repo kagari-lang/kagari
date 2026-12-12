@@ -172,7 +172,12 @@ fn source_free_scalar_calls_and_overflow_use_linked_origin() {
     assert_eq!(location.body, image.image.body_index(overflow).unwrap());
     assert_eq!(location.image_id, image.image.image_id());
     assert_eq!(
-        image.image.function(overflow).unwrap().origin(location.pc),
+        image
+            .image
+            .function(overflow)
+            .unwrap()
+            .symbols
+            .origin(location.pc),
         location.origin.as_ref()
     );
     assert!(
@@ -180,7 +185,15 @@ fn source_free_scalar_calls_and_overflow_use_linked_origin() {
             .origin
             .is_some_and(|origin| origin != Origin::Synthetic)
     );
-    assert!(image.image.code.source_document(0).is_some());
+    assert!(
+        image
+            .image
+            .function(overflow)
+            .unwrap()
+            .symbols
+            .document(0)
+            .is_some()
+    );
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(12)

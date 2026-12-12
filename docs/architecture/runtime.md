@@ -63,6 +63,30 @@ preserving feature-controlled call cancellation and current-code selection.
 No execution transfer budget, GC pressure query or implicit scheduling yield is
 attached to a call or back edge.
 
+The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
+can remember one successful signature check on each generated receiver.
+Reuse requires the same active image, caller body and typed receiver slot.
+The table entry already owns the exact target lease. Sweeping the key drops
+the proof before address reuse. Capture tails, stack capacity and cancellation
+are checked per call. Named receivers always select through active dispatch.
+
+### Constructor diagnostics
+
+The [method symbols](../../crates/kagari-runtime/src/code/symbols.rs) split
+version identity and PC origins from executable ownership. A version shares
+its document index of bounded URIs and fingerprints. The VM records the
+selected method, PC and tail-elision state of each bounded physical frame at
+[Err construction](../../crates/kagari-runtime/src/vm/result.rs). A trace
+can outlive its code lease, actor and script values.
+
+The [weak origin table](../../crates/kagari-runtime/src/heap/error_origins.rs)
+attaches an immutable optional trace to a newly allocated reporting object.
+Core propagation constructs the next object from the original failure and
+evaluated payload. The first frame inspection or debug formatting resolves
+source spans and identities once. Further inspections share that array.
+See [error reporting](../spec/error-reporting.md) for the original-stack
+contract and independent handling of conversion faults.
+
 ### Owned task driving
 
 `drive_ready()` and `drive_observed(observer)` drain the actor's ready FIFO.

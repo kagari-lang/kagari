@@ -19,8 +19,8 @@ use kagari_base::{
 use kagari_bytecode::{
     program::ConstantOperand,
     program::{
-        CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank,
-        SlotType, TypedConstant,
+        CompactFunction, CompactModule, CompactProgram, DebugLocal, SlotBank, SlotType,
+        TypedConstant,
     },
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
@@ -38,7 +38,6 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::JitImage,
     numeric_exec::payload::operation::ScalarOperation,
-    source::manifest::SourceDocumentAnchor,
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
 };
@@ -60,6 +59,7 @@ use self::{
     protocol::ScalarProtocol,
     reload::{ReloadFacts, ReloadPlan},
     statics::{StaticReloadEvidence, StaticSlots},
+    symbols::{ImageSymbols, MethodSymbols, MethodVersion},
 };
 use super::{
     compact::jit::{JitPreparationConfig, JitPreparationError},
@@ -86,6 +86,7 @@ pub(super) mod protocol;
 pub(crate) mod reflection;
 mod reload;
 mod statics;
+pub(super) mod symbols;
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -286,7 +287,6 @@ pub(super) struct CodeLease {
     lineage_id: u64,
     epoch: u64,
     bodies: Box<[PreparedFunc]>,
-    documents: Box<[SourceDocumentAnchor]>,
     pub(super) aggregates: AggregateContracts,
     pub(super) dto_schemas: DtoSchemas,
     pub(super) compiled: CompiledCode,
@@ -307,10 +307,6 @@ impl CodeLease {
 
     pub(super) fn body(&self, index: BodyIndex) -> Option<&PreparedFunc> {
         self.bodies.get(index.0 as usize)
-    }
-
-    pub(super) fn source_document(&self, file: u32) -> Option<&SourceDocumentAnchor> {
-        self.documents.get(file as usize)
     }
 }
 
@@ -688,6 +684,20 @@ impl StagedProgram {
             plan,
             cancel,
         )?;
+        let documents = symbols::documents(
+            program
+                .source_manifest
+                .map_or_else(Vec::new, |manifest| manifest.documents),
+            cancel,
+        )?;
+        let image_id = NEXT_IMAGE_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| LinkError::IdentityExhausted)?;
+        let symbols = Arc::new(ImageSymbols {
+            image_id,
+            epoch,
+            documents,
+        });
         let mut bodies = Vec::with_capacity(program.functions.len());
         for (i, ((body, owner), parks)) in program
             .functions
@@ -708,6 +718,7 @@ impl StagedProgram {
                     tail_calls: &self_tail_calls[i],
                 },
                 BodyLink {
+                    symbols: &symbols,
                     slots: &slots,
                     statics: &static_slots,
                     module: &program.modules[owner],
@@ -720,15 +731,7 @@ impl StagedProgram {
         }
         let interface_slots = interface_link.finish();
 
-        let documents = program
-            .source_manifest
-            .map_or_else(Box::default, |manifest| {
-                manifest.documents.into_boxed_slice()
-            });
         poll(cancel)?;
-        let image_id = NEXT_IMAGE_ID
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| LinkError::IdentityExhausted)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
         Ok(Self {
             base_image_id: previous.map(|base| base.image.image_id()),
@@ -739,7 +742,6 @@ impl StagedProgram {
                     lineage_id: previous.map_or(image_id, |base| base.image.code.lineage_id()),
                     epoch,
                     bodies: bodies.into_boxed_slice(),
-                    documents,
                     aggregates,
                     dto_schemas,
                     compiled,
@@ -923,6 +925,7 @@ struct BodyFacts<'a> {
 }
 
 struct BodyLink<'a, 'module> {
+    symbols: &'a Arc<ImageSymbols>,
     slots: &'a SlotPlan,
     statics: &'a StaticSlots,
     module: &'a CompactModule,
@@ -944,7 +947,7 @@ pub(super) struct PreparedFunc {
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
     pub(super) signature: Signature,
-    pub(super) identity: Arc<ConcreteFunctionIdentity>,
+    pub(super) symbols: MethodSymbols,
     pub(super) entry_pc: u32,
     pub(super) is_async: bool,
     pub(super) scalar_protocol: Option<ScalarProtocol>,
@@ -960,7 +963,6 @@ pub(super) struct PreparedFunc {
     interface_views: Box<[Option<ViewId>]>,
     switches: Box<[PreparedSwitch]>,
     constants: Constants,
-    origins: Box<[PcOrigin]>,
     debug_locals: Box<[DebugLocal]>,
     debug_local_types: Box<[Option<Ty>]>,
     parks: Box<[ParkLiveness]>,
@@ -1172,7 +1174,13 @@ impl PreparedFunc {
                 [refs, scalars]
             }),
             signature: body.signature,
-            identity: Arc::new(body.identity),
+            symbols: MethodSymbols {
+                version: Arc::new(MethodVersion {
+                    function: Arc::new(body.identity),
+                    image: Arc::clone(link.symbols),
+                }),
+                origins: body.debug.origins.into(),
+            },
             entry_pc: u32::try_from(entry_pc).expect("verified compact entry word PC"),
             is_async: body.is_async,
             instructions: instructions.into_boxed_slice(),
@@ -1184,7 +1192,7 @@ impl PreparedFunc {
             interface_views: interface_views.into_boxed_slice(),
             switches,
             constants: link.linked.constants.clone(),
-            origins: body.debug.origins.into_boxed_slice(),
+
             debug_locals: body.debug.locals.into_boxed_slice(),
             debug_local_types: debug_local_types.into_boxed_slice(),
             parks: facts.parks,
@@ -1290,14 +1298,6 @@ impl PreparedFunc {
             unreachable!("verified string literal");
         };
         literal.slot()
-    }
-
-    pub(super) fn origin(&self, word_pc: usize) -> Option<&Origin> {
-        let index = self
-            .origins
-            .binary_search_by_key(&word_pc, |entry| entry.pc as usize)
-            .ok()?;
-        Some(&self.origins[index].origin)
     }
 }
 

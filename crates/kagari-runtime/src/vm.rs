@@ -51,7 +51,6 @@ use self::{
     futures::PendingAwait,
     jit::ActorNative,
     publication::{SharedProgram, Subscription},
-    result::capture_source,
     scratch::{Loan, Scratch},
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
@@ -246,17 +245,16 @@ impl Location {
 
     fn at(lease: &CodeLease, index: BodyIndex, pc: usize, origin_pc: usize, tail: bool) -> Self {
         let body = lease.body(index).expect("selected compact body");
-        let origin = body.origin(origin_pc);
         Self {
             image_id: lease.image_id(),
             epoch: lease.epoch(),
-            function: body.identity.clone(),
+            function: body.symbols.version.function.clone(),
             body: index,
             pc,
             tail_calls_elided: tail,
             #[cfg(test)]
-            origin: origin.cloned(),
-            source: capture_source(lease, origin).map(Box::new),
+            origin: body.symbols.origin(origin_pc).cloned(),
+            source: body.symbols.source(origin_pc).map(Box::new),
         }
     }
 }

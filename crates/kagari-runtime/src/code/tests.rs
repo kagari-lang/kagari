@@ -267,7 +267,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
             assert_eq!(new_body.instruction(word), record);
         }
     }
-    assert_eq!(new_body.origin(4), Some(&Origin::Synthetic));
+    assert_eq!(new_body.symbols.origin(4), Some(&Origin::Synthetic));
 
     let retired = Arc::downgrade(&first.image.code);
     drop(first);
@@ -349,7 +349,7 @@ fn reload_diagnoses_original_declarations_before_linking_their_slots() {
         first
             .prepare_successor(&cancel, |_| Ok(wire_draft(empty_product("link-test"))))
             .unwrap_err(),
-        LinkError::IncompatibleDeclaration(entry.identity.declaration.clone()),
+        LinkError::IncompatibleDeclaration(entry.symbols.version.function.declaration.clone()),
     );
 }
 

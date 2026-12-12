@@ -324,7 +324,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         assert_eq!(message, "seed/a/b/c");
         // `?` calls Core's synchronous Result helpers; their replacements
         // must retain the Err origin from this async resume body.
-        let [frame] = trace.frames.as_ref() else {
+        let [frame] = trace.frames() else {
             panic!("the original Err was constructed in the resumed task");
         };
         assert!(matches!(frame.function.generated.as_deref(),

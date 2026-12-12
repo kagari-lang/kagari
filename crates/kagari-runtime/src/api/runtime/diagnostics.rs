@@ -151,9 +151,9 @@ impl Location {
 }
 
 impl ErrorTrace {
-    /// Captured constructor frames in innermost-first order.
+    /// Resolve constructor frames on first inspection, innermost first.
     pub fn frames(&self) -> &[ErrorFrame] {
-        &self.frames
+        self.resolve()
     }
 
     /// Number of outer frames excluded by the trace bound.

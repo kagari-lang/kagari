@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{ptr, sync::Arc};
 
 use kagari_core_source::include_foundation;
-use kagari_exec::exec_types::ConcreteFunctionIdentity;
+use kagari_exec::{exec_types::ConcreteFunctionIdentity, ids::FunctionRef};
 
 use crate::heap::error_origins::ErrorTrace;
 
@@ -139,6 +139,21 @@ fn authored_try_constructs_both_results_with_the_original_trace() {
     let cancel = CancellationToken::default();
     let product = compile(RESULT, &cancel);
     let propagate = identity(&product, "propagate");
+    let origin = identity(&product, "origin");
+    let expected_pc = product
+        .instructions(FunctionRef::new(
+            product
+                .program()
+                .functions
+                .iter()
+                .position(|body| body.identity == origin)
+                .unwrap(),
+        ))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::MakeResultErr)
+        .unwrap()
+        .start_pc;
     let image = StagedProgram::link(product, &cancel).unwrap();
     let named = image.bind_named(&propagate).unwrap();
     let retired = Arc::downgrade(&image.image.code);
@@ -189,42 +204,15 @@ fn authored_try_constructs_both_results_with_the_original_trace() {
     assert!(pending.is_none());
     let first = first.unwrap();
     assert_eq!(first.omitted_frames, 0);
-    assert_eq!(first.frames.len(), 2);
-    assert!(first.frames.iter().all(|frame| !frame.tail_calls_elided));
-    let original = &first.frames[0];
-    assert_eq!(original.function.declaration.name(), Some("origin"));
-    assert_eq!(
-        first.frames[1].function.declaration.name(),
-        Some("propagate")
-    );
-    assert_eq!(original.epoch, image.image.epoch());
-    assert_eq!(original.image_id, image.image.image_id());
-    let origin_body = image
+    let expected_version = (image.image.epoch(), image.image.image_id());
+    let expected_body = image
         .image
-        .function(image.function_ref(&original.function).unwrap())
+        .function(image.function_ref(&origin).unwrap())
         .unwrap();
-    assert_eq!(
-        origin_body.instruction(original.pc).opcode,
-        Opcode::MakeResultErr
-    );
-    let source = original.source.as_ref().unwrap();
-    assert!(source.uri.ends_with(SOURCE_URI));
-    assert_eq!(
-        &RESULT[source.span.start as usize..source.span.end as usize],
-        "Err(42)"
-    );
-    assert_eq!(
-        source.fingerprint,
-        image
-            .image
-            .code
-            .source_document(match origin_body.origin(original.pc).unwrap() {
-                super::Origin::Source { file, .. } => *file,
-                super::Origin::Synthetic => panic!("authored constructor must carry source"),
-            })
-            .unwrap()
-            .fingerprint,
-    );
+    let Some(super::Origin::Source { file, .. }) = expected_body.symbols.origin(expected_pc) else {
+        panic!("authored constructor must carry source");
+    };
+    let expected_fingerprint = expected_body.symbols.document(*file).unwrap().fingerprint;
     assert_payload(&vm.heap, &result, 1, 42);
     let slot = vm.heap.root_slot(&result.root).unwrap();
     assert!(Arc::ptr_eq(trace(&vm.heap, slot).unwrap(), &first));
@@ -253,6 +241,19 @@ fn authored_try_constructs_both_results_with_the_original_trace() {
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert_eq!(vm.heap.error_trace_count(), 1);
     assert!(Arc::ptr_eq(trace(&vm.heap, slot).unwrap(), &first));
+    // Delay the first source lookup until after publication, retirement and sweep.
+    let frames = first.frames();
+    assert!(ptr::eq(frames, first.frames()));
+    assert_eq!(frames.len(), 2);
+    assert!(frames.iter().all(|frame| !frame.tail_calls_elided));
+    let original = &frames[0];
+    assert_eq!(&*original.function, &origin);
+    assert_eq!(frames[1].function.declaration.name(), Some("propagate"));
+    assert_eq!((original.epoch, original.image_id), expected_version);
+    assert_eq!(original.pc, expected_pc);
+    let source = original.source.as_ref().unwrap();
+    assert!(source.uri.ends_with(SOURCE_URI));
+    assert_eq!(source.fingerprint, expected_fingerprint);
     assert_eq!(
         &RESULT[source.span.start as usize..source.span.end as usize],
         "Err(42)"

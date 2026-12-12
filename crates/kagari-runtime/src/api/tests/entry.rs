@@ -247,8 +247,11 @@ fn returned_err_keeps_the_payload_lease_and_propagated_constructor_trace() {
         let text = failure.payload.string_root().unwrap();
         assert_eq!(runtime.string(&text).unwrap(), "original error");
         let trace = failure.trace.unwrap();
-        assert_eq!(trace.frames[0].function.declaration.name(), Some("produce"));
-        let source = trace.frames[0].source.as_ref().unwrap();
+        assert_eq!(
+            trace.frames()[0].function.declaration.name(),
+            Some("produce")
+        );
+        let source = trace.frames()[0].source.as_ref().unwrap();
         assert!(source.uri.ends_with(RESULT_URI));
         assert_eq!(
             &RESULT[source.span.start as usize..source.span.end as usize],

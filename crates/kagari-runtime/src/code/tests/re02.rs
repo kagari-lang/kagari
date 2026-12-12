@@ -90,10 +90,14 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .unwrap();
     assert!(resume.is_async);
     assert!(matches!(
-        resume.identity.generated.as_deref(),
+        resume.symbols.version.function.generated.as_deref(),
         Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory
     ));
-    assert!(staged.bind_named(&resume.identity).is_none());
+    assert!(
+        staged
+            .bind_named(&resume.symbols.version.function)
+            .is_none()
+    );
     assert_eq!((resume.ref_param_count, resume.scalar_param_count), (2, 2));
 
     let pc = resume

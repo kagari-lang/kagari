@@ -2781,6 +2781,113 @@ access estimates are near the loop floor.
 | Direct | origin | 243 | 0.71 | 0.70 | 47.5 |
 | Direct | propagate | 886 | 0.71 | 0.70 | 61.9 |
 
+#### P5 — Detached constructor frames and lazy presentation
+
+Use the OpenJDK 21 mechanisms referenced above for the original capture.
+The interpreted PC is already the final word offset. Capture the image
+ID, epoch, PC, tail-elision flag and a single shared reference to that
+version's method metadata per physical frame. Keep the existing limit
+and omission count. Move the existing origin table out of the executable
+body into this immutable bundle. Bound document URIs when linking.
+Only method identities, PC origins and bounded document labels with
+fingerprints may survive through these references. No generated code,
+constants, providers, source text, object roots or full document manifests.
+Materialize the public frames once on demand, including binary searches
+and source anchors. Share the result across observers. Formatting remains
+a consumer responsibility. This trades retained method maps and a second
+frame array on inspected failures for less work on every fresh Err.
+
+Require at most 32 bytes per captured frame on arm64, zero per-frame
+allocations while capturing and no duplicated origin tables. Target at
+least 5% lower paired median time on result_chain after the previous
+retained work, five wins and all 1.05 guards. Check reload before first
+inspection, GC and address reuse, stripped diagnostics, conversion,
+async paths and actual compiled effects. Separate first inspection and
+repeat inspection from the uninspected execution timing.
+
+**Single bundle withheld.** Cached 19.22 s build `44f4f540f5` took
+0.837 [0.825, 0.841] on result_chain, all seven faster. Event counts
+were unchanged. Stop after micro because call_one_arg_scalar took
+1.094 [1.061, 1.111], all seven slower. This workload never resolves
+an error. Replacing the prepared identity and origin slice with a
+single shared pointer changes the stride and offsets of every prepared
+function, including parameters used by frame admission. Neither these
+timings nor identical opcode counts isolate layout from the other
+code-generation changes. Do not pad for a favorable address.
+
+The first runtime build exposed stale identity and frame reads in
+linked-body consumers and some wrongly qualified CompactFunction test
+accesses. Keep the wire body separate. Updated the debugger, JIT origin
+check, driver, reentry, async pairs and their direct tests to consume
+the actual selected method metadata. Thirteen focused runtime tests
+passed, including a delayed first lookup after reload and GC, plus
+the required-JIT propagation case. Structure, formatting, workspace
+Clippy and diff checks passed. No CI matrix run.
+
+The lifecycle protocol above gave these medians. The raw frame was 32
+bytes in a temporary arm64 compile-time assertion. Capture reserves
+one frame vector and clones one immutable symbol reference per frame.
+It neither looks up the PC nor allocates a URI during capture.
+First inspection allocates one array of resolved frames. Repeated
+inspection reads the OnceLock. Both arrays survive while an inspected
+trace is retained, and a live trace can retain an old method's PC
+table and shared bounded document index after code retirement.
+
+| Operation | Execute ns | First ns | Repeat ns | Sweep ns |
+| --- | ---: | ---: | ---: | ---: |
+| origin | 211 | 29.3 | 1.21 | 47.0 |
+| propagate | 811 | 39.7 | 1.20 | 50.5 |
+
+**Separate method version and PC map.** Keep the immutable origins as
+a shared slice in the prepared body, available to debugger and JIT
+checks without the extra metadata indirection. Associate image ID,
+epoch and document labels with the versioned function identity at
+link time. A raw frame now clones that identity and the PC map.
+This restores the former one-pointer identity and two-word origin
+slice budget while moving the repeated version stamps out of the stack
+walk. No admission logic changes. Allocate the same non-reusable ID
+before linking the bodies. Failed links may leave a gap. Only publication
+establishes an active image. Keep the same 32-byte capture, five-win,
+0.95 result_chain and 1.05 control gates against the direct P5 image.
+
+**Retain detached versions and PC maps.** Cached 19.14 s build
+`872ec19fea` passed all 59 paired execution gates and original setup
+1.000 [0.999, 1.004]. Result 0.829 [0.823, 0.849], 7/7 faster, 25.43
+to 21.17 ms, 9.37 times Lua. Option 0.994 [0.980, 0.999]. Single scalar
+call 1.006 [0.977, 1.064]. No claim that layout explains all variance.
+The 2,425,147 Result events and 25,001 fresh captures are unchanged.
+A temporary arm64 assertion confirmed 32 bytes per raw physical frame.
+One shared reference for the version and one for the map per frame.
+The same lifecycle protocol found the following medians.
+
+| Operation | Execute ns | First ns | Repeat ns | Sweep ns |
+| --- | ---: | ---: | ---: | ---: |
+| origin | 209 | 32.0 | 1.21 | 47.4 |
+| propagate | 798 | 41.7 | 1.31 | 53.3 |
+
+The retained [runtime design](architecture/runtime.md#constructor-diagnostics)
+moves source resolution to the first inspection. After inspection both the
+bounded raw records and the public array live with the trace. This preserves
+the same original stack even for unobserved or long-stored failures, with
+the existing tail-elision and omission rules. The lifetime of method maps
+and the image's bounded document labels can exceed that of the executable.
+No Rust or script objects from an activation are retained by diagnostics.
+
+One initial build also incorrectly changed references to the unrelated
+reload export table. Restored its original access before testing.
+Sixteen runtime cases passed, including debugger origins, async and
+retained frames, native reentry, reload before first stack inspection,
+GC and managed payloads. Required-JIT propagation passed separately.
+Structure, fmt, workspace Clippy and diff checks passed. No full CI run.
+
+#### Integrated comparison
+
+Use all four matched suites against the original frozen image, including
+all 59 guards and setup, even if an earlier suite fails. Preserve all
+ratios including regressions. Record the 39 interpreter comparisons
+separately. Run seven unpaired interpreter/Lua processes for the numeric
+matrix and fixed migration as additional context. No JIT performance claim.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)

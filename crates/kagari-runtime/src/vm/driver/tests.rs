@@ -249,7 +249,7 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
     assert_eq!(task.admission_origin().epoch, lease.epoch());
     assert_eq!(
         task.admission_origin().callable,
-        lease.body(body).unwrap().identity
+        lease.body(body).unwrap().symbols.version.function
     );
     assert!(matches!(vm.start_task(&future), Err(Fault::InvalidEntry)));
     task.cancel();
@@ -264,7 +264,7 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
     }
     assert_eq!(
         task.admission_origin().callable,
-        lease.body(body).unwrap().identity
+        lease.body(body).unwrap().symbols.version.function
     );
     assert_eq!(Arc::strong_count(&lease), owners - 1);
 }

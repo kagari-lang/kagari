@@ -1,22 +1,15 @@
 use std::sync::Arc;
 
-use kagari_bytecode::{
-    program::{Origin, SlotBank},
-    word::read::PreparedInstruction,
-};
+use kagari_bytecode::{program::SlotBank, word::read::PreparedInstruction};
 
-use crate::{
-    code::CodeLease,
-    heap::{
-        GcError,
-        error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
-    },
+use crate::heap::{
+    GcError,
+    error_origins::{CapturedFrame, ErrorTrace},
 };
 
 use super::{CallFrame, Execution, Fault, aggregate::TailAllocation};
 
 const MAX_TRACE_FRAMES: usize = 128;
-const MAX_SOURCE_URI_BYTES: usize = 4096;
 // Both verified origin opcodes carry exact canonical Result applications.
 // Their ABI fixes Ok to ordinal 0 and the reporting Err to ordinal 1.
 const REPORTING_ERR: u16 = 1;
@@ -81,37 +74,17 @@ impl Execution<'_> {
             .try_reserve_exact(count)
             .map_err(|_| GcError::AllocationFailure)?;
         for &frame in stack.iter().rev().take(count) {
-            let image = self.frame_lease(frame);
             let body = self.body(frame);
             let pc = frame.word_pc();
-            let source = capture_source(image, body.origin(pc));
-            frames.push(ErrorFrame {
-                image_id: image.image_id(),
-                epoch: image.epoch(),
-                function: Arc::clone(&body.identity),
-                pc,
+            frames.push(CapturedFrame {
+                symbols: body.symbols.clone(),
+                pc: pc as u32,
                 tail_calls_elided: frame.tail_calls_elided(),
-                source,
             });
         }
-        Ok(Arc::new(ErrorTrace {
-            frames: frames.into_boxed_slice(),
-            omitted_frames: stack.len() - count,
-        }))
+        Ok(Arc::new(ErrorTrace::new(
+            frames.into_boxed_slice(),
+            stack.len() - count,
+        )))
     }
-}
-
-pub(super) fn capture_source(image: &CodeLease, origin: Option<&Origin>) -> Option<ErrorSource> {
-    let Some(Origin::Source { file, span }) = origin else {
-        return None;
-    };
-    let document = image
-        .source_document(*file)
-        .expect("verified origin document");
-    let end = document.uri.floor_char_boundary(MAX_SOURCE_URI_BYTES);
-    Some(ErrorSource {
-        uri: document.uri[..end].into(),
-        fingerprint: document.fingerprint,
-        span: span.clone(),
-    })
 }

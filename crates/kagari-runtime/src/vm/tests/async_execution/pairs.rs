@@ -275,7 +275,7 @@ fn assert_error(
         assert_eq!(vm.heap.string(*message), Ok(expected));
         Arc::clone(vm.heap.error_trace(slot).unwrap())
     };
-    let [frame] = trace.frames.as_ref() else {
+    let [frame] = trace.frames() else {
         panic!("the trace must come only from the original branch");
     };
     assert!(matches!(frame.function.generated.as_deref(),

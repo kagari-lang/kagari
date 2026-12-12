@@ -115,7 +115,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 let origin = TaskOrigin {
                     image_id: lease.image_id(),
                     epoch: lease.epoch(),
-                    callable: execution.body(frame).identity.clone(),
+                    callable: execution.body(frame).symbols.version.function.clone(),
                 };
                 let upcoming = execution.heap.upcoming_future_bytes(2, 0)?;
                 // SAFETY: both inputs and every live frame edge remain in Scratch.

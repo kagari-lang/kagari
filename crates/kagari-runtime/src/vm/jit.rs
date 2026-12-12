@@ -214,7 +214,7 @@ impl Execution<'_> {
         let ty = &body.signature.result;
         // Return origins are mandatory. Their verified keys establish an
         // instruction start, unlike the repeated records of a Wide return.
-        if body.origin(pc).is_none() {
+        if body.symbols.origin(pc).is_none() {
             return Err(Fault::InvalidEntry);
         }
         let instruction = body.instruction(pc);

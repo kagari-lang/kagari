@@ -102,9 +102,9 @@ impl DebugPoint<'_, '_> {
             image_id: lease.image_id(),
             epoch: lease.epoch(),
             body: frame.body,
-            function: &body.identity,
+            function: &body.symbols.version.function,
             pc: frame.word_pc(),
-            origin: body.origin(frame.word_pc()),
+            origin: body.symbols.origin(frame.word_pc()),
         })
     }
 

@@ -65,7 +65,7 @@ impl FutureInput {
                 Some(TaskOrigin {
                     image_id: lease.image_id(),
                     epoch: lease.epoch(),
-                    callable: lease.body(body)?.identity.clone(),
+                    callable: lease.body(body)?.symbols.version.function.clone(),
                 })
             }
             Self::Pair(slot, _) => heap.pair_future(slot).map(|(_, origin)| origin.clone()),

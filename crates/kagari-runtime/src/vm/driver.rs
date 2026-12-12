@@ -486,7 +486,7 @@ impl Vm {
         let origin = TaskOrigin {
             image_id: entry.lease.image_id(),
             epoch: entry.lease.epoch(),
-            callable: body.identity.clone(),
+            callable: body.symbols.version.function.clone(),
         };
         let body_index = entry.body;
         let handle = self
@@ -957,7 +957,7 @@ impl ColdFuture {
         let origin = TaskOrigin {
             image_id: lease.image_id(),
             epoch: lease.epoch(),
-            callable: body.identity.clone(),
+            callable: body.symbols.version.function.clone(),
         };
         Ok((
             Self {

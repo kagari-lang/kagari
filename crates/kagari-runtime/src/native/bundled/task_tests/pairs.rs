@@ -189,7 +189,7 @@ fn script_try_join_preserves_the_winning_err_origin_and_drains_the_sibling() {
             panic!("Err payload")
         };
         assert_eq!(vm.heap.string(*text), Ok("right failed"));
-        let [origin] = vm.heap.error_trace(slot).unwrap().frames.as_ref() else {
+        let [origin] = vm.heap.error_trace(slot).unwrap().frames() else {
             panic!("original Err origin")
         };
         assert!(matches!(origin.function.generated.as_deref(),
