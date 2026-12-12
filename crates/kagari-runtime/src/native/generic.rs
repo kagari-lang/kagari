@@ -1,9 +1,9 @@
 //! Exact carrier schemas for open-generic Native adapters.
 
-pub(crate) mod indexed;
+pub(crate) mod borrowed;
 pub(crate) mod nominal;
 
-use self::{indexed::IndexOperation, nominal::Shape};
+use self::{borrowed::Projection, nominal::Shape};
 
 use std::{
     any::TypeId,
@@ -208,7 +208,7 @@ type Bound = dyn for<'call, 'vm> Fn(&mut GenericCtx<'call, 'vm>) -> Result<Gener
 pub(crate) enum Invoke {
     Plain(Plain),
     Bound(Arc<Bound>),
-    Indexed(IndexOperation),
+    Borrowed(Projection),
 }
 
 impl fmt::Debug for Invoke {
@@ -216,7 +216,7 @@ impl fmt::Debug for Invoke {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
             Self::Bound(_) => "Bound",
-            Self::Indexed(_) => "Indexed",
+            Self::Borrowed(_) => "Borrowed",
         })
     }
 }
@@ -229,7 +229,7 @@ impl Invoke {
         match self {
             Self::Plain(f) => f(cx),
             Self::Bound(f) => f(cx),
-            Self::Indexed(operation) => cx.indexed(*operation),
+            Self::Borrowed(projection) => cx.borrowed(*projection),
         }
     }
 }
@@ -298,16 +298,7 @@ impl GenericAdapter {
             matches!(ty.kind(), TyKind::Parameter(actual)
                 if signature.generic_params.get(index) == Some(actual))
         };
-        if matches!(self.invoke, Invoke::Indexed(_))
-            && !matches!(
-                self.params,
-                [
-                    GenericParam::Managed { .. },
-                    GenericParam::Builtin(BuiltinType::U64),
-                    ..
-                ]
-            )
-        {
+        if matches!(self.invoke, Invoke::Borrowed(_)) && !self.projection_valid() {
             return Err(NativeLinkFault::Mismatch);
         }
         if decl.function.host_policy.is_some()

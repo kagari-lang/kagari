@@ -84,11 +84,6 @@ fn key_at<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFa
     ))
 }
 
-fn len<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
-    let tree = Tree::open(cx)?;
-    Ok(GenericOutput::Value(cx.scalar(tree.len as u64)?))
-}
-
 fn nodes_at_depth<'a>(cx: &mut GenericCtx<'a, '_>) -> Result<GenericOutput<'a>, NativeFault> {
     let tree = Tree::open(cx)?;
     let depth = cx.arg(1)?;
@@ -311,7 +306,10 @@ fn install(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
                     "key_at" => {
                         GenericAdapter::plain(&[OWNER, U64], GenericResult::Option(KEY), key_at)
                     }
-                    "len" => GenericAdapter::plain(&[OWNER], GenericResult::Value(U64), len),
+                    "len" => GenericAdapter::borrowed(&[OWNER], U64, tree::VALUES, |lane| {
+                        let len = lane.len()?;
+                        lane.scalar(len as u64)
+                    }),
                     "nodes_at_depth" => GenericAdapter::plain(
                         &[OWNER, U64],
                         GenericResult::Value(U64),

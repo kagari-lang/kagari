@@ -60,7 +60,7 @@ use self::{
 };
 use super::{
     array::{ArrayOperation, PreparedArray},
-    generic::{GenericAdapter, PreparedGenericCall, indexed::ScalarIndex},
+    generic::{GenericAdapter, PreparedGenericCall, borrowed::PreparedBorrow},
     reduction::{PreparedReduction, Reduction},
     task::{PreparedTaskOperation, TaskOperation},
 };
@@ -213,8 +213,8 @@ type NativeThunk = fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, Nat
 pub(crate) type BoundThunk =
     dyn Fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault> + Send + Sync;
 
-/// A checked ordinary operation, before association with an authorized declaration.
-/// Host policies, receiver loans and VM builtins have their own admission paths.
+/// A checked operation, before association with an authorized declaration.
+/// Host policies, receiver loans and task operations have separate admission paths.
 pub struct Operation(Adapter);
 
 /// Select a typed adapter, including its managed storage and result codecs.
@@ -246,7 +246,34 @@ impl IntoOperation<()> for GenericAdapter {
     }
 }
 
+impl IntoOperation<()> for ArrayOperation {
+    fn into_operation(self) -> Operation {
+        Operation(Adapter::Array(self))
+    }
+}
+
+impl IntoOperation<()> for Reduction {
+    fn into_operation(self) -> Operation {
+        Operation(Adapter::Reduction(self))
+    }
+}
+
 impl Operation {
+    pub(super) fn string_length() -> Self {
+        Self(Adapter::Exact {
+            signature: signature::<(&str,), u64>(),
+            receiver_access: None,
+            invoker: NativeInvoker::Scalar(|cx, bases| {
+                Ok(cx
+                    .string_at(bases[0])
+                    .map_err(NativeFault::into_fault)?
+                    .len() as u64)
+            }),
+            encoding: ResultEncoding::Direct,
+            storage: Box::default(),
+        })
+    }
+
     pub(crate) fn bound(
         signature: Signature,
         invoke: Arc<BoundThunk>,
@@ -269,11 +296,11 @@ pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
     Bound(Arc<BoundThunk>),
     Generic(Arc<PreparedGenericCall>),
-    ScalarIndex(Arc<ScalarIndex>),
+    Borrowed(Arc<PreparedBorrow>),
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
     Array(PreparedArray),
-    StringLength,
+    Scalar(fn(&NativeCtx<'_, '_>, [usize; 2]) -> Result<u64, Fault>),
     Reduction(PreparedReduction),
     Task(PreparedTaskOperation),
 }
@@ -284,42 +311,14 @@ impl fmt::Debug for NativeInvoker {
             Self::Plain(_) => "Plain",
             Self::Bound(_) => "Bound",
             Self::Generic(_) => "Generic",
-            Self::ScalarIndex(_) => "ScalarIndex",
+            Self::Borrowed(_) => "Borrowed",
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",
             Self::Array(_) => "Array",
-            Self::StringLength => "StringLength",
+            Self::Scalar(_) => "Scalar",
             Self::Reduction(_) => "Reduction",
             Self::Task(_) => "Task",
         })
-    }
-}
-
-impl NativeInvoker {
-    pub(crate) fn invoke(
-        &self,
-        cx: NativeCtx<'_, '_>,
-        next: [usize; 2],
-    ) -> Result<NativeOutput, NativeFault> {
-        match self {
-            Self::Plain(invoke) => invoke(cx, next),
-            Self::HostHandles(adapter) => adapter.invoke(cx, next),
-            Self::Bound(invoke) => invoke(cx, next),
-            Self::Generic(_) | Self::ScalarIndex(_) => {
-                unreachable!("managed invocation owns its argument window")
-            }
-            Self::Array(array) => cx.array_operation(*array, next),
-            Self::StringLength => cx
-                .string_at(next[0])
-                .map(|text| Output::encode(text.len() as u64)),
-            Self::Reduction(reduction) => cx.reduce(*reduction, next),
-            Self::Task(operation) => cx.task_operation(operation, next[0]),
-            Self::HostText(sink) => {
-                let text = Arguments::new(&cx, next).reference();
-                sink(cx.string(&text)?, cx.cancel())?;
-                Ok(Output::encode(()))
-            }
-        }
     }
 }
 
@@ -559,13 +558,23 @@ impl Adapter {
             }
             Self::Generic(adapter) if !has_host_policy => {
                 let (prepared, encoding) = adapter.prepare(import, storage, aggregates, cancel)?;
-                Ok((prepared.into_invoker(storage)?, encoding))
+                Ok((prepared.into_invoker(storage, adapter)?, encoding))
             }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
                 let (prepared, encoding) = operation
                     .prepare(&import.signature.params, provider_result, &import.callables)
                     .ok_or(NativeLinkFault::Mismatch)?;
-                Ok((NativeInvoker::Array(prepared), encoding))
+                let invoker = if matches!(prepared.operation, ArrayOperation::Index)
+                    && prepared.bank == SlotBank::Scalar
+                    && !provider_result.is_never()
+                    && !matches!(provider_result.kind(), TyKind::Builtin(BuiltinType::Unit))
+                    && import.result_adapter.is_none()
+                {
+                    NativeInvoker::Scalar(|cx, bases| cx.scalar_array_index(bases))
+                } else {
+                    NativeInvoker::Array(prepared)
+                };
+                Ok((invoker, encoding))
             }
             Self::Task(operation)
                 if !has_host_policy
@@ -735,38 +744,6 @@ impl NativeBindings {
                 storage: Box::default(),
             },
         )
-    }
-
-    pub(crate) fn bind_array(
-        &mut self,
-        authorized: NativeDeclaration,
-        operation: ArrayOperation,
-    ) -> Result<(), NativeLinkFault> {
-        self.insert(authorized, Adapter::Array(operation))
-    }
-
-    pub(crate) fn bind_string_length(
-        &mut self,
-        authorized: NativeDeclaration,
-    ) -> Result<(), NativeLinkFault> {
-        self.insert(
-            authorized,
-            Adapter::Exact {
-                signature: signature::<(&str,), u64>(),
-                receiver_access: None,
-                invoker: NativeInvoker::StringLength,
-                encoding: ResultEncoding::Direct,
-                storage: Box::default(),
-            },
-        )
-    }
-
-    pub(crate) fn bind_reduction(
-        &mut self,
-        authorized: NativeDeclaration,
-        reduction: Reduction,
-    ) -> Result<(), NativeLinkFault> {
-        self.insert(authorized, Adapter::Reduction(reduction))
     }
 
     pub(crate) fn bind_task(

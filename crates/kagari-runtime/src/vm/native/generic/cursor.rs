@@ -33,7 +33,6 @@ impl<'scope> GenericCtx<'scope, '_> {
         output: GenericOutput<'scope>,
     ) -> Result<GenericOutput<'scope>, NativeFault> {
         self.carrier(&owner.value())?;
-        self.carrier(&owner.value())?;
         let Some(cursor) = self.cursor.as_deref_mut() else {
             return Err(NativeFault::Failed("invalid String cursor completion"));
         };

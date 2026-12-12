@@ -6,12 +6,13 @@ use crate::heap::{
     storage::native::lanes::{LaneError, LaneKind, LaneLayout, LaneValue},
 };
 
-use super::{ResizeTarget, ResizeTargets};
+use super::{
+    NO_REBUILD, RebuildLanes,
+    ResizeTarget::{Keep, Preserve, RebuildU32},
+};
 
 #[test]
 fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
-    use ResizeTarget::{Preserve, RebuildU32};
-
     const TAG: u16 = 3;
     const OLD: u32 = 81;
     const ELEMENT: i64 = -39;
@@ -24,23 +25,29 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
     let roots = heap.scoped_reserve(2).unwrap();
     let bucket_capacity = 1031;
     let ref_capacity = 4;
-    let targets = ResizeTargets::Rebuild(&[
+    let targets = &[
         RebuildU32(bucket_capacity),
         Preserve(1),
         Preserve(ref_capacity),
         Preserve(2),
-    ]);
+    ];
     // SAFETY: both objects are freshly allocated. Owner is scoped; the input
     // child root is replaced by the lane edge before collecting below.
     unsafe {
         heap.scoped_set(roots, owner);
         heap.scoped_set(roots + 1, child);
-        heap.resize_lanes::<()>(
+        heap.resize_lane_targets::<(), _>(
             owner,
             TAG,
             None,
-            &[Some(bucket_capacity), Some(1), Some(1), Some(1)],
+            &[
+                Preserve(bucket_capacity),
+                Preserve(1),
+                Preserve(1),
+                Preserve(1),
+            ],
             &cancel,
+            NO_REBUILD,
         )
         .unwrap();
         heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
@@ -80,11 +87,35 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
             heap.scoped_truncate(out);
         };
 
+        // A provider can reject an append even when no backing block changes.
+        assert_eq!(
+            heap.resize_lane_targets::<(), LaneError>(
+                owner,
+                TAG,
+                None,
+                &[Keep; 4],
+                &cancel,
+                Some(|loan: RebuildLanes<'_>| {
+                    assert_eq!(loan.old_scalar(LaneKind::U32, 0, 0), Ok(u64::from(OLD)));
+                    Err(LaneError::RevisionOverflow)
+                })
+            ),
+            Err(LaneError::RevisionOverflow)
+        );
+        unchanged(&mut heap);
+
         heap.max_live_bytes = baseline + peak_delta - 1;
         assert_eq!(
-            heap.resize_lane_targets::<(), LaneError>(owner, TAG, None, targets, &cancel, |_| {
-                panic!("failed staging must not call rebuild")
-            }),
+            heap.resize_lane_targets::<(), LaneError>(
+                owner,
+                TAG,
+                None,
+                targets,
+                &cancel,
+                Some(|_: RebuildLanes<'_>| -> Result<(), LaneError> {
+                    panic!("failed staging must not call rebuild")
+                })
+            ),
             Err(GcError::LimitExceeded.into())
         );
         unchanged(&mut heap);
@@ -97,7 +128,9 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
                 None,
                 targets,
                 &cancel,
-                |_| panic!("injected failure must not call rebuild")
+                Some(|_: RebuildLanes<'_>| -> Result<(), LaneError> {
+                    panic!("injected failure must not call rebuild")
+                })
             ),
             Err(GcError::AllocationFailure.into())
         );
@@ -110,10 +143,10 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
                 None,
                 targets,
                 &cancel,
-                |mut loan| {
+                Some(|mut loan: RebuildLanes<'_>| {
                     loan.set_u32(0, 0, 99)?;
                     loan.set_u32(3, 0, 101)
-                }
+                })
             ),
             Err(LaneError::InvalidValue)
         );
@@ -127,12 +160,12 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
                     None,
                     targets,
                     &cancelled,
-                    |mut loan| {
+                    Some(|mut loan: RebuildLanes<'_>| {
                         loan.set_u32(0, bucket_capacity - 1, 77)?;
                         cancelled.cancel();
                         assert_eq!(loan.check_cancel(), Err(LaneError::Cancelled));
                         Ok(()) // The transaction also observes cancellation at commit.
-                    }
+                    })
                 ),
                 Err(LaneError::Cancelled)
             );
@@ -145,7 +178,7 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
             None,
             targets,
             &cancel,
-            |mut loan| {
+            Some(|mut loan: RebuildLanes<'_>| {
                 assert_eq!(loan.old_scalar(LaneKind::U32, 0, 0), Ok(u64::from(OLD)));
                 assert_eq!(loan.old_scalar(LaneKind::I64, 1, 0), Ok(ELEMENT as u64));
                 assert_eq!(
@@ -164,7 +197,7 @@ fn rebuild_rolls_back_peak_admission_allocation_fault_and_cancellation() {
                 loan.set_u32(0, bucket_capacity - 1, OLD)?;
                 assert_eq!(loan.staged_u32(0, bucket_capacity - 1), Ok(OLD));
                 Ok(())
-            },
+            }),
         )
         .unwrap();
         assert_eq!(

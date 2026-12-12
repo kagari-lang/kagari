@@ -68,7 +68,8 @@ impl LaneKind {
         Layout::from_size_align(size, width.max(1)).map_err(|_| GcError::LayoutOverflow)
     }
 
-    fn valid_scalar(self, bits: u64) -> bool {
+    #[inline]
+    pub(crate) fn valid_scalar(self, bits: u64) -> bool {
         match self {
             Self::Unit | Self::Ref => false,
             Self::Bool => bool::decode(bits).is_some(),
@@ -528,6 +529,7 @@ impl LaneViews<'_> {
         Ok(lane)
     }
 
+    #[inline]
     pub(crate) fn kind(&self, lane: usize) -> Result<LaneKind, LaneError> {
         Ok(self.lane(lane)?.kind)
     }
@@ -560,6 +562,7 @@ impl LaneViews<'_> {
 
     /// Read a live element. The owner must stay rooted and unchanged until
     /// any copied reference has been protected.
+    #[inline]
     pub(crate) fn lookup(&self, lane: usize, index: usize) -> Result<Option<LaneEntry>, LaneError> {
         let lane = self.lane(lane)?;
         if index >= lane.len {
@@ -583,6 +586,7 @@ impl LaneViews<'_> {
             .into_value(self.scoped, out)
     }
 
+    #[inline]
     pub(crate) fn replace(
         &mut self,
         lane: usize,
@@ -791,7 +795,10 @@ impl GcHeap {
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use crate::heap::strings::StringLiteralPool;
+    use crate::heap::{
+        storage::native::lanes::resize::{NO_REBUILD, ResizeTarget::Preserve},
+        strings::StringLiteralPool,
+    };
 
     use super::*;
 
@@ -845,8 +852,8 @@ mod tests {
             ),
         ];
         let kinds = cases.map(|(kind, ..)| LaneLayout::Prefix(kind));
-        let mut capacities = kinds.map(|_| Some(2));
-        capacities[0] = Some(usize::MAX);
+        let mut capacities = kinds.map(|_| Preserve(2));
+        capacities[0] = Preserve(usize::MAX);
         let mut heap = GcHeap::new();
         let owner = heap.alloc_lane_native(TAG, (), &kinds).unwrap();
         let cancel = CancellationToken::default();
@@ -855,10 +862,10 @@ mod tests {
         unsafe {
             let bytes = 2 * cases.iter().map(|case| case.1).sum::<usize>();
             assert_eq!(
-                heap.lane_resize_bytes::<()>(owner, TAG, None, &capacities),
+                heap.lane_target_bytes::<()>(owner, TAG, None, &capacities),
                 Ok(bytes)
             );
-            heap.resize_lanes::<()>(owner, TAG, None, &capacities, &cancel)
+            heap.resize_lane_targets::<(), _>(owner, TAG, None, &capacities, &cancel, NO_REBUILD)
                 .unwrap();
             assert_eq!(heap.live_bytes(), baseline + bytes);
             heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
@@ -895,12 +902,13 @@ mod tests {
         let invalid_index = Err(LaneError::Heap(GcError::InvalidIndex));
         // SAFETY: no safepoint occurs while using this freshly allocated owner.
         unsafe {
-            heap.resize_lanes::<()>(
+            heap.resize_lane_targets::<(), _>(
                 owner,
                 TAG,
                 None,
-                &[Some(2), Some(1), Some(1)],
+                &[Preserve(2), Preserve(1), Preserve(1)],
                 &CancellationToken::default(),
+                NO_REBUILD,
             )
             .unwrap();
             heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
@@ -967,15 +975,22 @@ mod tests {
         assert_eq!(heap.live_bytes(), owner_bytes);
         let child = heap.alloc_leaf(0, &[99]).unwrap();
         let roots = heap.scoped_reserve(2).unwrap();
-        let old_capacity = [Some(2); 2];
-        let new_capacity = [Some(8); 2];
+        let old_capacity = [Preserve(2); 2];
+        let new_capacity = [Preserve(8); 2];
         // SAFETY: owner and child are fresh. Protect owner in scoped roots for
         // the entire test; after ingress the lane alone protects child at GC.
         unsafe {
             heap.scoped_set(roots, owner);
             heap.scoped_set(roots + 1, child);
-            heap.resize_lanes::<u32>(owner, TAG, None, &old_capacity, &cancel)
-                .unwrap();
+            heap.resize_lane_targets::<u32, _>(
+                owner,
+                TAG,
+                None,
+                &old_capacity,
+                &cancel,
+                NO_REBUILD,
+            )
+            .unwrap();
             heap.edit_lane_native::<u32, _>(owner, TAG, None, |data, mut lanes| {
                 lanes.mark_structural().unwrap();
                 lanes.push(0, LaneValue::Scalar(42)).unwrap();
@@ -987,7 +1002,7 @@ mod tests {
             let baseline = heap.live_bytes();
             let peak_delta = 8 * (size_of::<u32>() + size_of::<GcSlot>());
             assert_eq!(
-                heap.lane_resize_bytes::<u32>(owner, TAG, None, &new_capacity),
+                heap.lane_target_bytes::<u32>(owner, TAG, None, &new_capacity),
                 Ok(peak_delta)
             );
             heap.alloc_leaf(0, &[100]).unwrap();
@@ -1003,14 +1018,40 @@ mod tests {
 
             heap.fail_lane_allocation_at = Some(2);
             assert_eq!(
-                heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, &cancel),
+                heap.resize_lane_targets::<u32, _>(
+                    owner,
+                    TAG,
+                    None,
+                    &new_capacity,
+                    &cancel,
+                    NO_REBUILD
+                ),
                 Err(LaneError::Heap(GcError::AllocationFailure))
             );
             let cancelled = CancellationToken::default();
             cancelled.cancel();
             if EXECUTION_CANCELLATION {
+                // Keeping existing capacity performs no work and does not poll.
                 assert_eq!(
-                    heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, &cancelled),
+                    heap.resize_lane_targets::<u32, _>(
+                        owner,
+                        TAG,
+                        None,
+                        &old_capacity,
+                        &cancelled,
+                        NO_REBUILD
+                    ),
+                    Ok(())
+                );
+                assert_eq!(
+                    heap.resize_lane_targets::<u32, _>(
+                        owner,
+                        TAG,
+                        None,
+                        &new_capacity,
+                        &cancelled,
+                        NO_REBUILD
+                    ),
                     Err(LaneError::Cancelled)
                 );
             }
@@ -1032,7 +1073,7 @@ mod tests {
             } else {
                 &cancelled
             };
-            heap.resize_lanes::<u32>(owner, TAG, None, &new_capacity, grow)
+            heap.resize_lane_targets::<u32, _>(owner, TAG, None, &new_capacity, grow, NO_REBUILD)
                 .unwrap();
             let grown = baseline + 6 * (size_of::<u32>() + size_of::<GcSlot>());
             assert_eq!(heap.live_bytes(), grown);
@@ -1047,8 +1088,15 @@ mod tests {
             })
             .unwrap();
             assert_eq!(heap.live_bytes(), grown);
-            heap.resize_lanes::<u32>(owner, TAG, None, &[Some(0); 2], &cancel)
-                .unwrap();
+            heap.resize_lane_targets::<u32, _>(
+                owner,
+                TAG,
+                None,
+                &[Preserve(0); 2],
+                &cancel,
+                NO_REBUILD,
+            )
+            .unwrap();
             assert_eq!(heap.live_bytes(), grown - peak_delta);
             assert_eq!(heap.check_allocation(peak_delta), Ok(()));
             heap.collect(&[]).unwrap();
@@ -1077,8 +1125,15 @@ mod tests {
             heap.scoped_set(roots, owner);
             heap.scoped_set(roots + 1, literal.slot());
             heap.scoped_set(roots + 2, child);
-            heap.resize_lanes::<()>(owner, TAG, None, &[Some(16)], &CancellationToken::default())
-                .unwrap();
+            heap.resize_lane_targets::<(), _>(
+                owner,
+                TAG,
+                None,
+                &[Preserve(16)],
+                &CancellationToken::default(),
+                NO_REBUILD,
+            )
+            .unwrap();
             heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
                 lanes.push(0, LaneValue::Ref(roots + 1)).unwrap();
                 lanes.push(0, LaneValue::Ref(roots + 2)).unwrap();

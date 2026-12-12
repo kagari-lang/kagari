@@ -470,6 +470,11 @@ impl<'a> NativeTargets<'a> {
             Ok(result) => result,
             Err(error) => return Ok(PendingImport::unavailable(error)),
         };
+        if matches!(invoker, NativeInvoker::Scalar(_))
+            && !matches!(result, PreparedNativeResult::Scalar)
+        {
+            return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
+        }
         let mut selected = Vec::with_capacity(import.callables.len());
         for callback in &import.callables {
             poll(cancel)?;

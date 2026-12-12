@@ -56,8 +56,8 @@ evidence = "docs/architecture/hir.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericAdapter, GenericParam, GenericResult}, }, vm::native::generic::{ GenericCtx, GenericOutput, GenericValue, callbacks::GenericCallback, lanes::{BoundStorage, LaneScan}, nominal::GenericVariant, }, };"
-reason = "External Compact providers declare open storage schemas and use checked applications. Std hash probes borrow LaneScan through this facade without access to heap slots or bank coordinates."
+declaration = "pub use crate::{ native::{ binding::storage::GenericLane, generic::{GenericAdapter, GenericParam, GenericResult}, }, vm::native::generic::{ GenericCtx, GenericOutput, GenericValue, borrowed::{BorrowedLane, LaneOutput}, callbacks::GenericCallback, lanes::{BoundStorage, LaneScan}, nominal::GenericVariant, }, };"
+reason = "External Compact providers declare open storage schemas and use checked applications. The external ordered tree and Std collections use BorrowedLane and LaneOutput for short projections. Std hash probes use LaneScan without exposing heap slots or bank coordinates."
 evidence = "docs/architecture/runtime.md"
 
 [[exceptions]]

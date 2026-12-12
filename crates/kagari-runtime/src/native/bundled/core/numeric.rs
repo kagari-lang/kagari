@@ -4,7 +4,10 @@ pub(super) mod conversion;
 mod float;
 mod integer;
 mod power;
-use crate::native::bundled::{Binding, CompactBinding, NativeModule};
+use crate::native::{
+    bundled::{Binding, CompactBinding, NativeModule},
+    reduction::Reduction,
+};
 use kagari_types::{
     conversion::checked_conversion_fallible, scalar::BuiltinType, surface::builtin_type_spec,
 };
@@ -72,7 +75,10 @@ pub(crate) fn register(bindings: &mut NativeModule) {
                     Binding::method(
                         format!("impl {contract}<{name}> for {name}"),
                         method,
-                        CompactBinding::reduction(target, product),
+                        Reduction {
+                            item: target,
+                            product,
+                        },
                     )
                     .with_requirements(aggregation::requirements),
                 );

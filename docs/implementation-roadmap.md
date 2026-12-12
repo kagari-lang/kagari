@@ -2149,7 +2149,12 @@ when evaluating further execution changes. The
 traces array lowering, Vec entry cost and nested hash protocols.
 The [collection execution results](stdlib-expansion-plan.md#collection-execution-work)
 cover builtin subscripts, linked prefix operations, probe scans and verified
-scalar callbacks.
+scalar callbacks. The [Native provider results](stdlib-expansion-plan.md#native-provider-boundary-review)
+cover the shared safe borrow for Std and external providers, consolidated
+dispatch, collision scopes and the experiment with trusted field access.
+The [machine-code comparison](stdlib-expansion-plan.md#native-field-reads-in-release-machine-code)
+supports borrowing the checked field view for Vec get and JSON serialization.
+Production verification and Map protocol cost analysis remain open.
 
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation

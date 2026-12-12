@@ -245,6 +245,20 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(unsafe { self.execution.heap.string(value) }?)
     }
 
+    pub(crate) fn scalar_array_index(&self, [refs, scalars]: [usize; 2]) -> Result<u64, Fault> {
+        let array = self.execution.scratch.refs[refs];
+        let index = u32::try_from(self.execution.scratch.scalars[scalars])
+            .map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize;
+        // SAFETY: the installed array adapter proved the carrier and the
+        // argument is still rooted in the live outgoing slot.
+        let elements = unsafe { self.execution.heap.scalars(array) }
+            .map_err(|error| Fault::Native(error.into()))?;
+        elements
+            .get(index)
+            .copied()
+            .ok_or(Fault::ArrayIndexOutOfBounds)
+    }
+
     pub(crate) fn array_operation(
         mut self,
         prepared: PreparedArray,
@@ -258,15 +272,15 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             let equal = self.equal_arrays(arrays, prepared.bank)?;
             return Ok(NativeOutput::Value(NativeValue::Scalar(u64::from(equal))));
         }
-        let execution = self.execution;
-        let array = execution.scratch.refs[refs];
         let operation = prepared.operation;
         if matches!(operation, ArrayOperation::Index) && prepared.bank == SlotBank::Scalar {
-            return execution
-                .native_scalar_array_index([refs, scalars])
+            return self
+                .scalar_array_index([refs, scalars])
                 .map(|bits| NativeOutput::Value(NativeValue::Scalar(bits)))
                 .map_err(NativeFault::from);
         }
+        let execution = self.execution;
+        let array = execution.scratch.refs[refs];
         let index = if matches!(operation, ArrayOperation::Index) {
             u32::try_from(execution.scratch.scalars[scalars])
                 .map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize
@@ -668,50 +682,40 @@ impl Execution<'_> {
         handoff: Option<CallHandoff>,
         publish: impl FnOnce(&mut Self, Returned) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
-        // Only installed leaves that cannot reenter, allocate, or produce a
-        // reference can avoid the general adapter protocol.
-        let leaf = match (&linked.invoker, linked.result) {
-            (NativeInvoker::ScalarIndex(index), _) => {
-                return self.invoke_scalar_index(index, bases, handoff, publish);
-            }
-            (NativeInvoker::Generic(prepared), _) => {
+        let cx = NativeCtx {
+            execution: self,
+            linked,
+            #[cfg(test)]
+            displaced_edges: Vec::new(),
+        };
+        let output = match &linked.invoker {
+            NativeInvoker::Generic(prepared) => {
                 return self.with_temp_roots(|execution| {
                     execution.invoke_generic(linked, prepared, bases, handoff, publish)
                 });
             }
-            (
-                NativeInvoker::Array(PreparedArray {
-                    operation: ArrayOperation::Index,
-                    bank: SlotBank::Scalar,
-                }),
-                PreparedNativeResult::Scalar,
-            ) => Some(self.native_scalar_array_index(bases)),
-            (NativeInvoker::StringLength, PreparedNativeResult::Scalar) => {
-                let string = self.scratch.refs[bases[0]];
-                // SAFETY: the linked String argument is in the live outgoing window.
-                let length = unsafe { self.heap.string(string) }
-                    .map(|text| text.len() as u64)
-                    .map_err(|error| Fault::Native(error.into()));
-                Some(length)
+            NativeInvoker::Borrowed(plan) => {
+                return self.invoke_borrowed(plan, bases, handoff, publish);
             }
-            _ => None,
+            NativeInvoker::Scalar(invoke) => {
+                let result = invoke(&cx, bases);
+                self.finish_native(handoff)?;
+                return publish(self, Returned::Scalar(result?));
+            }
+            NativeInvoker::Plain(invoke) => invoke(cx, bases),
+            NativeInvoker::Bound(invoke) => invoke(cx, bases),
+            NativeInvoker::HostHandles(adapter) => adapter.invoke(cx, bases),
+            NativeInvoker::HostText(sink) => cx.string_at(bases[0]).and_then(|text| {
+                sink(text, cx.cancel())?;
+                Ok(NativeOutput::Value(NativeValue::Scalar(0)))
+            }),
+            NativeInvoker::Array(array) => cx.array_operation(*array, bases),
+            NativeInvoker::Reduction(reduction) => cx.reduce(*reduction, bases),
+            NativeInvoker::Task(operation) => cx.task_operation(operation, bases[0]),
         };
-        let returned = if let Some(output) = leaf {
-            self.finish_native(handoff)?;
-            Returned::Scalar(output?)
-        } else {
-            let output = linked.invoker.invoke(
-                NativeCtx {
-                    execution: self,
-                    linked,
-                    #[cfg(test)]
-                    displaced_edges: Vec::new(),
-                },
-                bases,
-            );
-            self.finish_native(handoff)?;
-            self.materialize_native_output(linked, &output.map_err(NativeFault::into_fault)?)?
-        };
+        self.finish_native(handoff)?;
+        let returned =
+            self.materialize_native_output(linked, &output.map_err(NativeFault::into_fault)?)?;
         publish(self, returned)
     }
 
@@ -734,20 +738,6 @@ impl Execution<'_> {
             _ => unreachable!("link proved the adapter result carrier"),
         }
         Ok(())
-    }
-
-    fn native_scalar_array_index(&self, [refs, scalars]: [usize; 2]) -> Result<u64, Fault> {
-        let array = self.scratch.refs[refs];
-        let index = u32::try_from(self.scratch.scalars[scalars])
-            .map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize;
-        // SAFETY: the installed array adapter proved the carrier and the
-        // argument is still rooted in the live outgoing slot.
-        let elements =
-            unsafe { self.heap.scalars(array) }.map_err(|error| Fault::Native(error.into()))?;
-        elements
-            .get(index)
-            .copied()
-            .ok_or(Fault::ArrayIndexOutOfBounds)
     }
 
     fn finish_native(&mut self, handoff: Option<CallHandoff>) -> Result<(), Fault> {
@@ -877,35 +867,37 @@ impl Execution<'_> {
         value: Option<&NativeValue>,
     ) -> Result<GcSlot, Fault> {
         self.check_cancel()?;
-        let (tag, scalars): (u16, &[_]) = match (value, layout.payload_bank) {
-            (None, _) => (layout.none, &[]),
+        match (value, layout.payload_bank) {
+            (None, _) => self.alloc_native_option(layout.none, &[], &[]),
             (Some(NativeValue::Scalar(bits)), SlotBank::Scalar) => {
-                (layout.some, slice::from_ref(bits))
+                self.alloc_native_option(layout.some, &[], slice::from_ref(bits))
             }
-            (Some(value), SlotBank::Ref) => {
-                return self.with_temp_roots(|execution| {
-                    let payload = execution.heap.scoped_reserve(1)?;
-                    let slot = execution.materialize_native_ref(value)?;
-                    // SAFETY: the fresh String or retained provider value stays
-                    // live until this non-collecting scoped registration.
-                    unsafe { execution.heap.scoped_set(payload, slot) };
-                    execution.reject_host_storage(slice::from_ref(&slot))?;
-                    execution.poll_tail([1, 0])?;
-                    // SAFETY: the scoped payload survives admission. Scope exit
-                    // cannot collect before the caller publishes the new Option.
-                    Ok(unsafe {
-                        execution
-                            .heap
-                            .alloc(layout.some, slice::from_ref(&slot), &[])
-                    }?)
-                });
-            }
+            (Some(value), SlotBank::Ref) => self.with_temp_roots(|execution| {
+                let payload = execution.heap.scoped_reserve(1)?;
+                let slot = execution.materialize_native_ref(value)?;
+                // SAFETY: the fresh String or retained provider value stays
+                // live until this non-collecting scoped registration.
+                unsafe { execution.heap.scoped_set(payload, slot) };
+                execution.alloc_native_option(layout.some, slice::from_ref(&slot), &[])
+            }),
             _ => unreachable!("link proved the Option payload bank"),
-        };
-        self.poll_tail([0, scalars.len()])?;
-        // SAFETY: there are no reference edges, and the caller publishes the
-        // initialized result before a collecting safepoint.
-        Ok(unsafe { self.heap.alloc(tag, &[], scalars) }?)
+        }
+    }
+
+    fn alloc_native_option(
+        &mut self,
+        tag: u16,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<GcSlot, Fault> {
+        debug_assert!(refs.len() + scalars.len() <= 1);
+        if !refs.is_empty() {
+            self.reject_host_storage(refs)?;
+        }
+        self.poll_tail([refs.len(), scalars.len()])?;
+        // SAFETY: both result codecs keep the payload rooted across the poll.
+        // No collection intervenes before the caller publishes the Option.
+        Ok(unsafe { self.heap.alloc(tag, refs, scalars) }?)
     }
 
     fn native_scalar_result(

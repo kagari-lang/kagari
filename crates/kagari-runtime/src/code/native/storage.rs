@@ -155,7 +155,13 @@ mod tests {
             Bindings, StagedProgram,
             tests::{add_body, emit, empty_product, verify, wire_draft},
         },
-        heap::storage::native::lanes::{LaneKind, LaneLayout, LaneValue},
+        heap::storage::native::lanes::{
+            LaneKind, LaneLayout, LaneValue,
+            resize::{
+                NO_REBUILD,
+                ResizeTarget::{Keep, Preserve},
+            },
+        },
         native::{
             binding::{NativeBindings, storage::GenericLane},
             managed::{ManagedType, NativeTarget},
@@ -447,7 +453,14 @@ mod tests {
             actor.heap.scoped_set(input, original);
             actor
                 .heap
-                .resize_lanes::<u32>(owner, tag, None, &[Some(1), None], &cancel)
+                .resize_lane_targets::<u32, _>(
+                    owner,
+                    tag,
+                    None,
+                    &[Preserve(1), Keep],
+                    &cancel,
+                    NO_REBUILD,
+                )
                 .unwrap();
             actor
                 .heap

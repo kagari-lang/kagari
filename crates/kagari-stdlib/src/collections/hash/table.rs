@@ -203,7 +203,21 @@ impl<'a> Table<'a> {
         cx.with_probe(&self.owner, |probe| {
             let hash_value = probe.invoke_selected(HASH_CALLBACK, &[key])?;
             let hash = probe.read_scalar(&hash_value)?;
-            let result = self.find(probe, key, hash)?;
+            let mut visited = 0;
+            // The probe already owns a temporary root suffix. Its first candidate
+            // stays live there until the guard drops. Only a full-hash collision
+            // needs another attempt, with a fresh suffix to bound reference roots.
+            let mut step = self.find(probe, key, hash, None, &mut visited)?;
+            let result = loop {
+                match step {
+                    ControlFlow::Break(result) => break result,
+                    ControlFlow::Continue(rejected) => {
+                        step = probe.with_temp_scope(|candidate| {
+                            self.find(candidate, key, hash, Some(rejected), &mut visited)
+                        })?;
+                    }
+                }
+            };
             probe.check_cancel()?;
             Ok(result)
         })
@@ -214,35 +228,23 @@ impl<'a> Table<'a> {
         cx: &mut GenericCtx<'_, '_>,
         key: &GenericValue<'_>,
         hash: i64,
-    ) -> Result<Probe, NativeFault> {
-        let mut after = None;
-        let mut visited = 0;
-        loop {
-            let step = cx.with_temp_scope(|candidate| {
-                let selection = candidate.scan_prefix(&self.owner, KEY, |lanes| {
-                    scan(lanes, hash, after, &mut visited)
-                })?;
-                let (stored, hit) = match selection {
-                    ControlFlow::Break(entry) => {
-                        return Ok(ControlFlow::Break(Probe::Vacant(entry)));
-                    }
-                    ControlFlow::Continue(pair) => pair,
-                };
-                // The key is rooted and the loan has ended. Only the probe guard
-                // survives reentry. An unequal key resumes at its outgoing link.
-                let key = candidate.reborrow(key)?;
-                let equal = candidate.invoke_selected(EQ_CALLBACK, &[&key, &stored])?;
-                if candidate.read_scalar::<bool>(&equal)? {
-                    Ok(ControlFlow::Break(Probe::Hit(hit)))
-                } else {
-                    Ok(ControlFlow::Continue(hit))
-                }
-            })?;
-            match step {
-                ControlFlow::Break(result) => return Ok(result),
-                ControlFlow::Continue(rejected) => after = Some(rejected),
-            }
-        }
+        after: Option<Hit>,
+        visited: &mut usize,
+    ) -> Result<ControlFlow<Probe, Hit>, NativeFault> {
+        let selection =
+            cx.scan_prefix(&self.owner, KEY, |lanes| scan(lanes, hash, after, visited))?;
+        let (stored, hit) = match selection {
+            ControlFlow::Break(entry) => return Ok(ControlFlow::Break(Probe::Vacant(entry))),
+            ControlFlow::Continue(pair) => pair,
+        };
+        // The read loan ends before equality. An unequal key resumes at its outgoing link.
+        let key = cx.reborrow(key)?;
+        let equal = cx.invoke_selected(EQ_CALLBACK, &[&key, &stored])?;
+        Ok(if cx.read_scalar::<bool>(&equal)? {
+            ControlFlow::Break(Probe::Hit(hit))
+        } else {
+            ControlFlow::Continue(hit)
+        })
     }
 
     fn append_row<const N: usize>(

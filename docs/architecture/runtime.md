@@ -172,7 +172,7 @@ Native-owned storage after it detaches the object's traceable state. See the
 
 `HostPackage::bind_generic_storage` authorizes one lane template for an opaque
 Native declaration. `HostPackage::bind_native` and bundled module selectors
-convert a Rust function, a typed adapter or a scoped `GenericAdapter` to the
+convert a Rust function, a typed adapter or a `GenericAdapter` to the
 same ordinary operation. Host policies and receiver loans have separate
 admission paths. Installation checks every open parameter and result against
 its authored binder. Exact typed specializations may supply different
@@ -202,18 +202,28 @@ HashMap reads a key and value from two lanes at the same position. Both
 values are checked before reserving their roots together. The loan ends
 before any script callback runs.
 
-A provider can declare a single-lane prefix read or replacement. Link checks
-the exact element token, unit metadata, layout and callable schema. A
-non-unit scalar instance borrows live argument coordinates through one
-non-collecting operation. The heap still checks the storage tag, guard,
-lane and bounds. The VM restores the call window and checks cancellation
-before publishing the result. References and unit use scoped access, which
-keeps bounds ahead of retention errors. Growth stays with the provider.
+A [borrowed operation](../../crates/kagari-runtime/src/native/generic/borrowed.rs)
+projects one prefix of a managed receiver with unit metadata. The
+receiver can have multiple fields. Linking checks the field shape and
+the exact element token at every element position. When only scalars
+cross the boundary, it packs the parameter and result kinds once.
+The [VM](../../crates/kagari-runtime/src/vm/native/generic/borrowed.rs)
+checks the receiver and every scalar, including unused arguments.
+The provider sees a short borrow with no script allocation or reentry.
+For example, a Vec replacement reads its index from argument one and
+writes argument two under a checked heap loan. The provider owns the
+bounds error. The heap owns guard, tag, shape and initialized bounds.
+Reference or unit element transfer uses the same callback with scoped
+access and checks bounds before retention. A length query transfers
+no element even for a reference lane. Outputs are invocation-bound.
+The VM restores the call window and checks cancellation before publication.
 
 A prefix scan lends a read view to Std for a non-reentrant part of a probe.
 Std owns bucket arithmetic, link traversal and the decision to resume.
 Runtime checks each read and makes a selected key available as a scoped
 value before equality can run. Only the probe guard spans that call.
+The first candidate uses the probe's current scope. Subsequent candidates
+use child scopes so a long collision chain cannot accumulate roots.
 
 For a selected exact protocol, the [linker](../../crates/kagari-runtime/src/code/protocol.rs)
 can prove a closed scalar hash or i32 equality from the entire verified

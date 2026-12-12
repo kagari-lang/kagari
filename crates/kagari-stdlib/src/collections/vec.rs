@@ -188,19 +188,22 @@ fn from_array() -> GenericAdapter {
 }
 
 fn len() -> GenericAdapter {
-    GenericAdapter::plain(&[VEC], GenericResult::Value(U64), |cx| {
-        let values = VecRef::argument(cx, 0)?;
-        let len = values.len(cx)?;
-        cx.scalar(len as u64).map(GenericOutput::Value)
+    GenericAdapter::borrowed(&[VEC], U64, ITEMS, |lane| {
+        let len = lane.len()?;
+        lane.scalar(len as u64)
     })
 }
 
 fn is_empty() -> GenericAdapter {
-    GenericAdapter::plain(&[VEC], BOOL, |cx| {
-        let values = VecRef::argument(cx, 0)?;
-        let len = values.len(cx)?;
-        cx.scalar(len == 0).map(GenericOutput::Value)
-    })
+    GenericAdapter::borrowed(
+        &[VEC],
+        GenericParam::Builtin(BuiltinType::Bool),
+        ITEMS,
+        |lane| {
+            let empty = lane.is_empty()?;
+            lane.scalar(empty)
+        },
+    )
 }
 
 fn get() -> GenericAdapter {
@@ -212,7 +215,10 @@ fn get() -> GenericAdapter {
 }
 
 fn index() -> GenericAdapter {
-    GenericAdapter::prefix_index(&[VEC, U64], ITEM, INDEX_ERROR)
+    GenericAdapter::borrowed(&[VEC, U64], ITEM, ITEMS, |lane| {
+        let index = usize::try_from(lane.scalar_arg::<u64>(1)?).map_err(|_| BOUNDS)?;
+        lane.lookup(index)?.ok_or(BOUNDS)
+    })
 }
 
 fn push<const FLUENT: bool>() -> GenericAdapter {
@@ -245,7 +251,18 @@ fn pop() -> GenericAdapter {
 }
 
 fn set() -> GenericAdapter {
-    GenericAdapter::prefix_set(&[VEC, U64, ITEM], INDEX_ERROR)
+    GenericAdapter::borrowed(
+        &[VEC, U64, ITEM],
+        GenericParam::Builtin(BuiltinType::Unit),
+        ITEMS,
+        |lane| {
+            let index = usize::try_from(lane.scalar_arg::<u64>(1)?).map_err(|_| BOUNDS)?;
+            if !lane.replace_from(index, 2)? {
+                return Err(BOUNDS);
+            }
+            lane.scalar(())
+        },
+    )
 }
 
 fn swap() -> GenericAdapter {

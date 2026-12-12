@@ -240,7 +240,13 @@ impl Lane {
 
 #[cfg(test)]
 mod tests {
-    use crate::heap::{GcHeap, storage::native::lanes::LaneLayout};
+    use crate::heap::{
+        GcHeap,
+        storage::native::lanes::{
+            LaneLayout,
+            resize::{NO_REBUILD, ResizeTarget::Preserve},
+        },
+    };
 
     use super::*;
 
@@ -269,8 +275,15 @@ mod tests {
                 heap.scoped_set(roots + index, value);
             }
             heap.scoped_set(out, elements[0]);
-            heap.resize_lanes::<()>(owner, TAG, None, &[Some(len + 1)], &cancel)
-                .unwrap();
+            heap.resize_lane_targets::<(), _>(
+                owner,
+                TAG,
+                None,
+                &[Preserve(len + 1)],
+                &cancel,
+                NO_REBUILD,
+            )
+            .unwrap();
             let bytes = heap.live_bytes();
             heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
                 for i in 0..len {
@@ -311,8 +324,15 @@ mod tests {
         let values = [-12_i16, -7, 42].map(|n| LaneValue::Scalar(n as u64));
         // SAFETY: the freshly allocated owner is still live; these operations cannot collect.
         unsafe {
-            heap.resize_lanes::<()>(owner, TAG, None, &[Some(3)], &cancel)
-                .unwrap();
+            heap.resize_lane_targets::<(), _>(
+                owner,
+                TAG,
+                None,
+                &[Preserve(3)],
+                &cancel,
+                NO_REBUILD,
+            )
+            .unwrap();
             heap.edit_lane_native::<(), _>(owner, TAG, None, |_, mut lanes| {
                 lanes.push(0, values[0]).unwrap();
                 lanes.push(0, values[2]).unwrap();

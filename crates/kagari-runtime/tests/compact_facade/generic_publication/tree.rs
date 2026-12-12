@@ -2,7 +2,7 @@ use kagari_runtime::compact::{BoundStorage, GenericCtx, GenericValue, LaneRebuil
 
 const ROOT: u32 = 0;
 const NODES: usize = 0;
-const VALUES: usize = 1;
+pub(super) const VALUES: usize = 1;
 const MAX_KEYS: usize = 3;
 const CHILD_OFFSET: usize = 1 + 2 * MAX_KEYS;
 const WORDS: usize = CHILD_OFFSET + MAX_KEYS + 1;
@@ -130,7 +130,7 @@ enum Edit {
 pub(super) struct Tree<'a> {
     owner: BoundStorage<'a, ()>,
     words: usize,
-    pub(super) len: usize,
+    len: usize,
 }
 
 impl<'a> Tree<'a> {

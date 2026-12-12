@@ -33,30 +33,6 @@ impl ResizeTarget {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ResizeTargets<'a> {
-    Preserve(&'a [Option<usize>]),
-    Rebuild(&'a [ResizeTarget]),
-}
-
-impl ResizeTargets<'_> {
-    fn len(self) -> usize {
-        match self {
-            Self::Preserve(capacities) => capacities.len(),
-            Self::Rebuild(targets) => targets.len(),
-        }
-    }
-
-    fn at(self, lane: usize) -> ResizeTarget {
-        match self {
-            Self::Preserve(capacities) => {
-                capacities[lane].map_or(ResizeTarget::Keep, ResizeTarget::Preserve)
-            }
-            Self::Rebuild(targets) => targets[lane],
-        }
-    }
-}
-
 impl LaneViews<'_> {
     pub(crate) fn check_row_after_resize<const N: usize>(
         &self,
@@ -79,7 +55,7 @@ struct Resize {
 }
 
 impl Resize {
-    fn estimate(lanes: &[Lane], targets: ResizeTargets<'_>) -> Result<Self, LaneError> {
+    fn estimate(lanes: &[Lane], targets: &[ResizeTarget]) -> Result<Self, LaneError> {
         if targets.len() != lanes.len() {
             return Err(GcError::InvalidIndex.into());
         }
@@ -88,8 +64,8 @@ impl Resize {
             replaced: 0,
             changed: false,
         };
-        for (i, lane) in lanes.iter().enumerate() {
-            let Some((capacity, rebuild)) = targets.at(i).replacement(lane) else {
+        for (lane, target) in lanes.iter().zip(targets) {
+            let Some((capacity, rebuild)) = target.replacement(lane) else {
                 continue;
             };
             lane.check_prefix()?;
@@ -113,7 +89,7 @@ impl Resize {
 
 struct Staging<'a> {
     lanes: &'a mut [Lane],
-    targets: ResizeTargets<'a>,
+    targets: &'a [ResizeTarget],
 }
 
 impl Staging<'_> {
@@ -124,8 +100,8 @@ impl Staging<'_> {
     ) -> Result<(), LaneError> {
         #[cfg(test)]
         let mut allocations = 0;
-        for (i, lane) in self.lanes.iter_mut().enumerate() {
-            let Some((capacity, rebuild)) = self.targets.at(i).replacement(lane) else {
+        for (lane, target) in self.lanes.iter_mut().zip(self.targets) {
+            let Some((capacity, rebuild)) = target.replacement(lane) else {
                 continue;
             };
             check_cancel(cancel)?;
@@ -157,8 +133,8 @@ impl Staging<'_> {
     }
 
     fn commit(&mut self) {
-        for (i, lane) in self.lanes.iter_mut().enumerate() {
-            if let Some((capacity, rebuild)) = self.targets.at(i).replacement(lane) {
+        for (lane, target) in self.lanes.iter_mut().zip(self.targets) {
+            if let Some((capacity, rebuild)) = target.replacement(lane) {
                 lane.block = lane.staged.take();
                 lane.capacity = capacity;
                 if rebuild {
@@ -214,7 +190,7 @@ pub(super) fn copy_live(
 
 pub(crate) struct RebuildLanes<'a> {
     lanes: &'a mut [Lane],
-    targets: ResizeTargets<'a>,
+    targets: &'a [ResizeTarget],
     cancel: &'a CancellationToken,
 }
 
@@ -238,7 +214,7 @@ impl RebuildLanes<'_> {
 
     fn staged_u32_ptr(&self, lane: usize, index: usize) -> Result<*mut u32, LaneError> {
         let entry = self.lanes.get(lane).ok_or(GcError::InvalidIndex)?;
-        let ResizeTarget::RebuildU32(capacity) = self.targets.at(lane) else {
+        let ResizeTarget::RebuildU32(capacity) = self.targets[lane] else {
             return Err(LaneError::InvalidValue);
         };
         if index >= capacity {
@@ -283,7 +259,7 @@ impl GcHeap {
         owner: GcSlot,
         tag: u16,
         guard: Option<&LaneGuard>,
-        targets: ResizeTargets<'_>,
+        targets: &[ResizeTarget],
     ) -> Result<usize, LaneError> {
         // SAFETY: the caller establishes ownership and liveness.
         let payload = unsafe {
@@ -304,9 +280,9 @@ impl GcHeap {
         owner: GcSlot,
         tag: u16,
         guard: Option<&LaneGuard>,
-        targets: ResizeTargets<'_>,
+        targets: &[ResizeTarget],
         cancel: &CancellationToken,
-        run: impl FnOnce(RebuildLanes<'_>) -> Result<(), E>,
+        rebuild: Option<impl FnOnce(RebuildLanes<'_>) -> Result<(), E>>,
     ) -> Result<(), E> {
         // SAFETY: the caller establishes ownership and liveness. Only project
         // the lanes exclusively; the guard may be shared with a guard token.
@@ -316,7 +292,9 @@ impl GcHeap {
         unsafe { check_access(&(*payload).guard, guard, true)? };
         let lanes = unsafe { (*payload).lanes.entries_mut() };
         let estimate = Resize::estimate(lanes, targets)?;
-        if !estimate.changed && matches!(targets, ResizeTargets::Preserve(_)) {
+        // Even with unchanged capacities, a requested rebuild can inspect
+        // live values and fail before the caller appends a row.
+        if !estimate.changed && rebuild.is_none() {
             return Ok(());
         }
         let peak = self
@@ -328,8 +306,8 @@ impl GcHeap {
             #[cfg(test)]
             self.fail_lane_allocation_at.take(),
         )?;
-        if matches!(targets, ResizeTargets::Rebuild(_)) {
-            run(RebuildLanes {
+        if let Some(rebuild) = rebuild {
+            rebuild(RebuildLanes {
                 lanes: staged.lanes,
                 targets,
                 cancel,
@@ -340,45 +318,10 @@ impl GcHeap {
         self.live_bytes = peak - estimate.replaced;
         Ok(())
     }
-
-    /// # Safety
-    /// The owner must meet the requirements of `read_lane_native`.
-    pub(crate) unsafe fn lane_resize_bytes<T: NativeData>(
-        &self,
-        owner: GcSlot,
-        tag: u16,
-        guard: Option<&LaneGuard>,
-        capacities: &[Option<usize>],
-    ) -> Result<usize, LaneError> {
-        // SAFETY: forwarded owner and guard requirements.
-        unsafe {
-            self.lane_target_bytes::<T>(owner, tag, guard, ResizeTargets::Preserve(capacities))
-        }
-    }
-
-    /// # Safety
-    /// The owner must meet the requirements of `read_lane_native`.
-    pub(crate) unsafe fn resize_lanes<T: NativeData>(
-        &mut self,
-        owner: GcSlot,
-        tag: u16,
-        guard: Option<&LaneGuard>,
-        capacities: &[Option<usize>],
-        cancel: &CancellationToken,
-    ) -> Result<(), LaneError> {
-        // SAFETY: forwarded owner and guard requirements.
-        unsafe {
-            self.resize_lane_targets::<T, _>(
-                owner,
-                tag,
-                guard,
-                ResizeTargets::Preserve(capacities),
-                cancel,
-                |_| Ok(()),
-            )
-        }
-    }
 }
+
+#[cfg(test)]
+pub(crate) const NO_REBUILD: Option<fn(RebuildLanes<'_>) -> Result<(), LaneError>> = None;
 
 #[cfg(test)]
 mod tests;

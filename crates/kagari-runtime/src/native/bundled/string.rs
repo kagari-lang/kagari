@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-use super::{CompactBinding, Installer, ModuleOperation};
+use super::{CompactBinding, ModuleOperation};
 
 impl CompactBinding {
     pub(crate) fn string_cmp() -> Self {
@@ -32,10 +32,6 @@ impl CompactBinding {
 
     pub(crate) fn string_partial_cmp() -> Self {
         typed::<PartialCompare>().into_binding()
-    }
-
-    pub(crate) fn string_length() -> Self {
-        Self(Installer::StringLength)
     }
 
     pub(crate) fn string_is_empty() -> Self {

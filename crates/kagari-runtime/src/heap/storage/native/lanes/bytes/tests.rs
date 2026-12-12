@@ -1,8 +1,12 @@
 use kagari_base::cancellation::CancellationToken;
 
-use crate::heap::{storage::StringBuilder, storage::native::lanes::LaneValue};
-
-use crate::heap::storage::native::lanes::LaneLayout;
+use crate::heap::storage::{
+    StringBuilder,
+    native::lanes::{
+        LaneLayout, LaneValue,
+        resize::{NO_REBUILD, ResizeTarget::Preserve},
+    },
+};
 
 use super::{
     ByteLane, ByteSource, COPY_CHUNK, GcError, GcHeap, LaneError, LaneKind, u8_string_bytes,
@@ -16,12 +20,13 @@ fn new_lane(heap: &mut GcHeap, capacity: usize) -> ByteLane<'static> {
         .unwrap();
     // SAFETY: the fresh owner is live, and resize does not collect.
     unsafe {
-        heap.resize_lanes::<()>(
+        heap.resize_lane_targets::<(), _>(
             owner,
             TAG,
             None,
-            &[Some(capacity)],
+            &[Preserve(capacity)],
             &CancellationToken::default(),
+            NO_REBUILD,
         )
     }
     .unwrap();

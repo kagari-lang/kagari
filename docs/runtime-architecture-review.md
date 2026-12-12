@@ -1,5 +1,9 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **Native providers (2026-12-12).** [§11](#11-native-provider-boundaries-at-d93f69a0f)
+> reviews the safe and trusted API proposal against `d93f69a0f`, including
+> removal candidates and a separate four-way length experiment.
+
 > **Collection costs (2026-12-12).** [§10](#10-collection-execution-costs-after-the-native-migration)
 > compares equivalent logical operations, nested VM drives and storage access
 > at `15d8fb28c`. See the [implementation and new measurements](stdlib-expansion-plan.md#collection-execution-work)
@@ -2647,3 +2651,145 @@ Repeat timing and counts after each change. Preserve the original workloads.
 The controls give little reason to redesign growth, change the hash function
 or remove observable Option allocations first. Reassess match lowering and
 boxing later with quota, identity and trap-order evidence.
+
+## 11. Native provider boundaries at d93f69a0f
+
+The [implementation and measurements](stdlib-expansion-plan.md#native-provider-boundary-review)
+use one registration path and one dispatch. The following baseline explains
+why a safe short borrow is useful and why an unrestricted execution frame
+would compromise reentry. See the [registration guide](native-registration.md)
+for the current API.
+
+### 11.1 Where the work occurs
+
+| Boundary | Mechanism | Decision |
+| --- | --- | --- |
+| Registration | [Scalar functions](../crates/kagari-runtime/src/native/binding/scalar.rs), [typed and scoped adapters](../crates/kagari-runtime/src/native/binding.rs) already produce one operation. | Preserve plain Rust functions for math, exact codecs for DTOs and open schemas for collections. Do not add a competing registration table. |
+| Installation and link | [Authored binders](../crates/kagari-runtime/src/native/generic.rs), [installed authority](../crates/kagari-runtime/src/native/binding.rs) and [verified applications](../crates/kagari-runtime/src/code/native.rs) answer different questions. | Retain all three. Two binders can substitute the same type. A valid artifact can still request a declaration the host never installed. |
+| Call | [Direct entry](../crates/kagari-runtime/src/vm/native.rs) hands off outgoing banks. [Selected entry](../crates/kagari-runtime/src/vm/native.rs) owns a temporary suffix. Both reach `invoke_native`. | Keep one dispatch and the two different storage lifetimes. The current image supplies the authorized operation. Never cache a process-wide body pointer by name or scalar width. |
+| Heap | [Live loans](../crates/kagari-runtime/src/heap/storage/native/lanes.rs) check the actual object and guard. [Lane reads](../crates/kagari-runtime/src/vm/native/generic/lanes.rs) protect references as a group. | Runtime owns the heap, root handoff, Host retention, quota and revision commits. Std owns positions, growth policy, probing and comparison. |
+| Return | [Exit](../crates/kagari-runtime/src/vm/native.rs) retires outgoing references and gives callback failure and cancellation precedence. [Scoped publication](../crates/kagari-runtime/src/vm/native/generic.rs) precedes cursor commit. | A provider returns a typed result to Runtime. Giving it a final destination slot would bypass ordering and cleanup. |
+
+At `d93f69a0f`, `v.len()` used a scoped receiver. Runtime validated the
+arguments, created a scope, copied a live receiver into a temporary root,
+bound its metadata and lanes, read the length and packaged a generic
+scalar for validation.
+Only a short checked read and a u64 result are needed. For `v.sort_by(f)`
+the comparison can allocate, reenter and trap. A guard spans callbacks,
+but the heap loan must end first. An alias reading the length during an
+exclusive edit must fail even though the function signature has not changed.
+
+The [collection measurements](stdlib-expansion-plan.md#collection-execution-work)
+explain why a single unrestricted callback cannot solve the remaining cost.
+At `d93f69a0f`, count `invoke_generic`, `run_temp_scope`,
+`scoped_set`, `carrier` and `checked_value` on the unobserved maps entry.
+There are 4,001 generic entries and 8,000 child scopes (4,000 probe guards
+and 4,000 candidate scopes). This implies 12,001 successful increments
+of the [global atomic scope counter](../crates/kagari-runtime/src/vm/native/generic.rs)
+for 4,001 scoped root writes. There are 46,001 carrier checks, including
+14,001 checked-value calls. They overlap. These are counts, not a cycle
+profile or an explanation of the earlier length regression. No contention
+was measured. A guard protects against aliasing, a root keeps a value alive
+and a scope authenticates which values may be used. Reducing one does not
+automatically remove the other two.
+
+### 11.2 Ownership after consolidation
+
+Registration checks the authored signature. Link resolves exact fields and
+result types. Runtime owns admission and retirement, the provider owns the
+operation and the heap checks each live loan. This replaces the earlier
+index-specific invoker, extra installer routes and two dispatch matches.
+Option allocation is shared after protecting the payload. A tuple still
+needs a root through the second allocation. A probe guard still spans
+equality. Only a rejected full-hash candidate now needs a fresh scope
+for another scan. Probe count, candidate count and scope count differ.
+
+### 11.3 Public surface and safety boundary
+
+| Operation | Execution contract | Why |
+| --- | --- | --- |
+| math | Inferred scalar adapter | Already has a typed Rust signature and no generic scope. |
+| Vec or Map length, scalar Vec index and set | Borrow the live window, check actual access, return a scalar or unit | No collection, callback, stored reference or deferred commit. A checked numeric conversion or bounds trap still belongs to the operation. |
+| Vec push, reference replacement | Scoped access with short internal edit loans | Capacity admission can collect. Host retention may traverse a graph. [Growth](../crates/kagari-runtime/src/vm/native/generic/lanes.rs) precedes retention on a full buffer and [bounds](../crates/kagari-runtime/src/vm/native/generic/lanes.rs) precede it on replacement. |
+| HashMap get, Vec sort_by | Scoped orchestration, short reads or edits between calls | The key or comparator can reenter. An unequal candidate may resume probing. Option construction may collect. Preserve the existing verified [protocol proof](../crates/kagari-runtime/src/code/protocol.rs). |
+| JSON | Configured scoped provider | Nested roots, restricted nominal layouts, quota and cursor progress need their existing lifetimes. |
+
+A shared call lifecycle does not require building one unrestricted context
+and handing it to everyone. Give a borrowed callback a view with a fresh
+lifetime, bounded scalar access and a typed result. Exclude VM allocation,
+VM reentry, suspension, result-slot writes and raw heap references.
+Never lend an unbounded mutable slice to aliased receivers. Only Runtime
+may construct or end the loan. Longer operations use scoped
+handles around each short loan. Public `unsafe` access would require a
+concrete benefit after comparing the checked projection against a fixed
+trusted field. The [full workload comparison](stdlib-expansion-plan.md#native-provider-boundary-review)
+tests that distinction. Neither script nor source-free input chooses
+which implementation is trusted.
+
+**Counterexamples to a raw frame.** The [reentry test](../crates/kagari-runtime/src/vm/tests/native/reentry.rs)
+forces both argument banks to move and collects while the caller is
+suspended. [NativeRef](../crates/kagari-runtime/src/native/binding.rs)
+holds coordinates. A retained pointer into either bank would be stale.
+[Window retirement](../crates/kagari-runtime/src/vm/call.rs)
+clears outgoing references. Promote an alias before that point if it must
+survive publication. [Callback failure](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+remains sticky even if Rust discards it. [Scoped tests](../crates/kagari-runtime/src/vm/native/generic/tests.rs)
+also reject foreign scopes and noncanonical scalars, and require the tuple
+to survive Option allocation. Preserve [atomic edits](../crates/kagari-runtime/src/heap/storage/native/lanes/dense.rs)
+and staged growth. The [external tree](../crates/kagari-runtime/tests/compact_facade/generic_publication/tree.rs)
+also depends on these operations. Do not turn the heap into a collection
+of unchecked setters.
+
+### 11.4 Isolated length experiment
+
+Use the [pilot environment](stdlib-expansion-plan.md#pilot-measurements)
+and [20,000-iteration length control](stdlib-expansion-plan.md#collection-execution-work).
+In a disposable copy of `d93f69a0f`, build the locked Release Lua comparison
+binary and link the same typed driver against its libraries at opt-level 3.
+Use Windows 11 Pro 26300, i9-12900K, x86_64 MSVC, Rust/Cargo 1.100.0,
+default build jobs, warmed build cache, CPU 2 for the measurement process
+tree. SDK source, stdlib, JIT and AOT build/load are enabled in the build.
+Run only the interpreter, automatic cancellation off. No Lua comparison
+or compilation, verification, linking or binding time enters this table.
+
+Select the implementation at registration in **one executable**. A uses the
+original scoped body. B through D share a function pointer taking a read
+view and returning a fallible u64. Require one managed receiver, unit
+metadata, exact prefix count, no callbacks and a direct u64 result. Keep
+the normal window validation, failure and cancellation checks, physical
+lane count, owner tag, guard and publication. The proof covers the private
+metadata position, never an index supplied by script.
+
+- A uses `arg`, `bind_storage`, `len` and generic scalar materialization.
+- B borrows the existing `LaneScan` using `read_lane_native`, including its
+  layout comparison and the heap's checked length read.
+- C uses the same borrow and the checked heap length read alone. Link has
+  established prefix storage. The heap still checks the position and prefix.
+- D uses the same loan with an unchecked descriptor read. The provider
+  proves constant position 0 of 1 for Vec or 4 of 6 for Map. Link proves
+  the layout and the live loan checks the physical count. These facts
+  must hold together before accessing an initialized descriptor.
+
+Prefill 1,000 entries. Before timing, read length through an alias during
+exclusive Vec retain, require the guard fault, then verify the original
+sum 46,995 on the same actor. Time alternating Vec and Map loops after
+three warmups, eleven samples each. Each call adds the length converted to
+i32 20,000 times and must return 20,000,000. Run twelve blocks of four
+fresh processes in orders ABDC, BCAD, CDBA, DACB repeated three times.
+Report medians of process medians in ns per iteration including the loop,
+cast and sum. Ratios compare paired process medians.
+
+| Method | A scoped | B borrowed | C checked | D trusted position | A/C [range] | C/D [range] |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vec len | 63.84 | 35.31 | 33.51 | 31.79 | 1.907 [1.847, 1.984] | 1.054 [1.023, 1.073] |
+| Map len | 57.51 | 35.27 | 33.30 | 31.64 | 1.737 [1.675, 1.830] | 1.045 [1.029, 1.085] |
+
+C saved a paired median 30.36 and 24.32 ns respectively over A. D saved a
+further 1.70 and 1.42 ns over C. All twelve blocks agreed on the direction.
+The first two-arm pilot also favored the borrowed view in nine pairs.
+The main difference bundles scope creation, rooting, binding and result
+conversion. The last difference includes the remaining position and prefix
+checks. This does not establish which instruction caused the earlier
+regression, that a public unsafe API is necessary, or a speedup for
+`maps` or `arrays`. Neither main workload calls these length methods in its
+hot loops. The probe adds no production entry or benchmark fixture.

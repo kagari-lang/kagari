@@ -923,6 +923,330 @@ boundary checks, fixture formatting, structure, workspace formatting, Clippy
 and diff checks passed. No carried build errors. JIT timings, workspace
 tests and exhaustive platform or feature matrices were not run.
 
+### Native provider boundary review
+
+The [baseline review](runtime-architecture-review.md#11-native-provider-boundaries-at-d93f69a0f)
+identified two separate costs, preparing a full scope for a short access
+and repeatedly checking a field descriptor. Std and external providers
+now share one safe [borrowed API](native-registration.md#registering-operations-in-a-bundled-module).
+Keep one installation path and no public raw frame.
+
+**Mechanisms consulted.** Wasmtime 36.0.2 [implements Func::new on top
+of new_unchecked](https://github.com/bytecodealliance/wasmtime/blob/v36.0.2/crates/wasmtime/src/runtime/func.rs#L363-L417)
+and assigns raw carrier correctness to the caller. Its typed wrapper can
+outperform that dynamic route. Kagari can share an internal call contract
+without exporting split banks that may move on reentry. Java 21
+[JNI critical array access](https://docs.oracle.com/en/java/javase/21/docs/specs/jni/functions.html#getprimitivearraycritical-releaseprimitivearraycritical)
+bounds the lifetime and permitted work during a native borrow. Kagari can
+lend a scoped read view without promising pinning or copying. V8 12.4.254.21
+[fast API fallback](https://github.com/v8/v8/blob/12.4.254.21/include/v8-fast-api-calls.h#L31-L49)
+requires care to avoid duplicate effects. Kagari selects at link or before
+effects and never repeats a callback after a partial commit.
+
+**1. Short operations.** `GenericAdapter::borrowed` replaces both indexed
+constructors. A callback can read or replace an element, inspect length
+and decode or return exact scalars. For `v[i] = x` the provider decides
+what an absent index means and which argument supplies the value. Link
+proves the prefix, unit metadata and exact substituted type. Runtime
+checks every input and every live access. A reference write still tests
+bounds before Host retention. Reference and unit element transfers use
+the same callback with scoped storage. The external ordered tree reads
+length at field one. Neither Std nor that provider receives a raw slot.
+
+**2. Registration and execution.** The VM dispatches the linked invoker
+once. Link selects exact scalar leaves only for scalar results. Builtin
+operations install directly. The final Option allocator owns the quota
+poll and allocation for both generic and builtin calls. Rooting a tuple,
+retaining an alias and committing a cursor remain with their callers.
+Host access, Task validation and selected callback admission stay separate.
+
+**3. Probe and storage.** A hash probe already holds a temporary scope
+and a guard. The first candidate now lives in that scope. A failed
+full-hash comparison starts a child scope for the next scan. No loan
+crosses equality. The first candidate remains rooted until the probe
+ends, with only one extra candidate live at a time. Paired reads and
+scans share checked field access. Capacity growth and rebuild use
+one resize target representation with peak admission before commit.
+
+Repeat the [collection controls](#collection-execution-controls) in a
+separate instrumented Release build. Count at function entry during the
+call, excluding population. Each row covers 1,000 probes and shows counts
+per probe. The first three use the i32 keys `17*i+1` and misses `17*i+2`.
+For collisions use two record keys numbered 0 and 1 in insertion order,
+a hash returning 7 and equality by number. Query 0, 1 and 2 respectively.
+Require sums of 1,000 or 0 for contains and 46,995 for matched get.
+
+| Operation | Guard | arg | carrier | Scans | Scope IDs | Scoped writes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Contains hit | 1 | 2 | 10 | 1 | 2 | 1 |
+| Contains miss | 1 | 2 | 6 | 1 | 2 | 1 |
+| Get hit | 1 | 2 | 11 | 1 | 2 | 1 |
+| Same hash, first hit | 1 | 2 | 10 | 1 | 2 | 3 |
+| Same hash, second hit | 1 | 2 | 15 | 2 | 3 | 4 |
+| Same hash, neither | 1 | 2 | 16 | 3 | 4 | 4 |
+
+The final miss scans once more to find the end of the chain. On the
+original `maps` input, scope identities fell from 12,001 to 8,001 and
+child scopes from 8,000 to 4,000. Scoped writes stayed at 4,001. The
+4,000 probes still account for 4,000 guards, 7,000 direct protocol
+entries and 46,001 carrier accesses across the workload. `arrays`
+has 6,000 borrowed calls, 2,001 scopes and 2,001 scoped writes.
+Checksums match Lua at 47,995 and 286,670 respectively.
+
+**4. Execution and access experiment.** Compare with `d93f69a0f` using the
+[pilot commands, features and sampling](#pilot-measurements) and the same
+Windows 11 Pro i9-12900K, Rust/Cargo 1.100.0 MSVC, warm Release caches and
+default build parallelism. Pin the measurement process tree to CPU 2.
+Use the interpreter with automatic cancellation off, three warmups and
+eleven samples per process. Alternate build order over seven fresh pairs
+for the original workloads and nine for the typed controls. Reverse the
+starting engine on pairs 3, 4, 7 and 8 where applicable. Times are medians
+of process medians. Ratios are medians of paired before/after timings.
+
+An initial general callback increased `arrays` from 370.9 to 415.5 µs in
+seven pairs. It interpreted prepared types on every call and returned a
+full scoped value. An invocation-bound carrier alone still cost 403.8
+versus 368.0 µs. Preparing exact packed scalar kinds at link narrowed the
+gap to 391.4 versus 376.7 µs. Keeping the field in the linked plan and
+making short checks available for inlining across crates gave 367.0
+versus 376.6 µs. In this build, Vec get cost 106.8 versus 99.1 µs per
+1,000 calls. JSON writing also regressed in two orders (paired ratios
+0.967 and 0.950). Both use checked field reads. The final version
+constructs a scan view only for scans. A single read consumes the
+checked loan directly. These build-to-build differences include code
+layout changes and cannot isolate individual instructions.
+
+**Trusted field test.** In a disposable copy of the preceding build,
+select two Vec callbacks at registration in one Release executable.
+Both require a live single-field descriptor, preserve the tag, guard,
+exact argument checks and script index bounds, and keep scoped access
+for references. The trusted callback uses unchecked descriptor zero
+instead of checking field position, prefix and kind on each read and
+replacement. Its caller must prove the installed Vec layout and fixed
+position. Apply the same seven-pair procedure and verify checksums.
+Only Vec index and set differ. The Map workload is an unchanged control.
+
+| Workload | Safe µs | Trusted µs | Paired safe/trusted [min, max] | Trusted faster |
+| --- | ---: | ---: | ---: | ---: |
+| arrays | 380.5 | 379.9 | 1.013 [0.962, 1.047] | 5/7 |
+| maps | 1,227.0 | 1,219.6 | 1.006 [0.984, 1.045] | 4/7 |
+
+Neither comparison establishes a consistent benefit. The earlier
+[length experiment](runtime-architecture-review.md#114-isolated-length-experiment)
+showed a small extra saving on a tight loop. That does not justify an
+additional public safety contract. Keep the checked projection and
+revisit only for an operation with a demonstrated workload gain.
+
+**Final paired results.** Times are µs per invocation. The Lua column
+uses the within-process ratio of candidate to Lua 5.4 elapsed time.
+
+| Original, seven pairs | Before | After | Paired speed [min, max] | Faster | After / Lua |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arrays | 384.5 | 376.2 | 1.027 [0.982, 1.063] | 6/7 | 5.03 |
+| maps | 1,314.6 | 1,249.6 | 1.054 [1.003, 1.070] | 7/7 | 15.924 |
+| forms_byte_state | 689.6 | 616.0 | 1.119 [1.071, 1.127] | 7/7 | 4.727 |
+| forms_host_callback | 127.8 | 127.8 | 0.999 [0.979, 1.036] | 3/7 | 0.768 |
+| math_gcd | 1,096.0 | 1,076.9 | 1.014 [1.000, 1.055] | 6/7 | — |
+| math_lerp | 695.2 | 674.0 | 1.027 [1.010, 1.047] | 7/7 | — |
+| vec_sort_by | 359.4 | 364.8 | 0.991 [0.959, 1.052] | 3/7 | — |
+| json_parse | 265.0 | 263.3 | 1.018 [0.956, 1.101] | 4/7 | — |
+| json_stringify | 82.8 | 84.5 | 0.960 [0.932, 1.042] | 2/7 | — |
+
+Native pilot compilation took 369.9 → 382.8 ms and verify/link took
+61.3 → 62.0 ms, separately from execution. Paired ranges 0.939–1.034
+and 0.794–1.071 cross parity. No setup speedup is established.
+
+Read and length controls below perform 1,000 operations. Full loops
+repeat the original sizes with prebound typed calls.
+
+| Typed control, nine pairs | Before | After | Paired speed [min, max] | Faster |
+| --- | ---: | ---: | ---: | ---: |
+| Vec length | 63.2 | 30.1 | 2.103 [1.812, 2.179] | 9/9 |
+| Map length | 56.2 | 31.1 | 1.813 [1.775, 2.060] | 9/9 |
+| Vec subscript | 38.7 | 37.5 | 1.029 [1.011, 1.064] | 9/9 |
+| Vec get with match | 101.9 | 107.4 | 0.949 [0.846, 1.022] | 1/9 |
+| Map contains hit | 255.4 | 235.5 | 1.082 [1.046, 1.148] | 9/9 |
+| Map contains miss | 200.7 | 183.1 | 1.097 [1.045, 1.119] | 9/9 |
+| Map get with match | 315.8 | 299.0 | 1.050 [0.994, 1.083] | 8/9 |
+| Fixed u64 subscript | 20.9 | 19.9 | 1.045 [1.020, 1.070] | 9/9 |
+| Fixed u64 full loop | 145.1 | 143.6 | 1.021 [0.978, 1.122] | 5/9 |
+| Vec full loop | 368.2 | 366.7 | 1.009 [0.958, 1.060] | 6/9 |
+| Map full loop | 1,299.6 | 1,235.7 | 1.056 [0.982, 1.102] | 8/9 |
+
+A separate 20,000-iteration length control including the sum and cast
+gave 64.2 → 33.9 ns per iteration for Vec and 57.7 → 33.1 for Map.
+The original arrays comparison crosses parity. The Map improvement
+persisted across all seven pairs, but even the faster implementation
+takes about sixteen times the Lua time for that workload. A faster
+length call cannot explain either workload since their hot loops do
+not call length.
+
+**Remaining performance work.** Removing the extra scan view did not
+eliminate the Vec get and JSON writer regressions. The subscript result
+does not predict get cost. Get still creates a scope, binds storage and
+materializes an Option. JSON writing reads rooted fields and stages an
+owned serde_json tree before encoding, without that return Option.
+The [machine-code follow-up](#native-field-reads-in-release-machine-code)
+isolates a cost shared by both paths. For Map, the remaining 46,001
+carrier accesses and 7,000 protocol entries are measurable targets.
+Counts alone cannot attribute the Lua gap to either mechanism.
+Keep link, guard and cancellation checks in all comparisons.
+
+**Local validation.** Passed 25 cancellation-enabled Runtime tests,
+three external provider cases, 22 Std cases and three actual JIT tests.
+The final field-read adjustment repeated the affected Runtime, external,
+Std and Miri sets. JIT, the standard image check and dependency boundary
+checks used the preceding build. The selection covers scalar admission
+including unused invalid inputs, prefix shape and exact type mismatch,
+unit element transfer from source and stripped bytecode, alias conflicts,
+reference retention, reentry, cursor publication, quota rollback,
+reload, cancellation, math, sort and JSON. Six Runtime cases also passed
+Miri with strict provenance on x86_64-unknown-linux-gnu, covering loans,
+admission, staged rebuild, Host retention and tuple rooting.
+Structure, Rust formatting, workspace all-target Clippy with warnings
+denied, fixture formatting, local document links and diff checks passed.
+Full workspace tests and exhaustive feature and platform coverage remain
+CI work.
+
+### Native field reads in Release machine code
+
+**Question.** Can the scoped read explain part of the Vec get and JSON
+writer regressions above? The two paths share a closure in
+[`GenericCtx::lookup_fields`](../crates/kagari-runtime/src/vm/native/generic/lanes.rs).
+Vec subscript and Map contains do not use that closure. They serve as
+controls. The comparison uses `d93f69a0f` and the borrowed implementation
+measured above, before any production change to address this finding.
+
+**Sampling.** Use the [pilot environment](#pilot-measurements), Release
+libraries from each build, CPU 2, the same interpreter features and the
+typed controls above. Link an opt-level 3 x64 MSVC driver with a linker
+map (`-C link-arg=/MAP:<path>`). Compile, verify, link, populate and bind
+before sampling. Select a single workload per process. Use the same
+1,000-element controls, the full Map loop, or the pilot's already parsed
+2,979-byte JSON document. Warm ten calls. Repeat in batches of eight
+for 3.2 seconds, checking each result including the JSON bytes. Adapt
+the [Windows sampler](../scripts/profile_lua_comparison.py) to the
+driver's ready/done window, with a requested 0.28–0.62 ms jittered sleep.
+Collect main-thread instruction pointers without timing claims. Across
+two builds and nine cases there were 66,429 samples and zero sampling
+errors. Results include loop and oracle work. The original single-call
+timings above exclude setup and oracle work.
+
+Check symbol and unwind ranges, including private functions with the
+[Release COFF method](performance-baseline.md). Match nonrelocation
+bytes of the function section to the loaded image at its unwind start
+or the exact link-map start for a leaf. Section tails may extend past
+the primary unwind interval. Reject ambiguous or preceding names.
+Read `llvm-objdump -d --x86-asm-syntax=intel` over those intervals.
+The table reports exclusive PC shares of **all** samples in each run.
+Unresolved and external PCs stay in the denominator. Inlining can shift
+work between rows. These are neither cycle counts nor removable costs.
+
+| Workload and physical function | Before | Borrowed |
+| --- | ---: | ---: |
+| Vec get, main interpreter loop | 22.7% | 23.6% |
+| Vec get, call_linked_native | 9.5% | 9.6% |
+| Vec get, single-field heap read | 4.7% | 7.6% |
+| Vec get, final Option allocator | 2.6% | 2.3% |
+| JSON write, single and paired heap reads | 2.3% | 7.7% |
+| JSON write, outside executable | 16.8% | 16.4% |
+| Map contains hit, invoke_callback | 10.9% | 11.3% |
+| Map contains miss, invoke_callback | 7.0% | 7.4% |
+| Full Map, invoke_callback | 7.8% | 7.2% |
+| Full Map, Scope::new | 2.9% | 2.0% |
+
+The previous single-field body calls `LaneViews::kind` and
+`LaneViews::lookup` separately. The current binary inlines the prefix
+checks. Some work therefore moved into the sampled function. For
+example, the old out-of-line lookup alone received 1.2% on Vec get.
+Do not subtract the two percentages and attribute the difference to a copy.
+
+**Disassembly.** The same single-field bodies were also found uniquely
+in the original typed benchmark and Native pilot executables. The COFF
+comparison matched 440/464 and 604/636 bytes respectively, excluding
+only relocation fields. For two fields the matches were 586/626 and
+879/927. In the new single-field function the prefix path validates the
+descriptor, moves three 16-byte chunks of the view onto a second stack
+area, loads the field index again and repeats the position and prefix
+checks. In the sampled driver these are the following selected operations
+at offsets from the beginning of that function.
+
+```text
++0x120  cmp     rdx, r9                  field index against descriptor count
++0x12a  imul    rax, rdx, 0x58           descriptor stride
++0x133  cmp     byte ptr [rcx], 0        prefix shape
++0x15a  movdqu  xmm0, [rsi]              first of three loads
++0x166  movaps  [rsp + 0x60], xmm2       first of three stores
++0x1af  cmp     r8, [rsp + 0x50]         field position again
++0x1b6  imul    rcx, r8, 0x58
++0x1c1  cmp     byte ptr [rcx], 0        prefix shape again
+```
+
+The subsequent script element bounds check is distinct and required.
+The 48-byte move copies a view, never the element buffer. Separately,
+`Scope::new` in both builds contains a retrying `lock cmpxchg` even with
+relaxed ordering. The old `Table::find` calls it before the first scan.
+The new first scan goes directly through `scan_prefix` in the probe
+scope. The previous count reduction removes 4,000 executions of the
+scope ID update on the full input. No contention was measured.
+
+**Controlled experiment.** A first separately linked reference variant
+also moved an unchanged Vec subscript by 7%, enough to confound a small
+difference. Compare three versions in **one** disposable executable.
+At `lookup_fields` select one of three non-inlined functions via the same
+function pointer table and a relaxed index load. Select outside each
+batch. Keep the same linked operations, value checks, guard, element
+bounds, publication and Option materialization. Use valid collection
+inputs only. No unsafe provider API is involved.
+
+- A passes `LaneViews` by value from the shared validation loop to the
+  lookup closure, as in the current code.
+- B changes that closure argument to `&LaneViews` and calls it with
+  `read(&views)`. Validation order is unchanged.
+- C uses the earlier single loop from `d93f69a0f` inside the current
+  checked loan. It validates and reads each field consecutively. This
+  is an experimental control because error ordering on invalid paired
+  fields can differ. It is not a proposed replacement.
+
+| Single prefix field, x64 | A | B | C |
+| --- | ---: | ---: | ---: |
+| Primary unwind interval, bytes | 636 | 590 | 584 |
+| Stack adjustment excluding pushes, bytes | 168 | 112 | 112 |
+| 48-byte view copy | yes | no | no |
+| Descriptor stride calculations on a hit | 2 | 2 | 1 |
+
+With sampling off, use 18 blocks in a single process per workload.
+Cycle ABC, BCA, CAB, CBA, BAC, ACB three times. Each arm runs three
+warmup batches then eleven measured batches of 128 invocations, checking
+each answer. Repeat the two affected workloads in fresh processes with
+workload order reversed. Report medians of block medians in µs per
+invocation, plus paired ratios and wins. Keep all outliers. These are
+within-driver comparisons, including checks and repeated-call heap
+effects. Do not compare absolute times to the single-call pilot.
+
+| Workload | A | B | C | A/B | B faster | B/C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vec get and match, 1,000 reads | 112.82 | 106.80 | 107.16 | 1.058 | 33/36 | 1.000 |
+| JSON stringify | 81.12 | 77.92 | 77.83 | 1.038 | 35/36 | 1.003 |
+| Vec subscript, 1,000 reads | 38.55 | 38.55 | 38.73 | 1.005 | 10/18 | 1.005 |
+| Map contains, 1,000 hits | 257.60 | 259.78 | 264.17 | 0.994 | 8/18 | 0.987 |
+
+For A/B the two runs gave 1.076 and 1.050 for Vec get, 1.037 and
+1.038 for JSON. C beat B in only 18/36 and 19/36 blocks respectively.
+Passing the view by reference is the best-supported change to try in
+production. It avoids the observed copy while preserving the shared
+validation boundary. The experiment also changes register allocation
+and stack use. It cannot price a single instruction, establish that this
+explains the entire regression or predict the final linked binary's time.
+
+**Next verification.** Let the heap loan own the view and let the field
+consumer borrow it. If applied to the shared helper, check `LaneScan`
+lifetimes and scan callbacks as well as plain field reads. Recheck
+unwind ranges and disassembly in the final build, repeat the original
+controls and run scoped alias, GC, paired-read and Miri tests. Keep Map
+protocol entry as a separate question. Its callback body is sampled
+even on misses. Scope ID traffic alone cannot explain the Map gap.
+
 ## 4. Local Quality Gate (Every Phase)
 
 At every `SL01`–`SL04c` checkpoint:

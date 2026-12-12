@@ -1,6 +1,9 @@
 //! Select the exact bundled String adapters.
-use crate::native::bundled::{
-    Binding, CompactBinding, NativeModule, StorageBinding, string::builder,
+use crate::native::{
+    binding::Operation,
+    bundled::{
+        Binding, CompactBinding, ModuleOperation, NativeModule, StorageBinding, string::builder,
+    },
 };
 
 pub(super) fn register(bindings: &mut NativeModule) {
@@ -9,7 +12,7 @@ pub(super) fn register(bindings: &mut NativeModule) {
         bindings.storage(cursor);
     }
     let methods = [
-        ("len", CompactBinding::string_length()),
+        ("len", Operation::string_length().into_binding()),
         ("is_empty", CompactBinding::string_is_empty()),
         ("contains", CompactBinding::string_contains()),
         ("starts_with", CompactBinding::string_starts_with()),

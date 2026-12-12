@@ -167,21 +167,22 @@ fn from_array() -> GenericAdapter {
 }
 
 fn len<const MAP: bool>() -> GenericAdapter {
-    GenericAdapter::plain(
-        const { &[owner_param(MAP)] },
-        GenericResult::Value(U64),
-        |cx| {
-            let len = Table::new(cx, MAP)?.len(cx)?;
-            cx.scalar(len as u64).map(GenericOutput::Value)
-        },
-    )
+    GenericAdapter::borrowed(const { &[owner_param(MAP)] }, U64, index::KEY, |lane| {
+        let len = lane.len()?;
+        lane.scalar(len as u64)
+    })
 }
 
 fn is_empty<const MAP: bool>() -> GenericAdapter {
-    GenericAdapter::plain(const { &[owner_param(MAP)] }, BOOL, |cx| {
-        let len = Table::new(cx, MAP)?.len(cx)?;
-        cx.scalar(len == 0).map(GenericOutput::Value)
-    })
+    GenericAdapter::borrowed(
+        const { &[owner_param(MAP)] },
+        GenericParam::Builtin(BuiltinType::Bool),
+        index::KEY,
+        |lane| {
+            let empty = lane.is_empty()?;
+            lane.scalar(empty)
+        },
+    )
 }
 
 fn get() -> GenericAdapter {

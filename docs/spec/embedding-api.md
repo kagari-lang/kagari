@@ -30,6 +30,13 @@ Use `cx.scalar_arg::<T>(index)` for an exact scalar. A managed owner is
 bound once with `cx.bind_storage::<Metadata>(&value, lane_count)`. Pass
 the resulting `BoundStorage` and a field index to checked lane operations.
 The handle keeps no heap loan across allocation or script calls.
+For a short operation, `GenericAdapter::borrowed` gives the callback
+a `BorrowedLane` over one declared prefix of a unit-metadata receiver.
+Parameter zero is the receiver. Subsequent arguments and the result
+must be builtins or the exact projected element. The borrow can inspect
+length, read exact scalars, look up an element or replace it from an
+argument. Only the current invocation can produce its `LaneOutput`.
+The callback cannot invoke script, allocate script objects or grow storage.
 A provider receives no raw slots or unrestricted
 references. A scoped value, callback or variant may be used only in its
 invocation and live descendant scopes. See the

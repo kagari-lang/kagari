@@ -21,7 +21,6 @@ use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCa
 use kagari_types::{
     declaration::{FnSignatureCore, TraitDef},
     language::{Protocol, operation::NativeCallableRequirement},
-    scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
 
@@ -29,7 +28,6 @@ use crate::{
     api::{engine::Engine, value::TaskScopeRoot},
     code::Bindings,
     native::{
-        array::ArrayOperation,
         binding::{
             IntoOperation, NativeBindings, NativeFault, NativeFn, Operation,
             storage::{GenericLane, NativeStorageFault},
@@ -37,7 +35,6 @@ use crate::{
         },
         managed::NativeTarget,
         payload::NativeData,
-        reduction::Reduction,
         task::valid_task_storage,
     },
     vm::{Limits, driver::DriveStatus, native::NativeCtx},
@@ -326,10 +323,7 @@ type TextSink = dyn Fn(&str) -> Result<(), HostError> + Send + Sync;
 
 enum Installer {
     Ordinary(Operation),
-    StringLength,
     HostText(Arc<TextSink>),
-    Array(ArrayOperation),
-    Reduction(Reduction),
     Task,
 }
 
@@ -340,26 +334,6 @@ pub struct CompactBinding(Installer);
 impl CompactBinding {
     pub fn host_text(sink: impl Fn(&str) -> Result<(), HostError> + Send + Sync + 'static) -> Self {
         Self(Installer::HostText(Arc::new(sink)))
-    }
-
-    pub(crate) fn array_length() -> Self {
-        Self(Installer::Array(ArrayOperation::Length))
-    }
-
-    pub(crate) fn array_is_empty() -> Self {
-        Self(Installer::Array(ArrayOperation::IsEmpty))
-    }
-
-    pub(crate) fn array_index() -> Self {
-        Self(Installer::Array(ArrayOperation::Index))
-    }
-
-    pub(crate) fn array_equal() -> Self {
-        Self(Installer::Array(ArrayOperation::Equal))
-    }
-
-    pub(crate) fn reduction(item: BuiltinType, product: bool) -> Self {
-        Self(Installer::Reduction(Reduction { item, product }))
     }
 
     pub(crate) fn string_default() -> Self {
@@ -458,9 +432,6 @@ impl CompactProviders {
     ) -> Result<(), RuntimeError> {
         match binding.0 {
             Installer::Ordinary(operation) => self.0.bind_operation(declaration, operation),
-            Installer::StringLength => self.0.bind_string_length(declaration),
-            Installer::Array(operation) => self.0.bind_array(declaration, operation),
-            Installer::Reduction(reduction) => self.0.bind_reduction(declaration, reduction),
             Installer::Task => return self.install_task(declaration),
             Installer::HostText(sink) => self
                 .0

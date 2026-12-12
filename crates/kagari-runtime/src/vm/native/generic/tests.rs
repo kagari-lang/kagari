@@ -61,6 +61,7 @@ use crate::{
             GenericAdapter, GenericParam, GenericResult, Invoke, PreparedCallbackSignature,
             PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedParameter,
             PreparedValue,
+            borrowed::{PreparedBorrow, Projection},
         },
         managed::NativeTarget,
     },
@@ -976,7 +977,24 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
         argument_counts: [0, 1],
         result: PreparedNativeResult::Unit,
     };
-    vm.with_execution([0, 1], &cancel, |execution| {
+    let owner = vm
+        .heap
+        .alloc_lane_native(1, (), &[LaneLayout::Prefix(LaneKind::U32)])
+        .unwrap();
+    let borrow = PreparedBorrow {
+        projection: Projection {
+            lane: 0,
+            call: |lane| {
+                assert!(lane.is_empty()?);
+                lane.scalar(())
+            },
+        },
+        params: Box::new([LaneKind::Bool]),
+        result: LaneKind::Unit,
+        tag: 1,
+        kind: LaneKind::U32,
+    };
+    vm.with_execution([1, 1], &cancel, |execution| {
         // Bypass ordinary entry ingress to model a malformed staged Bool. The
         // provider never reads this argument and must not run in the first place.
         execution.scratch.scalars.push(2);
@@ -987,6 +1005,15 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
             result,
             Err(Fault::Native(NativeFault::InvalidScalar))
         ));
+        execution.scratch.refs.push(owner);
+        let result = execution.invoke_borrowed(&borrow, [0, 0], None, |_, value| Ok(value));
+        assert!(matches!(
+            result,
+            Err(Fault::Native(NativeFault::InvalidScalar))
+        ));
+        execution.scratch.scalars[0] = 1;
+        let result = execution.invoke_borrowed(&borrow, [0, 0], None, |_, value| Ok(value));
+        assert!(matches!(result, Ok(Returned::Unit)));
     });
 }
 

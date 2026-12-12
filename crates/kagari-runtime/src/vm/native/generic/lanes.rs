@@ -11,7 +11,7 @@ use crate::{
         GcError, GcSlot,
         storage::native::lanes::{
             LaneEntry, LaneError, LaneGuardMode, LaneKind, LaneLayout, LaneValue, LaneViews,
-            resize::{ResizeTarget, ResizeTargets},
+            resize::{RebuildLanes, ResizeTarget},
         },
     },
     native::{
@@ -122,10 +122,21 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         value: &GenericValue<'_>,
         lane_count: usize,
     ) -> Result<BoundStorage<'scope, T>, NativeFault> {
+        let owner = self.storage_binding(value)?;
+        if owner.storage.layouts.len() != lane_count {
+            return Err(NativeStorageFault::Mismatch.into());
+        }
+        Ok(owner)
+    }
+
+    pub(super) fn storage_binding<T: NativeData>(
+        &self,
+        value: &GenericValue<'_>,
+    ) -> Result<BoundStorage<'scope, T>, NativeFault> {
         let storage = self.storage(value)?;
         let value = self.mint(value.data);
         check_payload::<T>(storage)?;
-        if storage.layouts.len() != lane_count || !matches!(value.data.carrier, LaneValue::Ref(_)) {
+        if !matches!(value.data.carrier, LaneValue::Ref(_)) {
             return Err(NativeStorageFault::Mismatch.into());
         }
         Ok(BoundStorage {
@@ -230,12 +241,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         scan: impl FnOnce(&LaneScan<'_>) -> Result<ControlFlow<B, (usize, C)>, NativeFault>,
     ) -> Result<ControlFlow<B, (GenericValue<'scope>, C)>, NativeFault> {
         let owner = self.owner(owner)?;
-        let kind = self.lane_kind(owner, lane, false)?;
         let cancel = self.execution.cancel;
-        let selection = self.read_lanes::<T, _>(owner, |_, views| {
-            if views.kind(lane)? != kind {
-                return Err(LaneError::InvalidValue.into());
-            }
+        let selection = self.read_fields::<T, _, 1>(owner, [lane], false, |views| {
             let reader = LaneScan {
                 views,
                 storage: owner.storage,
@@ -291,21 +298,10 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         ring: bool,
     ) -> Result<Option<[GenericValue<'scope>; N]>, NativeFault> {
         let owner = self.owner(owner)?;
-        let mut kinds = [LaneKind::Unit; N];
-        for (kind, (lane, _)) in kinds.iter_mut().zip(fields) {
-            *kind = self.lane_kind(owner, lane, ring)?;
-        }
-        let entries = self.read_lanes::<T, _>(owner, |_, views| {
+        let lanes = fields.map(|(lane, _)| lane);
+        let entries = self.read_fields::<T, _, N>(owner, lanes, ring, |views| {
             let mut entries = [LaneEntry::Unit; N];
-            for ((entry, (lane, row)), kind) in entries.iter_mut().zip(fields).zip(kinds) {
-                let actual = if ring {
-                    views.ring_kind(lane)?
-                } else {
-                    views.kind(lane)?
-                };
-                if actual != kind {
-                    return Err(LaneError::InvalidValue.into());
-                }
+            for (entry, (lane, row)) in entries.iter_mut().zip(fields) {
                 let value = if ring {
                     views.ring_lookup(lane, row)?
                 } else {
@@ -321,8 +317,35 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         let Some(entries) = entries else {
             return Ok(None);
         };
-        self.publish_fields(owner, fields.map(|(lane, _)| lane), entries)
-            .map(Some)
+        self.publish_fields(owner, lanes, entries).map(Some)
+    }
+
+    // Check every destination before selecting rows. The rooted owner holds
+    // the copied fields until publish_fields reserves their roots together.
+    fn read_fields<T: NativeData, R, const N: usize>(
+        &mut self,
+        owner: Owner<'_>,
+        lanes: [usize; N],
+        ring: bool,
+        read: impl FnOnce(LaneViews<'_>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        let mut kinds = [LaneKind::Unit; N];
+        for (kind, lane) in kinds.iter_mut().zip(lanes) {
+            *kind = self.lane_kind(owner, lane, ring)?;
+        }
+        self.read_lanes::<T, _>(owner, |_, views| {
+            for (lane, kind) in lanes.into_iter().zip(kinds) {
+                let actual = if ring {
+                    views.ring_kind(lane)?
+                } else {
+                    views.kind(lane)?
+                };
+                if actual != kind {
+                    return Err(LaneError::InvalidValue.into());
+                }
+            }
+            read(views)
+        })
     }
 
     fn publish_fields<const N: usize>(
@@ -571,42 +594,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         targets: &[(usize, usize)],
     ) -> Result<(), NativeFault> {
         let owner = self.owner::<T>(owner)?;
-        let mut capacities = Vec::new();
-        capacities
-            .try_reserve_exact(owner.storage.lanes.len())
-            .map_err(|_| GcError::AllocationFailure)?;
-        capacities.resize(owner.storage.lanes.len(), None);
-        for &(lane, capacity) in targets {
-            let index = self.lane_index(owner, lane)?;
-            if capacities[index].replace(capacity).is_some() {
-                return Err(wrong_lane());
-            }
-        }
-        let guard = self.scope.guard(owner.slot);
-        let tag = owner.storage.tag;
-        // SAFETY: the owner remains rooted in an active scope, including across GC.
-        let upcoming = unsafe {
-            self.execution
-                .heap
-                .lane_resize_bytes::<T>(owner.slot, tag, guard, &capacities)
-        }
-        .map_err(lane_fault)?;
-        // Exact backing bytes: zero means unchanged capacity or release only,
-        // not the unlimited-quota sentinel used by object allocation estimates.
-        if upcoming != 0 {
-            poll_allocation(self.execution, upcoming)?;
-        }
-        // SAFETY: the same rooted owner and guard are live. Staging cannot collect.
-        unsafe {
-            self.execution.heap.resize_lanes::<T>(
-                owner.slot,
-                tag,
-                guard,
-                &capacities,
-                self.execution.cancel,
-            )
-        }
-        .map_err(lane_fault)
+        let plan = self.resize_plan(owner, targets, &[])?;
+        self.run_resize::<T>(owner, &plan, None::<fn(RebuildLanes<'_>) -> _>)
     }
 
     /// Atomically replace the requested capacities, rebuild selected `u32`
@@ -627,18 +616,22 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         rebuild: impl FnOnce(&mut LaneRebuild<'_>) -> Result<(), NativeFault>,
     ) -> Result<(), NativeFault> {
         let owner = self.owner::<T>(owner)?;
-        let plan = self.rebuild_plan(owner, targets, rebuilt)?;
+        let plan = self.resize_plan(owner, targets, rebuilt)?;
         let inputs = self.check_row_inputs(owner, fields)?;
         self.edit_lanes::<T, _>(owner, |_, views| {
             views.check_row_after_resize(inputs, &plan)
         })?;
-        self.run_rebuild::<T>(owner, &plan, rebuild)?;
+        self.run_resize::<T>(
+            owner,
+            &plan,
+            Some(|lanes: RebuildLanes<'_>| rebuild(&mut LaneRebuild(lanes))),
+        )?;
         // Only capacities of row lanes could have changed; those were checked
         // against the plan. No reentry or root change can invalidate the inputs.
         self.edit_lanes::<T, _>(owner, |_, mut views| views.push_row(inputs))
     }
 
-    fn rebuild_plan(
+    fn resize_plan(
         &self,
         owner: Owner<'_>,
         targets: &[(usize, usize)],
@@ -668,13 +661,12 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         Ok(plan)
     }
 
-    fn run_rebuild<T: NativeData>(
+    fn run_resize<T: NativeData>(
         &mut self,
         owner: Owner<'_>,
-        plan: &[ResizeTarget],
-        rebuild: impl FnOnce(&mut LaneRebuild<'_>) -> Result<(), NativeFault>,
+        targets: &[ResizeTarget],
+        rebuild: Option<impl FnOnce(RebuildLanes<'_>) -> Result<(), NativeFault>>,
     ) -> Result<(), NativeFault> {
-        let targets = ResizeTargets::Rebuild(plan);
         let guard = self.scope.guard(owner.slot);
         let tag = owner.storage.tag;
         // SAFETY: the owner remains rooted and the estimate does not retain a loan.
@@ -684,7 +676,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .lane_target_bytes::<T>(owner.slot, tag, guard, targets)
         }
         .map_err(lane_fault)?;
-        // A zero-byte rebuild only edits or releases existing storage.
+        // Zero here is an exact byte count, unlike the object-allocation sentinel.
         if upcoming != 0 {
             poll_allocation(self.execution, upcoming)?;
         }
@@ -697,7 +689,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 guard,
                 targets,
                 self.execution.cancel,
-                |lanes| rebuild(&mut LaneRebuild(lanes)),
+                rebuild,
             )
         }
     }

@@ -217,7 +217,7 @@ pub(crate) struct HostAdapter {
 }
 
 impl HostAdapter {
-    pub(super) fn invoke(
+    pub(crate) fn invoke(
         &self,
         cx: NativeCtx<'_, '_>,
         next: [usize; 2],

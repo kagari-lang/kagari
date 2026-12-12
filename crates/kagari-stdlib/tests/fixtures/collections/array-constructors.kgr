@@ -61,6 +61,7 @@ pub fn routes() -> bool {
     words[1] = "replacement";
     val empty: Vec<String> = Vec::from([]);
     val units = Vec::from([(), ()]);
+    units[0] = units[1];
     numbers.len() == 3u64 && numbers[0] == 5 && numbers[1] == -3 && numbers[2] == 5 &&
         set.len() == 2u64 &&
         set.contains(5) &&

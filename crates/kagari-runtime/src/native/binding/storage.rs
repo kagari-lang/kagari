@@ -566,7 +566,8 @@ fn stable_identity(id: &DefinitionId) -> Result<(), DefinitionReferenceError> {
     Ok(())
 }
 
-fn scalar_kind(builtin: BuiltinType) -> Option<LaneKind> {
+#[inline]
+pub(crate) fn scalar_kind(builtin: BuiltinType) -> Option<LaneKind> {
     Some(match builtin {
         BuiltinType::Unit => LaneKind::Unit,
         BuiltinType::Bool => LaneKind::Bool,

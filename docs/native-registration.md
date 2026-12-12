@@ -37,6 +37,10 @@ The following sketch assumes the IDs come from the host's selected contracts.
 ```text
 package.bind_native(&gcd_id, integer::gcd)?;
 package.bind_native(&read_id, typed::<ReadPacket>())?;
+package.bind_native(&len_id, GenericAdapter::borrowed(&[CONTAINER], U64, ITEMS, |lane| {
+    let len = lane.len()?;
+    lane.scalar(len as u64)
+}))?;
 package.bind_native(&transfer_id, GenericAdapter::plain(
     &[CONTAINER, CONTAINER, BOOL],
     GenericResult::Option(ELEMENT),
@@ -48,6 +52,10 @@ Scalar functions support zero through four scalar arguments and a scalar,
 `Option<scalar>` or `Result<scalar, NativeFault>` result. Use `typed::<N>()`
 with `NativeFn` for exact codecs, managed references, concrete specializations
 and divergent results. See [typed Native functions](../crates/kagari/examples/typed_native.rs).
+Use `GenericAdapter::borrowed` for a non-reentrant operation on one
+initialized prefix of a receiver with unit metadata. Here `ITEMS` is
+a field index in that receiver's layout. The provider can return length
+without acquiring a temporary root, even for a prefix of references.
 Use `GenericAdapter::plain` for a scoped function pointer or
 `GenericAdapter::configured` to capture installation state.
 
@@ -154,12 +162,17 @@ both source preparation and portable linking.
   passes `GenericAdapter::plain` to the same method. Parameter indices
   name the original declaration's binders, including inside managed types,
   arrays, callbacks and optional results.
-- [Vec indexing](../crates/kagari-stdlib/src/collections/vec.rs) declares
-  `GenericAdapter::prefix_index(&[VEC, U64], ITEM, INDEX_ERROR)` and
-  `GenericAdapter::prefix_set(&[VEC, U64, ITEM], INDEX_ERROR)`. These
-  require unit metadata and one initialized prefix of exactly `ITEM`.
-  Replacement traps outside the live prefix and does not change length
-  or revision. Runtime chooses the scalar or scoped path at link.
+- [Vec indexing](../crates/kagari-stdlib/src/collections/vec.rs) uses
+  `GenericAdapter::borrowed(&[VEC, U64], ITEM, ITEMS, |lane| { ... })`.
+  The first parameter names the receiver. `ITEMS` is the zero-based
+  prefix field. Decode `lane.scalar_arg::<u64>(1)?`, convert to a host
+  index and translate `lane.lookup(index)?` returning `None` to the
+  collection's bounds fault. For set, `lane.replace_from(index, 2)?`
+  returns false outside the live prefix and leaves length and revision
+  unchanged. Return `lane.scalar(())` on success. Link chooses the
+  execution path, including scoped retention for reference elements.
+  The [external ordered tree](../crates/kagari-runtime/tests/compact_facade/generic_publication.rs)
+  projects its values field for length even though its layout has other fields.
 - [Hash probes](../crates/kagari-stdlib/src/collections/hash/table.rs) call
   `cx.scan_prefix` with a key lane and a closure. Use `ControlFlow::Break`
   to finish without a key or `Continue` to select a row and carry probe

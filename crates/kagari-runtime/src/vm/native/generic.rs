@@ -40,10 +40,10 @@ use crate::{
 };
 
 mod arrays;
+pub(crate) mod borrowed;
 mod builder;
 pub(crate) mod callbacks;
 pub(crate) mod cursor;
-mod indexed;
 pub(crate) mod lanes;
 pub(crate) mod nominal;
 mod scratch;
@@ -582,27 +582,19 @@ fn materialize_option(
     layout: NativeOptionLayout,
     payload: Option<Returned>,
 ) -> Result<GcSlot, Fault> {
-    let (tag, reference, scalar) = match (layout.payload_bank, payload) {
-        (_, None) => (layout.none, None, None),
-        (SlotBank::Scalar, Some(Returned::Unit)) => (layout.some, None, Some(0)),
-        (SlotBank::Scalar, Some(Returned::Scalar(bits))) => (layout.some, None, Some(bits)),
-        (SlotBank::Ref, Some(Returned::Ref(slot))) => {
-            execution.reject_host_storage(slice::from_ref(&slot))?;
-            (layout.some, Some(slot), None)
+    match (layout.payload_bank, payload) {
+        (_, None) => execution.alloc_native_option(layout.none, &[], &[]),
+        (SlotBank::Scalar, Some(Returned::Unit)) => {
+            execution.alloc_native_option(layout.some, &[], &[0])
         }
-        _ => return Err(type_mismatch().into()),
-    };
-    let next = execution
-        .heap
-        .upcoming_tail_bytes(reference.as_slice().len(), scalar.as_slice().len())?;
-    poll_allocation(execution, next)?;
-    // SAFETY: the payload's scoped root remains live throughout materialization,
-    // and allocation does not collect before the caller can publish the result.
-    Ok(unsafe {
-        execution
-            .heap
-            .alloc(tag, reference.as_slice(), scalar.as_slice())
-    }?)
+        (SlotBank::Scalar, Some(Returned::Scalar(bits))) => {
+            execution.alloc_native_option(layout.some, &[], &[bits])
+        }
+        (SlotBank::Ref, Some(Returned::Ref(slot))) => {
+            execution.alloc_native_option(layout.some, &[slot], &[])
+        }
+        _ => Err(type_mismatch().into()),
+    }
 }
 
 fn capture(
