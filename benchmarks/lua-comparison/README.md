@@ -368,11 +368,20 @@ medians, not the paired micro estimator above.
 
 ```text
 # Before the runtime change (one process; saves executable + original.json):
-uv run python scripts/benchmark_lua.py --freeze-baseline target/perf/before
-# After the change (seven pairs by default; discovers before.original.json):
-uv run python scripts/benchmark_lua.py --baseline-executable target/perf/before
+uv run python scripts/benchmark_lua.py --freeze-baseline target/release/kagari-lua-reference
+# After the change (seven pairs by default; discovers the matching .original.json):
+uv run python scripts/benchmark_lua.py --baseline-executable target/release/kagari-lua-reference
 uv run python scripts/check_benchmark.py <paired-results.json>
 ```
+
+Use paths of equal byte length in the same directory for both images.
+The example matches the name length of `kagari-lua-benchmark` on macOS.
+On Windows include the matching `.exe` suffix. On Apple M1 Max, even
+byte-identical copies at different path lengths produced an apparent
+22% entry regression. The [matched A/A control](../../docs/interpreter-performance-plan.md#entry-timing-control-for-p1-and-later-comparisons)
+brought the paired median back to 1.000. If launcher conditions change,
+check identical executables before interpreting a short workload.
+Keep the ordinary limits and retain failed observations.
 
 Use `--source-forms`, `--cost-breakdown`, or `--execution-controls` on both
 steps for those suites. Strict pairing requires the same harness inputs;

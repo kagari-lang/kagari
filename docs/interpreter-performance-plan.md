@@ -2393,6 +2393,85 @@ retained-memory acceptance or correctness signoff for these discarded
 probes. Consider the dense approach again only with an independently
 justified change in frame admission or transfer ownership.
 
+#### P2 — Arguments and frame admission
+
+First target the five-scalar direct call. Inspect the stripped micro
+artifact with the matching Release `kg inspect`. Five LoadImmI followed
+by five MoveToOutScalar execute 250,015 moves over 50,003 iterations,
+700,050 events in total. These values have one use, no intervening call
+and no lexical transition. Use the existing typed constant pool as
+the source of exact type evidence for an outgoing write. An integer
+immediate alone gets its type from a local and cannot provide this
+evidence. Follow the Lua window comparison above while preserving the
+independent Kagari window proof. Limit placement to a contiguous suffix
+of private scalar literals in direct-call order. Keep the original
+literal positions, earlier argument snapshots and all call boundaries.
+No changes to Native calls, reference staging or the frame layout.
+
+Compare against the unchanged P0 image. Require at least 10% lower paired
+median on call_multi_arg_scalar, five faster pairs, fewer dispatches,
+no extra frame slots or new retained tables. Allow up to 5% growth in
+the stripped target artifact for pool entries. Require the 1.05 guards
+on all four suites and original aggregate setup. Stop after a failing
+suite. Validate outgoing type and slot rejection, actual scalar and
+managed compiled staging, and the interpreter. Separately evaluate
+entry and frame admission after this trial.
+
+#### Entry timing control for P1 and later comparisons
+
+The first P2 argument trial also failed only entry in the original suite,
+1.214 [0.735, 1.240]. The entry body returns `40 + 2` and has no call
+arguments. Repeating the original seven-pair protocol with the identical
+P0 executable at both paths reproduced the failure. A short baseline
+path (`target/parity/p0`) and a copy with the Release runner's absolute
+path length gave 1.222 [0.736, 1.265]. All four forward pairs lost and
+all three reversed pairs won. P0 against itself cannot demonstrate an
+implementation regression. The mechanism below the launch path (e.g.
+alignment) remains unproven.
+
+Use a second A/A control with byte-identical copies in the same directory,
+two-byte names for both, and require every original guard including entry
+and setup to pass before any corrected comparison. If it passes, use
+that convention for every subsequent comparison, including the final
+integrated run. Re-evaluate the final cursor model after argument placement.
+Record all failures above. Keep the exact same workload, route ordering,
+three warmups, eleven samples, seven alternating pairs and 1.05 limits.
+Do not pool the confounded pairs into the matched series or select the
+better timing. A failed matched comparison remains a failure.
+
+Matched A/A passed. Entry was 1.000 [0.973, 1.037], all seven original
+ratios were between 0.998 and 1.003 and setup was 0.996 [0.989, 1.005].
+For reproduction, freeze the baseline at a two-byte name next to the
+copied candidate, verify each SHA-256 and supply the latter as the driver
+build result. Use the unmodified repository run_suite, report validation
+and benchmark_results.compare. Release builds remain separate from timing.
+
+**Argument placement withheld on P0.** The matched-path trial used the
+same candidate SHA-256 prefix `26e923dfe5` as the initial trial, a
+cached 21.6 s Release build. Entry passed at 1.001 [0.994, 1.041] and
+original setup at 1.002 [0.994, 1.009]. All original and forms gates
+passed. Stop at cost_array_write_read 1.057 [1.038, 1.065], slower
+in every pair. Its identical 60,011 events by opcode include no
+outgoing scalar writes. No causal attribution to the new window
+selection is possible from those counts. Dispatch layout and data
+access remain possible contributors.
+
+On the exact same images, outside acceptance timing, the five-scalar
+case dropped from 700,050 events to 450,035 with 5 instead of 10 scalar
+locals and the same five outgoing slots. The stripped artifact decreased
+from 862,741 to 862,065 bytes. A single 10 s
+`--interpreter-only --micro-ops --profile=call_multi_arg_scalar` window
+per image saw 3,845 then 5,269 completed runs. This motivates revisiting
+placement after a change to the execution model. It supplies no paired
+micro acceptance or release speed claim.
+
+The discarded trial used LoadConst for scalar window destinations,
+requiring canonical scalar type, bounds and the same path-sensitive proof
+as MoveToOutScalar. It retained literal origins and handled both compiled
+staging modes. Focused bytecode and compiler tests (7), compact JIT (3),
+structure, fmt, workspace Clippy and diff checks passed. No code or wire
+contract change retained. CI was not run.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
