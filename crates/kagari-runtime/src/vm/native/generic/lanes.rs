@@ -731,7 +731,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
                 .enter_lane_guard::<T>(owner.slot, owner.storage.tag, mode)
         }
         .map_err(lane_fault)?;
-        let scope = Scope::new(Some(&self.scope), Some((owner.slot, &guard)))?;
+        let mut identity = 0;
+        let scope = Scope::new(&mut identity, Some(&self.scope), Some((owner.slot, &guard)));
         Self::run_temp_scope(
             self.execution,
             self.prepared,

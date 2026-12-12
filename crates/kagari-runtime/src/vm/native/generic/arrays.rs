@@ -19,7 +19,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         // SAFETY: the array's scoped root is live and its linked type gives the
         // element bank. This shared borrow cannot collect or reenter the VM.
         Ok(unsafe {
-            match element.bank {
+            match element.bank() {
                 SlotBank::Ref => heap.refs(slot)?.len(),
                 SlotBank::Scalar => heap.scalars(slot)?.len(),
             }
@@ -36,7 +36,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         index: usize,
     ) -> Result<GenericValue<'scope>, NativeFault> {
         let (slot, element) = self.array(array)?;
-        let bank = element.bank;
+        let bank = element.bank();
         // SAFETY: the array is rooted and the bank comes from its exact linked
         // element type. Only a copy of one element survives the heap borrow.
         let value = unsafe { read_tail_element(self.execution.heap, slot, bank, index) }?

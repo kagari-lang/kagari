@@ -1833,7 +1833,8 @@ added 36.61 ns and the safe mlua read added 68.95 ns.
 The C API checks a Lua userdata metatable. Kagari has already admitted
 a typed receiver. This test establishes the cost of those specific paths.
 It measures neither mutable throughput nor a Map speedup. Map uses
-generic storage.
+generic storage. See the [generic follow-up](#generic-native-argument-and-result-preparation)
+for the separate Map comparison.
 
 **Validation.** With cancellation enabled, 19 Runtime unit and three
 integration cases covered linker admission, shared and mutable loans,
@@ -1846,6 +1847,106 @@ Miri covered the pointer operations, not the full interpreter. Structure,
 formatting, workspace all-target Clippy with warnings denied, local
 document links and diff checks passed. The full workspace tests and
 exhaustive matrices remain CI work.
+
+#### Generic Native argument and result preparation
+
+**Ownership.** The [linker](../crates/kagari-runtime/src/native/binding/storage.rs)
+already classifies each type when interning its token. Preserve that
+kind instead of discarding it and inferring the scalar domain from
+`Ty` during each admission, capture and return. The
+[prepared value](../crates/kagari-runtime/src/native/generic.rs) derives
+its bank from the kind. Nominal fields no longer carry another bank
+and the borrowed adapter no longer reclassifies scalar types.
+Keep the exact token, callback signature and linked aggregate layout.
+The provider still selects the output dynamically. Check the scope,
+token and live carrier and apply the linked direct, optional or paired
+return shape before publication. The VM must still
+validate every input word, including unused ones. For example, a Unit
+input must be zero in the bank and becomes a Unit carrier, never an
+arbitrary numeric zero.
+
+Wasmtime 36.0.2 [typed calls](https://github.com/bytecodealliance/wasmtime/blob/v36.0.2/crates/wasmtime/src/runtime/func/typed.rs)
+separate signature evidence from live argument marshalling. Kagari's
+generic callback can request a different scalar or return a different
+token at run time, so signature evidence alone cannot authorize those
+operations. Rust's [scoped threads](https://doc.rust-lang.org/stable/src/std/thread/scoped.rs.html#16-33)
+use lifetime invariance to prevent shortening a scope. Here an
+[invocation and its children](architecture/runtime.md#open-generic-native-storage)
+also need a dynamic membership test for foreign, simultaneously live
+values. Use the address of an exclusively supplied, borrowed byte per
+scope and keep the invariant brand. Comparing references takes no
+global atomic update. No identity survives the byte's lifetime and
+promotion rebrands a checked value after protecting its reference.
+This requires neither a new public entry point nor unsafe code.
+
+**Measurement.** Repeat the [Native controls](#native-calls-without-container-work)
+and the [Map inputs](#matched-inputs-and-timings) at stride 17 with
+the same warm Release libraries rebuilt per change, Rust/Cargo 1.100.0
+MSVC on Windows 11 Pro 26300, i9-12900K, default build parallelism,
+one timing thread on CPU 2, interpreter only, automatic cancellation
+off. Compare the scoped exact loan baseline, prepared kinds only and
+the final implementation with local identities. Run all six process
+orders twice, alternating workload order.
+For Map use 1,000 entries, nine blocks alternating Kagari and Lua and
+rotating cases, three warmups and eleven checked calls per case.
+Preparation and verification are outside the clock. Report successive
+medians over invocations, blocks and processes. The last column is the
+median paired time reduction from baseline.
+
+| Case | Baseline | Kinds only | Kinds and local scopes | Reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Generic identity increment, ns | 25.71 | 23.38 | 21.16 | 17.3% |
+| Generic add increment, ns | 28.79 | 24.57 | 22.92 | 20.5% |
+| Generic field read increment, ns | 38.26 | 37.24 | 33.72 | 11.9% |
+| Map full, µs | 858.85 | 813.45 | 817.25 | 4.9% |
+| Map get and sum, µs | 193.60 | 176.30 | 181.85 | 6.1% |
+| Map contains hit, µs | 143.75 | 133.55 | 138.10 | 3.8% |
+| Map contains miss, µs | 124.90 | 118.10 | 120.35 | 3.6% |
+| Map fresh fill, µs | 274.25 | 261.90 | 263.20 | 4.2% |
+| Map overwrite, µs | 179.55 | 168.65 | 172.10 | 4.2% |
+| Lua table full, µs | 63.05 | 69.55 | 68.30 | −8.2% |
+
+The three full Native loops went from 42.76, 49.01 and 55.39 ns to
+38.23, 42.90 and 50.75 ns per operation. The final Map workload beat
+baseline in all 12 pairs, but kinds alone were slightly faster for Map.
+Keep local identities for the generic call improvements and removal
+of global coordination. Do not attribute an independent Map gain to
+that step. The unchanged Lua control also moved across executable
+layouts. The measurements cannot establish causality for small changes
+or predict multithread scaling.
+
+A separate 12-round control combined the direct and optional return
+branches. The PE unwind range for `GenericCtx::materialize` grew from
+1,095 to 2,294 bytes. The generic field read increment was 37.91 ns,
+compared with 36.94 ns for kinds alone in that run. Drop the rewrite.
+The rebuilt Native and Map drivers had byte-identical code sections
+to the final column's measured executables.
+
+**Evidence.** Inspect the Release MSVC linker map and `llvm-objdump -d`
+for `Execution::call_linked_native` and `validate_arguments`. The baseline
+performs a locked compare-exchange against `Scope::new::NEXT`. The final
+binary has no such counter and admission loads the prepared kind directly.
+A separate counting build still records 20,000 body entries and zero
+Rust heap allocations for each generic microbenchmark.
+
+**Local validation.** Strengthen the malformed outgoing Bool test with
+a Unit argument. Reject a nonzero word and check the zero word returns
+Unit before testing the unused Bool. Preserve the foreign-scope rejection
+with a second live identity. With cancellation enabled, 21 Runtime unit,
+two integration and 16 Std tests passed, covering scoped GC, reentry,
+publication, Host retention, Map, Vec and JSON. The temporary-scope
+compile-fail example and seven strict-provenance Miri cases on
+`x86_64-unknown-linux-gnu` passed. After discarding the return rewrite,
+16 affected Runtime and 16 Std cases passed again. Three targeted Miri
+cases covered pair publication, scalar admission and a ring removal
+followed by failed Option allocation. Structure, formatting, workspace
+all-target Clippy with warnings denied, local links and diff checks
+passed. Full workspace tests and exhaustive matrices remain CI work.
+
+The remaining Map comparison still mixes script protocol callbacks,
+storage, result construction and VM work. Evaluate built-in collection
+operations separately with those guarantees explicit. No new bytecode
+or Std-specific dispatch was introduced.
 
 ## 4. Local Quality Gate (Every Phase)
 

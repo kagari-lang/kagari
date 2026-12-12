@@ -61,7 +61,7 @@ fn prepare_owner(
                 associated_types: Default::default(),
             }),
             token: 0,
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
         }),
         callbacks: Box::new([]),
         closures: Default::default(),
@@ -87,12 +87,13 @@ fn structural_edits_commit_once_and_remove_into_a_live_scope() {
     );
     vm.with_execution([0, 0], &cancel, |execution| {
         execution.with_temp_roots(|execution| {
+            let mut identity = 0;
             let mut cx = GenericCtx {
                 execution,
                 prepared: &prepared,
                 selected: &[],
                 bases: [0, 0],
-                scope: Scope::new(None, None).unwrap(),
+                scope: Scope::new(&mut identity, None, None),
                 cursor: None,
             };
             let owner = cx.alloc(())?;
@@ -178,12 +179,13 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
     vm.with_execution([0, 0], &cancel, |execution| {
         execution
             .with_temp_roots(|execution| {
+                let mut identity = 0;
                 let mut cx = GenericCtx {
                     execution,
                     prepared: &prepared,
                     selected: &[],
                     bases: [0, 0],
-                    scope: Scope::new(None, None).unwrap(),
+                    scope: Scope::new(&mut identity, None, None),
                     cursor: None,
                 };
                 let owner = cx.alloc(())?;
@@ -280,8 +282,6 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                             Err(NativeFault::Failed(_))
                         ));
                         assert_eq!(lanes.scalar::<u32>(rebuilt, last)?, 7);
-                        Ok(ControlFlow::<(), _>::Continue((0, last)))
-                    })?;
                         // The rejected index has no reference row. Only the
                         // accepted candidate may project a reference.
                         let result = lanes.select_fields(
@@ -309,6 +309,8 @@ fn rebuild_checks_owner_and_row_before_polling_and_commits_after_collection() {
                             ),
                             Err(NativeFault::Heap(GcError::InvalidIndex))
                         ));
+                        Ok(ControlFlow::<(), _>::Continue((0, last)))
+                    })?;
                     let ControlFlow::Continue((value, last)) = scan else {
                         panic!("expected a selected reference")
                     };
@@ -374,12 +376,13 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
     let owner = vm.with_execution([0, 0], &cancel, |execution| {
         execution
             .with_temp_roots(|execution| {
+                let mut identity = 0;
                 let mut cx = GenericCtx {
                     execution,
                     prepared: &constructor,
                     selected: &[],
                     bases: [0, 0],
-                    scope: Scope::new(None, None).unwrap(),
+                    scope: Scope::new(&mut identity, None, None),
                     cursor: None,
                 };
                 let owner = cx.alloc(())?;
@@ -420,17 +423,17 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
         result: PreparedGenericResult::Single(PreparedValue {
             ty: result,
             token: 1,
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
         }),
         callbacks: Box::new([]),
         closures: Default::default(),
         arrays: Default::default(),
     });
     let linked = PreparedNativeCall {
+        payload_tags: Box::default(),
         invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
         selected: Box::new([]),
         signature,
-        payload_tags: Box::default(),
         argument_counts: [1, 0],
         result: PreparedNativeResult::Ref {
             encoding: PreparedRefResult::Option(NativeOptionLayout {

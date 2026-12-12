@@ -5,29 +5,25 @@ use std::{
     cell::{Cell, RefCell},
     iter::successors,
     marker::PhantomData,
-    slice,
-    sync::atomic::{AtomicU64, Ordering},
+    ptr, slice,
 };
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::scalar::BuiltinType;
 
 use crate::{
     code::aggregate::NativeOptionLayout,
     heap::{
         GcError, GcSlot,
-        storage::native::lanes::{LaneError, LaneGuard, LaneValue},
+        storage::native::lanes::{LaneError, LaneGuard, LaneKind, LaneValue},
         string_scratch::StringScratch,
     },
     native::{
         binding::{
             NativeFault, PreparedCallback, PreparedNativeCall, PreparedNativeResult,
             PreparedRefResult,
-            storage::{NativeStorageFault, PreparedStorage},
+            storage::{NativeStorageFault, PreparedStorage, scalar_kind},
         },
         generic::{
             PreparedGenericCall, PreparedGenericResult, PreparedPair, PreparedParameter,
@@ -36,7 +32,7 @@ use crate::{
         payload::NativeData,
     },
     scalar::Scalar,
-    vm::{Execution, Fault, Returned, call::CallHandoff, poll_heap, valid_scalar},
+    vm::{Execution, Fault, Returned, call::CallHandoff, poll_heap},
 };
 
 mod arrays;
@@ -59,7 +55,7 @@ type Brand<'scope> = PhantomData<fn(&'scope ()) -> &'scope ()>;
 #[derive(Clone, Copy)]
 pub struct GenericValue<'scope> {
     data: ValueData,
-    scope: u64,
+    scope: &'scope u8,
     brand: Brand<'scope>,
 }
 
@@ -91,7 +87,9 @@ pub struct GenericCtx<'scope, 'vm> {
 }
 
 struct Scope<'scope> {
-    id: u64,
+    // Each live scope exclusively supplies a distinct byte. A branded value
+    // borrows its identity, so the byte cannot be reused while comparable.
+    id: &'scope u8,
     parent: Option<&'scope Scope<'scope>>,
     guard: Option<(GcSlot, &'scope LaneGuard)>,
     indices: Option<&'scope [Cell<usize>]>,
@@ -100,24 +98,21 @@ struct Scope<'scope> {
 
 impl<'scope> Scope<'scope> {
     fn new(
+        id: &'scope mut u8,
         parent: Option<&'scope Self>,
         guard: Option<(GcSlot, &'scope LaneGuard)>,
-    ) -> Result<Self, NativeFault> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| NativeFault::Failed("generic Native scope identities exhausted"))?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             id,
             parent,
             guard,
             indices: None,
             string: None,
-        })
+        }
     }
 
-    fn active(&self, id: u64) -> bool {
-        self.ancestors().any(|scope| scope.id == id)
+    fn active(&self, id: &u8) -> bool {
+        self.ancestors().any(|scope| ptr::eq(scope.id, id))
     }
 
     fn guard(&self, owner: GcSlot) -> Option<&LaneGuard> {
@@ -151,17 +146,15 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         let expected = &param.value;
         // Entry has already validated every argument. A retained reference must
         // still be protected before outgoing slots are cleared.
-        let carrier = match expected.bank {
-            SlotBank::Ref => {
+        let carrier = match expected.kind {
+            LaneKind::Ref => {
                 let slot = self.execution.scratch.refs[self.bases[0] + param.offset];
                 let mut root = PendingRoot::new(self.execution, true)?;
                 root.set(slot);
                 LaneValue::Ref(root.keep())
             }
-            SlotBank::Scalar if is_unit(&expected.ty) => LaneValue::Unit,
-            SlotBank::Scalar => {
-                LaneValue::Scalar(self.execution.scratch.scalars[self.bases[1] + param.offset])
-            }
+            LaneKind::Unit => LaneValue::Unit,
+            _ => LaneValue::Scalar(self.execution.scratch.scalars[self.bases[1] + param.offset]),
         };
         Ok(self.mint(ValueData {
             carrier,
@@ -181,7 +174,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     pub fn scalar_arg<T: Scalar>(&self, index: usize) -> Result<T, NativeFault> {
         self.execution.check_reentry_failure()?;
         let param = self.parameter(index)?;
-        if !matches!(param.value.ty.kind(), TyKind::Builtin(builtin) if *builtin == T::TYPE) {
+        if Some(param.value.kind) != scalar_kind(T::TYPE) {
             return Err(type_mismatch());
         }
         T::decode(self.execution.scratch.scalars[self.bases[1] + param.offset])
@@ -248,7 +241,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         &mut self,
         run: impl for<'inner> FnOnce(&mut GenericCtx<'inner, 'vm>) -> Result<R, NativeFault>,
     ) -> Result<R, NativeFault> {
-        let scope = Scope::new(Some(&self.scope), None)?;
+        let mut identity = 0;
+        let scope = Scope::new(&mut identity, Some(&self.scope), None);
         Self::run_temp_scope(
             self.execution,
             self.prepared,
@@ -287,7 +281,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             &mut GenericCtx<'inner, 'vm>,
         ) -> Result<Option<GenericValue<'inner>>, NativeFault>,
     ) -> Result<Option<GenericValue<'scope>>, NativeFault> {
-        let scope = Scope::new(Some(&self.scope), None)?;
+        let mut identity = 0;
+        let scope = Scope::new(&mut identity, Some(&self.scope), None);
         let (prepared, selected, bases) = (self.prepared, self.selected, self.bases);
         let mut root = PendingRoot::new(self.execution, true)?;
         let dst = root.index.expect("parent transfer slot reserved");
@@ -391,13 +386,9 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<LaneValue, NativeFault> {
         let carrier = self.checked(value, expected.token)?;
         match carrier {
-            LaneValue::Unit if is_unit(&expected.ty) => Ok(carrier),
-            LaneValue::Scalar(bits)
-                if !is_unit(&expected.ty) && valid_scalar(&expected.ty, bits) =>
-            {
-                Ok(carrier)
-            }
-            LaneValue::Ref(index) if expected.bank == SlotBank::Ref => {
+            LaneValue::Unit if expected.kind == LaneKind::Unit => Ok(carrier),
+            LaneValue::Scalar(bits) if expected.kind.valid_scalar(bits) => Ok(carrier),
+            LaneValue::Ref(index) if expected.kind == LaneKind::Ref => {
                 if self.execution.heap.scoped_slot(index).is_null() {
                     return Err(GcError::InvalidSlot.into());
                 }
@@ -523,17 +514,14 @@ impl Execution<'_> {
         handoff: Option<CallHandoff>,
         publish: impl FnOnce(&mut Self, Returned) -> Result<R, Fault>,
     ) -> Result<R, Fault> {
-        let scope = match validate_arguments(self, &prepared.params, bases)
-            .and_then(|()| Scope::new(None, None))
-        {
-            Ok(scope) => scope,
-            Err(error) => {
-                if let Some(handoff) = handoff {
-                    handoff.restore(self.scratch);
-                }
-                return Err(error.into_fault());
+        if let Err(error) = validate_arguments(self, &prepared.params, bases) {
+            if let Some(handoff) = handoff {
+                handoff.restore(self.scratch);
             }
-        };
+            return Err(error.into_fault());
+        }
+        let mut identity = 0;
+        let scope = Scope::new(&mut identity, None, None);
         let mut progress = None;
         let mut cx = GenericCtx {
             cursor: Some(&mut progress),
@@ -561,14 +549,19 @@ fn validate_arguments(
     [r, s]: [usize; 2],
 ) -> Result<(), NativeFault> {
     for param in params {
-        match param.value.bank {
-            SlotBank::Ref => {
+        match param.value.kind {
+            LaneKind::Ref => {
                 if execution.scratch.refs[r + param.offset].is_null() {
                     return Err(GcError::InvalidSlot.into());
                 }
             }
-            SlotBank::Scalar => {
-                if !valid_scalar(&param.value.ty, execution.scratch.scalars[s + param.offset]) {
+            kind => {
+                let bits = execution.scratch.scalars[s + param.offset];
+                let valid = match kind {
+                    LaneKind::Unit => bits == 0,
+                    _ => kind.valid_scalar(bits),
+                };
+                if !valid {
                     return Err(NativeFault::InvalidScalar);
                 }
             }
@@ -603,11 +596,9 @@ fn capture(
     returned: Returned,
 ) -> Result<ValueData, NativeFault> {
     let carrier = match returned {
-        Returned::Unit | Returned::Scalar(0) if is_unit(&expected.ty) => LaneValue::Unit,
-        Returned::Scalar(bits) if !is_unit(&expected.ty) && valid_scalar(&expected.ty, bits) => {
-            LaneValue::Scalar(bits)
-        }
-        Returned::Ref(slot) if expected.bank == SlotBank::Ref && !slot.is_null() => {
+        Returned::Unit | Returned::Scalar(0) if expected.kind == LaneKind::Unit => LaneValue::Unit,
+        Returned::Scalar(bits) if expected.kind.valid_scalar(bits) => LaneValue::Scalar(bits),
+        Returned::Ref(slot) if expected.kind == LaneKind::Ref && !slot.is_null() => {
             root.set(slot);
             LaneValue::Ref(root.keep())
         }
@@ -618,10 +609,6 @@ fn capture(
         carrier,
         token: expected.token,
     })
-}
-
-fn is_unit(ty: &Ty) -> bool {
-    matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit))
 }
 
 fn check_payload<T: NativeData>(storage: &PreparedStorage) -> Result<(), NativeFault> {

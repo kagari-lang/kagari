@@ -40,7 +40,8 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
     ) -> Result<GenericValue<'scope>, NativeFault> {
         self.execution.check_reentry_failure()?;
         let token = self.string_token()?;
-        let mut scope = Scope::new(Some(&self.scope), None)?;
+        let mut identity = 0;
+        let mut scope = Scope::new(&mut identity, Some(&self.scope), None);
         let mut builder = BuilderScope {
             execution: self.execution,
             scratch: RefCell::default(),

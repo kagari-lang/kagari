@@ -3,15 +3,13 @@
 
 use std::ops::ControlFlow;
 
-use kagari_types::ty::TyKind;
-
 use crate::{
     heap::{
         GcError,
         storage::native::lanes::{LaneEntry, LaneValue, LaneViews},
     },
     native::{
-        binding::{NativeFault, PreparedCallback},
+        binding::{NativeFault, PreparedCallback, storage::scalar_kind},
         payload::NativeData,
     },
     scalar::Scalar,
@@ -103,7 +101,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
         let [left, right] = &*binary.params else {
             return None;
         };
-        if !matches!(unary.result.ty.kind(), TyKind::Builtin(b) if *b == S::TYPE)
+        if Some(unary.result.kind) != scalar_kind(S::TYPE)
             || !predicate.is_predicate()
             || input.token != left.token
             || right.token != *owner.storage.tokens.get(lane)?

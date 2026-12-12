@@ -55,7 +55,7 @@ use crate::{
     native::{
         binding::{
             NativeBindings, NativeFault, NativeInvoker, PreparedCallback, PreparedNativeCall,
-            PreparedNativeResult, PreparedRefResult,
+            PreparedNativeResult, PreparedRefResult, storage::scalar_kind,
         },
         generic::{
             GenericAdapter, GenericParam, GenericResult, Invoke, PreparedCallbackSignature,
@@ -96,7 +96,7 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
             associated_types: Default::default(),
         }),
         token: 0,
-        bank: SlotBank::Ref,
+        kind: LaneKind::Ref,
     };
     let prepared = PreparedGenericCall {
         nominals: Default::default(),
@@ -110,13 +110,14 @@ fn child_scopes_recycle_roots_and_promotion_preserves_the_owner_credential() {
     vm.with_execution([0, 0], &cancel, |execution| {
         let base = execution.heap.scoped_base();
         execution.with_temp_roots(|execution| {
+            let mut identity = 0;
             let mut cx = GenericCtx {
                 cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[],
                 bases: [0, 0],
-                scope: Scope::new(None, None).unwrap(),
+                scope: Scope::new(&mut identity, None, None),
             };
             let owner = cx
                 .with_temp_value(|inner| inner.alloc(42_u32).map(Some))
@@ -181,7 +182,7 @@ fn generic_array_reads_check_bounds_and_domains_and_root_replaced_elements() {
     let bool_array = PreparedValue {
         ty: Ty::array(Box::new(boolean.ty.clone())),
         token: 1,
-        bank: SlotBank::Ref,
+        kind: LaneKind::Ref,
     };
     let prepared = PreparedGenericCall {
         nominals: Default::default(),
@@ -194,13 +195,14 @@ fn generic_array_reads_check_bounds_and_domains_and_root_replaced_elements() {
     };
     vm.with_execution([0, 0], &cancel, |execution| {
         execution.with_temp_roots(|execution| {
+            let mut identity = 0;
             let mut cx = GenericCtx {
                 cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[],
                 bases: [0, 0],
-                scope: Scope::new(None, None)?,
+                scope: Scope::new(&mut identity, None, None),
             };
             let mut root = PendingRoot::new(cx.execution, true)?;
             // SAFETY: allocation cannot collect; the new outer array traces the
@@ -298,7 +300,7 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
         result: PreparedValue {
             ty: array.clone(),
             token: 1,
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
         },
     };
     let prepared = PreparedGenericCall {
@@ -313,13 +315,14 @@ fn reference_callbacks_survive_collection_without_leasing_external_roots() {
     vm.with_execution([0, 0], &cancel, |execution| {
         let base = execution.heap.scoped_base();
         execution.with_temp_roots(|execution| {
+            let mut identity = 0;
             let mut cx = GenericCtx {
                 cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[PreparedCallback::Script(target)],
                 bases: [0, 0],
-                scope: Scope::new(None, None).unwrap(),
+                scope: Scope::new(&mut identity, None, None),
             };
             let input = cx.mint(ValueData { token: 3, carrier: LaneValue::Scalar(3) });
             let first = cx
@@ -430,10 +433,11 @@ fn index_scratch_checks_budget_and_refunds_errors_and_unwind() {
         arrays: Default::default(),
     };
     vm.with_execution([0, 0], &cancel, |execution| {
+        let mut identity = 0;
         let mut cx = GenericCtx {
                 cursor: None,
             execution, prepared: &prepared, selected: &[], bases: [0, 0],
-            scope: Scope::new(None, None).unwrap(),
+            scope: Scope::new(&mut identity, None, None),
         };
         let error = cx.with_index_scratch::<()>(usize::MAX, |_| panic!("overflow must not run"));
         assert!(matches!(error, Err(NativeFault::Heap(GcError::LayoutOverflow))));
@@ -582,13 +586,14 @@ fn string_builder_keeps_loans_rooted_across_growth_and_refunds_unwind() {
     vm.with_execution([0, 0], &cancel, |execution| {
         execution.with_temp_roots(|execution| {
             let base = execution.heap.scoped_base();
+            let mut identity = 0;
             let mut cx = GenericCtx {
                 cursor: None,
                 execution,
                 prepared: &prepared,
                 selected: &[],
                 bases: [0, 0],
-                scope: Scope::new(None, None).unwrap(),
+                scope: Scope::new(&mut identity, None, None),
             };
             let result = cx
                 .with_string_builder(|builder| {
@@ -692,7 +697,7 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
         PreparedValue {
             ty: Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
             token: 2,
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
         },
     );
     for (pressure, interrupt) in [(false, false), (true, false), (true, true)] {
@@ -719,13 +724,15 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
         vm.with_execution([0, 0], &cancel, |execution| {
             let base = execution.heap.scoped_base();
             execution.with_temp_roots(|execution| {
+                let mut identity = 0;
+                let mut other = 0;
                 let mut cx = GenericCtx {
                     cursor: None,
                     execution,
                     prepared: &prepared,
                     selected: &[],
                     bases: [0, 0],
-                    scope: Scope::new(None, None).unwrap(),
+                    scope: Scope::new(&mut identity, None, None),
                 };
                 let mut root = PendingRoot::new(cx.execution, true).unwrap();
                 let field = root.execution.heap.alloc_leaf(0, &[42]).unwrap();
@@ -759,7 +766,7 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
                         Err(Fault::Native(NativeFault::InvalidScalar))
                     ));
                     let mut foreign = reference;
-                    foreign.scope = Scope::new(None, None).unwrap().id;
+                    foreign.scope = Scope::new(&mut other, None, None).id;
                     assert!(matches!(
                         cx.materialize(
                             PAIR_RESULT,
@@ -883,7 +890,7 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
             value: PreparedValue {
                 ty: owner_type.clone(),
                 token: 0,
-                bank: SlotBank::Ref,
+                kind: LaneKind::Ref,
             },
         }]),
         result: PreparedGenericResult::Single(payload),
@@ -892,6 +899,7 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
         arrays: Default::default(),
     });
     let linked = PreparedNativeCall {
+        payload_tags: Box::default(),
         invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
         selected: Box::new([]),
         signature: Signature {
@@ -899,7 +907,6 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
             result: option_ty,
         },
         argument_counts: [1, 0],
-        payload_tags: Box::default(),
         result: PreparedNativeResult::Ref {
             encoding: PreparedRefResult::Option(NativeOptionLayout {
                 some: 0,
@@ -958,31 +965,40 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
     let mut vm = Vm::dedicated(staged.image, Limits::default());
     let prepared = Arc::new(PreparedGenericCall {
         nominals: Default::default(),
-        invoke: Invoke::Plain(uninvoked),
-        params: Box::new([PreparedParameter {
-            offset: 0,
-            value: builtin(BuiltinType::Bool, 0),
-        }]),
+        invoke: Invoke::Plain(|cx| Ok(GenericOutput::Value(cx.arg(1)?))),
+        params: Box::new([
+            PreparedParameter {
+                offset: 0,
+                value: builtin(BuiltinType::Bool, 0),
+            },
+            PreparedParameter {
+                offset: 1,
+                value: builtin(BuiltinType::Unit, 1),
+            },
+        ]),
         result: PreparedGenericResult::Single(builtin(BuiltinType::Unit, 1)),
         callbacks: Box::new([]),
         closures: Default::default(),
         arrays: Default::default(),
     });
     let linked = PreparedNativeCall {
+        payload_tags: Box::default(),
         invoker: NativeInvoker::Generic(Arc::clone(&prepared)),
         selected: Box::new([]),
         signature: Signature {
-            params: vec![prepared.params[0].value.ty.clone()],
+            params: vec![
+                Ty::builtin(BuiltinType::Bool),
+                Ty::builtin(BuiltinType::Unit),
+            ],
             result: prepared.result.single().unwrap().ty.clone(),
         },
-        argument_counts: [0, 1],
+        argument_counts: [0, 2],
         result: PreparedNativeResult::Unit,
     };
     let owner = vm
         .heap
         .alloc_lane_native(1, (), &[LaneLayout::Prefix(LaneKind::U32)])
         .unwrap();
-        payload_tags: Box::default(),
     let borrow = PreparedBorrow {
         projection: Projection {
             lane: 0,
@@ -996,15 +1012,25 @@ fn generic_admission_rejects_a_noncanonical_scalar_in_the_outgoing_bank() {
         tag: 1,
         kind: LaneKind::U32,
     };
-    vm.with_execution([1, 1], &cancel, |execution| {
-        // Bypass ordinary entry ingress to model a malformed staged Bool. The
-        // provider never reads this argument and must not run in the first place.
-        execution.scratch.scalars.push(2);
-        let result = execution.with_temp_roots(|execution| {
-            execution.invoke_generic(&linked, &prepared, [0, 0], None, |_, returned| Ok(returned))
-        });
+    vm.with_execution([1, 2], &cancel, |execution| {
+        // Bypass ordinary ingress. Even the unused Bool must be canonical.
+        // Unit is a zero word in the bank but a distinct carrier in the adapter.
+        let invoke = |execution: &mut Execution<'_>| {
+            execution.with_temp_roots(|execution| {
+                execution
+                    .invoke_generic(&linked, &prepared, [0, 0], None, |_, returned| Ok(returned))
+            })
+        };
+        execution.scratch.scalars.extend([1, 1]);
         assert!(matches!(
-            result,
+            invoke(execution),
+            Err(Fault::Native(NativeFault::InvalidScalar))
+        ));
+        execution.scratch.scalars[1] = 0;
+        assert!(matches!(invoke(execution), Ok(Returned::Unit)));
+        execution.scratch.scalars[0] = 2;
+        assert!(matches!(
+            invoke(execution),
             Err(Fault::Native(NativeFault::InvalidScalar))
         ));
         execution.scratch.refs.push(owner);
@@ -1023,7 +1049,7 @@ fn builtin(ty: BuiltinType, token: u32) -> PreparedValue {
     PreparedValue {
         ty: Ty::builtin(ty),
         token,
-        bank: SlotBank::for_value(&Ty::builtin(ty)),
+        kind: scalar_kind(ty).unwrap(),
     }
 }
 
@@ -1069,7 +1095,7 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
                 associated_types: Default::default(),
             }),
             token: 0,
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
         }),
         callbacks: Box::new([]),
         closures: Default::default(),
@@ -1078,7 +1104,7 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
             PreparedValue {
                 ty: element.clone(),
                 token: 1,
-                bank: SlotBank::Ref,
+                kind: LaneKind::Ref,
             },
         )]
         .into(),
@@ -1088,7 +1114,7 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
         PreparedValue {
             ty: prepared.arrays[&2].ty.clone(),
             token: 1,
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
         },
     );
     Arc::get_mut(&mut vm.active)
@@ -1111,10 +1137,11 @@ fn reference_lane_rejects_scoped_host_retention_after_an_opaque_array_read() {
             host: Some(access), tasks: None, before_instruction: None,
         };
         execution.with_temp_roots(|execution| {
+            let mut identity = 0;
             let mut cx = GenericCtx {
                 cursor: None,
                 execution, prepared: &prepared, selected: &[], bases: [0, 0],
-                scope: Scope::new(None, None).unwrap(),
+                scope: Scope::new(&mut identity, None, None),
             };
             let owner = cx.alloc(()).unwrap();
             let owner = cx.bind_storage::<()>(&owner, 1).unwrap();

@@ -6,7 +6,6 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotBank;
 use kagari_types::{
     ty::{Ty, TyKind},
     visibility::Visibility,
@@ -43,7 +42,6 @@ pub(crate) struct Variant {
 #[derive(Debug)]
 pub(crate) struct Field {
     pub(crate) value: PreparedValue,
-    pub(crate) bank: SlotBank,
     pub(crate) offset: usize,
 }
 
@@ -106,10 +104,9 @@ impl GenericAdapter {
                         let mut counts = [0; 2];
                         let mut fields = Vec::new();
                         for ty in &variant.payload {
-                            let (bank, offset) = field_position(&mut counts, ty);
+                            let (_, offset) = field_position(&mut counts, ty);
                             fields.push(Field {
                                 value: field(ty)?,
-                                bank,
                                 offset,
                             });
                         }

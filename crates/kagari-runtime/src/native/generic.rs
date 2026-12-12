@@ -24,6 +24,7 @@ use kagari_types::{
 
 use crate::{
     code::aggregate::{AggregateContracts, field_position},
+    heap::storage::native::lanes::LaneKind,
     native::{
         binding::{
             NativeFault, NativeLinkFault, ReferenceType, ResultEncoding,
@@ -570,10 +571,17 @@ fn prepare_access<'a>(
 pub(crate) struct PreparedValue {
     pub(crate) ty: Ty,
     pub(crate) token: u32,
-    pub(crate) bank: SlotBank,
+    pub(crate) kind: LaneKind,
 }
 
 impl PreparedValue {
+    pub(crate) fn bank(&self) -> SlotBank {
+        match self.kind {
+            LaneKind::Ref => SlotBank::Ref,
+            _ => SlotBank::Scalar,
+        }
+    }
+
     pub(crate) fn prepare(ty: &Ty, storage: &ManagedStorage) -> Option<Self> {
         if ty.is_never() || matches!(ty.kind(), TyKind::Host(_)) {
             return None;
@@ -582,7 +590,7 @@ impl PreparedValue {
         Some(Self {
             ty: ty.clone(),
             token,
-            bank: storage.bank(token)?,
+            kind: storage.kind(token)?,
         })
     }
 }

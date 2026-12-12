@@ -14,7 +14,6 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_bytecode::program::SlotBank;
 use kagari_exec::{
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
@@ -140,7 +139,7 @@ pub(crate) struct PreparedStorage {
 
 #[derive(Debug)]
 struct Descriptor {
-    bank: SlotBank,
+    kind: LaneKind,
     storage: Option<Box<PreparedStorage>>,
 }
 
@@ -198,6 +197,7 @@ impl ManagedStorage {
         self.application(&usage.ty)
             .is_some_and(|entry| entry.rust_type == usage.rust_type)
     }
+
     /// Exact adapters already checked the Rust identities during admission.
     /// Keep the source ordinal even when scalars and references are interleaved.
     pub(crate) fn payload_tags(&self, params: &[Ty]) -> Box<[Option<u16>]> {
@@ -212,7 +212,6 @@ impl ManagedStorage {
             .map(|ty| self.application(ty).map(|entry| entry.tag))
             .collect()
     }
-
 
     pub(crate) fn link_type(
         &mut self,
@@ -237,10 +236,10 @@ impl ManagedStorage {
         self.descriptors.get(token as usize)?.storage.as_deref()
     }
 
-    pub(crate) fn bank(&self, token: u32) -> Option<SlotBank> {
+    pub(crate) fn kind(&self, token: u32) -> Option<LaneKind> {
         self.descriptors
             .get(token as usize)
-            .map(|descriptor| descriptor.bank)
+            .map(|descriptor| descriptor.kind)
     }
 
     pub(crate) fn builtin_token(&self, builtin: BuiltinType) -> Option<u32> {
@@ -259,12 +258,15 @@ impl ManagedStorage {
         // Test calls reserve token zero for their synthetic owner. Its fields
         // use the same exact type identities and builtin index as linked calls.
         self.descriptors.push(Descriptor {
-            bank: SlotBank::Ref,
+            kind: LaneKind::Ref,
             storage: None,
         });
         let tokens = lanes
             .iter()
-            .map(|ty| self.intern_type(ty).unwrap())
+            .map(|ty| {
+                let kind = lane_kind(ty, &CancellationToken::default()).unwrap();
+                self.intern_type(ty, kind).unwrap()
+            })
             .collect();
         self.descriptors[0].storage = Some(Box::new(PreparedStorage {
             tag,
@@ -337,20 +339,20 @@ impl ManagedStorage {
         // Unsupported carriers may still occur in unrelated checked imports.
         // Their presence must not prevent linking other adapters.
         match lane_kind(ty, cancel) {
-            Ok(_) => self.intern_type(ty).map(|_| ()),
+            Ok(kind) => self.intern_type(ty, kind).map(|_| ()),
             Err(NativeStorageFault::UnsupportedLaneType) => Ok(()),
             Err(error) => Err(error),
         }
     }
 
-    fn intern_type(&mut self, ty: &Ty) -> Result<u32, NativeStorageFault> {
+    fn intern_type(&mut self, ty: &Ty, kind: LaneKind) -> Result<u32, NativeStorageFault> {
         let next = self.descriptors.len();
         match self.type_tokens.entry(ty.clone()) {
             Entry::Occupied(entry) => Ok(*entry.get()),
             Entry::Vacant(entry) if next < MAX_TABLE_RECORDS => {
                 let token = next as u32;
                 self.descriptors.push(Descriptor {
-                    bank: SlotBank::for_value(ty),
+                    kind,
                     storage: None,
                 });
                 if let TyKind::Builtin(builtin) = ty.kind() {
@@ -411,10 +413,10 @@ impl ManagedStorage {
                 GenericLane::RingTypeParam(_) => LaneLayout::Ring(kind),
                 _ => LaneLayout::Prefix(kind),
             });
-            tokens.push(self.intern_type(&element)?);
+            tokens.push(self.intern_type(&element, kind)?);
             types.push(element);
         }
-        let token = self.intern_type(ty)?;
+        let token = self.intern_type(ty, LaneKind::Ref)?;
         let tag = match self.lineage_tags.entry(ty.clone()) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {

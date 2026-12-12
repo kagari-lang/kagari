@@ -151,7 +151,7 @@ impl<'scope, 'vm> GenericCtx<'scope, 'vm> {
             refs: refs.as_mut_slice(),
             scalars: scalars.as_mut_slice(),
         };
-        let reserve = signature.result.bank == SlotBank::Ref;
+        let reserve = signature.result.bank() == SlotBank::Ref;
         let mut root = PendingRoot::new(self.execution, reserve)?;
         let returned = target
             .run(&mut root, signature, args)

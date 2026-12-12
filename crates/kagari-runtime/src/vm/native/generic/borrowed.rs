@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use kagari_types::scalar::BuiltinType;
 
 use crate::{
     heap::{
@@ -101,13 +101,13 @@ impl<'scope> BorrowedLane<'_, 'scope, '_> {
     /// Return a scalar of the declared result type. No numeric conversion occurs.
     #[inline]
     pub fn scalar<T: Scalar>(&self, value: T) -> Result<LaneOutput<'scope>, NativeFault> {
-        let exact = match &self.access {
+        let expected = match &self.access {
             Access::Scoped { cx, .. } => {
-                matches!(cx.prepared.result.single().ok_or_else(type_mismatch)?.ty.kind(), TyKind::Builtin(actual) if *actual == T::TYPE)
+                cx.prepared.result.single().ok_or_else(type_mismatch)?.kind
             }
-            Access::Window { plan, .. } => Some(plan.result) == scalar_kind(T::TYPE),
+            Access::Window { plan, .. } => plan.result,
         };
-        if !exact {
+        if Some(expected) != scalar_kind(T::TYPE) {
             return Err(type_mismatch());
         }
         let carrier = if T::TYPE == BuiltinType::Unit {

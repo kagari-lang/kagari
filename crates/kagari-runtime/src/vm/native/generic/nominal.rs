@@ -23,7 +23,7 @@ use super::{Brand, GenericCtx, GenericValue, PendingRoot, capture, type_mismatch
 /// A variant of one exact application, usable by this call and its child scopes.
 /// Fields retain their checked types and positions even when several have the same bank.
 pub struct GenericVariant<'scope> {
-    scope: u64,
+    scope: &'scope u8,
     brand: Brand<'scope>,
     owner: &'scope PreparedValue,
     tag: u16,
@@ -157,7 +157,7 @@ impl<'scope> GenericCtx<'scope, '_> {
             .fields
             .get(index)
             .ok_or(Fault::InvalidAggregateLayout)?;
-        let mut root = PendingRoot::new(self.execution, field.bank == SlotBank::Ref)?;
+        let mut root = PendingRoot::new(self.execution, field.value.bank() == SlotBank::Ref)?;
         // SAFETY: the receiver stays rooted and the coordinate comes from the
         // checked application. read_field verifies the tag before accessing the tail.
         let value = unsafe {
@@ -165,7 +165,7 @@ impl<'scope> GenericCtx<'scope, '_> {
                 root.execution.heap,
                 slot,
                 FieldTag::Enum(variant.tag),
-                field.bank,
+                field.value.bank(),
                 field.offset,
             )
         }?;

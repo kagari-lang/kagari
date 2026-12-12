@@ -30,7 +30,8 @@ impl<'vm> GenericCtx<'_, 'vm> {
         if layout.bytes() != 0 {
             poll_allocation(self.execution, layout.bytes())?;
         }
-        let mut scope = Scope::new(Some(&self.scope), None)?;
+        let mut identity = 0;
+        let mut scope = Scope::new(&mut identity, Some(&self.scope), None);
         let scratch = ScratchScope::new(self.execution, layout)?;
         scope.indices = scratch.indices.as_ref().map(IndexScratch::cells);
         Self::run_temp_scope(

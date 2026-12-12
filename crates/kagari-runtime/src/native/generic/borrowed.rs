@@ -2,21 +2,17 @@
 
 use std::{any::TypeId, sync::Arc};
 
-use kagari_bytecode::program::SlotBank;
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
-
 use crate::{
     heap::storage::native::lanes::{LaneKind, LaneLayout},
     native::binding::{
         NativeFault, NativeInvoker, NativeLinkFault,
-        storage::{ManagedStorage, PreparedStorage, scalar_kind},
+        storage::{ManagedStorage, PreparedStorage},
     },
     vm::native::generic::borrowed::{BorrowedLane, LaneOutput},
 };
 
 use super::{
-    GenericAdapter, GenericParam, GenericResult, Invoke, PreparedGenericCall,
-    PreparedGenericResult, PreparedValue,
+    GenericAdapter, GenericParam, GenericResult, Invoke, PreparedGenericCall, PreparedGenericResult,
 };
 
 pub(crate) type BorrowFn = for<'a, 'scope, 'vm> fn(
@@ -113,35 +109,21 @@ impl PreparedGenericCall {
         }
         let scoped = self.params[1..]
             .iter()
-            .any(|p| p.value.bank == SlotBank::Ref || is_unit(&p.value))
-            || result.bank == SlotBank::Ref
-            || (matches!(schema, GenericParam::TypeParam(_)) && is_unit(result));
+            .any(|p| matches!(p.value.kind, LaneKind::Ref | LaneKind::Unit))
+            || result.kind == LaneKind::Ref
+            || (matches!(schema, GenericParam::TypeParam(_)) && result.kind == LaneKind::Unit);
         if scoped {
             return Ok(NativeInvoker::Generic(Arc::new(self)));
         }
 
         Ok(NativeInvoker::Borrowed(Arc::new(PreparedBorrow {
             projection,
-            params: self.params[1..]
-                .iter()
-                .map(|p| scalar(&p.value))
-                .collect::<Result<_, _>>()?,
-            result: scalar(result)?,
+            params: self.params[1..].iter().map(|p| p.value.kind).collect(),
+            result: result.kind,
             tag: owner.tag,
             kind,
         })))
     }
-}
-
-fn scalar(value: &PreparedValue) -> Result<LaneKind, NativeLinkFault> {
-    match value.ty.kind() {
-        TyKind::Builtin(builtin) => scalar_kind(*builtin).ok_or(NativeLinkFault::Mismatch),
-        _ => Err(NativeLinkFault::Mismatch),
-    }
-}
-
-fn is_unit(value: &PreparedValue) -> bool {
-    matches!(value.ty.kind(), TyKind::Builtin(BuiltinType::Unit))
 }
 
 fn prefix(
@@ -163,7 +145,7 @@ fn prefix(
 mod tests {
     use kagari_base::cancellation::CancellationToken;
 
-    use kagari_types::ty::Ty;
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     use super::*;
 

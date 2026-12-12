@@ -209,10 +209,26 @@ fields can travel opaquely. Explicitly requesting its layout fails linking.
 
 A storage tag names a concrete application for the life of its installation
 lineage. A prepared value token names an exact type only within the linked
-image. Each token indexes an immutable descriptor with a bank and optional
-storage layout. Linking uses the type map. The current image also indexes
-builtins directly. A scoped value carries its token, scope identity and
-scalar or root coordinate. It owns no storage descriptor. A
+image. Each token indexes an immutable descriptor with its exact scalar
+kind or reference kind and optional storage layout. The kind determines
+the bank. Generic calls, borrowed projections and nominal fields use
+the same prepared kind. For example, admission checks an i32 argument
+for sign extension even if the callback ignores it. A u32 request for
+that position fails. Unit occupies a zero word on entry and a distinct
+carrier inside the callback. Reference identity still requires the exact
+token. Linking uses the type map. The current image also indexes builtins
+directly.
+
+A scoped value carries its token, scope identity and scalar or root
+coordinate. Each [generic scope](../../crates/kagari-runtime/src/vm/native/generic.rs)
+borrows a distinct local byte for its lifetime. Values and variant
+handles borrow the same byte under an invariant lifetime. Address
+equality with the current scope or a live ancestor establishes scope
+membership. The byte's contents have no meaning. A child returning a
+value to its parent must first protect any reference in the parent's
+root suffix and issue a new value with the parent's identity. The
+identity cannot escape or require a process-wide sequence number.
+A scoped value owns no storage descriptor. A
 [`BoundStorage`](../../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
 pairs a rooted owner with that image's layout and checks the metadata type
 and lane count. Field indices are resolved inside this handle. For example,
