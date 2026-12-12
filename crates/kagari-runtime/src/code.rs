@@ -29,7 +29,6 @@ use kagari_bytecode::{
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
         hashing::HashInput,
-        numeric::NumericEvaluation,
         read::{Extension, InstructionWords, Lanes, PreparedInstruction},
     },
 };
@@ -38,6 +37,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     ids::FunctionRef,
     jit::JitImage,
+    numeric_exec::payload::operation::ScalarOperation,
     source::manifest::SourceDocumentAnchor,
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
@@ -69,7 +69,7 @@ use super::{
     },
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{dispatch, dto::schema::DtoSchemas, numeric::float_site},
+    vm::{dispatch, dto::schema::DtoSchemas},
 };
 
 pub(super) mod aggregate;
@@ -81,6 +81,7 @@ pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
 mod native;
+mod numeric;
 pub(super) mod protocol;
 pub(crate) mod reflection;
 mod reload;
@@ -952,7 +953,7 @@ pub(super) struct PreparedFunc {
     /// all word-PC identities of the wire body are unchanged.
     instructions: Box<[PreparedInstruction]>,
     aggregate_sites: Box<[AggregateSite]>,
-    numeric_sites: Box<[NumericEvaluation]>,
+    numeric_sites: Box<[ScalarOperation]>,
     hash_plans: Box<[Option<HashPlan>]>,
     closure_types: Box<[Option<Ty>]>,
     interface_calls: Box<[InterfaceCall]>,
@@ -1093,17 +1094,9 @@ impl PreparedFunc {
                 {
                     *last = CompactOp(host_fields.link(field, &mut link.linked.host)?);
                 }
-                Operands::Numeric { op, .. } => {
+                Operands::Numeric { op, .. } | Operands::NumericImm { op, .. } => {
                     let evaluation = op.contract().expect("verified numeric contract").evaluation;
-                    let site = if let Some(site) = float_site(evaluation) {
-                        site
-                    } else {
-                        let index = u32::try_from(numeric_sites.len())
-                            .expect("verified product bounds numeric sites by its word count");
-                        numeric_sites.push(evaluation);
-                        index
-                    };
-                    *last = CompactOp(site);
+                    *last = numeric::prepare(evaluation, &mut numeric_sites);
                 }
                 Operands::Abc { b, c, .. }
                     if instruction.opcode == Opcode::HashValue
@@ -1235,10 +1228,6 @@ impl PreparedFunc {
     /// Metadata for a linked aggregate construction, read, or write.
     pub(super) fn aggregate_site(&self, index: u32) -> AggregateSite {
         self.aggregate_sites[index as usize]
-    }
-
-    pub(super) fn numeric_site(&self, index: u32) -> NumericEvaluation {
-        self.numeric_sites[index as usize]
     }
 
     pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {

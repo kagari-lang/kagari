@@ -11,14 +11,14 @@ use kagari_bytecode::word::Opcode::{
     ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
 };
 use kagari_bytecode::word::ResultSlot;
-use kagari_exec::{ids::FunctionRef, numeric_exec::payload::float_binary};
+use kagari_exec::ids::FunctionRef;
 use kagari_types::scalar::error::ScalarError;
 
 use super::{
     CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
     debug::DebugDispatch,
     futures::PendingAwait,
-    numeric::{F64_ADD_SITE, F64_MUL_SITE, i32_remainder, scalar_fault},
+    numeric::{i32_remainder, scalar_fault},
 };
 use crate::heap::GcSlot;
 
@@ -243,29 +243,25 @@ impl Execution<'_> {
                         let lhs = scalars!(instruction.b()) as i32;
                         match i32_remainder(lhs, instruction.imm()) {
                             Ok(remainder) => scalars!(instruction.a()) = remainder,
-                            Err(error) => return Err(self.remainder_fault(error, pc)),
+                            Err(error) => return Err(self.numeric_fault(error, pc)),
                         }
                     }
-                    Opcode::NumericBinary if instruction.extension().bits() == F64_ADD_SITE => {
-                        scalars!(instruction.a()) = float_binary::<0, false>(
-                            scalars!(instruction.b()),
-                            scalars!(instruction.c()),
-                        )
-                        .expect("f64 addition accepts any carrier bits");
-                    }
-                    Opcode::NumericBinary if instruction.extension().bits() == F64_MUL_SITE => {
-                        scalars!(instruction.a()) = float_binary::<2, false>(
-                            scalars!(instruction.b()),
-                            scalars!(instruction.c()),
-                        )
-                        .expect("f64 multiplication accepts any carrier bits");
-                    }
-                    Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary => {
-                        self.numeric(CallFrame {
-                            pc: pc as u32,
-                            ..current!()
-                        })
-                        .inspect_err(|_| self.advance(pc))?;
+                    Opcode::NumericUnary
+                    | Opcode::NumericConvert
+                    | Opcode::NumericBinary
+                    | Opcode::NumericBinaryImm => {
+                        let lhs = scalars!(instruction.b());
+                        // Only register binaries read C as a slot. Unary and
+                        // conversion forms require a zero byte in that lane.
+                        let rhs = if op == Opcode::NumericBinary {
+                            scalars!(instruction.c())
+                        } else {
+                            instruction.signed_c() as u64
+                        };
+                        match body.evaluate_numeric(instruction.extension().bits(), lhs, rhs) {
+                            Ok(value) => scalars!(instruction.a()) = value,
+                            Err(error) => return Err(self.numeric_fault(error, pc)),
+                        }
                     }
                     Jump | JumpLong => {
                         pc = instruction.branch_target();
@@ -592,7 +588,7 @@ impl Execution<'_> {
     }
 
     #[cold]
-    fn remainder_fault(&mut self, error: ScalarError, pc: usize) -> Fault {
+    fn numeric_fault(&mut self, error: ScalarError, pc: usize) -> Fault {
         self.advance(pc);
         scalar_fault(error)
     }
@@ -671,6 +667,7 @@ pub(crate) fn supports(opcode: Opcode) -> bool {
             | Opcode::NumericUnary
             | Opcode::NumericConvert
             | Opcode::NumericBinary
+            | Opcode::NumericBinaryImm
             | Opcode::Jump
             | Opcode::JumpLong
             | Opcode::JumpBack

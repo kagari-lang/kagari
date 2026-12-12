@@ -22,13 +22,13 @@ use kagari_exec::{
     jit::{ScalarCondition, ScalarInstruction, ScalarOperand, ScalarTerminator},
     numeric_exec::{
         NumericConversion,
-        payload::operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
+        payload::operation::{FloatType, ScalarOperation, ShiftKind},
     },
     updates::BodyClassification,
 };
 use kagari_types::{
+    arithmetic::IntegerBinaryOp,
     declaration::{FnSignatureCore, Param},
-    integer::IntegerOp,
     language::Protocol,
     scalar::{
         BuiltinType::{Bool, Char, F32, F64, I16, I32, I64, Never, String, U8, U32, U64, Unit},
@@ -172,7 +172,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
                 pc: 2,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I64,
-                    op: IntegerOp::CheckedAdd
+                    op: IntegerBinaryOp::Add
                 },
                 dst: 5,
                 lhs: ScalarOperand::Slot(1),
@@ -186,7 +186,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
                 pc: 4,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I32,
-                    op: IntegerOp::CheckedSub
+                    op: IntegerBinaryOp::Sub
                 },
                 dst: 6,
                 lhs: ScalarOperand::Slot(4),
@@ -198,10 +198,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             },
             ScalarInstruction::Numeric {
                 pc: 6,
-                op: ScalarOperation::Float {
-                    domain: FloatType::F64,
-                    op: FloatOperation::Mul
-                },
+                op: ScalarOperation::FloatMul(FloatType::F64),
                 dst: 7,
                 lhs: ScalarOperand::Slot(3),
                 rhs: Some(ScalarOperand::Slot(7))
@@ -782,10 +779,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
             ScalarInstruction::Numeric {
                 pc: 3,
                 dst: 0,
-                op: ScalarOperation::Integer {
-                    domain: IntegerType::U8,
-                    op: IntegerOp::BitXor
-                },
+                op: ScalarOperation::BitXor(IntegerType::U8),
                 lhs: ScalarOperand::Slot(0),
                 rhs: Some(ScalarOperand::Slot(0)),
             },
@@ -793,7 +787,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
                 pc: 5,
                 dst: 0,
                 op: ScalarOperation::Shift {
-                    kind: ShiftKind::U8Shr,
+                    kind: ShiftKind::Right(IntegerType::U8),
                     count_domain: IntegerType::U32
                 },
                 lhs: ScalarOperand::Slot(0),
@@ -812,12 +806,9 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
             ScalarInstruction::Numeric {
                 pc: 9,
                 dst: 3,
-                op: ScalarOperation::Integer {
-                    domain: IntegerType::I16,
-                    op: IntegerOp::CheckedSub
-                },
-                lhs: ScalarOperand::Immediate(0),
-                rhs: Some(ScalarOperand::Slot(3)),
+                op: ScalarOperation::IntegerNeg(IntegerType::I16),
+                lhs: ScalarOperand::Slot(3),
+                rhs: None,
             },
             ScalarInstruction::Constant { dst: 4, .. },
             ScalarInstruction::Numeric {
@@ -825,7 +816,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
                 dst: 4,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I32,
-                    op: IntegerOp::CheckedRem
+                    op: IntegerBinaryOp::Rem
                 },
                 lhs: ScalarOperand::Slot(4),
                 rhs: Some(ScalarOperand::Immediate(3)),

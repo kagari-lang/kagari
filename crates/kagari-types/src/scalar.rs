@@ -101,9 +101,7 @@ impl BuiltinType {
         match self {
             Self::F32 => Some(NumberType::F32),
             Self::F64 => Some(NumberType::F64),
-            _ => self
-                .integer_layout()
-                .map(|(bits, signed)| NumberType::Integer { bits, signed }),
+            _ => IntegerType::from_builtin(self).map(NumberType::Integer),
         }
     }
 

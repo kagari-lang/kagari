@@ -2162,6 +2162,21 @@ growth and row insertion separately from overwrite. Investigate
 the length-loop regression separately from predicate search, with Vec
 and array reads as dispatch controls.
 
+The [numeric execution review](interpreter-performance-plan.md#numeric-execution-review)
+takes priority over further Map and Vec work. Matched loops, sampled
+execution and a checked interpreter experiment isolate the cost of
+general numeric evaluation even with identical instruction counts.
+The [production evaluation](interpreter-performance-plan.md#typed-numeric-execution)
+covers checked scalar execution, compiler simplification and all 69
+interpreter controls. Cross-type widening and container work remain separate.
+The [dispatch experiments](interpreter-performance-plan.md#numeric-dispatch-experiments)
+beat Lua in selected matched loops but failed two ordinary execution
+guards. [Bounded numeric operands](interpreter-performance-plan.md#bounded-numeric-operands)
+retain the 12-byte record. [Integer immediate operands](interpreter-performance-plan.md#integer-immediate-operands)
+remove consecutive literal loads and copies while retaining checked
+arithmetic. Both stages pass all 69 execution guards. Measure indexed
+unsigned evaluation and integer conversion before considering grouping.
+
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation
 and GC root retirement remain in force.

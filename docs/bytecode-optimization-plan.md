@@ -2106,8 +2106,9 @@ The user approved the 238-variant proposal and resumed checkpoint execution.
 Replaced the full Cartesian scalar catalog with 231 scalar and seven base variants.
 `ScalarOperation` now represents independent domains/operations as fields rather
 than a 361-arm evaluator; its supported semantic combinations are unchanged.
-`payload/comparison.rs` owns parameterized conditions, `payload/shared.rs` owns
-KR/KK and count-domain decoding, and existing arithmetic/numeric owners retain
+At this checkpoint `payload/comparison.rs` owned parameterized conditions and the
+former `payload/shared.rs` owned KR/KK and count-domain decoding. The
+existing arithmetic and numeric owners retain
 checked arithmetic and conversion policy. Conversion policy includes the existing
 numeric::cast truncation/saturation behavior; retaining checked arithmetic does
 not change that independent contract. No canonical, ABI, GC or frame-publication

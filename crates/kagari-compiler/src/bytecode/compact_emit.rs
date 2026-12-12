@@ -67,7 +67,7 @@ pub fn emit(
 
 /// Emit the same subset as [`emit`], without rerunning MIR passes.
 /// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots.
-/// `Release` also selects checked i32 immediates, literal switches, and verified
+/// `Release` also selects typed integer immediates, literal switches, and verified
 /// compare-branch and induction-tail patterns. Named locals retain watch ranges
 /// over dedicated slots regardless of emission level.
 ///

@@ -303,6 +303,14 @@ impl<'a, 'g> Context<'a, 'g> {
                 Operands::Abc { a, b, c } => {
                     vec![Operand::Local(a), Operand::Local(b), Operand::Local(c)]
                 }
+                Operands::NumericImm { dst, lhs, imm, op } => vec![
+                    Operand::Local(dst),
+                    Operand::Local(lhs),
+                    Operand::Signed(i64::from(imm)),
+                    Operand::Unsigned(u64::from(
+                        op.extension_bits().expect("decoded numeric descriptor"),
+                    )),
+                ],
                 Operands::Numeric { dst, lhs, rhs, op } => {
                     let mut operands = vec![Operand::Local(dst), Operand::Local(lhs)];
                     operands.extend(rhs.map(Operand::Local));

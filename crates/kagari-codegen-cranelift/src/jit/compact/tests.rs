@@ -20,9 +20,9 @@ use kagari_exec::{
         ScalarTerminator::{Branch, ForLoop, Jump, Return, ReturnRef, Switch, Trap},
         ScalarTrap,
     },
-    numeric_exec::payload::operation::{FloatOperation, FloatType, ScalarOperation},
+    numeric_exec::payload::operation::{FloatType, ScalarOperation},
 };
-use kagari_types::{integer::IntegerOp, scalar::IntegerType};
+use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
 
 const UNWRITTEN: u64 = 0xfeed_face_feed_face;
@@ -335,7 +335,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                         pc: 9,
                         op: ScalarOperation::Integer {
                             domain: IntegerType::I64,
-                            op: IntegerOp::CheckedAdd,
+                            op: IntegerBinaryOp::Add,
                         },
                         dst: 0,
                         lhs: Slot(0),
@@ -360,40 +360,28 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                         },
                         Numeric {
                             pc: 4,
-                            op: ScalarOperation::Float {
-                                domain: FloatType::F64,
-                                op: FloatOperation::Sub,
-                            },
+                            op: ScalarOperation::FloatSub(FloatType::F64),
                             dst: 2,
                             lhs: Slot(2),
                             rhs: Some(Slot(1)),
                         },
                         Numeric {
                             pc: 5,
-                            op: ScalarOperation::Float {
-                                domain: FloatType::F64,
-                                op: FloatOperation::Mul,
-                            },
+                            op: ScalarOperation::FloatMul(FloatType::F64),
                             dst: 2,
                             lhs: Slot(2),
                             rhs: Some(Slot(3)),
                         },
                         Numeric {
                             pc: 6,
-                            op: ScalarOperation::Float {
-                                domain: FloatType::F64,
-                                op: FloatOperation::Add,
-                            },
+                            op: ScalarOperation::FloatAdd(FloatType::F64),
                             dst: 2,
                             lhs: Slot(2),
                             rhs: Some(Slot(3)),
                         },
                         Numeric {
                             pc: 7,
-                            op: ScalarOperation::Float {
-                                domain: FloatType::F64,
-                                op: FloatOperation::Rem,
-                            },
+                            op: ScalarOperation::FloatRem(FloatType::F64),
                             dst: 2,
                             lhs: Slot(2),
                             rhs: Some(Slot(3)),
@@ -434,9 +422,9 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
 #[test]
 fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let operations = [
-        (4, IntegerOp::CheckedAdd, 1),
-        (7, IntegerOp::CheckedSub, 2),
-        (11, IntegerOp::CheckedMul, 3),
+        (4, IntegerBinaryOp::Add, 1),
+        (7, IntegerBinaryOp::Sub, 2),
+        (11, IntegerBinaryOp::Mul, 3),
     ];
     let mut instructions = vec![];
     for (pc, op, immediate) in operations {
@@ -615,7 +603,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                         pc: 30,
                         op: ScalarOperation::Integer {
                             domain: IntegerType::I32,
-                            op: IntegerOp::CheckedAdd,
+                            op: IntegerBinaryOp::Add,
                         },
                         dst: 0,
                         lhs: Slot(0),
@@ -967,7 +955,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                             pc: 42,
                             op: ScalarOperation::Integer {
                                 domain: IntegerType::I32,
-                                op: IntegerOp::CheckedAdd,
+                                op: IntegerBinaryOp::Add,
                             },
                             dst: 2,
                             lhs: Slot(2),

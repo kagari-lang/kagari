@@ -39,6 +39,9 @@ impl fmt::Display for DecodedInstruction {
                 write!(f, " dst=ref[{a}], src={b}, count=scalar[{c}]")
             }
             Operands::Abc { a, b, c } => write!(f, " a={a}, b={b}, c={c}"),
+            Operands::NumericImm { dst, lhs, imm, op } => {
+                write!(f, " dst={dst}, lhs={lhs}, imm={imm}, {op:?}")
+            }
             Operands::Numeric { dst, lhs, rhs, op } => {
                 write!(f, " dst={dst}, lhs={lhs}")?;
                 if let Some(rhs) = rhs {

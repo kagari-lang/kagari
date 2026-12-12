@@ -3,7 +3,6 @@ use super::{
     Origin, SemanticDb, SourceFile, SourceSnapshot, StagedProgram, Value, VerifiedCompactProgram,
     Vm, assert_idle, compact_emit, lower_program_with_demands, wire,
 };
-use crate::vm::numeric::{F64_ADD_SITE, F64_MUL_SITE};
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
@@ -65,16 +64,13 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         let image = StagedProgram::link(product, &cancel).unwrap();
         let entry = |name| image.function_ref(&identities[name]).unwrap();
         let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mask = image.image.function(entry("mask")).unwrap();
+        assert_eq!(
+            mask.packed_instructions()
+                .any(|instruction| instruction.opcode == Opcode::NumericConvert),
+            level == OptLevel::None
+        );
         let float = entry("float64_mul_add");
-        let sites: Vec<_> = image
-            .image
-            .function(float)
-            .unwrap()
-            .packed_instructions()
-            .filter(|instruction| instruction.opcode == Opcode::NumericBinary)
-            .map(|instruction| instruction.extension().bits())
-            .collect();
-        assert_eq!(sites, [F64_MUL_SITE, F64_ADD_SITE]);
         let args = [f64::INFINITY, 0.0, 1.0].map(|value| Argument::Scalar(value.to_bits()));
         let nan = vm.run(float, &args, &cancel).unwrap();
         assert!(matches!(nan, Value::Scalar(bits) if f64::from_bits(bits).is_nan()));
@@ -89,6 +85,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             ("shift_mix", &[(-128i8) as u64, 3], 15),
             ("shift_left", &[128, 1], 0),
             ("shift_right", &[128, 7], 1),
+            ("shift_sum", &[0x4000_0000, 1, 1], i32::MIN as u64),
             ("mask", &[0b1000, 0b0110, 0b0111], 0b1001),
             ("float32", &[f32_bits(5.0), f32_bits(2.0)], f32_bits(-4.0)),
             ("float32", &[f32_bits(2.0), f32_bits(2.0)], f32_bits(-0.0)),
@@ -199,6 +196,20 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 ArithmeticError::Overflow.into(),
                 "-value",
                 Opcode::NumericUnary,
+            ),
+            (
+                "shift_sum",
+                &[u64::from(u32::MAX), 1, 32],
+                ArithmeticError::Overflow.into(),
+                "value + addend",
+                Opcode::NumericBinary,
+            ),
+            (
+                "shift_sum",
+                &[1, 0, 32],
+                ScalarError::ShiftOutOfRange,
+                "bits << count",
+                Opcode::NumericBinary,
             ),
             (
                 "shift_mix",

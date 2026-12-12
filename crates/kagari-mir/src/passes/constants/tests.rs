@@ -15,6 +15,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry},
+    numeric_exec::NumericConversion,
     operations::BinaryOp,
     slots::SemanticSlots,
 };
@@ -235,6 +236,60 @@ fn same_target_arms_keep_their_arguments_and_calls_do_not_kill_ssa_facts() {
         assert_eq!(blocks[0].terminator_span, Some(Span::new(12, 13)));
         assert_eq!(blocks[0].terminator_scope, Some(0));
     }
+}
+
+#[test]
+fn folded_casts_use_the_semantic_width_before_changing_carriers() {
+    let result = value(2, ValueType::U64);
+    let body = block(
+        vec![
+            load(int(0), Constant::I32(511)),
+            Instruction::Convert {
+                dst: int(1),
+                src: int(0),
+                conversion: NumericConversion {
+                    source: BuiltinType::I32,
+                    target: BuiltinType::I8,
+                },
+            },
+            Instruction::Convert {
+                dst: result,
+                src: int(1),
+                conversion: NumericConversion {
+                    source: BuiltinType::I8,
+                    target: BuiltinType::U64,
+                },
+            },
+        ],
+        Terminator::Return(Some(result)),
+    );
+    let main = function(
+        "main",
+        0,
+        &[
+            Some(BuiltinType::I32),
+            Some(BuiltinType::I8),
+            Some(BuiltinType::U64),
+        ],
+        BuiltinType::U64,
+        vec![body],
+    );
+    let (module, _) = run(module(vec![main]));
+    let block = &module.functions[0].blocks[0];
+    assert!(matches!(
+        block.instructions[1],
+        Instruction::LoadConst {
+            constant: Constant::I32(-1),
+            ..
+        }
+    ));
+    assert!(matches!(
+        block.instructions[2],
+        Instruction::LoadConst {
+            constant: Constant::U64(u64::MAX),
+            ..
+        }
+    ));
 }
 
 #[test]

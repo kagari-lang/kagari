@@ -1,31 +1,27 @@
-use super::source::mir;
-use crate::bytecode::compact_emit::{EmitError, emit};
+use super::source::{function_index, mir, replace};
+use crate::bytecode::compact_emit::{EmitError, emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     word::{
-        Opcode, Operands, encode,
+        DecodedInstruction, Opcode, Operands,
         numeric::{NumericBinaryOp, NumericOp},
     },
 };
 use kagari_exec::ids::FunctionRef;
+use kagari_mir::passes::OptLevel;
 use kagari_types::scalar::BuiltinType;
 
 #[test]
-fn numeric_subop_is_bound_to_the_compiled_body_evidence() {
+fn numeric_subop_and_signed_immediate_are_bound_to_the_compiled_body_evidence() {
     let text = include_str!("../../../../tests/fixtures/compact-numeric.kgr");
     let mir = mir(text);
     let cancel = CancellationToken::default();
-    let product = emit(&mir, &cancel).unwrap();
+    let product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
     let verified = VerifiedCompactProgram::new(product.clone(), &cancel).unwrap();
-    let divide = product
-        .functions
-        .iter()
-        .position(|body| body.identity.declaration.name() == Some("main"))
-        .unwrap();
-    let inst = verified
-        .instructions(FunctionRef::new(divide))
-        .unwrap()
+    let divide = function_index(&product.functions, "main");
+    let instructions = verified.instructions(FunctionRef::new(divide)).unwrap();
+    let inst = instructions
         .iter()
         .find(|inst| inst.opcode == Opcode::NumericBinary)
         .unwrap();
@@ -38,21 +34,39 @@ fn numeric_subop_is_bound_to_the_compiled_body_evidence() {
         rhs: BuiltinType::I32,
     };
     assert_eq!(op, binary(NumericBinaryOp::Div));
-    let mut changed = product;
-    let words = encode(
-        Opcode::NumericBinary,
+    let reject_change = |site: &DecodedInstruction, operands| {
+        let mut changed = product.clone();
+        replace(&mut changed.functions[divide], site, operands);
+        assert_eq!(
+            VerifiedCompactProgram::new(changed, &cancel).unwrap_err(),
+            VerifyError::InvalidProduct("compact update evidence")
+        );
+    };
+    reject_change(
+        inst,
         Operands::Numeric {
             dst,
             lhs,
             rhs,
             op: binary(NumericBinaryOp::Rem),
         },
-    )
-    .unwrap();
-    changed.functions[divide].words[inst.start_pc..inst.next_pc].copy_from_slice(words.as_words());
-    assert_eq!(
-        VerifiedCompactProgram::new(changed, &cancel).unwrap_err(),
-        VerifyError::InvalidProduct("compact update evidence")
+    );
+    let immediate = instructions
+        .iter()
+        .find(|inst| inst.opcode == Opcode::NumericBinaryImm)
+        .unwrap();
+    let Operands::NumericImm { dst, lhs, imm, op } = immediate.operands else {
+        panic!("missing immediate descriptor")
+    };
+    assert_eq!((op, imm), (binary(NumericBinaryOp::Div), -3));
+    reject_change(
+        immediate,
+        Operands::NumericImm {
+            dst,
+            lhs,
+            imm: 3,
+            op,
+        },
     );
     cancel.cancel();
     assert!(matches!(emit(&mir, &cancel), Err(EmitError::Cancelled)));

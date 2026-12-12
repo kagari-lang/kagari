@@ -1,7 +1,7 @@
 use crate::instruction::Constant;
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
-    numeric_exec::NumericOperation,
+    numeric_exec::{NumericConversion, NumericOperation},
     operations::{BinaryOp, UnaryOp},
 };
 use kagari_types::{
@@ -147,7 +147,17 @@ impl Scalar {
         };
         let (bits, signed) = operation.input.integer_layout()?;
         let result = integer::integer_operation(operation.op, lhs, rhs, bits, signed).ok()?;
-        Some(match builtin_representation(operation.input) {
+        Self::from_integer(result, operation.input)
+    }
+
+    pub(super) fn convert(self, conversion: NumericConversion) -> Option<Self> {
+        let value = self.read_integer(conversion.source)?;
+        let (bits, signed) = conversion.target.integer_layout()?;
+        Self::from_integer(integer::wrap(value, bits, signed), conversion.target)
+    }
+
+    fn from_integer(result: i128, kind: BuiltinType) -> Option<Self> {
+        Some(match builtin_representation(kind) {
             ValueType::I32 => Self::I32(result.try_into().ok()?),
             ValueType::I64 => Self::I64(result.try_into().ok()?),
             ValueType::U64 => Self::U64(result.try_into().ok()?),

@@ -12,6 +12,7 @@
 //! | `MoveRef/Scalar`, `MoveToOutRef/Scalar` | dst, src, 0; same bank, outgoing dst is absolute | — |
 //! | `Add/Sub/MulI32`, `Add/SubI64`, `Eq/LtI32`, `LtI64` | scalar dst, lhs, rhs (`ABC`) | — |
 //! | `Add/Sub/MulI32Imm`, `Add/SubI64Imm` | scalar dst, lhs, signed `i8` | — |
+//! | `NumericBinaryImm` | scalar dst, lhs, signed `i8` | binary operation and exact input types |
 //! | `RemI32Imm` | scalar dst, lhs, 0 | signed `i32` divisor |
 //! | `Jump`, `JumpBack`, `JumpIfTrue/False` | 0 or scalar condition, signed `i16` in B:C (`AsBx`) | — |
 //! | `JumpLong`, `JumpBackLong`, `JumpIfTrueLong/FalseLong` | 0 or scalar condition, 0, 0 | signed `i32` offset |
@@ -355,6 +356,7 @@ opcodes! {
     HashValue            = 0x67: Abc,
     CallHelper           = 0x68: Call,
     RemI32Imm            = 0x69: AluImm32,
+    NumericBinaryImm     = 0x6a: NumericImm,
 }
 
 impl Opcode {
@@ -432,6 +434,12 @@ pub enum Operands {
         dst: u32,
         lhs: u32,
         imm: i32,
+    },
+    NumericImm {
+        dst: u32,
+        lhs: u32,
+        imm: i8,
+        op: NumericOp,
     },
     Numeric {
         dst: u32,

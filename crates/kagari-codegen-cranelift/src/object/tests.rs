@@ -10,7 +10,7 @@ use kagari_exec::{
         ScalarOperand::Slot,
         ScalarTerminator::Return,
     },
-    numeric_exec::payload::operation::{FloatOperation, FloatType, ScalarOperation},
+    numeric_exec::payload::operation::{FloatType, ScalarOperation},
 };
 
 #[test]
@@ -34,10 +34,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                 instructions: vec![
                     Numeric {
                         pc: 5,
-                        op: ScalarOperation::Float {
-                            domain: FloatType::F64,
-                            op: FloatOperation::Rem,
-                        },
+                        op: ScalarOperation::FloatRem(FloatType::F64),
                         dst: 0,
                         lhs: Slot(0),
                         rhs: Some(Slot(1)),

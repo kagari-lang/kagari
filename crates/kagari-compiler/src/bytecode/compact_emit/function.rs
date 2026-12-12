@@ -167,15 +167,13 @@ pub(super) fn lower<'p>(
                 Selected::Concat(concat) => {
                     lower.str_concat(concat.dst, concat.array, concat.fragments, span)?
                 }
-                Selected::Immediate(immediate) => lower.asm.op(
-                    immediate.opcode,
-                    Operands::AluImm {
-                        dst: slots.value(immediate.dst).index,
-                        lhs: slots.value(immediate.lhs).index,
-                        imm: immediate.imm,
-                    },
-                    span,
-                )?,
+                Selected::Immediate(immediate) => {
+                    let (opcode, operands) = immediate.encode(
+                        slots.value(immediate.dst).index,
+                        slots.value(immediate.lhs).index,
+                    );
+                    lower.asm.op(opcode, operands, span)?;
+                }
             }
         }
         watches.observe(

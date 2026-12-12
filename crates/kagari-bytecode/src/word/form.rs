@@ -22,6 +22,7 @@ pub(super) enum Form {
     AluImm32,
     NumericUnary,
     NumericBinary,
+    NumericImm,
     Index16,
     Index24,
     Jump16,
@@ -80,6 +81,7 @@ impl Form {
                 [Register, Data, Data]
             }
             Self::AluImm8
+            | Self::NumericImm
             | Self::CompareBranch
             | Self::Loop
             | Self::Await
@@ -112,6 +114,7 @@ impl Form {
                 | Self::RangeBound
                 | Self::NumericUnary
                 | Self::NumericBinary
+                | Self::NumericImm
                 | Self::AluImm32
         )
     }
@@ -206,6 +209,14 @@ impl Form {
                     u32::from(u16::MAX),
                 )?;
                 Ok(([dst, range, upper], (layout << 16) | import))
+            }
+            (Self::NumericImm, Operands::NumericImm { dst, lhs, imm, op })
+                if matches!(op, NumericOp::Binary { .. }) =>
+            {
+                let bits = op
+                    .extension_bits()
+                    .ok_or(EncodeError::OperandMismatch { opcode })?;
+                Ok(([dst, lhs, u32::from(imm as u8)], bits))
             }
             (Self::NumericUnary | Self::NumericBinary, Operands::Numeric { dst, lhs, rhs, op })
                 if opcode == op.opcode()
@@ -592,6 +603,12 @@ impl Form {
                     layout,
                 }
             }
+            Self::NumericImm => Operands::NumericImm {
+                dst: a,
+                lhs: b,
+                imm: lanes.signed_c() as i8,
+                op: NumericOp::from_extension(opcode, bits)?,
+            },
             Self::NumericUnary | Self::NumericBinary => Operands::Numeric {
                 dst: a,
                 lhs: b,

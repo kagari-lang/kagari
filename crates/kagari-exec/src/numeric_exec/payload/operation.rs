@@ -1,11 +1,11 @@
 //! Admitted scalar operations with independent domains kept as data.
 use crate::numeric_exec::payload::{
-    self,
     comparison::{Comparison, ComparisonDomain},
-    shared,
+    integer,
 };
 use kagari_types::{
-    integer::IntegerOp,
+    arithmetic::IntegerBinaryOp,
+    numeric::float_to_integer,
     scalar::{BuiltinType, IntegerType, error::ScalarError},
 };
 
@@ -35,78 +35,18 @@ impl FloatType {
     }
 }
 
-/// Arithmetic operations supported by both floating representations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FloatOperation {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-}
-
 /// Left shift domain and direction; the count has an independent integer domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShiftKind {
-    I8Shl,
-    I8Shr,
-    I16Shl,
-    I16Shr,
-    I32Shl,
-    I32Shr,
-    I64Shl,
-    I64Shr,
-    U8Shl,
-    U8Shr,
-    U16Shl,
-    U16Shr,
-    U32Shl,
-    U32Shr,
-    U64Shl,
-    U64Shr,
+    Left(IntegerType),
+    Right(IntegerType),
 }
 
 impl ShiftKind {
-    pub fn new(domain: IntegerType, op: IntegerOp) -> Option<Self> {
-        Some(match (domain, op) {
-            (IntegerType::I8, IntegerOp::Shl) => Self::I8Shl,
-            (IntegerType::I8, IntegerOp::Shr) => Self::I8Shr,
-            (IntegerType::I16, IntegerOp::Shl) => Self::I16Shl,
-            (IntegerType::I16, IntegerOp::Shr) => Self::I16Shr,
-            (IntegerType::I32, IntegerOp::Shl) => Self::I32Shl,
-            (IntegerType::I32, IntegerOp::Shr) => Self::I32Shr,
-            (IntegerType::I64, IntegerOp::Shl) => Self::I64Shl,
-            (IntegerType::I64, IntegerOp::Shr) => Self::I64Shr,
-            (IntegerType::U8, IntegerOp::Shl) => Self::U8Shl,
-            (IntegerType::U8, IntegerOp::Shr) => Self::U8Shr,
-            (IntegerType::U16, IntegerOp::Shl) => Self::U16Shl,
-            (IntegerType::U16, IntegerOp::Shr) => Self::U16Shr,
-            (IntegerType::U32, IntegerOp::Shl) => Self::U32Shl,
-            (IntegerType::U32, IntegerOp::Shr) => Self::U32Shr,
-            (IntegerType::U64, IntegerOp::Shl) => Self::U64Shl,
-            (IntegerType::U64, IntegerOp::Shr) => Self::U64Shr,
-            _ => return None,
-        })
-    }
-
-    pub fn parts(self) -> (IntegerType, IntegerOp) {
+    #[inline]
+    pub fn domain(self) -> IntegerType {
         match self {
-            Self::I8Shl => (IntegerType::I8, IntegerOp::Shl),
-            Self::I8Shr => (IntegerType::I8, IntegerOp::Shr),
-            Self::I16Shl => (IntegerType::I16, IntegerOp::Shl),
-            Self::I16Shr => (IntegerType::I16, IntegerOp::Shr),
-            Self::I32Shl => (IntegerType::I32, IntegerOp::Shl),
-            Self::I32Shr => (IntegerType::I32, IntegerOp::Shr),
-            Self::I64Shl => (IntegerType::I64, IntegerOp::Shl),
-            Self::I64Shr => (IntegerType::I64, IntegerOp::Shr),
-            Self::U8Shl => (IntegerType::U8, IntegerOp::Shl),
-            Self::U8Shr => (IntegerType::U8, IntegerOp::Shr),
-            Self::U16Shl => (IntegerType::U16, IntegerOp::Shl),
-            Self::U16Shr => (IntegerType::U16, IntegerOp::Shr),
-            Self::U32Shl => (IntegerType::U32, IntegerOp::Shl),
-            Self::U32Shr => (IntegerType::U32, IntegerOp::Shr),
-            Self::U64Shl => (IntegerType::U64, IntegerOp::Shl),
-            Self::U64Shr => (IntegerType::U64, IntegerOp::Shr),
+            Self::Left(domain) | Self::Right(domain) => domain,
         }
     }
 }
@@ -117,12 +57,17 @@ impl ShiftKind {
 pub enum ScalarOperation {
     Integer {
         domain: IntegerType,
-        op: IntegerOp,
+        op: IntegerBinaryOp,
     },
-    Float {
-        domain: FloatType,
-        op: FloatOperation,
-    },
+    BitAnd(IntegerType),
+    BitOr(IntegerType),
+    BitXor(IntegerType),
+    BitNot(IntegerType),
+    FloatAdd(FloatType),
+    FloatSub(FloatType),
+    FloatMul(FloatType),
+    FloatDiv(FloatType),
+    FloatRem(FloatType),
     Shift {
         kind: ShiftKind,
         count_domain: IntegerType,
@@ -150,59 +95,80 @@ pub enum ScalarOperation {
     BoolToInteger {
         target: IntegerType,
     },
-    I8BitNot,
-    I16BitNot,
-    I32BitNot,
-    I64BitNot,
-    U8BitNot,
-    U16BitNot,
-    U32BitNot,
-    U64BitNot,
-    I32Neg,
-    I64Neg,
-    F32Neg,
-    F64Neg,
+    IntegerNeg(IntegerType),
+    FloatNeg(FloatType),
     BoolNot,
 }
 
 impl ScalarOperation {
-    /// Evaluate complete carriers using the same semantics as prepared handlers.
-    /// Domain failures precede arithmetic; no Value allocation or function pointer.
-    #[inline(never)]
+    /// Evaluate admitted operands. Domain checks precede arithmetic faults.
+    #[inline(always)]
     pub fn evaluate(self, lhs: u64, rhs: u64) -> Result<u64, ScalarError> {
+        // AND, OR and XOR preserve the sign or zero extension of both inputs.
+        macro_rules! bits {
+            ($domain:expr, $op:tt) => {{
+                integer::validate($domain, lhs)?;
+                integer::validate($domain, rhs)?;
+                Ok(lhs $op rhs)
+            }};
+        }
+        macro_rules! float {
+            ($domain:expr, $op:tt) => {
+                Ok(match $domain {
+                    FloatType::F32 => u64::from((f32::from_bits(lhs as u32) $op f32::from_bits(rhs as u32)).to_bits()),
+                    FloatType::F64 => (f64::from_bits(lhs) $op f64::from_bits(rhs)).to_bits(),
+                })
+            };
+        }
         match self {
-            Self::Integer { domain, op } => shared::integer(op, domain, lhs, rhs),
-            Self::Float { domain, op } => shared::float(op, domain, lhs, rhs),
-            Self::Shift { kind, count_domain } => shared::shift(kind, count_domain, lhs, rhs),
+            Self::Integer { domain, op } => integer::binary(domain, op, lhs, rhs),
+            Self::BitAnd(domain) => bits!(domain, &),
+            Self::BitOr(domain) => bits!(domain, |),
+            Self::BitXor(domain) => bits!(domain, ^),
+            Self::BitNot(domain) => {
+                integer::validate(domain, lhs)?;
+                Ok(integer::extend(domain, !lhs))
+            }
+            Self::FloatAdd(domain) => float!(domain, +),
+            Self::FloatSub(domain) => float!(domain, -),
+            Self::FloatMul(domain) => float!(domain, *),
+            Self::FloatDiv(domain) => float!(domain, /),
+            Self::FloatRem(domain) => float!(domain, %),
+            Self::Shift { kind, count_domain } => integer::shift(kind, count_domain, lhs, rhs),
             Self::Compare { domain, condition } => domain.evaluate(condition, lhs, rhs),
             Self::IntegerConvert { source, target } => {
-                payload::convert(lhs, source.builtin_type(), target.builtin_type())
+                integer::validate(source, lhs)?;
+                Ok(integer::extend(target, lhs))
             }
             Self::IntegerToFloat { source, target } => {
-                payload::convert(lhs, source.builtin_type(), target.builtin_type())
+                integer::validate(source, lhs)?;
+                // Round once, directly from the correctly extended integer.
+                Ok(match (source.layout().1, target) {
+                    (true, FloatType::F32) => u64::from((lhs as i64 as f32).to_bits()),
+                    (false, FloatType::F32) => u64::from((lhs as f32).to_bits()),
+                    (true, FloatType::F64) => (lhs as i64 as f64).to_bits(),
+                    (false, FloatType::F64) => (lhs as f64).to_bits(),
+                })
             }
             Self::FloatToInteger { source, target } => {
-                payload::convert(lhs, source.builtin_type(), target.builtin_type())
+                let value = match source {
+                    FloatType::F32 => f64::from(f32::from_bits(lhs as u32)),
+                    FloatType::F64 => f64::from_bits(lhs),
+                };
+                Ok(float_to_integer(value, target) as u64)
             }
-            Self::FloatConvert { source, target } => {
-                payload::convert(lhs, source.builtin_type(), target.builtin_type())
-            }
-            Self::BoolToInteger { target } => {
-                payload::convert(lhs, BuiltinType::Bool, target.builtin_type())
-            }
-            Self::I8BitNot => payload::integer_value::<8, 8, true>(lhs, rhs),
-            Self::I16BitNot => payload::integer_value::<8, 16, true>(lhs, rhs),
-            Self::I32BitNot => payload::integer_value::<8, 32, true>(lhs, rhs),
-            Self::I64BitNot => payload::integer_value::<8, 64, true>(lhs, rhs),
-            Self::U8BitNot => payload::integer_value::<8, 8, false>(lhs, rhs),
-            Self::U16BitNot => payload::integer_value::<8, 16, false>(lhs, rhs),
-            Self::U32BitNot => payload::integer_value::<8, 32, false>(lhs, rhs),
-            Self::U64BitNot => payload::integer_value::<8, 64, false>(lhs, rhs),
-            Self::I32Neg => payload::negate_integer::<32>(lhs, rhs),
-            Self::I64Neg => payload::negate_integer::<64>(lhs, rhs),
-            Self::F32Neg => payload::negate_float::<true>(lhs, rhs),
-            Self::F64Neg => payload::negate_float::<false>(lhs, rhs),
-            Self::BoolNot => payload::boolean_not(lhs, rhs),
+            Self::FloatConvert { source, target } => Ok(match (source, target) {
+                (FloatType::F32, FloatType::F64) => f64::from(f32::from_bits(lhs as u32)).to_bits(),
+                (FloatType::F64, FloatType::F32) => {
+                    u64::from((f64::from_bits(lhs) as f32).to_bits())
+                }
+                _ => lhs,
+            }),
+            Self::BoolToInteger { target } => Ok(integer::extend(target, lhs)),
+            Self::IntegerNeg(domain) => integer::binary(domain, IntegerBinaryOp::Sub, 0, lhs),
+            Self::FloatNeg(FloatType::F32) => Ok(lhs ^ (1 << 31)),
+            Self::FloatNeg(FloatType::F64) => Ok(lhs ^ (1 << 63)),
+            Self::BoolNot => Ok(u64::from(lhs == 0)),
         }
     }
 }

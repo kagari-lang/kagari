@@ -24,20 +24,11 @@ pub enum NumericOp {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum NumericEvaluation {
-    Scalar(ScalarOperation),
-    NegateInteger(ScalarOperation),
-    I32Remainder,
-    U8Xor,
-    U8ShrU32,
-}
-
 pub struct NumericContract {
     pub input: BuiltinType,
     pub rhs: Option<BuiltinType>,
     pub output: BuiltinType,
-    pub evaluation: NumericEvaluation,
+    pub evaluation: ScalarOperation,
     pub can_trap: bool,
 }
 
@@ -128,14 +119,7 @@ impl NumericBinaryOp {
                 rhs: Some(rhs),
             }
             .contract()?;
-            let evaluation = match (op, input, rhs) {
-                (IntegerOp::CheckedRem, BuiltinType::I32, BuiltinType::I32) => {
-                    NumericEvaluation::I32Remainder
-                }
-                (IntegerOp::BitXor, BuiltinType::U8, BuiltinType::U8) => NumericEvaluation::U8Xor,
-                (IntegerOp::Shr, BuiltinType::U8, BuiltinType::U32) => NumericEvaluation::U8ShrU32,
-                _ => NumericEvaluation::Scalar(ScalarOperation::integer(op, input, Some(rhs))?),
-            };
+            let evaluation = ScalarOperation::integer(op, input, Some(rhs))?;
             return Some(NumericContract {
                 input,
                 rhs: Some(rhs),
@@ -164,7 +148,7 @@ impl NumericBinaryOp {
             input,
             rhs: Some(rhs),
             output,
-            evaluation: NumericEvaluation::Scalar(operation),
+            evaluation: operation,
             can_trap: false,
         })
     }
@@ -183,29 +167,29 @@ impl NumericOp {
     pub fn contract(self) -> Option<NumericContract> {
         let (input, output, evaluation, can_trap) = match self {
             Self::Neg(input) => {
-                if input.integer_layout().is_some_and(|(_, signed)| signed) {
-                    let sub = ScalarOperation::integer(IntegerOp::CheckedSub, input, Some(input))?;
-                    (input, input, NumericEvaluation::NegateInteger(sub), true)
-                } else {
-                    let neg = ScalarOperation::negation(input)?;
-                    (input, input, NumericEvaluation::Scalar(neg), false)
-                }
+                let neg = ScalarOperation::negation(input)?;
+                (
+                    input,
+                    input,
+                    neg,
+                    matches!(neg, ScalarOperation::IntegerNeg(_)),
+                )
             }
             Self::Not => (
                 BuiltinType::Bool,
                 BuiltinType::Bool,
-                NumericEvaluation::Scalar(ScalarOperation::BoolNot),
+                ScalarOperation::BoolNot,
                 false,
             ),
             Self::BitNot(input) => {
                 let not = ScalarOperation::integer(IntegerOp::BitNot, input, None)?;
-                (input, input, NumericEvaluation::Scalar(not), false)
+                (input, input, not, false)
             }
             Self::Convert(conversion) => {
                 conversion.contract()?;
                 let NumericConversion { source, target } = conversion;
                 let convert = ScalarOperation::conversion(source, target)?;
-                (source, target, NumericEvaluation::Scalar(convert), false)
+                (source, target, convert, false)
             }
             Self::Binary { op, input, rhs } => return op.contract(input, rhs),
         };
@@ -216,6 +200,21 @@ impl NumericOp {
             evaluation,
             can_trap,
         })
+    }
+
+    /// Check that sign-extending this byte yields a canonical integer RHS.
+    /// Counts use their own domain. Shift range and overflow remain runtime faults.
+    pub fn immediate_contract(self, imm: i8) -> Option<NumericContract> {
+        let Self::Binary { op, input, rhs } = self else {
+            return None;
+        };
+        op.integer()?;
+        input.integer_layout()?;
+        let (_, signed) = rhs.integer_layout()?;
+        if !signed && imm < 0 {
+            return None;
+        }
+        self.contract()
     }
 
     pub(crate) fn extension_bits(self) -> Option<u32> {
@@ -249,7 +248,7 @@ impl NumericOp {
                 source: decode_type(opcode, input)?,
                 target: decode_type(opcode, rhs)?,
             }),
-            (Opcode::NumericBinary, _) => Self::Binary {
+            (Opcode::NumericBinary | Opcode::NumericBinaryImm, _) => Self::Binary {
                 op: NumericBinaryOp::from_tag(subop).ok_or_else(invalid)?,
                 input: decode_type(opcode, input)?,
                 rhs: decode_type(opcode, rhs)?,

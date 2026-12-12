@@ -1,6 +1,11 @@
-use super::*;
+use super::ScalarBinaryOp;
 use crate::numeric_exec::payload::operation::ScalarOperation;
-use kagari_types::arithmetic::ArithmeticError;
+use kagari_types::{
+    arithmetic::ArithmeticError,
+    integer::{self, IntegerOp},
+    numeric::{self, Number},
+    scalar::{BuiltinType, error::ScalarError},
+};
 
 const INTEGERS: [BuiltinType; 8] = [
     BuiltinType::I8,
@@ -163,10 +168,34 @@ fn prepared_integer_operations_keep_domains_and_failures() {
             .evaluate(128, 0),
         invalid
     );
-    // Invalid operands are rejected before an otherwise applicable division trap.
-    assert_eq!(integer_value::<3, 8, true>(128, 0), invalid);
+    // A valid u64 count may still be out of range even if its low word is zero.
+    let shift =
+        ScalarOperation::integer(IntegerOp::Shr, BuiltinType::I16, Some(BuiltinType::U64)).unwrap();
+    assert_eq!(shift.evaluate((-7_i16) as u64, 1), Ok((-4_i16) as u64));
     assert_eq!(
-        integer_value::<0, 8, true>(127, 1),
+        shift.evaluate(1, 1 << 32),
+        Err(ScalarError::ShiftOutOfRange)
+    );
+    assert_eq!(shift.evaluate(0xffff, 1 << 32), invalid);
+    // Invalid operands are rejected before an otherwise applicable division trap.
+    assert_eq!(
+        ScalarOperation::integer(
+            IntegerOp::CheckedDiv,
+            BuiltinType::I8,
+            Some(BuiltinType::I8)
+        )
+        .unwrap()
+        .evaluate(128, 0),
+        invalid
+    );
+    assert_eq!(
+        ScalarOperation::integer(
+            IntegerOp::CheckedAdd,
+            BuiltinType::I8,
+            Some(BuiltinType::I8)
+        )
+        .unwrap()
+        .evaluate(127, 1),
         Err(ArithmeticError::Overflow.into())
     );
 }
@@ -199,6 +228,10 @@ fn prepared_casts_preserve_full_payload_and_float_edges() {
             }
         }
     }
+    // One above a midpoint at a magnitude where f64 would lose the low bit.
+    let midpoint = (1_u64 << 63) + (1_u64 << 39);
+    let round = ScalarOperation::conversion(BuiltinType::U64, BuiltinType::F32).unwrap();
+    assert_eq!(round.evaluate(midpoint + 1, 0), Ok(0x5f00_0001));
     for payload in [0x8000_0000_0000_0000, 0x7ff0_0000_0000_0001, u64::MAX] {
         assert_eq!(
             ScalarOperation::conversion(BuiltinType::F64, BuiltinType::F64)

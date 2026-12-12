@@ -9,7 +9,7 @@ use crate::{
     verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
-        numeric::{NumericBinaryOp, NumericEvaluation, NumericOp},
+        numeric::{NumericBinaryOp, NumericOp},
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -20,11 +20,9 @@ use kagari_exec::{
         ScalarBlock, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
         ScalarTerminator,
     },
-    numeric_exec::payload::operation::ScalarOperation,
 };
 use kagari_types::{
     callable::Signature,
-    integer::IntegerOp,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -599,6 +597,9 @@ fn project_numeric(
     id: FunctionRef,
 ) -> Result<Option<ScalarInstruction>, ProjectionError> {
     let (op, dst, lhs, rhs) = match (instruction.opcode, instruction.operands) {
+        (Opcode::NumericBinaryImm, Operands::NumericImm { dst, lhs, imm, op }) => {
+            (op, dst, lhs, Some(ScalarOperand::Immediate(i32::from(imm))))
+        }
         (
             Opcode::NumericBinary | Opcode::NumericUnary | Opcode::NumericConvert,
             Operands::Numeric { dst, lhs, rhs, op },
@@ -655,18 +656,11 @@ fn project_numeric(
         }
         _ => return Ok(None),
     };
-    let invalid = || ProjectionError::Function(id);
-    let contract = op.contract().ok_or_else(invalid)?;
+    let op = op
+        .contract()
+        .ok_or(ProjectionError::Function(id))?
+        .evaluation;
     let lhs = ScalarOperand::Slot(lhs);
-    let specialized =
-        |op| ScalarOperation::integer(op, contract.input, contract.rhs).ok_or_else(invalid);
-    let (op, lhs, rhs) = match contract.evaluation {
-        NumericEvaluation::Scalar(op) => (op, lhs, rhs),
-        NumericEvaluation::NegateInteger(op) => (op, ScalarOperand::Immediate(0), Some(lhs)),
-        NumericEvaluation::I32Remainder => (specialized(IntegerOp::CheckedRem)?, lhs, rhs),
-        NumericEvaluation::U8Xor => (specialized(IntegerOp::BitXor)?, lhs, rhs),
-        NumericEvaluation::U8ShrU32 => (specialized(IntegerOp::Shr)?, lhs, rhs),
-    };
     Ok(Some(ScalarInstruction::Numeric {
         pc: instruction.start_pc,
         op,

@@ -4,7 +4,7 @@
 recorded at `95e1f031f` in
 [IP13](interpreter-performance-plan.md#ip13--first-checkpoint-2026-12-09) and
 [IP13 follow-up](interpreter-performance-plan.md#ip13-follow-up--guarded-roofline-and-single-mechanism-experiments).
-Retained so far: `IE01` (word-indexed), `IE04`, `IE12` (`RemI32Imm`), `IE03`
+Retained at that checkpoint: `IE01` (word-indexed), `IE04`, `IE12` (`RemI32Imm`), `IE03`
 first checkpoint (in-loop direct call and register return), `IE10` first slice
 (`f64` add/mul), and `IE08` first slice (Release same-block stable
 reference-local read coalescing). Reverted experiments that must not be repeated
@@ -193,10 +193,10 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
 | [IE06](#ie06--remove-the-entry-poll-instruction) | Remove the entry `Poll` instruction | **Gated (D2)** | debugger entry location (D2) | IE03 |
 | [IE07](#ie07--reference-bank-precise-live-top) | Reference bank: precise live top | **Deferred** (measure ref-heavy share after Wave 2) | none | IE03, measurement |
 | [IE08](#ie08--compute-values-into-their-destination) | Compute values into their destination | **Partial** (same-block scalar & ref reads done; **Wave 1 `G3`–`G4`**) | emitted code | — |
-| [IE09](#ie09--keep-constants-as-immediates) | Keep constants as immediates | **Open — Wave 1 (`G7`)** (adj i32 literal move reverted: `1.9% < 3%`) | emitted code | IE01 for width |
-| [IE10](#ie10--resolve-numeric-sites-to-one-kernel) | Resolve numeric sites to one kernel | **Partial** (`f64` add/mul retained; **Wave 1 `G5`**) | emitted code / link | IE01 |
-| [IE11](#ie11--fold-conversions-that-keep-the-bits) | Fold conversions that keep the bits | **Open — Wave 1 (`G6`)** | emitted code | IE10 carrier proof |
-| [IE12](#ie12--replace-division-and-remainder-by-a-constant) | Replace division and remainder by a constant | **Implemented** (`RemI32Imm`; other widths with `IE10`) | none | IE01 |
+| [IE09](#ie09--keep-constants-as-immediates) | Keep constants as immediates | **Partial** ([typed right operands](interpreter-performance-plan.md#integer-immediate-operands), wider selection remains open) | emitted code | IE01 for width |
+| [IE10](#ie10--resolve-numeric-sites-to-one-kernel) | Resolve numeric sites to one kernel | [Typed execution](interpreter-performance-plan.md#typed-numeric-execution) | emitted code / link | IE01 |
+| [IE11](#ie11--fold-conversions-that-keep-the-bits) | Fold conversions that keep the bits | **Partial** (identity and constant casts) | emitted code | IE10 carrier proof |
+| [IE12](#ie12--replace-division-and-remainder-by-a-constant) | Replace division and remainder by a constant | Checked immediate retained, multiplier removed | none | IE01 |
 | [IE13](#ie13--lower-sealed-reads-to-opcodes) | Lower sealed reads to opcodes | **Gated (D5)** | one checkpoint fewer per lowered read (D5) | IE01 |
 | [IE14](#ie14--fuse-more-induction-tails) | Fuse more induction tails | **Open — Wave 1 (`G8`)** (scope-preserving only) | emitted code | — |
 | [IE15](#ie15--store-the-closure-target-in-the-closure-object) | Store the closure target in the closure object | **Gated (D4)** | heap layout (D4) | — |
@@ -512,24 +512,18 @@ call 0.620, reference array 0.934, 45 passing execution rows.
 
 #### IE09 — Keep constants as immediates
 
-- **Problem.** The ISA has immediate forms only for i32 add, subtract and
-  multiply, i32 remainder and the less-than branch
-  ([word.rs](../crates/kagari-bytecode/src/word.rs#L9-L16)). The copy pass also
-  deduplicates a constant inside a block
-  ([copies.rs](../crates/kagari-mir/src/passes/copies.rs#L148-L159)), so a constant
-  used twice lives in a register and blocks even those forms: `fibonacci` loads
-  `2` for both `n < 2` and `n - 2`; `byte_state` loads four `u32` constants per
-  iteration.
-- **Evidence.** The tight body in the model uses `JumpIfLtI32Imm` and
-  `SubI32Imm` with `2`; [section 2.2](#22-what-each-loop-executes) counts four
-  `LoadConst` per iteration in `byte_state`.
-- **Change.** Constants stay operands at every level; each integer width gets
-  immediate arithmetic, bitwise and compare-branch forms. With IE01 the record
-  carries the immediate, so the wire's lane width stops limiting the selection.
-- **Preserved.** Checked overflow and shift semantics; fault kinds and origins.
-- **Depends on.** The existing wire forms keep their signed i8 limit even with
-  IE01. Wider/new forms or direct-to-out writes require separately admitted
-  encoding and verification, not just an emitter selection change.
+- **Current scope.** [Integer immediate operands](interpreter-performance-plan.md#integer-immediate-operands)
+  share one verified signed byte across integer arithmetic and bitwise
+  operations while keeping short i32 forms. The release selector covers
+  consecutive RHS uses of a literal or a copy with known provenance.
+  A shared 2 in `(x * 2u64) / 2u64` needs no load. Both operations retain
+  their checks and origins. Direct register i64 add/subtract stay in use.
+- **Remaining scope.** Separate scopes, branch consumers, nonconsecutive
+  uses and values beyond the byte range still constrain selection. A
+  value shared between `n < 2` and `n - 2` crosses operation kinds.
+  Require evidence for a wider selection and admission model before
+  changing [copy propagation](../crates/kagari-mir/src/passes/copies.rs)
+  or the [wire forms](../crates/kagari-bytecode/src/word.rs).
 - **Post-IP13 status.** Adjacent literal-copy absorption selected `SubI32Imm 2`
   for recursive Fibonacci. The paired median was 0.981 of baseline despite
   −5.0% logical instructions, missing the 0.970 gate. The prototype was
@@ -537,77 +531,34 @@ call 0.620, reference array 0.934, 45 passing execution rows.
 
 #### IE10 — Resolve numeric sites to one kernel
 
-- **Problem.** `specialized` selects a first-class opcode only for i32 and i64
-  add, subtract, multiply, equal and less-than
-  ([function/numeric.rs](../crates/kagari-compiler/src/bytecode/compact_emit/function/numeric.rs#L190-L205)).
-  Everything else is `NumericBinary`, `NumericConvert` or `NumericUnary`, which
-  reads a numeric site, calls `Execution::numeric`, switches on the evaluation
-  kind, validates operand domains again and switches on the operation
-  ([vm/numeric.rs](../crates/kagari-runtime/src/vm/numeric.rs#L11-L37),
-  [payload.rs](../crates/kagari-exec/src/numeric_exec/payload.rs#L63-L105)).
-  A2a and A2b then added six conversion pairs and two `u8` kernels one case at a
-  time.
-- **Evidence.** `byte_state` executes six generic binaries and eight
-  conversions per iteration; the numeric matrix reads 3.69× to 6.26×
-  ([section 8](compact-performance-review.md#numeric-breadth-and-task-lifecycle)).
-  Operand types are known when the product is emitted.
-- **Change.** Emission or link resolves each numeric site to one concrete
-  operation-and-width kernel, and the dispatch arm calls that kernel. The shared
-  checked implementation in `kagari-exec` remains the semantic owner and the
-  oracle.
-- **Proof needed** for dropping the per-operand domain check inside kernels.
-  Producer: the producing operation and every boundary where a scalar enters
-  script storage. Consumer: the kernel. Validity: the value's lifetime.
-  Invalidation: any unchecked boundary writer. Inventory these writers first;
-  until then kernels keep the domain check and still save the two indirections.
-- **Preserved.** Checked numerics; `InvalidOperandDomain` at entry boundaries;
-  fault kinds and origins.
-- **Depends on.** IE01 for a per-site kernel identity.
-- **Post-IP13 status.** Link-selected exact `f64` add/mul is retained (0.718
-  paired target; 45 execution rows passed). Same shared evaluator, no wire or
-  cursor changes and no integer domain assumptions. Other widths/operations
-  remain open. See [measurements](performance-baseline.md#ie10-experiment-1--link-selected-f64-add-and-multiply-retained).
+The [numeric review and implementation](interpreter-performance-plan.md#typed-numeric-execution)
+replace secondary VM dispatch, individual conversion exceptions and the two
+floating sentinel indices. One checked operation per site serves interpreter
+and compiled projection. The original [f64 experiment](performance-baseline.md#ie10-experiment-1--link-selected-f64-add-and-multiply-retained)
+is historical. Exact carrier checks stay in force. Future proposals to
+drop them must cover every ingress, writer and retained frame.
 
 #### IE11 — Fold conversions that keep the bits
 
-- **Problem.** Integer scalars are canonical in 64-bit slots, with signed values
-  sign-extended ([arrays.rs](../crates/kagari-runtime/src/vm/arrays.rs#L242-L244)),
-  and integer casts wrap
-  ([numeric.rs](../crates/kagari-types/src/numeric.rs#L19-L46)). A cast whose
-  source range is contained in the target range therefore leaves the carrier
-  unchanged. It is still an instruction through `convert`, an `#[inline(never)]`
-  function that validates and re-wraps
-  ([payload.rs](../crates/kagari-exec/src/numeric_exec/payload.rs#L140-L186)).
-- **Evidence.** Five of the eight conversions per iteration in `byte_state` are
-  such widenings: four `u8 → u32` and one `u32 → u64`. The other three, `u32 → u8`
-  twice and `i32 → u32` once, change bits and become single kernels under IE10.
-- **Change.** At `Release`, delete conversions whose source range is contained in
-  the target range and whose carrier is unchanged: an unsigned source to a wider
-  target, or a signed source to a wider signed target. Write the carrier rule
-  down, zero-extension for unsigned and sign-extension for signed, as the
-  representation contract that makes the fold valid.
-- **Proof needed.** Producer: the carrier rule, established at every producing
-  operation and boundary writer, shared with IE10. Consumer: the folded site.
-  Validity and invalidation: as for IE10.
-- **Depends on.** The IE10 inventory.
+Canonical [integer carriers](architecture/runtime/scalar-execution.md)
+use sign extension for signed types and zero extension for unsigned types.
+[Typed execution](interpreter-performance-plan.md#typed-numeric-execution)
+folds integer constants and proven identity conversions.
+
+Five of the eight conversions per iteration in `byte_state` preserve the
+bits. Three widen u8 to u32, one widens u8 to i32 and one widens u32 to
+u64. The remaining two u32 to u8 casts and one i32 to u32 cast can change
+bits. The [widening trial](performance-baseline.md#g6--ie11-widening-move-trial-withdrawn)
+was withdrawn. Any follow-up needs to preserve exact semantic slot types
+and observation points, check the [producer inventory](performance-baseline.md#g6--ie11-canonical-carrier-proof-before-editing)
+and demonstrate a gain over the current typed execution path.
 
 #### IE12 — Replace division and remainder by a constant
 
-- **Problem.** `RemI32Imm` calls `i32_remainder`, then the generic `i32_binary`,
-  then `checked_rem`: one hardware division per execution
-  ([vm/numeric.rs](../crates/kagari-runtime/src/vm/numeric.rs#L49-L55)). The
-  divisor is a link-time constant. `arithmetic` and `direct` execute one per
-  iteration, `calls` two, and `branches` three (`% 65521`, `% 3`, `% 97` or
-  `% 31`). These divisions remain in the model's final `arithmetic` row, which
-  is why that row does not approach Lua further.
-- **Change.** Precompute a multiply-and-shift reduction per width and constant
-  when the product is linked, and store it in the site's record.
-- **Preserved.** The `MIN % -1` overflow trap, the division-by-zero trap and
-  their origins.
-- **Depends on.** IE01, whose record carries the reduction. The other widths
-  and operations arrive with IE10.
-- **Status.** Implemented for `RemI32Imm`: a site with a reducible divisor
-  carries its multiplier, and `-1`, `0` and `1` keep the checked remainder.
+The [current immediate form](../crates/kagari-runtime/src/vm/numeric.rs)
+shares checked i32 remainder with register operands. The earlier
+multiplier table was removed. A new proposal needs evidence against this
+implementation, including zero and `MIN % -1` faults and their origins.
 
 #### IE13 — Lower sealed reads to opcodes
 
@@ -898,7 +849,7 @@ protocol wins** (Wave 2), and finally **strictly isolated, guard-gated
 | **G4** | [IE08](#ie08--compute-values-into-their-destination) Slice 3 | Cross-block stable `LoadLocal` coalescing for locals with zero stores across the CFG (params, `val`, immutable non-`Cell` captures); evaluate stopping `kagari-mir/src/passes/copies.rs` from invalidating non-`Cell` frame-local aliases on `effects().calls` | `closure_captured_read` (3.84×), `closure_captured_cell` (4.33×), `branches` (1.42×), `enum_match` (2.80×), `switch_dispatch` (2.43×), `string_eq_*` (1.47–2.22×), `nested_loop` (1.81×) | Prove zero writes to local on all CFG paths (including back edges); preserve watch ranges, standalone stops and `Cell` exclusion |
 | **G5** | [IE10](#ie10--resolve-numeric-sites-to-one-kernel) Slice 2 | Link-selected kernels for `u8`/`u32`/`u64`/`i64` arithmetic, shifts, bitwise (`&`, `\|`, `^`), comparisons and remaining `f64` ops (`sub`/`div`/`cmp`) following the `f64` add/mul template (`kagari-runtime/src/vm/dispatch.rs`, `vm/numeric.rs`, `code/`) | `byte_state` (6.14×), `float_f64_loop` (~1.53×), numeric matrix | Keep shared `kagari-exec` checked semantics & existing domain checks; keep dispatch compact so `drive_from` does not regress any of the 45 guard rows |
 | **G6** | [IE11](#ie11--fold-conversions-that-keep-the-bits) | First commit/record the complete canonical-carrier producer proof inventory (all scalar producers + boundary writers), then fold bit-preserving widening casts (`u8→u32`, `u32→u64`, `i8→i32`, `i32→i64`) at Release | `byte_state` (6.14×; removes 5 of 8 casts/iter), numeric matrix | Signed sign-extension / unsigned zero-extension proven at every producer & Host/Native entry; keep `InvalidOperandDomain` at boundaries and `None`/`Debug` unchanged |
-| **G7** | [IE09](#ie09--keep-constants-as-immediates) Slice 2 | Stop `copies.rs` constant deduplication from blocking existing wire immediate ops (only when the constant fits wire width), plus link-time constant/immediate selection where verified | `fibonacci` (2.49×), `branches` (1.42×), `tail_recursion` (2.54×), `switch_dispatch` (2.43×), `byte_state` (6.14×) | Do not repeat the reverted sole-use `i32` literal-move slice; keep checked overflow/shift origins; no unverified direct-to-out writes |
+| **G7** | [IE09](#ie09--keep-constants-as-immediates) Slice 2 | Measure remaining mixed branch and arithmetic uses outside the [consecutive RHS selection](interpreter-performance-plan.md#integer-immediate-operands) | `fibonacci` (2.49×), `branches` (1.42×), `tail_recursion` (2.54×), `switch_dispatch` (2.43×), `byte_state` (6.14×) | Do not repeat the reverted sole-use `i32` literal-move slice; keep checked overflow/shift origins; no unverified direct-to-out writes |
 | **G8** | [IE14](#ie14--fuse-more-induction-tails) | Scope-aware `ForLoop` induction fusion (`compact_emit/fusion/loops.rs`) | `byte_state` (6.14×), `switch_dispatch` (2.43×) | **Strict:** do not merge distinct update and condition lexical watch scopes; skip and record if no watch-preserving lowering applies |
 
 #### Wave 2 — String storage & dynamic / self-tail call protocol

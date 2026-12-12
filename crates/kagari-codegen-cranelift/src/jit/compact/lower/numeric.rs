@@ -12,17 +12,12 @@ use kagari_exec::{
     jit::{JitVmCtx, ScalarOperand, ScalarTrap},
     numeric_exec::payload::{
         comparison::{Comparison, ComparisonDomain},
-        operation::{FloatOperation, FloatType, ScalarOperation},
+        operation::{FloatType, ScalarOperation, ShiftKind},
     },
 };
 use kagari_types::{
-    integer::{
-        IntegerOp::{
-            self, BitAnd, BitNot, BitOr, BitXor, CheckedAdd, CheckedDiv, CheckedMul, CheckedRem,
-            CheckedSub, Shl, Shr,
-        },
-        bounds,
-    },
+    arithmetic::IntegerBinaryOp::{self, Add, Div, Mul, Rem, Sub},
+    integer::bounds,
     scalar::IntegerType,
 };
 use std::{cmp::Ordering, mem::offset_of};
@@ -37,14 +32,44 @@ impl BodyLowering<'_> {
         rhs: Option<ScalarOperand>,
     ) -> Result<(), BackendCompileError> {
         let (ty, value) = match op {
+            ScalarOperation::BitNot(domain) => self.numeric_bit_not(domain, lhs)?,
+            ScalarOperation::BitAnd(domain) => {
+                self.numeric_bits(domain, lhs, binary_rhs(rhs)?, |this, x, y| {
+                    this.builder.ins().band(x, y)
+                })?
+            }
+            ScalarOperation::BitOr(domain) => {
+                self.numeric_bits(domain, lhs, binary_rhs(rhs)?, |this, x, y| {
+                    this.builder.ins().bor(x, y)
+                })?
+            }
+            ScalarOperation::BitXor(domain) => {
+                self.numeric_bits(domain, lhs, binary_rhs(rhs)?, |this, x, y| {
+                    this.builder.ins().bxor(x, y)
+                })?
+            }
             ScalarOperation::Integer { domain, op } => {
                 self.numeric_integer(pc, domain, op, lhs, rhs)?
             }
-            ScalarOperation::Float { domain, op } => {
-                self.numeric_float(domain, op, lhs, binary_rhs(rhs)?)?
+            ScalarOperation::FloatAdd(domain) => {
+                self.numeric_float(domain, lhs, rhs, |this, x, y| this.builder.ins().fadd(x, y))?
+            }
+            ScalarOperation::FloatSub(domain) => {
+                self.numeric_float(domain, lhs, rhs, |this, x, y| this.builder.ins().fsub(x, y))?
+            }
+            ScalarOperation::FloatMul(domain) => {
+                self.numeric_float(domain, lhs, rhs, |this, x, y| this.builder.ins().fmul(x, y))?
+            }
+            ScalarOperation::FloatDiv(domain) => {
+                self.numeric_float(domain, lhs, rhs, |this, x, y| this.builder.ins().fdiv(x, y))?
+            }
+            ScalarOperation::FloatRem(domain) => {
+                self.numeric_float(domain, lhs, rhs, |this, x, y| {
+                    this.numeric_float_rem(domain, x, y)
+                })?
             }
             ScalarOperation::Shift { kind, count_domain } => {
-                self.numeric_shift(pc, kind.parts(), count_domain, lhs, binary_rhs(rhs)?)?
+                self.numeric_shift(pc, kind, count_domain, lhs, binary_rhs(rhs)?)?
             }
             ScalarOperation::Compare { domain, condition } => (
                 ValueType::Bool,
@@ -90,31 +115,11 @@ impl BodyLowering<'_> {
                 let value = self.numeric_operand(lhs, ValueType::Bool)?;
                 self.pack_integer(target, value)?
             }
-            ScalarOperation::I8BitNot => self.numeric_bit_not(IntegerType::I8, lhs)?,
-            ScalarOperation::I16BitNot => self.numeric_bit_not(IntegerType::I16, lhs)?,
-            ScalarOperation::I32BitNot => self.numeric_bit_not(IntegerType::I32, lhs)?,
-            ScalarOperation::I64BitNot => self.numeric_bit_not(IntegerType::I64, lhs)?,
-            ScalarOperation::U8BitNot => self.numeric_bit_not(IntegerType::U8, lhs)?,
-            ScalarOperation::U16BitNot => self.numeric_bit_not(IntegerType::U16, lhs)?,
-            ScalarOperation::U32BitNot => self.numeric_bit_not(IntegerType::U32, lhs)?,
-            ScalarOperation::U64BitNot => self.numeric_bit_not(IntegerType::U64, lhs)?,
-            ScalarOperation::I32Neg | ScalarOperation::I64Neg => self.numeric_integer(
-                pc,
-                if op == ScalarOperation::I32Neg {
-                    IntegerType::I32
-                } else {
-                    IntegerType::I64
-                },
-                CheckedSub,
-                ScalarOperand::Immediate(0),
-                Some(lhs),
-            )?,
-            ScalarOperation::F32Neg | ScalarOperation::F64Neg => {
-                let ty = if op == ScalarOperation::F32Neg {
-                    ValueType::F32
-                } else {
-                    ValueType::F64
-                };
+            ScalarOperation::IntegerNeg(domain) => {
+                self.numeric_integer(pc, domain, Sub, ScalarOperand::Immediate(0), Some(lhs))?
+            }
+            ScalarOperation::FloatNeg(domain) => {
+                let ty = float_representation(domain);
                 let value = self.numeric_operand(lhs, ty)?;
                 (ty, self.builder.ins().fneg(value))
             }
@@ -144,9 +149,12 @@ impl BodyLowering<'_> {
             ScalarOperand::Immediate(value) if expected == ValueType::I32 => {
                 return Ok(self.builder.ins().iconst(types::I32, i64::from(value)));
             }
-            // Projected checked negation is `0 - value` even in the i64 domain.
-            ScalarOperand::Immediate(0) if expected == ValueType::I64 => {
-                return Ok(self.builder.ins().iconst(types::I64, 0));
+            ScalarOperand::Immediate(value)
+                if i8::try_from(value).is_ok()
+                    && (expected == ValueType::I64 || expected == ValueType::U64 && value >= 0) =>
+            {
+                // The verified operation determines the carrier, including unsigned shifts.
+                return Ok(self.builder.ins().iconst(types::I64, i64::from(value)));
             }
             ScalarOperand::Immediate(_) => {}
         }
@@ -191,42 +199,42 @@ impl BodyLowering<'_> {
         &mut self,
         pc: usize,
         domain: IntegerType,
-        op: IntegerOp,
+        op: IntegerBinaryOp,
         lhs: ScalarOperand,
         rhs: Option<ScalarOperand>,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        match op {
-            BitNot => return self.numeric_bit_not(domain, lhs),
-            Shl | Shr => {
-                return self.numeric_shift(pc, (domain, op), domain, lhs, binary_rhs(rhs)?);
-            }
-            _ => {}
-        }
         let lhs = self.unpack_integer(domain, lhs)?;
         let rhs = self.unpack_integer(domain, binary_rhs(rhs)?)?;
         let value = match op {
-            BitAnd => self.builder.ins().band(lhs, rhs),
-            BitOr => self.builder.ins().bor(lhs, rhs),
-            BitXor => self.builder.ins().bxor(lhs, rhs),
-            CheckedDiv | CheckedRem => {
-                self.numeric_div_rem(pc, domain, op == CheckedRem, lhs, rhs)?
-            }
-            CheckedAdd | CheckedSub | CheckedMul => {
+            Div | Rem => self.numeric_div_rem(pc, domain, op == Rem, lhs, rhs)?,
+            Add | Sub | Mul => {
                 let (value, overflow) = match (op, domain.layout().1) {
-                    (CheckedAdd, true) => self.builder.ins().sadd_overflow(lhs, rhs),
-                    (CheckedAdd, false) => self.builder.ins().uadd_overflow(lhs, rhs),
-                    (CheckedSub, true) => self.builder.ins().ssub_overflow(lhs, rhs),
-                    (CheckedSub, false) => self.builder.ins().usub_overflow(lhs, rhs),
-                    (CheckedMul, true) => self.builder.ins().smul_overflow(lhs, rhs),
-                    (CheckedMul, false) => self.builder.ins().umul_overflow(lhs, rhs),
+                    (Add, true) => self.builder.ins().sadd_overflow(lhs, rhs),
+                    (Add, false) => self.builder.ins().uadd_overflow(lhs, rhs),
+                    (Sub, true) => self.builder.ins().ssub_overflow(lhs, rhs),
+                    (Sub, false) => self.builder.ins().usub_overflow(lhs, rhs),
+                    (Mul, true) => self.builder.ins().smul_overflow(lhs, rhs),
+                    (Mul, false) => self.builder.ins().umul_overflow(lhs, rhs),
                     _ => unreachable!(),
                 };
                 self.trap_if(ScalarTrap::Overflow, pc, overflow)?;
                 value
             }
-            BitNot | Shl | Shr => unreachable!(),
         };
         self.pack_integer(domain, value)
+    }
+
+    fn numeric_bits(
+        &mut self,
+        domain: IntegerType,
+        lhs: ScalarOperand,
+        rhs: ScalarOperand,
+        emit: impl FnOnce(&mut Self, ir::Value, ir::Value) -> ir::Value,
+    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        let lhs = self.unpack_integer(domain, lhs)?;
+        let rhs = self.unpack_integer(domain, rhs)?;
+        let result = emit(self, lhs, rhs);
+        self.pack_integer(domain, result)
     }
 
     fn numeric_bit_not(
@@ -275,11 +283,12 @@ impl BodyLowering<'_> {
     fn numeric_shift(
         &mut self,
         pc: usize,
-        (domain, op): (IntegerType, IntegerOp),
+        kind: ShiftKind,
         count_domain: IntegerType,
         lhs: ScalarOperand,
         rhs: ScalarOperand,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        let domain = kind.domain();
         let lhs = self.unpack_integer(domain, lhs)?;
         let count = self.numeric_operand(rhs, integer_representation(count_domain))?;
         let (bits, signed) = domain.layout();
@@ -292,11 +301,10 @@ impl BodyLowering<'_> {
         );
         self.trap_if(ScalarTrap::ShiftOutOfRange, pc, invalid)?;
         let count = self.resize_integer(count, types::I32, false);
-        let value = match (op, signed) {
-            (Shl, _) => self.builder.ins().ishl(lhs, count),
-            (Shr, true) => self.builder.ins().sshr(lhs, count),
-            (Shr, false) => self.builder.ins().ushr(lhs, count),
-            _ => unreachable!(),
+        let value = match kind {
+            ShiftKind::Left(_) => self.builder.ins().ishl(lhs, count),
+            ShiftKind::Right(_) if signed => self.builder.ins().sshr(lhs, count),
+            ShiftKind::Right(_) => self.builder.ins().ushr(lhs, count),
         };
         self.pack_integer(domain, value)
     }
@@ -304,21 +312,14 @@ impl BodyLowering<'_> {
     fn numeric_float(
         &mut self,
         domain: FloatType,
-        op: FloatOperation,
         lhs: ScalarOperand,
-        rhs: ScalarOperand,
+        rhs: Option<ScalarOperand>,
+        emit: impl FnOnce(&mut Self, ir::Value, ir::Value) -> ir::Value,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let ty = float_representation(domain);
         let lhs = self.numeric_operand(lhs, ty)?;
-        let rhs = self.numeric_operand(rhs, ty)?;
-        let value = match op {
-            FloatOperation::Add => self.builder.ins().fadd(lhs, rhs),
-            FloatOperation::Sub => self.builder.ins().fsub(lhs, rhs),
-            FloatOperation::Mul => self.builder.ins().fmul(lhs, rhs),
-            FloatOperation::Div => self.builder.ins().fdiv(lhs, rhs),
-            FloatOperation::Rem => self.numeric_float_rem(domain, lhs, rhs),
-        };
-        Ok((ty, value))
+        let rhs = self.numeric_operand(binary_rhs(rhs)?, ty)?;
+        Ok((ty, emit(self, lhs, rhs)))
     }
 
     fn numeric_float_rem(

@@ -1144,6 +1144,961 @@ Structure, formatting, workspace all-target Clippy and diff checks passed.
 Full workspace tests and exhaustive feature, backend and platform matrices
 remain CI-only.
 
+### Numeric execution review
+
+**Scope, 2026-12-13.** Review of `a36acfd2d` and an isolated experiment.
+Map and Vec implementation work is deferred. This first review preceded the [production change](#typed-numeric-execution). In the 7 original, 11 source-form and 29 micro rows, 39 had
+no observed Compact `CallNative`. With 12 differential and 10 numeric
+controls the count is 58 of 69. Count the outer drive separately from
+timing. These counts exclude host entry and any nested drive.
+
+#### What executes
+
+For `x += step` with two registers the [emitter](../crates/kagari-compiler/src/bytecode/compact_emit/function/numeric.rs)
+checks exact input, RHS and output types. For i64 it emits `AddI64`.
+For u64 it emits `NumericBinary` with an extension. The
+[contract](../crates/kagari-bytecode/src/word/numeric.rs) already identifies
+checked u64 addition. [Linking](../crates/kagari-runtime/src/code.rs)
+places that evaluation in a per-body table and its index in the prepared
+instruction. The distinction survives compilation and verification.
+
+- The [dispatch loop](../crates/kagari-runtime/src/vm/dispatch.rs) executes
+  signed addition directly. Other operations at that revision
+  read the site and call [ScalarOperation::evaluate](../crates/kagari-exec/src/numeric_exec/payload/operation.rs).
+  The former `payload/shared.rs` adapter at `a36acfd2d`
+  derives width and signedness, expands carriers to i128 and validates
+  domains. [Integer evaluation](../crates/kagari-types/src/integer.rs)
+  selects the operation. [Fixed arithmetic](../crates/kagari-types/src/arithmetic.rs)
+  checks bounds and selects a native-width checked primitive. This is
+  repeated selection and representation work. There is no script type
+  lookup, host call or heap boxing required for these scalar additions.
+- The mixed i32 recurrence still performs division, XOR and two shifts
+  through `NumericBinary`, plus an identity `as i32` through
+  the then separate conversion helper per
+  iteration. Conversion checks the source even on identity. For u64
+  all seven arithmetic and bit operations take the generic route.
+- [PUC Lua 5.4.9](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute)
+  uses register, constant and immediate operands. The integer case
+  checks tagged values, computes in the handler and skips the following
+  metamethod instruction on success. Borrow direct execution and operand
+  selection. Keep Kagari's [checked arithmetic](spec/value-semantics.md)
+  and shift rules. Lua's [integer operators](https://www.lua.org/manual/5.4/manual.html#3.4.1)
+  have different overflow and division semantics.
+
+#### Measurement and attribution
+
+Windows 11 build 26300, i9-12900K, Rust/Cargo 1.100.0 x64 MSVC, workspace
+Release defaults, Cargo default parallelism. Build with
+`cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark --message-format=json`.
+Reuse the Release libraries with a temporary Rust 2024 driver at opt-level
+3 and MSVC `/MAP`. Standard source, Std, JIT and Windows AOT build features,
+vendored mlua 0.12.2 / Lua 5.4.9. Interpreter only, automatic cancellation
+off. Export Release source, serialize, decode and link once per process.
+Exclude build, compilation, verification, link and binding from timing.
+Run the existing matrix with
+`uv run python scripts/benchmark_lua.py --numeric-matrix --interpreter-only --runs 7`
+as context. Its Lua numeric-for loop differs from Kagari's while.
+
+For matched controls use while on both sides, 20,000 iterations, checked
+results against an independent recurrence. Use fresh single-thread processes
+on logical CPU 2, nine processes per image or arm, three rotated blocks
+per process with reversed case order on alternate processes. Alternate
+engine order per sample, three warmups then eleven samples. Take medians
+of samples, then blocks, then processes. Ratios are medians of within-process
+ratios. Count instructions and Lua hook events separately with a main wrapper.
+The setup and exit contribute O(1) events. The following are stock library
+measurements in ns per iteration.
+
+| Loop body | Kagari | Lua | Ratio | Compact / Lua events per iteration |
+|---|---:|---:|---:|---:|
+| Four i64 additions | 11.29 | 11.24 | 1.00 | 5 / 7 |
+| Four u64 additions | 39.62 | 11.24 | 3.52 | 5 / 7 |
+| i32 recurrence without bits | 27.76 | 12.63 | 2.20 | 8 / 8 |
+| i32 recurrence with bits | 66.04 | 18.85 | 3.49 | 13 / 11 |
+| u64 recurrence with bits | 97.09 | 18.64 | 5.16 | 15 / 11 |
+| i16 recurrence with bits | 101.91 | 18.85 | 5.42 | 15 / 11 |
+| u64 index calculation | 59.44 | 12.15 | 4.89 | 11 / 8 |
+
+Use one or four dependent additions of a parameter equal to one to a
+zero accumulator, with an i32 counter. Return 20,000 or 80,000. Subtract
+one from four within each process and divide by three. Marginal costs in
+ns were 2.31 (i32), 2.32 (i64), 9.59 (u32), 9.41 (u64) against 2.32–2.36
+in Lua. These include dispatch. The difference survives identical Kagari
+instruction counts.
+
+For the [numeric loop](../benchmarks/lua-comparison/src/numeric.rs) use
+the integer recurrence from 1 with no bits, XOR 5 only, left then right
+shift by one only, or both. Sum the converted states. All inputs remain
+in range. The i32 XOR increment was 9.65 vs 2.23 ns and half the shift
+pair increment 13.59 vs 2.12 ns, including operand loads. Index calculation
+uses the [array control](../benchmarks/lua-comparison/workloads/cost_breakdown.kgr)
+with 20,000 iterations, checksum 200,160,000. It never accesses an array.
+
+**Separate sampling.** Profile stock arithmetic, byte_state and the
+original numeric exports for six seconds each after warmup. Sample the
+main thread PC with 0.28–0.62 ms requested jitter. Attribute exclusive
+samples using PE unwind ranges and the MSVC map. Count only identified
+evaluate, shared integer/shift/float, integer_operation and convert
+bodies. Leave external code and unassigned samples in the denominator.
+
+| Workload | Samples | Main dispatch including inlined work | Named numeric functions |
+|---|---:|---:|---:|
+| arithmetic | 3,790 | 99.9% | 0.0% |
+| i32 | 3,737 | 45.3% | 52.7% |
+| u64 | 3,795 | 46.6% | 51.5% |
+| i16 | 3,422 | 44.0% | 54.1% |
+| f64 | 3,843 | 64.1% | 24.5% |
+| byte_state | 3,783 | 63.5% | 29.3% |
+
+In byte_state, array_access and try_array_access together accounted for
+219 samples (5.8%). Array work in the loop remains unattributed. These
+fractions describe sampled locations, not recoverable time. In
+`llvm-objdump -d --x86-asm-syntax=intel`, signed addition uses add and
+jo. The numeric wrapper was inlined, but the call to evaluate returns
+through memory and tests a tag. Integer and shift adapters call
+integer_operation and contain double-width shifts. Actual integer division
+uses div or idiv at the selected width. The machine code does not support
+attributing the gap to universal software i128 division.
+
+#### Isolated checked execution experiment
+
+In a disposable copy, extend the two prepared f64 cases with exact u32/u64
+add, i32 XOR and i32 left/right shifts with u32 counts. Select at link
+only in a single binary. For the control arm use the existing site table.
+Read the same registers, preserve complete carrier validation, checked
+addition, shift count errors, signed right shift, PC and write-on-success
+order. No constant folding, new wire instructions or removed checks.
+The trial assembly uses add and jb, or a count check followed by shl/sar.
+The isolated cold Release build took 122 s. Alternate arm order across
+nine process pairs using the protocol above. Times are ns per iteration.
+
+| Body | Table | Direct | Paired direct/table [range] | Direct/Lua |
+|---|---:|---:|---:|---:|
+| Four u32 additions | 42.05 | 11.93 | 0.284 [0.275, 0.287] | 1.13 |
+| Four u64 additions | 41.55 | 11.66 | 0.283 [0.276, 0.290] | 1.13 |
+| i32 recurrence with bits | 67.09 | 39.90 | 0.597 [0.581, 0.602] | 2.03 |
+| u64 recurrence with bits | 98.33 | 89.71 | 0.912 [0.890, 0.929] | 4.60 |
+| u64 index calculation | 66.80 | 32.81 | 0.490 [0.470, 0.507] | 2.70 |
+| i32 recurrence without bits | 29.22 | 29.10 | 0.994 [0.961, 1.030] | 2.24 |
+
+All five affected rows above improved in all nine pairs. The u32 shift-only
+recurrence, which only specializes the addition, was inconclusive at
+1.012 [0.879, 1.068]. Unchanged i16 mixed time was 0.997 of control.
+The extra code affects both arms. The two dispatch bodies in the stock
+profiling and trial images span 14,516 and 16,029 bytes respectively.
+These are separate links and harnesses. The paired test isolates route
+selection within the trial, not the footprint or performance of a final
+production build. Do not extrapolate isolated addition to overall parity.
+
+All 32 controls checked every result. Separate decoded calls tested the
+five operations with five values per input (125 calls per arm). Rust
+checked operations supplied result or failure expectations. Both arms
+matched on 18 overflow and 20 invalid-shift faults including source span
+and PC, then completed a valid call. No malformed carriers, compiled backends,
+debug stepping, full regressions or CI were tested in this experiment.
+
+#### Recommended boundary
+
+1. Keep exact numeric contracts and verification in Bytecode. Let the
+   Runtime linker translate the verified operation once into a typed
+   execution choice in the existing [prepared payload](../crates/kagari-bytecode/src/word/read.rs).
+   Keep the original opcode and word PC visible to observation, JIT/AOT
+   projection, diagnostics and reload. The choice belongs to the linked
+   body and expires with it. Reuse existing direct integer instructions.
+2. Replace the ad hoc f64 sentinels and scattered operation exceptions
+   with one internal selection model for measured families. Do not ship
+   the probe's sentinel list, environment switch, or a separate primitive
+   catalog. Keep exact-width primitives and trap definitions with Types
+   and Exec. Execute common checked cases directly from live operands.
+   Keep uncommon combinations on the shared path. Remove a site entry
+   only when its complete operation is represented. Measure body size,
+   alternative dispatch layouts and unrelated calls before expanding.
+3. Separately test compiler removal of proven identity conversions and
+   constant loads. Preserve source validation, watch scopes, checked
+   overflow, operand evaluation and trap locations. The residual i32
+   control still has generic division and conversion. Attribute these
+   before more specialization. Float conversion, remainder and narrow
+   integers need independent evidence. No change to GC, Native, container
+   storage or unchecked slot access is required for this investigation.
+
+Before adoption, compare distinct stock and candidate binaries under the
+existing paired guards, include branch, call, collection and float controls,
+and exercise [numeric origins and carriers](../crates/kagari-runtime/src/vm/tests/numeric.rs),
+verification, observation, cancellation, reload and compiled projections.
+
+### Typed numeric execution
+
+**Scope, 2026-12-13.** Five steps following the [review](#numeric-execution-review).
+Target the measured cost of checked scalar operations and redundant casts.
+Retain the existing 1.05 execution guard for every workload. Leave Native,
+Map and Vec implementations, observation policy and the wire format alone.
+The [runtime contract](architecture/runtime/scalar-execution.md) owns the result.
+
+1. **Linking.** Bytecode supplies one typed operation. Runtime retains a
+   dense table per body with a tagged payload in the existing 12-byte
+   prepared record. See the [linker](../crates/kagari-runtime/src/code/numeric.rs).
+   This preserves word PCs and keeps old bodies self-contained. Compiled
+   projection consumes the same operation, including unary negation.
+   There is no second VM evaluation enum or per-pair tag list.
+2. **Integer execution.** The VM reads the live operands once and publishes
+   the fault PC before returning an error. Exec checks full carriers and
+   calls the Types primitive at the exact width. Bit operations on canonical
+   inputs preserve extension for AND, OR and XOR. NOT restores it. Shifts
+   validate the independent count type and reject negative or oversized
+   counts before truncation. Ordered comparisons preserve unordered IEEE
+   cases. As in the Lua handler discussed above, arithmetic stays close to
+   operand fetch. Kagari still traps on checked overflow.
+3. **Conversions and MIR.** Replace pair-specific conversions with source
+   validation and target extension. Constant propagation tracks cast inputs
+   and wraps at each exact width. For example, `511i32 as i8 as u64`
+   produces `u64::MAX`. Forward only identities after a proven canonical
+   numeric producer. Keep observable moves and different semantic types.
+   Do not hoist loads that carry statement stops.
+4. **Float and remaining operations.** Select arithmetic directly at f32
+   or f64 precision, with no fusion. Cast integers once into the destination
+   precision. Types owns saturation and NaN handling. Register division
+   and remainder share checked primitives with constant evaluation. Keep
+   the checked immediate i32 remainder. Cranelift lowers the same typed
+   choices to native operations and preserves zero and overflow traps.
+5. **Integrated measurement.** Compare the ordinary interpreter images
+   separately from instruction counts, sampling and disassembly.
+
+#### Candidate selection
+
+The first full run improved the numeric matrix but failed `float_f64_loop`
+at 1.0661 [1.0476, 1.0692]. The former f64 sentinel shortcut had bypassed
+both a table read and a nested operation switch. Disassembly showed a
+second jump table after precision selection. Representing the five float
+operations directly in the shared enum brought this guard to 1.0409 in the
+second run. That run failed `struct_field_flat_rw` at 1.0679 [0.3743,
+1.2149]. This control uses direct i32 addition and field accesses, with
+no changed numeric escape in the loop. The wide range and changed dispatch
+layout do not establish a field access defect. The two trial dispatch
+bodies occupied 17,849 and 17,874 bytes in the matched harness.
+
+Review exposed a separate source of unnecessary code in that loop.
+Selecting width before distinguishing bit operations repeated work across
+eight arithmetic arms. The model also admitted two encodings of shifts.
+Split carrier-wise bit operations from exact-width checked arithmetic at
+admission. Only shifts carry a count domain. This removes duplicate shift
+handling in Exec and Cranelift. The matched dispatch dropped to 17,481
+bytes, but two controls still missed. The field recurrence took 1.0794
+[1.0378, 1.1248] and the floating loop 1.0840 [1.0642, 1.3743].
+The field path still calls the same outlined handler, with different
+register allocation. Code layout is a plausible contributor. This is
+not an isolated measurement of register pressure.
+
+The repeated floating regression across all three images justified
+keeping operand-independent selection for multiply and add in the prepared
+word. Encode the operation and precision for both widths under a high-bit
+tag. Other sites still use the bounded table index. Only the linker owns
+this distinction. There is no second arithmetic implementation. This keeps
+the table load out of the floating recurrence at the cost of another
+branch on indexed operations. The matched dispatch now spans 18,182
+bytes. Report the full new comparison, without substituting earlier rows.
+
+#### Protocol
+
+Use the machine, toolchain, features, default Cargo parallelism and Release
+build command under [measurement](#measurement-and-attribution). The
+baseline executable predates the edits at `a36acfd2d`. Reuse the Cargo
+cache for the candidate (36.66 s build). Keep both binaries fixed. Run
+each with `--interpreter-only` alone and with one of `--source-forms`,
+`--numeric-matrix`, `--cost-breakdown` or `--micro-ops`. Pin to logical
+CPU 2. Alternate old/new order over seven fresh process pairs per suite,
+toggling initial engine order and case order every two pairs via `--reverse`. Use three warmups
+and eleven samples per process. Check matching results across both builds
+and engines. Use execute ns divided by batch, excluding setup and compilation.
+Report the median of process medians in microseconds and the median of
+within-pair ratios. The Lua ratio uses Lua measured in the same process.
+A ratio need not equal the quotient of the displayed medians.
+
+#### Execution results
+
+All checksums matched. All 69 paired medians stayed below 1.05. Of these,
+58 decreased, 26 fell by at least 5% and 34 decreased in all seven pairs.
+Each numeric matrix case improved in all seven. The largest remaining
+non-collection gaps include `result_chain` (17.94 times Lua) and
+`option_chain` (5.08). These results do not attribute their causes.
+
+| Workload | Old µs | New µs | Lua µs | New/old [min, max] | New/Lua |
+|:--|--:|--:|--:|--:|--:|
+| `arithmetic` | 351.7 | 344.5 | 331.7 | 0.9829 [0.9669, 1.0115] | 1.044 |
+| `arrays` | 355.5 | 334.7 | 66.7 | 0.9483 [0.8975, 0.9723] | 5.018 |
+| `maps` | 814.2 | 851.2 | 67.9 | 1.0454 [1.0279, 1.1113] | 12.472 |
+| `forms_byte_state` | 651.3 | 463.7 | 109.8 | 0.7145 [0.7066, 0.739] | 4.235 |
+| `forms_field` | 160.7 | 161.8 | 94.3 | 1.0068 [0.9822, 1.0266] | 1.716 |
+| `numeric_f32` | 903.0 | 577.8 | 259.9 | 0.6407 [0.6245, 0.6456] | 2.23 |
+| `numeric_f64` | 746.9 | 531.4 | 257.5 | 0.7166 [0.6878, 0.7334] | 2.064 |
+| `numeric_i16` | 2040.1 | 969.7 | 336.0 | 0.4753 [0.4725, 0.4851] | 2.882 |
+| `numeric_i32` | 1337.8 | 646.6 | 337.0 | 0.4841 [0.4733, 0.4872] | 1.904 |
+| `numeric_i64` | 1864.7 | 850.4 | 341.1 | 0.4562 [0.4227, 0.469] | 2.486 |
+| `numeric_i8` | 2019.0 | 964.3 | 336.6 | 0.4776 [0.458, 0.4936] | 2.86 |
+| `numeric_u16` | 1952.0 | 933.0 | 339.6 | 0.4821 [0.4725, 0.4907] | 2.737 |
+| `numeric_u32` | 1956.0 | 928.5 | 336.1 | 0.4777 [0.4619, 0.4899] | 2.763 |
+| `numeric_u64` | 1982.4 | 919.6 | 342.6 | 0.4678 [0.3491, 0.4799] | 2.678 |
+| `numeric_u8` | 1608.3 | 954.3 | 341.7 | 0.5935 [0.5666, 0.6007] | 2.795 |
+| `cost_array_control` | 296.1 | 149.3 | 53.6 | 0.5024 [0.4988, 0.5104] | 2.785 |
+| `cost_array_read` | 329.2 | 186.4 | 62.2 | 0.5648 [0.5543, 0.5741] | 3.006 |
+| `cost_array_write_read` | 351.9 | 210.6 | 70.7 | 0.5909 [0.5729, 0.6059] | 2.975 |
+| `cost_numeric_bits` | 223.7 | 166.4 | 68.0 | 0.7434 [0.7394, 0.7527] | 2.447 |
+| `cost_numeric_casts` | 157.0 | 153.9 | 58.2 | 0.9802 [0.9778, 0.9834] | 2.648 |
+| `call_multi_arg_ref` | 1846.4 | 1864.2 | 994.3 | 1.0127 [1.0068, 1.0181] | 1.873 |
+| `float_f64_loop` | 588.1 | 574.8 | 381.9 | 0.9794 [0.9517, 1.0224] | 1.514 |
+| `option_chain` | 11459.7 | 11091.0 | 2180.3 | 0.9618 [0.9427, 0.9879] | 5.076 |
+| `result_chain` | 40572.6 | 40465.0 | 2236.7 | 0.9703 [0.837, 1.0222] | 17.944 |
+| `struct_field_flat_rw` | 1808.0 | 1842.3 | 877.0 | 1.0195 [1.0083, 1.0309] | 2.111 |
+| `struct_field_rw` | 2254.6 | 2340.1 | 998.7 | 1.0422 [1.0025, 1.0509] | 2.364 |
+
+Four controls slowed in all seven pairs. Map took 4.54% longer, nested
+and flat field access 4.22% and 1.95%, and the multi-argument reference
+call 1.27%. Keep them as guards. No container implementation changed.
+The index-only control nearly halved without touching an array. A faster
+array workload therefore cannot be credited entirely to storage.
+
+The unchanged Lua engine also varied across binaries. For example, the
+Lua Map median was 74.0 µs in the old binary and 67.9 µs in the new one.
+Use the paired Kagari times for change attribution. The ratios to Lua
+describe this particular build. The original seven cases separately
+totaled 1,830.7 vs 1,838.5 ms for source to artifact, 357.4 vs 349.8 ms
+for preparation and 57.5 vs 60.3 ms for linking (medians of suite totals).
+These are noisy single setups per process. No retained-memory improvement
+or startup gain is claimed.
+
+In a separate three-process check of the 32 matched controls above,
+using the same three-block protocol, four i64 additions took 11.65 vs
+11.24 ns per iteration (1.01 paired). Four u64 additions took 16.97 vs
+11.45 ns (1.48). Marginal i64 was 2.41 vs 2.34 ns and u64 was 4.00 vs
+2.43 ns. The remaining indirect site read and width selection make
+unsigned addition a different path from direct i64. The mixed i32
+recurrence took 32.38 vs 19.50 ns and u64 took 46.00 vs 19.55 ns.
+These exploratory controls are separate from the seven-pair gate.
+
+#### Attribution after linking
+
+Repeat the six-second sampling and separate observation procedure above.
+The dispatch column includes all inlined arithmetic. External addresses
+stay in the denominator. These are physical PC samples and do not measure
+exclusive opcode costs.
+
+| Workload | Samples | In dispatch | Old → new Compact instructions |
+|:--|--:|--:|--:|
+| arithmetic | 3,669 | 99.9% | 150,009 → 150,009 |
+| i32 | 3,751 | 99.9% | 260,013 → 240,013 |
+| u64 | 3,720 | 99.9% | 300,012 → 300,012 |
+| i16 | 3,541 | 99.9% | 300,012 → 300,012 |
+| f64 | 3,532 | 91.1% | 200,012 → 200,012 |
+| byte_state | 3,544 | 85.1% | 130,011 → 130,011 |
+
+The i32 loop dropped exactly 20,000 identity conversions. The u64 loop
+still has 140,000 binary escapes, 100,001 constant loads and 20,000
+conversions. Its time reduction at unchanged instruction count isolates
+a cheaper execution path. The former separate numeric evaluator and
+integer adapter calls disappeared from the dispatch disassembly. The
+Release image has checked native-width arithmetic, shifts, div/idiv and
+separate scalar floating multiply and add instructions. Floating remainder
+still calls fmod/fmodf. The main dispatch grew from 14,516 to 18,182 bytes.
+Inlining moves samples into dispatch and does not remove arithmetic costs.
+
+Counting separately with `--micro-ops --interpreter-only --micro-counts=DIR`
+showed 250,024 Compact events vs 300,026 Lua events for the floating loop.
+Neither field micro emitted a numeric escape in its loop. In
+`result_chain`, 2,500,150 Compact events include 75,003 `MakeResultErr`,
+25,001 `MakeErrResidual` and 25,001 `ForwardErrOrigin`, with no outer
+`CallNative`. Investigate error construction and origin propagation with
+`option_chain` as a control before changing either path. Counts do not
+assign time to these operations.
+
+The two array access helpers took 443 byte_state samples (12.5%).
+For field, 1,794 of 3,219 samples (55.7%) landed in dispatch. Map recorded
+4,001 outer Native calls, with 430 of 2,791 samples in dispatch (15.4%).
+The field and Map controls do not isolate the source of small regressions.
+Keep the layout and unrelated execution guards on further work. The measurements do
+not justify additional inline tags or unchecked operand access.
+
+#### Focused verification
+
+The decoded five-operation boundary check above matched all 125 expected
+outcomes. The 18 overflow and 20 invalid-shift reports matched the baseline
+byte for byte including source span and PC. The following valid call passed.
+
+The semantic and Types tests check source rules and casts. Exec exercises
+the width matrix, distinct shift count types, invalid carriers before
+arithmetic errors, high shift counts and a u64 just beyond an f32 midpoint.
+The MIR witness distinguishes narrowing followed by widening from one
+conversion. The decoded runtime fixture now also checks that only the
+optimized mask loses its redundant cast. It keeps result, trap, PC, span,
+cleanup and non-fusion checks. The old sentinel-number assertion is retired.
+Bytecode, Cranelift, cancellation and debugger tests sample projection,
+native execution, publication, observation and reload.
+
+```sh
+cargo test --locked --no-fail-fast -p kagari-types -p kagari-exec -p kagari-bytecode -p \
+  kagari-mir -p kagari-runtime -p kagari-sema -p kagari-codegen-cranelift --lib -- \
+  float_cast_boundaries_match_rust \
+  integer_casts_preserve_wrapping_and_unsigned_precision numeric_exec::payload::tests \
+  numeric_escape_words_keep_typed_subops_out_of_wide_lanes \
+  jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops \
+  folded_casts_use_the_semantic_width_before_changing_carriers \
+  a_backedge_revokes_a_provisional_constant_and_revisits_executable_arguments \
+  compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins \
+  induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write \
+  compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload \
+  compact_object_defines_sparse_exports_and_measures_native_text \
+  compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault \
+  jit_projection_retains_verified_bank_order_bits_and_word_pcs \
+  compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling
+cargo test --locked -p kagari-runtime --features cancellation --lib -- \
+  finite_execution_observes_cancellation_only_at_enabled_boundaries \
+  induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write
+cargo test --locked -p kagari --features jit,stdlib --test compact_jit -- \
+  scalar_integer_ops_preserve_width_signedness_and_trap_sites \
+  scalar_float_ops_preserve_ieee_values_and_conversion_boundaries
+```
+
+All 16 selected library cases, two cancellation-enabled cases and two
+actual JIT cases passed. The fixture passed `kg fmt` and `kg fmt --check`.
+Review of the changed modules and macros found no new re-export, unsafe
+access or size exception. Structure (1,638 Rust files), workspace format,
+workspace all-target Clippy with warnings denied and diff checks passed.
+Full workspace tests and exhaustive feature, platform and backend matrices
+remain CI-only. This closes the five numeric steps locally. The separate
+IP12 lifecycle gate remains open.
+
+### Numeric dispatch experiments
+
+**2026-12-13, isolated prototypes only.** Use the preceding working tree as
+stock. The question is whether a checked interpreter can beat PUC Lua on
+matched expressions and whether those gains transfer to the ordinary suite.
+No production execution change follows from these measurements.
+
+[Lua 5.4 code generation](https://www.lua.org/source/5.4/lcode.c.html#codearith)
+selects register, constant or immediate operands. Its
+[VM](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute) skips the
+metamethod instruction on a successful arithmetic fast path. Inspected
+5.4.9 in lua-src 551.0.2. Kagari already knows exact types at verification.
+It must retain checked arithmetic, exact failure origins and completed
+writes. For example, `(x * 2) / 2` can fail at the multiplication even
+when the mathematical result fits. The experiment runs both operations
+and commits the product before the division. Timed integer inputs stay
+in a nonnegative common range. Lua's wrapping integers and floor division
+do not implement Kagari's full contract.
+
+**Experiment design.** In two disposable builds, use the
+same five arms. Stock is a separate binary. In each trial image, select
+one of four cumulative modes at link time after admission.
+
+1. Table retains existing execution in the changed image as a layout control.
+2. Typed gives 20 exact operations a direct dispatch key. They cover i32
+   division, xor and shifts, u32/u64 add, multiply, divide, remainder,
+   xor, shifts with u32 counts and conversions to i32. Reuse the checked
+   scalar evaluator with a known operation. Signed addition was already direct.
+3. Literal groups an adjacent constant load with a matching right operand
+   (multiply, divide, xor, left shift and unsigned remainder/add).
+4. Grouped also recognizes two adds updating the same destination with a
+   common distinct right operand, or load + multiply/divide and load +
+   left/right shift where both operations use that same loaded value and
+   the second reads the first result. Every original entry remains
+   executable. Step/observe uses original opcodes. No call, poll or
+   control transfer is crossed. Keep scalar bounds checks, intermediate
+   stores and the failing instruction's word PC.
+
+The 12-byte prototype encoded a 6-bit action above the length bits and
+read following records inside groups. The 16-byte prototype stored an
+independent key, signed byte literal, span and auxiliary destination.
+A load's spare fields hold the consumer registers. Require exact literal
+round-trip, dataflow and an encodable third destination. Other cases
+keep shorter or original execution. The extra fields are per prepared
+word, with no wire change. Both experiments use 46 extra cases as a probe
+of the opportunity. They change encoding, eligibility, code placement and
+operand fetching together. These data cannot isolate record width alone.
+
+**Method.** Windows 11 build 26300, i9-12900K, logical CPU 2 for sequential
+timing, Rust/Cargo 1.100.0 x86_64 MSVC, default jobs and features, release,
+locked offline dependencies, mlua 0.12.2 with PUC Lua 5.4.9. Interpreter
+only, cancellation disabled, warm execution. Separate isolated build
+times were about 121 s cold and 26 s incremental per model. Exclude
+compilation, preparation, linking and observation from execution.
+Repeat the [matched controls](#numeric-execution-review) with 32 cases,
+20,000 iterations, three rotated blocks, three warmups and 11 checked
+samples per engine alternating order. Rotate and reverse the five process
+arms over ten rounds. Take sample medians then block and round medians,
+forming Lua ratios inside blocks before aggregation. Times are ns per
+loop iteration including control. Ranges span rounds.
+
+| Matched while loop | Stock | 16 B table | Typed | Literal | Grouped | Lua | Grouped / Lua [range] | Wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| i32 one add | 4.47 | 4.09 | 4.11 | 4.11 | 4.09 | 4.15 | 0.986 [0.939, 1.006] | 9/10 |
+| i32 four adds | 11.29 | 10.73 | 10.73 | 10.73 | 7.28 | 11.24 | 0.647 [0.625, 0.652] | 10/10 |
+| i64 four adds | 11.24 | 10.90 | 10.89 | 10.89 | 7.22 | 11.24 | 0.639 [0.606, 0.650] | 10/10 |
+| u32 four adds | 18.13 | 17.17 | 10.71 | 10.70 | 7.42 | 11.24 | 0.661 [0.658, 0.664] | 10/10 |
+| u64 four adds | 16.35 | 15.53 | 10.60 | 10.60 | 7.22 | 11.24 | 0.643 [0.640, 0.653] | 10/10 |
+| i32 arithmetic + xor + shifts | 31.76 | 30.98 | 26.68 | 21.28 | 17.46 | 18.78 | 0.936 [0.915, 0.962] | 10/10 |
+| u32 arithmetic + xor + shifts | 46.30 | 46.34 | 32.70 | 25.28 | 23.96 | 18.53 | 1.299 [1.231, 1.326] | 0/10 |
+| u64 arithmetic + xor + shifts | 45.27 | 43.66 | 32.87 | 23.30 | 19.09 | 18.32 | 1.041 [0.998, 1.059] | 1/10 |
+
+Four adds visit five dispatches including loop control, reduced to three
+by pairing. In the 16-byte image u64 drops from 15.53 to 10.60 ns with
+the same five dispatches. The next gain requires repeated add shapes.
+Single-add ratios across the four types span 0.966–1.029. The mixed i32
+loop visits 12, 12, 9 and 7 dispatches across the four modes. The same
+counts are 15, 15, 10 and 8 for u64 and 15, 15, 11 and 10 for u32. In
+u32 a `MoveScalar` supplies the shift count from an existing slot, so
+the literal rule misses. These are predicted normal-path dispatches from
+linked records, separate from observer events. The i32 arithmetic-only
+loop still takes 1.168× Lua. Mixed i16 and u8 take 2.480× and 2.402×.
+No general per-operation advantage is established.
+
+The 12-byte trial took 11.30 → 12.68 → 12.54 → 12.56 → 12.87 ns for four
+i32 adds and 16.45 → 14.91 → 12.33 → 12.38 → 12.70 for u64. Mixed i32
+took 31.75 → 33.495 → 30.43 → 31.175 → 31.525. Fewer dispatches alone
+did not pay. In release disassembly the compact trial extracts the tag
+with a shift and conditionally selects the key. The 16-byte form indexes
+by a shift of four and loads the key at offset 11. Grouped u64 add still
+has two carry checks and an intermediate store. The measured
+`drive_until_boundary` machine-code ranges are 18,182 bytes stock,
+37,856 compact and 33,717 with inline operands. Prepared record storage
+grows by one third in the latter (31 words use 496 instead of 372 bytes).
+This is not a measurement of total runtime memory or cache misses.
+
+**Transfer and regression decision.** Compare separate ordinary release
+images using the [existing procedure](#verification-and-performance-acceptance)
+for the original, source forms, numeric matrix, cost breakdown and micro
+ops groups. Compare stock with the fully enabled 16-byte model in seven
+alternating pairs per suite, reversing workload order every other pair
+of rounds. Check all 11 execution checksums per engine against both images.
+The [numeric matrix](../benchmarks/lua-comparison/src/numeric.rs) uses a
+Lua numeric `for` and a Kagari `while`. Keep that comparison separate from
+matched `while` loops. Times below are µs per workload. Ratios use paired
+medians, including the candidate image's own Lua for the final column.
+
+| Case | Stock | Grouped | Lua | Grouped / stock [range] | Grouped / Lua |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `numeric_i32` | 645.4 | 363.6 | 349.6 | 0.554 [0.550, 0.592] | 1.030 |
+| `numeric_u32` | 941.8 | 490.1 | 348.3 | 0.519 [0.506, 0.527] | 1.404 |
+| `numeric_u64` | 926.3 | 393.5 | 351.7 | 0.426 [0.414, 0.434] | 1.114 |
+| `numeric_i64` | 864.9 | 848.2 | 349.4 | 0.973 [0.955, 1.022] | 2.428 |
+| `numeric_f64` | 539.1 | 549.2 | 277.9 | 1.024 [0.992, 1.041] | 1.987 |
+| `string_eq_equal_length` | 953.7 | 1007.0 | 955.6 | 1.0559 [1.0457, 1.0713] | 1.063 |
+| `struct_field_flat_rw` | 1879.7 | 2015.6 | 1013.8 | 1.0686 [1.0561, 1.1272] | 2.019 |
+
+All checksums agreed. **Reject the prototype.** 67 of 69 execution medians
+met the 1.05 guard. The last two rows slowed in all seven pairs. Relinking
+the [string](../benchmarks/lua-comparison/workloads/micro_ops/values.kgr)
+and [field](../benchmarks/lua-comparison/workloads/micro_ops/data.kgr)
+fixtures with traceable function names and 50,003 iterations showed zero
+specialized actions in either loop or the string wrapper. The field
+checksum's final multiply is outside the loop. This implicates changes
+affecting ordinary dispatch or binary layout. It does not isolate code
+placement, branch prediction or cache pressure. Lua itself varies between
+images. Use paired Kagari times to assess regressions. For the original
+seven, median source-to-artifact, preparation and link totals in ms were
+1810.4 / 343.1 / 57.9 stock and 1794.6 / 348.2 / 57.8 grouped. No startup
+claim follows from these single setups per process.
+
+**Semantic checks.** The 32 observer reports were byte-identical to stock
+in both grouped models. The 16-byte model passed 377 boundary calls in
+each mode and a subsequent successful call. Compare values against Rust
+checked operations and all 152 formatted faults including locations
+against stock. Link traces confirm paired i32/i64/u32/u64 adds and
+i32/u64 multiply/divide triples, including a second-add overflow,
+multiplication overflow and a zero divisor in the last operation.
+No exhaustive alias, debug, cancellation, reload or backend claim.
+An early disposable generator selected a nested match and failed to
+compile. Restricting replacement to the main opcode match fixed that
+before measurements. No production Rust files changed in this study.
+
+**Direction.** Keep the verified operation and original PC authoritative.
+Try a bounded set of typed register and immediate forms at preparation,
+first for unsigned addition and the measured i32 mix. Have the compiler
+own constant provenance, including reused scalar slots. Runtime owns the
+derived form for the linked body's lifetime and uses the existing checked
+evaluator for other shapes. Preserve normal entry and observation at
+every original PC. Evaluate this independently of grouping and guard
+ordinary dispatch size and the two failed controls. Defer fusion until
+there is a bounded representation with measured gains across real
+expressions. Do not ship the 46-case catalog, enlarge every record by
+default or generalize these wins to i64 mixed, narrow or float workloads.
+
+### Bounded numeric operands
+
+**2026-12-13.** Start from the typed working tree above. Hold the word
+record at 12 bytes and the wire contract fixed. Compare a single family
+of prepared numeric keys with the prior float-only selection before
+considering constants or grouping. Use the existing matched harness and
+seven-pair suite. Require at least 10% lower paired time for four u32 and
+u64 additions and improvement for the i32 mix, no execution median over
+1.05, no additional per-body storage and at most 10% growth of the matched
+dispatch code. Check the original seven setup totals for regression over
+5%. Use the original numeric fault, debugger and cancellation boundaries.
+
+**Selection.** The [Lua comparison above](#numeric-dispatch-experiments)
+motivates specializing the operation independently of the operand source.
+Retain the verified opcode and all lane reads. In Runtime, assign private
+direct keys to the existing four floating operations, checked unsigned
+32/64-bit add, i32 division, i32 xor and signed i32 shifts by u32. Use a
+single declaration to pair each key with its exact Exec operation for both
+preparation and evaluation. A high-bit index names a body-local operation
+for everything else. No additional dispatch arms in the main opcode match,
+new heap objects, unchecked lane access or wire format changes. This avoids
+the 46 extra cases and the dependence on neighboring instructions in the
+prior experiment. Original call selection, polls and step points remain
+unchanged.
+
+**Controlled comparison.** Same host, release features, toolchain, CPU,
+locked dependencies, warm matched controls, observation procedure and
+suite settings as the two-layout experiment. Freeze both ordinary and
+matched stock executables before building the candidate. The release
+benchmark rebuild with warm dependencies took 30.37 s. Alternate two
+processes for ten matched rounds. Times are ns per iteration. Aggregate
+Kagari changes within process pairs. Keep the corresponding Lua controls
+visible in each image.
+
+| Matched case | Stock | Candidate | Candidate / stock [range] | Lua stock image | Lua candidate image |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| i32 four adds | 11.33 | 11.33 | 1.004 [0.984, 1.023] | 11.28 | 7.99 |
+| u32 four adds | 18.39 | 12.55 | 0.684 [0.650, 0.763] | 11.26 | 8.02 |
+| u64 four adds | 16.58 | 12.00 | 0.726 [0.707, 0.780] | 11.24 | 8.01 |
+| i32 mixed | 32.21 | 29.87 | 0.933 [0.775, 0.960] | 19.43 | 17.51 |
+
+All three targeted cases improved in ten of ten pairs. The unsigned
+loops retain five dispatches. The i32 mix retains twelve. Disassembly
+shows a key range check and small jump table after loading the live
+operands. u64 then uses add and carry control. u32 checks the high halves
+before a 32-bit add and carry check. Shifts check full counts against 31
+before SHL or SAR. The indexed path still fetches its checked operation.
+The matched dispatch grew from 18,182 to 19,083 bytes (+5.0%). The ordinary
+image grew from 26,223,616 to 26,224,640 bytes. A directly linked site
+no longer needs its three-byte table element. Allocator savings depend on
+the body. The matched linker maps identify the same mlua-sys object for
+`luaV_execute` at different addresses. The large Lua timing change with
+unchanged source makes comparisons across separately linked images
+sensitive to layout. No isolated attribution to alignment or predictor
+state follows.
+
+**Rejected flat key table.** 68/69 execution medians passed. The equal-length
+string and flat field cases were 1.0046 and 0.9900. The f64 recurrence
+slowed in all seven pairs to 1.0576 [1.0209, 1.0751]. Its multiply and
+add alternate through the new indirect table where the previous code
+tested two bits. Restore a separate floating family while retaining
+direct integer keys in the same word. No branch-prediction causality is
+assumed. Apply the same gates to the revised image.
+
+Total original-suite setup was 1.0073 paired. The link phase alone was
+1.0596, including a 59.8 to 96.1 ms pair. An independent diagnostic of
+nine alternating original-suite process pairs with `--check --interpreter-only`
+gave 1.0136 [0.8905, 1.1790] for link totals. Keep the original result.
+Neither measurement is precise enough to claim a link improvement.
+
+**Split selection.** The separate floating tests in assembly restored
+branch selection for multiply/add, but LLVM now outlined integer binary
+evaluation and validation. The matched dispatch shrank to 18,056 bytes
+with a 1,271-byte helper for binary operations. The indexed route calls
+it and both paths materialize results on the stack. Mixed u32 and u64
+lost all ten matched pairs (1.0780 and 1.0869). Eight of ten ordinary
+numeric medians exceeded the guard including i64 at 1.1523. Stop this
+image after the numeric group. Do not use incomplete micro data. Check
+one further model retaining these two leaves within the shared evaluator,
+with unchanged gates. Do not add tags for the regressed domains.
+
+**Checked evaluator boundary.** Inspection of the intermediate image
+with Exec alone inlined found eight calls to the Types width primitives,
+including a stored and reloaded u64 result. This moved the same boundary
+one layer deeper. Extend inlining through those arithmetic primitives
+without changing their contracts. The final matched loop has no calls
+to the integer evaluation, validation or width helpers. It checks for
+a float key before the six-way integer jump. The u64 path is an add
+with a carry branch, and the i32 division checks zero and signed
+overflow before IDIV. No unchecked memory access or duplicate arithmetic.
+Matched code spans 19,118 bytes (+5.15% from stock). Ordinary executable
+size is 26,225,664 bytes (+2,048). A warm release rebuild took 33.00 s.
+The same ten-round matched procedure gave the following ns per iteration.
+
+| Matched case | Stock | Candidate | Candidate / stock [range] | Candidate Lua | Candidate / Lua |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| u32 four adds | 18.12 | 12.37 | 0.685 [0.676, 0.698] | 9.96 | 1.248 |
+| u64 four adds | 16.36 | 12.06 | 0.737 [0.720, 0.743] | 10.32 | 1.171 |
+| i32 mixed | 31.94 | 29.76 | 0.933 [0.923, 0.945] | 19.23 | 1.538 |
+| u32 mixed | 46.37 | 43.60 | 0.940 [0.912, 0.945] | 19.32 | 2.255 |
+| u64 mixed | 45.67 | 42.86 | 0.942 [0.923, 0.949] | 19.24 | 2.227 |
+
+All five improved in 10/10 stock pairs. None beat Lua in this image.
+The original seven setup total ratio was 0.9871. Source-to-artifact,
+preparation and link paired ratios were 0.9839, 1.0132 and 0.9651.
+Link totals were 56.6 vs 55.0 ms. These are process-level diagnostics.
+
+**Retain the bounded model.** All 69 ordinary checksum comparisons and
+median execution guards passed in seven process pairs. Numeric matrix
+results below use µs per run with the suite's original loop shapes.
+
+| Case | Stock | Candidate | Lua | Candidate / stock [range] | Candidate / Lua |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `numeric_i32` | 645.2 | 595.8 | 346.2 | 0.9273 [0.9176, 0.9510] | 1.721 |
+| `numeric_u32` | 928.1 | 883.3 | 339.1 | 0.9508 [0.9258, 0.9786] | 2.595 |
+| `numeric_u64` | 917.0 | 862.7 | 337.7 | 0.9403 [0.9118, 0.9697] | 2.543 |
+| `float_f64_loop` | 571.8 | 572.4 | 433.4 | 0.9990 [0.9903, 1.0159] | 1.319 |
+| `string_eq_equal_length` | 939.3 | 947.6 | 919.8 | 1.0052 [0.9811, 1.0197] | 1.031 |
+| `struct_field_flat_rw` | 1858.2 | 1879.4 | 972.0 | 1.0145 [0.9937, 1.0274] | 1.919 |
+| `array_i32_rw` | 1306.9 | 1351.4 | 624.0 | 1.0336 [1.0236, 1.0629] | 2.182 |
+
+Keep the array case, enum construction/match (1.0222) and numeric casts
+(1.0214) in future guards. All three slowed in seven of seven pairs.
+The first two did not change their storage representation. These runs
+cannot distinguish instruction layout changes from other effects.
+
+**Verification.** Extend the existing decoded numeric fixture with a
+u32 sum, a cast, signed shifts by a u32 count and xor. This exercises
+direct and indexed selections in the same function. Check sign extension
+after shifting through the sign bit, overflow before an invalid count,
+the shift fault when addition succeeds, both origins and idle cleanup at
+both optimization levels. The 377-call probe and subsequent valid call
+passed. All 152 formatted faults and all 32 observer reports matched stock
+byte for byte. Local tests passed (six default and two with cancellation).
+
+```sh
+cargo test --locked --no-fail-fast -p kagari-runtime -p kagari-exec -p kagari-types --lib -- \
+  numeric_exec::payload::tests float_cast_boundaries_match_rust \
+  compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins \
+  compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload
+cargo test --locked -p kagari-runtime --features cancellation --lib -- \
+  finite_execution_observes_cancellation_only_at_enabled_boundaries \
+  induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write
+```
+
+Fixture format and check, structure (1,638 Rust files), workspace format,
+all-target workspace Clippy with warnings denied and diff checks passed.
+Reviewed the link-local declaration macro, module paths and effective
+size. No re-export, visibility expansion, unsafe access or exception added.
+No change to compiled projection. Full workspace tests and exhaustive
+feature, backend and platform coverage remain CI-only.
+
+**Follow-up.** The [immediate operand study](#integer-immediate-operands)
+checks how much of the mixed loop can be removed by accounting for
+all uses of a shared literal before physical slot allocation. The
+direct-key change itself does not group operations or look ahead.
+
+#### Cost of successful overflow checks
+
+**2026-12-13.** Use the exact bounded-model matched executable above
+(SHA-256 prefix `9c3ce2199721e90d`) on the same i9-12900K, logical CPU 2,
+Windows 11, Rust/Cargo 1.100.0 x86_64 MSVC, default jobs and features,
+release, warm interpreter only. Run 12 paired rounds with the same 32
+controls, three rotated blocks, 20,000 iterations per execution, three
+warmups and eleven alternating samples per engine. Check every result.
+The cases below never overflow. Include loop control in the timing.
+Separate compilation and linking from execution. Take medians over
+samples, blocks, then paired process differences. Percentages use paired
+ratios. No measurement of fault construction, unwinding, JIT or AOT.
+
+**Fixed layout.** Inspect the linked dispatcher with llvm-objdump. Compare
+six copies of the fixed-input benchmark, balancing order with a six-row
+Williams design and its reverse. Preserve instruction addresses, register
+allocation and all bank bounds checks. Compare the original with five
+independent contrasts.
+
+* Remove only overflow branches for executed adds and multiplies, retaining
+  the checked loop update. Use equal-size padding on fallthrough and an
+  unconditional transfer on success when necessary.
+* Also omit the signed minimum / negative-one checks for i32 division
+  and remainder. Keep all zero-divisor and shift-count handling.
+* Remove only the counter overflow branch in `ForLoopI32`.
+* Combine expression and counter changes. This is the main contrast.
+* Separately keep overflow checks and omit only canonical carrier tests
+  on direct u32 addition and i32 division, xor and shifts. This does not
+  remove validation on indexed operations.
+
+The changes apply only to the measured hot instructions in disposable
+benchmark copies. Padding consumes decode space. For u64 addition the
+successful conditional transfer became a padded unconditional jump. For
+u32 addition the result packing remained in place. This estimates the
+marginal effect of those checks in this layout. It cannot give a universal
+cycle count or predict what the optimizer would do with a different
+arithmetic contract.
+
+| Case | Checked ns | Combined ns | Paired ns saved [range] | Paired % saved | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| i32 four adds | 11.31 | 11.38 | -0.073 [-0.095, 0.085] | -0.64 | 3/12 |
+| i64 four adds | 11.20 | 11.24 | -0.035 [-0.170, 0.120] | -0.31 | 1/12 |
+| u32 four adds | 12.37 | 12.34 | 0.025 [-0.030, 0.450] | 0.20 | 9/12 |
+| u64 four adds | 12.05 | 12.36 | -0.325 [-0.705, -0.170] | -2.70 | 0/12 |
+| i32 arithmetic only | 20.14 | 19.85 | 0.153 [-0.155, 0.505] | 0.76 | 11/12 |
+| i32 mixed | 29.77 | 29.81 | -0.068 [-0.340, 0.475] | -0.23 | 4/12 |
+| u32 mixed | 43.71 | 43.65 | 0.085 [-0.690, 0.620] | 0.19 | 6/12 |
+| u64 mixed | 42.91 | 42.84 | 0.000 [-0.350, 0.845] | 0.00 | 6/12 |
+
+For four u32 adds, omitting only carrier checks saved 0.208 ns per
+iteration (1.68%, 12/12 pairs). That tests the high halves of both
+operands before a 32-bit operation. It is distinct from checking the carry
+after addition. Even this clearer difference represents about 0.052 ns
+per add in this recurrence. In contrast, the i32 mixed loop took 29.77 ns
+against 19.41 ns for Lua in the checked image. Eliminating the overflow
+branches did not recover the roughly 10 ns gap.
+
+**Independent rebuild.** Build a disposable workspace copy with
+`cargo build --release --locked --offline -p kagari-lua-benchmark --bin kagari-lua-benchmark`
+(cold, 106 s). Only the interpreter's direct integer add/subtract/multiply,
+counted increments and Exec integer binary add/subtract/multiply use Rust
+wrapping arithmetic. Keep division/remainder, operand checks, shift counts
+and all other behavior used by these inputs. Run the same matched harness
+and an unchanged checked executable in 12 new alternating pairs. All 32
+observer reports were byte-identical and every checksum matched. Times
+below include the effects of recompilation.
+
+| Case | Checked ns | Wrapping ns | Paired ns saved [range] | Paired % saved | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| i32 four adds | 11.30 | 11.24 | 0.063 [-0.095, 0.485] | 0.55 | 8/12 |
+| i64 four adds | 11.21 | 11.27 | -0.050 [-0.175, 0.115] | -0.45 | 2/12 |
+| u32 four adds | 12.45 | 11.79 | 0.610 [0.560, 0.890] | 4.90 | 12/12 |
+| u64 four adds | 12.07 | 11.81 | 0.263 [0.200, 0.755] | 2.17 | 12/12 |
+| i32 arithmetic only | 20.28 | 19.65 | 0.435 [0.160, 0.825] | 2.15 | 12/12 |
+| i32 mixed | 29.83 | 29.28 | 0.530 [0.185, 0.790] | 1.78 | 12/12 |
+| u32 mixed | 43.76 | 46.28 | -2.508 [-3.250, 23.735] | -5.75 | 1/12 |
+| u64 mixed | 42.83 | 44.33 | -1.530 [-2.500, -0.675] | -3.57 | 0/12 |
+
+The recompiled dispatcher shrank from 19,118 to 18,267 bytes. In the
+checked u32 handler, assembly computes the sum with LEA, separately sets
+carry with ADD, branches, then packs and extracts the result. The wrapping
+handler retains high-half checks but uses one ADD and a move. Code layout
+and register choices also changed. The u32 mixed outlier is retained.
+The checked i32 mixed control in this comparison took 29.83 ns vs 19.27 ns
+for its Lua control. The 0.53 ns saving is about 5% of that gap, including
+code generation effects. Retain checked semantics. The evidence supports
+work on instruction count and operand representation ahead of a change
+to overflow policy. No production code or execution policy changed.
+
+### Integer immediate operands
+
+**2026-12-13.** P2/P3 follow the [bounded model](#bounded-numeric-operands).
+Use the Lua 5.4.9 operand-selection precedent above. Kagari must prove the
+constant's domain, retain each arithmetic origin and respect verified
+slots, including source-free execution and compiled projection. Avoid
+a per-operation opcode catalog. Release emission can remove a literal
+or a copy only when all uses consume it as a right operand. Keep
+distinct instructions for each operation. No new grouping in Runtime.
+Preserve existing wire tags and version identifiers.
+
+Freeze the preceding working images. Require fewer dispatches and at
+least 5% lower paired execution time for mixed i32/u32/u64, all 69
+ordinary guards at most 1.05, no larger prepared record and no more
+than 5% growth of original suite setup totals. Keep the same host,
+profiles, cache policy, procedure and code size checks as above.
+
+**Ownership.** [SSA verification](../crates/kagari-mir/src/verify/ssa.rs)
+already proves single definitions. The [release selector](../crates/kagari-compiler/src/bytecode/compact_emit/fusion.rs)
+records exact integer literals with the existing typed constant checks.
+Keep the original value live if a copy is replaced and another use
+remains. The existing liveness iterator consumes the same selection
+as emission. Remove only adjacent definitions with fully accounted
+uses in the same scope. Exclude uses in tails, at edges or outside the
+eligible run. Preserve source PCs at the consumers in the resulting
+program. Keep direct register i64 add/subtract and short i32 forms.
+
+[NumericBinaryImm](../crates/kagari-bytecode/src/word.rs) adds a single
+binary form at 0x6a. It reuses the exact type descriptor, checked Exec
+operation, prepared keys and compiled lowering. Bytecode owns signed
+byte admission against the integer RHS type. Evidence includes the
+signed value and descriptor. Runtime sign-extends C in the existing
+12-byte record. JIT uses the projected integer carrier. The interpreter
+and JIT preserve shift widths, overflow checks and separate origins.
+No new operation combinations in the interpreter. See the
+[execution contract](architecture/runtime/scalar-execution.md).
+
+**First comparison.** The three-way choice of a register, signed byte
+or zero reduced matched i32/u32/u64 mixed time by 23.2% / 15.3% / 15.4%
+but failed one of the 69 ordinary guards. Flat field access rose from
+1,885.0 to 1,988.5 µs with a paired ratio of 1.0539 [1.0238, 1.0785].
+Both executions counted 500,046 instructions with the same opcode
+histogram, including no numeric escapes. These operations still share
+the dispatch function. In the matched executable that function changed
+from 19,118 to 18,706 bytes, with a stack reservation of 0x248 instead
+of 0x258 and different register assignments. Layout sensitivity is
+plausible. The measurements do not isolate a particular machine cost.
+
+The [lane contract](../crates/kagari-bytecode/src/word/form.rs) already
+requires zero in C for unary operations and conversions. Only a register
+binary needs a slot read. Use the signed low byte for every other
+numeric escape. The matched machine code compares once against 0x5a,
+then either reads a slot or sign-extends CL. The dispatcher is 18,674
+bytes and the two candidates give identical matched observer reports.
+Repeat the full comparison against the same frozen stock.
+
+**Measurements.** Same warm release procedure as the bounded study on
+Windows 11 build 26300, i9-12900K CPU 2, Rust/Cargo 1.100.0 x86_64
+MSVC, default parallelism and features, locked offline builds, interpreter
+only, cancellation disabled, mlua 0.12.2 and PUC Lua 5.4.9. With warm
+dependencies the release rebuild took 34.19 s. Execution samples exclude
+compilation. Rotate the 32 matched loops across three blocks with three warmups and eleven
+alternating samples, 20,000 iterations each. Take medians per block
+then per process and paired ratios over ten alternating process pairs.
+Count observer events separately. Values below are ns per iteration.
+Lua uses the candidate binary. Ratios use within-pair data.
+
+| Mixed while | Dispatches | Stock | Candidate | Lua | Candidate / stock [range] | Candidate / Lua |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| i32 | 12 → 9 | 29.79 | 22.96 | 20.10 | 0.770 [0.760, 0.779] | 1.140 |
+| u32 | 15 → 10 | 43.65 | 39.89 | 19.96 | 0.913 [0.907, 0.916] | 1.998 |
+| u64 | 15 → 10 | 42.82 | 38.82 | 19.79 | 0.906 [0.897, 0.913] | 1.964 |
+
+Each target improved in 10/10 pairs. In i32 the same 2 feeds multiply
+and divide and the same 1 feeds both shifts. The new forms remove
+three loads for i32, four loads and a copy for u32 and five loads for
+u64. Each arithmetic operation still executes. The stock image's Lua
+controls took 19.32 / 19.12 / 19.16 ns. The Lua timing changes across
+linked images even with the same sources. Compare Kagari versions
+directly for attribution. Register-only four-add controls changed by
+less than 1% in each integer domain tested, with candidate times of
+11.30 / 11.23 / 12.41 / 11.98 ns for i32 / i64 / u32 / u64.
+
+**Ordinary matrix.** Seven alternating process pairs with three warmups
+and eleven checked execution samples per engine. The Lua numeric for
+loop here differs from the matched while above. Times in µs per workload.
+
+| Case | Stock | Candidate | Lua | Candidate / stock [range] | Candidate / Lua |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| numeric_i32 | 596.1 | 458.4 | 336.9 | 0.766 [0.757, 0.783] | 1.357 |
+| numeric_u32 | 883.5 | 798.1 | 338.2 | 0.902 [0.898, 0.922] | 2.367 |
+| numeric_u64 | 864.0 | 781.1 | 343.5 | 0.907 [0.898, 0.927] | 2.294 |
+
+All eight integer cases improved by median. Each of the three targets
+improved in all seven pairs. The ordinary image decreased from 26,225,664
+to 26,217,472 bytes. The median paired original-suite setup ratio was
+1.0307. Source-to-artifact, preparation and linking medians in ms were
+1773.0 / 353.2 / 57.7 and 1798.6 / 352.6 / 55.7.
+
+All 69 paired execution medians met the 1.05 guard. Flat field access
+was 0.9917 [0.9741, 1.0590], with four faster pairs. This clears the
+guard without establishing a field improvement. The largest regression
+was array read at 1.0265 [1.0195, 1.0366]. Keep the two-way operand
+choice even though its unsigned gains were smaller than in the first
+candidate. No change to field access or the array implementation.
+
+**Remaining cost.** Lua executes 11 instructions per matched mixed
+iteration. The i32 loop needs nine. Its immediate operations use
+direct i32 forms or direct keys. The unsigned loops need ten, including
+conversion for accumulation. Of their seven immediate operations, only
+addition has a direct key. Multiply, divide, remainder, xor and both
+shifts still index the body's operation table, as does conversion.
+For u32 the base loop costs 23.68 ns vs 12.72 for Lua. Adding the shift
+pair to the base gives 35.38 vs 17.68 ns. These are separate loops with
+different dispatch sequences. Their difference does not isolate the
+cost of any single lookup. Measure the indexed evaluator and integer
+conversion before considering wider specialization or grouping.
+
+**Validation.** Fourteen focused tests passed. The bytecode cases
+check a widened destination and source with a signed byte, reject
+invalid immediate domains, and preserve shift faults for execution.
+Compiler cases check signed update evidence, short operands, origins
+and live-through slots. Runtime and backend tests cover checked
+numeric execution, narrow induction overflow, debugger stepping,
+cancellation, compiled projection, object generation and JIT entry.
+For `((value * 2u64) / 2u64) >> 1u32` both interpreter and actual JIT
+return the expected value below the boundary and trap at the first
+of three immediate PCs on overflow. The matched harness also round-trips
+serialized artifacts without source inputs to the loader. Fixture format,
+structure, workspace formatting, workspace Clippy with warnings denied
+and diff checks passed. Full workspace tests and platform matrices remain
+CI scope.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)

@@ -2,9 +2,10 @@
 use crate::numeric_exec::payload::{
     ScalarBinaryOp,
     comparison::{Comparison, ComparisonDomain},
-    operation::{FloatOperation, FloatType, ScalarOperation, ShiftKind},
+    operation::{FloatType, ScalarOperation, ShiftKind},
 };
 use kagari_types::{
+    arithmetic::IntegerBinaryOp,
     integer::IntegerOp,
     scalar::{BuiltinType, IntegerType},
 };
@@ -52,46 +53,59 @@ impl ScalarOperation {
             return Self::integer(op, input, Some(input));
         }
         let domain = FloatType::from_builtin(input)?;
-        let op = match op {
-            ScalarBinaryOp::Add => FloatOperation::Add,
-            ScalarBinaryOp::Sub => FloatOperation::Sub,
-            ScalarBinaryOp::Mul => FloatOperation::Mul,
-            ScalarBinaryOp::Div => FloatOperation::Div,
-            ScalarBinaryOp::Rem => FloatOperation::Rem,
+        Some(match op {
+            ScalarBinaryOp::Add => Self::FloatAdd(domain),
+            ScalarBinaryOp::Sub => Self::FloatSub(domain),
+            ScalarBinaryOp::Mul => Self::FloatMul(domain),
+            ScalarBinaryOp::Div => Self::FloatDiv(domain),
+            ScalarBinaryOp::Rem => Self::FloatRem(domain),
             _ => return None,
-        };
-        Some(Self::Float { domain, op })
+        })
     }
 
     pub fn integer(op: IntegerOp, input: BuiltinType, rhs: Option<BuiltinType>) -> Option<Self> {
         let domain = IntegerType::from_builtin(input)?;
         Some(match op {
             IntegerOp::Shl | IntegerOp::Shr => Self::Shift {
-                kind: ShiftKind::new(domain, op)?,
+                kind: if op == IntegerOp::Shl {
+                    ShiftKind::Left(domain)
+                } else {
+                    ShiftKind::Right(domain)
+                },
                 count_domain: IntegerType::from_builtin(rhs?)?,
             },
-            IntegerOp::BitNot => match domain {
-                IntegerType::I8 => Self::I8BitNot,
-                IntegerType::I16 => Self::I16BitNot,
-                IntegerType::I32 => Self::I32BitNot,
-                IntegerType::I64 => Self::I64BitNot,
-                IntegerType::U8 => Self::U8BitNot,
-                IntegerType::U16 => Self::U16BitNot,
-                IntegerType::U32 => Self::U32BitNot,
-                IntegerType::U64 => Self::U64BitNot,
+            IntegerOp::BitNot => Self::BitNot(domain),
+            IntegerOp::BitAnd => Self::BitAnd(domain),
+            IntegerOp::BitOr => Self::BitOr(domain),
+            IntegerOp::BitXor => Self::BitXor(domain),
+            IntegerOp::CheckedAdd => Self::Integer {
+                domain,
+                op: IntegerBinaryOp::Add,
             },
-            _ => Self::Integer { domain, op },
+            IntegerOp::CheckedSub => Self::Integer {
+                domain,
+                op: IntegerBinaryOp::Sub,
+            },
+            IntegerOp::CheckedMul => Self::Integer {
+                domain,
+                op: IntegerBinaryOp::Mul,
+            },
+            IntegerOp::CheckedDiv => Self::Integer {
+                domain,
+                op: IntegerBinaryOp::Div,
+            },
+            IntegerOp::CheckedRem => Self::Integer {
+                domain,
+                op: IntegerBinaryOp::Rem,
+            },
         })
     }
 
     pub fn negation(input: BuiltinType) -> Option<Self> {
-        Some(match input {
-            BuiltinType::I32 => Self::I32Neg,
-            BuiltinType::I64 => Self::I64Neg,
-            BuiltinType::F32 => Self::F32Neg,
-            BuiltinType::F64 => Self::F64Neg,
-            _ => return None,
-        })
+        if let Some(domain) = IntegerType::from_builtin(input) {
+            return domain.layout().1.then_some(Self::IntegerNeg(domain));
+        }
+        FloatType::from_builtin(input).map(Self::FloatNeg)
     }
 
     pub fn conversion(source: BuiltinType, target: BuiltinType) -> Option<Self> {

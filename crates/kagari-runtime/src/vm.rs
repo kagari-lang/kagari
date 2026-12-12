@@ -15,7 +15,7 @@ mod host;
 mod interfaces;
 mod jit;
 pub(crate) mod native;
-pub(super) mod numeric;
+mod numeric;
 mod parking;
 pub(super) mod publication;
 mod ranges;

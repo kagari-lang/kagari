@@ -46,8 +46,13 @@ pub fn shift_right(value: u8, count: u32) -> u8 {
     value >> count
 }
 
+pub fn shift_sum(value: u32, addend: u32, count: u32) -> i32 {
+    val bits = (value + addend) as i32;
+    ((bits << count) >> count) ^ bits
+}
+
 pub fn mask(value: u8, flags: u8, bits: u8) -> u8 {
-    (value | bits) ^ (flags & bits)
+    ((value | bits) ^ (flags & bits)) as u8
 }
 
 pub fn float32(value: f32, rhs: f32) -> f32 {

@@ -597,7 +597,7 @@ mod source {
     }
 
     #[test]
-    fn emission_levels_only_fuse_adjacent_exact_i32_immediates_in_release() {
+    fn release_emission_preserves_short_i32_operand_limits_and_origins() {
         let cancel = CancellationToken::default();
         let mir = mir_with_level(SLICE_2, OptLevel::None);
         let bytes =

@@ -289,11 +289,10 @@ From [performance-baseline.md](performance-baseline.md):
    handled by `?` or `match`.
 6. **Secondary dispatch traps**: `Switch` always runs `binary_search_by_key`
    ([`code/control.rs`](../crates/kagari-runtime/src/code/control.rs#L28-L34));
-   all `u8`/`u16`/`u32`/`u64`/`f32`/bitwise/cast ops escape to
-   `Execution::numeric`
-   ([`vm/numeric.rs`](../crates/kagari-runtime/src/vm/numeric.rs#L31-L65)) and
-   re-validate bit domains; `CallInterface` has no fast path or inline cache;
-   and `Fault`'s 37-variant (38 with `serde`) recursive `Box` drop glue forces
+   numeric escapes previously left the loop to reselect operations
+   (superseded by [typed execution](interpreter-performance-plan.md#typed-numeric-execution)).
+   `CallInterface` has no fast path or inline cache.
+   `Fault`'s 37-variant (38 with `serde`) recursive `Box` drop glue forces
    awkward `Option` workarounds across `dispatch.rs`.
 
 ---

@@ -1,8 +1,6 @@
 //! Comparison conditions independent of scalar representation and operand shape.
-//! Known-domain entrypoints expand into prepared handlers, keeping their checked
-//! result out of a separate call ABI. Dynamic domain routing stays out of line.
-use crate::numeric_exec::payload::decode_integer;
-use kagari_types::scalar::error::ScalarError;
+use super::integer;
+use kagari_types::scalar::{IntegerType, error::ScalarError};
 
 /// Ordered conditions preserve unordered floating behavior without inversion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +41,7 @@ pub enum ComparisonDomain {
 
 impl ComparisonDomain {
     /// Evaluate a shared comparison after both operands have been fetched.
-    #[inline(never)]
+    #[inline]
     pub fn evaluate(self, condition: Comparison, lhs: u64, rhs: u64) -> Result<u64, ScalarError> {
         match self {
             Self::I32 => i32_compare(lhs, rhs, condition),
@@ -60,24 +58,20 @@ impl ComparisonDomain {
 /// Compare complete I32 carriers with the selected condition.
 #[inline(always)]
 pub fn i32_compare(lhs: u64, rhs: u64, condition: Comparison) -> Result<u64, ScalarError> {
-    let lhs = decode_integer::<32, true>(lhs)?;
-    let rhs = decode_integer::<32, true>(rhs)?;
-    Ok(condition.test(lhs, rhs))
+    integer::validate(IntegerType::I32, lhs)?;
+    integer::validate(IntegerType::I32, rhs)?;
+    Ok(condition.test(lhs as i32, rhs as i32))
 }
 
 /// Compare complete I64 carriers with the selected condition.
 #[inline(always)]
 pub fn i64_compare(lhs: u64, rhs: u64, condition: Comparison) -> Result<u64, ScalarError> {
-    let lhs = decode_integer::<64, true>(lhs)?;
-    let rhs = decode_integer::<64, true>(rhs)?;
-    Ok(condition.test(lhs, rhs))
+    Ok(condition.test(lhs as i64, rhs as i64))
 }
 
 /// Compare complete U64 carriers with the selected condition.
 #[inline(always)]
 pub fn u64_compare(lhs: u64, rhs: u64, condition: Comparison) -> Result<u64, ScalarError> {
-    let lhs = decode_integer::<64, false>(lhs)?;
-    let rhs = decode_integer::<64, false>(rhs)?;
     Ok(condition.test(lhs, rhs))
 }
 

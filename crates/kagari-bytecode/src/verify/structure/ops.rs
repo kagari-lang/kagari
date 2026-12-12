@@ -221,6 +221,14 @@ impl Checker<'_, '_> {
                 effect.write = Some(layout.scalar(a, output)?);
                 origin = !matches!(opcode, EqI32 | LtI32 | LtI64);
             }
+            (Opcode::NumericBinaryImm, Operands::NumericImm { dst, lhs, imm, op }) => {
+                let contract = op
+                    .immediate_contract(imm)
+                    .ok_or(VerifyError::InvalidProduct("numeric immediate contract"))?;
+                effect.reads[0] = Some(layout.scalar(lhs, contract.input)?);
+                effect.write = Some(layout.scalar(dst, contract.output)?);
+                origin = contract.can_trap;
+            }
             (
                 Opcode::NumericUnary | Opcode::NumericConvert | Opcode::NumericBinary,
                 Operands::Numeric { dst, lhs, rhs, op },

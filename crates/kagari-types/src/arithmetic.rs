@@ -19,7 +19,7 @@ impl ArithmeticError {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegerBinaryOp {
     Add,
     Sub,
@@ -30,7 +30,9 @@ pub enum IntegerBinaryOp {
 
 macro_rules! binary_ops {
     ($binary:ident, $ty:ty) => {
-        #[inline]
+        // Keep the checked result local to the caller across the Types/Exec
+        // boundary. The indexed interpreter also passes a dynamic operation.
+        #[inline(always)]
         pub fn $binary(op: IntegerBinaryOp, lhs: $ty, rhs: $ty) -> Result<$ty, ArithmeticError> {
             match op {
                 IntegerBinaryOp::Add => lhs.checked_add(rhs),

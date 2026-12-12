@@ -39,6 +39,21 @@ fn numeric_escape_words_keep_typed_subops_out_of_wide_lanes() {
             &[[0, 1, 0, 0], primary, extension],
         );
     }
+    golden(
+        Opcode::NumericBinaryImm,
+        Opcode::NumericBinaryImm,
+        Operands::NumericImm {
+            dst: 257,
+            lhs: 258,
+            imm: -128,
+            op: NumericOp::Binary {
+                op: NumericBinaryOp::Div,
+                input: I8,
+                rhs: I8,
+            },
+        },
+        &[[0, 1, 1, 0], [0x6a, 1, 2, 128], [3, 1, 1, 0]],
+    );
     let decode = |primary, ext| {
         decode_at(
             &[

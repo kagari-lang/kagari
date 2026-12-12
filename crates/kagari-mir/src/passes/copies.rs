@@ -9,6 +9,7 @@ use crate::{
     verify::MirVerificationError,
 };
 
+use kagari_exec::operations::BinaryOp;
 use std::{collections::HashMap, mem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,10 +58,22 @@ fn simplify_function(
 ) -> Result<(), MirVerificationError> {
     work.charge(function.temps.len())?;
     let mut definitions = vec![0usize; function.temps.len()];
+    // An identity cast also validates the source carrier. Forward it only
+    // when the defining instruction already guarantees the exact domain.
+    let mut canonical = vec![false; function.temps.len()];
     for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
         work.charge(1)?;
         if let Some(dst) = instruction.output() {
             definitions[dst.temp.index()] += 1;
+            canonical[dst.temp.index()] = matches!(
+                instruction,
+                Instruction::Numeric { .. }
+                    | Instruction::Binary {
+                        op: BinaryOp::Numeric(_),
+                        ..
+                    }
+                    | Instruction::Convert { .. }
+            );
         }
     }
     for parameter in function.blocks.iter().flat_map(|block| &block.parameters) {
@@ -144,6 +157,21 @@ fn simplify_function(
             work.charge(1 + instruction.inputs().len())?;
             instruction.rewrite_inputs(|value| *value = aliases[value.temp.index()]);
             let mut remove = false;
+            if let Instruction::Convert {
+                dst,
+                src,
+                conversion,
+            } = &instruction
+                && conversion.source == conversion.target
+                && canonical[src.temp.index()]
+                && definitions[src.temp.index()] == 1
+                && same(*dst, *src)
+            {
+                instruction = Instruction::Move {
+                    dst: *dst,
+                    src: *src,
+                };
+            }
             match &instruction {
                 Instruction::LoadConst { dst, constant } if definitions[dst.temp.index()] == 1 => {
                     if let Some(key) = ConstantKey::from_constant(constant) {

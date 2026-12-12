@@ -99,6 +99,18 @@ impl Backends {
 fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-integers.kgr", INTEGERS, &cancel);
+    let shared = instructions(&product, "shared_factor");
+    let immediate_pcs: Vec<_> = shared
+        .iter()
+        .filter(|op| op.opcode == Opcode::NumericBinaryImm)
+        .map(|op| op.start_pc)
+        .collect();
+    assert_eq!(immediate_pcs.len(), 3);
+    assert!(
+        !shared
+            .iter()
+            .any(|op| matches!(op.opcode, Opcode::LoadConst | Opcode::LoadConstWide))
+    );
     let mut backends = Backends::link(product, cancel);
 
     backends.returns("add_byte", (127u8, 1u8), 128u8);
@@ -113,6 +125,12 @@ fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
     backends.traps::<_, i16>("mul_word", (i16::MIN, -1i16), OVERFLOW);
     backends.returns("mul_wide", (1u64 << 62, 2u64), 1u64 << 63);
     backends.traps::<_, u64>("mul_wide", (1u64 << 63, 2u64), OVERFLOW);
+
+    backends.returns("shared_factor", ((1u64 << 63) - 1,), (1u64 << 62) - 1);
+    assert_eq!(
+        backends.traps::<_, u64>("shared_factor", (1u64 << 63,), OVERFLOW),
+        immediate_pcs[0]
+    );
 
     let [div_pc, rem_pc] = [
         (false, -3i64, DIVISION_BY_ZERO),

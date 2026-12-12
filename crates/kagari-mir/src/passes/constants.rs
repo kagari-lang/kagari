@@ -142,6 +142,7 @@ impl Sccp {
                         | Instruction::Unary { .. }
                         | Instruction::Binary { .. }
                         | Instruction::Numeric { .. }
+                        | Instruction::Convert { .. }
                 ) {
                     for input in instruction.inputs() {
                         work.charge(1)?;
@@ -346,6 +347,9 @@ fn evaluate(instruction: &Instruction, facts: &[Fact]) -> Fact {
             Fact::from_scalar(Scalar::from_constant(constant))
         }
         Instruction::Move { src, .. } => fact(*src),
+        Instruction::Convert {
+            src, conversion, ..
+        } => fact(*src).map(|value| value.convert(*conversion)),
         Instruction::Unary { op, operand, .. } => fact(*operand).map(|value| value.unary(*op)),
         Instruction::Binary { op, lhs, rhs, .. } => {
             fact(*lhs).map_pair(fact(*rhs), |lhs, rhs| lhs.binary(*op, rhs))
