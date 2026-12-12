@@ -2099,6 +2099,160 @@ structure, workspace formatting, workspace Clippy with warnings denied
 and diff checks passed. Full workspace tests and platform matrices remain
 CI scope.
 
+### Interpreter parity review after integer immediates (2026-12-13)
+
+**Exploration at `5c0a775a8`.** Arithmetic starts the authorized P0–P5 work below.
+Preserve the original Err stack.
+Defer Native adapters and collection changes, including any Map intrinsic.
+
+**Comparison set.** From the 47 original, forms and micro workloads set
+aside `entry` (embedding) and seven with Native work: `arrays` (Vec),
+`maps`, `forms_native`, `forms_host_callback`, `forms_string_constants`,
+`forms_string_calls` and `string_concat`. The last three use
+[String.len](../library/core/alloc/string.kgr). Keep builtin arrays,
+`forms_byte_state` (no CallNative in 115,011 events), string equality
+and `array_ref_rw_host` (unused Host schema). Keep all workloads as
+regression controls. Of these 39 interpreter comparisons, 25 exceeded
+twice Lua time and 15 exceeded three times. Median ratio 2.43. Only
+short-lived struct and enum construction (0.76 and 0.82) and enum
+construct-and-match (0.986 [0.960, 0.998]) were faster by median.
+This gives no general GC or language-wide speed estimate.
+
+Apple M1 Max, macOS 26.6.2 arm64, Rust/Cargo 1.100.0, workspace Release,
+default Cargo parallelism, source/jit/stdlib, default cancellation off,
+mlua 0.12.2 with vendored PUC Lua 5.4.9. Run
+`uv run python scripts/benchmark_lua.py --runs 7` separately with no selector,
+`--source-forms`, `--micro-ops`, `--cost-breakdown` and `--numeric-matrix`.
+First build cold (61.0 s), later cached builds (17.7–18.7 s), same binary.
+Exclude builds and setup. Seven fresh single-thread processes per suite
+ran sequentially with three warmups and eleven checked samples per route.
+Take medians of within-process interpreter/Lua ratios. JIT rotated separately
+in the first three suites. Cost and numeric rows are diagnostics outside
+the 39. Freeze interpreter-only pairs for future changes as specified below.
+
+Count separately with the release runner using `--interpreter-only` and
+`--micro-ops --micro-counts=<existing-directory>`, or `--profile=<name>`
+with the applicable suite. For sampling use `--micro-ops --profile=<name>`
+and `sample PID 5 1` after PROFILE_READY in the ten-second window.
+Fractions are inclusive main-thread stack samples. Nested fractions overlap.
+Inlining obscures attribution. Samples do not measure removable time.
+Compact events and Lua hooks are different logical units.
+
+**Arithmetic.** Two [cost cases](../benchmarks/lua-comparison/workloads/cost_breakdown.kgr)
+run the same recurrence with different loop predicates.
+
+| Loop | Compact events | Lua hooks | VM µs | Lua µs | VM/Lua |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `call_inline`, i < 5000 | 25,010 | 40,006 | 84.1 | 77.4 | 1.087 |
+| `numeric_control`, i != 5000 | 55,011 | 35,005 | 186.0 | 77.1 | 2.410 |
+| Original `arithmetic`, 50,000 iterations | 150,009 | 250,007 | 496.2 | 379.3 | 1.309 |
+
+Both cost loops have the same multiply, add and remainder immediates.
+The first uses ForLoopI32. The second executes EqI32, NumericUnary,
+JumpIfFalse, explicit increment, moves and a back edge. The
+[selector](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/loops.rs)
+recognizes a specific less-than tail. Investigate branch polarity, induction
+and value placement in checked MIR and Compact. [Rust 1.100.0](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_transform/src/simplify.rs)
+separates CFG simplification from instruction selection.
+[Lua 5.4.9](https://www.lua.org/source/5.4/lcode.c.html#negatecondition)
+can invert a conditional jump without computing a boolean. Preserve actual
+predicates, effects, checked updates, fault PCs, watch scopes and cancellation.
+Starting above the bound distinguishes != from <. Keep both fixtures
+unchanged. The contrast alone establishes no causal speedup.
+
+The original arithmetic loop already dispatches only three operations per
+iteration. Measure common dispatch separately from indexed arithmetic and
+conversions. The [linker](../crates/kagari-runtime/src/code.rs) repeats each
+prepared record over its wire words. ARM64 disassembly of `drive_until_boundary`
+shows a length load and add for fallthrough, indexed record access and a
+jump table. [Lua's fetch](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute)
+advances one word and handlers skip auxiliary words. Test the cursor dependency
+before changing representation. Account for memory and translation to
+authoritative word PCs for observation, calls, parking and faults. The
+[grouped prototype](#numeric-dispatch-experiments) regressed unrelated field
+and string paths. Avoid repeating that catalog. Use `byte_state` (4.715×,
+eight conversions and three array accesses per iteration) to test transfer.
+
+**Calls and access.** One vs five scalar arguments took 2.07× vs 3.07×
+Lua time. Compact executed 6 vs 14 events per iteration including one
+load and outgoing move per argument. Fibonacci executed 32,837 scalar
+moves and 21,891 outgoing moves in 186,075 events. Investigate whether
+the [emitter](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
+can place final values directly into a verified argument window. Respect
+once-only evaluation, nested calls, alias mutation and failed admission.
+
+[Lua 5.4.9 calls](https://www.lua.org/source/5.4/ldo.c.html#luaD_precall)
+use the existing argument window and [closures](https://www.lua.org/source/5.4/lobject.h.html#LClosure)
+hold a prototype and upvalues. Kagari already overlaps argument windows.
+[Generated closures](../crates/kagari-runtime/src/heap/callables.rs)
+retain exact code through a weak-key table. [Invocation](../crates/kagari-runtime/src/vm/closures.rs)
+checks lineage, signature and capture layout. Stateless closure admission
+covered 2,662/4,006 samples (4.93× Lua overall), including 1,036 in
+planning and 445 in callable lookup. Polymorphic interface script
+admission covered 981/4,023 samples (3.32× overall). Compare the same
+callee body across routes. Separate selection from common frame placement
+and commit. Determine which facts creation and checked ingress can certify
+for the retained body. Named and interface calls still select current code.
+Preserve limits, roots, rollback and leases. Avoid repeating G11 in-loop
+interface admission or assuming a cheaper lookup suffices.
+
+Flat fields took 3.08× with 1,795/4,052 samples under try_struct_field.
+Scalar arrays took 3.09× with 950/4,034 under try_array_access.
+Separate loop work from verified bank/offset handling and dynamic bounds,
+generation and storage checks. Keep dynamic protections intact.
+
+**Propagation and diagnostics.** Option (6.60×) and Result (18.74×) both
+constructed 175,010 enums and made 175,011 direct calls. Option construction
+via construct_tail covered 788/4,004 samples. Measure temporary control
+flow values and calls separately from diagnostic work. [Enum layout](enum-layout-design.md#result-error-origin-ownership)
+owns any representation migration.
+
+In 50,003 iterations, 25,001 failures produced 75,003 MakeResultErr,
+25,001 MakeErrResidual and 25,001 ForwardErrOrigin.
+[Core](../library/core/core/result.kgr) constructs two replacements whose
+fresh traces are overwritten. [Capture](../crates/kagari-runtime/src/vm/result.rs)
+covered 1,186/3,998 samples, transfer 613 and pruning 252. Explore building
+verified forwarding results with the original trace directly. Preserve
+From conversion, independent traps and fresh capture on explicit reconstruction.
+
+[HotSpot 21 GA](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/classfile/javaClasses.cpp#L1956-L2086)
+stores method, version and bytecode positions with class and name references.
+[Throwable](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/java.base/share/classes/java/lang/Throwable.java#L814-L826)
+materializes stack elements on demand. For Kagari, keep the [bounded
+original stack](spec/error-reporting.md) with immutable version-specific
+diagnostic metadata independent of executable leases and script roots.
+Resolve presentation on inspection, even after reload. Measure capture,
+forwarding, inspection and reclamation separately. Compare handled and
+stored errors, same-type and converting propagation, and the Option control.
+### P0–P5 interpreter investigation (active 2026-12-13)
+
+The user authorized sequential experiments and commits for the measured
+designs. Work through P0 arithmetic and control flow, P1 execution records,
+P2 calls and frames, P3 builtin object and array access, then P4 enum
+transport and P5 full original-stack diagnostics together. Keep changes
+with their existing owners. Remove rejected candidates before the next
+experiment. Record measured limits even when a candidate is withdrawn.
+Exclude Native, Vec/Map, JIT and AOT optimization. Keep all affected
+backend, source-free, GC, reload and debug contracts.
+
+Aim for parity or better on comparable loops. Where semantics differ
+(e.g. checked numeric domains or original error stacks), require efficient
+execution against a predeclared same-semantics baseline, with Lua as
+context. Use the paired gates below. Retain a design only with a concrete
+mechanism and a measured gain. Recheck the integrated image against the
+starting point before reporting the campaign.
+
+#### P0 — Scalar loop conditions
+
+First isolate the control-flow difference in the cost rows above. Target
+at least 10% lower paired interpreter time on numeric_control, casts and
+bits with fewer dispatches, at least five faster pairs per target and
+the usual 1.05 guards across original, forms, cost and micro. Check a
+matched positive loop and unsafe counterexamples. Keep setup totals for
+the original suite within 1.05 and avoid increasing runtime record size.
+Inspect the checked MIR before selecting a transformation. Keep the
+ordinal, cancellation and evaluation obligations above.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
