@@ -2570,6 +2570,61 @@ weak-key lifecycle, alternating named and generated values, reload,
 reentry, quota, reservation and mutation cases. Structure, formatting,
 workspace Clippy and diff checks passed. Full matrices remain for CI.
 
+#### P3 — Checked builtin fields and indexed tails
+
+[Lua 5.4.9 fastgeti](https://www.lua.org/source/5.4/lvm.h.html#luaV_fastgeti)
+checks the table and array part and returns the slot to the [GETI handler](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute).
+Kagari has neither a hash fallback nor a nil sentinel for an absent index.
+Its verifier fixes the operation and physical bank. The site supplies the
+field offset, while an array has a runtime index. Both transfer one element
+between a rooted tail and a frame bank. Keep dynamic layout, bounds and
+ownership checks. A failure must leave both operands intact and report the
+same word PC. Host validation on edge writes stays with the general effect.
+
+Try one non-allocating transfer shared by struct fields and indexed arrays.
+Specialize before constructing the reflection-level Returned value and
+before expanding a failure into a Fault. Retain a single checked tail
+access per bank through heap primitives, including for general reads.
+A scalar assignment from a previously computed RHS must use the current
+receiver even when another alias changed it. Do not cache addresses.
+Maintain the ordinary diagnostic retry on failure.
+
+Target at least 5% lower paired median on both struct_field_flat_rw and
+array_i32_rw, at least five faster pairs each, unchanged prepared records
+and allocations, no regressions above 1.05 on any of the 59 execution rows
+or original setup. Use matched paths against the latest retained image.
+Check mutation order, negative and excessive indices, reference liveness,
+wrong tags, Host storage refusal and reflection.
+
+**Retain the shared checked transfer.** Against the frozen P2 image,
+`fe1ef8818f` (cached 19.50 s build) passed all 59 rows. Original setup
+0.997 [0.993, 1.001]. No extension to the site, frame or GC object.
+The existing verified opcode supplies the physical bank. Keep typed
+reads shared with general and reflective operations and call the same
+checked scalar heap setter. No new raw pointer arithmetic. Only the
+already admitted, nonallocating operations use this route.
+
+| Execution | Paired time [min, max] | Faster pairs | VM/Lua |
+| --- | --- | ---: | ---: |
+| Flat field read/write | 0.744 [0.731, 0.762] | 7 | 2.00 |
+| Nested field read/write | 0.729 [0.699, 0.741] | 7 | 2.33 |
+| Source field | 0.761 [0.750, 0.766] | 7 | 1.66 |
+| i32 array | 0.910 [0.909, 0.933] | 7 | 2.62 |
+| Reference array | 0.919 [0.902, 0.946] | 7 | 2.73 |
+| Reference array, Host registered | 0.937 [0.909, 0.947] | 7 | 3.07 |
+| Byte state | 0.948 [0.925, 0.967] | 7 | 4.35 |
+
+The read-only cost row at 1.007 [0.978, 1.009] is essentially flat
+while the mixed row is 0.929 [0.906, 0.959]. General loop work, signed
+index admission, layout checks and edge-write policy remain. The
+measurements do not isolate individual check costs.
+
+Eight focused runtime tests passed covering array aliases and failed
+stores, both tail banks, tag faults, reference liveness through calls,
+Host rejection, compound assignment order and reflected access.
+Structure, formatting, workspace Clippy and diff checks passed.
+Full feature and platform matrices remain for CI.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)

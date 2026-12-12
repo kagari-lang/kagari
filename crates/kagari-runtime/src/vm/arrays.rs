@@ -242,18 +242,22 @@ impl Execution<'_> {
         refs: usize,
         scalars: usize,
     ) -> bool {
-        debug_assert!(matches!(
-            instruction.opcode,
-            Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar
-        ));
-        self.array_access(
-            [refs, scalars],
-            instruction.opcode,
-            instruction.a(),
-            instruction.b(),
-            instruction.c(),
-        )
-        .is_ok()
+        let array = self.scratch.refs[refs + instruction.a() as usize];
+        let bits = self.scratch.scalars[scalars + instruction.b() as usize];
+        let Ok(index) = tail_index(bits) else {
+            return false;
+        };
+        // SAFETY: the verified operation determines both banks. The array
+        // stays rooted and no safepoint separates the access from the write.
+        unsafe {
+            self.try_transfer(
+                array,
+                index,
+                instruction.opcode,
+                [refs, scalars],
+                instruction.c(),
+            )
+        }
     }
 
     pub(super) fn array_access(

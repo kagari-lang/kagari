@@ -313,16 +313,65 @@ impl Execution<'_> {
         ref_base: usize,
         scalar_base: usize,
     ) -> bool {
-        let site = body.aggregate_site(instruction.extension().bits());
-        let bases = [ref_base, scalar_base];
-        let receiver = instruction.a();
-        let operand = instruction.b();
-        let result = if instruction.opcode == Opcode::SetStructFieldScalar {
-            self.write_struct_field(bases, receiver, operand, site)
-        } else {
-            self.read_aggregate(bases, receiver, operand, site)
+        let AggregateSite::Field {
+            tag: FieldTag::Struct,
+            offset,
+            ..
+        } = body.aggregate_site(instruction.extension().bits())
+        else {
+            unreachable!("linked struct field");
         };
-        result.is_ok()
+        let parent = self.scratch.refs[ref_base + instruction.a() as usize];
+        // SAFETY: verification fixes the receiver, field bank and operand
+        // type. The caller's rooted slot remains live through this transfer.
+        unsafe {
+            check_field_tag(self.heap, parent, FieldTag::Struct).is_ok()
+                && self.try_transfer(
+                    parent,
+                    offset,
+                    instruction.opcode,
+                    [ref_base, scalar_base],
+                    instruction.b(),
+                )
+        }
+    }
+
+    /// Transfer one element without allocating or publishing a failed write.
+    /// The effect route owns precise fault construction and all edge writes.
+    ///
+    /// # Safety
+    /// The caller must root the receiver, check any layout tag and supply
+    /// the verified operation and local for the receiver's exact bank.
+    #[inline]
+    pub(super) unsafe fn try_transfer(
+        &mut self,
+        parent: GcSlot,
+        offset: usize,
+        op: Opcode,
+        [refs, scalars]: [usize; 2],
+        value: u32,
+    ) -> bool {
+        let slot = value as usize;
+        match op {
+            Opcode::ArrayGetScalar | Opcode::GetStructFieldScalar => {
+                let Ok(Some(bits)) = (unsafe { scalar_at(self.heap, parent, offset) }) else {
+                    return false;
+                };
+                self.scratch.scalars[scalars + slot] = bits;
+            }
+            Opcode::ArrayGetRef | Opcode::GetStructFieldRef => {
+                let Ok(Some(edge)) = (unsafe { ref_at(self.heap, parent, offset) }) else {
+                    return false;
+                };
+                self.scratch.refs[refs + slot] = edge;
+            }
+            Opcode::ArraySetScalar | Opcode::SetStructFieldScalar => {
+                let bits = self.scratch.scalars[scalars + slot];
+                return unsafe { self.heap.set_scalar(parent, offset, bits) }.is_ok();
+            }
+            _ => unreachable!("verified non-allocating tail access"),
+        }
+        true
     }
 
     #[inline(never)]
@@ -478,15 +527,29 @@ pub(super) unsafe fn read_tail_element(
     offset: usize,
 ) -> Result<Option<Returned>, GcError> {
     Ok(match bank {
-        SlotBank::Ref => unsafe { heap.refs(receiver) }?
-            .get(offset)
-            .copied()
-            .map(Returned::Ref),
-        SlotBank::Scalar => unsafe { heap.scalars(receiver) }?
-            .get(offset)
-            .copied()
-            .map(Returned::Scalar),
+        SlotBank::Ref => unsafe { ref_at(heap, receiver, offset) }?.map(Returned::Ref),
+        SlotBank::Scalar => unsafe { scalar_at(heap, receiver, offset) }?.map(Returned::Scalar),
     })
+}
+
+// The caller roots a receiver whose selected element is a reference.
+#[inline]
+unsafe fn ref_at(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    offset: usize,
+) -> Result<Option<GcSlot>, GcError> {
+    Ok(unsafe { heap.refs(receiver) }?.get(offset).copied())
+}
+
+// The caller roots a receiver whose selected element is a scalar.
+#[inline]
+unsafe fn scalar_at(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    offset: usize,
+) -> Result<Option<u64>, GcError> {
+    Ok(unsafe { heap.scalars(receiver) }?.get(offset).copied())
 }
 
 // Caller keeps the receiver live in this heap through the check.
