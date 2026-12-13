@@ -39,6 +39,51 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## Post-IE05 AWFY against Lua Windows 2026-12-13
+
+**`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including
+both the [call handoff](#call-window-handoff-awfy-windows-2026-12-13) and the
+[retained array path](#ie05-interpreter-experiments-windows-2026-12-13).
+Only unrelated SDK documentation was dirty. All 14 KBC hashes matched the
+[previous full comparison](#linked-field-dispatch-awfy-windows-2026-12-13)
+(0.7329×). Lua timings also changed between sessions. Use the paired VM
+experiments below, not the difference in scores, to attribute speedups.
+
+Run `uv run python scripts/bench.py run awfy --full --engines vm,lua`.
+Windows 11 build 26300, i9-12900K, 64 GiB, Rust 1.100.0 MSVC, LLVM 23.1.5,
+workspace Release, default Cargo jobs, `source,jit,stdlib`, interpreter only,
+normal GC, cancellation off, vendored `lua-src` 551.0.2. Single-threaded,
+sequential fresh processes, alternating engine order by case and round.
+Two rounds, two warmups and three unbatched samples per process. All oracles
+passed. Wall time 305.97 s; 4.69 s setup (including 0.61 s Cargo and 2.03 s
+for 14 cold KBC preparations with four workers) excluded from scoring.
+Worker SHA-256 `58d32b363e048c594b5629ea0c2ca1f3941d546e8abae049813ddc9729e551e8`;
+workload SHA-256 `5a4e3a0bad0e374060826fd820f1ccbf5afe73808a187c8d4930813ef9615fe9`.
+
+Times are medians of process medians. [Scoring](../benchmarks/suites/awfy/README.md#official-size-comparison)
+pairs Lua and VM **within each round** before taking the median ratio per
+case and the geometric mean across cases. Higher is faster. Individual
+rounds scored 0.7793× and 0.7821×; the nine micro cases averaged 0.7484×
+and the five macro cases 0.8425× geometrically.
+
+| Case | Full VM ms | Full Lua ms | Lua / VM |
+| --- | ---: | ---: | ---: |
+| Sieve | 561.189 | 480.256 | 0.856× |
+| Mandelbrot | 280.566 | 172.443 | 0.615× |
+| NBody | 657.055 | 417.182 | 0.635× |
+| Queens | 541.012 | 410.751 | 0.759× |
+| Permute | 651.419 | 620.798 | 0.953× |
+| List | 856.947 | 526.942 | 0.615× |
+| Towers | 1353.923 | 667.307 | 0.493× |
+| Bounce | 719.175 | 612.778 | 0.852× |
+| Storage | 1256.983 | 1482.998 | 1.180× |
+| Json | 1778.476 | 617.256 | 0.347× |
+| Richards | 2160.368 | 2319.965 | 1.074× |
+| DeltaBlue | 506.369 | 440.230 | 0.869× |
+| CD | 1441.374 | 1335.567 | 0.927× |
+| Havlak | 2090.293 | 2956.125 | 1.414× |
+| **Geometric mean** | — | — | **0.7808×** |
+
 ## IE05 interpreter experiments Windows 2026-12-13
 
 [Decision and scope](compiler-mir-modernization-plan.md#ie05-portable-leaves-and-dispatch-experiments).

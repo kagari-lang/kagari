@@ -1,7 +1,7 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
 **Status: CM00–CM05 implemented; CM06 measured, performance acceptance open.**
-See the [integrated evaluation](#integrated-evaluation), [latest 14-case results](performance-baseline.md#ie05-interpreter-experiments-windows-2026-12-13)
+See the [integrated evaluation](#integrated-evaluation), [latest 14-case VM/Lua comparison](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
 and [post-CM06 interpreter study](#post-cm06-hotspot-interpreter-research).
 The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation. `CM00` is preparation for the six implementation phases, not a
 separate work queue. Phase IDs here refer to compiler modernization, not the
@@ -982,8 +982,10 @@ accounted startup, executable size and platform costs. IE06 remains unapproved.
 
 **Keep one checked array operation; do not ship the branch pair or generated
 handlers.** [Measured results, build identities and reproduction](performance-baseline.md#ie05-interpreter-experiments-windows-2026-12-13)
-use the handoff worker as the control, not `030515784`. These are interpreter
-experiments, not a rescore against Lua or authorization for a second engine.
+use the handoff worker as the control, not `030515784`. The subsequent
+[full live comparison](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
+scored **0.7808× Lua** at `4545d5235`. Json (0.347×) and Towers (0.493×)
+show the largest gaps. Lua parity remains open; no second engine is authorized.
 
 - **A — separate the work from the wrapper.** The exact kind was linked from
   the verified array operand (including parameters) into the spare record
