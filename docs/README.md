@@ -225,6 +225,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
   embeddable host console sharing `SnippetCompiler` with debugger Tier 2
   evaluation; not implemented.
+- [User-facing Rust SDK redesign](sdk-api-redesign.md): proposed single-crate
+  `kagari::prelude` facade, `EngineBuilder`/`ModuleBuilder` automatic provider
+  contract synthesis, zero-ceremony `compile`/`call`/`reload_source` defaults,
+  and ergonomic `KagariValue`/`HostType` interop (`UX01`–`UX04`); not implemented.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter
