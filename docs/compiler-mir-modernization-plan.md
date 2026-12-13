@@ -1155,11 +1155,11 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 
 | Phase | Evidence or decision required | State |
 | --- | --- | --- |
-| IE06 | Freeze M1 Max worker, KBC identities and full live Lua control. Check measurement tools. | Started |
-| IE07 | Compare necessary work with optimized MIR, emitted, linked and executed operations. | Open |
-| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Open |
-| IE09 | Check versioned runtime implementations and transfer assumptions. | Source review started |
-| IE10 | Compare execution, register, call and numerical models with layout controls. | Open |
+| IE06 | Freeze M1 Max worker, KBC identities and full live Lua control. Check measurement tools. | Frozen, 0.6160× |
+| IE07 | Compare necessary work with optimized MIR, emitted, linked and executed operations. | Compiler probes |
+| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Attribution in progress |
+| IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
+| IE10 | Compare execution, register, call and numerical models with layout controls. | Screening |
 | IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Open |
 | IE12 | Combine survivors, check interference and remove superseded paths. | Open |
 | IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
@@ -1182,3 +1182,149 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
   14-case results separately. Prefer the simpler model for indistinguishable
   results. Stop when remaining costs and rejected alternatives are explained,
   not at the first win, parity, a time limit or a preset experiment count.
+
+#### IE09 source checks for ARM64 experiments
+
+These are source mechanisms. The costs on this Mac require separate measurements.
+Use the [IE04 transition rules](#ie04-execution-boundary-and-decision) for all
+variants. A register may cache a location while its owner stays fixed. It cannot
+extend that owner's lifetime.
+
+- **PUC Lua 5.4.9.** [Words](https://github.com/lua/lua/blob/v5.4.9/lopcodes.h#L14-L29)
+  pack the opcode in seven bits. [Arithmetic](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L913-L977)
+  skips the metamethod word on success. Integer add wraps. [CallInfo](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L525-L538)
+  overlays staged arguments. [Stack relocation](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L227-L261)
+  temporarily converts frame and open-upvalue pointers into offsets even on
+  the failure route. [Tracing](https://github.com/lua/lua/blob/v5.4.9/lgc.c#L633-L655)
+  stops at top. Test scalar reuse separately from live reference extent.
+  [Numeric for](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L199-L236)
+  captures bounds once. For five bodies, [Lua](../benchmarks/upstream/awfy/lua/nbody.lua#L108-L138)
+  evaluates seven lengths per step versus [Kagari](../benchmarks/suites/awfy/micro/nbody.kgr#L118-L149)'s
+  27. Hoisting and reducing cost per call measure different things.
+  [Lua Json](../benchmarks/upstream/awfy/lua/json.lua#L498-L507) also takes
+  one-byte substrings. [Short-string interning](https://github.com/lua/lua/blob/v5.4.9/lstring.c#L189-L232)
+  can reuse even a dead unswept hit. [Sweep](https://github.com/lua/lua/blob/v5.4.9/lgc.c#L805-L810)
+  unlinks it. Test allocation and return separately before introducing a weak
+  pool or changing the cost of Kagari's UTF-8 copies.
+- **LuaJIT 2.1** [ARM64 VM](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_arm64.dasc#L229-L272).
+  BASE, KBASE and next PC live in x19–21. Replicated `ins_NEXT` uses a
+  post-increment word fetch, overlaps lane extraction with a target load and
+  branches. BC_CALL slides the base, RET1 recovers the caller from the preceding
+  word. Stack growth publishes state before reacquiring it. Reconstructing one
+  tagged base would lose our second bank, selected lease and typed destination.
+- **ART android-15.0.0_r1** [nterp](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r1/runtime/interpreter/mterp/arm64ng/main.S#57).
+  x22–25 hold current PC, first unit, handler base and shadow references.
+  x29 addresses virtual registers. `GOTO_OPCODE` adds opcode × 128 directly
+  to the base, trading a dependent load for padded handlers. `EXPORT_PC`
+  publishes before runtime entry. Invoke setup copies arguments and clears
+  reference slots. [Arithmetic](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r1/runtime/interpreter/mterp/arm64ng/arithmetic.S#17)
+  can prefetch the next unit. Compare shared, replicated and fixed-stride
+  transfers under one frame with checked arithmetic. DEX wrapping add and
+  shadow roots are different contracts.
+- **HotSpot jdk-17.0.7+7** [iop2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp#L1334-L1351)
+  keeps a typed top in w0. [Dispatch](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/aarch64/interp_masm_aarch64.cpp#L460-L521)
+  selects a state-dependent table. [Safepoint entry](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/aarch64/templateInterpreterGenerator_aarch64.cpp#L571-L579)
+  spills that top. As with [IE02](#ie02-hotspot-templates-and-transitions),
+  reuse resolved field facts, avoid a mutable class cache. Count adjacent
+  numeric dependencies before attempting forwarding across steps.
+- **Pulley v39.0.0** [BinaryOperands](https://github.com/bytecodealliance/wasmtime/blob/v39.0.0/pulley/src/regs.rs#L168-L206)
+  packs three five-bit indices in two bytes. [MachineState](https://github.com/bytecodealliance/wasmtime/blob/v39.0.0/pulley/src/interp.rs#L744-L765)
+  owns fixed register arrays and an aligned stack. Ordinary indexing can use
+  those bounds. Its [byte cursor](https://github.com/bytecodealliance/wasmtime/blob/v39.0.0/pulley/src/decode.rs#L195-L253)
+  assumes valid control flow. Padding each recursive Kagari frame to a fixed
+  maximum could cost more than the eliminated checks. Compare narrow operands
+  and a variable frame separately.
+- **Wasmi v0.46.0** [FrameRegisters](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/executor/stack/values.rs#L386-L454)
+  addresses a vector through signed offsets including negative constants.
+  [Compiled calls](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/executor/instrs/call.rs#L182-L205)
+  rebind after growth, copy parameters and initialize locals. Test a slice
+  and a bounds-proved window. For Kagari even failed partial growth invalidates
+  views. Reentry, observation, parking and frame changes also end the borrow.
+- **BEAM OTP-28.0 interpreter.** [Loader](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/beam_load.c#L410-L538)
+  rewrites generic operations and selects forms by operand masks. [Emission](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/emu/emu_load.c#L862-L913)
+  writes handler addresses and register offsets to the loaded image.
+  [Tuple pairs](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/emu/ops.tab#L702-L725)
+  require the same receiver, adjacent fields and no clobber. Count those
+  opportunities before considering a pair. Kagari keeps record indices for
+  alternate entry and precise recovery, and ordinary local calls must also
+  follow current code.
+- **Ignition 13.8.258.31.** The [ARM64 descriptor](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/codegen/arm64/register-arm64.h#L607-L610)
+  holds accumulator, offset, array and table in x0/x19/x20/x21.
+  [DispatchWide](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/interpreter-assembler.cc#L1313-L1352)
+  selects wider handler banks. [RegisterTransfer](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/bytecode-register-optimizer.cc#L456-L539)
+  can substitute one materialized temporary but respects observable stores
+  and contiguous lists. Test argument placement with Kagari's bank and
+  outgoing-window rules before introducing a new accumulator.
+- **CPython 3.14.0.** [Slot specialization](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/specialize.c#L1218-L1240)
+  caches a byte offset with a type version. [LOAD_ATTR_SLOT](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/bytecodes.c#L2451-L2472)
+  guards that version and handles an absent value. Prefer lease-owned static
+  offsets only if every reachable physical shape agrees. The linked bank
+  ordinal alone does not establish that proof.
+
+#### IE06–IE08 first attribution
+
+The [official control](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14)
+scores **0.6160×**. Only Havlak leads. Respect the [input differences](../benchmarks/suites/awfy/README.md#what-is-comparable).
+Freeze the executable before another build. Use the same [worker protocol](../benchmarks/tools/awfy.py)
+and [sample validation](../benchmarks/tools/awfy_results.py) on both sides.
+For VM work check the original KBC digests and feed those paths directly.
+For compiler work also execute each changed KBC on the same original VM
+when the format permits. Keep independent processes in mirrored order.
+The timing worker, count build and debug compiler have distinct roles.
+
+For example, build `cargo build --locked -p kagari-bench -p kagari-cli`,
+then run `KAGARI_DEV_MIR=sieve target/debug/kagari-bench awfy compile full 0 0 0 false sieve 0 target/sieve.kbc`
+and `target/debug/kg inspect --function @238 target/sieve.kbc`. The trace
+reports Release MIR. All ten traces below and the Havlak driver check
+used identical KBC to the corresponding Release artifact (ten hot functions
+plus Havlak run). Match each word start to its projected record and count
+at actual dispatch. Do not infer dispatch frequency from static disassembly.
+
+| Source operation | MIR local loads/stores before → after | Records / words | Dynamic path and remaining work |
+| --- | --- | --- | --- |
+| [Sieve](../benchmarks/suites/awfy/micro/sieve.kgr#L10-L13) | 15/6 → 6/0 | 19/23 | The continuing inner step needs a checked index, one bool store, checked recurrence and conditional transfer. SSA bb5 carries k. Records 9–14 reload false and separate exit from back edge. 33,207,000 stores, 32,106,000 taken inner back edges. |
+| [Mandelbrot](../benchmarks/suites/awfy/micro/mandelbrot.kgr#L20-L30) | 38/31 → 24/31 | 73/101 | Records 32–42 perform eight f64 operations, load 4.0, compare and jump 8,195,047 times. Keys 10/0/2 implement subtract/add/multiply. Preserve separate rounding and unordered comparison. Record 30 copies the counter 8,345,192 times. 40,975,235 consecutive dependent NumericBinary pairs across the workload. |
+| [NBody advance](../benchmarks/suites/awfy/micro/nbody.kgr#L118-L149) | 65/15 → 8/0 | 96/176 | Dynamic u64 comparisons use indexed operations, increments use key 5. Native records at words 5/18/134 select linked length slot 243, word 55 selects sqrt 244. With setup and energy, 6,750,027 lengths and 2,500,010 square roots. No GC. |
+| [List traversal](../benchmarks/suites/awfy/micro/list.kgr#L39-L51) | 6/6 → 2/0 | 15/21 | Records 2–10 test y then x, branch twice, project twice, follow both next fields and jump back. 27,075,000 complete steps. 62,634,000 variant tests across List but only 51,000 enum allocations. |
+| List tak | 18/0 → 16/0 | 52/68 | 19 static staging moves. Nested results and possible early returns constrain staging. |
+| [Towers pop](../benchmarks/suites/awfy/micro/towers.kgr#L29-L34) | 7/1 → 2/0 | 14/21 | Read and test before updating pile and next. Whole workload has 4,924,800 payload-free and 9,837,600 reference enum constructions, including setup. |
+| Towers move_disks | 17/1 → 13/0 | 28/33 | 14 argument moves. Both recursive and intervening ordinary calls select current code. |
+| [Permute](../benchmarks/suites/awfy/micro/permute.kgr) | 16/3 → 5/0 | 28/37 | 20.156M reads and as many writes, 18.740M direct calls across the workload. |
+| [Bounce](../benchmarks/suites/awfy/micro/bounce.kgr) | 25/7 → 6/7 | 52/83 | 30M ref and 24.642M scalar local moves in this workload. |
+| [Json read](../benchmarks/suites/awfy/macro/json.kgr#L82-L94) | 8/1 → 2/0 | 22/33 | Record 3 commits the new index, 4 reloads it, 8 gets length, 16 slices 2,582,000 times, 20 stores current. Entire parser executes 10,736,400 StringEq, builds 2,848,100 Native strings (2,607,300 one-byte), registers 3,297,300 durable roots. |
+
+Two concrete compiler failures of opportunity emerged. Rotation makes a
+conditional predecessor which [LICM](../crates/kagari-mir/src/passes/licm.rs)
+rejects before checking dominance. Separately, a temporary skip trace in
+[assign_ids](../crates/kagari-mir/src/passes/promotion.rs) caught Mandelbrot
+and Bounce precisely at the verifier bitset growth guard. Test guarded
+hoisting and ID recycling separately. Keep hard analysis limits.
+
+#### First M1 Max screens
+
+[IE06 setup](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14)
+with dev inputs, one grouped process per worker per round, ABCDDCBA, one
+warmup and three calibrated 50 ms samples per case. Compare medians across
+the two process medians, geometric mean of candidate/control times. The
+original VM executed all compiler variants. Runtime variants used identical
+dev KBC. Positive changes are slower. Small differences are inconclusive.
+
+| Mechanism | Evidence | Decision |
+| --- | --- | --- |
+| Scalar access through a frame-relative suffix | +0.14% overall, loop 13,868 → 14,460 bytes | Reject. Slicing introduces another range condition. |
+| Locally projected scalar lanes after observation | +0.21%, Sieve −3.06%, Mandelbrot +3.02%, NBody +5.98%, loop 12,836 bytes | Reject in isolation. [Verifier](../crates/kagari-bytecode/src/verify/structure/ops.rs#L183-L221) checks locals and outgoing destinations, [admission](../crates/kagari-runtime/src/vm/call.rs#L270-L302) provides initialized extents. Only actual register lanes used unchecked indexing in this disposable probe. No pointer crossed a transition. AddI32 fell from 23 to 14 instructions at 0x1006043c4 but still follows Execution → Scratch → Vec and shares dispatch. No production unsafe change. |
+| Align the same records to 16 bytes | +0.22%, Mandelbrot +6.92%, loop 13,992 bytes | Reject. Replaced mov/umaddl by one shifted add at 0x1006039d0 at 33% more record storage. |
+| Allow release literals to move before a conditional loop entry | +0.33%, Sieve −9.15%, Mandelbrot +1.30% | Revise. Sieve loads 1,660,650 → 450, seven scalar slots instead of six. Mandelbrot loads 609,774 → 8, but slots 21 → 28 and moves 685,134 → 715,598. Limit live-range extension. |
+| Allow promotion to grow one bitset word in an isolated build | +0.47%, Bounce −4.05%, Mandelbrot +2.28% | Reject widening. Bounce loses 1.2M moves, Mandelbrot loses 610,508. Investigate cheaper ID reuse and the actual recurrence. |
+| Combined compiler probes | −0.10%, Sieve −8.98%, Bounce −3.84%, Mandelbrot +5.09% | Do not stack these. Mandelbrot executes 8,125,620 vs 9,305,309 dispatches but takes 29.716 vs 28.277 ms. |
+
+The [ARM64 paths](performance-baseline.md#ie08-m1-max-instruction-paths)
+motivate a second comparison on Sieve, Mandelbrot, NBody, Permute, Json and
+CD with two warmups. One flat numeric key table removed the dual-precision
+computation but added a second indirect branch and still materialized the
+Result on the stack (0x100603d68–88). Mandelbrot **+8.54%**. Adding a direct
+u64 less-than key gives +8.35%. Separating infallible float results as well
+kept f64 add in registers through the bank store at 0x100603974. Mandelbrot
+**−4.72%**, NBody **−7.05%**, CD **+3.12%**. Test direct primary selection
+against that split before retaining any table. Layout and control-flow
+changes are confounded. No hardware misprediction claim.

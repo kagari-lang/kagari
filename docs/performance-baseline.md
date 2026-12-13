@@ -39,6 +39,129 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## IE06 ARM64 interpreter baseline 2026-12-14
+
+**0.6160× Lua**, micro 0.5729×, macro 0.7019×, rounds 0.6172× and
+0.6147×. All 14 official inputs and both engines passed. The largest
+between-round process median spread (max/min − 1) was 6.72% on Lua Richards.
+Two rounds characterize this session only. Use live alternating worker pairs
+for attribution. [Workload differences](../benchmarks/suites/awfy/README.md#what-is-comparable)
+include Storage representation and Havlak graph connections and passes.
+
+Clean `9f985d07f`, Apple M1 Max (10 cores, 32 GiB), macOS 26.6.2 25G83,
+AC power. Uptime load averages 2.81/3.12/3.07 before setup, 8.78/7.83/6.12
+after the run and diagnostic build/count. Desktop activity remained. No
+thermal or performance warning reported by `pmset -g therm`. No affinity,
+clock, temperature or hardware counter measurements. Rust/Cargo 1.100.0,
+LLVM 23.1.5, aarch64-apple-darwin, locked workspace Release opt-level 3,
+default parallelism, warm target with changed dependencies, no environment
+overrides. SDK source,jit,stdlib linked. Only interpreter frames observed
+on the separate first-round probes. Execution cancellation off, normal GC,
+16,384 frames and 32 MiB execution limit. Vendored PUC Lua 5.4.9 via
+lua-src 551.0.2 and mlua 0.12.2.
+
+`uv run python scripts/bench.py run awfy --full --engines vm,lua`, serial
+single-threaded case processes, rotating engine order, two warmups and three
+unbatched samples each. Medians of process medians in ms. Divide live Lua
+by VM **within round** before taking each median speed ratio. Wall 374.65 s
+including 35.06 s Cargo and 2.24 s KBC preparation (14 misses, four workers).
+Only invocation time scores. Worker 25,575,696 bytes, SHA-256
+`0f479878908ed023c45bea526002269c5dc439d230ff45d9d84f9ddfc3a7fbdb`,
+workload `bda1be1a72b3ba726fadd950063bd516e31feda136dcc74489bde3b9dd47c8e9`.
+SHA-256 of concatenated lowercase ASCII artifact SHA-256 hex strings in
+[manifest order](../benchmarks/suites/awfy/cases.csv), no separators,
+`48278e9879814c360a9466dc57f6bad7e6dc8c174553ff28a2beb7ae602cc14b`.
+Source paths participate in identity. The retained executable and full
+inputs enable live A/B on this machine.
+
+Separate Release diagnostic build, same KBCs, one fresh verified invocation
+per process. Assign a dense counter per linked record in `Projection::link`.
+Increment it immediately after the observer point in `drive_until_boundary`,
+without installing an observer. Sum by opcode. Static words / records include
+dependencies (4 / 12 bytes each), KBC includes metadata. Dynamic dispatch,
+MoveToOut (both banks) and CallDirect counts in millions. Count managed
+objects and charged bytes at successful object and string publication,
+collections at `collect_with_weak`. These include actor setup, exclude leased
+literals and do not measure RSS or allocator calls. Probe removed after use.
+
+| Case | n | VM ms | Lua ms | Lua/VM | KBC B | Words / records | Dispatch M | Out M | Direct M | Objects | Charged B | GC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 3000 | 894.841 | 507.206 | 0.5668 | 1295634 | 4966 / 3508 | 294.204 | 0.009 | 0.009 | 3000 | 15024000 | 57 |
+| Mandelbrot | 500 | 414.648 | 183.543 | 0.4426 | 1302575 | 5070 / 3592 | 138.091 | 0.000 | 0.000 | 0 | 0 | 0 |
+| NBody | 250000 | 819.048 | 442.036 | 0.5397 | 1334567 | 5463 / 3832 | 201.251 | 9.750 | 0.250 | 7 | 384 | 0 |
+| Queens | 1000 | 774.345 | 507.221 | 0.6550 | 1305373 | 5062 / 3582 | 192.214 | 37.273 | 12.082 | 40005 | 1280112 | 4 |
+| Permute | 1000 | 983.125 | 646.290 | 0.6574 | 1299225 | 5001 / 3532 | 218.416 | 47.557 | 18.740 | 1002 | 32048 | 0 |
+| List | 1500 | 1248.958 | 594.520 | 0.4760 | 1312301 | 5139 / 3634 | 355.292 | 29.771 | 8.511 | 97501 | 2304016 | 8 |
+| Towers | 600 | 1640.122 | 697.453 | 0.4253 | 1310152 | 5104 / 3606 | 289.909 | 68.860 | 19.669 | 14771402 | 236486448 | 904 |
+| Bounce | 1500 | 1042.488 | 632.994 | 0.6073 | 1333395 | 5505 / 3896 | 295.356 | 11.144 | 10.394 | 153000 | 8436000 | 32 |
+| Storage | 1000 | 1454.777 | 1347.980 | 0.9266 | 1307519 | 5126 / 3635 | 222.345 | 53.824 | 9.560 | 20479001 | 586704016 | 1832 |
+| Json | 100 | 1628.141 | 599.117 | 0.3680 | 1456741 | 6155 / 4388 | 150.202 | 25.320 | 6.895 | 4724502 | 81814292 | 156 |
+| Richards | 100 | 2819.576 | 2690.473 | 0.9541 | 1358332 | 5596 / 3946 | 487.588 | 63.878 | 17.496 | 21916900 | 350803200 | 1350 |
+| DeltaBlue | 12000 | 592.852 | 377.042 | 0.6360 | 1576367 | 7645 / 5367 | 104.707 | 18.667 | 5.642 | 1704987 | 42776064 | 18 |
+| CD | 250 | 1766.379 | 1246.747 | 0.7058 | 1721862 | 9114 / 6424 | 385.162 | 66.952 | 26.148 | 6656775 | 172566552 | 908 |
+| Havlak | 1500 | 2317.131 | 2505.068 | 1.0811 | 1601126 | 7641 / 5411 | 387.746 | 104.931 | 27.290 | 9557935 | 347372440 | 81 |
+
+## IE08 M1 Max instruction paths
+
+Use the [IE06 Release worker](#ie06-arm64-interpreter-baseline-2026-12-14).
+Resolve `xcrun nm -n` and `xcrun llvm-objdump -d --no-show-raw-insn`
+at the unslid addresses. The offset below is relative to 0x100600000.
+The dispatch symbol spans 0x3680–0x6cac exclusive (13,868 bytes), saving
+six register pairs and reserving another 448 bytes. `luaV_execute` starts at
+0x10008c848 with its own dispatch table. Separate `sample PID 5 1` windows
+after three warmups find 3,390 top-of-stack hits in the loop and 700 in
+array access for Sieve, 4,036 in the loop for Mandelbrot, 3,540 in the loop
+and 410 in try_enum_tag for List. Json has only 1,394 in the loop, 259 in
+tiny malloc and 221 in xzm_free. These are wall samples. The sleeping parent
+thread, inline frames and collapsed labels complicate percentages.
+
+For [Sieve](../benchmarks/suites/awfy/micro/sieve.kgr#L10-L13), follow the
+successful continuing path from each target back to 0x3958. Count each
+AArch64 instruction including taken branches once. Read the u16 at
+0x100f9a89e + 2 × (opcode − 1), multiply by four and add 0x100603a0c.
+The observer-off fetch includes 0x3958 and 0x39c0–0x3a08. It copies w20,
+checks the ordinal, loads the record base and computes base + 12 × PC
+(`umaddl`). The opcode byte at +11 feeds a range test, table load, address
+addition and indirect branch. Table base materialization is independent of
+opcode extraction. Both need to finish before the dependent target is known.
+
+| Word | Operation | Target | Instructions outside callees |
+| --- | --- | --- | ---: |
+| 11 | SubI32Imm | 3f88 | 19 |
+| 12 | LoadConst | 3b50 | 19 |
+| 13 | ArraySetScalar | 3a9c | 10 |
+| 14 | AddI32 | 4230 | 23 |
+| 15 | JumpIfLtI32 | 4018 | 23 |
+| 17 | JumpBack | 3a0c | 2 |
+| | Six fetches | 3958 | 120 |
+
+216 instructions plus 65 in array_access = **281**, a static path count.
+For the helper follow b688–b6d8, b700–b714, b780–b784, b86c–b8c8,
+b9c8–b9d4, b998–b9a0 and b6ec–b6fc inclusive. Bool kind 2 selects table
+byte 63 at 0x100f9aa55 + 2. Three bank bounds are separate from high index
+bits, actual length, live array shape and bool validity. A byte store itself
+takes one instruction. The 112-byte helper frame and second opcode switch
+serve all array transfers. No inferred cycles, mispredicts or cache misses.
+
+For checked i32 add, three operand loads, two data loads, adds, overflow
+branch, sign extension and store suffice given a trusted base and fetched
+record. Here the scalar pointer depends on the Scratch load and is distinct
+from the length. Each operand adds the frame base and compares against that
+length. The two data reads can overlap. Field reads at 4538 instead follow
+the reference bank to a live object, then its header and tail. Calls at
+3e70 and returns at 3ac4 both reload the frame vector, multiply depth by
+24 and publish the PC before selecting or retiring a frame. Variant tests
+at 3cd4 reload the ref base from the stack and call 0x10060df2c.
+A stack access alone does not prove a register spill.
+
+**Unexpected numeric work.** At 3a14 NumericBinary selects the register
+right operand. Keys 0 and 2 branch to 3c74. The add path at 3c84 and 3c94
+computes **both f32 and f64**, as does multiply at 460c and 461c. A width
+test selects one result. The success path stores the payload and status at
+frame offsets −152/−160 and reloads both before writing the destination.
+The unused precision is an implementation cost. Separate rounding and the
+dynamic value dependency between multiplies are required.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including
