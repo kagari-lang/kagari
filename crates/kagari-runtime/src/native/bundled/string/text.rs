@@ -3,11 +3,12 @@
 use std::ops::Range;
 
 use crate::{
-    native::binding::{ManagedOutput, NativeFault, NativeRef},
-    vm::{Fault, dto::types::Dto, native::NativeCtx},
+    heap::storage::StringBuilder,
+    native::binding::{NativeFault, NativeRef},
+    vm::{Fault, native::NativeCtx},
 };
 
-pub(super) type Output = ManagedOutput<Dto<String>>;
+pub(super) type Output = StringBuilder;
 
 pub(super) fn get_slice(source: &str, start: u64, end: u64) -> Option<Range<usize>> {
     let range = usize::try_from(start).ok()?..usize::try_from(end).ok()?;

@@ -373,31 +373,16 @@ impl GcHeap {
     /// Publish a complete, flat UTF-8 allocation as a collectible leaf.
     /// Allocation and publication do not collect; the caller roots the result.
     pub(super) fn finish_string(&mut self, builder: StringBuilder) -> Result<GcSlot, GcError> {
-        self.publish_string(builder, |_, slot| Ok(slot))
-    }
-
-    /// Register a Native result before committing its allocation. A failed root
-    /// reservation drops the unpublished block without charging the actor.
-    pub(super) fn finish_rooted_string(&mut self, builder: StringBuilder) -> Result<Root, GcError> {
-        self.publish_string(builder, RootSlab::insert)
-    }
-
-    fn publish_string<R>(
-        &mut self,
-        builder: StringBuilder,
-        register: impl FnOnce(&mut RootSlab, GcSlot) -> Result<R, GcError>,
-    ) -> Result<R, GcError> {
         self.check_quarantine()?;
         let block = builder.finish(false);
         let live_bytes = self.admit_bytes(block.size())?;
         self.individual
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)?;
-        // No safepoint or further fallible work between registration and commit.
-        let result = register(&mut self.roots, GcSlot::from_ptr(block.object_ptr()))?;
+        let slot = GcSlot::from_ptr(block.object_ptr());
         self.individual.push(block);
         self.live_bytes = live_bytes;
-        Ok(result)
+        Ok(slot)
     }
 
     fn admit_bytes(&self, bytes: usize) -> Result<usize, GcError> {

@@ -64,4 +64,11 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
     assert!(error.location.unwrap().origin.is_some());
     let valid = actor.call(slice, (1, 7), &cancel).unwrap();
     assert_eq!(actor.string(&valid).unwrap(), "é🙂");
+
+    let compare = program.bind::<(u64, u64), i32>("compare_slice").unwrap();
+    // The tens digit is cmp, the units digit is partial_cmp in reverse order.
+    for (range, expected) in [((0, 1), 13), ((1, 3), 22), ((3, 7), 31), ((2, 3), -1)] {
+        assert_eq!(actor.call(compare, range, &cancel).unwrap(), expected);
+    }
+    assert_eq!(actor.string(&valid).unwrap(), "é🙂");
 }

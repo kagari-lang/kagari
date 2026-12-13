@@ -311,6 +311,24 @@ fields before encoding their owned pair. A managed result needs a checked root
 through allocation and return. `return_reference` forwards an existing admitted
 reference; it does not authorize reconstruction from a private layout.
 
+Two bundled outputs can cross argument cleanup without a managed reference.
+For example, `"aé".slice(1, 3)` validates the byte range, polls allocation
+with the input rooted, then borrows it again to copy the two UTF-8 bytes.
+The [Native adapter](../../crates/kagari-runtime/src/vm/native.rs) owns the
+unpublished block until result materialization. An error drops that block.
+On success the heap takes ownership and charges its actual size. The caller
+publishes the slot before another safepoint. For `get_slice`, a scoped root
+protects the new string across the allocating `Some` wrapper.
+
+String `cmp` and `partial_cmp` return the comparison outcome to the VM.
+The [aggregate linker](../../crates/kagari-runtime/src/code/aggregate.rs)
+resolves the three named, fieldless Core Ordering variants and any outer
+Option layout for the selected provider. Each comparison still reads the
+live text. The VM constructs the corresponding enum through its ordinary
+leaf path and roots it across wrapper allocation. No provider-owned handle
+or string loan escapes. An interface conversion roots its receiver before
+allocating the box.
+
 Loans end before collection or synchronous reentry. The actor owns temporary
 roots and scratch. Nested execution releases only its own suffix and cannot
 clear an observed terminal failure. Named calls select current implementations;

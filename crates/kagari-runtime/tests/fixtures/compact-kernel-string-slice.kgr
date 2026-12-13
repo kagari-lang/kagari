@@ -1,7 +1,32 @@
 use alloc::string::String;
 
+use core::cmp::Ordering::{Less, Equal, Greater};
+
+use core::option::{None, Some};
+
 pub fn slice_bytes(start: u64, end: u64) -> String {
     "aé🙂z".slice(start, end)
 }
 
 fn main() {}
+
+pub fn compare_slice(start: u64, end: u64) -> i32 {
+    val part = match "aé🙂z".get_slice(start, end) {
+        Some(text) => text,
+        None => {
+            return -1;
+        }
+    };
+    val direct = match part.cmp("é") {
+        Less => 10,
+        Equal => 20,
+        Greater => 30
+    };
+    direct +
+        match "é".partial_cmp(part) {
+        Some(Less) => 1,
+        Some(Equal) => 2,
+        Some(Greater) => 3,
+        None => 0
+    }
+}

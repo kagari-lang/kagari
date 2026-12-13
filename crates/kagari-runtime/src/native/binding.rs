@@ -26,6 +26,7 @@ use kagari_types::{
 };
 use std::{
     any::TypeId,
+    cmp::Ordering,
     collections::{HashMap, hash_map::Entry},
     convert::Infallible,
     fmt,
@@ -38,7 +39,7 @@ use thiserror::Error;
 use crate::code::interfaces::InterfaceTarget;
 use crate::{
     code::aggregate::NativeOptionLayout,
-    heap::{GcError, roots::Root},
+    heap::{GcError, roots::Root, storage::StringBuilder},
     host::HostError,
     host::HostHandle,
     native::managed::ManagedType,
@@ -174,6 +175,7 @@ pub struct SharedReceiver<T>(PhantomData<T>);
 pub struct MutableReceiver<T>(PhantomData<T>);
 
 pub(crate) enum NativeOutput {
+    Ordering(Ordering),
     Value(NativeValue),
     Option(Option<NativeValue>),
     Host(HostHandle),
@@ -183,6 +185,7 @@ pub(crate) enum NativeOutput {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResultEncoding {
+    Ordering,
     Direct,
     Never,
     Option,
@@ -204,6 +207,7 @@ impl ResultEncoding {
 pub(crate) enum NativeValue {
     Scalar(u64),
     String(String),
+    BuiltString(StringBuilder),
     Ref(Root),
 }
 
@@ -345,9 +349,15 @@ pub(crate) enum PreparedNativeResult {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PreparedRefResult {
+    Ordering {
+        tags: [u16; 3],
+        option: Option<NativeOptionLayout>,
+    },
     Direct,
     Option(NativeOptionLayout),
-    ScalarResult { error_variants: usize },
+    ScalarResult {
+        error_variants: usize,
+    },
 }
 
 /// The exact script-side type of a provider's borrowed or returned reference.
@@ -880,7 +890,7 @@ mod carrier {
 
     use crate::{
         api::value::{FutureRoot, Parameter as ApiParameter, ValueType},
-        heap::storage::native::NativePayload,
+        heap::storage::{StringBuilder, native::NativePayload},
     };
 
     #[cfg(test)]
@@ -1025,6 +1035,16 @@ mod carrier {
 
         fn encode_value(self) -> NativeValue {
             NativeValue::Scalar(Scalar::encode(self))
+        }
+    }
+
+    impl ValueOutput for StringBuilder {
+        fn ty() -> Ty {
+            Ty::builtin(BuiltinType::String)
+        }
+
+        fn encode_value(self) -> NativeValue {
+            NativeValue::BuiltString(self)
         }
     }
 

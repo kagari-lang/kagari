@@ -305,6 +305,44 @@ impl AggregateContracts {
         })
     }
 
+    /// Resolve the exact Core comparison variants once per linked adapter.
+    /// The provider still chooses the live value on each call.
+    pub(super) fn native_ordering(
+        &self,
+        result: &Ty,
+    ) -> Result<([u16; 3], Option<NativeOptionLayout>), NativeLinkFault> {
+        let (ordering, option) = match result.kind() {
+            TyKind::Enum(ty) if ty.declaration == binding::option_declaration() => {
+                let layout = self.native_option(result)?;
+                (&ty.arguments[0], Some(layout))
+            }
+            _ => (result, None),
+        };
+        let owner = binding::ordering_declaration();
+        if !matches!(ordering.kind(), TyKind::Enum(ty) if ty.declaration == owner && ty.arguments.is_empty())
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let variants = self.variants(ordering)?;
+        if variants.len() != 3 {
+            return Err(NativeLinkFault::Mismatch);
+        }
+        let resolve = |name| {
+            let id = owner.child(DefinitionKind::Variant, name, 0).unwrap();
+            variants
+                .iter()
+                .position(|v| {
+                    v.declaration == id && v.payload.is_empty() && v.shape.labels().is_none()
+                })
+                .map(|index| index as u16)
+                .ok_or(NativeLinkFault::Mismatch)
+        };
+        Ok((
+            [resolve("Less")?, resolve("Equal")?, resolve("Greater")?],
+            option,
+        ))
+    }
+
     /// A scalar success and either Never or an enum with fieldless errors.
     /// These adapters emit authored error ordinals, checked here before linking.
     pub(super) fn check_scalar_result(

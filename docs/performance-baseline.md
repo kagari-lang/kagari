@@ -162,6 +162,73 @@ frame offsets −152/−160 and reloads both before writing the destination.
 The unused precision is an implementation cost. Separate rounding and the
 dynamic value dependency between multiplies are required.
 
+## IE11 Native result lifetime on M1 Max
+
+[IE06 settings and initial executable](#ie06-arm64-interpreter-baseline-2026-12-14).
+Same KBC, normal GC, no cancellation or instrumentation during timing.
+Rebuilt worker SHA-256 `8cdcebb01e8a5b50acf792db537b5fdd8e0ec8da5256855669023220af93edf7`,
+8.92 s incremental Cargo, 13,856 bytes for drive_until_boundary.
+The original string comparison went through a general nominal constructor.
+Of 3,929 worker stack samples in Json, 1,071 passed through PartialCompare,
+including 790 through Compare and 388 through construct_enum. These are
+nested counts. The new comparison closure at 0x1006c29c4 has no calls
+to nominal construction, DTO validation or root registration.
+
+Isolated dev Json probes, two warmups and three calibrated samples,
+ABCDDCBA. Returning an owned Rust String from slice lowered elapsed time
+6.38% despite an extra copy. Using page allocation for its managed copy
+lowered it 8.28% against the original baseline. Passing the unpublished
+builder lowered it 9.26%. Choose the last model. It avoids an intermediate
+allocation and uses the existing exact admission. In a second run compare
+link-prepared Ordering alone (−30.53%), builder alone (−10.17%) and both
+(−40.21%). Original source and algorithm throughout.
+
+The integrated dev ABBA screen (one warmup, three calibrated samples) gave
+−39.32% Json and −1.97% geometric mean elapsed time over 14 cases. Monitor
+NBody +3.31%, List +3.27% and Towers +3.16%. List does not call either new
+operation. The main dispatch moved by 128 bytes and changed size. This
+does not establish a layout cause. **Official input Json** ABBA BAAB,
+fresh processes with two warmups and three unbatched samples, process medians
+1,606.57–1,624.76 → 956.39–975.19 ms. Median **1,617.274 → 957.423 ms
+(−40.80%)**. This is an isolated before/after pair, not a Lua rescore.
+
+Separate [IE06 count method](#ie06-arm64-interpreter-baseline-2026-12-14)
+with a counter at RootSlab insert. Full Json keeps the same per-record
+counts, 4,724,502 managed allocations, 81,814,292 charged bytes, 156 GCs,
+14,343 VM root slots presented to marking, 1,677,682 gray pops and 3,599,575
+outgoing slots scanned. External registrations 3,297,300 → 0, matching
+2,848,100 strings plus 449,200 comparison results. Scoped protection and
+the direct managed slot remain. The first and second diagnostic builds
+spent 50.32 and 49.09 ms inside instrumented collection, including counter
+overhead. These times do not estimate a GC speedup or a fraction of the
+unprobed interval.
+
+Mechanism controls (ns per loop iteration including the harness). Use
+`kg build` on a standalone main that calls check("aé🙂z", 100000), increments
+an i32 index and counts a successful predicate each turn, returning 1 iff
+all passed. Feed this fixed KBC to the same VM sampling worker, ABBA, two
+warmups, five calibrated 50 ms samples. No official scores from these inputs.
+The equality test reuses the same literal. Compare to "aé🙂zz" and match
+Less or Some(Less). Slice bytes [1,7) and check "é🙂" after any unwrap.
+
+| Predicate | Initial | Integrated |
+| --- | ---: | ---: |
+| i ≥ 0 | 17.58 | 17.63 |
+| String equality | 20.37 | 20.02 |
+| Byte length = 8 | 33.05 | 32.45 |
+| Nonnegative sqrt of converted i | 43.31 | 43.07 |
+| cmp | 1,109.19 | 54.18 |
+| partial_cmp | 1,136.56 | 80.98 |
+| slice | 143.39 | 90.28 |
+| get_slice | 169.34 | 120.66 |
+
+The cmp loop originally registered 100,000 external roots with **zero**
+managed allocations. The fieldless value already fit inline. The bulk of
+that cost was avoidable even without changing enum representation. The
+partial_cmp and slice loops each allocated 100,000 objects and get_slice
+allocated 200,000 in both builds. These contrasts include different
+operation sequences. They do not isolate the price of one lock or malloc.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

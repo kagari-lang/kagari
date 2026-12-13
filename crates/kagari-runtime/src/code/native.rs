@@ -500,6 +500,10 @@ impl<'a> NativeTargets<'a> {
         }
         if SlotBank::for_value(result) == SlotBank::Ref {
             let encoding = match encoding {
+                ResultEncoding::Ordering => {
+                    let (tags, option) = self.aggregates.native_ordering(provider_result)?;
+                    PreparedRefResult::Ordering { tags, option }
+                }
                 ResultEncoding::Direct => PreparedRefResult::Direct,
                 ResultEncoding::Never => return Err(NativeLinkFault::Mismatch),
                 ResultEncoding::Option => {

@@ -9,7 +9,7 @@ pub(crate) mod host;
 mod tests;
 pub(crate) mod traced;
 
-use std::{slice, sync::Arc};
+use std::{cmp::Ordering, slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -559,7 +559,7 @@ impl Execution<'_> {
         };
         self.finish_native(handoff)?;
         let returned =
-            self.materialize_native_output(linked, &output.map_err(NativeFault::into_fault)?)?;
+            self.materialize_native_output(linked, output.map_err(NativeFault::into_fault)?)?;
         publish(self, returned)
     }
 
@@ -645,7 +645,7 @@ impl Execution<'_> {
     fn materialize_native_output(
         &mut self,
         linked: &PreparedNativeCall,
-        output: &NativeOutput,
+        output: NativeOutput,
     ) -> Result<Returned, Fault> {
         Ok(match (linked.result, output) {
             (PreparedNativeResult::Never, _) => {
@@ -655,25 +655,43 @@ impl Execution<'_> {
                 Returned::Unit
             }
             (PreparedNativeResult::Scalar, NativeOutput::Value(NativeValue::Scalar(bits))) => {
-                Returned::Scalar(*bits)
+                Returned::Scalar(bits)
             }
             (PreparedNativeResult::Host, NativeOutput::Host(handle)) => {
                 // The closed Host call validated this capability before
                 // releasing its loans. No store operation intervenes.
-                Returned::Ref(self.alloc_host_proxy(*handle)?)
+                Returned::Ref(self.alloc_host_proxy(handle)?)
             }
             (PreparedNativeResult::Ref { encoding, vtable }, output) => {
                 let slot = match (encoding, output) {
+                    (
+                        PreparedRefResult::Ordering { tags, option },
+                        NativeOutput::Ordering(order),
+                    ) => {
+                        let [less, equal, greater] = tags;
+                        let tag = match order {
+                            Ordering::Less => less,
+                            Ordering::Equal => equal,
+                            Ordering::Greater => greater,
+                        };
+                        let make = |execution: &mut Self| {
+                            execution.enum_leaf(tag, None, cfg!(target_pointer_width = "64"))
+                        };
+                        match option {
+                            Some(layout) => self.native_option_ref(layout, make)?,
+                            None => make(self)?,
+                        }
+                    }
                     (PreparedRefResult::Direct, NativeOutput::Value(value)) => {
                         self.materialize_native_ref(value)?
                     }
                     (PreparedRefResult::Option(layout), NativeOutput::Option(value)) => {
-                        self.native_option(layout, value.as_ref())?
+                        self.native_option(layout, value)?
                     }
                     (
                         PreparedRefResult::ScalarResult { error_variants },
                         NativeOutput::ScalarResult(value),
-                    ) => self.native_scalar_result(*value, error_variants)?,
+                    ) => self.native_scalar_result(value, error_variants)?,
                     _ => unreachable!("link proved the adapter reference carrier"),
                 };
                 if let Some(table) = vtable {
@@ -686,10 +704,11 @@ impl Execution<'_> {
         })
     }
 
-    fn materialize_native_ref(&mut self, value: &NativeValue) -> Result<GcSlot, Fault> {
+    fn materialize_native_ref(&mut self, value: NativeValue) -> Result<GcSlot, Fault> {
         match value {
-            NativeValue::Ref(root) => Ok(self.heap.root_slot(root)?),
-            NativeValue::String(text) => self.native_string(text),
+            NativeValue::Ref(root) => Ok(self.heap.root_slot(&root)?),
+            NativeValue::String(text) => self.native_string(&text),
+            NativeValue::BuiltString(builder) => Ok(self.heap.finish_string(builder)?),
             NativeValue::Scalar(_) => unreachable!("link proved the reference bank"),
         }
     }
@@ -697,22 +716,17 @@ impl Execution<'_> {
     fn native_option(
         &mut self,
         layout: NativeOptionLayout,
-        value: Option<&NativeValue>,
+        value: Option<NativeValue>,
     ) -> Result<GcSlot, Fault> {
         self.check_cancel()?;
         match (value, layout.payload_bank) {
             (None, _) => self.native_option_leaf(layout, None),
             (Some(NativeValue::Scalar(bits)), SlotBank::Scalar) => {
-                self.native_option_leaf(layout, Some(*bits))
+                self.native_option_leaf(layout, Some(bits))
             }
-            (Some(value), SlotBank::Ref) => self.with_temp_roots(|execution| {
-                let payload = execution.heap.scoped_reserve(1)?;
-                let slot = execution.materialize_native_ref(value)?;
-                // SAFETY: the fresh String or retained provider value stays
-                // live until this non-collecting scoped registration.
-                unsafe { execution.heap.scoped_set(payload, slot) };
-                execution.native_option_ref(layout, slot)
-            }),
+            (Some(value), SlotBank::Ref) => {
+                self.native_option_ref(layout, |execution| execution.materialize_native_ref(value))
+            }
             _ => unreachable!("link proved the Option payload bank"),
         }
     }
@@ -733,16 +747,22 @@ impl Execution<'_> {
     fn native_option_ref(
         &mut self,
         layout: NativeOptionLayout,
-        payload: GcSlot,
+        materialize: impl FnOnce(&mut Self) -> Result<GcSlot, Fault>,
     ) -> Result<GcSlot, Fault> {
         if layout.inline {
             return Err(Fault::InvalidAggregateLayout);
         }
-        self.reject_host_storage(&[payload])?;
-        self.poll_tail([1, 0])?;
-        // SAFETY: both result codecs keep the payload rooted across the poll.
-        // No collection intervenes before the caller publishes the Option.
-        Ok(unsafe { self.heap.alloc(layout.some, &[payload], &[]) }?)
+        self.with_temp_roots(|execution| {
+            let root = execution.heap.scoped_reserve(1)?;
+            let payload = materialize(execution)?;
+            // SAFETY: no collection between the fresh or retained value and
+            // this registration. The scope spans the allocating Some wrapper.
+            unsafe { execution.heap.scoped_set(root, payload) };
+            execution.reject_host_storage(&[payload])?;
+            execution.poll_tail([1, 0])?;
+            // SAFETY: the payload is still rooted. Publication cannot collect.
+            Ok(unsafe { execution.heap.alloc(layout.some, &[payload], &[]) }?)
+        })
     }
 
     fn native_scalar_result(
@@ -813,22 +833,17 @@ impl Execution<'_> {
 impl NativeCtx<'_, '_> {
     /// Fill exactly `len` UTF-8 bytes in the final, unpublished allocation.
     /// The shared context permits fresh input loans but neither collection nor
-    /// reentry, so no other allocation can consume the admitted bytes. Errors
-    /// drop the incomplete block before a root or heap charge becomes visible.
+    /// reentry. The sealed adapter transfers the owned block through outgoing
+    /// cleanup. Only result materialization publishes it and charges the heap.
+    /// An error drops the private allocation without a root or heap edge.
     pub(crate) fn build_string(
         &mut self,
         len: usize,
         fill: impl FnOnce(&Self, &mut StringBuilder) -> Result<(), NativeFault>,
-    ) -> Result<ManagedOutput<Dto<String>>, NativeFault> {
+    ) -> Result<StringBuilder, NativeFault> {
         let mut builder = self.execution.admit_native_string(len)?;
         fill(self, &mut builder)?;
         self.check_cancel()?;
-        let root = self
-            .execution
-            .heap
-            .finish_rooted_string(builder)
-            .map_err(Fault::from)?;
-        let ty = Ty::builtin(BuiltinType::String);
-        Ok(ManagedOutput::new(TypedRoot { ty, root }).expect("the exact String result type"))
+        Ok(builder)
     }
 }

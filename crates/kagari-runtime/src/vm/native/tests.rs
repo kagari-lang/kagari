@@ -43,7 +43,7 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
             let bits = i32::MIN as u64;
             for (payload, tag) in [(Some(bits), layout.some), (None, layout.none)] {
                 let value = payload.map(NativeValue::Scalar);
-                let slot = execution.native_option(layout, value.as_ref()).unwrap();
+                let slot = execution.native_option(layout, value).unwrap();
                 assert!(slot.is_inline());
                 // SAFETY: the inline value has no heap edges.
                 unsafe {
@@ -56,7 +56,7 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
             }
             let invalid = NativeValue::Scalar(1_u64 << 32);
             assert!(matches!(
-                execution.native_option(layout, Some(&invalid)),
+                execution.native_option(layout, Some(invalid)),
                 Err(Fault::InvalidAggregateLayout)
             ));
         }
@@ -95,7 +95,7 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
             inline: false,
         };
         let value = NativeValue::String(text.clone());
-        let option = execution.native_option(layout, Some(&value)).unwrap();
+        let option = execution.native_option(layout, Some(value)).unwrap();
         assert_eq!(execution.heap.live_bytes(), string_bytes + option_bytes);
         // SAFETY: no allocation follows materialization before these reads.
         unsafe {

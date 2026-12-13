@@ -8,24 +8,27 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-use std::cmp::Ordering;
+use std::sync::Arc;
+
+use kagari_types::{callable::Signature, language::binding, scalar::BuiltinType, ty::Ty};
 
 use crate::{
     native::binding::{
-        ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeRef, typed,
+        NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeOutput, NativeRef, Operation,
+        ReferenceType, ResultEncoding, typed,
     },
-    vm::native::{NativeCtx, enumeration::NativeEnumVariant},
+    vm::native::NativeCtx,
 };
 
 use super::{CompactBinding, ModuleOperation};
 
 impl CompactBinding {
     pub(crate) fn string_cmp() -> Self {
-        typed::<Compare>().into_binding()
+        comparison(NativeEnum::<OrderingSchema>::ty())
     }
 
     pub(crate) fn string_partial_cmp() -> Self {
-        typed::<PartialCompare>().into_binding()
+        comparison(binding::option(NativeEnum::<OrderingSchema>::ty()))
     }
 
     pub(crate) fn string_is_empty() -> Self {
@@ -77,38 +80,23 @@ impl NativeNominalSchema for OrderingSchema {
     const NAME: &'static str = "Ordering";
 }
 
-struct Compare;
-
-impl NativeFn for Compare {
-    type Args = (&'static str, &'static str);
-    type Output = ManagedOutput<NativeEnum<OrderingSchema>>;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (left, right): (NativeRef<'call, str>, NativeRef<'call, str>),
-    ) -> Result<Self::Output, NativeFault> {
-        let order = cx.string(&left)?.cmp(cx.string(&right)?);
-        let variant = NativeEnumVariant::new::<OrderingSchema>(match order {
-            Ordering::Less => "Less",
-            Ordering::Equal => "Equal",
-            Ordering::Greater => "Greater",
-        });
-        cx.construct_enum::<OrderingSchema, (), 0>(&variant, [])
-    }
-}
-
-struct PartialCompare;
-
-impl NativeFn for PartialCompare {
-    type Args = <Compare as NativeFn>::Args;
-    type Output = Option<<Compare as NativeFn>::Output>;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        args: (NativeRef<'call, str>, NativeRef<'call, str>),
-    ) -> Result<Self::Output, NativeFault> {
-        Compare::call(cx, args).map(Some)
-    }
+// Both methods have a total order. The linked result selects whether the
+// caller expects Ordering directly or the Some variant of Option<Ordering>.
+fn comparison(result: Ty) -> CompactBinding {
+    let signature = Signature {
+        params: vec![Ty::builtin(BuiltinType::String); 2],
+        result,
+    };
+    Operation::bound(
+        signature,
+        Arc::new(|cx, [base, _]| {
+            let left = cx.string_at(base)?;
+            let right = cx.string_at(base + 1)?;
+            Ok(NativeOutput::Ordering(left.cmp(right)))
+        }),
+        ResultEncoding::Ordering,
+    )
+    .into_binding()
 }
 
 struct IsEmpty;

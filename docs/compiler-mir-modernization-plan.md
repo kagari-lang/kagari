@@ -1160,7 +1160,7 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Attribution in progress |
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
 | IE10 | Compare execution, register, call and numerical models with layout controls. | Screening |
-| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Open |
+| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native result change measured |
 | IE12 | Combine survivors, check interference and remove superseded paths. | Open |
 | IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
 
@@ -1328,3 +1328,101 @@ kept f64 add in registers through the bank store at 0x100603974. Mandelbrot
 **−4.72%**, NBody **−7.05%**, CD **+3.12%**. Test direct primary selection
 against that split before retaining any table. Layout and control-flow
 changes are confounded. No hardware misprediction claim.
+
+#### IE10 dispatch and cursor experiments
+
+[Machine, profile and baseline](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14).
+The same mirrored dev screens as above, except the six-case numeric screen
+uses two warmups. Prototype code is disposable.
+
+- **Primary selection.** At link, select five additional internal tags for
+  f64 add, multiply, subtract, divide and greater-than. Keep the wire opcode
+  for observers and effects and call the shared Exec operations with constant
+  inputs. In a 16-byte record with two independent tags, Mandelbrot fell
+  19.39%, but NBody rose 9.67% and Permute 11.48%. The original opcode load
+  at 0x100603c78 is distinct from the dispatch key at +11. LLVM no longer
+  specializes field transfer, calling try_transfer at 0x1006047ec and 4818.
+  Forcing the selected operation through the field arms removed those calls.
+  In the 14-case screen this gave −21.09% Mandelbrot, −5.83% NBody and
+  +16.37% Bounce. Packing the wide bit with the dispatch byte (12 bytes)
+  gave −21.86%, −4.77%, +17.91%. Turning off all five selections under that
+  encoding still cost Bounce 18.02%. The unrelated regression survives
+  removing the numeric specialization. The field path now separates its tag
+  test at 0x100604640 from a kind mask at 4934 and shape recovery at 4cd4.
+  Neither variant materially improved the aggregate (−0.01%, −0.13%).
+  Reject the two-tag design and handwritten tag duplication.
+- **PC and register movement.** Caching the full record slice with ordinal
+  indexing cost 0.78% overall. Running consecutive Move and MoveToOut
+  records together without an observer cost 1.43%. Each needs a lookahead,
+  bank selection and a fresh destination. A different model keeps the
+  selected body's remaining slice, splits off the current record and
+  rebuilds that slice only on transfer. The exact ordinal is the difference
+  of lengths. It survives reentry because the body is immutable and leased,
+  and no bank reference crosses the observer. This saved 4.85% overall,
+  14.50% Sieve, 7.11% NBody and 6.90% List but cost 5.21% Mandelbrot.
+  At 0x100603c28 fallthrough adds 12 directly to the record pointer. Two
+  length counters still advance and the body length is reloaded at 3c34.
+  Retest with simpler ordinal recovery and the surviving Native changes.
+
+**Shared ARM64 handler experiment.** Independent mechanism measurement,
+Rust 1.100.0 `rustc -O --edition=2024` and Apple clang 21.0.0 assembler,
+same Mac, no Cargo dependencies. No script compilation. The generic
+handlers share one entry, code base x0, 16-lane scalar bank x1, current
+record x2, dispatch base x3, scratch x5–13. The 12-byte records carry
+ordinal target, three u16 lanes and byte opcode. Checked add/sub use
+`adds/subs`, branch on overflow before the store, sign-extend, then commit.
+Check failure at the first instruction with MAX + 7 and compare all
+final registers against checked Rust on each invocation.
+
+Repeat add 7, xor 12345, subtract 7, xor 12345 on one register, then
+increment a counter and branch while less than the limit. Use 4.5M turns.
+The second stream repeats the quartet 13 times rotating across six
+destinations before each latch for 500k turns. Both execute 27M operations
+plus exit. Four fresh processes forward/reverse/reverse/forward, one warmup,
+four samples per model and stream. Median ns per operation across samples:
+
+| Model | Single dependency chain | Rotating registers |
+| --- | ---: | ---: |
+| Safe Rust match | 1.594 | 1.677 |
+| Rust match with established stream and lane bounds | 1.605 | 1.023 |
+| Shared pointer-table dispatch | 1.502 | 1.295 |
+| Replicated pointer-table dispatch | 1.480 | 1.117 |
+| Replicated 128-byte slots | 1.481 | 1.154 |
+| Replicated pointers, record padded to 16 | 1.478 | 1.133 |
+| Signed handler offset at +12 in 16-byte record | 1.478 | 1.103 |
+| Replicated pointers with 36 bytes before handlers | 1.478 | 1.154 |
+
+Pointer dispatch loads opcode then target. Fixed slots add opcode shifted
+by seven. Direct records load a displacement from the closed handler list.
+The ranges up to the next 128-byte-aligned entry, including padding, were
+256, 384, 896, 384 and 384 bytes respectively for the five assembly variants
+before the placement control. The shifted layout produced process medians
+0.923–1.155 ns on rotating lanes. The same shift barely moved the serial
+stream. Do not infer cache or predictor events. No reliable advantage over
+Rust across both streams warrants an assembly migration. The kernel omits
+managed state, frame transitions, cancellation, callbacks and unwinding.
+Its throughput cannot be multiplied by AWFY opcode counts to predict time.
+
+#### IE11 first retention decision
+
+Keep [link-prepared comparison and owned string output](architecture/runtime.md#scoped-native-values).
+[Paired evidence](performance-baseline.md#ie11-native-result-lifetime-on-m1-max)
+rejects the hypothesis that most Json overhead is allocation of the
+substrings themselves. The existing typed comparison repeatedly constructed
+the Core enum identity, found the same fieldless members and retained a
+temporary external handle even for an immediate. Validate the provider's
+exact result, including Option, at link. Keep the live comparison at execution.
+Use the same scoped wrapper path for comparison and string results.
+Existing public provider returns still need their own durable handles.
+
+Focused Runtime acceptance passed 19 distinct cases across quota admission,
+root release, aliasing, Native reentry, cancellation and unwind, publication,
+stripped String access, interface calls, propagated errors and JIT capability.
+The extended source-free slice case checks direct and reversed optional
+Ordering for all outcomes, invalid UTF-8 boundaries and continued validity
+of the earlier retained result. Fixture format/check, structure, workspace
+formatting, all-target Clippy and diff checks passed. No wire or ABI change.
+Workspace tests and exhaustive backend, feature and platform checks stay in
+CI. Next compare the sequential cursor and typed numeric selection on this
+implementation, then measure field projections, call setup and remaining
+representation costs before integrated acceptance.
