@@ -61,7 +61,9 @@ type and the carrier width. Cells and suspended functions stay excluded.
 For a rotated loop with one block and one outside edge, [literal motion](../../../crates/kagari-mir/src/passes/licm.rs)
 can place a nontrapping scalar load before the entry guard. Its synthetic
 span cannot claim a statement in the skipped body. The guard comparison
-stays adjacent to its branch when this preserves the first instruction.
+and any adjacent negation stay together at the branch when this preserves
+the first instruction. For `while index != limit` this keeps equality
+and its negation available to select one conditional transfer at entry.
 
 The release [slot scan](../../../crates/kagari-compiler/src/bytecode/compact_emit/slots/local_slots.rs)
 can reuse the input's typed slot for a read even when a successor block

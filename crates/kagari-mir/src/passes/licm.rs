@@ -236,21 +236,27 @@ fn hoist_block(
         }
         kept += 1;
     }
-    // A conditional entry may end in the comparison consumed by its branch.
-    // Only operand-free, nontrapping literals were appended. Keep that pair
-    // adjacent for instruction selection, preserving all origin columns.
+    // Keep the guard next to its branch, including a negation of the
+    // comparison. Move its consumers first so even one appended literal
+    // can cross the entire chain. Leave the entry span at index zero.
     let after = destination.instructions.len();
-    // Leave the first instruction in place for the function entry span.
-    if before > 1
-        && after > before
-        && let Terminator::Branch { cond, .. } = terminator(destination)
-        && let Instruction::Binary { dst, .. } = &destination.instructions[before - 1]
-        && dst == cond
+    if after > before
+        && let &Terminator::Branch { mut cond, .. } = terminator(destination)
     {
-        work.charge(3)?;
-        destination.instructions.swap(before - 1, after - 1);
-        destination.instruction_spans.swap(before - 1, after - 1);
-        destination.instruction_scopes.swap(before - 1, after - 1);
+        for from in (1..before).rev() {
+            let input = match destination.instructions[from] {
+                Instruction::Unary { dst, operand, .. } if dst == cond => Some(operand),
+                Instruction::Binary { dst, .. } if dst == cond => None,
+                _ => break,
+            };
+            work.charge(3)?;
+            let to = from + (after - before);
+            destination.instructions.swap(from, to);
+            destination.instruction_spans.swap(from, to);
+            destination.instruction_scopes.swap(from, to);
+            let Some(operand) = input else { break };
+            cond = operand;
+        }
     }
     while source.instructions.len() > kept {
         // Only the cloned scalar loads remain in the tail.

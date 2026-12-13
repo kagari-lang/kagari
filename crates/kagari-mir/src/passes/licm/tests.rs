@@ -15,7 +15,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     exec_types::ConcreteFunctionIdentity,
-    operations::BinaryOp,
+    operations::{BinaryOp, UnaryOp},
     slots::SemanticSlots,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -262,14 +262,21 @@ fn release_moves_literals_without_claiming_their_source_path_or_moving_traps() {
 #[test]
 fn rotated_single_block_hoists_before_the_guard_without_claiming_the_body_span() {
     let guard = I::Binary {
-        dst: value(0, ValueType::Bool),
+        dst: value(4, ValueType::Bool),
         op: BinaryOp::Lt,
         lhs: int(1),
         rhs: int(2),
     };
-    let mut entry = block(vec![load(1, 9), load(2, 3), guard], branch(1, 2));
+    let invert = I::Unary {
+        dst: value(0, ValueType::Bool),
+        op: UnaryOp::Not,
+        operand: value(4, ValueType::Bool),
+    };
+    let mut entry = block(vec![load(1, 9), load(2, 3), guard, invert], branch(1, 2));
     let guard_span = Span::new(4, 9);
+    let invert_span = Span::new(3, 10);
     entry.instruction_spans[2] = guard_span;
+    entry.instruction_spans[3] = invert_span;
     let mut body = block(vec![load(3, 42)], branch(1, 2));
     body.instruction_spans[0] = Span::new(12, 14);
     let optimized = run(module(
@@ -279,6 +286,7 @@ fn rotated_single_block_hoists_before_the_guard_without_claiming_the_body_span()
             BuiltinType::I32,
             BuiltinType::I32,
             BuiltinType::I32,
+            BuiltinType::Bool,
         ],
     ));
     let blocks = &optimized.functions[0].blocks;
@@ -293,12 +301,16 @@ fn rotated_single_block_hoists_before_the_guard_without_claiming_the_body_span()
             I::Binary {
                 op: BinaryOp::Lt,
                 ..
+            },
+            I::Unary {
+                op: UnaryOp::Not,
+                ..
             }
         ]
     ));
     assert_eq!(
         &blocks[0].instruction_spans[2..],
-        &[Span::default(), guard_span]
+        &[Span::default(), guard_span, invert_span]
     );
 }
 

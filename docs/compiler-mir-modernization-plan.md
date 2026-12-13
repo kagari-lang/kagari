@@ -2775,3 +2775,31 @@ tests with cancellation passed, covering string inputs, UTF-8 polling,
 quota admission, rooted Option construction, precise slice failure and
 numeric carriers. Local structure, formatting, workspace all-target Clippy,
 links and diff passed. No carried error. Freeze this version for IE13.
+
+#### IE13 integration and final freeze
+
+The SDK run (`cargo test -p kagari --features jit,aot-build,stdlib,cancellation --test compact_jit scalar_cfg_reaches_switch`)
+caught an IE07 regression. The original compiler emits JumpIfEqI32 at
+word 1 and ForLoopNeI32 at 5 for [until_equal](../crates/kagari/tests/fixtures/embedding/jit/scalar-cfg.kgr).
+At `e57c716ef` the same test saw EqI32, NumericUnary, JumpIfFalse and
+the loop at 7. With `KAGARI_DEV_MIR=until_equal` the entry block ends
+in Eq, Not, the hoisted loads of 1 and 2 and Branch. Selection happens
+before immediate folding removes those loads. The adjustment for a final
+binary guard had overlooked the negation.
+
+Move the condition's adjacent unary producers and final binary across
+only the appended literals, consumers first. This works even with one
+literal and two guard operations. Move spans and scopes with them and
+preserve the first instruction. No new matcher or branch semantics.
+Strengthen the existing LICM guard test to check both original spans.
+The unmodified JIT case passes again, including actual execution,
+sentinel skip and the overflow PC. All five LICM cases passed and the
+strengthened case passed separately. Both old and new full AWFY products
+after this correction have digest `28c2fac6e2847494333498d5cf93c3faa85cdc958d6e158736e2071e17a679fa`.
+The worker moved. Freeze the rebuilt executable for the final comparison.
+
+Two directly affected compiler branch and induction tests, structure,
+formatting, workspace all-target Clippy, documentation links and diff
+passed. No carried JIT failure. The same SDK selection had also passed
+seven other JIT cases, two composition cases and the AOT manifest check.
+See the final integration record below for the other target selections.
