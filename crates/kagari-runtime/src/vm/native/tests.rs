@@ -38,7 +38,7 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
                 some: 1,
                 none: 0,
                 payload_bank: SlotBank::Scalar,
-                inline: true,
+                inline_some: true,
             };
             let bits = i32::MIN as u64;
             for (payload, tag) in [(Some(bits), layout.some), (None, layout.none)] {
@@ -92,23 +92,32 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
             some: 0,
             none: 1,
             payload_bank: SlotBank::Ref,
-            inline: false,
+            inline_some: false,
         };
         let value = NativeValue::String(text.clone());
         let option = execution.native_option(layout, Some(value)).unwrap();
         assert_eq!(execution.heap.live_bytes(), string_bytes + option_bytes);
         // SAFETY: no allocation follows materialization before these reads.
-        unsafe {
+        let payload = unsafe {
             assert_eq!(execution.heap.layout_tag(option).unwrap(), layout.some);
             let [string] = execution.heap.refs(option).unwrap() else {
                 panic!("expected one Some payload")
             };
             assert_eq!(execution.heap.string(*string).unwrap(), text);
-        }
+            execution.heap.root(*string).unwrap()
+        };
         // SAFETY: keep the fresh Some and its String live at the quota limit.
         let _root = unsafe { execution.heap.root(option) }.unwrap();
+        let empty = execution.native_option(layout, None);
+        if cfg!(target_pointer_width = "64") {
+            assert!(empty.unwrap().is_inline());
+            assert_eq!(execution.heap.live_bytes(), string_bytes + option_bytes);
+        } else {
+            assert!(matches!(empty, Err(Fault::Heap(GcError::LimitExceeded))));
+        }
+        // Reuse the string so only another Some wrapper can exhaust quota.
         assert!(matches!(
-            execution.native_option(layout, None),
+            execution.native_option(layout, Some(NativeValue::Ref(payload))),
             Err(Fault::Heap(GcError::LimitExceeded))
         ));
     });

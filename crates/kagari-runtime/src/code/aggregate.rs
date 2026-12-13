@@ -83,9 +83,34 @@ impl AggregateSite {
             };
             return CompactOp(u32::from(offset) | (u32::from(expected) << 16));
         }
+        if let Self::TestVariant { variants, expected } = self {
+            // A verified member proves a nonempty layout. All live ordinals
+            // fit u16, so larger sets accept the entire representable range.
+            let last = u16::try_from(variants - 1).unwrap_or(u16::MAX);
+            return CompactOp(u32::from(last) << 16 | u32::from(expected));
+        }
+        if let Self::EnumTag { variants } = self {
+            return CompactOp(u32::try_from(variants).expect("verified variant count"));
+        }
         let index = u32::try_from(sites.len()).expect("aggregate sites bounded by word count");
         sites.push(self);
         CompactOp(index)
+    }
+
+    /// Recover the tag check from a linked EnumTag or TestEnumVariant.
+    #[inline]
+    pub(crate) fn tag(instruction: &PreparedInstruction) -> Self {
+        let bits = instruction.extension().bits();
+        match instruction.opcode {
+            Opcode::EnumTag => Self::EnumTag {
+                variants: bits as usize,
+            },
+            Opcode::TestEnumVariant => Self::TestVariant {
+                variants: (bits >> 16) as usize + 1,
+                expected: bits as u16,
+            },
+            _ => unreachable!("verified tag operation"),
+        }
     }
 
     /// Recover the full checked operation for fault reporting and native effects.
@@ -114,12 +139,17 @@ pub(crate) struct NativeOptionLayout {
     pub(crate) some: u16,
     pub(crate) none: u16,
     pub(crate) payload_bank: SlotBank,
-    pub(crate) inline: bool,
+    pub(crate) inline_some: bool,
 }
 
-/// Decide on the entire verified application, never the current variant or bits.
-/// The existing managed bank transports one opaque word on every call route.
-pub(crate) fn inline_enum(variants: &[EnumVariantLayout]) -> bool {
+/// The empty variant always fits the 64-bit managed immediate. Payloads
+/// require the linked application's scalar encoding proof.
+pub(crate) fn inline_variant(counts: [usize; 2], inline_payloads: bool) -> bool {
+    cfg!(target_pointer_width = "64") && (counts == [0, 0] || inline_payloads)
+}
+
+/// Check the declared payload domains once, independently of the live bits.
+pub(crate) fn inline_payloads(variants: &[EnumVariantLayout]) -> bool {
     cfg!(target_pointer_width = "64")
         && variants
             .iter()
@@ -238,7 +268,7 @@ impl AggregateContracts {
             }
             enums.push(EnumPlan {
                 variants,
-                inline: inline_enum(&layout.variants),
+                inline_payloads: inline_payloads(&layout.variants),
             });
         }
         Ok(ModuleAggregates { structures, enums })
@@ -301,7 +331,7 @@ impl AggregateContracts {
             some: some_tag,
             none: none_tag,
             payload_bank: SlotBank::for_value(payload),
-            inline: inline_enum(variants),
+            inline_some: inline_payloads(variants),
         })
     }
 
@@ -450,14 +480,14 @@ pub(super) struct ModuleAggregates {
 
 struct EnumPlan {
     variants: Vec<TailPlan>,
-    inline: bool,
+    inline_payloads: bool,
 }
 
 impl ModuleAggregates {
     pub(super) fn range_bound(&self, kind: RangeKind, layout: u32) -> AggregateSite {
         AggregateSite::RangeBound {
             kind,
-            inline: self.enums[layout as usize].inline,
+            inline: self.enums[layout as usize].inline_payloads,
         }
     }
 
@@ -471,10 +501,11 @@ impl ModuleAggregates {
                     None => (0, &self.structures[index], false),
                     Some(variant) => {
                         let plan = &self.enums[index];
+                        let tail = &plan.variants[variant as usize];
                         (
                             variant as u16,
-                            &plan.variants[variant as usize],
-                            plan.inline,
+                            tail,
+                            inline_variant(tail.counts, plan.inline_payloads),
                         )
                     }
                 };

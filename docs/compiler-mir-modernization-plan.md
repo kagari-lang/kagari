@@ -1160,7 +1160,7 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Attribution in progress |
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
 | IE10 | Compare execution, register, call and numerical models with layout controls. | Screening |
-| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native result change measured |
+| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native results, array length and empty variants measured |
 | IE12 | Combine survivors, check interference and remove superseded paths. | Open |
 | IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
 
@@ -1592,3 +1592,45 @@ Separate count worker, one invocation per input.
   Buffer admission again. The shared ARM64 segment with entry check also
   lost to the sequential worker in a separate pair, 8.58 vs 8.40 ms on
   Vec, 10.94 vs 10.58 on HashMap. Keep these controls distinct from AWFY.
+
+#### IE11 selected linked operations
+
+Choose [empty variants](architecture/runtime.md#values-and-roots), direct
+[variant operands](architecture/runtime/scalar-execution.md) and the existing
+scalar Native return for unadapted array length. The [paired results](performance-baseline.md#ie11-array-length-and-enum-representation-on-m1-max)
+separate these from a more invasive shortcut through scalar cleanup and a
+special registration just for sqrt. Reject both shortcuts.
+
+At 0x100604718 the integrated CallNative enters call_native directly in 26
+instructions through the call, including two frame lookups, publication
+and copying the 24-byte frame and 12-byte record. The adapter at 0x10066bbb8
+takes another 24 instructions on success through 0x10066bc08 then bc20–28.
+One loads the actual length. The others include a 48-byte frame, the
+NativeCtx → Execution → Scratch chain, index and receiver checks and
+result transport. This is a partial count excluding call setup inside
+call_native, cleanup and exit checks. It costs no second effect dispatch,
+epoch lookup or general NativeOutput conversion. By contrast the ordinary
+f64 sqrt closure at 0x1006f12b8 in the sequential control takes 14 instructions
+through return, including one fsqrt and three result stores, before general
+materialization. Neither change hoists the operation. The dynamic Native
+provider must still come from the current installation.
+
+The new TestEnumVariant boxed path at 0x100604198–41f8 and 4b28–30 has 28
+instructions including two bank bounds, immediate and null branches and a
+load of the live tag. The high half of the extension bounds it, the low
+half tests it. Both are known to this lease even after reload. The separate
+helper calls at 0x100604058 and 0x100604074 in the control disappear. Empty variants
+reuse the existing non-null odd word. The outer reference of Some(None)
+remains traced, and no pointer tag or nullable-value convention is required.
+
+Focused Runtime with cancellation passed 22 cases including the aggregate
+and Result modules, source-free Native Option, live quota pressure, range
+bounds, array mutation, adapters, post-call cancellation, reentry, reload
+and retained futures. The quota witness now holds a full Some and its
+payload, then attempts another wrapper around the same string. It still
+requires LimitExceeded on that real allocation. It checks the separate
+no-charge None on 64-bit targets. The source-free test checks the active
+form and traces the retained payload across forced collection. Structure,
+workspace formatting, all-target Clippy, links and diff passed. No carried
+build errors. Other platforms and exhaustive tests remain in CI. Next
+isolate release loop preparation and the remaining transfer overhead.

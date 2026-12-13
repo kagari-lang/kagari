@@ -13,8 +13,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
-        PreparedFunc,
-        aggregate::{AggregateSite, FieldTag, field_operand},
+        aggregate::{AggregateSite, FieldTag, field_operand, inline_variant},
         reflection::{FieldSelection, ReflectedStruct},
     },
     heap::{GcError, GcHeap, GcSlot},
@@ -247,9 +246,9 @@ impl Execution<'_> {
         &mut self,
         tag: u16,
         payload: Option<u64>,
-        inline: bool,
+        inline_payloads: bool,
     ) -> Result<GcSlot, Fault> {
-        if inline {
+        if inline_variant([0, payload.as_slice().len()], inline_payloads) {
             return GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout);
         }
         self.poll_tail([0, payload.as_slice().len()])?;
@@ -375,15 +374,14 @@ impl Execution<'_> {
         true
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn try_enum_tag(
         &mut self,
-        body: &PreparedFunc,
         instruction: &PreparedInstruction,
         ref_base: usize,
         scalar_base: usize,
     ) -> bool {
-        let site = body.aggregate_site(instruction.extension().bits());
+        let site = AggregateSite::tag(instruction);
         let receiver = self.scratch.refs[ref_base + instruction.a() as usize];
         // SAFETY: the live verified local keeps the exact enum receiver here.
         let Ok(value) = (unsafe { enum_tag_bits(self.heap, receiver, site) }) else {

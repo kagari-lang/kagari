@@ -264,6 +264,53 @@ from the pair medians.
 These five cases saved 10.21% in aggregate. This sample excludes allocation
 heavy cases and cannot establish an overall score.
 
+## IE11 array length and enum representation on M1 Max
+
+[IE06 setup](#ie06-arm64-interpreter-baseline-2026-12-14), identical KBC to
+[the sequential control](#ie10-sequential-execution-on-m1-max). SHA-256
+`bff40142d342ee8039ddd0181672986e3dbcb7a6f717d131c009482a7dbe5319`,
+25,570,768 bytes, incremental Cargo 8.92 s, dispatch 14,716 bytes. No
+additional linked tables, records, opcodes or object forms. Each tag test
+or tag read drops one body-local aggregate site.
+
+Dev screening with one warmup and three calibrated samples. On NBody,
+selecting the scalar length adapter alone saved 6.12%, entering Native
+directly from dispatch saved 2.96%, together 9.43%. A probe specializing
+scalar cleanup as well saved only 7.95% and lost 3.33% on Bounce. In a
+second 14-case screen, adding a scalar-only f64 sqrt registration improved
+NBody from 41.149 to 40.427 ms but moved Bounce from 49.772 to 51.313 ms
+and overall savings from 4.18% to 4.00%. Keep the ordinary math adapters.
+
+Integrated 14-case dev ABBA BAAB saved **4.42%** elapsed. Largest regression
+Mandelbrot +1.64% (25.65–26.21 → 26.00–26.65 ms). Full inputs, ABBA,
+two warmups and three unbatched samples in each fresh process. Process
+medians in ms and relative elapsed change.
+
+| Case | Sequential control | Integrated | Change |
+| --- | ---: | ---: | ---: |
+| NBody | 755.10 / 747.66 | 684.20 / 679.39 | −9.26% |
+| List | 1133.98 / 1131.39 | 1039.70 / 1040.84 | −8.16% |
+| Towers | 1557.87 / 1561.32 | 1458.35 / 1465.89 | −6.25% |
+| Storage | 1372.10 / 1376.11 | 1155.87 / 1161.85 | −15.66% |
+
+Separate full invocation counts against IE06. Same dispatch totals.
+A saved empty wrapper accounts for 16 charged bytes on this machine.
+
+| Case | Objects saved | Remaining charged bytes | Collections before → after |
+| --- | ---: | ---: | ---: |
+| List | 4,500 | 2,232,016 | 8 → 8 |
+| Towers | 4,924,800 | 157,689,648 | 904 → 603 |
+| Storage | 9,556,000 | 433,808,016 | 1,832 → 1,999 |
+| Richards | 9,520,700 | 198,472,000 | 1,350 → 763 |
+| Json | 61,900 | 80,823,892 | 156 → 156 |
+
+Storage's mark work still falls from 11,041,399 to 8,884,694 gray pops
+and 33,802,601 to 27,063,058 slots visited. Its VM root slots rise from
+124,240 to 131,930. The [pacer](../crates/kagari-runtime/src/heap.rs)
+uses twice the live bytes after sweep with a minimum threshold. Fewer
+allocated bytes do not imply fewer cycles when the survivors also change.
+No threshold tuning or inference of pauses from collection counts.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

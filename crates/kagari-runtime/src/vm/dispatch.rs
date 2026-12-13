@@ -488,6 +488,12 @@ impl Execution<'_> {
                         }
                     }
 
+                    // The current image selects the adapter. Only aggregate
+                    // construction needs the executing lease's epoch.
+                    Opcode::CallNative => {
+                        self.publish_pc(pc);
+                        self.call_native(current!(), *instruction)?;
+                    }
                     Trap => {
                         self.publish_pc(pc);
                         return Err(Fault::Trap);
@@ -505,7 +511,7 @@ impl Execution<'_> {
                         }
                     }
                     Opcode::EnumTag | Opcode::TestEnumVariant
-                        if self.try_enum_tag(body, instruction, ref_base, scalar_base) => {}
+                        if self.try_enum_tag(instruction, ref_base, scalar_base) => {}
                     _ => {
                         self.publish_pc(pc);
                         let current = current!();

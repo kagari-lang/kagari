@@ -544,7 +544,14 @@ impl Adapter {
                 let (prepared, encoding) = operation
                     .prepare(&import.signature.params, provider_result, &import.callables)
                     .ok_or(NativeLinkFault::Mismatch)?;
-                let invoker = if matches!(prepared.operation, ArrayOperation::Index)
+                let invoker = if matches!(prepared.operation, ArrayOperation::Length)
+                    && import.result_adapter.is_none()
+                {
+                    NativeInvoker::Scalar(|cx, bases| {
+                        cx.array_length_at(bases[0])
+                            .map_err(NativeFault::into_fault)
+                    })
+                } else if matches!(prepared.operation, ArrayOperation::Index)
                     && prepared.bank == SlotBank::Scalar
                     && !provider_result.is_never()
                     && !matches!(provider_result.kind(), TyKind::Builtin(BuiltinType::Unit))

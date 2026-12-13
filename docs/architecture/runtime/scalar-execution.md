@@ -36,8 +36,12 @@ object lifetime is cached. For example, a struct's second scalar is at index
 still checks the live receiver tag and tail bounds. A failed attempt leaves
 state untouched before the [effect path](../../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
 reports the precise fault. That path also handles reference writes, tuple
-checks, scalar enum payloads and projected native effects. Constructors and
-enum tag tests still use the selected body's metadata table.
+checks, scalar enum payloads and projected native effects. Constructors retain a body-local site.
+`EnumTag` carries the variant count in its linked extension.
+`TestEnumVariant` carries the expected u16 in the low half and the largest
+valid representable ordinal in the high half. For an enum with two variants,
+testing variant zero carries 0x00010000. The linked operand establishes the
+allowed range. The actual tag still comes from the live receiver.
 
 The release [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/fusion.rs)
 uses verified SSA literal definitions before physical slot allocation. Each

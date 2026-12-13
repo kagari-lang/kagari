@@ -741,7 +741,7 @@ impl Execution<'_> {
         } else {
             layout.none
         };
-        self.enum_leaf(tag, payload, layout.inline)
+        self.enum_leaf(tag, payload, layout.inline_some)
     }
 
     fn native_option_ref(
@@ -749,7 +749,7 @@ impl Execution<'_> {
         layout: NativeOptionLayout,
         materialize: impl FnOnce(&mut Self) -> Result<GcSlot, Fault>,
     ) -> Result<GcSlot, Fault> {
-        if layout.inline {
+        if layout.inline_some {
             return Err(Fault::InvalidAggregateLayout);
         }
         self.with_temp_roots(|execution| {

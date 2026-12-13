@@ -288,17 +288,21 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
         (&projected, &[][..], true),
     ] {
         let Value::Ref(result) = vm.run_named(entry, args, &cancel).unwrap() else {
-            panic!("Option<String> must have a boxed result in both variants");
+            panic!("Option<String> must use the managed result bank");
         };
         assert_eq!(result.ty(), &binding::option(string.clone()));
-        // SAFETY: execution finished. Only the actor root owns the box, and
-        // only the box owns the String allocated by the Native adapter.
+        // SAFETY: execution finished. The actor root keeps the Option
+        // and any String payload alive across collection.
         unsafe { vm.heap.collect(&[]) }.unwrap();
         let slot = vm.heap.root_slot(result.root()).unwrap();
-        // SAFETY: the rooted box owns its tail and all edges through inspection.
+        assert_eq!(
+            slot.is_inline(),
+            !present && cfg!(target_pointer_width = "64")
+        );
+        // SAFETY: the rooted value retains its payload through inspection.
         unsafe {
             assert_eq!(vm.heap.layout_tag(slot).unwrap(), u16::from(!present));
-            assert!(vm.heap.scalars(slot).unwrap().is_empty());
+            assert!(vm.heap.value_scalars(slot, &mut 0).unwrap().is_empty());
             let refs = vm.heap.refs(slot).unwrap();
             if present {
                 let [payload] = refs else {

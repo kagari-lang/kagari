@@ -23,9 +23,13 @@ impl<'call> NativeCtx<'call, '_> {
         &self,
         array: &NativeRef<'call, NativeArray<T>>,
     ) -> Result<usize, NativeFault> {
-        let slot = self.execution.scratch.refs[array.index()];
-        // SAFETY: linking checked the scalar type; the outgoing slot remains live.
-        Ok(unsafe { self.execution.heap.array_len(slot) }?)
+        Ok(self.array_length_at(array.index())? as usize)
+    }
+
+    pub(crate) fn array_length_at(&self, index: usize) -> Result<u64, NativeFault> {
+        let slot = self.execution.scratch.refs[index];
+        // SAFETY: linking checked the receiver. The outgoing slot remains live.
+        Ok(unsafe { self.execution.heap.array_len(slot) }? as u64)
     }
 
     /// Read one exact scalar without coercion or a heap borrow escaping the call.
@@ -57,19 +61,16 @@ impl<'call> NativeCtx<'call, '_> {
         prepared: PreparedArray,
         [refs, scalars]: [usize; 2],
     ) -> Result<NativeOutput, NativeFault> {
-        let array = self.execution.scratch.refs[refs];
-        // SAFETY: the prepared carrier proves the array and its bank. The
-        // outgoing slot keeps the array and its edges live through registration.
         let value = match prepared.operation {
-            ArrayOperation::Length => {
-                NativeValue::Scalar(unsafe { self.execution.heap.array_len(array) }? as u64)
-            }
+            ArrayOperation::Length => NativeValue::Scalar(self.array_length_at(refs)?),
             ArrayOperation::Index if prepared.bank == SlotBank::Scalar => {
                 NativeValue::Scalar(self.scalar_array_index([refs, scalars])?)
             }
             ArrayOperation::Index => {
+                let array = self.execution.scratch.refs[refs];
                 let index = tail_index(self.execution.scratch.scalars[scalars])?;
                 let heap = &mut self.execution.heap;
+                // SAFETY: the exact reference array is rooted through registration.
                 let element = unsafe { heap.array_ref(array, index) }.map_err(array_fault)?;
                 // SAFETY: the array keeps the edge live until root registration.
                 NativeValue::Ref(unsafe { heap.root(element) }?)

@@ -1,5 +1,12 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **M1 Max follow-up.** The [ARM64 experiments](compiler-mir-modernization-plan.md#ie10-windows-segments-and-shared-abi-on-linked-workloads)
+> found that a second dispatch engine helps long runs but loses time at
+> repeated handoffs. [Empty variants and direct tag checks](performance-baseline.md#ie11-array-length-and-enum-representation-on-m1-max)
+> separately reduce wrapper allocations and the cost of reading existing
+> values. These changes retain the managed bank. The [Json result](performance-baseline.md#ie11-native-result-lifetime-on-m1-max)
+> concerns the AWFY Script parser, independently of Std JSON.
+
 > **After SC06:** [§13](#13-string-and-bulk-byte-operations-after-sc06) separates
 > the cost of building text from JSON traversal and encoding. The proposed
 > bulk operations have not been benchmarked or added to the API.

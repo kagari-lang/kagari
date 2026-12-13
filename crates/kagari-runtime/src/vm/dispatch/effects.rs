@@ -251,7 +251,7 @@ impl Execution<'_> {
             | Opcode::EnumTag
             | Opcode::TestEnumVariant => {
                 let site = match op {
-                    Opcode::EnumTag | Opcode::TestEnumVariant => body.aggregate_site(ext.bits()),
+                    Opcode::EnumTag | Opcode::TestEnumVariant => AggregateSite::tag(instruction),
                     _ => AggregateSite::field(instruction),
                 };
                 self.read_aggregate(

@@ -208,11 +208,14 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
-[Linking](../../crates/kagari-runtime/src/code/aggregate.rs) considers every
-variant of the verified application. Each must have zero fields or one Unit,
-bool or integer field up to 32 bits. `Some(-1)` and `None` then need no wrapper,
-allocation poll or GC charge. `Option<String>` boxes both variants and traces
-the active edge. Null never means `None`. A presence bit distinguishes no field
+On 64-bit targets [linking](../../crates/kagari-runtime/src/code/aggregate.rs)
+always permits an immediate for a verified empty variant. A scalar payload
+also fits when every variant is empty or carries one Unit, bool or integer
+field up to 32 bits. For example, neither `Some(-1_i32)` nor `None` needs a
+wrapper, allocation poll or GC charge. In `Option<String>` only `Some` needs
+a box with a traced edge. In `Some(None)` the outer box holds the inner
+immediate in its reference tail. Null never means `None`.
+A presence bit distinguishes no field
 from zero, a 16-bit ordinal selects the variant, and a signed 33-bit field
 preserves both negative i32 and high u32 values. No pointer is integerized for
 transport. Inline values have no object identity, including for Native identity
@@ -347,6 +350,15 @@ recognizes the canonical Buffer declaration, not an arbitrary opaque payload
 with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
+
+For a direct length result, [Native linking](../../crates/kagari-runtime/src/native/binding.rs)
+selects the scalar adapter after checking the array receiver and u64
+result. An adapted result keeps its declared conversion. Both read the
+live [array length](../../crates/kagari-runtime/src/vm/native/array_access.rs).
+The interpreter enters the same Native call boundary directly from dispatch.
+The executing body supplies the staging window, and the current image
+supplies the provider. Entry and exit checks, root retirement and result
+publication still belong to [Native execution](../../crates/kagari-runtime/src/vm/native.rs).
 
 For a fixed array the verifier establishes exact operand types, including
 parameters. The [interpreter](../../crates/kagari-runtime/src/vm/dispatch.rs#L499-L505)

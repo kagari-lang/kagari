@@ -10,7 +10,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::aggregate::{FieldTag, field_position, inline_enum},
+    code::aggregate::{FieldTag, field_position, inline_payloads, inline_variant},
     heap::GcSlot,
     scalar::Scalar,
 };
@@ -273,7 +273,7 @@ impl Execution<'_> {
                 .native_lease()
                 .aggregates
                 .variants(&layout.ty)
-                .is_ok_and(inline_enum);
+                .is_ok_and(|variants| inline_variant(layout.counts, inline_payloads(variants)));
         let slot = self.allocate_aggregate(layout.tag, inline, &refs, &scalars)?;
         Ok(TypedRoot {
             ty: layout.ty.clone(),

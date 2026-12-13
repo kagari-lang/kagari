@@ -112,9 +112,10 @@ other managed value      -> ManagedRef               -> Ref
 
 These are conceptual classes, not a third bank, a wider `Value` or a descriptor
 attached to each word. Start with [today's eligibility](architecture/runtime.md#values-and-roots)
-on 64-bit targets: every variant is empty or has one Unit, bool, signed or unsigned
-8/16/32-bit field. Keep the boxed fallback on 32-bit targets and for wider,
-nested, multi-field or reference-bearing enums. A scalar slot must never hide a
+on 64-bit targets. Empty variants already fit in a managed immediate. A whole
+application fits if every variant is empty or has one Unit, bool, signed or
+unsigned 8/16/32-bit field. Keep the boxed fallback on 32-bit targets and
+for wider, nested, multi-field or reference-bearing payloads. A scalar slot must never hide a
 GC edge. Keep an explicit discriminant; a scalar word needs no pointer marker.
 `None`, `Some(0)` and `Some(())` must round-trip in their respective layouts.
 `Some(42)` and `Ok(42)` retain distinct nominal types even if their bits agree.
