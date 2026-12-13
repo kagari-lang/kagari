@@ -215,6 +215,30 @@ const TAG_SHIFT: u32 = 2;
 // bit distinguishes a sign-extended negative i32 from the same low u32 bits.
 const PAYLOAD_SHIFT: u32 = u64::BITS - 33;
 
+/// Layout operands for the non-collecting ARM64 projection. Only ordinary
+/// packed fields and array tails are addressable by that code.
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+pub(crate) mod arm64 {
+    use super::{
+        DIRECT_REFS, GC_IMMORTAL, GcSlot, HEADER_SIZE, INLINE, ObjHeader, ObjKind, TUPLE_VALUE,
+        offset_of,
+    };
+
+    pub(crate) const ARRAY: u8 = ObjKind::Array as u8;
+    pub(crate) const FIELDS: u8 = ObjKind::Fields as u8;
+    pub(crate) const READONLY: u8 = GC_IMMORTAL | TUPLE_VALUE;
+    pub(crate) const TAG_SHIFT: u32 = super::TAG_SHIFT;
+
+    const _: () = {
+        assert!(HEADER_SIZE == 8 && DIRECT_REFS == 8);
+        assert!(size_of::<GcSlot>() == 8 && INLINE == 1);
+        assert!(offset_of!(ObjHeader, gc_color) == 0);
+        assert!(offset_of!(ObjHeader, kind) == 1);
+        assert!(offset_of!(ObjHeader, layout_tag) == 2);
+        assert!(offset_of!(ObjHeader, aux) == 4);
+    };
+}
+
 impl GcSlot {
     pub(crate) const NULL: Self = Self(SlotWord {
         raw: ptr::null_mut(),

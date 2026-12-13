@@ -1,9 +1,13 @@
 //! Framing and field extraction shared by the wire decoder and execution.
 
+use std::mem::offset_of;
+
+use kagari_types::range::RangeKind;
+
 use super::{
     CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot, form::Form,
 };
-use kagari_types::range::RangeKind;
+
 pub(super) const FUNCTION_FLAGS_SHIFT: u32 = 24;
 pub(super) const RESULT_KIND_SHIFT: u32 = 16;
 pub(super) const INTERFACE_CONTRACT_SHIFT: u32 = 18;
@@ -282,15 +286,27 @@ impl InstructionWords {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct PreparedInstruction {
-    /// The selected action. Observers use [`Self::opcode`] for the original tag.
-    pub dispatch: Dispatch,
-    len: u8,
+    payload: u32,
     a: u16,
     b: u16,
     c: u16,
-    payload: u32,
+    len: u8,
+    /// The selected action. Observers use [`Self::opcode`] for the original tag.
+    pub dispatch: Dispatch,
 }
+
+// The AArch64 interpreter consumes this in-memory layout directly.
+// Neither the record nor its dispatch key is serialized.
+const _: () = {
+    assert!(size_of::<PreparedInstruction>() == 12);
+    assert!(offset_of!(PreparedInstruction, payload) == 0);
+    assert!(offset_of!(PreparedInstruction, a) == 4);
+    assert!(offset_of!(PreparedInstruction, b) == 6);
+    assert!(offset_of!(PreparedInstruction, c) == 8);
+    assert!(offset_of!(PreparedInstruction, dispatch) == 11);
+};
 
 /// Primary selection in a linked record. Specialized register binaries
 /// keep the original three lanes and map back to [`Opcode::NumericBinary`].

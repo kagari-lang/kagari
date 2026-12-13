@@ -23,9 +23,10 @@ observation or reentry. A frame saves the ordinal, never a borrowed slice.
 active suffixes to `Registers`. Lane zero is the frame base. Both loans
 include the outgoing area. Arithmetic, moves, branches, non-allocating
 field accesses and [array reads and scalar writes](../../../crates/kagari-runtime/src/vm/arrays.rs)
-share the loans. They use ordinary checked slice indexing. The dynamic
-array index still has to fit u32 and be below the current extent. Reference
-stores pass through Execution for retention checks. Only the two numeric
+share the loans. The portable arms use checked slice indexing. The dynamic
+array index still has to fit u32 and be below the current extent. With
+Host access, reference stores pass through Execution for retention checks.
+Only the two numeric
 bases survive reentry. Reborrow after observation, a Native or other
 effect, or self-tail restart. Frame switches replace both bases and slices.
 
@@ -103,7 +104,8 @@ No wire tag changes. The extension handles f32 multiply/add, f64 greater-than,
 u32/u64 addition, u64 less-than, i32 division and xor, and i32 shifts
 with a u32 count. A high-bit index selects other operations from the body's
 immutable dense table. Verified function size bounds the indices. All forms
-use Exec's checked evaluator.
+use the checked evaluator for general execution. The AArch64 segment
+below can perform the four primary f64 operations directly.
 The keys are private to the linked body. Its table and operation
 selection survive reload with it.
 
@@ -151,3 +153,50 @@ they enter those paths. See the [producer and boundary inventory](../../performa
 See [execution](../../spec/execution.md#common-executable-contract) and
 [the Runtime architecture](../runtime.md). Performance measurements live with the
 [baseline](../../performance-baseline.md).
+
+## ARM64 instruction segments on macOS
+
+One execution loop owns frames and effects. On macOS AArch64 its
+[segment](../../../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
+can consume consecutive operations from the same borrowed records and
+register slices. It is a fixed part of the interpreter executable.
+Linking a new script emits no machine code. Stepping, instruction
+observers, Miri, other platforms and executions with Host access use the
+ordinary arms. Backend entry accounting still runs on each frame.
+
+For example, consider an array store, a checked addition and a call.
+A successful store is immediately visible through aliases. If the addition
+overflows, the segment returns the address of that addition **before**
+writing its result. Rust executes that operation with its original PC,
+reports the trap and unwinds. The store remains committed. On success
+the segment returns the call record. Rust selects the current callee,
+polls as required and manages roots, leases, admission and return as usual.
+A failed projection can also be legal, e.g. a field in a wide object.
+Rust handles it without replaying previous instructions.
+
+The [handlers](../../../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
+form one leaf function with a closed relative jump table. The Rust
+declaration supplies each actual dispatch byte. Missing entries return.
+A successful operation advances 12 bytes or takes a linked target.
+The table and all handler addresses belong to the executable. No
+address is serialized, stored in a frame or trusted from a script.
+
+- Verification fixes both the exact lane roles and the existence of
+  every possible successor. Link fixes the record targets and scalar
+  constant indices. Frame admission provides both initialized extents.
+  This permits scaled lane addressing for the duration of the loan.
+- Checked i32 addition and subtraction branch on signed overflow before
+  the store. Negative results are sign-extended. Floating instructions
+  round separately. Secondary numeric keys stay with the Rust evaluator.
+- Only a live object pointer can reach a tail. A variant test also
+  understands inline tags. Fields require the packed kind, exact tag
+  and bank bound. Writes reject tuples and immutable headers. Arrays
+  check the entire unsigned index against the u32 length, physical
+  kind and stored carrier. A vacant reference cannot complete a read.
+  With no Host registry, ordinary verified reference writes have no
+  Host retention work. New collector write barriers would also need
+  to cover these writes before enabling such a collector.
+- The leaf cannot grow a bank, allocate, collect, enter Rust, park or
+  change frames. All backward transfers requiring cancellation return
+  to Rust before the edge, including an offset-zero loop. No internal
+  pointer or temporary value is needed after the leaf returns.

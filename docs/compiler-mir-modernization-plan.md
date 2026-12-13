@@ -1161,7 +1161,7 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
 | IE10 | Compare execution, register, call and numerical models with layout controls. | Borrowed banks, sequential cursor and numeric keys retained |
 | IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native, managed and heap changes measured |
-| IE12 | Combine survivors, check interference and remove superseded paths. | Integrated fields and stack ownership, retesting cross-cutting alternatives |
+| IE12 | Combine survivors, check interference and remove superseded paths. | Integrated fields, stack ownership and ARM64 segments. Reassessing transfers before final pairs |
 | IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
 
 #### Experiment protocol
@@ -2281,3 +2281,233 @@ workspace all-target Clippy, documentation links and diff passed. No carried
 build failures. Full workspace and feature matrices stay in CI. Revisit
 the shared ARM64 ABI on the selected record shape, the remaining closure
 proof cache and the representation of counted back edges.
+
+#### IE12 exposure after linking bank extents
+
+Use the [stack checkpoint](performance-baseline.md#ie12-stack-ownership-on-m1-max)
+as control with the same products and grouped dev protocol. Count separately
+on full inputs. The counters below use the previous field worker. The
+stack changes alter neither the instruction sequences nor target selection.
+
+- Active generated checks vs signature comparisons were 6,579,000 vs
+  600 on Richards, 1,992,233 vs 264,207 on DeltaBlue, 1,506,566 vs
+  823,935 on Havlak and 280,559 vs 943 on CD. No named entries or
+  retained-image misses here. Compare these and Permute, ABCDDCBA.
+  Recheck every signature with the cache slot still present, remove
+  the slot too or keep two successes per weak entry. Active closure
+  entry shrinks 1,360 → 1,288 B on removal but Richards costs 9.29% /
+  9.77% and DeltaBlue 2.80% / 2.92%. A second slot changes Richards
+  +0.42%, Havlak +0.40% and the Permute control −1.55%. Keep the
+  existing single proof. Its validity ends at a change of image,
+  receiver slot in the verified body, or weak entry retirement.
+- Whole-suite totals of 60,162 interface calls on DeltaBlue and
+  3,707,004 switches (3,707,000 at Storage body 240 word 23) give
+  little exposure for a general dispatch table redesign. Five executed
+  MakeArrayScalar sites count once each. 63,602 ArrayRepeatScalar
+  operations check one value each. Neither scans the 62,585,377
+  elements written by ArraySetScalar. At 0x100605870–78 and 58b8–c4
+  the store checks bool or canonical signed i32 bits and directly
+  executes the width-specific store on success. There is no second
+  width dispatch to remove here. Keep checked Buffer and ingress.
+
+**Loop selection.** Earlier linked step probes made every add pay or
+expanded primary dispatch. Instead reuse the existing ForLoopI32 arm in
+an isolated simulation. Recognize an in-place checked i32 add with a
+narrow register or immediate step, followed by a strict reversed less-than
+exit to the next word after a JumpBack. Use high C bits to select this
+form, carry the limit and back target in B and payload, skip two on
+exit. Preserve commit before transfer. This models the operation only,
+without observer, cancellation-origin and native projection support.
+No wire change. Dev ABCCBA, sharing the ordinary counter handler −1.58%
+overall, isolating this form inside the same primary key −2.10%. Sieve
+−26.91% and −27.78%, Towers +3.16% and +1.23%. The dispatch branch
+remains at 3ebc. Full counts on the actual three instructions are
+48,204,000 adds, as many compares and 47,100,000 taken back edges.
+Only Sieve matched. Across 14 cases just 9,912,763 existing ForLoopI32
+operations ran. Limiting the added logic to this arm explains the
+different cost exposure vs the [previous add probes](#ie12-control-transfers-and-single-byte-selection).
+Do not ship an ambiguous operation at the first record. Investigate a
+general counted tail only with explicit step, edge and origin semantics.
+
+#### IE12 ARM64 branch dependency
+
+Use the [private segment ABI](#ie10-windows-segments-and-shared-abi-on-linked-workloads)
+with the field and stack controls. Use the actual 12-byte records directly,
+including the existing scalar constants (16 B tagged entries on this host).
+Pin record offsets and check the mapping from Dispatch to its one-byte key
+in the diagnostic build. Support direct arithmetic including the four f64
+keys, signed i32 add/sub and comparison, two secondary comparisons and
+immediate u64 addition, branches, moves, constants, tag tests, ordinary
+fields and bool, i32 and reference arrays. Rust handles unsupported
+operations, failed checks and every transfer out of this loan. Do not
+enter with Host, observation or cancellation. No extra copy of each body.
+The pointer table occupies 2,048 B. This is an experimental interpreter
+of the unchanged KBC. It cannot implement an arbitrary deployment.
+
+On the field control ABCDEEDCBA, no reference stores +7.43%, checking
+ordinary reference field and array writes in the segment +4.91%, also
+fetching the next key at offset 23 before the handler +5.06%, common
+fetch instead +7.60%. NBody saves 18.58% with writes but Mandelbrot
+costs 40.84%. Its hot iteration has three data-dependent conditional
+PC selections. For each one, csel uses the result of a load through
+the scalar bank to choose a pointer. The next key, handler pointer
+and indirect jump all depend on this choice.
+
+**Matched layout.** Repeat against the stack checkpoint, ABCDEEDCBA.
+Keep the same Rust loop (15,916 B, br at 0x100603e44). Use csel, add one
+nop after each csel, replace the pair with b.cond and an optional mov,
+or branch to the ordinary jump handler only when taken. In the middle
+two builds the assembly spans the same 2,012 B at 0x1006f0180 and the
+Rust dispatch disassemblies agree. First two +6.09% / +5.74%, last
+two **−13.02% / −13.14%**. In the equal-size comparison Mandelbrot
+25.583 → 13.099 ms and Sieve 32.143 → 16.131. A predicted path can
+begin the following fetch without waiting for the compared value. This
+is consistent with breaking the dependency. No measured prediction rate.
+The production Rust code already takes b.ne at 0x100603ee0 and 4330
+to a shared jump at 43b4. This finding corrects the assembly model.
+It does not describe a csel regression in production.
+
+Second screen ABCDEFFEDCBA. Replicated fetch with branch −13.39%,
+shared fetch −8.64%, early fetch −13.19%. Without reference writes
+−11.03% and −6.59% for replicated and shared. Moving reference stores
+to Rust alone changes Towers from −18.80% to +1.25%, NBody from
+−25.95% to −26.01%. Segment length between transitions matters.
+Even in the best of these aggregate screens Json +1.25%, CD +1.26%,
+Havlak +5.03%. The handoff at 0x100603e48–3ea8 builds a pointer from
+the ordinal, calls, recovers an ordinal by subtract, shift and multiply,
+then rebuilds the suffix. Test direct pointer transfer and the Rust
+equivalent before deciding ownership.
+
+**Portable controls.** Extract a temporary Rust run of the same ordinary
+operations. Use the checked heap helpers and register slices. Include the
+ordinary i32 multiply and remainder, i64 add, subtract and comparison,
+string constant and tag loads. Exclude both reference stores. Return
+before a failing check or unsupported word. Reuse the same dev protocol.
+First ABCDEFFEDCBA. Checked +5.68%, skip calls, returns and selected
+effects before entering +7.86%, also use verifier-proved indexing for
+ordinary register lanes and cursor +6.63%, add the entire numeric
+evaluator +8.87%, inline the smaller projection +13.73%. The third
+saves 19.28% Sieve but costs Permute 31.30%. It passes Registers by
+address at sp+240, then reloads through sp+256/264 on return. The
+2,468 B segment saves three register pairs and reserves 80 B. It
+generates two csel on ordinary PC progression at 0x1006075dc–5e0.
+Even unchecked split leaves the length involved.
+
+Repeat ABCDEFFEDCBA, advancing a current pointer inside the leased
+slice. +6.95%, with checked target +7.06%, directly matching key
+bytes +7.32%, both +8.41%, key bytes with safe register indexing
++6.29%. At 0x1006075a4 the direct-key case increments by 12 without
+csel, yet still saves the three pairs and splits f64 off before the
+opcode table. Mandelbrot −23.16% but Queens +16.86%. No raw Rust
+cursor or parallel run loop retained.
+
+Dev ABCDEFGHHGFEDCBA. ARM control with replicated fetch −13.60%.
+Rust passing slices as separate arguments +5.03%, also skipping
+certain entries and using verified indices +9.50%, skipping those
+entries with the flat pointer loop +6.17%. At 0x100603f48–3f64
+seven moves set up the call in the middle case. In ARM supply the
+current pointer directly (−14.88%), also form the remaining slice from
+the original end and returned pointer (−16.83%), also omit entry
+classification (−17.57%). All three return the address of the first
+word still to execute. Unsupported keys already select a return.
+The last removes a separate switch from Rust and changes the body
+of the Rust loop to 15,580 B. No precomputed per-body data.
+
+**Retention gate for an architecture-specific segment.** A shared
+instruction-set projection now warrants a production-shaped comparison.
+Require a bounded implementation and one authority for each transition.
+Use [AAPCS64 2025Q1](https://github.com/ARM-software/abi-aa/blob/2025Q1/aapcs64/aapcs64.rst#L670-L693)
+and [Rust naked function rules](https://doc.rust-lang.org/reference/attributes/codegen.html#the-naked-attribute).
+The no-call subset needs no stack or saved registers. Leave x18, callee
+saves and return address alone. Compare native pointer, relative and
+branch tables. Require link and shape facts checked against their Rust
+owners, no second code image or opcode stream, no per-program generation,
+no activation or root ownership inside a handler. An unsuccessful step
+must return the original record before any write. Require direct tests
+against the ordinary step semantics, including rejection and the resulting
+cursor. Prefer a small architecture module over per-script selection
+or a separate build tool. A generic fallback remains necessary on
+other targets and for every observer. Reject if the maintained subset
+does not justify the additional proof and verification burden.
+
+**Full-size decision evidence.** Stack checkpoint vs the last prototype.
+[IE06 environment](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14),
+same products as the [stack comparison](performance-baseline.md#ie12-stack-ownership-on-m1-max).
+Experimental Release 25,607,056 B, SHA-256
+`1df35c20dac8a0bc99ded0492bf78864de2347f204e44e01eaa076631a3242fc`.
+Full ABBA, two warmups and three samples per fresh process, medians
+in ms, **−17.70%** across 14. Separate instrumented worker increments
+a counter before each table fetch. Subtract the final uncommitted lookup.
+The remaining steps plus one Rust instruction per return exactly match
+the dynamic instruction count of each ungrouped workload. Count even
+empty visits when computing means and the fraction of runs with at most
+two committed instructions. Sieve's 100.0% is rounded (27,003 Rust
+operations out of 263,004,009). This is neither a Lua score nor the
+result for a maintained implementation.
+
+| Input | Rust | Segment | Elapsed | Steps inside | Steps/run | ≤2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 628.60 / 628.54 | 315.35 / 316.22 | −49.76% | 100.0% | 9738.81 | 77.8% |
+| Mandelbrot | 255.35 / 257.45 | 188.36 / 187.92 | −26.62% | 99.4% | 171.02 | 33.3% |
+| NBody | 520.19 / 525.80 | 384.12 / 383.15 | −26.65% | 95.1% | 19.62 | 2.6% |
+| Queens | 610.74 / 611.34 | 503.84 / 514.67 | −16.66% | 80.7% | 4.17 | 30.0% |
+| Permute | 706.69 / 719.09 | 613.04 / 604.70 | −14.59% | 81.4% | 4.36 | 23.1% |
+| List | 858.80 / 857.59 | 678.59 / 679.51 | −20.87% | 95.1% | 19.38 | 25.7% |
+| Towers | 1330.92 / 1322.70 | 1012.38 / 1028.14 | −23.10% | 80.7% | 4.18 | 36.4% |
+| Bounce | 744.83 / 745.84 | 596.62 / 598.14 | −19.85% | 89.8% | 8.76 | 25.4% |
+| Storage | 1151.45 / 1159.49 | 1068.93 / 1082.32 | −6.91% | 75.0% | 3.00 | 54.1% |
+| Json | 778.39 / 771.56 | 749.39 / 743.25 | −3.70% | 63.4% | 1.73 | 80.2% |
+| Richards | 2176.60 / 2192.07 | 1907.39 / 1908.80 | −12.65% | 79.8% | 3.94 | 49.6% |
+| DeltaBlue | 487.65 / 485.81 | 463.13 / 464.73 | −4.68% | 74.5% | 2.92 | 61.1% |
+| CD | 1438.20 / 1437.78 | 1355.61 / 1354.11 | −5.78% | 75.5% | 3.09 | 55.4% |
+| Havlak | 1918.88 / 1913.23 | 1905.79 / 1893.49 | −0.86% | 68.1% | 2.14 | 60.8% |
+
+#### IE12 bounded segment decision
+
+Against the same [stack control](performance-baseline.md#ie12-stack-ownership-on-m1-max)
+and KBC. First compare table layouts in a single private naked function,
+dev ABCDEFFEDCBA. Earlier prototype −17.52%, relative i32 −17.61%,
+relative i16 −17.63%, jumping via a branch table −14.35% and absolute
+pointers −17.67%. The last needs 2,048 B of pointers, the first relative
+form uses 1,024 B in the same function and no address relocations.
+Take i32. Avoid a manual span bound for i16.
+
+Next ABCDEFGGFEDCBA. Relative −17.88%. Returning to Rust for constants
+−16.25%, for three direct numeric keys −16.92%, for array operations
+−13.70%, for fields and tags −3.89%, for backward jumps −16.92%.
+Without fields List is 15.77% slower than the portable control, without
+arrays Permute 12.89% slower. Keep both. Drop the secondary numeric
+keys from this segment. The one percentage point does not justify a
+second list of numeric descriptors. Hand backward edges to Rust when
+polling is enabled. Keep the existing typed selector, no per-instruction
+dynamic test of whether to use the segment.
+
+**Decision.** Retain one [bounded projection](architecture/runtime/scalar-execution.md#arm64-instruction-segments-on-macos)
+on macOS AArch64. The revisions to the earlier rejection are the measured
+gain across arithmetic, heap and call workloads, direct consumption of the
+same immutable execution image, and exclusion of calls, GC and effects
+from the private ABI. There is real maintenance cost. The portable arms
+remain authoritative. Changes to arithmetic, write barriers, field layout,
+tag representation or polling must update or withdraw the corresponding
+entry. The [mapping](../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
+binds actual dispatch keys to handlers once. Every other key returns.
+Field offsets are asserted in the storage and record owners. ARM has no
+own execution context, target selection, trap code or allocation logic.
+No new runtime configuration or optional backend. Other platforms stay
+on the Rust path. Do not infer equivalent gains there.
+
+26 focused Runtime cases with default features and 18 with cancellation
+passed. They include original word observation, wide calls and branches,
+checked math, float rounding, mixed objects and wrong variants, array
+bounds, Host storage rejection, GC, reentry, reload, suspension and
+failure cleanup. A direct projection test stops before overflow on a
+wide destination, first returning the back edge in the cancellation
+build. After consolidating the key declarations, 11 Release cases and
+two cancellation cases passed. The segment and Rust dispatch bytes
+match the previous worker exactly. Structure, formatting, workspace
+all-target Clippy, links and diff passed. No carried build failure.
+Platform and full workspace matrices remain CI work.
+
+The [production comparison](performance-baseline.md#ie12-arm64-segments-on-m1-max)
+confirms large gains on long segments. Before IE13, recheck the cost of
+combining short transfers now that a staged argument costs nine instructions.

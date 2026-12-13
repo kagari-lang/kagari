@@ -1,5 +1,7 @@
 //! Dispatch within a verified Compact body and publish its cursor on transfers.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+mod arm64;
 mod effects;
 
 use std::sync::Arc;
@@ -80,6 +82,13 @@ impl Execution<'_> {
     ) -> Result<RunOutcome<Returned>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled();
         let observing = self.observation.is_some();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+        let batch = {
+            let eligible = debug.is_none() && self.host.is_none();
+            #[cfg(test)]
+            let eligible = eligible && self.before_instruction.is_none();
+            eligible
+        };
 
         // Reloading a frame after a return or an await does not make it fresh.
         'frame: loop {
@@ -140,6 +149,13 @@ impl Execution<'_> {
                 // faults. A taken branch selects a new suffix in this body.
                 // An observer may reenter, so the record is fetched after it
                 // and no operand is live across its call.
+                #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+                if batch {
+                    // SAFETY: selection and resume bind both loans to this
+                    // verified frame. No Host or stepping hook is active.
+                    // The segment returns before any enabled poll or effect.
+                    suffix = unsafe { arm64::advance(body, suffix, &mut registers, self.heap) };
+                }
                 let pc = body.position(suffix);
                 if let Some(debug) = &mut debug {
                     self.publish_pc(pc);

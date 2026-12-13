@@ -492,6 +492,52 @@ the first indirect branch moves 3efc → 3ebc. The simplification saves
 five usize fields per Scratch and removes synchronization of cached
 state across pooling and guard growth. The frame remains 24 B.
 
+## IE12 ARM64 segments on M1 Max
+
+[IE06 protocol](#ie06-arm64-interpreter-baseline-2026-12-14), unchanged
+[stack control and products](#ie12-stack-ownership-on-m1-max). Same 12 B
+records and 24 B frames. Worker SHA-256
+`5ff46a64d92b5c614e124f293a3d7691897d30519028ca2534f8403ab7ef92d4`,
+25,590,240 B, incremental Release 14.51 s. Dev grouped BAAB −16.14%
+across 14, previously −16.32% ABBA before consolidating the declarations.
+Byte-identical segment and Rust loop across that change. Full BAAB on
+arithmetic, objects, calls and two lower-coverage controls, −21.37%
+**on these eight**. Two warmups, three samples, fresh process medians in ms.
+
+| Input | Portable | With segments | Elapsed |
+| --- | ---: | ---: | ---: |
+| Sieve | 627.97 / 627.44 | 316.15 / 312.36 | −49.94% |
+| Mandelbrot | 255.40 / 260.44 | 186.86 / 186.69 | −27.59% |
+| NBody | 524.80 / 524.69 | 409.44 / 410.97 | −21.83% |
+| List | 866.34 / 857.30 | 682.35 / 688.17 | −20.49% |
+| Towers | 1315.19 / 1313.88 | 1037.87 / 1022.07 | −21.65% |
+| Json | 773.43 / 775.63 | 756.60 / 766.72 | −1.66% |
+| Richards | 2182.99 / 2193.20 | 1847.80 / 1859.10 | −15.29% |
+| Havlak | 1919.52 / 1917.87 | 1907.30 / 1906.21 | −0.62% |
+
+Rust loop 15,428 B from 0x100603780. Leaf 0x1006e3dc0–0x1006e4924
+(exclusive), 1,892 B instructions and 1,024 B relative i32 table.
+Read all 256 signed entries at 0x1006e4524 relative to the table.
+All destinations are aligned inside the leaf, 38 keys select operations,
+the other 218 return at 0x1006e3dd8. Use the [IE08 method](#ie08-m1-max-instruction-paths).
+A scalar move takes nine instructions, f64 multiply twelve and an ordinary
+reference field read 25. Each includes the next dispatch. With registers
+x0–x6 live, the key load, offset load, address addition and indirect
+branch depend on the next PC. The separate handlers have distinct
+indirect branch sites. No frame spill, helper call or PC publication
+inside the run.
+
+Sieve inner loop continuing path, word PCs 12, 13, 14, 15, 17.
+`SubI32Imm` 13 instructions at 0x1006e3f14, bool `ArraySetScalar` 27
+at 4240 (continue at 42ac), `AddI32` 14 at 3e70, `JumpIfLtI32` 14
+at 40c8, `JumpBack` six at 4070 with cancellation disabled. Total **74**
+vs 211 after borrowing registers and 281 initially. This includes overflow
+checks, null and immediate rejection, array kind, full-width unsigned
+index against actual length, bool kind and canonical value. Five indirect
+branches remain. Path instructions do not measure cycles. In particular
+the [conditional select control](compiler-mir-modernization-plan.md#ie12-arm64-branch-dependency)
+hurts despite similar counts.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

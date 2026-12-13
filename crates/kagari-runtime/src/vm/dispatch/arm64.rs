@@ -1,0 +1,148 @@
+//! Non-collecting AArch64 projection of a run of verified instructions.
+//!
+//! The ordinary loop owns the frame, effects, faults, polls and observers.
+//! Each handler either commits a full operation or leaves the current record
+//! for the Rust arm to execute, including any precise fault. No call, stack
+//! adjustment, heap allocation, point of reentry or pointer retained on exit.
+
+#[cfg(test)]
+mod tests;
+
+use std::{arch::naked_asm, ffi::c_void, mem, slice};
+
+use kagari_bytecode::word::{
+    Opcode,
+    read::{Dispatch, PreparedInstruction},
+};
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+
+use crate::{
+    code::PreparedFunc,
+    heap::{GcHeap, arrays::ArrayKind, storage::arm64 as layout},
+    vm::scratch::Registers,
+};
+
+/// Run from a nonempty suffix to the first instruction requiring Rust.
+///
+/// # Safety
+/// The active frame must own these initialized windows for this exact
+/// body and the suffix must end at its final record. Every managed word
+/// is live in the borrowed heap or an immutable lease. Host storage
+/// checks and single stepping must be inactive. With cancellation enabled,
+/// the dispatch table hands all backward transfers back to Rust.
+#[inline]
+pub(super) unsafe fn advance<'a>(
+    body: &'a PreparedFunc,
+    suffix: &'a [PreparedInstruction],
+    registers: &mut Registers<'_>,
+    _heap: &mut GcHeap,
+) -> &'a [PreparedInstruction] {
+    let (first, constants) = body.segment_bases();
+    // SAFETY: instruction verification proves the lanes (including staged
+    // destinations), fallthroughs and constant indices. The linker has
+    // converted targets to ordinals in this same immutable record array.
+    // No observer, growth or collection can invalidate these bases.
+    let stopped = unsafe {
+        run(
+            first.cast(),
+            suffix.as_ptr().cast(),
+            registers.scalars.as_mut_ptr(),
+            registers.refs.as_mut_ptr().cast(),
+            constants,
+        )
+    }
+    .cast::<PreparedInstruction>();
+    // SAFETY: the only PC assignments are one verified fallthrough and
+    // first + 12 * a linked target. A backward edge can precede the input
+    // suffix. Both addresses belong to the full array leased by body.
+    let end = suffix.as_ptr_range().end;
+    unsafe { slice::from_raw_parts(stopped, end.offset_from_unsigned(stopped)) }
+}
+
+// Derive each actual key, including the four register operations. No wire
+// discriminant or compiler-specific niche value is hardcoded in assembly.
+const fn key(action: Dispatch) -> u8 {
+    // SAFETY: Dispatch occupies one byte, fully used to distinguish its
+    // variants and all Word values. Every bit pattern is valid for u8.
+    unsafe { mem::transmute(action) }
+}
+
+// One declaration supplies the assembler table and its key operands.
+// A spelling change or reassignment of a Rust opcode cannot silently
+// select a different operation by its old numerical value.
+macro_rules! segment {
+    ($($word:ident => $handler:ident,)+ ; $($float:ident => $math:ident,)+) => {
+        naked_asm!(
+            include_str!("arm64/segment.s"),
+            $(concat!("kg_entry {", stringify!($word), "}, Lkg_", stringify!($handler)),)+
+            $(concat!("kg_entry {", stringify!($float), "}, Lkg_", stringify!($math)),)+
+            "kg_entry 255, Lkg_stop",
+            ".purgem kg_entry",
+            array = const layout::ARRAY,
+            fields = const layout::FIELDS,
+            readonly = const layout::READONLY,
+            tag_shift = const layout::TAG_SHIFT,
+            ref_kind = const ArrayKind::Ref as u16,
+            bool_kind = const ArrayKind::Bool as u16,
+            i32_kind = const ArrayKind::I32 as u16,
+            cancellation = const EXECUTION_CANCELLATION as u8,
+            $($word = const key(Dispatch::Word(Opcode::$word)),)+
+            $($float = const key(Dispatch::$float),)+
+        )
+    };
+}
+
+// SAFETY: the leaf follows AAPCS64, uses only volatile registers x0..x17
+// and d0..d1 and returns via the untouched link register. Every table
+// entry is a code offset fixed at assembly time. No program data can
+// supply an indirect target or replace the table.
+#[unsafe(naked)]
+unsafe extern "C" fn run(
+    first: *const u8,
+    current: *const u8,
+    scalars: *mut u64,
+    refs: *mut c_void,
+    constants: *const u8,
+) -> *const u8 {
+    segment! {
+        LoadImmI => immediate,
+        LoadConst => constant,
+        LoadConstWide => constant,
+        MoveRef => ref,
+        MoveScalar => scalar,
+        MoveToOutRef => ref,
+        MoveToOutScalar => scalar,
+        AddI32 => add,
+        SubI32 => sub,
+        EqI32 => eq,
+        LtI32 => lt,
+        Jump => jump,
+        JumpBack => back,
+        JumpIfTrue => true,
+        JumpIfFalse => false,
+        JumpLong => jump,
+        JumpBackLong => back,
+        JumpIfTrueLong => true,
+        JumpIfFalseLong => false,
+        JumpIfLtI32 => branch_lt,
+        JumpIfLtI32Imm => branch_lt_imm,
+        AddI32Imm => add_imm,
+        SubI32Imm => sub_imm,
+        GetStructFieldScalar => scalar_field,
+        GetStructFieldRef => ref_field,
+        GetEnumPayloadRef => ref_field,
+        TestEnumVariant => test,
+        ArrayGetScalar => array_scalar,
+        ArrayGetRef => array_ref,
+        ArraySetScalar => array_set_scalar,
+        ArraySetRef => array_set_ref,
+        SetStructFieldScalar => set_scalar,
+        SetStructFieldRef => set_ref,
+        JumpIfEqI32 => branch_eq,
+        ;
+        AddF64 => fadd,
+        MulF64 => fmul,
+        SubF64 => fsub,
+        DivF64 => fdiv,
+    }
+}

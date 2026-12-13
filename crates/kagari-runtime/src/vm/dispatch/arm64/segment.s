@@ -1,0 +1,328 @@
+// Leaf AAPCS64. x0 first record, x1 current, x2 scalar bank, x3 ref bank,
+// x4 constants, x5 table base, x6 stride, x7-x17 and d0-d1 temporary.
+// Keep x1 on the current record through the last fallible check.
+
+.macro kg_fetch
+    ldrb w7, [x1, #11]
+    ldrsw x8, [x5, x7, lsl #2]
+    add x8, x5, x8
+    br x8
+.endm
+
+.macro kg_next
+    add x1, x1, #12
+    kg_fetch
+.endm
+
+.macro kg_ab
+    ldrh w9, [x1, #4]
+    ldrh w10, [x1, #6]
+.endm
+
+.macro kg_abc
+    kg_ab
+    ldrh w11, [x1, #8]
+.endm
+
+    adr x5, Lkg_table
+    mov x6, #12
+    kg_fetch
+
+Lkg_stop:
+    mov x0, x1
+    ret
+
+Lkg_ref:
+    kg_ab
+    ldr x12, [x3, x10, lsl #3]
+    str x12, [x3, x9, lsl #3]
+    kg_next
+
+Lkg_scalar:
+    kg_ab
+    ldr x12, [x2, x10, lsl #3]
+    str x12, [x2, x9, lsl #3]
+    kg_next
+
+Lkg_constant:
+    ldrh w9, [x1, #4]
+    ldr w10, [x1]
+    add x12, x4, x10, lsl #4
+    ldr x12, [x12, #8]
+    str x12, [x2, x9, lsl #3]
+    kg_next
+
+Lkg_immediate:
+    ldrh w9, [x1, #4]
+    ldrsw x12, [x1]
+    str x12, [x2, x9, lsl #3]
+    kg_next
+
+.macro kg_int op, immediate
+    kg_ab
+.if \immediate
+    ldrsb w11, [x1, #8]
+.else
+    ldrh w11, [x1, #8]
+    ldr x11, [x2, x11, lsl #3]
+.endif
+    ldr x10, [x2, x10, lsl #3]
+    \op w12, w10, w11
+    b.vs Lkg_stop
+    sxtw x12, w12
+    str x12, [x2, x9, lsl #3]
+    kg_next
+.endm
+
+Lkg_add:
+    kg_int adds, 0
+Lkg_add_imm:
+    kg_int adds, 1
+Lkg_sub:
+    kg_int subs, 0
+Lkg_sub_imm:
+    kg_int subs, 1
+
+.macro kg_compare cond
+    kg_abc
+    ldr x10, [x2, x10, lsl #3]
+    ldr x11, [x2, x11, lsl #3]
+    cmp w10, w11
+    cset x12, \cond
+    str x12, [x2, x9, lsl #3]
+    kg_next
+.endm
+
+Lkg_lt:
+    kg_compare lt
+Lkg_eq:
+    kg_compare eq
+
+.macro kg_double op
+    kg_abc
+    ldr d0, [x2, x10, lsl #3]
+    ldr d1, [x2, x11, lsl #3]
+    \op d0, d0, d1
+    str d0, [x2, x9, lsl #3]
+    kg_next
+.endm
+
+Lkg_fadd:
+    kg_double fadd
+Lkg_fmul:
+    kg_double fmul
+Lkg_fsub:
+    kg_double fsub
+Lkg_fdiv:
+    kg_double fdiv
+
+// Branch to the taken path. A conditional select would serialize the
+// next fetch behind the data load and comparison even for a fallthrough.
+Lkg_back:
+.if {cancellation}
+    b Lkg_stop
+.endif
+Lkg_jump:
+    ldr w12, [x1]
+    umaddl x1, w12, w6, x0
+    kg_fetch
+
+Lkg_true:
+    ldrh w9, [x1, #4]
+    ldr x9, [x2, x9, lsl #3]
+    cbnz x9, Lkg_jump
+    kg_next
+
+Lkg_false:
+    ldrh w9, [x1, #4]
+    ldr x9, [x2, x9, lsl #3]
+    cbz x9, Lkg_jump
+    kg_next
+
+.macro kg_branch cond, immediate
+    ldrh w9, [x1, #4]
+.if \immediate
+    ldrsb w10, [x1, #6]
+.else
+    ldrh w10, [x1, #6]
+    ldr x10, [x2, x10, lsl #3]
+.endif
+    ldrb w11, [x1, #8]
+    ldr x9, [x2, x9, lsl #3]
+    cmp w9, w10
+    cset w13, \cond
+    cmp w13, w11
+    b.ne Lkg_jump
+    kg_next
+.endm
+
+Lkg_branch_lt:
+    kg_branch lt, 0
+Lkg_branch_lt_imm:
+    kg_branch lt, 1
+Lkg_branch_eq:
+    kg_branch eq, 0
+
+// Recover the live receiver in x12. Never project a tagged immediate
+// as a pointer. w13 kind, w14 tag, w15 auxiliary word.
+.macro kg_header
+    kg_ab
+    ldr x12, [x3, x9, lsl #3]
+    cbz x12, Lkg_stop
+    tbnz x12, #0, Lkg_stop
+    ldrb w13, [x12, #1]
+    ldrh w14, [x12, #2]
+    ldr w15, [x12, #4]
+.endm
+
+.macro kg_array
+    kg_header
+    cmp w13, #{array}
+    b.ne Lkg_stop
+    ldr x10, [x2, x10, lsl #3]
+    cmp x10, x15
+    b.hs Lkg_stop
+    add x12, x12, #8
+    ldrh w11, [x1, #8]
+.endm
+
+Lkg_array_ref:
+    kg_array
+    cmp w14, #{ref_kind}
+    b.ne Lkg_stop
+    ldr x13, [x12, x10, lsl #3]
+    cbz x13, Lkg_stop
+    str x13, [x3, x11, lsl #3]
+    kg_next
+
+Lkg_array_scalar:
+    kg_array
+    cmp w14, #{bool_kind}
+    b.ne 2f
+    ldrb w13, [x12, x10]
+    b 3f
+2:  cmp w14, #{i32_kind}
+    b.ne Lkg_stop
+    ldrsw x13, [x12, x10, lsl #2]
+3:  str x13, [x2, x11, lsl #3]
+    kg_next
+
+Lkg_array_set_scalar:
+    kg_array
+    ldr x13, [x2, x11, lsl #3]
+    cmp w14, #{bool_kind}
+    b.ne 2f
+    cmp x13, #1
+    b.hi Lkg_stop
+    strb w13, [x12, x10]
+    b 3f
+2:  cmp w14, #{i32_kind}
+    b.ne Lkg_stop
+    cmp x13, w13, sxtw
+    b.ne Lkg_stop
+    str w13, [x12, x10, lsl #2]
+3:  kg_next
+
+Lkg_array_set_ref:
+    kg_array
+    cmp w14, #{ref_kind}
+    b.ne Lkg_stop
+    ldr x13, [x3, x11, lsl #3]
+    cbz x13, Lkg_stop
+    str x13, [x12, x10, lsl #3]
+    kg_next
+
+// Only packed fields. Wide tails and other shapes always return.
+// A and B are receiver and source/destination. The linked extension
+// contains an expected tag and a bank-local index.
+.macro kg_field scalar, write
+    kg_header
+    ldrh w16, [x1, #2]
+    ldrh w17, [x1]
+    cmp w16, w14
+    b.ne Lkg_stop
+    cmp w13, #{fields}
+    b.ne Lkg_stop
+.if \write
+    ldrb w13, [x12]
+    tst w13, #{readonly}
+    b.ne Lkg_stop
+.endif
+.if \scalar
+    cmp w17, w15, lsr #16
+    b.hs Lkg_stop
+    and w15, w15, #0xffff
+    add x12, x12, x15, lsl #3
+.else
+    and w15, w15, #0xffff
+    cmp w17, w15
+    b.hs Lkg_stop
+.endif
+    add x12, x12, #8
+.endm
+
+Lkg_ref_field:
+    kg_field 0, 0
+    ldr x13, [x12, x17, lsl #3]
+    str x13, [x3, x10, lsl #3]
+    kg_next
+
+Lkg_scalar_field:
+    kg_field 1, 0
+    ldr x13, [x12, x17, lsl #3]
+    str x13, [x2, x10, lsl #3]
+    kg_next
+
+Lkg_set_scalar:
+    kg_field 1, 1
+    ldr x13, [x2, x10, lsl #3]
+    str x13, [x12, x17, lsl #3]
+    kg_next
+
+Lkg_set_ref:
+    kg_field 0, 1
+    ldr x13, [x3, x10, lsl #3]
+    str x13, [x12, x17, lsl #3]
+    kg_next
+
+Lkg_test:
+    kg_ab
+    ldr x12, [x3, x9, lsl #3]
+    cbz x12, Lkg_stop
+    tbnz x12, #0, 2f
+    ldrh w13, [x12, #2]
+    b 3f
+2:  ubfx x13, x12, #{tag_shift}, #16
+3:  ldrh w14, [x1, #2]
+    ldrh w15, [x1]
+    cmp w13, w14
+    b.hi Lkg_stop
+    cmp w13, w15
+    cset x13, eq
+    str x13, [x2, x10, lsl #3]
+    kg_next
+
+.purgem kg_field
+.purgem kg_array
+.purgem kg_header
+.purgem kg_branch
+.purgem kg_double
+.purgem kg_compare
+.purgem kg_int
+.purgem kg_abc
+.purgem kg_ab
+.purgem kg_next
+.purgem kg_fetch
+
+// A private relative table. Unhandled keys return without committing.
+// The assembler rejects a key out of order or a duplicate entry.
+.set Lkg_next_key, 0
+.macro kg_entry key, target
+    .rept (\key - Lkg_next_key)
+        .long Lkg_stop - Lkg_table
+    .endr
+    .long \target - Lkg_table
+    .set Lkg_next_key, \key + 1
+.endm
+
+Lkg_table:

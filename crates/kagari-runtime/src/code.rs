@@ -95,6 +95,7 @@ type FunctionSlots = HashMap<ConcreteFunctionIdentity, FunctionRef>;
 type Constants = Arc<[LinkedConstant]>;
 
 #[derive(Debug)]
+#[repr(C, u8)]
 enum LinkedConstant {
     Scalar(u64),
     String(Literal),
@@ -1250,6 +1251,18 @@ impl PreparedFunc {
     /// Operand of a prepared scalar Host field instruction, not a wire descriptor.
     pub(super) fn host_field(&self, index: u32) -> &BoundHostField {
         self.host_fields.get(index)
+    }
+
+    /// Borrow the first record and the selected module's constant storage.
+    /// A verified scalar load addresses the u64 at byte 8 of a 16-byte
+    /// tagged entry. Neither pointer may outlive the current body loan.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+    pub(super) fn segment_bases(&self) -> (*const PreparedInstruction, *const u8) {
+        const _: () = assert!(size_of::<LinkedConstant>() == 16);
+        (
+            self.suffix(ExecPc(0)).as_ptr(),
+            self.constants.as_ptr().cast(),
+        )
     }
 
     /// Scalar bits in the function's owning module's constant table.

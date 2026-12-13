@@ -103,6 +103,12 @@ Read in **data-flow order**, not alphabetical directory order.
    - Trace `LoadImmI` and `AddI32`. The local lane indexes the scalar slice.
      A floating multiply can instead arrive as `Dispatch::MulF64`, with
      its original `NumericBinary` visible to observers.
+   - On macOS ARM64, [advance](../../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
+     can finish several of those instructions in one visit. It borrows
+     the same registers and instruction array. For example an overflowing
+     add leaves its destination untouched. Rust sees the original add,
+     publishes the failing PC and handles the fault. See the
+     [eligibility and exit rules](runtime/scalar-execution.md#arm64-instruction-segments-on-macos).
    - Follow `ForLoopI32` through the checked update and the cancellation
      check on a taken edge. No automatic GC poll occurs on this edge.
    - Follow `CallDirect` and `ReturnScalar` through the overlapping
