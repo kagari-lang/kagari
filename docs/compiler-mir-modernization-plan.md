@@ -3,6 +3,7 @@
 **Status: CM00–CM05 implemented; CM06 measured, performance acceptance open.**
 See the [integrated evaluation](#integrated-evaluation), [latest 14-case VM/Lua comparison](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
 and [post-CM06 interpreter study](#post-cm06-hotspot-interpreter-research).
+[ARM64 research leads](#arm64-interpreter-research-leads) are proposals, not an activated migration.
 The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation. `CM00` is preparation for the six implementation phases, not a
 separate work queue. Phase IDs here refer to compiler modernization, not the
 historical VM package migration. Keep the [interpreter plan](interpreter-performance-plan.md)
@@ -1035,3 +1036,128 @@ only). Fixture and Rust formatting, structure, workspace Clippy and diff checks
 passed. CI owns the workspace and platform matrices. The remaining performance
 question is common scalar-bank addressing and loop layout, particularly the
 Mandelbrot slowdown; PMU causes remain unverified. No new phase activated.
+
+### ARM64 interpreter research leads
+
+**Review against `04b79c20e`.** Investigate how much work survives from source
+through MIR, verified bytecode and linked records into the Release interpreter.
+These are competing explanations, not permission to skip checks, change the
+language, or start a second engine. The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up)
+still owns activation. JIT/AOT bridge costs cannot explain interpreter timings.
+
+**Measured on Windows, not on the Mac:** the [full comparison](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
+scored 0.7808× Lua. Json, Towers, List, Mandelbrot and NBody are the largest
+relative gaps. **Sensitivity calculation, not a forecast:** bringing just these
+five to parity gives `0.7808 / (0.347 × 0.493 × 0.615 × 0.615 × 0.635)^(1/14)`
+≈ **0.981×** with the other nine unchanged. Use them to isolate mechanisms,
+not as a substitute for the suite. Watch for regressions even in Storage,
+Richards and Havlak, where the Windows interpreter already leads.
+
+#### First attribution experiments
+
+1. **Json: separate allocation from result lifetime.** The [AWFY parser](../benchmarks/suites/awfy/macro/json.kgr#L62-L94)
+   advances by one ASCII substring. This is not [Std JSON stringify](runtime-architecture-review.md#13-string-and-bulk-byte-operations-after-sc06).
+   [Slice](../crates/kagari-runtime/src/native/bundled/string.rs#L191-L204) →
+   [copy](../crates/kagari-runtime/src/native/bundled/string/text.rs#L21-L30) →
+   [build_string](../crates/kagari-runtime/src/vm/native.rs#L799-L833) uses an
+   [individual block](../crates/kagari-runtime/src/heap/storage.rs#L595-L603) and
+   [registers a root before committing bytes](../crates/kagari-runtime/src/heap.rs#L379-L400).
+   [Lease creation and deferred release](../crates/kagari-runtime/src/heap/roots.rs#L22-L123)
+   are real, but [not every Native reference result creates a lease](../crates/kagari-runtime/src/vm/native.rs#L645-L715).
+   Count sites, output lengths, leases, allocation bytes and GC time separately
+   from equality, ordering and `len`. Do not assume a fixed lock count or that
+   a Rust allocation is an OS call.
+
+   Compare individual vs [eligible page storage](../crates/kagari-runtime/src/heap/strings.rs#L15-L56)
+   and durable vs call-local roots independently, then together. Page completion
+   charges bytes; simply rooting afterward changes failure behavior. Reserve
+   before commit and keep the result live through [outgoing cleanup and publication](../crates/kagari-runtime/src/vm/native.rs#L560-L594),
+   including any allocating conversion. Test quota edges, failed registration,
+   GC, reentry and traps; escaping values still need durable roots. Separately
+   measure [formatting, equality and concat staging](../crates/kagari-runtime/src/vm/strings.rs#L35-L115)
+   before changing validation order or removing the temporary parts array.
+
+2. **Towers vs List: allocation and projection are different costs.** On 64-bit
+   targets [eligibility is enum-wide](../crates/kagari-runtime/src/code/aggregate.rs#L120-L143).
+   A reference variant sends even empty variants through [tail construction](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L220-L244).
+   Fully fieldless enums already qualify. [Towers](../benchmarks/suites/awfy/micro/towers.kgr#L16-L90)
+   spells two `Some` and one `None` per successful move: `600 × 8191 × 3 =
+   14,743,800` source constructions excluding setup, **not measured allocations**.
+   [List](../benchmarks/suites/awfy/micro/list.kgr#L31-L65) repeatedly traverses
+   existing wrappers. Count constructors by variant, tag tests, payload reads,
+   outgoing root clears, allocated bytes and GC separately. Compare empty-variant
+   immediates alone, then a one-reference representation, against current boxing.
+
+   This refines [reference niche research](enum-layout-design.md#boundaries-and-retirement-gate),
+   not the scalar return ABI. `None = NULL` conflicts with [vacant slots](../crates/kagari-runtime/src/heap/storage/arrays.rs#L170-L185);
+   an odd sentinel can collide with [managed immediates](../crates/kagari-runtime/src/heap/storage.rs#L167-L214).
+   `Some(ptr)` cannot read its variant from the payload object's layout tag.
+   Require disjoint encodings for `None`, `Some(None)` and holes, or fall back
+   to boxing. Check GC tracing, identity, Host retention, Native/DTO/reflection,
+   source-free loading, suspended frames and reload before adopting any layout.
+
+3. **Mandelbrot and NBody: distinguish arithmetic selection from calls.**
+   [Observed counts](#integrated-evaluation) include 74.507M `NumericBinary`
+   in Mandelbrot. [NBody](#field-dispatch-follow-up) has 84,250,231 such events,
+   73,000,159 field operations and 9,250,037 `CallNative`. For the [full sizes](../benchmarks/suites/awfy/cases.csv#L1-L11),
+   [five bodies](../benchmarks/suites/awfy/micro/nbody.kgr#L92-L148) predict
+   `6 + 15 + 6` length tests and ten pairwise square roots per step. Including
+   initialization and [one energy pass](../benchmarks/suites/awfy/micro/nbody.kgr#L151-L202)
+   gives `250000 × 37 + 6 + 21 + 10 = 9,250,037`. Use this as a counter check,
+   not a measured per-target split or fraction of time.
+
+   [Linked keys](../crates/kagari-runtime/src/code/numeric.rs#L26-L102) already
+   cover `u64` add and `f64` add/multiply/subtract/divide/greater-than. `u64`
+   less-than via `NumericBinary` uses the indexed fallback. Count by operation
+   and inspect generated code before comparing linked keys, top-level handlers
+   and compare/branch selection. Preserve NaN and checked arithmetic. Isolate
+   exact non-reentrant `len`/`sqrt` leaves from loop hoisting: `bodies` is a
+   `val` here, not proof that every receiver expression is invariant. Prove
+   binding stability, evaluation order and zero-trip behavior. The [previous
+   length adapter and forced enum-tag inlining](#field-dispatch-follow-up)
+   lost on broader controls; do not repeat them as new models.
+
+#### Which checks can actually move?
+
+For each hot check record **producer → proved fact → consumer → invalidation →
+remaining dynamic check**, then identify its surviving machine instructions.
+A Rust `Result`, a match arm or a bounds expression is not a branch count.
+Use one semantic implementation with checked ingress and narrowly proved
+internal operands, not a parallel unchecked heap API. Extend the [earlier audit](runtime-architecture-review.md#53-repeated-validation-map-producer--consumer)
+under [IE04's transition rules](#ie04-execution-boundary-and-decision):
+
+| Source observation | Discriminating experiment and limit |
+| --- | --- |
+| [Field transfer](../crates/kagari-runtime/src/vm/aggregate.rs#L318-L376), [tuple validation](../crates/kagari-runtime/src/vm/aggregate.rs#L548-L581) and [tail projection](../crates/kagari-runtime/src/heap/storage.rs#L430-L547) | Compare one typed projection with generic shape recovery. A bank index is not a byte offset until mixed tails, alignment and mutability are proved. Keep live variant tests and [Guard state and cleanup](../crates/kagari-runtime/src/vm/native/guard.rs#L89-L128). |
+| [Array initialization](../crates/kagari-runtime/src/heap/arrays.rs#L122-L150) and [integer domains](../crates/kagari-exec/src/numeric_exec/payload/integer.rs#L26-L77) | Separate list-initializer scans from repeat initialization and steady-state stores. Prove canonical bits at **all** producers, including Native ingress and resume. A `u64` round trip is already an identity. Keep bounds, Buffer holes, division, overflow, conversion and shift faults. Compare against IE05-A, not pre-IE05 wrappers. |
+| [Admission and zero fill](../crates/kagari-runtime/src/vm/scratch.rs#L115-L181) | Compare initialized high-water storage with logical frame ends. Capacities can change during [growth, even on failure](../crates/kagari-runtime/src/vm/scratch.rs#L196-L290). Require an invalidation owner across growth, guard reservations, limits and reentry. Definite assignment does not initialize a Rust `Vec` or make dead references safe to scan. |
+| [Record and switch lookup](../crates/kagari-runtime/src/code/control.rs#L165-L176), [effect entry](../crates/kagari-runtime/src/vm/dispatch.rs#L494-L528) | Measure PC/bank checks, constant loads and effect transitions separately. Compare direct switch-site indexing (not selector elimination) and fetching the epoch only at [struct construction](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L220-L244). Preserve original fault PC and selected lease. |
+| [Callable proof reuse](../crates/kagari-runtime/src/heap/callables.rs#L56-L88) and [interface dispatch](../crates/kagari-runtime/src/vm/interfaces.rs#L111-L169) | Count active generated hits, named calls, retained misses and signature comparisons independently. Generated closures already reuse an image/site proof. A verified signature does not select the current target or establish lineage, live captures or receiver retention. |
+| [Host storage](../crates/kagari-runtime/src/vm/host.rs#L325-L369) | Compare Host absent (already short-circuited) and installed. Prove negative containment for direct Host and transparent tuples per concrete store; do not substitute it for parking, revocation, generation or loan checks. Revisit if a wrapper becomes transparent. |
+
+Only pursue secondary costs where counters show exposure. Separate argument
+placement from frame admission and small-callee inlining (reload and depth
+remain observable). [HashRow replacement](../library/std/std/collections/hash.kgr#L145-L162)
+reconstructs a row even on hit; measure it in collection workloads, not as an
+explanation of AWFY's own helpers. Profile [page marking](../crates/kagari-runtime/src/heap/page.rs#L65-L85)
+before assuming a hardware divide dominates. Compare field packing, page
+waste and weak-table traffic against live bytes and actual GC share.
+
+#### Proposed exploration order
+
+- **IE06–IE08:** establish a fresh Mac ARM64 VM/Lua baseline. Count separately
+  from timing; observers can change dispatch. Derive the minimum semantic work
+  for a representative iteration, then reconcile MIR, bytecode, linked records,
+  Rust and Release assembly, including callees, spills and dependency chains.
+- **IE09–IE11:** use versioned primary sources to compare mechanisms (e.g.
+  Pulley/Wasmi register access, ART nterp, LuaJIT ARM64 and BEAM loading)
+  against IE02–IE04. Prototype materially different models independently;
+  separate representation and boundary changes from dispatch. Keep language
+  changes experimental and report which guarantees they trade away.
+- **IE12–IE13:** combine only surviving mechanisms; remeasure interactions.
+  Run paired, alternating Release measurements serially with identical inputs
+  and oracles, fixed KBC for runtime experiments and explicit KBC differences
+  for compiler experiments. Report preparation, memory, code size and full
+  14-case results separately. Prefer the simpler model for indistinguishable
+  results. Stop when remaining costs and rejected alternatives are explained,
+  not at the first win, parity, a time limit or a preset experiment count.
