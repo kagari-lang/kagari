@@ -1156,12 +1156,12 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | Phase | Evidence or decision required | State |
 | --- | --- | --- |
 | IE06 | Freeze M1 Max worker, KBC identities and full live Lua control. Check measurement tools. | Frozen, 0.6160× |
-| IE07 | Compare necessary work with optimized MIR, emitted, linked and executed operations. | Compiler probes |
-| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Attribution in progress |
+| IE07 | Compare necessary work with optimized MIR, emitted, linked and executed operations. | Promotion, guarded hoisting and input reuse retained |
+| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Measured, revisit changed paths |
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
-| IE10 | Compare execution, register, call and numerical models with layout controls. | Screening |
-| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native results, array length and empty variants measured |
-| IE12 | Combine survivors, check interference and remove superseded paths. | Open |
+| IE10 | Compare execution, register, call and numerical models with layout controls. | Borrowed banks, sequential cursor and numeric keys retained |
+| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native, managed and heap changes measured |
+| IE12 | Combine survivors, check interference and remove superseded paths. | Integrated fields, testing transfer costs |
 | IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
 
 #### Experiment protocol
@@ -2018,3 +2018,134 @@ slice failure case with zero quota and exact Native site. No new unsafe
 operation, import exception or re-export. Structure, formatting, workspace
 Clippy, diff and links passed. No carried build errors. CI retains the full
 matrix. Next compare linked control transfers at matched positions.
+
+#### IE12 control transfers and single-byte selection
+
+Use the [static text worker](performance-baseline.md#ie11-immutable-utf-8-leaves-on-m1-max)
+and products from `48f874452`. Dev all 14, one grouped process per variant
+in each direction, one warmup and three calibrated 50 ms samples, median
+of process medians. Compare elapsed time to the live control. Do not
+multiply results across experiments.
+
+Repeat the [linked transfer tests](#ie10-other-transfer-and-layout-comparisons)
+with the first indirect jump at byte 60 of a 64-byte region. Use an inert
+prefix of 11, 12, 8 or 2 nops once on entry. This controls one address,
+leaving other changes including table width. ABCDEEDCBA.
+
+| Selector | Loop B | GM | Sieve | List | Permute |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Test, conditional, payload | 16096 | +3.46% | +4.62% | −12.48% | +3.10% |
+| Add, exit, back edge via extension | 15996 | +4.79% | −19.51% | +9.76% | +10.95% |
+| Same with two extra primary keys | 16140 | +7.50% | −25.89% | +12.09% | +20.79% |
+| Both using primary keys | 16464 | +4.90% | −27.17% | −6.18% | +21.11% |
+
+The extra keys remove the extension test on ordinary adds but introduce
+a different dispatch on **every** ordinary word. At 0x100604098–40ac
+and 40c8–40cc, ldrb, sub, cmp, csel, cmp, b.le, cmp, b.gt precede
+the ordinary table. The control has just ldrb, cmp, b.hi through
+0x10060404c. Static sp references rise from 179 to 234. Even the first
+two probes move a suffix update before dispatch, at 4078 and 4080.
+Reject these encodings. A back edge could still be part of the verified
+loop operation. That would also require origins, verification, native
+lowering and a new wire shape for a register step.
+
+**Cursor controls.** ABCDEFGGFEDCBA. A slice iterator comparing two
+pointers at end +7.19%, lazy ordinal recovery in the original loop
++8.28%. A diagnostic assuming verified nonempty fallthrough and using
+the current address distance from the same leased slice for the ordinal
++6.05%. The last grows to 275 static sp references and 16,164 B. Reject
+this extra proof. Flatten selection again, operating directly on the
+selected key and only recovering the word where required. Move the
+non-executable prefix to the end, or number all in-loop operations first,
+or combine the latter with the iterator. +1.81%, +3.14%, +2.22%.
+The first two reduce ldrb through br from 15 to 11 instructions at
+0x100604050–4078 and the second reduces the range comparison from
+109 to 60. Both grow to 224 static sp references and cost Permute
+11.37–11.88%. No reliable overall benefit from another enum mapping.
+No production padding, unsafe cursor or secondary engine.
+
+#### IE11 object allocation and field shape
+
+Same dev method as [IE12 control transfers](#ie12-control-transfers-and-single-byte-selection).
+An ordinary MakeEnum already has a linked tag and two counts. For a single
+reference payload it still passes two slices to GcHeap::alloc at 0x10068b6f4.
+The unlimited actor's poll skips layout computation. Allocation then checks
+both counts for u32, creates a 144 B frame and computes candidates for
+single and mixed tails at b73c–b794 before calling reserve_object_storage.
+The reference-only route even calls memcpy at b810 for one word. The
+collector does little work in Towers. In the earlier full counter, 603
+collections took about 1 ms total for 9.85M allocations. Target construction.
+
+- Dev ABCDEFGGFEDCBA. Add the entire computed ObjectLayout to constructor
+  sites and use it at ordinary allocation and generation-zero struct sites.
+  +0.07%. It still passes dynamic lengths, dispatches copy operations and
+  needs the page class. Do not enlarge the site table.
+- Instead use the known one-edge shape for an ordinary wrapper. Keep
+  polling, storage rejection, heap ownership, active variant, tracing and
+  clearing. The 64 B frame at 0x1006d3478 requests the 16 B layout directly
+  at 34a0 and stores the edge at 34e8. −1.05% overall, −7.65% Towers,
+  −5.14% Richards. Outlining page acquisition alone −0.32%. Both +6.48%,
+  including +15.26% Mandelbrot. Only the first three alternatives retain
+  the 15,584 B loop and 0x10060407c indirect branch. The combined loop
+  has different stack positions, 15,592 B and branch at 4100.
+- Dispatch construction directly in the main loop +7.62%. Allowing
+  non-Host reference writes directly in the field and array paths +5.89%,
+  despite −7.33% Towers. Separately +6.06% and +6.86% on the next screen
+  (ABCDEFGHHGFEDCBA). Keep shared Host policy in the effect.
+- On that screen the early shape choice saved 1.30%. Choosing inside the
+  general heap allocator saved 0.46%, forcing its tail initializer inline
+  0.37%, selecting after preparing slices 0.26%, selecting in construct_tail
+  0.65%. Towers respectively −6.66%, −0.44%, +0.50%, −0.59%, −1.11%.
+  The cost includes reaching the general constructor and forming its inputs.
+
+**Header.** [OCaml 5.3.0 block header](https://github.com/ocaml/ocaml/blob/5.3.0/runtime/caml/mlvalues.h#L143-L190)
+packs size, color and tag in a word. Its [major collector](https://github.com/ocaml/ocaml/blob/5.3.0/runtime/major_gc.c#L793-L821)
+uses the scannable range and tests individual values. Kagari scalars can
+look like addresses. Preserve precise edges by packing **two lengths** into
+the existing auxiliary u32. Keep full counts for wide objects and the
+mutable capture shape of a Future. There is no new tag on managed words.
+
+Dev ABCDEFFEDCBA. Replacing the two ordinary homogeneous kinds and the
+small mixed layout by this one kind costs 1.59% on the general access
+path. Adding a checked field projection, with tag, kind, bounds and write
+eligibility, saves 3.06%. The latter includes a Richards outlier (45.76 /
+58.93 ms). Combining with single-edge allocation saves 5.03%, including
+11.47% List and 9.42% Towers. This probe used raw addresses on a 64-bit
+host. Repeat with typed slice loans bounded by exclusive heap access.
+Against the same live control the raw combination saved 5.35%, slices
+alone 3.19% and slices with one-edge allocation 4.22%. Extending the last
+to reference field stores cost 2.47%, also doing array stores cost 1.30%.
+Keep these writes out of the ordinary projection.
+
+**Convergence.** Dev ABCDEFFEDCBA. The same slice model with ordinary
+inlining −4.25%, keeping the old three physical shapes behind a unified
+view −2.19%, read-only slices and the existing scalar setter −4.41%.
+Repeat, selecting inline, single-edge or general construction at link.
+With shared slices −4.60%, moving the poll before selection for both
+allocating cases −4.69%. With writable scalar slices −4.08% and −4.21%.
+Prefer read-only loans. Keep the same setter as the general projection.
+Encode the three alternatives directly in AggregateSite so a compact
+constructor carries just its tag and any payload presence bit. Unify
+publication and remove the forwarding layer around construct_tail.
+Dev ABCDDCBA, previous shared control −4.91%, deriving slices by calling
+both general projections −3.46%, directly lending both initialized arrays
+after the kind and tag test −5.74%. Keep the last with a single layout
+calculation for both extended and compact prefixes.
+
+The [integrated measurements](performance-baseline.md#ie12-aggregate-layout-on-m1-max)
+use the same quota contract and actual allocation sizes. A mixed object's
+charge can shrink if it crosses a class boundary. A wide homogeneous
+object now uses the extended header. The call and wire contracts are
+unchanged. The layout proof lives in storage. Only that owner builds
+slices from raw parts. No loan survives a write or collection. An enum
+reference is still traced, including an immediate child. Every writer
+retains its mutability and Host checks.
+
+25 cancellation-enabled Runtime tests passed including exact 512 B
+placement, an oversize reference bank and mixed scalar tail, iterative
+tracing, interface sealing, Future capture clearing, faults and reload.
+The Host fixture now rejects a single-edge enum containing a tuple with
+a Host proxy, at MakeEnum after the completed write. The fixture format
+check, structure, Rust formatting, workspace all-target Clippy, links and
+diff passed. No carried build error. Full workspace and platform tests
+remain in CI. Next investigate mixed-bank argument groups at direct calls.

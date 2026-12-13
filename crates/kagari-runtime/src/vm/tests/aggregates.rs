@@ -85,6 +85,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
             if matches!(
                 body.aggregate_site(site),
                 AggregateSite::Construct { counts: [0, 0], .. }
+                    | AggregateSite::InlineEnum { payload: false, .. }
             ) {
                 // Packet::Empty ignores all inputs. Model an extra staged
                 // reference with no owner outside the outgoing window.

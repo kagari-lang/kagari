@@ -112,9 +112,10 @@ Read in **data-flow order**, not alphabetical directory order.
 
 ### Stage 2: Object Memory Layout & Garbage Collector
 
-4. **[`heap/storage.rs`](../../crates/kagari-runtime/src/heap/storage.rs#L72-L146)**
-   - Read `ObjKind`, `ObjHeader` (8 bytes: `gc_color`, `kind`, `layout_tag`,
-     `aux`), `TailHeader` (4 bytes for mixed ref+scalar objects), and `GcPtr`.
+4. **[`heap/storage.rs`](../../crates/kagari-runtime/src/heap/storage.rs)**
+   - Read `ObjKind`, `ObjHeader` (8 bytes including `gc_color`, `kind`,
+     `layout_tag` and `aux`), `FieldCounts`, `TailHeader` (second length
+     for wide tails and Futures), and `GcPtr`.
 5. **[`heap/page.rs`](../../crates/kagari-runtime/src/heap/page.rs#L12-L87)**
    - Read `SLOT_SIZES` (`[16, 32, 48, 64, 128, 256, 512]`), `PageHeader`
      (`occupied` and `marked` bitmaps), `Page::allocate`
@@ -222,7 +223,8 @@ scalar locals and two outgoing scalar slots. Construction goes through
 [`execute_effect`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
 and [`construct_tail`](../../crates/kagari-runtime/src/vm/aggregate.rs).
 The VM polls allocation pressure with the existing references rooted.
-Point has an 8-byte header and two 8-byte scalar fields. On the ordinary
+Point has an 8-byte header and two 8-byte scalar fields. Its packed
+counts are `0x0002_0000`, with zero references in the low half. On the ordinary
 page path, the 24-byte layout fits a 32-byte slot. Publication puts the
 pointer into r0 before retiring the outgoing references. Scalar staging
 bits may remain. Verification requires fresh writes before reuse.

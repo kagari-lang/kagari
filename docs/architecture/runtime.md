@@ -208,6 +208,18 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
+An ordinary aggregate with at most 65,535 entries in each bank has
+one 8-byte header. `FieldCounts` packs the reference count low and
+the scalar count high in `aux`. References precede the aligned scalar
+tail. For example, one child and two integers occupy 32 bytes on a
+64-bit host. The marker follows just the child. The interpreter borrows
+both slices after checking the live kind and tag. It bounds each access
+in its own bank. Scalar writes still use the checked heap setter and
+reference writes retain Host storage checks. Wider objects and Futures
+use two full u32 lengths and the general projection. A Future can clear
+its captures without changing its allocation. Heap limits count the
+resulting page stride or individual allocation size.
+
 On 64-bit targets [linking](../../crates/kagari-runtime/src/code/aggregate.rs)
 always permits an immediate for a verified empty variant. A scalar payload
 also fits when every variant is empty or carries one Unit, bool or integer
@@ -215,7 +227,12 @@ field up to 32 bits. For example, neither `Some(-1_i32)` nor `None` needs a
 wrapper, allocation poll or GC charge. In `Option<String>` only `Some` needs
 a box with a traced edge. In `Some(None)` the outer box holds the inner
 immediate in its reference tail. Null never means `None`.
-A presence bit distinguishes no field
+The linker selects a one-edge allocation for an enum with a single
+reference and no scalars. This uses the ordinary object representation.
+The VM polls before reading the staged edge, checks storage eligibility
+and publishes before clearing the outgoing window.
+
+In an immediate, a presence bit distinguishes no field
 from zero, a 16-bit ordinal selects the variant, and a signed 33-bit field
 preserves both negative i32 and high u32 values. No pointer is integerized for
 transport. Inline values have no object identity, including for Native identity

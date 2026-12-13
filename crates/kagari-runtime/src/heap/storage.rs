@@ -12,7 +12,7 @@ use crate::{
     host::HostHandle,
 };
 
-use super::{GcError, GcSlot, InterfaceReceiver, arrays::ArrayKind};
+use super::{GcError, GcHeap, GcSlot, InterfaceReceiver, arrays::ArrayKind};
 
 pub(super) mod arrays;
 pub(crate) mod native;
@@ -73,9 +73,8 @@ impl Drop for Block {
 #[repr(u8)]
 #[derive(Clone, Copy)]
 enum ObjKind {
-    Scalar,
+    Fields,
     Array,
-    Refs,
     WithTailHeader,
     Future,
     String,
@@ -97,19 +96,17 @@ struct ObjHeader {
 impl ObjHeader {
     fn ref_shape(&self) -> (usize, usize) {
         match self.kind {
-            ObjKind::Scalar
-            | ObjKind::String
-            | ObjKind::HostHandle
-            | ObjKind::Native
-            | ObjKind::RetiredNative => (0, 0),
+            ObjKind::String | ObjKind::HostHandle | ObjKind::Native | ObjKind::RetiredNative => {
+                (0, 0)
+            }
             ObjKind::Array if self.layout_tag == ArrayKind::Ref as u16 => {
-                (SINGLE_REFS, self.aux as usize)
+                (DIRECT_REFS, self.aux as usize)
             }
             ObjKind::Array => (0, 0),
-            ObjKind::Refs => (SINGLE_REFS, self.aux as usize),
-            ObjKind::Interface if self.layout_tag != INTERFACE_SCALAR => (SINGLE_REFS, 1),
+            ObjKind::Fields => (DIRECT_REFS, FieldCounts(self.aux).refs()),
+            ObjKind::Interface if self.layout_tag != INTERFACE_SCALAR => (DIRECT_REFS, 1),
             ObjKind::Interface => (0, 0),
-            ObjKind::WithTailHeader | ObjKind::Future => (MIXED_REFS, self.aux as usize),
+            ObjKind::WithTailHeader | ObjKind::Future => (EXTENDED_REFS, self.aux as usize),
         }
     }
 
@@ -121,7 +118,60 @@ impl ObjHeader {
     }
 }
 
-/// Additional scalar length for objects with both tails.
+/// Ordinary objects store both tail counts in the header's auxiliary word.
+/// The collector only visits the reference prefix. Wider tails use full
+/// counts, as do Futures whose captures may be cleared after allocation.
+#[derive(Clone, Copy)]
+struct FieldCounts(u32);
+
+impl FieldCounts {
+    fn pack(refs: u32, scalars: u32) -> Self {
+        debug_assert!(u16::try_from(refs).is_ok() && u16::try_from(scalars).is_ok());
+        Self(refs | (scalars << 16))
+    }
+
+    fn refs(self) -> usize {
+        self.0 as u16 as usize
+    }
+
+    fn scalars(self) -> usize {
+        (self.0 >> 16) as usize
+    }
+
+    fn scalar_offset(self) -> usize {
+        (DIRECT_REFS + self.refs() * size_of::<GcSlot>()).next_multiple_of(align_of::<u64>())
+    }
+}
+
+impl GcHeap {
+    /// Borrow the checked tails of a compact aggregate. A wider
+    /// allocation or failed tag check takes the general effect path.
+    ///
+    /// # Safety
+    /// The caller must keep the object live in this heap or lease its
+    /// immutable storage throughout the loan.
+    #[inline]
+    pub(crate) unsafe fn fields(&self, parent: GcSlot, tag: u16) -> Option<(&[GcSlot], &[u64])> {
+        let ptr = parent.ptr()?;
+        // SAFETY: the rooted object has a readable header.
+        let header = unsafe { &*ptr.0.as_ptr() };
+        if !matches!(header.kind, ObjKind::Fields) || header.layout_tag != tag {
+            return None;
+        }
+        let counts = FieldCounts(header.aux);
+        // SAFETY: ObjectLayout::with_tails extended this header with the
+        // reference and scalar arrays in order, including alignment for
+        // empty arrays. The shared loan excludes collection and mutation.
+        unsafe {
+            Some((
+                slice::from_raw_parts(ptr.at(DIRECT_REFS), counts.refs()),
+                slice::from_raw_parts(ptr.at(counts.scalar_offset()), counts.scalars()),
+            ))
+        }
+    }
+}
+
+/// Second length for wide objects and Futures.
 #[repr(C)]
 struct TailHeader {
     scalar_count: u32,
@@ -138,10 +188,10 @@ struct HostProxy {
 pub(super) const HOST_PROXY_LAYOUT: Layout = Layout::new::<HostProxy>();
 
 const HEADER_SIZE: usize = size_of::<ObjHeader>();
-pub(super) const SINGLE_REFS: usize = HEADER_SIZE.next_multiple_of(align_of::<GcSlot>());
-pub(super) const SINGLE_SCALARS: usize = HEADER_SIZE.next_multiple_of(align_of::<u64>());
+const DIRECT_REFS: usize = HEADER_SIZE.next_multiple_of(align_of::<GcSlot>());
+const DIRECT_SCALARS: usize = HEADER_SIZE.next_multiple_of(align_of::<u64>());
 const TAIL_HEADER: usize = HEADER_SIZE.next_multiple_of(align_of::<TailHeader>());
-const MIXED_REFS: usize =
+const EXTENDED_REFS: usize =
     (TAIL_HEADER + size_of::<TailHeader>()).next_multiple_of(align_of::<GcSlot>());
 const _: () = assert!(HEADER_SIZE == 8);
 
@@ -245,8 +295,8 @@ impl GcPtr {
         debug_assert_eq!(layout.scalar_count as usize, scalars.len());
         let gc_color = if large { GC_LARGE } else { 0 };
         let aux = match layout.kind {
-            ObjKind::Scalar => layout.scalar_count,
-            ObjKind::Refs | ObjKind::WithTailHeader | ObjKind::Future => layout.ref_count,
+            ObjKind::Fields => FieldCounts::pack(layout.ref_count, layout.scalar_count).0,
+            ObjKind::WithTailHeader | ObjKind::Future => layout.ref_count,
             ObjKind::Array
             | ObjKind::String
             | ObjKind::Interface
@@ -371,8 +421,10 @@ impl GcPtr {
     pub(super) unsafe fn seal_interface(self, application: u32) {
         // SAFETY: caller owns the freshly allocated, unpublished object.
         let header = unsafe { &mut *self.0.as_ptr() };
-        debug_assert!(matches!(header.kind, ObjKind::Refs | ObjKind::Scalar) && header.aux == 1);
-        if matches!(header.kind, ObjKind::Scalar) {
+        debug_assert!(matches!(header.kind, ObjKind::Fields));
+        let counts = FieldCounts(header.aux);
+        debug_assert_eq!(counts.refs() + counts.scalars(), 1);
+        if counts.scalars() == 1 {
             header.layout_tag = INTERFACE_SCALAR;
         }
         header.kind = ObjKind::Interface;
@@ -389,9 +441,9 @@ impl GcPtr {
         // the same immutable tag and never visits a scalar tail as an edge.
         let receiver = unsafe {
             if header.layout_tag == INTERFACE_SCALAR {
-                InterfaceReceiver::Scalar(self.at::<u64>(SINGLE_SCALARS).read())
+                InterfaceReceiver::Scalar(self.at::<u64>(DIRECT_SCALARS).read())
             } else {
-                InterfaceReceiver::Ref(self.at::<GcSlot>(SINGLE_REFS).read())
+                InterfaceReceiver::Ref(self.at::<GcSlot>(DIRECT_REFS).read())
             }
         };
         Some((header.aux, receiver))
@@ -501,9 +553,11 @@ impl GcPtr {
         // SAFETY: caller keeps the initialized object readable.
         let header = unsafe { &*self.0.as_ptr() };
         match header.kind {
-            ObjKind::Scalar => (SINGLE_SCALARS, header.aux as usize),
-            ObjKind::Refs
-            | ObjKind::Array
+            ObjKind::Fields => {
+                let counts = FieldCounts(header.aux);
+                (counts.scalar_offset(), counts.scalars())
+            }
+            ObjKind::Array
             | ObjKind::String
             | ObjKind::Interface
             | ObjKind::HostHandle
@@ -512,7 +566,7 @@ impl GcPtr {
             ObjKind::WithTailHeader | ObjKind::Future => {
                 // SAFETY: this object kind has an initialized tail shape header.
                 let tail = unsafe { &*self.at::<TailHeader>(TAIL_HEADER) };
-                let refs_end = MIXED_REFS + header.aux as usize * size_of::<GcSlot>();
+                let refs_end = EXTENDED_REFS + header.aux as usize * size_of::<GcSlot>();
                 (
                     refs_end.next_multiple_of(align_of::<u64>()),
                     tail.scalar_count as usize,
@@ -753,33 +807,35 @@ impl ObjectLayout {
         let refs = Layout::array::<GcSlot>(refs).map_err(|_| GcError::LayoutOverflow)?;
         let scalars = Layout::array::<u64>(scalars).map_err(|_| GcError::LayoutOverflow)?;
         let header = Layout::new::<ObjHeader>();
-        let (layout, kind, refs_offset, scalars_offset) = if !future && ref_count == 0 {
-            let (layout, offset) = header
-                .extend(scalars)
-                .map_err(|_| GcError::LayoutOverflow)?;
-            debug_assert_eq!(offset, SINGLE_SCALARS);
-            (layout, ObjKind::Scalar, 0, offset)
-        } else if !future && scalar_count == 0 {
-            let (layout, offset) = header.extend(refs).map_err(|_| GcError::LayoutOverflow)?;
-            debug_assert_eq!(offset, SINGLE_REFS);
-            (layout, ObjKind::Refs, offset, 0)
+        let compact =
+            !future && u16::try_from(ref_count).is_ok() && u16::try_from(scalar_count).is_ok();
+        let (prefix, kind) = if compact {
+            (header, ObjKind::Fields)
         } else {
-            let (layout, shape) = header
+            let (prefix, shape) = header
                 .extend(Layout::new::<TailHeader>())
                 .map_err(|_| GcError::LayoutOverflow)?;
-            let (layout, refs_offset) = layout.extend(refs).map_err(|_| GcError::LayoutOverflow)?;
-            let (layout, scalars_offset) = layout
-                .extend(scalars)
-                .map_err(|_| GcError::LayoutOverflow)?;
             debug_assert_eq!(shape, TAIL_HEADER);
-            debug_assert_eq!(refs_offset, MIXED_REFS);
             let kind = if future {
                 ObjKind::Future
             } else {
                 ObjKind::WithTailHeader
             };
-            (layout, kind, refs_offset, scalars_offset)
+            (prefix, kind)
         };
+        let (layout, refs_offset) = prefix.extend(refs).map_err(|_| GcError::LayoutOverflow)?;
+        let (layout, scalars_offset) = layout
+            .extend(scalars)
+            .map_err(|_| GcError::LayoutOverflow)?;
+        if compact {
+            debug_assert_eq!(refs_offset, DIRECT_REFS);
+            debug_assert_eq!(
+                scalars_offset,
+                FieldCounts::pack(ref_count, scalar_count).scalar_offset()
+            );
+        } else {
+            debug_assert_eq!(refs_offset, EXTENDED_REFS);
+        }
         Ok(Self {
             complete: layout.pad_to_align(),
             kind,

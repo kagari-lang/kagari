@@ -420,6 +420,52 @@ difference equals 12 charged bytes per avoided block. No new execution
 records, per-actor cache or product preparation. Static storage for the
 129 leaves is 1,548 B on this host. File growth includes linker padding.
 
+## IE12 aggregate layout on M1 Max
+
+[IE06 method](#ie06-arm64-interpreter-baseline-2026-12-14), same
+`48f874452` KBC and [immutable text control](#ie11-immutable-utf-8-leaves-on-m1-max)
+in both comparisons. Linked inline, single-edge and general constructors,
+two u16 lengths for ordinary objects and borrowed typed tails. Release
+worker SHA-256 `1901ffc414d5c8f31357bcbffe28ed803d633d7ef61a38dd009acb94ddc7114f`,
+25,588,576 B, 9.00 s incremental. Dev all 14 grouped ABBA **−5.03%**.
+Full BAAB, two warmups and three samples, fresh process medians in ms.
+Probe high field traffic, allocation and an arithmetic control separately.
+
+| Case | Before | After | Elapsed |
+| --- | ---: | ---: | ---: |
+| Mandelbrot | 258.41 / 261.59 | 255.64 / 256.82 | −1.45% |
+| NBody | 545.77 / 547.70 | 516.85 / 515.47 | −5.59% |
+| List | 983.14 / 984.95 | 861.76 / 869.46 | −12.04% |
+| Towers | 1404.55 / 1398.52 | 1323.11 / 1318.22 | −5.77% |
+| Bounce | 791.28 / 794.14 | 746.66 / 745.23 | −5.90% |
+| Storage | 1188.87 / 1200.39 | 1152.61 / 1144.11 | −3.87% |
+| Richards | 2362.89 / 2353.89 | 2201.23 / 2190.68 | −6.89% |
+
+The loop shrinks 15,584 → 15,148 B. For List's Element.next, the control
+executes 39 instructions outside fetch through 0x100605290–52c0,
+56b8–56f0 and 5b98–5bc0. After checking tag it repeats null and immediate
+checks and decodes the kind to select a tail start. The new path at
+0x100604dc0–4e24 has 26 instructions including the continuation. The same
+target serves a reference enum payload. It still checks receiver, kind,
+tag, both bank indices and the tail offset. At 0x100605198 the scalar
+version loads both counts in one word. Compare the offset against the
+high half, then add the low half scaled by eight at 51b0–51b4. The
+one-edge constructor stores the traced word at 0x1006be5fc. Record width
+and wire product are unchanged. These paths explain work removed in the
+field cases. They cannot explain the Mandelbrot change. Both branches
+have the same offset within 64 B but the code and addresses still differ.
+
+Full diagnostic builds on identical KBC. AggregateSite 24 B on the new
+worker. List charges 2,232,016 B on both sides and executes 46,500
+one-edge boxes against 57,339,000 reference field reads. Towers still allocates
+9,837,600 such boxes, still charges 157,689,648 B and still collects
+603 times. Neither gain requires eliminating a wrapper. On Havlak the
+2,395,214 mixed Script constructions help explain a different effect.
+With 7,475,525 publications on both sides, charge falls 314,053,880 →
+280,273,896 B and collections 73 → 68. DeltaBlue 40,278,256 → 38,549,600 B
+(17 collections both). CD 149,000,152 → 147,329,016 B (802 → 803).
+Lower charge can move collection to a different live set.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

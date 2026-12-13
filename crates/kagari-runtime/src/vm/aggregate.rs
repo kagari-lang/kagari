@@ -255,33 +255,21 @@ impl Execution<'_> {
         Ok(self.heap.alloc_leaf(tag, payload.as_slice())?)
     }
 
-    pub(super) fn construct_tail(
-        &mut self,
-        frame: CallFrame,
-        dst: u32,
-        bases: [u32; 2],
-        allocation: TailAllocation,
-        counts: [usize; 2],
-    ) -> Result<(), Fault> {
-        self.poll_tail(counts)?;
-        let object = self.allocate_tail(frame, bases, counts, allocation)?;
-        self.publish_tail(frame, dst, object);
-        Ok(())
-    }
-
     pub(super) fn poll_tail(&mut self, [refs, scalars]: [usize; 2]) -> Result<(), Fault> {
         let upcoming = self.heap.upcoming_tail_bytes(refs, scalars)?;
         // SAFETY: the entire outgoing window is still rooted until publication.
         unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }
     }
 
-    fn allocate_tail(
+    pub(super) fn construct_tail(
         &mut self,
         frame: CallFrame,
         bases: [u32; 2],
-        [refs, scalars]: [usize; 2],
         allocation: TailAllocation,
+        counts: [usize; 2],
     ) -> Result<GcSlot, Fault> {
+        self.poll_tail(counts)?;
+        let [refs, scalars] = counts;
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
         let refs = &self.scratch.refs[ref_start..ref_start + refs];
@@ -334,7 +322,10 @@ impl Execution<'_> {
                 self.scratch.scalars[scalar_dst] =
                     unsafe { enum_tag_bits(self.heap, receiver, site) }?;
             }
-            AggregateSite::Construct { .. } | AggregateSite::RangeBound { .. } => {
+            AggregateSite::Construct { .. }
+            | AggregateSite::InlineEnum { .. }
+            | AggregateSite::BoxEdge { .. }
+            | AggregateSite::RangeBound { .. } => {
                 unreachable!("linked aggregate read site")
             }
         }
@@ -469,16 +460,6 @@ unsafe fn ref_at(
     Ok(unsafe { heap.refs(receiver) }?.get(offset).copied())
 }
 
-// The caller roots a receiver whose selected element is a scalar.
-#[inline]
-unsafe fn scalar_at(
-    heap: &GcHeap,
-    receiver: GcSlot,
-    offset: usize,
-) -> Result<Option<u64>, GcError> {
-    Ok(unsafe { heap.scalars(receiver) }?.get(offset).copied())
-}
-
 // Caller keeps the receiver live in this heap through the check.
 pub(super) unsafe fn check_field_tag(
     heap: &GcHeap,
@@ -512,48 +493,30 @@ impl Registers<'_> {
     ) -> bool {
         let (expected, offset) = field_operand(instruction);
         let parent = self.refs[instruction.a() as usize];
-        // SAFETY: verification fixes the receiver, field bank and operand
-        // type. The caller's rooted slot remains live through this transfer.
-        unsafe {
-            matches!(heap.layout_tag(parent), Ok(actual) if actual == expected)
-                && self.try_transfer(parent, offset, instruction.opcode(), heap, instruction.b())
-        }
-    }
-
-    /// Transfer one element without allocating or publishing a failed write.
-    /// The effect route owns precise fault construction and all edge writes.
-    ///
-    /// # Safety
-    /// The caller must root the receiver, check any layout tag and supply
-    /// the verified operation and local for the receiver's exact bank.
-    #[inline]
-    unsafe fn try_transfer(
-        &mut self,
-        parent: GcSlot,
-        offset: usize,
-        op: Opcode,
-        heap: &mut GcHeap,
-        value: u32,
-    ) -> bool {
-        let slot = value as usize;
-        match op {
-            Opcode::GetStructFieldScalar => {
-                let Ok(Some(bits)) = (unsafe { scalar_at(heap, parent, offset) }) else {
-                    return false;
-                };
-                self.scalars[slot] = bits;
-            }
+        let slot = instruction.b() as usize;
+        // SAFETY: the active bank roots this exact verified receiver.
+        let Some((refs, scalars)) = (unsafe { heap.fields(parent, expected) }) else {
+            return false;
+        };
+        match instruction.opcode() {
             Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef => {
-                let Ok(Some(edge)) = (unsafe { ref_at(heap, parent, offset) }) else {
+                let Some(&edge) = refs.get(offset) else {
                     return false;
                 };
                 self.refs[slot] = edge;
             }
-            Opcode::SetStructFieldScalar => {
-                let bits = self.scalars[slot];
-                return unsafe { heap.set_scalar(parent, offset, bits) }.is_ok();
+            Opcode::GetStructFieldScalar => {
+                let Some(&bits) = scalars.get(offset) else {
+                    return false;
+                };
+                self.scalars[slot] = bits;
             }
-            _ => unreachable!("verified non-allocating tail access"),
+            Opcode::SetStructFieldScalar => {
+                // SAFETY: the verifier proved the exact mutable scalar
+                // field and representation. The read loans have ended.
+                return unsafe { heap.set_scalar(parent, offset, self.scalars[slot]) }.is_ok();
+            }
+            _ => unreachable!("verified field transfer"),
         }
         true
     }

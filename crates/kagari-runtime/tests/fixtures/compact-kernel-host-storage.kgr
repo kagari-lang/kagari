@@ -17,6 +17,15 @@ pub fn store_nested(player: Player) {
     val items = [value];
 }
 
+pub enum Record {
+    Entry((Player, i32))
+}
+
+pub fn wrap(player: Player) -> Record {
+    player.hp = 24;
+    Record::Entry((player, 11))
+}
+
 pub fn call_opaque(player: Player) -> i32 {
     val closure = || player.hp;
     val items = [(true, (closure, 7))];

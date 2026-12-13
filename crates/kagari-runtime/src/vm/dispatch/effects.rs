@@ -216,29 +216,31 @@ impl Execution<'_> {
                 self.range_bound(frame, *instruction, kind, inline)?;
             }
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
-                let AggregateSite::Construct {
-                    tag,
-                    counts,
-                    inline,
-                } = body.aggregate_site(ext.bits())
-                else {
-                    unreachable!("linked construction site");
+                let slot = match body.aggregate_site(ext.bits()) {
+                    AggregateSite::BoxEdge { tag } => {
+                        self.poll_tail([1, 0])?;
+                        let edge = self.scratch.refs[r(instruction.a())];
+                        self.reject_host_storage(&[edge])?;
+                        // SAFETY: staging holds the live edge. No collection
+                        // intervenes before publication and outgoing cleanup.
+                        unsafe { self.heap.alloc_edge(tag, edge) }?
+                    }
+                    AggregateSite::InlineEnum { tag, payload } => {
+                        let payload = payload.then(|| self.scratch.scalars[s(instruction.b())]);
+                        GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout)?
+                    }
+                    AggregateSite::Construct { tag, counts } => {
+                        let bases = [instruction.a(), instruction.b()];
+                        let allocation = match op {
+                            Opcode::MakeStruct => TailAllocation::Struct(epoch),
+                            Opcode::MakeTuple => TailAllocation::Tuple,
+                            _ => TailAllocation::Ordinary(tag),
+                        };
+                        self.construct_tail(frame, bases, allocation, counts)?
+                    }
+                    _ => unreachable!("linked construction site"),
                 };
-                if inline {
-                    let payload =
-                        (counts[1] != 0).then(|| self.scratch.scalars[s(instruction.b())]);
-                    let slot =
-                        GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout)?;
-                    self.publish_tail(frame, instruction.c(), slot);
-                } else {
-                    let bases = [instruction.a(), instruction.b()];
-                    let allocation = match op {
-                        Opcode::MakeStruct => TailAllocation::Struct(epoch),
-                        Opcode::MakeTuple => TailAllocation::Tuple,
-                        _ => TailAllocation::Ordinary(tag),
-                    };
-                    self.construct_tail(frame, instruction.c(), bases, allocation, counts)?;
-                }
+                self.publish_tail(frame, instruction.c(), slot);
             }
             Opcode::GetStructFieldScalar
             | Opcode::GetStructFieldRef

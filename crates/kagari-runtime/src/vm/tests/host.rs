@@ -551,18 +551,20 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
 }
 
 #[test]
-fn durable_host_is_rejected_by_array_construction_and_repeat_after_operand_effects() {
+fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects() {
     let cancel = CancellationToken::default();
-    let (mut vm, [make, repeat, nested, opaque, read], schema) = storage_fixture(&cancel).link(
-        [
-            "make_array",
-            "repeat_array",
-            "store_nested",
-            "call_opaque",
-            "read",
-        ],
-        &cancel,
-    );
+    let (mut vm, [make, repeat, nested, opaque, wrap, read], schema) = storage_fixture(&cancel)
+        .link(
+            [
+                "make_array",
+                "repeat_array",
+                "store_nested",
+                "call_opaque",
+                "wrap",
+                "read",
+            ],
+            &cancel,
+        );
     let handle = vm.insert_host(&schema, 10_i32).unwrap();
     let player = vm.host_root(handle, schema.ty()).unwrap();
     let args = [Argument::Ref(&player)];
@@ -580,6 +582,11 @@ fn durable_host_is_rejected_by_array_construction_and_repeat_after_operand_effec
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 23);
     // The same capability behind a closure edge is opaque to ordinary storage.
     assert_eq!(run_scalar(&mut vm, &opaque, &args, &cancel), 23);
+
+    // The enum has just one reference. Its tuple still exposes the Host edge.
+    let result = vm.run_named(&wrap, &args, &cancel);
+    assert_host_storage(&vm.active, result, Opcode::MakeEnum);
+    assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 24);
 }
 
 #[test]

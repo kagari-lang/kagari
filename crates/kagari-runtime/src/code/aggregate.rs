@@ -40,8 +40,14 @@ pub(crate) enum AggregateSite {
     },
     Construct {
         tag: u16,
-        inline: bool,
         counts: [usize; 2],
+    },
+    InlineEnum {
+        tag: u16,
+        payload: bool,
+    },
+    BoxEdge {
+        tag: u16,
     },
     Field {
         tag: FieldTag,
@@ -497,22 +503,26 @@ impl ModuleAggregates {
                 layout, variant, ..
             } => {
                 let index = layout as usize;
-                let (tag, tail, inline) = match variant {
-                    None => (0, &self.structures[index], false),
+                match variant {
+                    None => AggregateSite::Construct {
+                        tag: 0,
+                        counts: self.structures[index].counts,
+                    },
                     Some(variant) => {
                         let plan = &self.enums[index];
-                        let tail = &plan.variants[variant as usize];
-                        (
-                            variant as u16,
-                            tail,
-                            inline_variant(tail.counts, plan.inline_payloads),
-                        )
+                        let tag = variant as u16;
+                        let counts = plan.variants[variant as usize].counts;
+                        if inline_variant(counts, plan.inline_payloads) {
+                            AggregateSite::InlineEnum {
+                                tag,
+                                payload: counts[1] != 0,
+                            }
+                        } else if counts == [1, 0] {
+                            AggregateSite::BoxEdge { tag }
+                        } else {
+                            AggregateSite::Construct { tag, counts }
+                        }
                     }
-                };
-                AggregateSite::Construct {
-                    tag,
-                    inline,
-                    counts: tail.counts,
                 }
             }
             Operands::StructFieldWrite { layout, field, .. } => {
@@ -571,7 +581,6 @@ impl TupleSites {
         Ok(Some(match operands {
             Operands::MakeTuple { .. } => AggregateSite::Construct {
                 tag: 0,
-                inline: false,
                 counts: tail.counts,
             },
             Operands::TupleField { field, .. } => tail.field(field, FieldTag::Tuple),

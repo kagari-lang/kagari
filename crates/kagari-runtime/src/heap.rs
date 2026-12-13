@@ -319,6 +319,16 @@ impl GcHeap {
             .or_else(|| self.callables.get(slot))
     }
 
+    /// Allocate an ordinary box with a single traced edge.
+    ///
+    /// # Safety
+    /// The edge must satisfy `alloc`'s liveness and ownership contract.
+    pub(super) unsafe fn alloc_edge(&mut self, tag: u16, edge: GcSlot) -> Result<GcSlot, GcError> {
+        let layout = ObjectLayout::new(1, 0)?;
+        // SAFETY: the fixed layout exactly matches the one live edge.
+        unsafe { self.allocate_tails(layout, tag, &[edge], &[]) }
+    }
+
     // Callers establish that refs are valid traced edges.
     unsafe fn allocate(
         &mut self,

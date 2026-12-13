@@ -221,7 +221,7 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
     let mut heap = GcHeap::new();
     let child = heap.alloc_leaf(7, &[17]).unwrap();
     // SAFETY: child comes from this heap and does not cross a safepoint here.
-    let small = unsafe { heap.alloc(8, &[child], &[11; 61]) }.unwrap();
+    let small = unsafe { heap.alloc(8, &[child], &[11; 62]) }.unwrap();
     assert!(heap.individual.is_empty());
     assert_eq!(page_of(address(small)) + DATA_OFFSET, address(small));
     // The raw payload fits in 512 bytes, but the complete mixed layout does not.
@@ -231,7 +231,7 @@ fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
     // collection discards all three without further accesses.
     unsafe {
         assert_eq!(heap.refs(small), Ok(&[child][..]));
-        assert_eq!(heap.scalars(small), Ok(&[11; 61][..]));
+        assert_eq!(heap.scalars(small), Ok(&[11; 62][..]));
         heap.collect(&[large]).unwrap();
         assert_eq!(heap.refs(large), Ok(&[child][..]));
         assert_eq!(heap.scalars(large), Ok(&[12; 63][..]));
@@ -449,7 +449,7 @@ fn an_unreachable_cold_future_is_pruned_only_when_collection_succeeds() {
 }
 
 #[test]
-fn parked_refs_trace_beyond_a_single_frames_slot_index_range() {
+fn wide_tail_counts_preserve_parked_references_and_mixed_scalars() {
     let mut heap = GcHeap::new();
     let child = heap.alloc_leaf(0, &[31]).unwrap();
     let mut bank = vec![GcSlot::NULL; usize::from(u16::MAX) + 2];
@@ -462,6 +462,15 @@ fn parked_refs_trace_beyond_a_single_frames_slot_index_range() {
         let refs = heap.refs(parked).unwrap();
         assert_eq!(refs.len(), bank.len());
         assert_eq!(refs.last(), Some(&child));
+        assert_eq!(heap.scalars(child), Ok(&[31][..]));
+
+        // A scalar count spilling into the reference count would truncate
+        // this tail or make the marker follow scalar bits as edges.
+        let scalars = vec![42; usize::from(u16::MAX) + 1];
+        let wide = heap.alloc(9, &[child], &scalars).unwrap();
+        heap.collect(&[wide]).unwrap();
+        assert_eq!(heap.refs(wide).unwrap(), &[child]);
+        assert_eq!(heap.scalars(wide).unwrap(), scalars);
         assert_eq!(heap.scalars(child), Ok(&[31][..]));
     }
 }
