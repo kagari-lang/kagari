@@ -89,6 +89,9 @@ impl Execution<'_> {
         if a.len() != b.len() {
             return Ok(false);
         }
+        if a.len() == 1 {
+            return Ok(a.as_bytes()[0] == b.as_bytes()[0]);
+        }
         compare_utf8(a, b, || {
             // Only check cancellation while borrowing immutable string bytes.
             self.check_cancel()
@@ -294,7 +297,10 @@ mod tests {
             tests::{empty_product, verify},
         },
         heap::{
-            GcHeap, GcSlot, arrays::ArrayInit, storage::StringBuilder, strings::StringLiteralPool,
+            GcHeap, GcSlot,
+            arrays::ArrayInit,
+            storage::{ShortLiteral, StringBuilder},
+            strings::StringLiteralPool,
         },
         vm::{Execution, Fault, GcError, Limits, Scratch, Vm},
     };
@@ -306,6 +312,11 @@ mod tests {
         let mut vm = Vm::dedicated(image.image, Limits::default());
         let literal = StringLiteralPool::default().intern("valid").unwrap();
         vm.with_execution([0, 0], &cancel, |execution| {
+            let nul = StringLiteralPool::default().intern("\0").unwrap();
+            for (text, equal) in [("\0", true), ("a", false), ("", false)] {
+                let other = ShortLiteral::lookup(text).unwrap().slot();
+                assert_eq!(execution.string_equal(nul.slot(), other).unwrap(), equal);
+            }
             for left in [GcSlot::NULL, literal.slot()] {
                 assert!(matches!(
                     execution.string_equal(left, GcSlot::NULL),

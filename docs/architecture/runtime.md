@@ -357,6 +357,12 @@ read-only through marking and outlives every image. Cancellation is still
 checked before return. Actors with a finite quota use ordinary admission
 and copying even for these ranges.
 
+[String equality](../../crates/kagari-runtime/src/vm/strings.rs) validates
+both inputs before using pointer equality or unequal lengths. A literal
+and a slice can have the same text at different addresses. With exactly
+one byte in each, compare the bytes directly. The empty string is distinct
+from a string containing a zero byte. Longer inputs retain chunk polling.
+
 String `cmp` and `partial_cmp` return the comparison outcome to the VM.
 The [aggregate linker](../../crates/kagari-runtime/src/code/aggregate.rs)
 resolves the three named, fieldless Core Ordering variants and any outer

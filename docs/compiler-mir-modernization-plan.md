@@ -1161,8 +1161,8 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
 | IE10 | Compare execution, register, call and numerical models with layout controls. | Borrowed banks, sequential cursor and numeric keys retained |
 | IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native, managed and heap changes measured |
-| IE12 | Combine survivors, check interference and remove superseded paths. | Integrated fields, stack ownership and ARM64 segments. Reassessing transfers before final pairs |
-| IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
+| IE12 | Combine survivors, check interference and remove superseded paths. | Combined and frozen, including polarity, selected callers and string comparisons |
+| IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Final measurements and integration checks in progress |
 
 #### Experiment protocol
 
@@ -2719,3 +2719,59 @@ active and retained reentry, caller cleanup, Host access, snapshots,
 GC, suspended execution, stepping and traps. Structure, format, fixture
 format, workspace all-target Clippy, links and diff passed. CI matrices
 remain outstanding.
+
+#### IE12 string comparison and last combined controls
+
+Json still compares strings 10,736,400 times per full invocation.
+Selecting an immutable slice does not intern the corresponding literal.
+On different pointers with equal lengths, the old string arm still calls
+compare_utf8 at 0x10060987c, even for two single-byte values. Both
+inputs have already been validated. A single byte cannot reach the
+second chunk or an intervening cancellation check.
+
+First compare against just the borrowed Native caller and record,
+same dev screen as [the secondary probes](#ie12-residual-exits-and-selected-callers).
+After the two numeric alternatives, enter directly from ordinary
+dispatch and reborrow (+0.70% overall, −7.35% Json, +20.20% Bounce),
+use borrowed registers instead (−1.97%, −9.21% Json), test a one-byte
+pair inside the existing effect (+0.02%, −6.47% Json), compare up to
+one whole chunk directly (−0.00%, −2.49% Json) or combine the register
+loan and one-byte check (−0.66%, −13.34% Json).
+
+Repeat with the retained numeric keys and domain checks. ABCDEEDCBA.
+Borrow registers for both interpreter and projected effects +0.39%
+overall, test one byte after existing pointer and length checks −0.98%,
+combine +0.03%, force the combined comparison out of line +0.09%.
+The combinations save 11.71% / 7.93% Json but cost 5.37% / 4.72%
+Richards, 3.49% / 3.53% CD and 3.10% / 2.36% Towers. Both grow the
+Rust loop from 15,512 to 15,600 B. Keep only the small check inside
+string equality. Dev Json −8.14%. The two byte loads and equality
+at 0x100609868–74 follow the size check at 9860, the common comparison
+call remains at ab50. The effect function grows 7,652 → 7,744 B.
+Exercise literal vs static zero byte, unequal bytes and empty input,
+including the previous invalid-operand checks.
+
+Full BCAACB on the [polarity products](#ie12-consume-branch-polarity).
+Two warmups, three samples, medians in ms in fresh processes. Control
+`1e89556cc`, selected callers and numeric keys `7a5a487a9`, also one-byte
+equality (25,590,368 B, SHA-256
+`1c0040feb8cf2c0d2bd3a85a9a443a695a07149b67b177aac694bd61af4db67d`).
+The first change saves 7.13% across **these six**, both together 8.49%.
+The second change alone saves 8.65% on Json. On CD and Richards the
+last two medians differ by less than 0.2%.
+
+| Input | Polarity | Caller and numeric | Also one-byte equality |
+| --- | ---: | ---: | ---: |
+| NBody | 408.85 / 407.60 | 373.25 / 372.56 | 373.46 / 371.66 |
+| Bounce | 687.07 / 671.89 | 602.12 / 599.93 | 599.86 / 602.82 |
+| Json | 751.22 / 750.69 | 695.03 / 697.60 | 642.80 / 629.36 |
+| Richards | 1771.83 / 1776.31 | 1760.73 / 1757.99 | 1759.86 / 1764.49 |
+| CD | 1353.06 / 1363.20 | 1230.11 / 1235.03 | 1233.15 / 1233.85 |
+| Havlak | 1895.94 / 1894.09 | 1804.19 / 1802.87 | 1810.57 / 1796.46 |
+
+The integrated worker matches the last column byte for byte (warm Release
+9.17 s). All 14 full products match the polarity compiler. Five focused
+tests with cancellation passed, covering string inputs, UTF-8 polling,
+quota admission, rooted Option construction, precise slice failure and
+numeric carriers. Local structure, formatting, workspace all-target Clippy,
+links and diff passed. No carried error. Freeze this version for IE13.
