@@ -58,7 +58,7 @@ pub(super) fn select(
             ) {
                 // The pending loop needs a register limit even if the ordinary
                 // branch could encode it as a signed byte.
-                tails[index] = compare(function, uses, None, block);
+                tails[index] = branch(function, uses, None, block);
                 pending.push(candidate);
             } else {
                 tails[index] = Some(candidate.tail);
@@ -105,7 +105,7 @@ pub(super) fn select(
                 continue;
             }
         }
-        tails[index] = compare(function, uses, Some(literals), block);
+        tails[index] = branch(function, uses, Some(literals), block);
     }
     Ok((tails, skipped))
 }
@@ -200,7 +200,7 @@ pub(super) fn condition<'a>(
     Some((all, cond, false))
 }
 
-fn compare(
+fn branch(
     function: &MirFunction,
     uses: &[u8],
     literals: Option<&Literals>,
@@ -210,8 +210,17 @@ fn compare(
         return None;
     };
     let (instructions, test, negated) = condition(function, uses, block, cond)?;
+    // A field read or floating comparison can still feed a branch on
+    // `!test`. Keep its producer and reverse only the boolean test.
+    let boolean = || {
+        let start = instructions.len();
+        (negated && same_scope(block, start)).then_some(Tail {
+            start,
+            kind: TailKind::Negated(test),
+        })
+    };
     let &[ref prefix @ .., Instruction::Binary { dst, op, lhs, rhs }] = instructions else {
-        return None;
+        return boolean();
     };
     let mut start = prefix.len();
     if test != dst
@@ -219,7 +228,7 @@ fn compare(
         || !exact(function, lhs, BuiltinType::I32)
         || !exact(function, rhs, BuiltinType::I32)
     {
-        return None;
+        return boolean();
     }
     // Reorder only the evaluated operands. Complementing a strict comparison
     // is valid for these exact integers, not for unordered floating values.
@@ -228,7 +237,7 @@ fn compare(
         BinaryOp::NotEq | BinaryOp::Ge => (lhs, rhs, true),
         BinaryOp::Gt => (rhs, lhs, false),
         BinaryOp::Le => (rhs, lhs, true),
-        _ => return None,
+        _ => return boolean(),
     };
     let equality = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
     let operand = if !equality

@@ -985,11 +985,12 @@ impl Lowering<'_, '_> {
                     };
                     self.asm.relative(branch, target, span)?;
                 } else {
-                    self.asm.transfer(
-                        target,
-                        Some((self.slots.value(cond).index, jump_on_true)),
-                        span,
-                    );
+                    let (input, when) = match tail {
+                        Some(TailKind::Negated(test)) => (*test, !jump_on_true),
+                        _ => (cond, jump_on_true),
+                    };
+                    self.asm
+                        .transfer(target, Some((self.slots.value(input).index, when)), span);
                 }
                 if jump_on_true {
                     return self.edge(&edges[1], transfer(else_block), span, cancel);

@@ -2511,3 +2511,103 @@ Platform and full workspace matrices remain CI work.
 The [production comparison](performance-baseline.md#ie12-arm64-segments-on-m1-max)
 confirms large gains on long segments. Before IE13, recheck the cost of
 combining short transfers now that a staged argument costs nine instructions.
+
+#### IE12 short transfers after segmentation
+
+[Segment checkpoint](performance-baseline.md#ie12-arm64-segments-on-m1-max)
+`634fc4247`. Same KBC. Dev all 14, one grouped process per variant
+in each direction, one warmup and three calibrated samples. Separate
+counters and machine code inspection. Changes are elapsed geometric means.
+
+**Encode inputs at the call.** In an isolated projection replace the first
+move before a direct non-tail call with the call and pack up to two u8
+local sources per bank in A and B. Require consecutive canonical staging
+destinations, preserve C and the current target, use two counts in bits
+26–29, publish the original call PC. This tests a future call shape,
+without a complete mapping for stepping, native projections or validation.
+ABCDEEDCBA, loop −1.56%, unrolled −1.41%, unrolled assuming source and
+destination bounds −1.46%, out of line −0.69%. At 0x100604238–44 two
+ubfx, adds and b.eq classify every direct call. At 4268–4284 the first
+reference copy still has two bounds checks. Rust grows 15,428 → 16,120 /
+16,060 / 15,828 / 15,836 B. Even the first three retain the original
+stores. Permute −7.22 to −7.78%, Queens −4.90 to −5.94%, but Storage
++0.97 to +2.14%, Bounce +1.30 to +1.39%. Decline a new calling contract.
+
+**Keep individual records.** ABCDEFGGFEDCBA. Branch directly from a
+MoveToOut handler to another based on the next byte. Separate handlers
+per bank without chaining +0.18%, same bank only −0.39%, either bank
+−0.36%, returning directly on CallDirect +0.26%, both −0.33%. The last
+saves only 1.59% Permute. Predicting the next word in software adds a pair
+of instructions per key. Separately checking a variant test's next word
+for JumpIfFalse and its receiver after committing the bool saves 0.16%
+overall and 0.18% on List. Reject all six.
+
+**Dependency controls.** ABCDEFGHHGFEDCBA. Same Rust loop start and
+size. A single shared fetch shortens the segment including table from
+2,916 to 2,568 B but costs 13.01% overall and 51.35% Sieve. Preserve the
+distinct branch sites. Loading the next key using offset 23 before adding
+12 to the cursor +0.12% (identical Rust loop bytes). Loading A and B
+together for three-register operations then splitting +0.57%, aligning
+handlers to 32 B +0.27% at 3,360 B. Detecting a JumpBack after an untaken
+compare +0.27% overall and +0.32% Sieve. Reject. The earlier secondary
+numeric subset alone −1.12% (3,100 B), together with the variant pair
+−1.29% (3,132 B). Investigate which operations break up whole runs.
+
+#### IE12 consume branch polarity
+
+In Richards body 243 the first four executed word PCs on one path are
+0, 2, 4, 5. Read a bool field, negate it into the same slot, branch
+on true, read another field. A single boolean branch on false suffices.
+The old [selector](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/branches.rs)
+already separates polarity from the comparison for i32. For any other
+producer it gave up and emitted NumericUnary. This leaves the ARM run,
+evaluates a secondary operation, stores the result and enters again.
+
+Compare two ways of deleting this work. First, use the same scope, type
+and single-use tests as the compare selector, keep the producer, extend
+its operand's live interval through the branch and flip the condition of
+the jump already chosen for the layout. Second, change the MIR CFG before
+threading by swapping both successors and both lists of edge arguments
+after a same-scope boolean negation. Let the existing dead sweep decide
+whether to discard the result.
+
+Use the same [executable](performance-baseline.md#ie12-arm64-segments-on-m1-max)
+on all three sets of products. Dev ABCCBA −0.85% and −0.91% across 14.
+One full invocation per input in the separate ungrouped counter. Both
+remove 23,442,894 unary executions, including 14,754,300 Richards and
+3,821,900 Json. Emission removes 726 static words and 363 records
+summed over the 14 products including dependencies, with no further
+dynamic change beyond branch direction. MIR also changes physical
+ordering. In Json body 251 it drops the round trip through scalar 3
+and ref 3 before the back edge (words 68–71, 1,288,600 times).
+In Havlak it adds 190,845 jumps. Loop selection uses the original true
+edge for continuation. Keep polarity in emission. It adds no new opcode
+or runtime path. Preserve argument lists, copies and polling points.
+The extended comparison test checks a negated floating less-than on
+ordered and unordered inputs and the absence of an explicit unary.
+
+Full BCAACB, two warmups and three samples per fresh process, medians
+in ms. Product identities by the [IE06 digest method](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14)
+in column order
+`815ae6f18cde26d3d3c3c91661ae21d6a88b30aa8add4e490758146cfdcb0a71`,
+`28c2fac6e2847494333498d5cf93c3faa85cdc958d6e158736e2071e17a679fa`,
+`feac263a3ed80245c723e4aecc7eb1217861b961a052190214e1b5fad13bc98a`.
+
+| Input | Unchanged | Emission | Swap MIR edges |
+| --- | ---: | ---: | ---: |
+| Richards | 1878.10 / 1853.96 | 1782.00 / 1783.92 | 1777.65 / 1769.83 |
+| Json | 757.49 / 760.94 | 738.43 / 735.85 | 730.69 / 723.73 |
+| Storage | 1107.12 / 1110.93 | 1097.30 / 1100.38 | 1098.98 / 1102.41 |
+| Mandelbrot | 191.67 / 186.59 | 186.80 / 186.43 | 186.78 / 186.53 |
+
+Emission saves 4.45% Richards and 2.91% Json. The Mandelbrot control
+moves by 1.33% without a dynamic change. Do not count that as a win.
+
+Integrated worker 25,590,384 B, warm incremental Release 11.36 s,
+SHA-256 `f4a4de447f35c3378ad4ea877f9fc6ee259ceab91f113f8565197c3afcf0578d`.
+All 14 full KBCs byte-identical to the emission probe. Six compiler
+tests covering typed comparisons, liveness, back edges and origins and
+three cancellation-enabled Runtime comparisons passed. Structure,
+formatting, workspace all-target Clippy, links and diff passed. No carried
+build errors. Leave exhaustive feature and platform combinations to CI.
+Check remaining Native reads and secondary operations against this worker.

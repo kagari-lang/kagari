@@ -132,6 +132,12 @@ commits when an expression can observe a previous value. Counted-loop rotation
 preserves the exact checked increment and branch positions, including the
 optional cancellation check on a taken back-edge. A release branch can
 consume a single-use builtin boolean negation and invert its test.
+For example, `if !(a < b)` with f64 operands keeps the floating comparison
+and branches on the opposite boolean. Rewriting it as `a >= b` would fail
+for NaN. The [branch selector](../../../crates/kagari-compiler/src/bytecode/compact_emit/fusion/branches.rs)
+requires a private, same-scope negation at the end of the block.
+The operand remains live through the terminator. Both successors keep
+their own argument lists, parallel moves and polling edges.
 An i32 equality can branch directly. Signed i32 and i64 induction
 tails preserve either `<` or `!=` on the committed index. For example,
 stepping from 1 by 2 skips 6 and must continue under `!=`. If a local

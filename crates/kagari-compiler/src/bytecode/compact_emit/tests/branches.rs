@@ -174,6 +174,7 @@ fn integer_branches_preserve_signed_order_without_complementing_nan() {
             writeln!(text, "pub fn test_{ty}_{i}(a: {ty}, b: {ty}) -> i32 {{ if a {op} b {{ 1 }} else {{ 0 }} }}").unwrap();
         }
     }
+    text.push_str("pub fn not_less(a: f64, b: f64) -> i32 { if !(a < b) { 1 } else { 0 } }\n");
     let bounds = [(-128, Opcode::JumpIfLtI32Imm), (128, Opcode::JumpIfLtI32)];
     for (i, (bound, _)) in bounds.iter().enumerate() {
         writeln!(
@@ -193,6 +194,10 @@ fn integer_branches_preserve_signed_order_without_complementing_nan() {
         let id = function(verified.program(), &format!("test_f64_{i}"));
         instruction(verified.instructions(id).unwrap(), Opcode::NumericBinary);
     }
+    let negated = function(verified.program(), "not_less");
+    let code = verified.instructions(negated).unwrap();
+    instruction(code, Opcode::NumericBinary);
+    assert!(!code.iter().any(|op| op.opcode == Opcode::NumericUnary));
     for (i, (_, opcode)) in bounds.iter().enumerate() {
         let id = function(verified.program(), &format!("bound_{i}"));
         instruction(verified.instructions(id).unwrap(), *opcode);
@@ -203,6 +208,13 @@ fn integer_branches_preserve_signed_order_without_complementing_nan() {
         .link(verified, &cancel)
         .unwrap();
     let mut runtime = program.runtime(Default::default());
+    let not_less = program.bind::<(f64, f64), i32>("not_less").unwrap();
+    for (rhs, expected) in [(1.0, 0), (f64::NAN, 1)] {
+        assert_eq!(
+            runtime.call(not_less, (0.0, rhs), &cancel).unwrap(),
+            expected
+        );
+    }
     for (i, (bound, _)) in bounds.into_iter().enumerate() {
         let test = program.bind::<(i32,), i32>(&format!("bound_{i}")).unwrap();
         assert_eq!(runtime.call(test, (bound - 1,), &cancel).unwrap(), 0);

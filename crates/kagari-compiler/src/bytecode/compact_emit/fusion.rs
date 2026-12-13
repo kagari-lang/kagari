@@ -84,6 +84,7 @@ impl LoopOperand {
 }
 
 pub(super) enum TailKind {
+    Negated(MirValue),
     Compare {
         lhs: MirValue,
         rhs: Comparison,
@@ -120,7 +121,10 @@ impl Tail {
                     Comparison::LessImmediate(_) => None,
                 },
             ],
-            TailKind::Switch { selector, .. } => [Some(selector), None],
+            TailKind::Negated(input)
+            | TailKind::Switch {
+                selector: input, ..
+            } => [Some(input), None],
             TailKind::Loop { index, limit, .. } => [index, limit].map(|operand| match operand {
                 LoopOperand::Value(value) => Some(value),
                 LoopOperand::Local(_) => None,
