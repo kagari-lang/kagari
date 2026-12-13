@@ -1,58 +1,96 @@
 use crate::bytecode::compact_emit::{
     EmitError, check_cancel,
-    fusion::{Fusions, Selected},
+    fusion::{Fusions, LoopOperand, Selected, TailKind},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_mir::{
     analysis::FunctionAnalysis,
     function::MirFunction,
-    ids::{BlockId, TempId},
+    ids::{BlockId, LocalId, TempId},
+    instruction::Instruction,
 };
 
-pub(super) struct Interval {
-    pub(super) temp: TempId,
-    pub(super) start: usize,
-    pub(super) end: usize,
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Location {
+    Local(LocalId),
+    Temp(TempId),
 }
 
-/// One conservative, inclusive interval per emitted SSA value. Block boundaries
-/// extend lexical def/use positions with verified CFG liveness, including loop
-/// backedges. There is no second fixed point or per-point bitset: boundary scans
-/// visit at most twice the dense width per block, already bounded by the sealed
-/// MIR analysis budget, and the added working set is linear in the temp count.
+pub(super) struct Interval {
+    pub(super) location: Location,
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) emitted: bool,
+}
+
+impl Interval {
+    fn empty(location: Location) -> Self {
+        Self {
+            location,
+            start: usize::MAX,
+            end: 0,
+            emitted: false,
+        }
+    }
+
+    fn extend(&mut self, point: usize) {
+        self.start = self.start.min(point);
+        self.end = self.end.max(point);
+    }
+
+    fn touch(&mut self, point: usize) {
+        self.emitted = true;
+        self.extend(point);
+    }
+}
+
+/// Inclusive ranges in emission order. Boundary liveness covers loop backedges
+/// without a second fixed point or a per-instruction scan of the dense sets.
+/// Keep dense locals then temps until the allocator merges aliases and sorts.
 pub(super) fn intervals(
     function: &MirFunction,
     analysis: &FunctionAnalysis,
     fusions: &Fusions,
     cancel: &CancellationToken,
 ) -> Result<Vec<Interval>, EmitError> {
-    let mut ranges = vec![None; function.temps.len()];
-    let mut touch = |temp: TempId, point: usize| {
-        let (start, end) = ranges[temp.index()].get_or_insert((point, point));
-        *start = (*start).min(point);
-        *end = (*end).max(point);
-    };
-    for (index, block) in function.emission_order() {
+    let mut ranges = Vec::with_capacity(function.locals.len() + function.temps.len());
+    for index in 0..function.locals.len() {
+        check_cancel(cancel)?;
+        ranges.push(Interval::empty(Location::Local(LocalId::new(index))));
+    }
+    for index in 0..function.temps.len() {
+        check_cancel(cancel)?;
+        ranges.push(Interval::empty(Location::Temp(TempId::new(index))));
+    }
+    let (locals, temps) = ranges.split_at_mut(function.locals.len());
+    let mut cursor = 0;
+    for (index, block) in fusions.layout.blocks(function) {
         check_cancel(cancel)?;
         if fusions.skips(index) {
             continue;
         }
         let facts = analysis.block(BlockId::new(index)).expect("sealed block");
-        let head = facts.start_offset();
+        let head = cursor;
         let tail = facts.terminator();
-        let end = tail.logical_offset();
+        let end = head + block.instructions.len();
+        cursor = end + 1;
         // Include even unused parameters: every edge must be able to write all
         // its destinations at once without overwriting live-through values.
         for parameter in &block.parameters {
             check_cancel(cancel)?;
-            touch(parameter.temp, head);
+            temps[parameter.temp.index()].touch(2 * head);
         }
         if facts.reachable() {
             let entry = facts.instruction(0).unwrap_or(tail);
-            for point in [entry, tail] {
+
+            for (point, position) in [(entry, head), (tail, end)] {
                 for temp in point.live().temps() {
                     check_cancel(cancel)?;
-                    touch(temp, point.logical_offset());
+                    temps[temp.index()].extend(2 * position);
+                }
+                for local in point.live().locals() {
+                    check_cancel(cancel)?;
+                    locals[local.index()].extend(2 * position);
                 }
             }
         }
@@ -60,12 +98,30 @@ pub(super) fn intervals(
         // liveness is empty but which is still emitted and structurally checked.
         for (i, instruction) in fusions.instructions(index, block) {
             check_cancel(cancel)?;
-            let point = head + i;
+            let point = 2 * (head + i);
             match instruction {
                 Selected::Mir(instruction) => {
-                    for value in instruction.inputs().into_iter().chain(instruction.output()) {
+                    if let Instruction::LoadLocal { local, .. }
+                    | Instruction::StoreLocal { local, .. } = instruction
+                    {
+                        locals[local.index()].touch(point);
+                    }
+                    for value in instruction.inputs() {
                         check_cancel(cancel)?;
-                        touch(value.temp, point);
+                        temps[value.temp.index()].touch(point);
+                    }
+                    if let Some(dst) = instruction.output() {
+                        // Only single arithmetic operations consume all inputs
+                        // before committing the result. Keep expansions, calls
+                        // and suspension points inclusive of both sides.
+                        let late = matches!(
+                            instruction,
+                            Instruction::Binary { .. }
+                                | Instruction::Numeric { .. }
+                                | Instruction::Unary { .. }
+                                | Instruction::Convert { .. }
+                        );
+                        temps[dst.temp.index()].touch(point + usize::from(late));
                     }
                 }
                 Selected::Concat(concat) => {
@@ -76,12 +132,21 @@ pub(super) fn intervals(
                         .chain([concat.array, concat.dst])
                     {
                         check_cancel(cancel)?;
-                        touch(value.temp, point);
+                        temps[value.temp.index()].touch(point);
                     }
                 }
                 Selected::Immediate(immediate) => {
-                    touch(immediate.lhs.temp, point);
-                    touch(immediate.dst.temp, point);
+                    temps[immediate.lhs.temp.index()].touch(point);
+                    temps[immediate.dst.temp.index()].touch(point + 1);
+                }
+            }
+        }
+        if let Some(TailKind::Loop { index, limit, .. }) =
+            fusions.tail(index).map(|tail| &tail.kind)
+        {
+            for operand in [index, limit] {
+                if let LoopOperand::Local(local) = operand {
+                    locals[local.index()].touch(2 * end);
                 }
             }
         }
@@ -104,21 +169,9 @@ pub(super) fn intervals(
             .chain(block.edge_arguments.iter().flatten().copied())
         {
             check_cancel(cancel)?;
-            touch(value.temp, end);
+            temps[value.temp.index()].touch(2 * end);
         }
     }
 
-    let mut intervals = Vec::new();
-    for (index, range) in ranges.into_iter().enumerate() {
-        check_cancel(cancel)?;
-        if let Some((start, end)) = range {
-            intervals.push(Interval {
-                temp: TempId::new(index),
-                start,
-                end,
-            });
-        }
-    }
-    intervals.sort_unstable_by_key(|interval| (interval.start, interval.temp.index()));
-    Ok(intervals)
+    Ok(ranges)
 }

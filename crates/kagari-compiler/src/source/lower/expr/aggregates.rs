@@ -3,14 +3,14 @@ use crate::source::lower::{
     MirLoweringError,
     completion::{
         Completion::{Diverged, Normal},
-        Lowered,
+        Demand, Lowered,
     },
     state::FunctionLowerer,
 };
 use kagari_base::identity::definition::DefinitionId;
 
 use kagari_hir::hir::ids::ExprId;
-use kagari_mir::instruction::{Instruction, StructFieldInit};
+use kagari_mir::instruction::{Instruction, MirValue, StructFieldInit};
 use kagari_sema::types::TyExt;
 use kagari_types::ty::TyKind;
 use smallvec::SmallVec;
@@ -197,7 +197,8 @@ impl FunctionLowerer<'_, '_> {
         receiver: ExprId,
         index: ExprId,
         operation: IndexRead,
-    ) -> Lowered {
+        demand: &Demand<'_>,
+    ) -> Lowered<Option<MirValue>> {
         let Normal(base) = self.lower_expr(receiver)? else {
             return Ok(Diverged);
         };
@@ -205,7 +206,7 @@ impl FunctionLowerer<'_, '_> {
             return Ok(Diverged);
         };
         if let IndexRead::Method(call) = operation {
-            return self.lower_selected_operator(&call, &[base, index]);
+            return self.lower_selected_operator(&call, &[base, index], demand);
         }
         let ty = self.expr_semantic_type(expr_id)?;
         if ty.is_never() {
@@ -213,6 +214,6 @@ impl FunctionLowerer<'_, '_> {
         }
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::ReadAggregateIndex { dst, base, index });
-        Ok(Normal(dst))
+        Ok(Normal(Some(dst)))
     }
 }

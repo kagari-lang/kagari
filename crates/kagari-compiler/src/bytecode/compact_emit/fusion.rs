@@ -1,24 +1,27 @@
 mod branches;
+mod literals;
 mod loops;
 mod strings;
 
-use crate::bytecode::compact_emit::{EmitError, check_cancel};
+use self::literals::Literals;
+use crate::bytecode::compact_emit::{
+    EmitError, check_cancel,
+    layout::BlockLayout,
+    slots::{Edges, Slot, Slots},
+};
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::{
-    program::ConstantOperand,
-    word::{
-        Opcode, Operands,
-        numeric::{NumericBinaryOp, NumericOp},
-    },
+use kagari_bytecode::word::{
+    Opcode, Operands,
+    numeric::{NumericBinaryOp, NumericOp},
 };
 use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},
-    ids::{BlockId, LocalId},
-    instruction::{Constant, Instruction, MirValue},
+    ids::{BlockId, LocalId, TempId},
+    instruction::{Instruction, MirValue},
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
-use std::{iter, ops::Range};
+use std::iter;
 
 #[derive(Clone, Copy)]
 pub(super) struct Immediate {
@@ -53,7 +56,7 @@ pub(super) enum Selected<'a> {
 
 #[derive(Clone, Copy)]
 enum Sequence {
-    OmitLiteral,
+    OmitLiteral(TempId),
     Immediate(Immediate),
     Concat,
 }
@@ -65,9 +68,19 @@ pub(super) enum Comparison {
     Equal(MirValue),
 }
 
-pub(super) enum LoopLimit {
+#[derive(Clone, Copy)]
+pub(super) enum LoopOperand {
     Local(LocalId),
-    Constant(MirValue),
+    Value(MirValue),
+}
+
+impl LoopOperand {
+    pub(super) fn slot(self, slots: &Slots) -> Slot {
+        match self {
+            Self::Local(local) => slots.local(local),
+            Self::Value(value) => slots.value(value),
+        }
+    }
 }
 
 pub(super) enum TailKind {
@@ -83,8 +96,8 @@ pub(super) enum TailKind {
     },
     Loop {
         opcode: Opcode,
-        index: LocalId,
-        limit: LoopLimit,
+        index: LoopOperand,
+        limit: LoopOperand,
         step: i8,
         head: BlockId,
         update: Span,
@@ -108,20 +121,21 @@ impl Tail {
                 },
             ],
             TailKind::Switch { selector, .. } => [Some(selector), None],
-            TailKind::Loop {
-                limit: LoopLimit::Constant(value),
-                ..
-            } => [Some(value), None],
-            TailKind::Loop { .. } => [None, None],
+            TailKind::Loop { index, limit, .. } => [index, limit].map(|operand| match operand {
+                LoopOperand::Value(value) => Some(value),
+                LoopOperand::Local(_) => None,
+            }),
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Fusions {
+    pub(super) layout: BlockLayout,
     sequences: Vec<Vec<(usize, Sequence)>>,
     tails: Vec<Option<Tail>>,
     skipped: Vec<bool>,
+    pending: Vec<loops::Candidate>,
 }
 
 impl Fusions {
@@ -129,8 +143,9 @@ impl Fusions {
         function: &MirFunction,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
+        let layout = BlockLayout::new(function, cancel)?;
         let mut uses = vec![0u8; function.temps.len()];
-        let mut literals = vec![None; function.temps.len()];
+        let mut literals = Literals::new(function);
         let mut use_value = |value: MirValue| -> Result<(), EmitError> {
             check_cancel(cancel)?;
             let count = &mut uses[value.temp.index()];
@@ -141,10 +156,7 @@ impl Fusions {
             check_cancel(cancel)?;
             for instruction in &block.instructions {
                 check_cancel(cancel)?;
-                // MIR verification gives every temporary a single definition.
-                if let Instruction::LoadConst { dst, constant } = instruction {
-                    literals[dst.temp.index()] = integer_literal(function, *dst, constant);
-                }
+                literals.record(function, instruction);
                 for value in instruction.inputs() {
                     use_value(value)?;
                 }
@@ -161,40 +173,123 @@ impl Fusions {
             }
         }
 
-        let (tails, skipped) = branches::select(function, &uses, &literals, cancel)?;
-        let mut by_block = Vec::with_capacity(function.blocks.len());
-        for (index, block) in function.blocks.iter().enumerate() {
+        literals.resolve(cancel)?;
+        let mut pending = Vec::new();
+        let (tails, skipped) =
+            branches::select(function, &layout, &uses, &literals, &mut pending, cancel)?;
+        let mut by_block = vec![Vec::new(); function.blocks.len()];
+        let mut candidates = pending.iter().peekable();
+        for (index, block) in layout.blocks(function) {
             check_cancel(cancel)?;
-            let mut sequences = Vec::new();
-            let len = tails[index]
-                .as_ref()
-                .map_or(block.instructions.len(), |tail| tail.start);
+            if skipped[index] {
+                continue;
+            }
+            let sequences = &mut by_block[index];
+            let pending_update = candidates
+                .next_if(|candidate| candidate.block == index)
+                .map(|candidate| candidate.tail.start);
+            let tail = tails[index].as_ref();
+            let len = tail.map_or(block.instructions.len(), |tail| tail.start);
             let mut start = 0;
             while start < len {
                 check_cancel(cancel)?;
                 if start + 3 <= len && strings::candidate(function, block, start, &uses) {
                     sequences.push((start, Sequence::Concat));
                     start += 3;
-                } else if let Some(count) = select_immediates(
-                    function,
-                    &uses,
-                    &literals,
-                    block,
-                    start..len,
-                    &mut sequences,
-                ) {
-                    start += count + 1;
-                } else {
-                    start += 1;
+                    continue;
                 }
+                let instruction = &block.instructions[start];
+                if let Some(immediate) = select_operand(
+                    function,
+                    &literals,
+                    instruction,
+                    pending_update == Some(start),
+                ) {
+                    literals.require(immediate.lhs, cancel)?;
+                    sequences.push((start, Sequence::Immediate(immediate)));
+                } else if let Instruction::LoadConst { dst, .. } | Instruction::Move { dst, .. } =
+                    instruction
+                    && uses[dst.temp.index()] != 0
+                    && literals.get(*dst).is_some()
+                {
+                    sequences.push((start, Sequence::OmitLiteral(dst.temp)));
+                } else {
+                    for value in instruction.inputs() {
+                        literals.require(value, cancel)?;
+                    }
+                }
+                start += 1;
             }
-            by_block.push(sequences);
+            let inputs = tail.map_or_else(
+                || {
+                    [
+                        block
+                            .terminator
+                            .as_ref()
+                            .expect("sealed terminator")
+                            .input(),
+                        None,
+                    ]
+                },
+                Tail::inputs,
+            );
+            for value in inputs
+                .into_iter()
+                .flatten()
+                .chain(block.edge_arguments.iter().flatten().copied())
+            {
+                literals.require(value, cancel)?;
+            }
+        }
+        // A later block can still require an earlier load or copy in a register.
+        for sequences in &mut by_block {
+            check_cancel(cancel)?;
+            sequences.retain(|&(_, sequence)| match sequence {
+                Sequence::OmitLiteral(temp) => !literals.required(temp),
+                _ => true,
+            });
         }
         Ok(Self {
+            layout,
             sequences: by_block,
             tails,
             skipped,
+            pending,
         })
+    }
+
+    // Allocate the ordinary path first. A failed tie or even one unrelated
+    // taken-edge copy leaves that path, including its poll, intact.
+    pub(super) fn finish_loops(
+        &mut self,
+        slots: &Slots,
+        edges: &[Edges],
+        cancel: &CancellationToken,
+    ) -> Result<(), EmitError> {
+        for candidate in self.pending.drain(..) {
+            check_cancel(cancel)?;
+            let loops::Candidate {
+                block,
+                tail,
+                transfer,
+            } = candidate;
+            let TailKind::Loop { index, limit, .. } = tail.kind else {
+                unreachable!()
+            };
+            if !edges[block][0].is_empty()
+                || transfer.is_some_and(|id| !edges[id.index()][0].is_empty())
+                || index.slot(slots) == limit.slot(slots)
+            {
+                continue;
+            }
+            // The checked backedge pair is (header counter, sum). An empty
+            // parallel assignment therefore proves both use the same slot.
+            self.tails[block] = Some(tail);
+            if let Some(id) = transfer {
+                self.skipped[id.index()] = true;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn tail(&self, index: usize) -> Option<&Tail> {
@@ -229,7 +324,7 @@ impl Fusions {
                     return Some((index, Selected::Mir(instruction)));
                 }
                 return match sequences.next().expect("selected sequence").1 {
-                    Sequence::OmitLiteral => continue,
+                    Sequence::OmitLiteral(_) => continue,
                     Sequence::Immediate(immediate) => Some((index, Selected::Immediate(immediate))),
                     Sequence::Concat => {
                         instructions.nth(1).expect("adjacent separator and join");
@@ -253,67 +348,11 @@ fn builtin(function: &MirFunction, value: MirValue) -> Option<BuiltinType> {
     }
 }
 
-fn integer_literal(
-    function: &MirFunction,
-    dst: MirValue,
-    constant: &Constant,
-) -> Option<(BuiltinType, i64)> {
-    let operand = match *constant {
-        Constant::I32(value) => ConstantOperand::I32(value),
-        Constant::I64(value) => ConstantOperand::I64(value),
-        Constant::U64(value) => ConstantOperand::U64(value),
-        _ => return None,
-    };
-    let ty = builtin(function, dst)?;
-    Some((ty, operand.numeric_payload(ty)? as i64))
-}
-
-// A literal can feed several operations, e.g. (x * 2) / 2. Only erase
-// its definition when every use is accounted for at the original point.
-fn select_immediates(
-    function: &MirFunction,
-    uses: &[u8],
-    literals: &[Option<(BuiltinType, i64)>],
-    block: &BasicBlock,
-    range: Range<usize>,
-    sequences: &mut Vec<(usize, Sequence)>,
-) -> Option<usize> {
-    let start = range.start;
-    let (load, rest) = block.instructions[range].split_first()?;
-    let (literal, source) = match *load {
-        Instruction::LoadConst { dst, .. } => (dst, dst),
-        Instruction::Move { dst, src } => (dst, src),
-        _ => return None,
-    };
-    let (ty, value) = literals[source.temp.index()]?;
-    let count = uses[literal.temp.index()];
-    if count == 0 || count == u8::MAX || !branches::exact(function, literal, ty) {
-        return None;
-    }
-    let count = usize::from(count);
-    let consumers = rest.get(..count)?;
-    let scopes = block.instruction_scopes.get(start..=start + count)?;
-    if scopes.iter().any(|scope| scope != &scopes[0]) {
-        return None;
-    }
-    let original = sequences.len();
-    sequences.push((start, Sequence::OmitLiteral));
-    for (offset, instruction) in consumers.iter().enumerate() {
-        let Some(immediate) = select_operand(function, literal, ty, value, instruction) else {
-            sequences.truncate(original);
-            return None;
-        };
-        sequences.push((start + offset + 1, Sequence::Immediate(immediate)));
-    }
-    Some(count)
-}
-
 fn select_operand(
     function: &MirFunction,
-    literal: MirValue,
-    ty: BuiltinType,
-    value: i64,
+    literals: &Literals,
     instruction: &Instruction,
+    pending_update: bool,
 ) -> Option<Immediate> {
     let (dst, lhs, rhs, op) = match *instruction {
         Instruction::Binary { dst, op, lhs, rhs } => (dst, lhs, rhs, op),
@@ -325,9 +364,7 @@ fn select_operand(
         } => (dst, lhs, rhs, BinaryOp::Numeric(operation)),
         _ => return None,
     };
-    if rhs != literal || lhs == literal || dst == literal {
-        return None;
-    }
+    let (ty, value) = literals.get(rhs)?;
     let input = builtin(function, lhs)?;
     let op = match op {
         BinaryOp::Numeric(operation) if operation.input == input && operation.rhs == Some(ty) => {
@@ -351,8 +388,11 @@ fn select_operand(
         (BuiltinType::I32, BuiltinType::I32, NumericBinaryOp::Rem) => {
             ImmediateOp::Alu(Opcode::RemI32Imm, i32::try_from(value).ok()?)
         }
-        // Keep the single-word i64 register operations on their direct path.
-        (BuiltinType::I64, _, NumericBinaryOp::Add | NumericBinaryOp::Sub) => return None,
+        // A pending i64 step must not force a register load solely for the
+        // fallback. Otherwise keep the single-word i64 register operations.
+        (BuiltinType::I64, _, NumericBinaryOp::Add | NumericBinaryOp::Sub) if !pending_update => {
+            return None;
+        }
         _ => {
             let op = NumericOp::Binary { op, input, rhs: ty };
             let imm = i8::try_from(value).ok()?;

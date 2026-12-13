@@ -165,9 +165,7 @@ struct ReturnSite {
 
 impl ReturnSite {
     fn location(&self) -> Location {
-        let frame = self.frame;
-        let pc = frame.word_pc();
-        Location::at(&self.lease, frame.body, pc, pc, frame.tail_calls_elided())
+        Location::frame(&self.lease, self.frame)
     }
 }
 

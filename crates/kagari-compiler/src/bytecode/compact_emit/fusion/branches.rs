@@ -1,5 +1,5 @@
-use super::{Comparison, Tail, TailKind, loops};
-use crate::bytecode::compact_emit::{EmitError, check_cancel};
+use super::{Comparison, LoopOperand, Tail, TailKind, literals::Literals, loops};
+use crate::bytecode::compact_emit::{EmitError, check_cancel, layout::BlockLayout};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::operations::{BinaryOp, UnaryOp};
 use kagari_mir::{
@@ -14,8 +14,10 @@ type BranchPlan = (Vec<Option<Tail>>, Vec<bool>);
 
 pub(super) fn select(
     function: &MirFunction,
+    layout: &BlockLayout,
     uses: &[u8],
-    literals: &[Option<(BuiltinType, i64)>],
+    literals: &Literals,
+    pending: &mut Vec<loops::Candidate>,
     cancel: &CancellationToken,
 ) -> Result<BranchPlan, EmitError> {
     let mut predecessors = vec![0u8; function.blocks.len()];
@@ -33,21 +35,40 @@ pub(super) fn select(
     }
     let mut tails = (0..function.blocks.len()).map(|_| None).collect::<Vec<_>>();
     let mut skipped = vec![false; function.blocks.len()];
-    for (index, block) in function.emission_order() {
+    for (index, block) in layout.blocks(function) {
         check_cancel(cancel)?;
         if skipped[index] {
             continue;
         }
-        if let Some((tail, transfer)) =
-            loops::select(function, uses, literals, &predecessors, index, cancel)?
-        {
-            tails[index] = Some(tail);
-            if let Some(transfer) = transfer {
-                skipped[transfer.index()] = true;
+        if let Some(candidate) = loops::select(
+            function,
+            layout,
+            uses,
+            literals,
+            &predecessors,
+            index,
+            cancel,
+        )? {
+            if matches!(
+                candidate.tail.kind,
+                TailKind::Loop {
+                    index: LoopOperand::Value(_),
+                    ..
+                }
+            ) {
+                // The pending loop needs a register limit even if the ordinary
+                // branch could encode it as a signed byte.
+                tails[index] = compare(function, uses, None, block);
+                pending.push(candidate);
+            } else {
+                tails[index] = Some(candidate.tail);
+                if let Some(transfer) = candidate.transfer {
+                    skipped[transfer.index()] = true;
+                }
             }
             continue;
         }
-        if let Some(first) = literal_test(function, uses, index, block) {
+        if let Some(first) = literal_test(function, layout, uses, index, block) {
             let mut choices = HashSet::from([first.choice]);
             let mut cases = vec![(first.choice, first.yes)];
             let mut next = first.no;
@@ -61,7 +82,8 @@ pub(super) fn select(
                 {
                     break;
                 }
-                let Some(test) = literal_test(function, uses, next.index(), fallback) else {
+                let Some(test) = literal_test(function, layout, uses, next.index(), fallback)
+                else {
                     break;
                 };
                 if test.selector != first.selector || !choices.insert(test.choice) {
@@ -83,7 +105,7 @@ pub(super) fn select(
                 continue;
             }
         }
-        tails[index] = compare(function, uses, block);
+        tails[index] = compare(function, uses, Some(literals), block);
     }
     Ok((tails, skipped))
 }
@@ -97,6 +119,7 @@ struct LiteralTest {
 
 fn literal_test(
     function: &MirFunction,
+    layout: &BlockLayout,
     uses: &[u8],
     index: usize,
     block: &BasicBlock,
@@ -138,8 +161,8 @@ fn literal_test(
         && exact(function, *dst, BuiltinType::Bool)
         && same_scope(block, len - 2)
         && block.edge_arguments.iter().all(Vec::is_empty)
-        && forward(function, index, yes)
-        && forward(function, index, no))
+        && layout.forward(index, yes)
+        && layout.forward(index, no))
     .then_some(LiteralTest {
         selector: *lhs,
         choice: *choice,
@@ -177,18 +200,18 @@ pub(super) fn condition<'a>(
     Some((all, cond, false))
 }
 
-fn compare(function: &MirFunction, uses: &[u8], block: &BasicBlock) -> Option<Tail> {
+fn compare(
+    function: &MirFunction,
+    uses: &[u8],
+    literals: Option<&Literals>,
+    block: &BasicBlock,
+) -> Option<Tail> {
     let &Terminator::Branch { cond, .. } = block.terminator.as_ref()? else {
         return None;
     };
     let (instructions, test, negated) = condition(function, uses, block, cond)?;
     let &[ref prefix @ .., Instruction::Binary { dst, op, lhs, rhs }] = instructions else {
         return None;
-    };
-    let (lhs, rhs) = match op {
-        BinaryOp::Lt | BinaryOp::Eq => (lhs, rhs),
-        BinaryOp::Gt => (rhs, lhs),
-        _ => return None,
     };
     let mut start = prefix.len();
     if test != dst
@@ -198,40 +221,45 @@ fn compare(function: &MirFunction, uses: &[u8], block: &BasicBlock) -> Option<Ta
     {
         return None;
     }
-    let comparison = if op == BinaryOp::Eq {
-        Comparison::Equal
-    } else {
-        Comparison::Less
+    // Reorder only the evaluated operands. Complementing a strict comparison
+    // is valid for these exact integers, not for unordered floating values.
+    let (lhs, rhs, complement) = match op {
+        BinaryOp::Eq | BinaryOp::Lt => (lhs, rhs, false),
+        BinaryOp::NotEq | BinaryOp::Ge => (lhs, rhs, true),
+        BinaryOp::Gt => (rhs, lhs, false),
+        BinaryOp::Le => (rhs, lhs, true),
+        _ => return None,
     };
-    let mut operand = comparison(rhs);
-    if rhs != lhs && sole_use(uses, rhs) && start > 0 && same_scope(block, start - 1) {
-        match prefix.last()? {
-            Instruction::LoadConst {
-                dst,
-                constant: Constant::I32(value),
-            } if *dst == rhs
-                && op != BinaryOp::Eq
-                && let Ok(imm) = i8::try_from(*value) =>
-            {
-                start -= 1;
-                operand = Comparison::LessImmediate(imm);
-            }
-            Instruction::Move { dst, src }
-                if *dst == rhs && exact(function, *src, BuiltinType::I32) =>
-            {
-                start -= 1;
-                operand = comparison(*src);
-            }
-            _ => {}
+    let equality = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
+    let operand = if !equality
+        && let Some((BuiltinType::I32, value)) = literals.and_then(|facts| facts.get(rhs))
+        && let Ok(imm) = i8::try_from(value)
+    {
+        Comparison::LessImmediate(imm)
+    } else {
+        let mut register = rhs;
+        if let Some(&Instruction::Move { dst, src }) = prefix.last()
+            && dst == rhs
+            && sole_use(uses, rhs)
+            && same_scope(block, start - 1)
+            && exact(function, src, BuiltinType::I32)
+        {
+            start -= 1;
+            register = src;
         }
-    }
+        if equality {
+            Comparison::Equal(register)
+        } else {
+            Comparison::Less(register)
+        }
+    };
     // The assembler targets the original false successor.
     Some(Tail {
         start,
         kind: TailKind::Compare {
             lhs,
             rhs: operand,
-            invert: !negated,
+            invert: !(negated ^ complement),
         },
     })
 }
@@ -250,8 +278,4 @@ pub(super) fn same_scope(block: &BasicBlock, start: usize) -> bool {
             .iter()
             .all(|&scope| Some(scope) == block.terminator_scope)
     })
-}
-
-pub(super) fn forward(function: &MirFunction, from: usize, target: BlockId) -> bool {
-    target != function.entry && (from == function.entry.index() || target.index() > from)
 }

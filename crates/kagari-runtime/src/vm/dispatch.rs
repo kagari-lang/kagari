@@ -20,7 +20,7 @@ use super::{
     futures::PendingAwait,
     numeric::{i32_remainder, scalar_fault},
 };
-use crate::heap::GcSlot;
+use crate::{code::ExecPc, heap::GcSlot};
 
 pub(super) enum FrameEffect {
     Continue,
@@ -97,7 +97,7 @@ impl Execution<'_> {
             let mut body = lease.body(frame.body).expect("linked body slot");
             let mut scalar_base = frame.scalar_base as usize;
             let mut ref_base = frame.ref_base as usize;
-            let mut pc = frame.word_pc();
+            let mut pc = frame.pc;
             // Absolute bank positions of a register in the frame the loop is
             // running. They follow a frame switch inside the loop.
             macro_rules! s {
@@ -110,7 +110,7 @@ impl Execution<'_> {
                     ref_base + $slot as usize
                 };
             }
-            // Continue in `next`, a frame of the active image, at word `$at`.
+            // Continue in `next`, a frame of the active image, at `$at`.
             // The frame itself is read from the record again where a transfer
             // needs it, so only the body, both bases and the cursor stay live
             // across an instruction.
@@ -135,18 +135,15 @@ impl Execution<'_> {
                 // An observer may reenter, so the record is fetched after it
                 // and no operand is live across its call.
                 if let Some(debug) = &mut debug {
-                    self.advance(pc);
-                    debug.observe(self, body.instruction(pc).opcode);
+                    self.publish_pc(pc);
+                    debug.observe(self, body.record(pc).opcode);
                 }
                 #[cfg(test)]
                 if self.before_instruction.is_some() {
-                    self.advance(pc);
+                    self.publish_pc(pc);
                     if let Some(observe) = &mut self.before_instruction {
-                        let frame = CallFrame {
-                            pc: pc as u32,
-                            ..current!()
-                        };
-                        observe(self.heap, self.scratch, frame, body.instruction(pc).opcode);
+                        let frame = current!();
+                        observe(self.heap, self.scratch, frame, body.record(pc).opcode);
                     }
                 }
                 let instruction = body.record(pc);
@@ -264,25 +261,25 @@ impl Execution<'_> {
                         }
                     }
                     Jump | JumpLong => {
-                        pc = instruction.branch_target();
+                        pc = ExecPc::branch(instruction);
                         continue;
                     }
                     JumpBack | JumpBackLong => {
-                        poll!({ self.advance(pc) });
-                        pc = instruction.branch_target();
+                        poll!({ self.publish_pc(pc) });
+                        pc = ExecPc::branch(instruction);
                         continue;
                     }
                     JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
                         let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
                         if (scalars!(instruction.a()) != 0) == when {
-                            pc = instruction.branch_target();
+                            pc = ExecPc::branch(instruction);
                             continue;
                         }
                     }
                     Opcode::JumpIfEqI32 => {
                         let equal = scalars!(instruction.a()) == scalars!(instruction.b());
                         if equal != (instruction.flags_c() != 0) {
-                            pc = instruction.branch_target();
+                            pc = ExecPc::branch(instruction);
                             continue;
                         }
                     }
@@ -294,7 +291,7 @@ impl Execution<'_> {
                         };
                         let invert = instruction.flags_c() != 0;
                         if ((scalars!(instruction.a()) as i32) < rhs) != invert {
-                            pc = instruction.branch_target();
+                            pc = ExecPc::branch(instruction);
                             continue;
                         }
                     }
@@ -327,21 +324,19 @@ impl Execution<'_> {
                         };
                         if again {
                             poll!({
-                                self.advance(pc);
+                                self.publish_pc(pc);
                                 *fault_origin = FaultOrigin::ForLoopBackEdge;
                             });
-                            pc = instruction.branch_target();
+                            pc = ExecPc::branch(instruction);
                             continue;
                         }
                     }
                     Opcode::Switch => {
-                        let offset =
-                            body.switch_offset(instruction.index(), scalars!(instruction.a()));
-                        pc = target(pc, offset);
+                        pc = body.switch_target(pc, scalars!(instruction.a()));
                         continue;
                     }
                     CallDirect => {
-                        self.advance(pc);
+                        self.publish_pc(pc);
                         poll!({});
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
@@ -422,16 +417,7 @@ impl Execution<'_> {
                         let entered = match entered {
                             Some(entered) => entered,
                             None => {
-                                let entered = self.call(
-                                    CallFrame {
-                                        pc: pc as u32,
-                                        ..current!()
-                                    },
-                                    body,
-                                    slot,
-                                    bases,
-                                    result,
-                                )?;
+                                let entered = self.call(current!(), body, slot, bases, result)?;
                                 fresh_frame = native_enabled || observing;
                                 entered
                             }
@@ -442,10 +428,10 @@ impl Execution<'_> {
                         if observing {
                             self.observe_interpreted();
                         }
-                        resume!(entered, entered.word_pc());
+                        resume!(entered, entered.pc);
                     }
                     Opcode::CallClosure => {
-                        self.advance(pc);
+                        self.publish_pc(pc);
                         poll!({});
                         let entered_in_loop = !native_enabled
                             && debug.is_none()
@@ -461,10 +447,10 @@ impl Execution<'_> {
                             self.observe_interpreted();
                         }
                         let entered = current!();
-                        resume!(entered, entered.word_pc());
+                        resume!(entered, entered.pc);
                     }
                     ReturnUnit | ReturnScalar | ReturnRef => {
-                        self.advance(pc);
+                        self.publish_pc(pc);
                         let returned = match op {
                             ReturnUnit => Returned::Unit,
                             ReturnScalar => {
@@ -520,13 +506,12 @@ impl Execution<'_> {
                                 }
                                 _ => unreachable!("verified return bank"),
                             }
-                            let at = caller.word_pc();
-                            let next = caller_body.instruction(at).next_pc(at);
+                            let next = caller.pc.next();
                             scratch
                                 .frames
                                 .last_mut()
                                 .expect("surviving compact caller")
-                                .pc = next as u32;
+                                .pc = next;
                             break 'returned Some((caller, next));
                         };
                         match resumed {
@@ -538,34 +523,29 @@ impl Execution<'_> {
                                 if resumed.image != 0 {
                                     continue 'frame;
                                 }
-                                resume!(resumed, resumed.word_pc())
+                                resume!(resumed, resumed.pc)
                             }
                         }
                     }
 
                     Trap => {
-                        self.advance(pc);
+                        self.publish_pc(pc);
                         return Err(Fault::Trap);
                     }
                     Opcode::GetStructFieldScalar
                     | Opcode::GetStructFieldRef
+                    | Opcode::GetEnumPayloadRef
                     | Opcode::SetStructFieldScalar
-                        if self.try_struct_field(body, instruction, ref_base, scalar_base) => {}
+                        if self.try_field(body, instruction, ref_base, scalar_base) => {}
                     Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar
                         if self.try_array_access(instruction, ref_base, scalar_base) => {}
                     Opcode::EnumTag | Opcode::TestEnumVariant
                         if self.try_enum_tag(body, instruction, ref_base, scalar_base) => {}
                     _ => {
+                        self.publish_pc(pc);
                         let current = current!();
                         let epoch = self.frame_lease(current).epoch();
-                        match self.dispatch_effect(
-                            CallFrame {
-                                pc: pc as u32,
-                                ..current
-                            },
-                            epoch,
-                            body,
-                        )? {
+                        match self.execute_effect(current, epoch, body, instruction)? {
                             FrameEffect::Continue => {}
                             FrameEffect::EnteredInitializer => {
                                 fresh_frame = native_enabled || observing;
@@ -581,7 +561,7 @@ impl Execution<'_> {
                         }
                     }
                 }
-                pc = instruction.next_pc(pc);
+                pc = pc.next();
             }
         }
     }
@@ -598,23 +578,16 @@ impl Execution<'_> {
     }
 
     #[cold]
-    fn scalar_overflow(&mut self, pc: usize) -> Fault {
-        self.advance(pc);
+    fn scalar_overflow(&mut self, pc: ExecPc) -> Fault {
+        self.publish_pc(pc);
         Fault::Overflow
     }
 
     #[cold]
-    fn numeric_fault(&mut self, error: ScalarError, pc: usize) -> Fault {
-        self.advance(pc);
+    fn numeric_fault(&mut self, error: ScalarError, pc: ExecPc) -> Fault {
+        self.publish_pc(pc);
         scalar_fault(error)
     }
-}
-
-/// Jump to the instruction `offset` words from the one at `pc`.
-///
-/// The verifier proves that the sum is a logical start in the same body.
-fn target(pc: usize, offset: i64) -> usize {
-    (pc as i64 + offset) as usize
 }
 
 /// Identify the ordinary words accepted by this interpreter before linking.

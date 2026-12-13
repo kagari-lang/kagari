@@ -87,7 +87,7 @@ pub(super) fn build(
             logical_offset += 1;
         }
     }
-    let entries = live_entries(function, &initialized, &blocks, context, budget)?;
+    let entries = live_entries(function, &initialized, context, budget)?;
     record_liveness(function, &mut blocks, &entries, context, budget)?;
     Ok(FunctionAnalysis { blocks })
 }
@@ -173,27 +173,20 @@ fn debug_points(
 fn live_entries(
     function: &MirFunction,
     initialized: &Initialization,
-    blocks: &[BlockAnalysis],
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<Vec<Vec<u64>>, MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let mut entries = vec![vec![0; words]; function.blocks.len()];
-    let mut queue: VecDeque<_> = (0..blocks.len())
+    let mut queue: VecDeque<_> = (0..function.blocks.len())
         .filter(|&index| initialized.reachable[index])
         .collect();
     let mut queued = initialized.reachable.clone();
     while let Some(index) = queue.pop_front() {
         queued[index] = false;
-        let mut state =
-            live_at_terminator(function, index, &blocks[index], &entries, context, budget)?;
-        for (instruction, point) in function.blocks[index]
-            .instructions
-            .iter()
-            .zip(&blocks[index].points)
-            .rev()
-        {
-            transfer(function, instruction, point, &mut state, context, budget)?;
+        let mut state = live_at_terminator(function, index, &entries, context, budget)?;
+        for instruction in function.blocks[index].instructions.iter().rev() {
+            transfer(function, instruction, &mut state, context, budget)?;
         }
         // Parameters are defined before the first point, not live into the predecessor.
         let parameters = &function.blocks[index].parameters;
@@ -236,7 +229,7 @@ fn record_liveness(
         if !block.reachable {
             continue;
         }
-        let mut state = live_at_terminator(function, index, block, entries, context, budget)?;
+        let mut state = live_at_terminator(function, index, entries, context, budget)?;
         save(block.points.last_mut().expect("terminator"), &state, &heap);
         for (instruction, point) in function.blocks[index]
             .instructions
@@ -244,7 +237,7 @@ fn record_liveness(
             .zip(&mut block.points)
             .rev()
         {
-            transfer(function, instruction, point, &mut state, context, budget)?;
+            transfer(function, instruction, &mut state, context, budget)?;
             save(point, &state, &heap);
         }
     }
@@ -254,12 +247,13 @@ fn record_liveness(
 fn live_at_terminator(
     function: &MirFunction,
     index: usize,
-    block: &BlockAnalysis,
     entries: &[Vec<u64>],
     context: Context<'_>,
     budget: &mut Budget,
 ) -> Result<Vec<u64>, MirVerificationError> {
-    let mut state = block.terminator().debug_available.words.clone();
+    // Only executable uses propagate backwards. Compact derives any additional
+    // watch retention independently from the ranges it actually emits.
+    let mut state = vec![0; entries[index].len()];
     let source = &function.blocks[index];
     let terminator = source.terminator.as_ref().expect("verified terminator");
     budget.work(state.len().saturating_mul(3).saturating_add(1), context)?;
@@ -287,7 +281,6 @@ fn live_at_terminator(
 fn transfer(
     function: &MirFunction,
     instruction: &Instruction,
-    point: &PointAnalysis,
     state: &mut [u64],
     context: Context<'_>,
     budget: &mut Budget,
@@ -309,9 +302,7 @@ fn transfer(
     if let Instruction::LoadLocal { local, .. } = instruction {
         flow::insert(state, function.temps.len() + local.index());
     }
-    for (word, &visible) in state.iter_mut().zip(&point.debug_available.words) {
-        *word |= visible;
-    }
+
     Ok(())
 }
 

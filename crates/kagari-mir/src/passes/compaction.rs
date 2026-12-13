@@ -1,10 +1,10 @@
-//! Stable, aligned deletion of the decisions produced by `dead::find`.
+//! Stable, aligned deletion of instructions, parameters and blocks.
 use crate::{
     function::{BasicBlock, MirFunction, MirModule},
     ids::BlockId,
     instruction::{MirValue, Terminator},
     passes::{
-        Work,
+        Work, copies,
         dead::{BlockEdit, RemovalPlan},
     },
     verify::MirVerificationError,
@@ -20,6 +20,10 @@ pub(super) fn apply(
     apply_instructions(module, &removals.instructions, work)?;
     for (index, edits) in &removals.blocks {
         compact_cfg(&mut module.functions[*index], edits, work)?;
+    }
+    // Only surviving operands need rewriting. Block IDs may change, but SSA IDs do not.
+    for (index, aliases) in &removals.rewrites {
+        copies::rewrite(&mut module.functions[*index], aliases, work)?;
     }
     Ok(())
 }
@@ -46,8 +50,8 @@ fn apply_instructions(
     Ok(())
 }
 
-/// Indices are valid, unique and ascending, as obtained by reversing one group.
-fn compact_block(
+/// Indices must be valid, unique and ascending. Keep spans and scopes aligned.
+pub(super) fn compact_block(
     block: &mut BasicBlock,
     removals: impl Iterator<Item = usize>,
     work: &mut Work<'_>,

@@ -5,21 +5,33 @@
 //! observation. Fresh verification rebuilds logical offsets, roots, safepoints
 //! and debug facts. No charge-only operations
 //! survive. Pass work limits bound compilation, not script execution.
+//!
+//! With debug assertions, set `KAGARI_DEV_MIR` to an exact MIR function name
+//! for before/after MIR, CFG and pass diagnostics on stderr. Use `kg inspect`
+//! on the resulting artifact for physical instructions and slot counts.
+#[cfg(debug_assertions)]
+use self::diagnostics::Trace;
 use kagari_base::cancellation::CancellationToken;
+#[cfg(debug_assertions)]
+use std::time::Instant;
 
 use crate::verify::{
     MirVerificationError, MirVerificationErrorKind, VerificationBudget, VerifiedMirModule,
     verify_local_with_budget,
 };
 mod cfg;
+#[cfg(test)]
+mod cleanup_tests;
 mod compaction;
 mod constants;
 mod copies;
 mod cse;
 mod dead;
+#[cfg(debug_assertions)]
+mod diagnostics;
 mod licm;
 mod memory;
-
+mod promotion;
 mod rotation;
 mod scalar;
 
@@ -83,6 +95,7 @@ pub(crate) fn optimize_with_budget(
     let mut work = Work {
         used: 0,
         limit: options.max_work,
+        release: options.level == OptLevel::Release,
         cancel,
     };
     work.charge(0)?;
@@ -90,28 +103,58 @@ pub(crate) fn optimize_with_budget(
     if options.level == OptLevel::None {
         return Ok(PassResult { module, statistics });
     }
+    #[cfg(debug_assertions)]
+    let mut trace = Trace::begin(&module, options);
     let mut raw = module.into_unverified();
-    constants::simplify(&mut raw, &mut statistics, &mut work)?;
+
+    // Keep a single pass sequence. In release builds this expands to just the call and `?`.
+    macro_rules! pass {
+        ($pass:ident::$run:ident($($arg:expr),*)) => {{
+            #[cfg(debug_assertions)]
+            let timer = trace.as_mut().map(|trace| (trace, Instant::now()));
+            let result = $pass::$run($($arg),*);
+            #[cfg(debug_assertions)]
+            if let Some((trace, start)) = timer {
+                trace.pass(stringify!($pass), start.elapsed(), work.used, result.is_ok(), &raw);
+            }
+            result?
+        }};
+    }
+
+    pass!(constants::simplify(&mut raw, &mut statistics, &mut work));
     // Rotate closed conditions before copy propagation shares their snapshots
     // with the body. The subsequent copy pass meets the new incoming edges.
-    rotation::apply(&mut raw, &mut work)?;
-    copies::simplify(&mut raw, &mut statistics, &mut work)?;
+    pass!(rotation::apply(&mut raw, &mut work));
+    if work.release {
+        pass!(promotion::apply(&mut raw, &mut work));
+    }
+    pass!(copies::simplify(&mut raw, &mut statistics, &mut work));
     if options.level == OptLevel::Release {
-        memory::apply(&mut raw, &mut statistics, &mut work)?;
-        cfg::apply(&mut raw, &mut work)?;
-        cse::apply(&mut raw, &mut work)?;
-        licm::apply(&mut raw, &mut work)?;
+        pass!(memory::apply(&mut raw, &mut statistics, &mut work));
+        pass!(cfg::apply(&mut raw, &mut work));
+        pass!(cse::apply(&mut raw, &mut work));
+        pass!(licm::apply(&mut raw, &mut work));
     }
-    let removals = dead::find(&raw, &mut work)?;
-    statistics.dead_operations_removed += removals.len();
+    // The final mark already sees live copies and all join inputs after forwarding,
+    // CSE and LICM. Plan their cleanup there rather than replaying the pipeline.
+    let removals = pass!(dead::find(&raw, &mut work));
+    statistics.copies_removed += removals.forwarded_moves;
+    statistics.dead_operations_removed += removals.len() - removals.forwarded_moves;
     if !removals.is_empty() {
-        compaction::apply(&mut raw, &removals, &mut work)?;
+        pass!(compaction::apply(&mut raw, &removals, &mut work));
     }
+    #[cfg(debug_assertions)]
+    let timer = trace.map(|trace| (trace, Instant::now()));
     let module = verify_local_with_budget(raw, cancel, budget)?;
+    #[cfg(debug_assertions)]
+    if let Some((trace, start)) = timer {
+        trace.finish(&module, start.elapsed(), &statistics);
+    }
     Ok(PassResult { module, statistics })
 }
 
 struct Work<'a> {
+    release: bool,
     used: usize,
     limit: usize,
     cancel: &'a CancellationToken,

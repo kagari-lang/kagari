@@ -1,6 +1,7 @@
 use crate::vm::FaultOrigin;
 use std::sync::Arc;
 
+use kagari_bytecode::program::{Origin, PcOrigin, SwitchCase, SwitchTable};
 use kagari_core_source::include_foundation;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_mir::passes::OptLevel;
@@ -10,7 +11,7 @@ use super::{
     FunctionRef, GcHeap, Limits, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
     Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram, StaticCells, Ty,
     Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit, empty_product,
-    function, lower_program_with_demands, parameter, verify, wire,
+    function, i32_constant, lower_program_with_demands, parameter, verify, wire,
 };
 
 // Use the compiler's existing authored witnesses; the oracle here executes
@@ -257,9 +258,27 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
     let callee = add_body(&mut program, "callee", i32_ty.clone());
     parameter(&mut program, caller, "take", &bool_ty);
     let body = &mut program.functions[callee];
-    body.scalars.push(SlotType::Value(i32_ty.clone()));
-    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 42 });
-    emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
+    body.scalars.resize(257, SlotType::Value(i32_ty.clone()));
+    // A three-word latch targets the preceding two-word move. The saved
+    // pre-decrement value must be 42, not the initial 44 or final 41.
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 256, imm: 44 });
+    emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 41 });
+    emit(body, Opcode::MoveScalar, Operands::Ab { a: 1, b: 256 });
+    emit(
+        body,
+        Opcode::ForLoopNeI32,
+        Operands::ForLoop {
+            index: 256,
+            limit: 0,
+            step: -1,
+            offset: -2,
+        },
+    );
+    body.debug.origins.push(PcOrigin {
+        pc: (body.words.len() - 1) as u32,
+        origin: Origin::Synthetic,
+    });
+    emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
 
     let body = &mut program.functions[caller];
     body.scalars.resize(258, SlotType::Value(i32_ty));
@@ -297,6 +316,13 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
     emit(body, Opcode::ReturnScalar, Operands::A { a: 257 });
 
     let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let linked = image.image.function(FunctionRef::new(callee)).unwrap();
+    let latch = linked.instruction(5);
+    assert_eq!(
+        (latch.opcode, latch.branch_target()),
+        (Opcode::ForLoopNeI32, 2)
+    );
+    assert_eq!(linked.instruction(7), latch);
     let mut vm = Vm::dedicated(image.image, Limits::default());
     for (take, expected) in [(0, -9_i64), (1, 39)] {
         let Value::Scalar(bits) = vm
@@ -306,6 +332,86 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
             panic!("expected signed scalar")
         };
         assert_eq!(bits as i64, expected);
+    }
+}
+
+#[test]
+fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
+    let cancel = CancellationToken::default();
+    let mut program = empty_product("shared-switch");
+    let int = Ty::builtin(BuiltinType::I32);
+    let entry = add_body(&mut program, "select", int.clone());
+    parameter(
+        &mut program,
+        entry,
+        "second",
+        &Ty::builtin(BuiltinType::Bool),
+    );
+    parameter(&mut program, entry, "key", &int);
+    let body = &mut program.functions[entry];
+    body.scalars.resize(257, SlotType::Value(int));
+    body.switches.push(SwitchTable {
+        cases: vec![SwitchCase {
+            choice: i32_constant(7),
+            offset: 1,
+        }],
+        default: 5,
+    });
+    // Cross one block with a Wide move and another with the final Wide
+    // return. The second block starts with a continuation; the third has no start.
+    for index in 0..44 {
+        let a = if index == 31 { 256 } else { 2 };
+        emit(body, Opcode::MoveScalar, Operands::Ab { a, b: 1 });
+    }
+    emit(
+        body,
+        Opcode::JumpIfTrueLong,
+        Operands::Branch {
+            condition: 0,
+            offset: 11,
+        },
+    );
+    for (dst, value) in [(256, 10), (2, 20)] {
+        emit(body, Opcode::Switch, Operands::Index { reg: 1, index: 0 });
+        emit(body, Opcode::LoadImmI, Operands::Imm { dst, imm: value });
+        if dst == 2 {
+            // Same four words to the default, but a different number of records.
+            emit(body, Opcode::MoveScalar, Operands::Ab { a: 256, b: dst });
+            emit(body, Opcode::ReturnScalar, Operands::A { a: dst });
+        } else {
+            emit(body, Opcode::ReturnScalar, Operands::A { a: dst });
+        }
+        emit(
+            body,
+            Opcode::LoadImmI,
+            Operands::Imm {
+                dst: 256,
+                imm: value + 1,
+            },
+        );
+        emit(body, Opcode::ReturnScalar, Operands::A { a: 256 });
+    }
+    assert_eq!(body.words.len(), 65);
+    let entry = FunctionRef::new(entry);
+    let product = verify(program);
+    let decoded = product.instructions(entry).unwrap().to_vec();
+    let staged = StagedProgram::link(product, &cancel).unwrap();
+    let body = staged.image.function(entry).unwrap();
+    let mut pc = body.entry_pc;
+    for op in decoded {
+        assert_eq!(body.exec_pc(op.start_pc), pc);
+        assert_eq!(body.word_pc(pc), op.start_pc);
+        let record = body.record(pc);
+        assert_eq!(record.opcode, op.opcode);
+        for word in op.start_pc..op.next_pc {
+            assert_eq!(body.instruction(word), *record);
+        }
+        pc = pc.next();
+    }
+    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    for (second, key, expected) in [(0, 7, 10), (0, 8, 11), (1, 7, 20), (1, 8, 21)] {
+        let args = [second, key].map(Argument::Scalar);
+        assert!(matches!(vm.run(entry, &args, &cancel), Ok(Value::Scalar(n)) if n == expected));
     }
 }
 
@@ -408,11 +514,11 @@ fn observe_fault(
         panic!("expected failure at {update}")
     };
     let location = execution.location(origin).unwrap();
+    let body = image.function(function).unwrap();
     assert_eq!(
-        execution.scratch.frames.last().unwrap().pc as usize,
+        body.word_pc(execution.scratch.frames.last().unwrap().pc),
         location.pc
     );
-    let body = image.function(function).unwrap();
     let opcode = body.instruction(location.pc).opcode;
     (
         fault,

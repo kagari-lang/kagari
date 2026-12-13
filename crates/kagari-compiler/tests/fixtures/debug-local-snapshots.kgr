@@ -1,0 +1,40 @@
+pub fn accumulate(n: i32) -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < n {
+        val old = i;
+        sum += old % 7;
+        i = old + 1;
+    }
+    sum
+}
+
+pub fn agreed(flag: bool, value: i32) -> i32 {
+    var copy = value;
+    if flag {
+        copy + 1;
+    } else {
+        copy + 2;
+    }
+    copy + 3
+}
+
+pub fn divergent(flag: bool, value: i32) -> i32 {
+    var copy = value;
+    if flag {
+        copy = value + 1;
+    } else {
+        copy = value + 2;
+    }
+    copy + 3
+}
+
+fn touch() {}
+
+pub fn across_call(flag: bool, value: i32) -> i32 {
+    var copy = value;
+    if flag {
+        touch();
+    }
+    copy + 3
+}

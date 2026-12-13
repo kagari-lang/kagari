@@ -5,7 +5,7 @@ use crate::source::lower::{
     MirLoweringError,
     completion::{
         Completion::{Diverged, Normal},
-        Lowered,
+        Demand, Lowered,
     },
     state::FunctionLowerer,
 };
@@ -373,11 +373,13 @@ impl FunctionLowerer<'_, '_> {
                     ..
                 } => {
                     let (interface, method) = write;
-                    let _ = self.lower_applied_operator(
+                    let _ = self.lower_applied_method(
                         interface,
                         receiver,
                         &method,
+                        &[],
                         &[base, index, result],
+                        &Demand::Discard,
                     )?;
                 }
                 ProjectionKind::Index(index) => self.emit(Instruction::WriteAggregateIndex {

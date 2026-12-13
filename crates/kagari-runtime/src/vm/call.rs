@@ -4,7 +4,7 @@ use kagari_bytecode::word::ResultSlot;
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
-    code::{BodyIndex, CodeLease, PreparedFunc},
+    code::{BodyIndex, CodeLease, ExecPc, PreparedFunc},
     heap::{GcSlot, InterfaceReceiver},
 };
 
@@ -143,7 +143,7 @@ impl Execution<'_> {
         body: &PreparedFunc,
         slot: FunctionRef,
         outgoing: u32,
-    ) -> Option<usize> {
+    ) -> Option<ExecPc> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
             return None;
@@ -165,7 +165,7 @@ impl Execution<'_> {
         let frame = self.scratch.frames.last_mut().expect("active tail frame");
         frame.pc = body.entry_pc;
         frame.destination |= TAIL_ELIDED_BIT;
-        Some(body.entry_pc as usize)
+        Some(body.entry_pc)
     }
 
     pub(super) fn call_handoff(&self, caller: CallFrame, bases: [u32; 2]) -> CallHandoff {
@@ -213,8 +213,7 @@ impl Execution<'_> {
             (Returned::Ref(_), ResultSlot::Ref(_)) => {}
             _ => unreachable!("verified return bank"),
         }
-        let pc = caller.word_pc();
-        self.advance(self.body(caller).instruction(pc).next_pc(pc));
+        self.publish_pc(caller.pc.next());
         Ok(*self
             .scratch
             .frames

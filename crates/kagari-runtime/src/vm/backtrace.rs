@@ -83,7 +83,7 @@ impl Execution<'_> {
             .map_err(|_| Fault::AllocationFailure)?;
         for &frame in stack.iter().rev().take(count) {
             let body = self.body(frame);
-            let pc = frame.word_pc();
+            let pc = body.word_pc(frame.pc);
             frames.push(CapturedFrame {
                 symbols: body.symbols.clone(),
                 pc: pc as u32,

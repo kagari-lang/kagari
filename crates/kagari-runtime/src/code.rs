@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, hash_map::Entry},
-    iter::repeat_n,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -29,7 +28,7 @@ use kagari_bytecode::{
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
         hashing::HashInput,
-        read::{Extension, InstructionWords, Lanes, PreparedInstruction},
+        read::{Extension, Lanes, PreparedInstruction},
     },
 };
 use kagari_exec::{
@@ -48,7 +47,7 @@ use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     aot::AotAdmissionError,
     compiled::{CodePreparation, CompiledCode},
-    control::PreparedSwitch,
+    control::Projection,
     demand::{PublicationDemands, RetainedDemands},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
@@ -933,6 +932,23 @@ struct BodyLink<'a, 'module> {
     natives: &'a [NativeAdmission],
 }
 
+/// Instruction ordinal local to one linked body. A call or await stays at
+/// its executing site until successful completion commits the continuation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ExecPc(u32);
+
+impl ExecPc {
+    #[inline]
+    pub(super) fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+
+    #[inline]
+    pub(super) fn branch(instruction: &PreparedInstruction) -> Self {
+        Self(instruction.branch_target() as u32)
+    }
+}
+
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
@@ -947,12 +963,9 @@ pub(super) struct PreparedFunc {
     pub(super) closure_captures: Option<[usize; 2]>,
     pub(super) signature: Signature,
     pub(super) symbols: MethodSymbols,
-    pub(super) entry_pc: u32,
+    pub(super) entry_pc: ExecPc,
     pub(super) is_async: bool,
-    /// One resolved record per word of the verified body. Every word of an
-    /// instruction repeats that instruction, so a word PC indexes directly and
-    /// all word-PC identities of the wire body are unchanged.
-    instructions: Box<[PreparedInstruction]>,
+    projection: Projection,
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[ScalarOperation]>,
     hash_plans: Box<[Option<HashPlan>]>,
@@ -961,11 +974,10 @@ pub(super) struct PreparedFunc {
     closure_types: Box<[Option<Ty>]>,
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
-    switches: Box<[PreparedSwitch]>,
+
     constants: Constants,
     debug_locals: Box<[DebugLocal]>,
     debug_local_types: Box<[Option<Ty>]>,
-    parks: Box<[ParkLiveness]>,
     host_fields: HostFields,
 }
 
@@ -1147,11 +1159,7 @@ impl PreparedFunc {
                 }
             }
         }
-        let switches = body
-            .switches
-            .iter()
-            .map(|table| PreparedSwitch::link(table, cancel))
-            .collect::<Result<_, _>>()?;
+        let projection = Projection::link(&body, facts, cancel)?;
         let (ref_param_count, scalar_param_count) = body.param_counts();
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
         for local in &body.debug.locals {
@@ -1165,21 +1173,7 @@ impl PreparedFunc {
                 SlotType::Cell(_) => None,
             });
         }
-        // Resolve the framing of the relocated words once. The capture prefix
-        // is not executed, but it keeps its records like every other word.
-        let mut instructions = Vec::with_capacity(body.words.len());
-        for instruction in facts.decoded {
-            poll(cancel)?;
-            let framing = InstructionWords::at(&body.words, instruction.start_pc)
-                .expect("verified compact instruction framing")
-                .resolve();
-            let span = instruction.next_pc - instruction.start_pc;
-            instructions.extend(repeat_n(framing, span));
-        }
-        for candidate in facts.tail_calls {
-            poll(cancel)?;
-            instructions[candidate.call_pc].certify_self_tail();
-        }
+
         Ok(Self {
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
@@ -1199,9 +1193,9 @@ impl PreparedFunc {
                 }),
                 origins: body.debug.origins.into(),
             },
-            entry_pc: u32::try_from(entry_pc).expect("verified compact entry word PC"),
+            entry_pc: projection.start(entry_pc),
             is_async: body.is_async,
-            instructions: instructions.into_boxed_slice(),
+            projection,
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
@@ -1209,46 +1203,12 @@ impl PreparedFunc {
             closure_types: closure_types.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
-            switches,
             constants: link.linked.constants.clone(),
 
             debug_locals: body.debug.locals.into_boxed_slice(),
             debug_local_types: debug_local_types.into_boxed_slice(),
-            parks: facts.parks,
+
             host_fields: host_fields.finish(),
-        })
-    }
-
-    /// Fetch the record at an already verified logical start, including its
-    /// `Wide` prefix and extension word.
-    #[inline]
-    pub(super) fn instruction(&self, pc: usize) -> PreparedInstruction {
-        self.instructions[pc]
-    }
-
-    /// The same record by reference, for a loop that reads only the lanes an
-    /// opcode uses.
-    #[inline]
-    pub(super) fn record(&self, pc: usize) -> &PreparedInstruction {
-        &self.instructions[pc]
-    }
-
-    /// Number of words in the body, which is also the record table's length.
-    #[cfg(test)]
-    pub(super) fn word_count(&self) -> usize {
-        self.instructions.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn packed_instructions(&self) -> impl Iterator<Item = PreparedInstruction> + '_ {
-        let mut pc = self.entry_pc as usize;
-        std::iter::from_fn(move || {
-            if pc >= self.instructions.len() {
-                return None;
-            }
-            let instruction = self.instructions[pc];
-            pc = instruction.next_pc(pc);
-            Some(instruction)
         })
     }
 
@@ -1279,17 +1239,6 @@ impl PreparedFunc {
 
     pub(super) fn interface_view(&self, register: u32) -> ViewId {
         self.interface_views[register as usize].expect("verified interface view slot")
-    }
-
-    pub(super) fn switch_offset(&self, table: u32, selector: u64) -> i64 {
-        self.switches[table as usize].offset(selector)
-    }
-
-    /// Verified continuation liveness at an `Await`, or `None` at all other PCs.
-    /// The PC is the logical instruction start, including any `Wide` prefix.
-    pub(super) fn park(&self, pc: u32) -> Option<&ParkLiveness> {
-        let index = self.parks.binary_search_by_key(&pc, |park| park.pc).ok()?;
-        Some(&self.parks[index])
     }
 
     /// Original watch intervals in this body's unchanged word-PC space.

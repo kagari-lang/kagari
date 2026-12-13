@@ -98,13 +98,14 @@ impl DebugPoint<'_, '_> {
         let frame = self.frame(depth)?;
         let lease = self.execution.frame_lease(frame);
         let body = self.execution.body(frame);
+        let pc = body.word_pc(frame.pc);
         Some(DebugSite {
             image_id: lease.image_id(),
             epoch: lease.epoch(),
             body: frame.body,
             function: &body.symbols.version.function,
-            pc: frame.word_pc(),
-            origin: body.symbols.origin(frame.word_pc()),
+            pc,
+            origin: body.symbols.origin(pc),
         })
     }
 
@@ -169,11 +170,12 @@ pub(super) fn binding<'a>(
     frame: CallFrame,
     name: &str,
 ) -> Option<(&'a DebugLocal, &'a Ty)> {
+    let word = body.word_pc(frame.pc) as u32;
     let mut matches = body
         .debug_locals()
         .iter()
         .enumerate()
-        .filter(|(_, local)| local.name == name && local.pcs.contains(&frame.pc));
+        .filter(|(_, local)| local.name == name && local.pcs.contains(&word));
     let (index, local) = matches.next()?;
     let ty = body.debug_local_type(index)?;
     matches

@@ -1,4 +1,4 @@
-//! Simplify verified SSA edges without removing authored program points.
+//! Simplify verified SSA edges while preserving entry and loop boundaries.
 use crate::{
     function::{BasicBlock, MirFunction, MirModule},
     ids::BlockId,
@@ -9,7 +9,7 @@ use crate::{
     },
     verify::MirVerificationError,
 };
-use kagari_base::span::Span;
+
 use std::mem;
 
 #[cfg(test)]
@@ -37,7 +37,11 @@ fn simplify(
     work: &mut Work<'_>,
 ) -> Result<Option<Vec<BlockEdit>>, MirVerificationError> {
     work.charge(function.blocks.len())?;
-    if !function.blocks.iter().any(synthetic_jump) {
+    if !function
+        .blocks
+        .iter()
+        .any(|block| removable_jump(block, work.release))
+    {
         return Ok(None);
     }
     let mut graph = Graph::new(function, work)?;
@@ -190,7 +194,7 @@ impl Graph {
             if removed[source] || self.loop_boundary[source] {
                 continue;
             }
-            while let Some(target) = self.merge_target(function, source) {
+            while let Some(target) = self.merge_target(function, source, work.release) {
                 let [head, tail] = function
                     .blocks
                     .get_disjoint_mut([source, target])
@@ -229,13 +233,13 @@ impl Graph {
         Ok(())
     }
 
-    fn merge_target(&self, function: &MirFunction, source: usize) -> Option<usize> {
+    fn merge_target(&self, function: &MirFunction, source: usize, release: bool) -> Option<usize> {
         let head = &function.blocks[source];
-        if !synthetic_jump(head) {
+        if !removable_jump(head, release) {
             return None;
         }
         let Terminator::Jump(target) = *terminator(head) else {
-            unreachable!("synthetic jump");
+            unreachable!("removable jump");
         };
         let target = target.index();
         if target == function.entry.index()
@@ -258,7 +262,9 @@ impl Graph {
                 .first()
                 .copied()
                 .or(tail.terminator_scope);
-            if first.unwrap_or_default() != Span::default() || scope != head.terminator_scope {
+            if first.unwrap_or_default() != head.terminator_span.unwrap_or_default()
+                || scope != head.terminator_scope
+            {
                 return None;
             }
         }
@@ -286,7 +292,7 @@ impl Threadable {
             blocks[index] = index != function.entry.index()
                 && !graph.loop_boundary[index]
                 && block.instructions.is_empty()
-                && synthetic_jump(block);
+                && removable_jump(block, work.release);
         }
         if !blocks.iter().any(|&candidate| candidate) {
             return Ok(None);
@@ -401,11 +407,11 @@ fn retarget(block: &mut BasicBlock, ordinal: usize, target: BlockId) {
     }
 }
 
-fn synthetic_jump(block: &BasicBlock) -> bool {
-    // An explicit range (even 0..0) or a nested scope can be a debugger point.
-    block.terminator_span.is_none()
-        && block.terminator_scope == Some(0)
-        && matches!(block.terminator, Some(Terminator::Jump(_)))
+fn removable_jump(block: &BasicBlock, release: bool) -> bool {
+    // Only Release can discard a forward jump's own stop. The graph checks
+    // still exclude loop boundaries; moved instructions keep their own scopes.
+    matches!(block.terminator, Some(Terminator::Jump(_)))
+        && (release || (block.terminator_span.is_none() && block.terminator_scope == Some(0)))
 }
 
 fn terminator(block: &BasicBlock) -> &Terminator {

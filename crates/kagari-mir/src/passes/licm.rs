@@ -208,18 +208,15 @@ fn hoist_block(
     for read in 0..source.instructions.len() {
         work.charge(1)?;
         let span = source.instruction_spans[read];
-        // Bytecode uses every non-synthetic span as a statement stop. Moving
-        // such a load could stop before the loop guard or before local writes,
-        // even where the numeric scope ID matches. Keep that stop in place.
-        if span == Span::default()
-            && source.instruction_scopes[read] == scope
-            && scalar_load(&source.instructions[read])
-        {
+        let synthetic = span == Span::default() && source.instruction_scopes[read] == scope;
+        if (work.release || synthetic) && scalar_load(&source.instructions[read]) {
             work.charge(3)?;
             destination
                 .instructions
                 .push(source.instructions[read].clone());
-            destination.instruction_spans.push(span);
+            // This preparation can execute before the guard. It must not claim
+            // the literal's original statement was reached or expose its scope.
+            destination.instruction_spans.push(Span::default());
             destination.instruction_scopes.push(scope);
             continue;
         }
@@ -245,18 +242,19 @@ fn hoist_block(
 fn scalar_load(instruction: &Instruction) -> bool {
     // No operands, allocation, memory access or checked evaluation. The moved
     // definition keeps its SSA ID, and the preheader dominates its old block.
-    matches!(
-        instruction,
-        Instruction::LoadConst {
-            constant: Constant::Unit
-                | Constant::Bool(_)
-                | Constant::Char(_)
-                | Constant::I32(_)
-                | Constant::I64(_)
-                | Constant::U64(_)
-                | Constant::F32(_)
-                | Constant::F64(_),
-            ..
-        }
-    )
+    instruction.legality().speculate
+        && matches!(
+            instruction,
+            Instruction::LoadConst {
+                constant: Constant::Unit
+                    | Constant::Bool(_)
+                    | Constant::Char(_)
+                    | Constant::I32(_)
+                    | Constant::I64(_)
+                    | Constant::U64(_)
+                    | Constant::F32(_)
+                    | Constant::F64(_),
+                ..
+            }
+        )
 }

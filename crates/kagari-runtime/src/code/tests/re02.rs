@@ -1,4 +1,4 @@
-use std::{ptr, sync::Arc};
+use std::{iter, ptr, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -102,20 +102,22 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
 
     let pc = resume
         .packed_instructions()
-        .scan(resume.entry_pc, |pc, op| {
+        .scan(resume.word_pc(resume.entry_pc) as u32, |pc, op| {
             let start = *pc;
             *pc = op.next_pc(*pc as usize) as u32;
             Some((start, op.opcode))
         })
         .find_map(|(pc, opcode)| (opcode == Opcode::Await).then_some(pc))
         .unwrap();
-    // Only the start of chain's single Await should resolve. Include extension
-    // words, synchronous calls, and the first PC beyond the body.
-    let sites: Vec<_> = (0..=resume.word_count() as u32)
-        .filter_map(|word| resume.park(word).map(|site| (word, site.pc)))
+    // Include synchronous calls and the first ordinal beyond the body.
+    let sites: Vec<_> = iter::successors(Some(resume.entry_pc), |pc| Some(pc.next()))
+        .take(resume.packed_instructions().count() + 1)
+        .filter_map(|site| resume.park(site).map(|mask| (site, mask.pc)))
         .collect();
-    assert_eq!(sites, [(pc, pc)]);
-    let park = resume.park(pc).unwrap();
+    let awaiting = resume.exec_pc(pc as usize);
+    assert_eq!(sites, [(awaiting, pc)]);
+    assert_eq!(resume.word_pc(awaiting), pc as usize);
+    let park = resume.park(awaiting).unwrap();
     let watched = |name| {
         let local = resume
             .debug_locals()

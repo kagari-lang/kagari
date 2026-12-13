@@ -17,10 +17,10 @@ use crate::bytecode::compact_emit::{
     check_cancel, check_limit,
     debug::Watches,
     function_error,
-    fusion::{Comparison, Fusions, LoopLimit, Selected, TailKind},
+    fusion::{Comparison, Fusions, Selected, TailKind},
     liveness::intervals,
     metadata::{Links, ModuleTables, Origins, signature},
-    slots::{EdgeCopy, Slot, Slots},
+    slots::{EdgeCopy, Edges, Slot, Slots},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
@@ -115,8 +115,9 @@ pub(super) fn lower<'p>(
     let origin = origins
         .function(function, links.authored_source(&function.instance))
         .map_err(|e| function_error(function, span, e))?;
-    let edges = plan_edges(function, &mut slots, cancel)?;
-    let mut watches = Watches::new(function, &slots, count, cancel)?;
+    let edges = slots.plan_edges(function, cancel)?;
+    fusions.finish_loops(&slots, &edges, cancel)?;
+    let mut watches = Watches::new(function, &slots, count, release, cancel)?;
     let mut asm = Assembly::new(function);
     closures::emit_captures(function, &slots, &mut asm, count, cancel)?;
     let labels: Vec<_> = function.blocks.iter().map(|_| asm.label()).collect();
@@ -133,12 +134,13 @@ pub(super) fn lower<'p>(
         cancel,
         release,
     };
-    let mut blocks = function.emission_order().peekable();
+    let mut blocks = fusions
+        .layout
+        .blocks(function)
+        .filter(|(id, _)| !fusions.skips(*id))
+        .peekable();
     while let Some((index, block)) = blocks.next() {
         check_cancel(cancel)?;
-        if fusions.skips(index) {
-            continue;
-        }
         let points = analysis
             .block(BlockId::new(index))
             .expect("sealed block analysis");
@@ -184,7 +186,7 @@ pub(super) fn lower<'p>(
         )?;
         let next = blocks
             .peek()
-            .filter(|(next, _)| release && !fusions.skips(*next))
+            .filter(|_| release)
             .map(|(next, _)| BlockId::new(*next));
         lower.terminator(
             block.terminator.as_ref().expect("sealed terminator"),
@@ -201,12 +203,7 @@ pub(super) fn lower<'p>(
         interface_calls,
         ..
     } = lower;
-    let Assembled {
-        words,
-        origins,
-        switches,
-        pcs,
-    } = asm.finish(
+    let assembled = asm.finish(
         |span| {
             origin
                 .at(span)
@@ -214,6 +211,19 @@ pub(super) fn lower<'p>(
         },
         cancel,
     )?;
+    #[cfg(debug_assertions)]
+    assembled.trace(
+        &function.name,
+        [slots.refs.len(), slots.scalars.len()],
+        [max_out.refs, max_out.scalars],
+        &edges,
+    );
+    let Assembled {
+        words,
+        origins,
+        switches,
+        pcs,
+    } = assembled;
     Ok(CompactFunction {
         identity: function.instance.clone(),
         signature,
@@ -230,42 +240,6 @@ pub(super) fn lower<'p>(
             locals: watches.finish(&pcs, cancel)?,
         },
     })
-}
-
-type Edges = [Vec<EdgeCopy>; 2];
-
-fn plan_edges(
-    function: &MirFunction,
-    slots: &mut Slots,
-    cancel: &CancellationToken,
-) -> Result<Vec<Edges>, EmitError> {
-    let mut plans = Vec::with_capacity(function.blocks.len());
-    for block in &function.blocks {
-        check_cancel(cancel)?;
-        let targets = match block.terminator.as_ref().expect("sealed terminator") {
-            Terminator::Jump(target) => [Some(*target), None],
-            Terminator::Branch {
-                then_block,
-                else_block,
-                ..
-            } => [Some(*then_block), Some(*else_block)],
-            Terminator::Return(_) | Terminator::Unreachable => [None, None],
-        };
-        let mut edges = [vec![], vec![]];
-        for (index, target) in targets.into_iter().enumerate() {
-            if let Some(target) = target {
-                edges[index] = slots.edge(
-                    function,
-                    block.terminator_span.unwrap_or(function.debug.source_span),
-                    &function.blocks[target.index()].parameters,
-                    &block.edge_arguments[index],
-                    cancel,
-                )?;
-            }
-        }
-        plans.push(edges);
-    }
-    Ok(plans)
 }
 
 #[derive(Default)]
@@ -964,11 +938,8 @@ impl Lowering<'_, '_> {
                     self.asm.relative(
                         Relative::Loop {
                             opcode: *opcode,
-                            index: self.slots.local(*index).index,
-                            limit: match limit {
-                                LoopLimit::Local(local) => self.slots.local(*local).index,
-                                LoopLimit::Constant(value) => self.slots.value(*value).index,
-                            },
+                            index: index.slot(self.slots).index,
+                            limit: limit.slot(self.slots).index,
                             step: *step,
                             back_edge: *back_edge,
                         },
@@ -979,17 +950,24 @@ impl Lowering<'_, '_> {
                 }
                 // Conditional words may only branch forward. A resolved label
                 // can be a polling edge, and a copied edge must run its moves.
-                let else_label = labels[else_block.index()];
-                let direct_else =
-                    self.release && edges[1].is_empty() && !self.asm.is_bound(else_label);
-                let else_edge = if direct_else {
-                    else_label
+                let direct = |arm: usize, target: BlockId| {
+                    self.release
+                        && edges[arm].is_empty()
+                        && !self.asm.is_bound(labels[target.index()])
+                };
+                let direct_else = direct(1, else_block);
+                let jump_on_true =
+                    (next == Some(else_block) || !direct_else) && direct(0, then_block);
+                let target = if jump_on_true {
+                    labels[then_block.index()]
+                } else if direct_else {
+                    labels[else_block.index()]
                 } else {
                     self.asm.label()
                 };
                 if let Some(TailKind::Compare { lhs, rhs, invert }) = tail {
                     let lhs = self.slots.value(*lhs).index;
-                    let invert = *invert;
+                    let invert = *invert ^ jump_on_true;
                     let branch = match *rhs {
                         Comparison::Equal(rhs) => Relative::Compare {
                             opcode: Opcode::JumpIfEqI32,
@@ -1005,16 +983,22 @@ impl Lowering<'_, '_> {
                         },
                         Comparison::LessImmediate(imm) => Relative::CompareImm { lhs, imm, invert },
                     };
-                    self.asm.relative(branch, else_edge, span)?;
+                    self.asm.relative(branch, target, span)?;
                 } else {
-                    self.asm
-                        .transfer(else_edge, Some(self.slots.value(cond).index), span);
+                    self.asm.transfer(
+                        target,
+                        Some((self.slots.value(cond).index, jump_on_true)),
+                        span,
+                    );
+                }
+                if jump_on_true {
+                    return self.edge(&edges[1], transfer(else_block), span, cancel);
                 }
                 if direct_else {
                     return self.edge(&edges[0], transfer(then_block), span, cancel);
                 }
                 self.edge(&edges[0], Some(labels[then_block.index()]), span, cancel)?;
-                self.asm.bind(else_edge);
+                self.asm.bind(target);
                 self.edge(&edges[1], transfer(else_block), span, cancel)
             }
             Terminator::Return(value) => {

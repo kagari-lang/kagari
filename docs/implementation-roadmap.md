@@ -1276,6 +1276,12 @@ is claimed.
 
 ## Interpreter performance follow-up
 
+The active [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
+owns CM00–CM06. CM00–CM05 are implemented; [CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
+leaves Lua parity, the NBody regression and cost attribution open. HotSpot
+techniques beyond this portable interpreter are separate post-CM06 research.
+The earlier IP measurements below are historical controls, not CM acceptance.
+
 The finite compact-value, execution-architecture and IP01-IP07 interpreter work
 have completed local acceptance. The [current matched evaluation](performance-baseline.md#interpreter-call-lifecycle-2026-10-17)
 uses runtime f070a092 against IP01 60bfaacb and passes all 61 execution/lifecycle
@@ -1301,7 +1307,7 @@ gate. The investigation identifies excess logical transport, heavy warm call
 transitions and repeated collection/result work, not measured CPU shares or a
 promised speedup.
 
-The active [interpreter performance plan](interpreter-performance-plan.md) owns
+The earlier [interpreter performance plan](interpreter-performance-plan.md) owns
 IP08-IP12, authorized for autonomous execution and phase commits on 2026-10-17:
 freeze/attribute remaining costs, review shared call admission/return, select a
 bounded instruction/operand decision, consolidate collection transactions and evaluate

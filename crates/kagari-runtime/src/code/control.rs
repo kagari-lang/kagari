@@ -1,35 +1,229 @@
-use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SwitchTable;
+//! Project verified word addresses into the selected body's execution order.
 
-use super::{LinkError, poll, scalar_bits};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    program::{CompactFunction, SwitchTable},
+    verify::ParkLiveness,
+    word::{
+        DecodedInstruction, Opcode,
+        read::{InstructionWords, PreparedInstruction},
+    },
+};
+
+use super::{BodyFacts, ExecPc, LinkError, PreparedFunc, poll, scalar_bits};
+
+/// Rank of the first start in a 32-word block, and one bit per start. No
+/// reverse table per instruction. Single-word bodies need no index at all.
+#[derive(Debug, Default, Clone, Copy)]
+struct Block {
+    first: u32,
+    starts: u32,
+}
 
 #[derive(Debug)]
-pub(super) struct PreparedSwitch {
-    cases: Box<[(u64, i32)]>,
-    default: i32,
+struct Starts(Box<[Block]>);
+
+impl Starts {
+    fn link(
+        decoded: &[DecodedInstruction],
+        words: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        if decoded.len() == words {
+            return Ok(Self(Box::default()));
+        }
+        let mut blocks = vec![Block::default(); words.div_ceil(32)];
+        for (index, op) in decoded.iter().enumerate() {
+            poll(cancel)?;
+            let block = &mut blocks[op.start_pc / 32];
+            if block.starts == 0 {
+                block.first = index as u32;
+            }
+            block.starts |= 1 << (op.start_pc % 32);
+        }
+        // A final extension can occupy a block by itself. It has no start
+        // to select, but still belongs to the previous instruction.
+        if let Some(last) = blocks.last_mut()
+            && last.starts == 0
+        {
+            last.first = decoded.len() as u32;
+        }
+        Ok(Self(blocks.into_boxed_slice()))
+    }
+
+    fn containing(&self, word: usize) -> ExecPc {
+        if self.0.is_empty() {
+            return ExecPc(u32::try_from(word).expect("verified word PC"));
+        }
+        let block = self.0[word / 32];
+        let through_word = block.starts & (u32::MAX >> (31 - word % 32));
+        ExecPc(block.first + through_word.count_ones() - 1)
+    }
+
+    fn start(&self, word: usize) -> ExecPc {
+        assert!(
+            self.0.is_empty() || self.0[word / 32].starts & (1 << (word % 32)) != 0,
+            "verified instruction start"
+        );
+        self.containing(word)
+    }
+
+    fn word(&self, pc: ExecPc) -> usize {
+        if self.0.is_empty() {
+            return pc.0 as usize;
+        }
+        let index = self.0.partition_point(|block| block.first <= pc.0) - 1;
+        let Block { first, mut starts } = self.0[index];
+        for _ in first..pc.0 {
+            starts &= starts - 1;
+        }
+        index * 32 + starts.trailing_zeros() as usize
+    }
+
+    fn target(&self, base: usize, offset: i64) -> ExecPc {
+        let word = usize::try_from(base as i64 + offset).expect("verified relative target");
+        self.start(word)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Projection {
+    starts: Starts,
+    records: Box<[PreparedInstruction]>,
+    switches: Box<[PreparedSwitch]>,
+    parks: Box<[(ExecPc, ParkLiveness)]>,
+}
+
+impl Projection {
+    pub(super) fn link(
+        body: &CompactFunction,
+        facts: BodyFacts<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let starts = Starts::link(facts.decoded, body.words.len(), cancel)?;
+        let mut records = Vec::with_capacity(facts.decoded.len());
+        let mut switches = Vec::new();
+        for op in facts.decoded {
+            poll(cancel)?;
+            let pc = ExecPc(records.len() as u32);
+            let view = InstructionWords::at(&body.words, op.start_pc)
+                .expect("verified compact instruction framing");
+            let mut record = view.resolve();
+            if op.opcode == Opcode::Switch {
+                let table = &body.switches[view.index() as usize];
+                switches.push(PreparedSwitch::link(
+                    pc,
+                    op.start_pc,
+                    table,
+                    &starts,
+                    cancel,
+                )?);
+            } else if op.branch_offset_base().is_some() {
+                record.relocate_branch(starts.start(record.branch_target()).0);
+            }
+            records.push(record);
+        }
+        for candidate in facts.tail_calls {
+            poll(cancel)?;
+            records[starts.start(candidate.call_pc).0 as usize].certify_self_tail();
+        }
+        let mut parks = Vec::with_capacity(facts.parks.len());
+        for park in facts.parks {
+            poll(cancel)?;
+            parks.push((starts.start(park.pc as usize), park));
+        }
+        Ok(Self {
+            starts,
+            records: records.into_boxed_slice(),
+            switches: switches.into_boxed_slice(),
+            parks: parks.into_boxed_slice(),
+        })
+    }
+
+    pub(super) fn start(&self, word: usize) -> ExecPc {
+        self.starts.start(word)
+    }
+}
+
+impl PreparedFunc {
+    /// Only the selected lease can translate a frame PC back to source words.
+    pub(crate) fn word_pc(&self, pc: ExecPc) -> usize {
+        self.projection.starts.word(pc)
+    }
+
+    /// Import a verified word start from the external execution projection.
+    pub(crate) fn exec_pc(&self, word: usize) -> ExecPc {
+        self.projection.start(word)
+    }
+
+    /// Lookup by original word, including interior origin keys. This does not
+    /// grant permission to execute at an interior word.
+    pub(crate) fn instruction(&self, word: usize) -> PreparedInstruction {
+        *self.record(self.projection.starts.containing(word))
+    }
+
+    #[inline]
+    pub(crate) fn record(&self, pc: ExecPc) -> &PreparedInstruction {
+        &self.projection.records[pc.0 as usize]
+    }
+
+    pub(crate) fn switch_target(&self, pc: ExecPc, selector: u64) -> ExecPc {
+        let sites = &self.projection.switches;
+        let index = sites
+            .binary_search_by_key(&pc, |site| site.pc)
+            .expect("linked switch site");
+        sites[index].target(selector)
+    }
+
+    pub(crate) fn park(&self, pc: ExecPc) -> Option<&ParkLiveness> {
+        let parks = &self.projection.parks;
+        let index = parks.binary_search_by_key(&pc, |(site, _)| *site).ok()?;
+        Some(&parks[index].1)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn packed_instructions(&self) -> impl Iterator<Item = PreparedInstruction> + '_ {
+        self.projection.records[self.entry_pc.0 as usize..]
+            .iter()
+            .copied()
+    }
+}
+
+/// Offsets are relative to the use, not the table. Even a shared wire table
+/// has distinct destinations at each site; verification budgets each use.
+#[derive(Debug)]
+struct PreparedSwitch {
+    pc: ExecPc,
+    cases: Box<[(u64, ExecPc)]>,
+    default: ExecPc,
 }
 
 impl PreparedSwitch {
-    pub(super) fn link(table: &SwitchTable, cancel: &CancellationToken) -> Result<Self, LinkError> {
+    fn link(
+        pc: ExecPc,
+        base: usize,
+        table: &SwitchTable,
+        starts: &Starts,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
         let mut cases = Vec::with_capacity(table.cases.len());
         for case in &table.cases {
             poll(cancel)?;
             let bits = scalar_bits(&case.choice).expect("verified scalar switch choice");
-            cases.push((bits, case.offset));
+            cases.push((bits, starts.target(base, i64::from(case.offset))));
         }
         cases.sort_unstable_by_key(|&(bits, _)| bits);
         poll(cancel)?;
         Ok(Self {
+            pc,
             cases: cases.into_boxed_slice(),
-            default: table.default,
+            default: starts.target(base, i64::from(table.default)),
         })
     }
 
-    pub(super) fn offset(&self, selector: u64) -> i64 {
-        let offset = self
-            .cases
+    fn target(&self, selector: u64) -> ExecPc {
+        self.cases
             .binary_search_by_key(&selector, |&(bits, _)| bits)
-            .map_or(self.default, |index| self.cases[index].1);
-        i64::from(offset)
+            .map_or(self.default, |index| self.cases[index].1)
     }
 }

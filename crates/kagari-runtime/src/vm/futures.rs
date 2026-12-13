@@ -279,8 +279,7 @@ impl Execution<'_> {
             }
             WaitKind::ColdPair => unreachable!("pair admitted before parking"),
         }
-        let pc = frame.word_pc();
-        self.advance(self.body(frame).instruction(pc).next_pc(pc));
+        self.publish_pc(frame.pc.next());
         Ok(())
     }
 

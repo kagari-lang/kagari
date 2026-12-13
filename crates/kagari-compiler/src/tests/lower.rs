@@ -1,7 +1,9 @@
 use crate::tests::common::{compilation, lower_root};
+mod demand;
 mod struct_updates;
 
 use crate::{
+    bytecode::compact_emit,
     source::{
         lower::{
             MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
@@ -9,14 +11,16 @@ use crate::{
         },
         program::lower_program_with_demands,
     },
-    tests::common,
+    tests::{common, standard},
 };
 use kagari_base::identity::ModuleIdentity;
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     function::MirFunction,
     instruction::{CallTarget, Constant, Instruction, MirValue, Terminator},
+    passes::OptLevel,
     verify::{MirVerificationErrorKind, VerifiedMirModule, verify_mir},
 };
 use kagari_sema::{
@@ -751,11 +755,21 @@ fn lowers_if_expression_into_branching_blocks() {
     assert_ne!(inputs[0], inputs[1]);
 }
 
-#[test]
-fn lowers_short_circuit_boolean_operators_into_branches() {
-    let analyzed = common::program_ok("fn main() -> bool { true && false || true }");
-    let ir = lower_root(&analyzed, &Default::default()).expect("ir lowering should succeed");
-    let function = &ir.functions[0];
+#[rstest::rstest]
+fn lowers_short_circuit_boolean_operators_into_branches(
+    #[values(OptLevel::None, OptLevel::Debug)] level: OptLevel,
+) {
+    let source = "pub async fn check(flag: bool, other: bool) -> bool { flag && true; flag && other || !flag }";
+    let analyzed = common::program_ok(source);
+    let mut options = MirLoweringOptions::default();
+    options.optimization.level = level;
+    let mir = lower_program_with_demands(&compilation(&analyzed), &options, None).unwrap();
+    let function = mir
+        .modules()
+        .iter()
+        .flat_map(|module| &module.functions)
+        .find(|f| f.name == "check$resume")
+        .unwrap();
 
     let branch_count = function
         .blocks
@@ -763,6 +777,15 @@ fn lowers_short_circuit_boolean_operators_into_branches() {
         .filter(|block| matches!(block.terminator, Some(Terminator::Branch { .. })))
         .count();
     assert!(branch_count >= 2);
+    let results = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.parameters)
+        .collect::<Vec<_>>();
+    let [result] = results.as_slice() else {
+        panic!("only the returned boolean needs a join");
+    };
+    assert!(function.blocks.iter().any(|block| matches!(block.terminator, Some(Terminator::Return(Some(value))) if value == **result)));
 
     assert!(
         !function
@@ -779,6 +802,29 @@ fn lowers_short_circuit_boolean_operators_into_branches() {
                 )
             })
     );
+
+    // A static origin on the RHS alone would miss the short-circuit path.
+    let cancel = &options.cancel;
+    let emitted = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(emitted, cancel).unwrap();
+    let linked = standard::engine(cancel).link(verified, cancel).unwrap();
+    let check = linked.bind_async::<(bool, bool), bool>("check").unwrap();
+    let mut actor = linked.runtime(Default::default());
+    for flag in [false, true] {
+        let task = actor.submit(check, (flag, false), cancel).unwrap();
+        let mut stops = Vec::new();
+        actor
+            .drive_observed(&mut |point| {
+                let location = point.location(0).unwrap();
+                let span = location.source().unwrap().span();
+                if &source[span.start as usize..span.end as usize] == "flag && true" {
+                    stops.push(point.watch(0, "flag").unwrap().scalar::<bool>());
+                }
+            })
+            .unwrap();
+        assert_eq!(stops, [Some(flag)], "{level:?}: flag={flag}");
+        assert_eq!(task.outcome().unwrap().result().unwrap(), !flag);
+    }
 }
 
 #[test]

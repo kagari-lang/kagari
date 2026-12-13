@@ -325,7 +325,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
 #[test]
 fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let cancel = CancellationToken::default();
-    let product = compile_parking(&cancel);
+    let product = compile_parking(OptLevel::Release, &cancel);
     let (_, factory) = function(&product, "wide_caller");
     let resume = product
         .program()
@@ -850,11 +850,14 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     );
 }
 
-pub(in crate::vm) fn compile_parking(cancel: &CancellationToken) -> VerifiedCompactProgram {
+pub(in crate::vm) fn compile_parking(
+    level: OptLevel,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
     compile(
         "compact-kernel-async-parking.kgr",
         include_str!("../../../tests/fixtures/compact-kernel-async-parking.kgr"),
-        OptLevel::Release,
+        level,
         cancel,
     )
 }

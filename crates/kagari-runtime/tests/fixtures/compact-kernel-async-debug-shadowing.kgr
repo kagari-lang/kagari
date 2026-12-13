@@ -4,6 +4,7 @@ pub async fn delayed(first: Future<i32>, second: Future<i32>) -> i32 {
     val watched = [11];
     val value = {
         val watched = [22];
+        val second = 42;
         first.await
     };
     value + second.await

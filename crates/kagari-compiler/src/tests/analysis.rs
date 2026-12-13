@@ -20,7 +20,7 @@ fn seal(module: MirModule) -> VerifiedMirModule {
 }
 
 #[test]
-fn call_operands_and_visible_heap_locals_are_roots_before_the_result_exists() {
+fn call_operands_but_not_watch_only_heap_locals_are_program_roots() {
     let module = checked(
         "fn echo(x: (i32, bool)) -> (i32, bool) { x } fn main() -> (i32, bool) { val visible = (1, true); echo((2, false)) }",
     );
@@ -52,7 +52,8 @@ fn call_operands_and_visible_heap_locals_are_roots_before_the_result_exists() {
                     saw_call = true;
                     assert_eq!(point.safepoint(), SafepointKind::Runtime);
                     assert!(point.debug_available().contains_local(local));
-                    assert!(point.roots().contains_local(local));
+                    assert!(!point.live().contains_local(local));
+                    assert!(!point.roots().contains_local(local));
                     assert!(args.iter().all(|arg| point.roots().contains_temp(arg.temp)));
                     assert!(!point.live().contains_temp(dst.temp));
                     assert!(!point.roots().contains_temp(dst.temp));
@@ -222,7 +223,7 @@ fn unreachable_points_have_no_live_values_or_debugger_availability() {
 }
 
 #[test]
-fn editing_a_raw_module_recomputes_scope_roots_on_reverification() {
+fn reverification_recomputes_visibility_without_changing_program_roots() {
     let mut raw = checked("fn main() { val visible = (1, true); }").into_unverified();
     let function = &mut raw.functions[0];
     let scope = function
@@ -237,39 +238,20 @@ fn editing_a_raw_module_recomputes_scope_roots_on_reverification() {
     let id = function.id;
     let block = function.entry;
     let local = function.debug.locals[0].local;
-    assert!(
-        original
-            .analysis(id)
-            .unwrap()
-            .block(block)
-            .unwrap()
-            .terminator()
-            .roots()
-            .contains_local(local)
-    );
     let mut raw = original.clone().into_unverified();
     raw.functions[id.index()].blocks[block.index()].terminator_scope = Some(0);
     let changed = seal(raw);
-    assert!(
-        !changed
+    for (module, visible) in [(&original, true), (&changed, false)] {
+        let point = module
             .analysis(id)
             .unwrap()
             .block(block)
             .unwrap()
-            .terminator()
-            .roots()
-            .contains_local(local)
-    );
-    assert!(
-        original
-            .analysis(id)
-            .unwrap()
-            .block(block)
-            .unwrap()
-            .terminator()
-            .roots()
-            .contains_local(local)
-    );
+            .terminator();
+        assert_eq!(point.debug_available().contains_local(local), visible);
+        assert!(!point.live().contains_local(local));
+        assert!(!point.roots().contains_local(local));
+    }
 }
 
 #[test]

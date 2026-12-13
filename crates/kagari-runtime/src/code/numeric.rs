@@ -1,10 +1,13 @@
 //! Link a bounded set of frequent operations directly into the numeric
 //! extension. Other operations use the high bit and a body-local index.
-//! This encoding is private to the prepared body and preserves each word PC.
+//! These keys are private to the prepared body; they never enter the wire product.
 
 use super::PreparedFunc;
 use kagari_bytecode::word::{CompactOp, MAX_FUNCTION_WORDS};
-use kagari_exec::numeric_exec::payload::operation::{FloatType, ScalarOperation, ShiftKind};
+use kagari_exec::numeric_exec::payload::{
+    comparison::{Comparison, ComparisonDomain},
+    operation::{FloatType, ScalarOperation, ShiftKind},
+};
 use kagari_types::{
     arithmetic::IntegerBinaryOp,
     scalar::{IntegerType, error::ScalarError},
@@ -14,7 +17,7 @@ const INDEXED: u32 = 1 << 31;
 const _: () = assert!(MAX_FUNCTION_WORDS < INDEXED as usize);
 
 // Floating multiply/add recurrences alternate between two operations. Keep
-// these four keys as two independent bits, outside the integer jump table.
+// these four keys as two independent bits, outside the general jump table.
 const MULTIPLY: u32 = 2;
 const SINGLE: u32 = 1;
 const FLOAT_KEYS: u32 = 4;
@@ -33,9 +36,9 @@ fn evaluate_float(key: u32, lhs: u64, rhs: u64) -> Result<u64, ScalarError> {
     }
 }
 
-// Keep integer selection and execution in one list. Each direct arm passes a constant
+// Keep selection and execution in one list. Each direct arm passes a constant
 // operation to the same checked evaluator as the general path.
-macro_rules! direct_integers {
+macro_rules! direct_keys {
     ($($tag:literal => $name:ident = $operation:expr),+ $(,)?) => {
         $(
             const $name: ScalarOperation = $operation;
@@ -77,7 +80,7 @@ macro_rules! direct_integers {
     };
 }
 
-direct_integers! {
+direct_keys! {
     4 => ADD_U32 = ScalarOperation::Integer { domain: IntegerType::U32, op: IntegerBinaryOp::Add },
     5 => ADD_U64 = ScalarOperation::Integer { domain: IntegerType::U64, op: IntegerBinaryOp::Add },
     6 => DIV_I32 = ScalarOperation::Integer { domain: IntegerType::I32, op: IntegerBinaryOp::Div },
@@ -89,5 +92,11 @@ direct_integers! {
     9 => SHR_I32 = ScalarOperation::Shift {
         kind: ShiftKind::Right(IntegerType::I32),
         count_domain: IntegerType::U32,
+    },
+    10 => SUB_F64 = ScalarOperation::FloatSub(FloatType::F64),
+    11 => DIV_F64 = ScalarOperation::FloatDiv(FloatType::F64),
+    12 => GT_F64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::F64,
+        condition: Comparison::Gt,
     },
 }

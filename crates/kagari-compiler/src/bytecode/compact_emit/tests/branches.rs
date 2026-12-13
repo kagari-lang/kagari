@@ -2,7 +2,9 @@ use super::source::{function_index, replace};
 use crate::{
     bytecode::compact_emit::{
         emit_with_level,
-        fusion::{Fusions, TailKind},
+        fusion::{Fusions, LoopOperand, Selected, TailKind},
+        liveness::intervals,
+        slots::{Edges, Slots},
     },
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
@@ -11,29 +13,35 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::ConstantOperand,
-    program::{CompactProgram, Origin},
+    program::{CompactProgram, ConstantOperand, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{ids::FunctionRef, operations::BinaryOp};
 use kagari_mir::{
-    function::MirFunction,
-    instruction::{Instruction, MirValue, Terminator},
+    function::{MirFunction, MirTemp},
+    ids::TempId,
+    instruction::{Constant, Instruction, MirValue, Terminator},
     passes::OptLevel,
     program::VerifiedMirProgram,
+    verify::verify_mir,
 };
+use kagari_runtime::compact::CompactProviders;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
-use std::sync::Arc;
+use std::{fmt::Write, sync::Arc};
 
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-branches.kgr");
 
 fn authored_mir(level: OptLevel, cancel: &CancellationToken) -> VerifiedMirProgram {
-    let file = Arc::new(SourceFile::new("compact-branches.kgr", SOURCE));
+    lower_branches(SOURCE, level, cancel)
+}
+
+fn lower_branches(text: &str, level: OptLevel, cancel: &CancellationToken) -> VerifiedMirProgram {
+    let file = Arc::new(SourceFile::new("compact-branches.kgr", text));
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
     // `<` uses the authored comparison declarations even for primitive inputs.
@@ -145,6 +153,84 @@ fn source_match_and_compare_have_verified_fused_and_unfused_routes() {
             matches!(op.operands, Operands::CompareBranch { invert: true, offset, .. } | Operands::CompareBranchImm { invert: true, offset, .. } if offset > 0)
         );
         assert!(!code.iter().any(|op| op.opcode == Opcode::LtI32));
+    }
+}
+
+#[test]
+fn integer_branches_preserve_signed_order_without_complementing_nan() {
+    let cancel = CancellationToken::default();
+    // Expected results for less, equal, greater and unordered operands.
+    let cases = [
+        ("==", Opcode::JumpIfEqI32, [0, 1, 0, 0]),
+        ("!=", Opcode::JumpIfEqI32, [1, 0, 1, 1]),
+        ("<", Opcode::JumpIfLtI32, [1, 0, 0, 0]),
+        ("<=", Opcode::JumpIfLtI32, [1, 1, 0, 0]),
+        (">", Opcode::JumpIfLtI32, [0, 0, 1, 0]),
+        (">=", Opcode::JumpIfLtI32, [0, 1, 1, 0]),
+    ];
+    let mut text = String::from("use core::cmp::{PartialEq, PartialOrd};\n");
+    for (i, (op, ..)) in cases.iter().enumerate() {
+        for ty in ["i32", "f64"] {
+            writeln!(text, "pub fn test_{ty}_{i}(a: {ty}, b: {ty}) -> i32 {{ if a {op} b {{ 1 }} else {{ 0 }} }}").unwrap();
+        }
+    }
+    let bounds = [(-128, Opcode::JumpIfLtI32Imm), (128, Opcode::JumpIfLtI32)];
+    for (i, (bound, _)) in bounds.iter().enumerate() {
+        writeln!(
+            text,
+            "pub fn bound_{i}(a: i32) -> i32 {{ if {bound} <= a {{ 1 }} else {{ 0 }} }}"
+        )
+        .unwrap();
+    }
+    let mir = lower_branches(&text, OptLevel::Release, &cancel);
+    let product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(product, &cancel).unwrap();
+    for (i, (_, opcode, _)) in cases.iter().enumerate() {
+        let id = function(verified.program(), &format!("test_i32_{i}"));
+        let code = verified.instructions(id).unwrap();
+        instruction(code, *opcode);
+        assert!(!code.iter().any(|op| op.opcode == Opcode::NumericBinary));
+        let id = function(verified.program(), &format!("test_f64_{i}"));
+        instruction(verified.instructions(id).unwrap(), Opcode::NumericBinary);
+    }
+    for (i, (_, opcode)) in bounds.iter().enumerate() {
+        let id = function(verified.program(), &format!("bound_{i}"));
+        instruction(verified.instructions(id).unwrap(), *opcode);
+    }
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(verified, &cancel)
+        .unwrap();
+    let mut runtime = program.runtime(Default::default());
+    for (i, (bound, _)) in bounds.into_iter().enumerate() {
+        let test = program.bind::<(i32,), i32>(&format!("bound_{i}")).unwrap();
+        assert_eq!(runtime.call(test, (bound - 1,), &cancel).unwrap(), 0);
+        assert_eq!(runtime.call(test, (bound,), &cancel).unwrap(), 1);
+    }
+    for (i, (op, _, [less, equal, greater, unordered])) in cases.into_iter().enumerate() {
+        let integer = program
+            .bind::<(i32, i32), i32>(&format!("test_i32_{i}"))
+            .unwrap();
+        for (lhs, rhs, expected) in [
+            (i32::MIN, i32::MAX, less),
+            (i32::MAX, i32::MAX, equal),
+            (i32::MAX, i32::MIN, greater),
+        ] {
+            assert_eq!(
+                runtime.call(integer, (lhs, rhs), &cancel).unwrap(),
+                expected,
+                "{lhs} {op} {rhs}"
+            );
+        }
+        let float = program
+            .bind::<(f64, f64), i32>(&format!("test_f64_{i}"))
+            .unwrap();
+        assert_eq!(
+            runtime.call(float, (0.0, f64::NAN), &cancel).unwrap(),
+            unordered,
+            "0 {op} NaN"
+        );
     }
 }
 
@@ -283,8 +369,29 @@ fn real_induction_tail_keeps_distinct_update_and_back_edge_origins() {
         assert!(!ordinary.iter().any(|op| op.opcode == Opcode::ForLoopI32));
         instruction(ordinary, Opcode::JumpBack);
         if level == OptLevel::Release {
+            for name in ["rotated", "rotated_literal"] {
+                let code = fused.instructions(function(&product, name)).unwrap();
+                let site = instruction(code, Opcode::ForLoopI32);
+                assert!(
+                    matches!(site.operands, Operands::ForLoop { index, limit, step: 1, offset } if index != limit && offset < 0)
+                );
+                if name == "rotated_literal" {
+                    // The entry test can use 6 directly, but the loop still needs its slot.
+                    let Operands::ForLoop { limit, .. } = site.operands else {
+                        unreachable!()
+                    };
+                    assert!(code.iter().any(|op| matches!(
+                        op.operands,
+                        Operands::CompareBranchImm { imm: 6, .. }
+                    )));
+                    assert!(code.iter().any(
+                        |op| matches!(op.operands, Operands::Imm { dst, imm: 6 } if dst == limit)
+                    ));
+                }
+            }
             let body = source_body(&mir, "counted");
             assert_eq!(induction_update_uses(body), 2);
+            check_shared_induction_literal(&mir, body.clone(), &cancel);
             let mut extra_use = body.clone();
             let sum = induction_update(&extra_use);
             let exit = extra_use
@@ -294,7 +401,7 @@ fn real_induction_tail_keeps_distinct_update_and_back_edge_origins() {
                 .unwrap();
             exit.terminator = Some(Terminator::Return(Some(sum)));
             assert_eq!(induction_update_uses(&extra_use), 3);
-            let fusions = Fusions::select(&extra_use, &cancel).unwrap();
+            let (fusions, _, _) = allocated_fusions(&mir, &extra_use, &cancel);
             assert!((0..extra_use.blocks.len()).all(|index| {
                 !matches!(
                     fusions.tail(index).map(|tail| &tail.kind),
@@ -312,6 +419,182 @@ fn real_induction_tail_keeps_distinct_update_and_back_edge_origins() {
     }
 }
 
+// Reuse the actual LICM preheader and latch. Feed the body add and the
+// counter step through two copies, with the first copy also serving as limit.
+fn check_shared_induction_literal(
+    mir: &VerifiedMirProgram,
+    mut body: MirFunction,
+    cancel: &CancellationToken,
+) {
+    let entry = body.entry.index();
+    let preheader = &mut body.blocks[entry];
+    let one = preheader
+        .instructions
+        .iter()
+        .find_map(|op| match op {
+            Instruction::LoadConst {
+                dst,
+                constant: Constant::I32(1),
+            } => Some(*dst),
+            _ => None,
+        })
+        .expect("LICM should hoist the counter step");
+    // Allocate in reverse order so resolution cannot assume numbering order.
+    let [step, limit] = [(); 2].map(|()| {
+        let temp = TempId::new(body.temps.len());
+        body.temps.push(MirTemp { ty: one.ty });
+        body.semantic
+            .registers
+            .insert(temp.index(), Ty::builtin(BuiltinType::I32));
+        MirValue { temp, ty: one.ty }
+    });
+    for (dst, src) in [(limit, one), (step, limit)] {
+        preheader.instructions.push(Instruction::Move { dst, src });
+        preheader
+            .instruction_scopes
+            .push(preheader.terminator_scope.unwrap());
+        preheader
+            .instruction_spans
+            .push(preheader.terminator_span.unwrap());
+    }
+    let (latch, block) = body
+        .blocks
+        .iter_mut()
+        .enumerate()
+        .find(|(_, block)| matches!(block.terminator, Some(Terminator::Branch { .. })))
+        .unwrap();
+    let [
+        prefix @ ..,
+        Instruction::LoadLocal { dst, .. },
+        Instruction::Binary { rhs, .. },
+    ] = block.instructions.as_mut_slice()
+    else {
+        panic!("expected counted limit and comparison");
+    };
+    assert_eq!(dst, rhs);
+    let observed_limit = *dst;
+    for op in prefix.iter_mut() {
+        match op {
+            Instruction::Binary { rhs, .. } | Instruction::Numeric { rhs: Some(rhs), .. } => {
+                *rhs = step
+            }
+            _ => {}
+        }
+    }
+    let end = prefix.len();
+    block.instructions[end] = Instruction::Move {
+        dst: observed_limit,
+        src: limit,
+    };
+    let (fusions, slots, _) = allocated_fusions(mir, &body, cancel);
+    let Some(TailKind::Loop {
+        step: 1,
+        index: LoopOperand::Value(old),
+        limit: LoopOperand::Value(value),
+        ..
+    }) = fusions.tail(latch).map(|tail| &tail.kind)
+    else {
+        panic!("expected the promoted counter and shared limit");
+    };
+    assert_eq!(*value, limit);
+    assert!(body.blocks[latch].parameters.contains(old));
+    let sum = induction_update(&body);
+    assert_eq!(slots.value(*old), slots.value(sum));
+    assert_ne!(slots.value(*old), slots.value(limit));
+    let mut retained = Vec::new();
+    for (_, selected) in fusions.instructions(entry, &body.blocks[entry]) {
+        if let Selected::Mir(op) = selected
+            && let Some(value) = op.output()
+            && [one, limit, step].contains(&value)
+        {
+            retained.push(value);
+        }
+    }
+    assert_eq!(retained, [one, limit]);
+    assert!(fusions.instructions(latch, &body.blocks[latch]).any(|(_, selected)| {
+        matches!(selected, Selected::Immediate(imm) if matches!(imm.encode(0, 1), (Opcode::AddI32Imm, Operands::AluImm { imm: 1, .. })))
+    }));
+
+    // The exit needs the old value. The sum still has exactly the compare
+    // and backedge uses, but its definition now interferes with the counter.
+    let mut snapshot = body.clone();
+    let exit = snapshot
+        .blocks
+        .iter_mut()
+        .find(|block| matches!(block.terminator, Some(Terminator::Return(_))))
+        .unwrap();
+    exit.terminator = Some(Terminator::Return(Some(*old)));
+    assert_eq!(induction_update_uses(&snapshot), 2);
+    let (fallback, slots, _) = allocated_fusions(mir, &snapshot, cancel);
+    assert_ne!(slots.value(*old), slots.value(sum));
+    assert!(matches!(
+        fallback.tail(latch).map(|tail| &tail.kind),
+        Some(TailKind::Compare { .. })
+    ));
+
+    // A second loop-carried value now needs the live-through limit on the
+    // continue edge. Even a tied counter must not bypass that assignment.
+    let Some(Terminator::Branch { then_block, .. }) = body.blocks[latch].terminator else {
+        unreachable!()
+    };
+    let transfer = then_block.index();
+    assert!(fusions.skips(transfer));
+    let total = body.blocks[latch]
+        .parameters
+        .iter()
+        .position(|param| param != old)
+        .unwrap();
+    body.blocks[transfer].edge_arguments[0][total] = limit;
+    let (fallback, slots, edges) = allocated_fusions(mir, &body, cancel);
+    assert_eq!(slots.value(*old), slots.value(sum));
+    assert_eq!(
+        edges[transfer][0],
+        [(
+            slots.value(body.blocks[latch].parameters[total]),
+            slots.value(limit)
+        )]
+    );
+    assert!(!fallback.skips(transfer));
+    assert!(matches!(
+        fallback.tail(latch).map(|tail| &tail.kind),
+        Some(TailKind::Compare { .. })
+    ));
+    assert!(
+        fallback
+            .instructions(latch, &body.blocks[latch])
+            .any(|(_, op)| { matches!(op, Selected::Immediate(imm) if imm.lhs == *old) })
+    );
+}
+
+fn allocated_fusions(
+    mir: &VerifiedMirProgram,
+    body: &MirFunction,
+    cancel: &CancellationToken,
+) -> (Fusions, Slots, Vec<Edges>) {
+    let mut module = mir
+        .modules()
+        .iter()
+        .find(|m| &m.identity == mir.root())
+        .unwrap()
+        .clone()
+        .into_unverified();
+    module.functions[body.id.index()] = body.clone();
+    let module = verify_mir(module, cancel).unwrap();
+    let function = &module.functions[body.id.index()];
+    let mut fusions = Fusions::select(function, cancel).unwrap();
+    let ranges = intervals(
+        function,
+        module.analysis(body.id).unwrap(),
+        &fusions,
+        cancel,
+    )
+    .unwrap();
+    let mut slots = Slots::new(function, Some(ranges), true, cancel).unwrap();
+    let edges = slots.plan_edges(function, cancel).unwrap();
+    fusions.finish_loops(&slots, &edges, cancel).unwrap();
+    (fusions, slots, edges)
+}
+
 fn source_body<'a>(mir: &'a VerifiedMirProgram, name: &str) -> &'a MirFunction {
     mir.modules()
         .iter()
@@ -326,11 +609,15 @@ fn induction_update(body: &MirFunction) -> MirValue {
         .filter(|block| matches!(block.terminator, Some(Terminator::Branch { .. })))
         .find_map(|block| {
             block.instructions.iter().rev().find_map(|op| match op {
-                Instruction::StoreLocal { src, .. } => Some(*src),
+                Instruction::Binary {
+                    dst,
+                    op: BinaryOp::Add,
+                    ..
+                } => Some(*dst),
                 _ => None,
             })
         })
-        .expect("loop tail stores the induction update")
+        .expect("loop tail computes the induction update")
 }
 
 fn induction_update_uses(body: &MirFunction) -> usize {
@@ -394,10 +681,16 @@ fn loop_poll_origin_is_owned_and_does_not_make_the_extension_jumpable() {
     }
 
     let mut targeted = program;
-    let jump = instruction(code, Opcode::Jump);
+    // Fallthrough may remove every forward Jump. Replace a single-word
+    // instruction before the loop without changing any origin or boundary.
+    let mut jump = *code
+        .iter()
+        .find(|op| op.start_pc < lp.start_pc && op.next_pc == op.start_pc + 1)
+        .unwrap();
+    jump.opcode = Opcode::Jump;
     replace(
         &mut targeted.functions[counted.index()],
-        jump,
+        &jump,
         Operands::Jump {
             offset: extension as i64 - jump.start_pc as i64,
         },

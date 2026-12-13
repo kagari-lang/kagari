@@ -1,6 +1,6 @@
 //! Forward immutable temporary values through copies and local bindings. Heap
 //! loads, module reads and cell reads remain observable operations. Stores to
-//! locals are retained for debugger availability; no mutable referent is folded.
+//! locals remain explicit commits; no mutable referent is folded.
 use crate::{
     function::{MirFunction, MirModule},
     ids::TempId,
@@ -80,15 +80,8 @@ fn simplify_function(
         work.charge(1)?;
         definitions[parameter.temp.index()] += 1;
     }
-    let mut aliases = function
-        .temps
-        .iter()
-        .enumerate()
-        .map(|(index, temp)| MirValue {
-            temp: TempId::new(index),
-            ty: temp.ty,
-        })
-        .collect::<Vec<_>>();
+    let mut aliases = identities(function);
+    let mut changed = false;
     let semantic = &function.semantic.registers;
     let carriers = &function.carriers.registers;
     let same = |a: MirValue, b: MirValue| {
@@ -141,9 +134,7 @@ fn simplify_function(
                 }
             }
         }
-        // Provenance currently also supplies source observation points. Keep
-        // constant definitions on their control-flow path until motion can carry
-        // observations independently; numeric purity alone does not permit it.
+        // Cross-block reuse needs dominance, handled by Release CSE.
         let mut constants = HashMap::new();
         let block = &mut function.blocks[index];
         let mut retained = Vec::with_capacity(block.instructions.len());
@@ -213,7 +204,8 @@ fn simplify_function(
                 work.charge(locals.len())?;
                 locals.fill(None);
             }
-            if remove && function.debug.observes_statement(span) {
+            changed |= remove;
+            if remove && !work.release && function.debug.observes_statement(span) {
                 // Keep the observation at its original scope without rereading the local.
                 // Uses still receive the alias; DCE can coalesce identical adjacent stops.
                 let dst = instruction.output().expect("forwarded definition");
@@ -234,15 +226,57 @@ fn simplify_function(
         block.instruction_scopes = scopes;
         outgoing[index] = Some(locals);
     }
-    // Resolve transitive aliases from block-local constants and checked snapshots.
-    for index in 0..aliases.len() {
-        let mut value = aliases[index];
-        while aliases[value.temp.index()].temp != value.temp {
-            work.charge(1)?;
-            value = aliases[value.temp.index()];
-        }
-        aliases[index] = value;
+    if !changed {
+        return Ok(());
     }
+    flatten(&mut aliases, work)?;
+    rewrite(function, &aliases, work)
+}
+
+pub(super) fn identities(function: &MirFunction) -> Vec<MirValue> {
+    function
+        .temps
+        .iter()
+        .enumerate()
+        .map(|(index, temp)| MirValue {
+            temp: TempId::new(index),
+            ty: temp.ty,
+        })
+        .collect()
+}
+
+// Compress chains in either definition order, including aliases through joins.
+pub(super) fn resolve(
+    aliases: &mut [MirValue],
+    mut value: MirValue,
+    work: &mut Work<'_>,
+) -> Result<MirValue, MirVerificationError> {
+    while aliases[value.temp.index()].temp != value.temp {
+        work.charge(1)?;
+        let next = aliases[value.temp.index()];
+        aliases[value.temp.index()] = aliases[next.temp.index()];
+        value = next;
+    }
+    Ok(value)
+}
+
+pub(super) fn flatten(
+    aliases: &mut [MirValue],
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    work.charge(aliases.len())?;
+    for index in 0..aliases.len() {
+        let value = aliases[index];
+        aliases[index] = resolve(aliases, value, work)?;
+    }
+    Ok(())
+}
+
+pub(super) fn rewrite(
+    function: &mut MirFunction,
+    aliases: &[MirValue],
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
     for block in &mut function.blocks {
         for instruction in &mut block.instructions {
             work.charge(1 + instruction.inputs().len())?;

@@ -11,12 +11,13 @@ use kagari_mir::{
     ids::{LocalId, TempId},
     instruction::MirValue,
 };
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashMap, VecDeque},
-};
+use std::collections::{HashMap, VecDeque};
 
 mod local_slots;
+mod scan;
+
+#[cfg(all(test, feature = "source"))]
+mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Slot {
@@ -25,6 +26,7 @@ pub(super) struct Slot {
 }
 
 pub(super) type EdgeCopy = (Slot, Slot);
+pub(super) type Edges = [Vec<EdgeCopy>; 2];
 
 pub(super) struct Slots {
     pub(super) refs: Vec<SlotType>,
@@ -38,7 +40,7 @@ impl Slots {
     pub(super) fn new(
         function: &MirFunction,
         intervals: Option<Vec<Interval>>,
-        coalesce_locals: bool,
+        release: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, EmitError> {
         let mut slots = Self {
@@ -51,8 +53,13 @@ impl Slots {
         let at_function = |e| function_error(function, function.debug.source_span, e);
         // Verified MIR places parameters first, in signature order. Each bank
         // gets its own prefix excluding Never, even for an uncallable entry.
-        // Keep all materialized locals out of the reusable SSA pools.
-        for index in 0..function.locals.len() {
+        // None and Debug also keep dedicated homes for lexical watches.
+        let fixed = if release && intervals.is_some() {
+            function.params.len()
+        } else {
+            function.locals.len()
+        };
+        for index in 0..fixed {
             check_cancel(cancel)?;
             let ty = function
                 .local_type(LocalId::new(index))
@@ -62,17 +69,7 @@ impl Slots {
             }
         }
         if let Some(intervals) = intervals {
-            if coalesce_locals {
-                for (temp, local) in local_slots::select(function, cancel)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    if let Some(local) = local {
-                        slots.temps[temp] = Some(slots.local(local));
-                    }
-                }
-            }
-            slots.place(function, intervals, cancel)?;
+            scan::place(&mut slots, function, intervals, release, cancel)?;
         } else {
             for index in 0..function.temps.len() {
                 check_cancel(cancel)?;
@@ -82,43 +79,6 @@ impl Slots {
             }
         }
         Ok(slots)
-    }
-
-    fn place(
-        &mut self,
-        function: &MirFunction,
-        intervals: Vec<Interval>,
-        cancel: &CancellationToken,
-    ) -> Result<(), EmitError> {
-        let mut active = BinaryHeap::<Reverse<(usize, usize)>>::new();
-        let mut free = HashMap::<SlotType, Vec<Slot>>::new();
-        for Interval { temp, start, end } in intervals {
-            check_cancel(cancel)?;
-            if self.temps[temp.index()].is_some() {
-                // A coalesced temporary uses a dedicated local's coordinate.
-                // It must never free or reassign that slot to another value.
-                continue;
-            }
-            while let Some(&Reverse((last, index))) = active.peek() {
-                if last >= start {
-                    break;
-                }
-                check_cancel(cancel)?;
-                active.pop();
-                let slot = self.temps[index].expect("active slot assigned");
-                free.entry(self.ty(slot).clone()).or_default().push(slot);
-            }
-            let ty = slot_type(function.temp_type(temp).expect("sealed SSA operand"));
-            let slot = match free.get_mut(&ty).and_then(Vec::pop) {
-                Some(slot) => slot,
-                None => self
-                    .allocate(ty)
-                    .map_err(|e| function_error(function, function.debug.source_span, e))?,
-            };
-            self.temps[temp.index()] = Some(slot);
-            active.push(Reverse((end, temp.index())));
-        }
-        Ok(())
     }
 
     fn allocate(&mut self, ty: SlotType) -> Result<Slot, EncodeError> {
@@ -162,6 +122,31 @@ impl Slots {
         let scratch = self.allocate(ty.clone())?;
         self.scratch.insert(ty, scratch);
         Ok(scratch)
+    }
+
+    /// Plan every edge before committing any fusion that bypasses copies.
+    pub(super) fn plan_edges(
+        &mut self,
+        function: &MirFunction,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Edges>, EmitError> {
+        let mut plans = Vec::with_capacity(function.blocks.len());
+        for block in &function.blocks {
+            check_cancel(cancel)?;
+            let term = block.terminator.as_ref().expect("sealed terminator");
+            let mut edges = [vec![], vec![]];
+            for (index, target) in term.successors().into_iter().enumerate() {
+                edges[index] = self.edge(
+                    function,
+                    block.terminator_span.unwrap_or(function.debug.source_span),
+                    &function.blocks[target.index()].parameters,
+                    &block.edge_arguments[index],
+                    cancel,
+                )?;
+            }
+            plans.push(edges);
+        }
+        Ok(plans)
     }
 
     /// Resolve one parallel assignment. A destination is writable once no pending

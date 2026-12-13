@@ -163,7 +163,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
         if op == Opcode::GetEnumPayloadScalar {
             let body = image.image.code.body(frame.body).unwrap();
             assert_eq!(body.signature.params.as_slice(), slice::from_ref(ok.ty()));
-            let receiver = body.instruction(frame.word_pc()).a();
+            let receiver = body.record(frame.pc).a();
             scratch.refs[frame.ref_base as usize + receiver as usize] = ok_slot;
         }
     };

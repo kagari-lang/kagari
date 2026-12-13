@@ -78,15 +78,17 @@ pub(crate) fn lower_callable<'a>(
     let values = lowerer.load_parameters()?;
     let result = lowerer.with_debug_span(body.span, |lowerer| {
         let packed = lowerer.pack_arguments(values[1..].iter().copied().collect())?;
-        lowerer.lower_applied_operator(
+        lowerer.lower_applied_method(
             body.interface,
             body.receiver,
             &lowerer.protocol_method(Protocol::Fn, 0)?,
+            &[],
             &[values[0], packed],
+            &lowerer.return_demand(),
         )
     })?;
     if let Normal(value) = result {
-        lowerer.set_terminator(Terminator::Return(Some(value)));
+        lowerer.set_terminator(Terminator::Return(value));
     }
     lowerer.planner.check()?;
     lowerer.finish()
@@ -238,27 +240,33 @@ pub(crate) fn lower_protocol<'a>(
         | Protocol::Iterator
         | Protocol::Fn
         | Protocol::From => {
-            let Normal(value) =
-                lowerer.lower_applied_operator(interface, receiver, &required.member, &args)?
+            let Normal(value) = lowerer.lower_applied_method(
+                interface,
+                receiver,
+                &required.member,
+                &[],
+                &args,
+                &lowerer.return_demand(),
+            )?
             else {
                 return lowerer.finish();
             };
             value
         }
         Protocol::PartialOrd | Protocol::Ord => {
-            lowerer.lower_builtin_order(&args, protocol == Protocol::PartialOrd)?
+            Some(lowerer.lower_builtin_order(&args, protocol == Protocol::PartialOrd)?)
         }
-        Protocol::Debug | Protocol::Display => lowerer.emit_intrinsic(
+        Protocol::Debug | Protocol::Display => Some(lowerer.emit_intrinsic(
             if protocol == Protocol::Debug {
                 RuntimePrimitive::ValueDebug
             } else {
                 RuntimePrimitive::ValueDisplay
             },
             &args,
-        ),
-        _ => lowerer.lower_protocol_body(protocol, &receiver, &args, 0)?,
+        )),
+        _ => Some(lowerer.lower_protocol_body(protocol, &receiver, &args, 0)?),
     };
-    lowerer.set_terminator(Terminator::Return(Some(value)));
+    lowerer.set_terminator(Terminator::Return(value));
     lowerer.planner.check()?;
     lowerer.finish()
 }
@@ -311,9 +319,8 @@ pub(crate) fn lower_function<'a>(
     let BodyRoot::Block(body) = lowerer.source_body().root else {
         return Err(MirLoweringError::MissingBinding("function root block"));
     };
-    if let Normal(tail) = lowerer.lower_block(body)? {
-        let value = tail.unwrap_or_else(|| lowerer.lower_unit());
-        lowerer.set_terminator(Terminator::Return(Some(value)));
+    if let Normal(value) = lowerer.lower_block(body, &mut lowerer.return_demand())? {
+        lowerer.set_terminator(Terminator::Return(value));
     }
     lowerer.planner.check()?;
     lowerer.finish()
@@ -421,8 +428,8 @@ pub(crate) fn lower_closure<'a>(
         lowerer.lower_future_factory()?;
         return lowerer.finish();
     }
-    if let Normal(value) = lowerer.lower_expr(body)? {
-        lowerer.set_terminator(Terminator::Return(Some(value)));
+    if let Normal(value) = lowerer.lower_into(body, &mut lowerer.return_demand())? {
+        lowerer.set_terminator(Terminator::Return(value));
     }
     lowerer.planner.check()?;
     lowerer.finish()

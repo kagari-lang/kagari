@@ -5,24 +5,29 @@ encoded as a `CompactOp(u32)` word, with extension words where the instruction
 requires more space. The independent verifier reconstructs slot types, branch
 landings, outgoing call windows, and required origins from that encoding.
 
-Linking resolves each verified word once into a fixed-width instruction record,
-and a word PC indexes those records directly, so every location, origin, watch
-and park keeps its word-PC identity. For a relative branch the verifier checks
-that the target is an executable start; the prepared record holds that absolute
-word PC instead of the offset. For example, a `JumpBack -5` at PC 5 dispatches
-to PC 0 directly. The wire form stays relative, and `Switch` still selects an
-offset from its table. `RemI32Imm` reads its signed divisor from
-that record and shares checked `i32` remainder with the register form. No
-per-word arithmetic side table is needed.
+The [linker](../../../crates/kagari-runtime/src/code/control.rs) resolves one
+fixed-width record per verified **instruction**, not per word. Frames, returns,
+parks and branches use body-local `ExecPc` ordinals. For example, instructions
+starting at words 0, 2 and 5 occupy records 0, 1 and 2. A `JumpBack -5` at word
+5 targets record 0. Switch offsets are relative to each use, so each site gets
+its own resolved destinations. The wire format is unchanged.
+
+The selected body owns the mapping back to word PCs for debugger locations,
+faults, retained frames and native boundaries. A mixed-width body stores the
+rank and start bits for each 32-word group; a single-word-only body needs no
+map. An interior word may carry a second origin, never a new execution entry.
+`RemI32Imm` reads its signed divisor from the prepared record and shares checked
+`i32` remainder with the register form.
 
 The release [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/fusion.rs)
-uses verified SSA literal definitions before physical slot allocation. A
-constant load or a copy of a known constant can disappear when every use
-is a consecutive eligible right operand in the same lexical scope. The
-liveness and emission passes consume the same selection. An unaccounted
-use, a saturated use count or a value outside the encoding leaves the
-register path intact. Existing short i32 operations and full-width
-immediate remainder retain their opcodes.
+uses verified SSA literal definitions before physical slot allocation. Each
+consumer can select an immediate even across blocks or intervening operations.
+A load or copy disappears only if no remaining use requires its register,
+including edge arguments and loop limits. Liveness and emission share the same
+[physical order](../../../crates/kagari-compiler/src/bytecode/compact_emit/layout.rs),
+independent of MIR IDs. A promoted induction update can become a `ForLoop` only
+when allocation ties the old and new counter, the limit is distinct and the
+taken edge needs no copies. Otherwise the checked update and transfer remain.
 
 `NumericBinaryImm` stores the signed byte in C. Only A and B can be
 widened. The extension carries the usual binary descriptor with both
@@ -40,8 +45,9 @@ For a scalar escape, [Bytecode](../../../crates/kagari-bytecode/src/word/numeric
 checks the operand and result types, including the independent shift-count
 type. Its contract supplies the same [scalar operation](../../../crates/kagari-exec/src/numeric_exec/payload/operation.rs)
 to the linker and to compiled projection. The [linker](../../../crates/kagari-runtime/src/code/numeric.rs)
-encodes the measured floating multiply/add and integer families in the
-prepared extension. Float keys specify operation and precision. Direct
+encodes floating multiply/add, `f64` subtract, divide and greater-than, and
+selected integer operations in the prepared extension. Float keys specify
+operation and precision. Direct
 integer keys select u32/u64 addition, i32 division and xor, and i32
 shifts with a u32 count. A high-bit index selects any other operation
 from the body's immutable dense table. Verified function size bounds

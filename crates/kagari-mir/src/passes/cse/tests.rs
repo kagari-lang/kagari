@@ -110,6 +110,7 @@ fn run(module: MirModule, sweep: bool) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work {
+        release: true,
         used: 0,
         limit: 1_000,
         cancel: &cancel,
@@ -126,7 +127,7 @@ fn run(module: MirModule, sweep: bool) -> VerifiedMirModule {
 }
 
 #[test]
-fn scopes_leaders_to_dominators_and_keeps_authored_observations() {
+fn release_bypasses_authored_copies_only_when_the_leader_dominates() {
     use BuiltinType::{Bool, I32};
 
     let load = |id, n| I::LoadConst {
@@ -223,17 +224,13 @@ fn scopes_leaders_to_dominators_and_keeps_authored_observations() {
     assert_eq!(blocks[2].edge_arguments[0], [flag(6)]);
     let join = &blocks[3];
     assert!(matches!(join.instructions.as_slice(), [
-        I::Move { dst, src },
         I::Binary { dst: reversed, op: BinaryOp::Lt, .. },
         I::Binary { op: BinaryOp::Eq, rhs: forwarded, .. },
         I::Binary { dst: result, op: BinaryOp::Eq, rhs, .. },
-    ] if *dst == flag(7) && *src == flag(3) && *reversed == flag(9) && *forwarded == flag(9)
-        && *result == flag(12) && *rhs == flag(7)));
-    assert_eq!(
-        join.instruction_spans,
-        [authored, Span::default(), Span::default(), Span::default()]
-    );
-    assert_eq!(join.instruction_scopes, [1, 0, 0, 0]);
+    ] if *reversed == flag(9) && *forwarded == flag(9)
+        && *result == flag(12) && *rhs == flag(3)));
+    assert_eq!(join.instruction_spans, [Span::default(); 3]);
+    assert_eq!(join.instruction_scopes, [0; 3]);
     assert!(matches!(join.terminator, Some(T::Return(Some(value))) if value == flag(12)));
 }
 
@@ -330,6 +327,7 @@ fn reports_budget_exhaustion_and_cancellation() {
     let mut raw = module(vec![block(vec![], T::Return(None))], &[], BuiltinType::Unit);
     let cancel = CancellationToken::default();
     let mut work = Work {
+        release: true,
         used: 0,
         limit: 1,
         cancel: &cancel,

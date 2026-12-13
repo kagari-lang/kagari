@@ -3,11 +3,10 @@ use crate::{
     function::{BasicBlock, MirFunction, MirModule},
     ids::{BlockId, TempId},
     instruction::{CallTarget, Instruction, MirValue, Terminator},
-    passes::Work,
+    passes::{Work, copies},
     verify::MirVerificationError,
 };
 
-use kagari_exec::effects::EffectSet;
 use std::mem;
 
 #[derive(Default)]
@@ -16,6 +15,9 @@ pub(super) struct RemovalPlan {
     pub(super) instructions: Vec<(usize, usize, usize)>,
     /// Indexed by original block ID within each edited function.
     pub(super) blocks: Vec<(usize, Vec<BlockEdit>)>,
+    /// Flattened operands for functions with live aliases scheduled for deletion.
+    pub(super) rewrites: Vec<(usize, Vec<MirValue>)>,
+    pub(super) forwarded_moves: usize,
     instructions_in_removed_blocks: usize,
 }
 
@@ -68,6 +70,12 @@ enum Pending {
     Value(TempId),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JoinVisit {
+    Mark,
+    Retry,
+}
+
 struct Marker<'a> {
     function: &'a MirFunction,
     reachable: Vec<bool>,
@@ -75,6 +83,7 @@ struct Marker<'a> {
     incoming: Vec<Vec<Edge>>,
     retained: Vec<bool>,
     live: Vec<bool>,
+    aliases: Vec<MirValue>,
     pending: Vec<Pending>,
 }
 
@@ -99,6 +108,7 @@ impl<'a> Marker<'a> {
             incoming: vec![Vec::new(); blocks],
             retained: vec![false; blocks],
             live: vec![false; temps],
+            aliases: Vec::new(),
             pending: Vec::new(),
         };
         result.retain_block(function.entry);
@@ -183,9 +193,11 @@ impl<'a> Marker<'a> {
             work.charge(1)?;
             let span = block.instruction_spans[position];
             let current = (span, block.instruction_scopes[position]);
-            let observable = is_root(instruction) || instruction.output().is_none();
-            let distinct_stop =
-                reachable && function.debug.observes_statement(span) && next != Some(current);
+            let observable = is_root(instruction, work.release) || instruction.output().is_none();
+            let distinct_stop = !work.release
+                && reachable
+                && function.debug.observes_statement(span)
+                && next != Some(current);
             if observable || distinct_stop {
                 // A later anchor cannot represent an earlier stop across a write,
                 // call, or trap. At such a boundary only its own point is usable.
@@ -209,26 +221,81 @@ impl<'a> Marker<'a> {
         match self.definitions[temp.index()] {
             Some(Definition::Instruction(block, position)) => {
                 self.retain_block(block);
-                self.mark_inputs(&function.blocks[block.index()].instructions[position], work)?;
+                let instruction = &function.blocks[block.index()].instructions[position];
+                self.mark_inputs(instruction, work)?;
+                if work.release
+                    && self.reachable[block.index()]
+                    && let Instruction::Move { src, .. } = instruction
+                {
+                    self.forward(temp, *src, work)?;
+                }
             }
             Some(Definition::Parameter(block, position)) => {
                 self.retain_block(block);
-                // Both halves of a same-target branch are distinct incoming edges.
-                for index in 0..self.incoming[block.index()].len() {
-                    work.charge(1)?;
-                    let Edge { source, ordinal } = self.incoming[block.index()][index];
-                    if self.retained[source.index()] {
-                        self.mark_value(
-                            function.blocks[source.index()].edge_arguments[ordinal][position],
-                        );
-                    }
-                }
+                self.visit_join(block, position, JoinVisit::Mark, work)?;
             }
             // The verifier requires definitions on executable paths, but not in
             // pre-existing unreachable code. Do not manufacture a definition.
             None => {}
         }
         Ok(())
+    }
+
+    fn forward(
+        &mut self,
+        temp: TempId,
+        source: MirValue,
+        work: &mut Work<'_>,
+    ) -> Result<(), MirVerificationError> {
+        if self.aliases.is_empty() {
+            work.charge(self.function.temps.len())?;
+            self.aliases = copies::identities(self.function);
+        }
+        self.aliases[temp.index()] = source;
+        Ok(())
+    }
+
+    fn visit_join(
+        &mut self,
+        block: BlockId,
+        position: usize,
+        visit: JoinVisit,
+        work: &mut Work<'_>,
+    ) -> Result<(), MirVerificationError> {
+        let temp = self.function.blocks[block.index()].parameters[position].temp;
+        let mut agrees =
+            work.release && self.reachable[block.index()] && block != self.function.entry;
+        let mut unique = None;
+        for index in 0..self.incoming[block.index()].len() {
+            work.charge(1)?;
+            let Edge { source, ordinal } = self.incoming[block.index()][index];
+            let mut arg = self.function.blocks[source.index()].edge_arguments[ordinal][position];
+            if visit == JoinVisit::Mark {
+                if self.retained[source.index()] {
+                    self.mark_value(arg);
+                }
+            } else {
+                arg = copies::resolve(&mut self.aliases, arg, work)?;
+            }
+            // Test both arms even for the same target, including not-yet-retained
+            // predecessors. A self edge supplies no new value; the first entry
+            // must supply a dominating, type-checked non-self definition.
+            if agrees && arg.temp != temp {
+                agrees = *unique.get_or_insert(arg) == arg;
+                if !agrees && visit == JoinVisit::Retry {
+                    break;
+                }
+            }
+        }
+        if agrees && let Some(source) = unique {
+            self.forward(temp, source, work)?;
+        }
+        Ok(())
+    }
+
+    fn needed(&self, temp: TempId) -> bool {
+        self.live[temp.index()]
+            && (self.aliases.is_empty() || self.aliases[temp.index()].temp == temp)
     }
 
     fn mark_inputs(
@@ -245,7 +312,7 @@ impl<'a> Marker<'a> {
     }
 
     fn collect_removals(
-        &self,
+        mut self,
         function_index: usize,
         removals: &mut RemovalPlan,
         work: &mut Work<'_>,
@@ -264,7 +331,12 @@ impl<'a> Marker<'a> {
             let mut dead_parameters = Vec::new();
             for (position, param) in block.parameters.iter().enumerate() {
                 work.charge(1)?;
-                if !self.live[param.temp.index()] {
+                // At most one retry, only after a live substitution in this function.
+                // A forwarded load on one edge can now agree with the other arm.
+                if !self.aliases.is_empty() && self.reachable[index] && self.needed(param.temp) {
+                    self.visit_join(BlockId::new(index), position, JoinVisit::Retry, work)?;
+                }
+                if !self.needed(param.temp) {
                     dead_parameters.push(position);
                 }
             }
@@ -273,9 +345,13 @@ impl<'a> Marker<'a> {
             for (position, instruction) in block.instructions.iter().enumerate().rev() {
                 work.charge(1)?;
                 if let Some(dst) = instruction.output()
-                    && !self.live[dst.temp.index()]
+                    && !self.needed(dst.temp)
                 {
-                    debug_assert!(!is_root(instruction));
+                    debug_assert!(!is_root(instruction, work.release));
+                    if self.live[dst.temp.index()] {
+                        debug_assert!(matches!(instruction, Instruction::Move { .. }));
+                        removals.forwarded_moves += 1;
+                    }
                     removals
                         .instructions
                         .push((function_index, index, position));
@@ -285,14 +361,21 @@ impl<'a> Marker<'a> {
         if has_block_edits {
             removals.blocks.push((function_index, edits));
         }
+        if !self.aliases.is_empty() {
+            copies::flatten(&mut self.aliases, work)?;
+            removals.rewrites.push((function_index, self.aliases));
+        }
         Ok(())
     }
 }
 
-fn is_root(instruction: &Instruction) -> bool {
-    // In particular, named-local stores (including debug-only values), calls,
-    // allocations, and checked operations are never removed in retained blocks.
-    instruction.effects() != EffectSet::default() || carries_update_evidence(instruction)
+fn is_root(instruction: &Instruction, release: bool) -> bool {
+    // A verified frame read copies an initialized slot, without dereferencing
+    // a cell or invoking the host. Its read effect constrains motion, not DCE.
+    if release && matches!(instruction, Instruction::LoadLocal { .. }) {
+        return false;
+    }
+    !instruction.legality().delete_if_unused || carries_update_evidence(instruction)
 }
 
 fn carries_update_evidence(instruction: &Instruction) -> bool {

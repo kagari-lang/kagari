@@ -7,9 +7,9 @@ use kagari_bytecode::{
 use crate::code::{LinkError, aggregate::AggregateSite};
 
 use super::{
-    Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap,
-    Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty, Value,
-    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft,
+    Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
+    FunctionRef, GcHeap, Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty,
+    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft,
     compile_with_level, emit, parameter, verify, wire_draft,
 };
 use kagari_mir::passes::OptLevel;
@@ -81,7 +81,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         }
         let mut unused = None;
         if op == Opcode::MakeEnum {
-            let site = body.instruction(frame.word_pc()).extension().bits();
+            let site = body.record(frame.pc).extension().bits();
             if matches!(
                 body.aggregate_site(site),
                 AggregateSite::Construct { counts: [0, 0], .. }
@@ -276,7 +276,7 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
         .instructions(read)
         .unwrap()
         .iter()
-        .find(|site| site.opcode == Opcode::GetEnumPayloadScalar)
+        .find(|site| site.opcode == Opcode::GetEnumPayloadRef)
         .unwrap();
     let Operands::AggregateRead {
         receiver,
@@ -333,17 +333,36 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!("expected Data packet");
     };
-    let Err(error) = vm.run(read, &[Argument::Ref(&packet)], &cancel) else {
-        panic!("payload read must reject the actual variant");
-    };
-    assert!(matches!(
-        error.fault,
-        Fault::WrongEnumVariant {
-            expected: 1,
-            actual: 0
-        }
-    ));
-    assert_eq!(error.location.unwrap().pc, site.start_pc);
+    let body = vm.active.function(read).unwrap();
+    let banks = [
+        body.total_refs + body.max_out_refs,
+        body.total_scalars + body.max_out_scalars,
+    ];
+    vm.with_execution(banks, &cancel, |execution| {
+        execution.enter(read, &[Argument::Ref(&packet)]).unwrap();
+        let mut origin = FaultOrigin::Instruction;
+        // Do not install an observer: it would publish the PC before the leaf
+        // attempt and hide a missing publication on the fault path.
+        assert!(matches!(
+            execution.run_loop(&mut origin),
+            Err(Fault::WrongEnumVariant {
+                expected: 1,
+                actual: 0
+            })
+        ));
+        let location = execution.location(origin).unwrap();
+        assert_eq!(location.pc, site.start_pc);
+        assert_eq!(location.function.declaration.name(), Some("read"));
+        let refs = &execution.scratch.refs;
+        assert_eq!(
+            refs[receiver as usize],
+            execution.heap.root_slot(packet.root()).unwrap()
+        );
+        assert!(
+            refs[dst as usize].is_null(),
+            "failed projection published an edge"
+        );
+    });
     assert_idle(vm.dedicated.as_deref().unwrap());
     let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(2)], &cancel).unwrap() else {
         panic!("expected Empty packet");

@@ -219,7 +219,8 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
 
 #[rstest]
 #[case::plain(OptLevel::None)]
-#[case::release(OptLevel::Release)]
+#[case::debug(OptLevel::Debug)]
+#[case::default_export(OptLevel::Release)]
 fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level: OptLevel) {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -227,7 +228,11 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         .compile_source(SourceFile::new(DEBUG_URI, V1))
         .unwrap();
     let mut options = ArtifactOptions::default();
-    options.lowering.optimization.level = level;
+    if level == OptLevel::Release {
+        assert_eq!(options.lowering.optimization.level, level);
+    } else {
+        options.lowering.optimization.level = level;
+    }
     let lowering = options.lowering.clone();
     let shared = link(&first, options, &cancel).into_shared();
     let work = shared
@@ -311,7 +316,11 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         }
         if point.opcode() == Opcode::CallDirect && point.frame_count() == 1 {
             assert_eq!(point.site(0).unwrap().image_id, locations[index].image_id());
-            watched[index] = point.watch(0, "reply").unwrap().scalar::<i32>();
+            let reply = point.watch(0, "reply").unwrap();
+            assert!(watched[index].replace(reply.scalar::<i32>()).is_none());
+            if level == OptLevel::Release {
+                assert!(reply.ty().is_none(), "forwarded reply has no live home");
+            }
         }
         if point.site(0).unwrap().function.declaration.name() == Some("helper") {
             assert_ne!(point.site(0).unwrap().image_id, locations[index].image_id());
@@ -341,7 +350,12 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         "the entire observed drive excludes JIT"
     );
     assert_eq!(left.outcome().unwrap().result().unwrap(), 2155);
-    assert_eq!(watched, [Some(7), Some(5)]);
+    let expected = if level == OptLevel::Release {
+        [None, None]
+    } else {
+        [Some(7), Some(5)]
+    };
+    assert_eq!(watched.map(Option::unwrap), expected);
     for (step, original) in steps.map(Option::unwrap).into_iter().zip(locations) {
         assert_eq!(
             (step.image_id(), step.epoch(), step.body_index()),

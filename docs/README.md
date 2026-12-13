@@ -225,6 +225,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
   embeddable host console sharing `SnippetCompiler` with debugger Tier 2
   evaluation; not implemented.
+- [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
+  CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
+  bounded memory forwarding, physical layout, typed slot reuse and dense interpreter
+  PCs. CM06 measured the integrated interpreter; Lua parity and regression
+  investigation remain open.
 
 ## Documentation lifecycle
 

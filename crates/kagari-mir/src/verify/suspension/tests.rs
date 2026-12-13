@@ -199,10 +199,13 @@ fn only_the_edge_source_is_live_before_await() {
     let await_point = analysis.block(entry).unwrap().instruction(3).unwrap();
     assert!(await_point.live().contains_temp(value(0).temp));
     assert!(!await_point.live().contains_temp(value(4).temp));
-    // The edge target overwrites this local before any script read. It is still
-    // retained at the await point because it is visible to the debugger.
-    assert!(await_point.debug_available().contains_local(player));
-    assert!(await_point.live().contains_local(player));
+    // The edge target overwrites the parameter before any script read. Its
+    // lexical visibility must not create demand at either kind of point.
+    for point in [await_point, analysis.block(entry).unwrap().terminator()] {
+        assert!(point.debug_available().contains_local(player));
+        assert!(!point.live().contains_local(player));
+        assert!(point.live().contains_temp(value(0).temp));
+    }
     let target_point = analysis.block(target).unwrap().instruction(0).unwrap();
     assert!(target_point.live().contains_temp(value(4).temp));
 }

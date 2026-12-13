@@ -119,7 +119,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let body = image.code.body(caller.body).unwrap();
         let call_pc = body
             .packed_instructions()
-            .scan(body.entry_pc, |pc, op| {
+            .scan(body.word_pc(body.entry_pc) as u32, |pc, op| {
                 let start = *pc;
                 *pc = op.next_pc(*pc as usize) as u32;
                 Some((start, op.opcode))
@@ -131,7 +131,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         execution.scratch.scalars[2] = COUNT;
         execution.scratch.refs[0] = replacement;
         let caller = execution.scratch.frames.last_mut().unwrap();
-        caller.pc = call_pc;
+        caller.pc = body.exec_pc(call_pc as usize);
         let caller = *caller;
         let body = image.code.body(caller.body).unwrap();
         let call = body.instruction(call_pc as usize);
@@ -148,14 +148,11 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             panic!("expected the suspended caller and admitted callee");
         };
         let (caller, callee) = (*caller, *callee);
-        let callee_return = execution
-            .body(callee)
-            .instruction(callee.word_pc())
-            .next_pc(callee.word_pc());
+        let callee_body = execution.body(callee);
+        let callee_word = callee_body.word_pc(callee.pc);
+        let callee_return = callee_body.instruction(callee_word).next_pc(callee_word);
         let caller_body = execution.body(caller);
-        let return_pc = caller_body
-            .instruction(caller.word_pc())
-            .next_pc(caller.word_pc());
+        let return_pc = call.next_pc(call_pc as usize);
         let replacement = caller_body.literal_slot(0);
         assert_eq!((callee.ref_base, callee.scalar_base), (3, 2));
         assert_eq!(
@@ -178,7 +175,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let before_effect = execution.heap.live_bytes();
         // SAFETY: the admitted RepeatRef site reads the protected value and
         // the packet supplies its canonical u64 count in scalar local zero.
-        let status = unsafe { invoke_effect_for_test(execution, callee.word_pc(), &mut packet) };
+        let status = unsafe { invoke_effect_for_test(execution, callee_word, &mut packet) };
         assert_eq!(status, JIT_STATUS_OK);
         let retained_bytes = execution.heap.live_bytes();
         assert!(
@@ -214,9 +211,9 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             "native return must leave collection to the next allocation"
         );
         let completed = *execution.scratch.frames.last().unwrap();
-        assert_eq!(completed.word_pc(), callee_return);
+        assert_eq!(body.word_pc(completed.pc), callee_return);
         let resumed = execution.return_to_caller(completed, returned).unwrap();
-        assert_eq!(resumed.word_pc(), return_pc);
+        assert_eq!(execution.body(resumed).word_pc(resumed.pc), return_pc);
         assert_eq!(execution.scratch.frames.as_slice(), [resumed]);
         assert_eq!(execution.scratch.refs, [replacement, array, null, null]);
         assert_eq!(execution.scratch.scalars.len(), 3);

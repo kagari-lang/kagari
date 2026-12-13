@@ -5,7 +5,10 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::exec_types::{GeneratedEntry, PublicItem};
-use kagari_types::ty::{TyKind, substitution::TypeTransformError};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{TyKind, substitution::TypeTransformError},
+};
 use std::collections::HashSet;
 
 pub(crate) fn valid(
@@ -52,15 +55,20 @@ pub(crate) fn valid(
             let Instruction::Call { dst, callee, args } = &block.instructions[count] else {
                 return Ok(false);
             };
+            let result_type = &method.signature.return_type;
+            if function.semantic.result.as_ref() != Some(result_type) {
+                return Ok(false);
+            }
             let forwarded_result = match (dst, &block.terminator) {
                 (OperationResult::Value(result), Some(Terminator::Return(Some(value)))) => {
                     value == result
                 }
-                (OperationResult::Diverges, Some(Terminator::Unreachable)) => function
-                    .semantic
-                    .result
-                    .as_ref()
-                    .is_some_and(|ty| ty.is_never()),
+                (OperationResult::DiscardUnit, Some(Terminator::Return(None))) => {
+                    matches!(result_type.kind(), TyKind::Builtin(BuiltinType::Unit))
+                }
+                (OperationResult::Diverges, Some(Terminator::Unreachable)) => {
+                    result_type.is_never()
+                }
                 _ => false,
             };
             let forwarded = args.len() == count
@@ -72,6 +80,7 @@ pub(crate) fn valid(
                 CallTarget::Function(target) if table.generic_params.is_empty() => module
                     .functions
                     .get(target.index())
+                    .filter(|target| target.semantic.result.as_ref() == Some(result_type))
                     .and_then(|target| target.semantic.protocol_adapter.as_ref())
                     .is_some_and(|required| {
                         required.receiver == table.for_type

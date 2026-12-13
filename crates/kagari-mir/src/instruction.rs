@@ -276,7 +276,67 @@ pub enum CallTarget {
     RuntimeHelper(RuntimeHelper),
 }
 
+/// Necessary instruction-level proofs, independent of liveness, operand
+/// availability and source observations at a particular program point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Legality {
+    pub(crate) delete_if_unused: bool,
+    pub(crate) speculate: bool,
+    pub(crate) reuse: Reuse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reuse {
+    Never,
+    Pure,
+    /// The exact checked operation on these SSA operands already succeeded.
+    Checked,
+    /// In addition to success, require the same memory contents on every path.
+    Read,
+}
+
 impl Instruction {
+    pub(crate) fn legality(&self) -> Legality {
+        let effects = self.effects();
+        // Do not derive permission to discard update evidence from a callee's
+        // effect summary. Construction and call sites belong to the inventory.
+        let delete_if_unused = effects == EffectSet::default()
+            && !matches!(
+                self,
+                Self::Call { .. } | Self::MakeClosure { .. } | Self::MakeFuture { .. }
+            );
+        let reuse = match self {
+            Self::ReadAggregateField { .. }
+            | Self::ReadAggregateIndex { .. }
+            | Self::ReadCell { .. } => Reuse::Read,
+            Self::Numeric { .. } | Self::Convert { .. } => Reuse::Checked,
+            Self::Unary {
+                op: UnaryOp::Neg, ..
+            }
+            | Self::Binary {
+                op:
+                    BinaryOp::Numeric(_)
+                    | BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Rem,
+                ..
+            } if effects.may_trap => Reuse::Checked,
+            Self::LoadConst {
+                constant: Constant::Str(_),
+                ..
+            } => Reuse::Never,
+            _ if delete_if_unused => Reuse::Pure,
+            _ => Reuse::Never,
+        };
+        Legality {
+            delete_if_unused,
+            speculate: delete_if_unused && reuse == Reuse::Pure,
+            reuse,
+        }
+    }
+
     pub fn effects(&self) -> EffectSet {
         match self {
             Self::Await { .. } => EffectSet {

@@ -11,9 +11,9 @@ const SOURCE: &str =
     include_str!("../../../../tests/fixtures/compact-kernel-async-debug-shadowing.kgr");
 
 #[test]
-fn compact_debugger_restores_a_shadowed_watch_only_reference_across_await() {
+fn shadowed_watch_only_references_across_await_follow_build_policy() {
     let cancel = CancellationToken::default();
-    for level in [OptLevel::None, OptLevel::Release] {
+    for level in [OptLevel::None, OptLevel::Debug, OptLevel::Release] {
         let product = compile(
             "compact-kernel-async-debug-shadowing.kgr",
             SOURCE,
@@ -36,13 +36,21 @@ fn compact_debugger_restores_a_shadowed_watch_only_reference_across_await() {
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         // SAFETY: both arrays are debug-only, Scratch is idle, and the parked chain owns its roots.
         unsafe { vm.heap.collect(&[]) }.unwrap();
-        assert_watched(&mut vm, &task, 22);
+        assert_watched(&mut vm, &task, level, 22);
+        // The outer Future is live for the next await. An unavailable inner
+        // scalar must still shadow it, even when it has no physical home.
+        let shadow = vm.watch_parked(&task, 0, "second").unwrap();
+        if level == OptLevel::Release {
+            assert!(shadow.ty().is_none());
+        } else {
+            assert_eq!(shadow.scalar::<i32>(), Some(42));
+        }
 
         assert!(finish_first.complete(Value::Scalar(3)).unwrap());
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
         // SAFETY: the second await has parked the chain again.
         unsafe { vm.heap.collect(&[]) }.unwrap();
-        assert_watched(&mut vm, &task, 11);
+        assert_watched(&mut vm, &task, level, 11);
 
         assert!(finish_second.complete(Value::Scalar(4)).unwrap());
         assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
@@ -50,12 +58,15 @@ fn compact_debugger_restores_a_shadowed_watch_only_reference_across_await() {
     }
 }
 
-fn assert_watched(vm: &mut Vm, task: &TaskHandle, expected: u64) {
-    let root = vm
-        .watch_parked(task, 0, "watched")
-        .unwrap()
+fn assert_watched(vm: &mut Vm, task: &TaskHandle, level: OptLevel, expected: u64) {
+    let watch = vm.watch_parked(task, 0, "watched").unwrap();
+    if level == OptLevel::Release {
+        assert!(watch.ty().is_none());
+        return;
+    }
+    let root = watch
         .root()
-        .expect("expected the lexical binding holding [{expected}]")
+        .expect("missing lexical binding")
         .root()
         .clone();
     let slot = vm.heap.root_slot(&root).unwrap();

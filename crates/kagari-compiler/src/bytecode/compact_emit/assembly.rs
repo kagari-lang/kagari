@@ -1,5 +1,9 @@
+#[cfg(debug_assertions)]
+use crate::bytecode::compact_emit::slots::Edges;
 use crate::bytecode::compact_emit::{EmitError, check_cancel, check_limit, function_error};
 use kagari_base::{cancellation::CancellationToken, span::Span};
+#[cfg(debug_assertions)]
+use kagari_bytecode::word::decode_at;
 use kagari_bytecode::{
     program::ConstantOperand,
     program::{Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant},
@@ -11,6 +15,11 @@ use kagari_bytecode::{
 use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
 use kagari_mir::function::MirFunction;
 use kagari_types::scalar::BuiltinType;
+#[cfg(debug_assertions)]
+use std::{
+    env,
+    io::{self, Write},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Label(usize);
@@ -29,7 +38,7 @@ enum Instruction {
     },
     Transfer {
         target: Label,
-        condition: Option<u32>,
+        condition: Option<(u32, bool)>,
         words: usize,
         long: bool,
     },
@@ -123,6 +132,57 @@ pub(super) struct Assembled {
     pub(super) pcs: Vec<usize>,
 }
 
+#[cfg(debug_assertions)]
+impl Assembled {
+    pub(super) fn trace(
+        &self,
+        name: &str,
+        locals: [usize; 2],
+        outgoing: [u32; 2],
+        edges: &[Edges],
+    ) {
+        if name.is_empty() || env::var("KAGARI_DEV_MIR").as_deref() != Ok(name) {
+            return;
+        }
+        let edge_moves: usize = edges.iter().flatten().map(Vec::len).sum();
+        let mut moves = 0usize;
+        let mut arguments = 0usize;
+        let mut immediates = 0usize;
+        let mut branches = 0usize;
+        for &pc in &self.pcs[..self.pcs.len() - 1] {
+            let instruction = decode_at(&self.words, pc).expect("assembled instruction");
+            let op = instruction.opcode;
+            match op {
+                Opcode::MoveRef | Opcode::MoveScalar => moves += 1,
+                Opcode::MoveToOutRef | Opcode::MoveToOutScalar => arguments += 1,
+                Opcode::LoadImmI
+                | Opcode::NumericBinaryImm
+                | Opcode::AddI32Imm
+                | Opcode::SubI32Imm
+                | Opcode::MulI32Imm
+                | Opcode::RemI32Imm
+                | Opcode::AddI64Imm
+                | Opcode::SubI64Imm
+                | Opcode::JumpIfLtI32Imm => immediates += 1,
+                _ => {}
+            }
+            branches +=
+                usize::from(instruction.branch_offset_base().is_some() || op == Opcode::Switch);
+        }
+        let _ = writeln!(
+            io::stderr().lock(),
+            "[compact] {name} instructions={} words={} branches={branches} immediates={immediates} value_moves={} edge_moves={edge_moves} argument_moves={arguments} refs={} scalars={} out_refs={} out_scalars={}",
+            self.pcs.len() - 1,
+            self.words.len(),
+            moves - edge_moves,
+            locals[0],
+            locals[1],
+            outgoing[0],
+            outgoing[1]
+        );
+    }
+}
+
 impl<'a> Assembly<'a> {
     pub(super) fn new(function: &'a MirFunction) -> Self {
         Self {
@@ -166,12 +226,14 @@ impl<'a> Assembly<'a> {
         Ok(())
     }
 
-    pub(super) fn transfer(&mut self, target: Label, condition: Option<u32>, span: Span) {
+    pub(super) fn transfer(&mut self, target: Label, condition: Option<(u32, bool)>, span: Span) {
         self.points.push(Point {
             instruction: Instruction::Transfer {
                 target,
                 condition,
-                words: 1 + usize::from(condition.is_some_and(needs_wide_register)),
+                words: 1 + usize::from(
+                    condition.is_some_and(|(slot, _)| needs_wide_register(slot)),
+                ),
                 long: false,
             },
             span,
@@ -363,12 +425,13 @@ impl<'a> Assembly<'a> {
     }
 }
 
-fn transfer_form(condition: Option<u32>, offset: i64, long: bool) -> (Opcode, Operands) {
-    if let Some(condition) = condition {
-        let opcode = if long {
-            Opcode::JumpIfFalseLong
-        } else {
-            Opcode::JumpIfFalse
+fn transfer_form(condition: Option<(u32, bool)>, offset: i64, long: bool) -> (Opcode, Operands) {
+    if let Some((condition, when)) = condition {
+        let opcode = match (when, long) {
+            (true, true) => Opcode::JumpIfTrueLong,
+            (true, false) => Opcode::JumpIfTrue,
+            (false, true) => Opcode::JumpIfFalseLong,
+            (false, false) => Opcode::JumpIfFalse,
         };
         return (opcode, Operands::Branch { condition, offset });
     }

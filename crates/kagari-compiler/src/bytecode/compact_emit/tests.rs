@@ -809,12 +809,13 @@ mod source {
         let module = verify_mir(module, &cancel).unwrap();
         let function = &module.functions[id.index()];
         let fusions = Fusions::select(function, &cancel).unwrap();
-        // The adjacent Sub also uses its literal on the backedge, even though
-        // the receiving parameter is unused. The load cannot be dropped.
+        // The Sub folds the literal but its backedge argument still needs a slot.
+        let mut selected = fusions.instructions(head.index(), &function.blocks[head.index()]);
         assert!(
-            fusions
-                .instructions(head.index(), &function.blocks[head.index()])
-                .all(|(_, inst)| matches!(inst, Selected::Mir(_)))
+            matches!(selected.nth(3), Some((3, Selected::Mir(Instruction::LoadConst { dst, .. }))) if *dst == limit)
+        );
+        assert!(
+            matches!(selected.next(), Some((4, Selected::Immediate(op))) if op.lhs == q && op.dst == late)
         );
         let analysis = module.analysis(id).unwrap();
         let ranges = intervals(function, analysis, &fusions, &cancel).unwrap();
@@ -875,7 +876,7 @@ fn relaxation_promotes_cascading_wide_branch_and_keeps_prefix_origin() {
     let far = asm.label();
     let origin = Span::new(2, 7);
     asm.bind(head);
-    asm.transfer(near, Some(300), origin);
+    asm.transfer(near, Some((300, false)), origin);
     asm.transfer(far, None, Span::default());
     for _ in 0..32764 {
         asm.op(

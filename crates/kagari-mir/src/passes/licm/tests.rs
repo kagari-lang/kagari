@@ -134,6 +134,7 @@ fn run(module: MirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work {
+        release: true,
         used: 0,
         limit: 1_000,
         cancel: &cancel,
@@ -143,7 +144,7 @@ fn run(module: MirModule) -> VerifiedMirModule {
 }
 
 #[test]
-fn merges_latches_without_moving_traps_or_source_observations() {
+fn release_moves_literals_without_claiming_their_source_path_or_moving_traps() {
     use BuiltinType::{Bool, I32, String};
 
     let store_span = Span::new(5, 9);
@@ -176,6 +177,8 @@ fn merges_latches_without_moving_traps_or_source_observations() {
     left.instruction_spans[1] = store_span;
     left.instruction_spans[2] = statement_span;
     left.instruction_scopes[3] = 1;
+    left.instruction_spans[4] = Span::new(14, 19);
+    left.instruction_scopes[4] = 1;
     let mut right = block(vec![load(8, -1)], jump(1));
     right.edge_arguments[0] = vec![int(8)];
     let mut raw = module(
@@ -214,10 +217,12 @@ fn merges_latches_without_moving_traps_or_source_observations() {
     let blocks = &optimized.functions[0].blocks;
     assert!(matches!(blocks[0].instructions[2..], [
         I::LoadConst { dst: a, constant: Constant::I32(42) },
-        I::LoadConst { dst: b, constant: Constant::I32(-1) },
-    ] if a == int(3) && b == int(8)));
-    assert_eq!(blocks[0].instruction_spans, [Span::default(); 4]);
-    assert_eq!(blocks[0].instruction_scopes, [0; 4]);
+        I::LoadConst { dst: b, constant: Constant::I32(99) },
+        I::LoadConst { dst: c, constant: Constant::I32(0) },
+        I::LoadConst { dst: d, constant: Constant::I32(-1) },
+    ] if a == int(3) && b == int(4) && c == int(5) && d == int(8)));
+    assert_eq!(blocks[0].instruction_spans, [Span::default(); 6]);
+    assert_eq!(blocks[0].instruction_scopes, [0; 6]);
     assert_eq!(blocks[1].parameters, [int(2)]);
     assert_eq!(blocks[0].edge_arguments[0], [int(1)]);
     assert_eq!(blocks[3].edge_arguments[0], [int(3)]);
@@ -225,22 +230,15 @@ fn merges_latches_without_moving_traps_or_source_observations() {
     assert!(blocks[4].instructions.is_empty());
     assert!(matches!(blocks[3].instructions.as_slice(), [
         I::StoreLocal { local: stored, src },
-        I::LoadConst { constant: Constant::I32(99), .. },
-        I::LoadConst { constant: Constant::I32(0), .. },
+
         I::Binary { op: BinaryOp::Div, lhs, rhs, .. },
         I::LoadConst { constant: Constant::Str(_), .. },
     ] if *stored == local && *src == int(2) && *lhs == int(3) && *rhs == int(5)));
     assert_eq!(
         blocks[3].instruction_spans,
-        [
-            store_span,
-            statement_span,
-            Span::default(),
-            Span::default(),
-            Span::default()
-        ]
+        [store_span, Span::new(14, 19), Span::default()]
     );
-    assert_eq!(blocks[3].instruction_scopes, [0, 0, 1, 0, 0]);
+    assert_eq!(blocks[3].instruction_scopes, [0, 1, 0]);
 
     let analysis = optimized.analysis(InstanceId::new(0)).unwrap();
     let preheader = analysis.block(BlockId::new(0)).unwrap();
@@ -254,7 +252,7 @@ fn merges_latches_without_moving_traps_or_source_observations() {
     );
     assert!(
         latch
-            .instruction(2)
+            .instruction(1)
             .unwrap()
             .debug_available()
             .contains_local(local)
@@ -331,6 +329,7 @@ fn charges_search_work_and_checks_cancellation() {
     let cancel = CancellationToken::default();
     let mut raw = module(vec![block(vec![], T::Return(None))], &[]);
     let mut work = Work {
+        release: true,
         used: 0,
         limit: 1,
         cancel: &cancel,

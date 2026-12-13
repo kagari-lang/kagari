@@ -4,13 +4,12 @@ use super::Work;
 use crate::{
     function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
     ids::{BlockId, TempId},
-    instruction::{Constant, Instruction, MirValue},
+    instruction::{Constant, Instruction, MirValue, Reuse},
     verify::MirVerificationError,
 };
 use kagari_base::span::Span;
 use kagari_exec::{
     abi::representation::builtin_representation,
-    effects::EffectSet,
     operations::{BinaryOp, UnaryOp},
     slots::SemanticSlots,
 };
@@ -23,9 +22,8 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-/// Edit previously verified SSA. Keep source observations in place as moves;
-/// existing DCE can remove the now-unused synthetic copies. Discard the raw
-/// module on failure and reverify it before deriving executable facts.
+/// Edit previously verified SSA. DCE removes bypassed moves after rewriting
+/// uses. Discard the raw module on failure and reverify before deriving facts.
 pub(super) fn apply(
     module: &mut MirModule,
     work: &mut Work<'_>,
@@ -100,9 +98,7 @@ impl Available {
             };
             if let Some(&src) = self.leaders.get(&key) {
                 *instruction = Instruction::Move { dst, src };
-                if span == Span::default() {
-                    // Never bypass an authored observation: keeping its uses
-                    // on the move prevents CSE from making that stop dead.
+                if work.release || span == Span::default() {
                     self.aliases.insert(dst.temp, src);
                 }
             } else {
@@ -212,7 +208,7 @@ impl Key {
             }
             _ => return None,
         };
-        (instruction.effects() == EffectSet::default()).then_some((Self { ty, expression }, dst))
+        (instruction.legality().reuse == Reuse::Pure).then_some((Self { ty, expression }, dst))
     }
 }
 

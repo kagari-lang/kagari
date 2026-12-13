@@ -114,6 +114,7 @@ fn grouped_compaction_preserves_shapes_and_exact_provenance() {
         .collect();
     let cancel = CancellationToken::default();
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 1000,
         cancel: &cancel,
@@ -145,6 +146,7 @@ fn no_removals_do_not_visit_blocks_or_allocate_scratch() {
     let mut module = module();
     let cancel = CancellationToken::default();
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 0,
         cancel: &cancel,
@@ -164,6 +166,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
     let cancel = CancellationToken::default();
     let mut module = module();
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 1,
         cancel: &cancel,
@@ -182,6 +185,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
     // A first deletion has been consumed and a retained entry already moved.
     let mut partial = block(8, 0);
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 9,
         cancel: &cancel,
@@ -198,6 +202,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
     // All keep decisions succeed; the dead tail is charged before destruction.
     let mut partial = block(1024, 0);
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 1024 + 3 * 256,
         cancel: &cancel,
@@ -225,6 +230,7 @@ fn cancellation_after_retained_moves_stops_inside_compaction() {
         }
     });
     let mut work = Work {
+        release: false,
         used: 0,
         limit: usize::MAX,
         cancel: &cancel,
@@ -246,6 +252,7 @@ fn prefix_compaction_work_and_relocations_scale_linearly() {
     for size in [16, 256, 4096] {
         let mut partial = block(size, 0);
         let mut work = Work {
+            release: false,
             used: 0,
             limit: usize::MAX,
             cancel: &cancel,

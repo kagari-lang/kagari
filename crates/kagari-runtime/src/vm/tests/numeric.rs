@@ -91,6 +91,11 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             ("float32", &[f32_bits(2.0), f32_bits(2.0)], f32_bits(-0.0)),
             (
                 "float64",
+                &[8.0f64.to_bits(), 2.0f64.to_bits()],
+                3.0f64.to_bits(),
+            ),
+            (
+                "float64",
                 &[1.0f64.to_bits(), 0.0f64.to_bits()],
                 f64::INFINITY.to_bits(),
             ),

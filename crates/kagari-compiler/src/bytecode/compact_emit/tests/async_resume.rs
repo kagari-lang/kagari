@@ -55,7 +55,7 @@ fn authored_mir(source: &str, level: OptLevel, cancel: &CancellationToken) -> Ve
 #[test]
 fn named_async_factories_preserve_dual_banks_and_resume_watches() {
     let cancel = CancellationToken::default();
-    for level in [OptLevel::None, OptLevel::Release] {
+    for level in [OptLevel::None, OptLevel::Debug, OptLevel::Release] {
         let mir = authored_mir(ASYNC, level, &cancel);
         let program = emit_with_level(&mir, level, &cancel).unwrap();
         let bytes = wire::encode(&program, &cancel).unwrap();
@@ -171,9 +171,12 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
                     local.name == name && local.pcs.contains(&(await_op.start_pc as u32))
                 })
             };
-        let watched = at_await("watched").unwrap();
+        let inspectable = level != OptLevel::Release;
+        assert_eq!(
+            at_await("watched").map(|w| (w.bank, w.slot)),
+            inspectable.then_some((SlotBank::Ref, 0))
+        );
         let count = at_await("count").unwrap();
-        assert_eq!((watched.bank, watched.slot), (SlotBank::Ref, 0));
         assert_eq!(count.bank, SlotBank::Ref);
         assert_eq!(resume.refs[usize::from(count.slot)], cell);
         assert!(at_await("before").is_some());
@@ -181,12 +184,13 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
         assert!(resume.debug.locals.iter().any(|local| local.name == "after"
             && local.bank == SlotBank::Scalar
             && local.pcs.start as usize >= await_op.next_pc));
-        assert!(
+        assert_eq!(
             resume
                 .debug
                 .locals
                 .iter()
-                .any(|local| local.name == "branch")
+                .any(|local| local.name == "branch"),
+            inspectable
         );
         assert!(at_await("branch").is_none());
         let mask = verified
@@ -197,8 +201,11 @@ fn named_async_factories_preserve_dual_banks_and_resume_watches() {
             .unwrap();
         assert!(marked(mask.ref_mask(), count.slot));
         assert!(!marked(mask.watch_mask(), count.slot));
-        assert!(marked(mask.watch_mask(), watched.slot));
-        assert!(!marked(mask.ref_mask(), watched.slot));
+        assert_eq!(marked(mask.watch_mask(), 0), inspectable);
+        assert!(!marked(mask.ref_mask(), 0));
+        if !inspectable {
+            assert!(mask.watch_mask().iter().all(|word| *word == 0));
+        }
 
         let Operands::MakeFuture { target, .. } =
             instruction(verified.instructions(step).unwrap(), Opcode::MakeFuture).operands

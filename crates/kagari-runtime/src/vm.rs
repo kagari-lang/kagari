@@ -37,8 +37,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{program::Origin, word::Opcode};
 use kagari_bytecode::{program::SlotBank, word::ResultSlot};
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION, decode_limits::MAX_INSTRUCTIONS,
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef,
+    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
+    ids::FunctionRef,
 };
 use kagari_types::{
     scalar::{BuiltinType, error::ScalarError},
@@ -55,7 +55,9 @@ use self::{
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
 use super::{
-    code::{BodyIndex, CodeLease, NamedEntry, PreparedFunc, ProgramImage, symbols::ErrorSource},
+    code::{
+        BodyIndex, CodeLease, ExecPc, NamedEntry, PreparedFunc, ProgramImage, symbols::ErrorSource,
+    },
     compact::jit::BackendCounts,
     heap::{GcError, GcHeap, GcSlot, roots::Root},
     host::{HostAccess, HostFault, HostStore},
@@ -234,12 +236,16 @@ pub struct Location {
 
 impl Location {
     fn entry(lease: &CodeLease, index: BodyIndex) -> Self {
-        let pc = lease.body(index).expect("selected entry body").entry_pc as usize;
+        let body = lease.body(index).expect("selected entry body");
+        let pc = body.word_pc(body.entry_pc);
         Self::at(lease, index, pc, pc, false)
     }
 
     fn frame(lease: &CodeLease, frame: CallFrame) -> Self {
-        let pc = frame.word_pc();
+        let pc = lease
+            .body(frame.body)
+            .expect("selected frame body")
+            .word_pc(frame.pc);
         Self::at(lease, frame.body, pc, pc, frame.tail_calls_elided())
     }
 
@@ -510,7 +516,7 @@ impl Vm {
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct CallFrame {
     body: BodyIndex,
-    pc: u32,
+    pc: ExecPc,
     ref_base: u32,
     scalar_base: u32,
     image: u32,
@@ -544,7 +550,7 @@ enum ReturnTo {
 impl CallFrame {
     fn new(
         body: BodyIndex,
-        entry_pc: u32,
+        entry_pc: ExecPc,
         image: u32,
         [refs, scalars]: [usize; 2],
         destination: ReturnTo,
@@ -575,10 +581,6 @@ impl CallFrame {
         };
         assert!(slot <= RESULT_SLOT_MASK, "linked return destination");
         (tag << DESTINATION_BITS) | slot
-    }
-
-    fn word_pc(self) -> usize {
-        self.pc as usize
     }
 
     fn destination(self) -> ReturnTo {
@@ -823,14 +825,19 @@ impl<'a> Execution<'a> {
             .expect("linked body slot")
     }
 
-    fn advance(&mut self, pc: usize) {
-        // Each linked body is bounded by the verified MAX_INSTRUCTIONS word budget.
-        debug_assert!(pc < MAX_INSTRUCTIONS);
+    /// Projected native callbacks supply word starts from the selected body.
+    fn advance(&mut self, word: usize) {
+        let frame = *self.scratch.frames.last().expect("active compact frame");
+        self.publish_pc(self.body(frame).exec_pc(word));
+    }
+
+    #[inline]
+    fn publish_pc(&mut self, pc: ExecPc) {
         self.scratch
             .frames
             .last_mut()
             .expect("active compact frame")
-            .pc = pc as u32;
+            .pc = pc;
     }
 
     fn finish(&mut self, frame: CallFrame, returned: Returned) -> Result<Value, Fault> {
@@ -860,11 +867,12 @@ impl<'a> Execution<'a> {
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {
         let frame = *self.scratch.frames.last()?;
         let image = self.frame_lease(frame);
-        let pc = frame.word_pc();
+        let body = self.body(frame);
+        let pc = body.word_pc(frame.pc);
         let origin_pc = match fault_origin {
             FaultOrigin::Instruction => pc,
             // The offset word carries the original JumpBack poll's origin.
-            FaultOrigin::ForLoopBackEdge => self.body(frame).instruction(pc).next_pc(pc) - 1,
+            FaultOrigin::ForLoopBackEdge => body.record(frame.pc).next_pc(pc) - 1,
         };
         Some(Location::at(
             image,

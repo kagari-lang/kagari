@@ -148,6 +148,7 @@ fn module(functions: Vec<MirFunction>) -> MirModule {
 fn eliminate(module: MirModule) -> (VerifiedMirModule, usize) {
     let cancel = CancellationToken::default();
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 1000,
         cancel: &cancel,

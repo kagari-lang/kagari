@@ -3,7 +3,7 @@ use crate::source::lower::{
     MirLoweringError,
     completion::{
         Completion::{Diverged, Normal},
-        Lowered,
+        Demand, Lowered,
     },
     state::FunctionLowerer,
 };
@@ -55,7 +55,12 @@ impl FunctionLowerer<'_, '_> {
         dst
     }
 
-    pub(super) fn lower_await(&mut self, site: ExprId, operand: ExprId) -> Lowered {
+    pub(super) fn lower_await(
+        &mut self,
+        site: ExprId,
+        operand: ExprId,
+        demand: &Demand<'_>,
+    ) -> Lowered<Option<MirValue>> {
         if !self.instance.is_future_body() {
             return Err(MirLoweringError::MissingBinding("await resume body"));
         }
@@ -67,6 +72,12 @@ impl FunctionLowerer<'_, '_> {
             .ok_or(MirLoweringError::MissingExprType(operand))?;
         let future = self.semantic_type(&ty)?;
         let result = self.expr_semantic_type(site)?;
-        Ok(self.emit_operation(result, |dst| Instruction::Await { dst, value, future }))
+        Ok(
+            self.emit_operation(result, demand, |dst| Instruction::Await {
+                dst,
+                value,
+                future,
+            }),
+        )
     }
 }

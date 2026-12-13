@@ -8,7 +8,7 @@ use crate::source::lower::{
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    abi::representation::semantic_representation,
+    abi::representation::{ValueType, semantic_representation},
     declarations::{FnDecl, callable::CallableImplementation},
     exec_types::{ConcreteFunctionIdentity, InterfaceTable, ModuleContract, PublicItem},
     slots::SemanticSlots,
@@ -151,6 +151,8 @@ impl InterfaceBridges {
             let return_type = semantic_representation(&result_type);
             let (dst, terminator) = if result_type.is_never() {
                 (OperationResult::Diverges, Terminator::Unreachable)
+            } else if return_type == ValueType::Unit {
+                (OperationResult::DiscardUnit, Terminator::Return(None))
             } else {
                 let result = MirValue {
                     temp: TempId::new(temps.len()),

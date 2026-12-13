@@ -2,12 +2,31 @@ struct Record {
     val value: i32,
 }
 
-fn main() -> i32 {
-    val record = Record { value: 4 };
+fn observe(record: Record) -> i32 {
     val first = record.value;
     record.value;
     record;
     first;
     1 + 2;
     first
+}
+
+fn main() -> i32 {
+    observe(Record { value: 4 })
+}
+
+static var completed: i32 = 0;
+
+fn touch() {
+    completed += 1;
+}
+
+pub fn divide(divisor: i32) {
+    touch();
+    10 / divisor;
+    touch();
+}
+
+pub fn effects() -> i32 {
+    completed
 }

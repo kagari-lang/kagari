@@ -199,15 +199,19 @@ preparation remains one-to-one with final bytecode and cannot silently fuse its
 boundaries. Recompilation need not preserve internal PCs, observer event ordinals
 or slice/drive counts. No extra phase engine replays deleted micro-steps.
 
-Source provenance identifies where an operation originated; it does not by itself
-prove that execution reached that source path. While instruction spans also supply
-executable observations, scalar constants must remain on their control-flow path:
-loading a constant from an untaken branch at function entry must not fire that
-branch's breakpoint. MIR constant reuse is therefore block-local rather than
-cross-block hoisting. For `if flag { y + 7 } else { y }`, a breakpoint on the first
-arm is reached only when `flag` is true, with `y` available; checked overflow still
-reports the addition's origin. Wider code motion needs an explicit observation
-contract, not erased spans, changed binding states or historical-PC replay.
+`None` and `Debug` preserve statement stops and inspectable local homes.
+`Release` preserves fault, call, backtrace and cancellation origins, but may
+omit dead pure statements, redundant copies and forward jumps. It must not
+execute an operation solely to provide a watch. Attaching a debugger or retaining
+source text does not change the optimization policy. CLI run/export and the
+standard artifact options default to `Release`; request `Debug` explicitly for
+statement-level inspection.
+
+Source provenance does not prove that a source path was taken. For example, in
+`if flag { y + 7 } else { y }` inside a loop, Release may prepare `7` before the
+loop guard. That preparation belongs to the preheader, not the first arm: it
+must not fire the arm's breakpoint or expose its bindings. Checked overflow
+still reports the addition's origin, and only when the first arm executes.
 
 ## Stepping
 
@@ -275,10 +279,26 @@ Parameter homes come from `FunctionMetadata::parameter_slots`, never a prefix
 assumption or a debug `is_parameter` flag. Full semantic execution facts remain
 separate from debug names and copied representation layouts.
 
-Runtime preparation translates logical slots into scalar/managed bank locations.
-It includes retained binding availability in conservative liveness, so inspection
-needs no permanent local mirror; nonoverlapping scalar lifetimes may reuse storage.
-Managed slots currently remain distinct. Public `ExecutionFrame::read_slot` and
+MIR computes program liveness and heap roots from execution uses, not lexical
+visibility. At each instruction and terminator, an inspectable binding must be
+in scope and definitely initialized. Resolve shadowing **before** checking
+availability: an unavailable inner variable never reveals an outer namesake.
+This also applies to parameters and captures.
+
+Compact maps bindings to physical bank locations over half-open PC ranges.
+Release reports only surviving, materialized locations with program demand;
+a forwarded value need not have a watch. For a transfer expanded into several
+instructions, the pre-transfer watch applies only at the first one: an edge
+copy can reuse a slot needed only on the other arm. Never read a slot after its
+binding's lifetime or infer a value from residual bytes.
+
+At suspension, Compact verification derives program and additional watch
+demand separately, without source text.
+`Debug` and `None` can retain references solely for inspection, including a
+hidden outer binding needed again after an inner scope ends. An omitted watch
+adds no retention. These facts do not replace running-frame GC roots.
+
+Nonoverlapping scalar lifetimes may reuse storage. Public `ExecutionFrame::read_slot` and
 `write_slot` reject access outside a reused logical lifetime, and `jump_to` cannot
 manufacture a later binding from an earlier alias's initialized bytes. A completed
 definition is readable at its defining PC once the owning operation publishes

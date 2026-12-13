@@ -1,0 +1,190 @@
+//! Opt-in compiler diagnostics only. Passes visit a whole module; charge and
+//! time belong to that module, not to any one of the selected functions.
+
+use super::{PassOptions, PassStatistics};
+use crate::{
+    analysis::{FunctionAnalysis, SlotSet},
+    function::{MirFunction, MirModule},
+    ids::InstanceId,
+    instruction::{Instruction, Terminator},
+    verify::VerifiedMirModule,
+};
+use std::{
+    env,
+    io::{self, Write},
+    mem::size_of_val,
+    time::Duration,
+};
+
+pub(super) struct Trace {
+    // Passes preserve function IDs. Compare Display text, not just counts:
+    // rewriting a single operand can leave all instruction counts unchanged.
+    selected: Vec<(InstanceId, String)>,
+    work: usize,
+}
+
+impl Trace {
+    pub(super) fn begin(module: &VerifiedMirModule, options: &PassOptions) -> Option<Self> {
+        let name = env::var("KAGARI_DEV_MIR").ok()?;
+        if name.trim().is_empty() {
+            return None;
+        }
+        let selected: Vec<_> = module
+            .functions
+            .iter()
+            .filter(|function| function.name == name)
+            .map(|function| (function.id, function.to_string()))
+            .collect();
+        if selected.is_empty() {
+            return None;
+        }
+        let trace = Self { selected, work: 0 };
+        let mut out = io::stderr().lock();
+        writeln!(
+            out,
+            "[mir] source={:?} level={:?} module_work_limit={}",
+            module.source_name, options.level, options.max_work
+        )
+        .ok()?;
+        trace.dump(&mut out, "before", module).ok()?;
+        Some(trace)
+    }
+
+    pub(super) fn pass(
+        &mut self,
+        name: &str,
+        elapsed: Duration,
+        work: usize,
+        success: bool,
+        module: &MirModule,
+    ) {
+        let cost = work - self.work;
+        self.work = work;
+        let mut changed = Vec::new();
+        if success {
+            for (id, previous) in &mut self.selected {
+                let current = module.functions[id.index()].to_string();
+                if *previous != current {
+                    changed.push(id.index());
+                    *previous = current;
+                }
+            }
+        }
+        let _ = writeln!(
+            io::stderr().lock(),
+            "[mir] pass={name} module_work={cost} module_time_ns={} ok={success} changed_mir_ids={changed:?}",
+            elapsed.as_nanos()
+        );
+    }
+
+    pub(super) fn finish(
+        self,
+        module: &VerifiedMirModule,
+        verification: Duration,
+        statistics: &PassStatistics,
+    ) {
+        let mut out = io::stderr().lock();
+        let _ = writeln!(
+            out,
+            "[mir] module_work_total={} reverify_ns={} module_stats={statistics:?}",
+            self.work,
+            verification.as_nanos()
+        );
+        let _ = self.dump(&mut out, "after", module);
+    }
+
+    fn dump(
+        &self,
+        out: &mut impl Write,
+        phase: &str,
+        module: &VerifiedMirModule,
+    ) -> io::Result<()> {
+        for (id, body) in &self.selected {
+            let function = &module.functions[id.index()];
+            let analysis = module.analysis(*id).expect("verified function analysis");
+            write!(out, "[mir] {phase} {body}")?;
+            write_cfg(out, function)?;
+            write_analysis(out, analysis)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_cfg(out: &mut impl Write, function: &MirFunction) -> io::Result<()> {
+    let mut edges = 0;
+    let mut branches = 0;
+    let mut edge_args = 0;
+    let mut moves = 0;
+    let mut loads = 0;
+    let mut stores = 0;
+    let mut call_args = 0;
+    let mut max_call_args = 0;
+    for (index, block) in function.blocks.iter().enumerate() {
+        let term = block.terminator.as_ref().expect("verified terminator");
+        branches += usize::from(matches!(term, Terminator::Branch { .. }));
+        for (arm, target) in term.successors().iter().enumerate() {
+            let args = block.edge_arguments[arm].len();
+            edges += 1;
+            edge_args += args;
+            writeln!(
+                out,
+                "  cfg bb{index}[{arm}] -> bb{} args={args}",
+                target.index()
+            )?;
+        }
+        for instruction in &block.instructions {
+            match instruction {
+                Instruction::Move { .. } => moves += 1,
+                Instruction::LoadLocal { .. } => loads += 1,
+                Instruction::StoreLocal { .. } => stores += 1,
+                Instruction::Call { args, .. } => {
+                    call_args += args.len();
+                    max_call_args = max_call_args.max(args.len());
+                }
+                _ => {}
+            }
+        }
+    }
+    // MIR operands are not physical copies: coalescing and staging happen later.
+    writeln!(
+        out,
+        "  blocks={} edges={edges} branches={branches} locals={} temps={} moves={moves} \
+         local_loads={loads} local_stores={stores} edge_args={edge_args} \
+         call_args={call_args} max_call_args={max_call_args}",
+        function.blocks.len(),
+        function.locals.len(),
+        function.temps.len()
+    )
+}
+
+fn population(set: &SlotSet) -> u32 {
+    set.words.iter().map(|word| word.count_ones()).sum()
+}
+
+fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Result<()> {
+    let mut reachable = 0;
+    let mut points = 0;
+    let mut peak_live = 0;
+    let mut peak_roots = 0;
+    let mut point_bitset_bytes = 0;
+    for block in &analysis.blocks {
+        reachable += usize::from(block.reachable());
+        points += block.points.len();
+        for point in &block.points {
+            // Retained word payload only, including unreachable points. This is
+            // not verifier peak memory (headers, allocation and scratch excluded).
+            for set in [point.live(), point.roots(), point.debug_available()] {
+                point_bitset_bytes += size_of_val(set.words.as_slice());
+            }
+            if block.reachable() {
+                peak_live = peak_live.max(population(point.live()));
+                peak_roots = peak_roots.max(population(point.roots()));
+            }
+        }
+    }
+    writeln!(
+        out,
+        "  reachable_blocks={reachable} points={points} peak_live={peak_live} \
+         peak_roots={peak_roots} point_bitset_bytes={point_bitset_bytes}"
+    )
+}

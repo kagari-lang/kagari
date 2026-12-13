@@ -1,18 +1,44 @@
-//! Block-local aggregate load forwarding and proven constructor elision.
-use super::{PassStatistics, Work};
+//! Forward successful evaluations without moving their checks or effects.
+use super::{PassStatistics, Work, compaction};
 use crate::{
-    function::{BasicBlock, MirModule},
+    function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
     ids::TempId,
-    instruction::{AggregateFieldRef, Instruction, MirValue},
+    instruction::{AggregateFieldRef, Instruction, MirValue, Reuse},
     verify::MirVerificationError,
 };
-use kagari_exec::slots::SemanticSlots;
-use std::collections::HashMap;
+use kagari_base::identity::definition::DefinitionId;
+use kagari_exec::{
+    layout::{EnumVariantLayout, StructFieldLayout},
+    operations::BinaryOp,
+    slots::SemanticSlots,
+};
+use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::Ty};
+use std::{
+    collections::HashMap,
+    mem::{Discriminant, discriminant},
+};
 
 mod constructors;
 
 #[cfg(test)]
 mod tests;
+
+type LayoutKey<'a> = (&'a DefinitionId, &'a [Ty]);
+
+#[derive(Default)]
+struct Layouts<'a> {
+    enums: HashMap<LayoutKey<'a>, &'a [EnumVariantLayout]>,
+    structs: HashMap<LayoutKey<'a>, (usize, &'a [StructFieldLayout])>,
+}
+
+impl Layouts<'_> {
+    fn field(&self, field: &AggregateFieldRef) -> Option<(Location, &StructFieldLayout)> {
+        let (owner, fields) = self
+            .structs
+            .get(&(&field.owner.declaration, field.owner.arguments.as_slice()))?;
+        Some((Location::Field(*owner, field.slot), fields.get(field.slot)?))
+    }
+}
 
 /// Rewrite previously verified SSA. Reverify before publishing the result, and
 /// discard the edited module if work accounting or cancellation fails.
@@ -21,63 +47,227 @@ pub(super) fn apply(
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    constructors::apply(module, statistics, work)?;
-    for function in &mut module.functions {
-        for block in &mut function.blocks {
-            forward_loads(block, &function.semantic, work)?;
-        }
+    let mut layouts = Layouts::default();
+    for layout in &module.enumerations {
+        work.charge(1)?;
+        layouts
+            .enums
+            .entry((&layout.declaration, &layout.arguments))
+            .or_insert(&layout.variants);
     }
+    for (index, layout) in module.structures.iter().enumerate() {
+        work.charge(1)?;
+        layouts
+            .structs
+            .entry((&layout.declaration, &layout.arguments))
+            .or_insert((index, &layout.fields));
+    }
+    // Forwarding only substitutes moves, so constructor removal positions stay valid.
+    let removals = constructors::apply(&mut module.functions, &layouts, statistics, work)?;
+    for function in &mut module.functions {
+        forward(function, &layouts, work)?;
+    }
+    compaction::apply(module, &removals, work)?;
+    statistics.dead_operations_removed += removals.len();
     Ok(())
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum Load<'a> {
-    Field(TempId, &'a AggregateFieldRef),
-    Index(TempId, TempId),
+// Stores kill a whole alias class, never just the syntactic receiver. The field
+// owner is the concrete layout index, including the declaration's type arguments.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Location {
+    Field(usize, usize),
+    Elements,
+    Cells,
+    Checked(Checked),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Checked {
+    Neg,
+    Binary(Discriminant<BinaryOp>),
+    Numeric(Discriminant<IntegerOp>),
+    Convert(BuiltinType),
+}
+
+type Inputs = (TempId, Option<TempId>);
+type Available = HashMap<Location, HashMap<Inputs, MirValue>>;
+type Snapshot = HashMap<(Location, Inputs), MirValue>;
+
+// Bound propagation and intersection work per edge, not the set of reads
+// eligible inside a block. Never pick a subset based on hash iteration order.
+const MAX_EDGE_FACTS: usize = 32;
+
+fn snapshot(available: Available, work: &mut Work<'_>) -> Result<Snapshot, MirVerificationError> {
+    work.charge(available.len())?;
+    let count = available.values().map(HashMap::len).sum::<usize>();
+    if count > MAX_EDGE_FACTS {
+        return Ok(Snapshot::new());
+    }
+    work.charge(count)?;
+    let mut snapshot = Snapshot::with_capacity(count);
+    for (location, values) in available {
+        for (inputs, leader) in values {
+            snapshot.insert((location, inputs), leader);
+        }
+    }
+    Ok(snapshot)
+}
+
+fn forward(
+    function: &mut MirFunction,
+    layouts: &Layouts<'_>,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    if function.blocks.len() == 1 {
+        return forward_loads(
+            &mut function.blocks[0],
+            &function.semantic,
+            layouts,
+            &mut Available::new(),
+            work,
+        );
+    }
+    let cfg = BlockDominance::compute(function.entry, &function.blocks, |n| work.charge(n))?;
+    work.charge(function.blocks.len())?;
+    let mut outgoing = vec![Snapshot::new(); function.blocks.len()];
+    for &id in cfg.rpo() {
+        let mut available = Available::new();
+        // An unprocessed predecessor (including any backedge) contributes no
+        // facts. Never use an optimistic loop invariant while editing the MIR.
+        if id != function.entry
+            && let Some(((first, _), rest)) = cfg.predecessors(id).split_first()
+        {
+            for (&key, &leader) in &outgoing[first.index()] {
+                work.charge(1 + rest.len())?;
+                if rest
+                    .iter()
+                    .all(|(pred, _)| outgoing[pred.index()].get(&key) == Some(&leader))
+                {
+                    let (location, inputs) = key;
+                    available
+                        .entry(location)
+                        .or_default()
+                        .insert(inputs, leader);
+                }
+            }
+        }
+        forward_loads(
+            &mut function.blocks[id.index()],
+            &function.semantic,
+            layouts,
+            &mut available,
+            work,
+        )?;
+        outgoing[id.index()] = snapshot(available, work)?;
+    }
+    Ok(())
 }
 
 fn forward_loads(
     block: &mut BasicBlock,
     semantic: &SemanticSlots,
+    layouts: &Layouts<'_>,
+    available: &mut Available,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(1)?;
-    let mut available = HashMap::new();
-    let mut rewrites = Vec::new();
-    for (position, instruction) in block.instructions.iter().enumerate() {
+    for instruction in &mut block.instructions {
         work.charge(1)?;
-        let (load, dst) = match instruction {
-            Instruction::ReadAggregateField { dst, base, field } => {
-                (Load::Field(base.temp, field), *dst)
-            }
-            Instruction::ReadAggregateIndex { dst, base, index } => {
-                (Load::Index(base.temp, index.temp), *dst)
-            }
-            _ => {
-                if memory_barrier(instruction) {
-                    available = HashMap::new();
-                }
-                continue;
-            }
+        let legality = instruction.legality();
+        if !matches!(legality.reuse, Reuse::Checked | Reuse::Read) {
+            invalidate(instruction, layouts, available);
+            continue;
+        }
+        // Successful execution is a stronger premise than deadness. Neither
+        // the first check nor its source position may be removed or hoisted.
+        debug_assert!(!legality.delete_if_unused && !legality.speculate);
+        let Some((location, inputs, dst)) = expression(instruction, layouts) else {
+            continue;
         };
-        // The first read still executes: reaching the second proves that the
-        // same receiver, projection and bounds passed their checks in this region.
-        let previous = available.entry(load).or_insert(dst);
-        if *previous != dst && same_type(semantic, dst, *previous) {
-            rewrites.push((
-                position,
-                Instruction::Move {
-                    dst,
-                    src: *previous,
-                },
-            ));
+        let src = *available
+            .entry(location)
+            .or_default()
+            .entry(inputs)
+            .or_insert(dst);
+        if src != dst && same_type(semantic, dst, src) {
+            work.charge(1)?;
+            *instruction = Instruction::Move { dst, src };
         }
     }
-    for (position, replacement) in rewrites {
-        work.charge(1)?;
-        block.instructions[position] = replacement;
-    }
     Ok(())
+}
+
+fn expression(
+    instruction: &Instruction,
+    layouts: &Layouts<'_>,
+) -> Option<(Location, Inputs, MirValue)> {
+    // Verified SSA operand identities fix the exact input domains, including
+    // shift-count widths. A conversion also needs its exact target domain.
+    let checked = |op, lhs: MirValue, rhs: Option<MirValue>, dst| {
+        (Location::Checked(op), (lhs.temp, rhs.map(|v| v.temp)), dst)
+    };
+    Some(match *instruction {
+        Instruction::ReadAggregateField {
+            dst,
+            base,
+            ref field,
+        } => (layouts.field(field)?.0, (base.temp, None), dst),
+        Instruction::ReadAggregateIndex { dst, base, index } => {
+            (Location::Elements, (base.temp, Some(index.temp)), dst)
+        }
+        Instruction::ReadCell { dst, cell } => (Location::Cells, (cell.temp, None), dst),
+        Instruction::Unary { dst, operand, .. } => checked(Checked::Neg, operand, None, dst),
+        Instruction::Binary {
+            dst,
+            op: BinaryOp::Numeric(operation),
+            lhs,
+            rhs,
+        } => checked(
+            Checked::Numeric(discriminant(&operation.op)),
+            lhs,
+            Some(rhs),
+            dst,
+        ),
+        Instruction::Numeric {
+            dst,
+            operation,
+            lhs,
+            rhs,
+        } => checked(Checked::Numeric(discriminant(&operation.op)), lhs, rhs, dst),
+        Instruction::Binary { dst, op, lhs, rhs } => {
+            checked(Checked::Binary(discriminant(&op)), lhs, Some(rhs), dst)
+        }
+        Instruction::Convert {
+            dst,
+            src,
+            conversion,
+        } => checked(Checked::Convert(conversion.target), src, None, dst),
+        _ => return None,
+    })
+}
+
+fn invalidate(instruction: &Instruction, layouts: &Layouts<'_>, available: &mut Available) {
+    if available.is_empty() {
+        return;
+    }
+    let location = match instruction {
+        Instruction::WriteAggregateField { field, .. } => layouts
+            .field(field)
+            .filter(|(_, layout)| layout.mutable)
+            .map(|(location, _)| location),
+        Instruction::WriteAggregateIndex { .. } => Some(Location::Elements),
+        Instruction::WriteCell { .. } => Some(Location::Cells),
+        // Even a static load may enter an initializer. Never forward it or
+        // keep memory facts through it, a callback, or a suspension point.
+        _ if memory_barrier(instruction) => None,
+        _ => return,
+    };
+    if let Some(location) = location {
+        available.remove(&location);
+    } else {
+        *available = Available::new();
+    }
 }
 
 fn same_type(semantic: &SemanticSlots, a: MirValue, b: MirValue) -> bool {
@@ -86,12 +276,12 @@ fn same_type(semantic: &SemanticSlots, a: MirValue, b: MirValue) -> bool {
 }
 
 fn memory_barrier(instruction: &Instruction) -> bool {
-    // Even a different SSA receiver (including one with read-only access) may
-    // alias a writable receiver. Host field access can invoke callbacks, and
-    // module reads/writes may enter initializers.
     let effects = instruction.effects();
     matches!(instruction, Instruction::Call { .. })
         || effects.calls
         || effects.may_suspend
         || effects.writes_aggregate
+        || effects.writes_path
+        || effects.reads_module
+        || effects.writes_module
 }

@@ -1,32 +1,20 @@
 //! Elide a constructor only when all uses are projections in its barrier-free region.
-use super::{memory_barrier, same_type};
+use super::{Layouts, memory_barrier, same_type};
 use crate::{
-    function::{MirFunction, MirModule},
+    function::MirFunction,
     instruction::{Constant, Instruction, MirValue, Terminator},
-    passes::{PassStatistics, Work, compaction, dead::RemovalPlan},
+    passes::{PassStatistics, Work, dead::RemovalPlan},
     verify::MirVerificationError,
 };
-use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::{
-    abi::representation::builtin_representation,
-    layout::{EnumVariantLayout, StructFieldLayout},
-    slots::SemanticSlots,
-};
+use kagari_exec::{abi::representation::builtin_representation, slots::SemanticSlots};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
 use std::collections::{BTreeMap, HashMap};
 
-type LayoutKey<'a> = (&'a DefinitionId, &'a [Ty]);
 type Point = (usize, usize);
 type Projections = BTreeMap<Point, Vec<(Point, Instruction)>>;
-
-#[derive(Default)]
-struct Layouts<'a> {
-    enums: HashMap<LayoutKey<'a>, &'a [EnumVariantLayout]>,
-    structs: HashMap<LayoutKey<'a>, &'a [StructFieldLayout]>,
-}
 
 enum Constructor<'a> {
     Enum {
@@ -41,31 +29,17 @@ enum Constructor<'a> {
 }
 
 pub(super) fn apply(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
+    layouts: &Layouts<'_>,
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
-) -> Result<(), MirVerificationError> {
-    if module.enumerations.is_empty() && module.structures.is_empty() {
-        return Ok(());
-    }
-    let mut layouts = Layouts::default();
-    for layout in &module.enumerations {
-        work.charge(1)?;
-        layouts
-            .enums
-            .entry((&layout.declaration, &layout.arguments))
-            .or_insert(&layout.variants);
-    }
-    for layout in &module.structures {
-        work.charge(1)?;
-        layouts
-            .structs
-            .entry((&layout.declaration, &layout.arguments))
-            .or_insert(&layout.fields);
-    }
+) -> Result<RemovalPlan, MirVerificationError> {
     let mut removals = RemovalPlan::default();
-    for (function_index, function) in module.functions.iter_mut().enumerate() {
-        let proposed = find_projections(function, &layouts, work)?;
+    if layouts.enums.is_empty() && layouts.structs.is_empty() {
+        return Ok(removals);
+    }
+    for (function_index, function) in functions.iter_mut().enumerate() {
+        let proposed = find_projections(function, layouts, work)?;
         if proposed.is_empty() {
             continue;
         }
@@ -98,9 +72,7 @@ pub(super) fn apply(
             }
         }
     }
-    compaction::apply(module, &removals, work)?;
-    statistics.dead_operations_removed += removals.len();
-    Ok(())
+    Ok(removals)
 }
 
 fn find_projections(
@@ -216,7 +188,7 @@ fn admit<'a>(
         Instruction::MakeStruct {
             structure, fields, ..
         } => {
-            let Some(layout) = layouts
+            let Some((_, layout)) = layouts
                 .structs
                 .get(&(&structure.declaration, structure.arguments.as_slice()))
             else {

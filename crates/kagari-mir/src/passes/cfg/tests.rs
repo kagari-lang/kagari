@@ -159,6 +159,7 @@ fn sweep(checked: VerifiedMirModule) -> VerifiedMirModule {
 
 fn work(cancel: &CancellationToken) -> Work<'_> {
     Work {
+        release: true,
         used: 0,
         limit: 10_000,
         cancel,
@@ -354,6 +355,8 @@ fn merges_a_chain_and_keeps_exact_trap_span_and_binding_visibility() {
     store.edge_arguments[0] = vec![int(1)];
     store.instruction_spans = vec![Span::new(9, 10), Span::new(12, 13)];
     store.instruction_scopes = vec![0, 1];
+    store.terminator_span = Some(Span::new(13, 19));
+    store.terminator_scope = Some(1);
     let mut divide = block(
         vec![I::Binary {
             dst: int(4),
@@ -452,7 +455,7 @@ fn does_not_bypass_a_parameter_definition_used_outside_the_trampoline() {
 }
 
 #[test]
-fn retains_explicit_zero_width_points_nested_scopes_and_loop_edges() {
+fn release_threads_scoped_forward_stops_but_preserves_the_loop_poll() {
     let local = LocalId::new(0);
     let flag = value(0, ValueType::Bool);
     let entry = block(
@@ -468,13 +471,16 @@ fn retains_explicit_zero_width_points_nested_scopes_and_loop_edges() {
     let mut scoped = block(vec![], jump(3));
     scoped.terminator_scope = Some(1);
     let header = block(vec![], branch(flag, 4, 5));
+    let mut latch = block(vec![], jump(3));
+    latch.terminator_span = Some(Span::new(20, 25));
+    latch.terminator_scope = Some(1);
     let mut raw = module(
         vec![
             entry,
             origin,
             scoped,
             header,
-            block(vec![], jump(3)),
+            latch,
             block(vec![], T::Return(None)),
         ],
         &[ValueType::Bool, ValueType::I32],
@@ -483,16 +489,15 @@ fn retains_explicit_zero_width_points_nested_scopes_and_loop_edges() {
     debug_local(&mut raw.functions[0]);
     let checked = run(raw);
     let blocks = &checked.functions[0].blocks;
-    assert_eq!(blocks.len(), 5);
-    assert_eq!(blocks[0].terminator_span, Some(Span::default()));
+    assert_eq!(blocks.len(), 4);
     assert!(matches!(blocks[0].terminator, Some(T::Jump(target)) if target == BlockId::new(1)));
-    assert_eq!(blocks[1].terminator_span, None);
-    assert_eq!(blocks[1].terminator_scope, Some(1));
-    assert!(matches!(blocks[3].terminator, Some(T::Jump(target)) if target == BlockId::new(2)));
+    assert_eq!(blocks[2].terminator_span, Some(Span::new(20, 25)));
+    assert_eq!(blocks[2].terminator_scope, Some(1));
+    assert!(matches!(blocks[2].terminator, Some(T::Jump(target)) if target == BlockId::new(1)));
     let analysis = checked.analysis(InstanceId::new(0)).unwrap();
     assert!(
         analysis
-            .block(BlockId::new(1))
+            .block(BlockId::new(2))
             .unwrap()
             .terminator()
             .debug_available()

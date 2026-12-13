@@ -7,7 +7,7 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
-
+use kagari_mir::passes::OptLevel;
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType,
@@ -269,10 +269,12 @@ fn cancellation_before_entry_discards_the_reservation_but_keeps_the_origin() {
     assert_eq!(Arc::strong_count(&lease), owners - 1);
 }
 
-#[test]
-fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
+#[rstest]
+#[case::debug(OptLevel::Debug)]
+#[case::release(OptLevel::Release)]
+fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case] level: OptLevel) {
     let cancel = CancellationToken::default();
-    let staged = link_core_fixture(compile_parking(&cancel), &cancel);
+    let staged = link_core_fixture(compile_parking(level, &cancel), &cancel);
     let watched = staged.bind_export("watched").unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
     let owner = vm.open_task_scope();
@@ -300,14 +302,22 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
         panic!("expected the cold watch fixture");
     };
     let task = vm.start_scoped_task(&owner, &future).unwrap();
-    drop((gate, text, future));
+    drop((gate, future));
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     assert!(task.outcome().is_none());
     let location = vm.parked_location(&task, 0).unwrap();
     let body = vm.active.code.body(location.body).unwrap();
     assert_eq!(body.instruction(location.pc).opcode, Opcode::Await);
-    // SAFETY: the parked chain is the only owner of the dynamic watch value.
-    unsafe { vm.heap.collect(&[]) }.unwrap();
+    let key = vm.heap.root_slot(text.root()).unwrap();
+    drop(text);
+    // SAFETY: the key was rooted until this sweep, Scratch is idle, and the
+    // parked chain has registered its roots. The key is not used after sweep.
+    unsafe {
+        vm.heap.collect_with_weak(&[], |marked| {
+            assert_eq!(marked.is_marked(key), level == OptLevel::Debug);
+        })
+    }
+    .unwrap();
     assert_eq!(
         vm.watch_parked(&task, 0, "count").unwrap().scalar::<i32>(),
         Some(37)
@@ -319,18 +329,20 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root() {
             .is_none()
     );
     assert!(vm.watch_parked(&task, 1, "text").unwrap().ty().is_none());
-    let root = vm
-        .watch_parked(&task, 0, "text")
-        .unwrap()
-        .root()
-        .expect("watch-only ref was not retained")
-        .root()
-        .clone();
+    let watch = vm.watch_parked(&task, 0, "text").unwrap();
     vm.close_task_scope(&owner).unwrap();
     assert!(vm.watch_parked(&task, 0, "text").unwrap().ty().is_none());
+    if level == OptLevel::Release {
+        assert!(
+            watch.ty().is_none(),
+            "unused parameter must not have a stale watch"
+        );
+        return;
+    }
+    let root = watch.root().expect("watch-only ref was not retained");
     // SAFETY: the watch root alone keeps the dynamic string after scope close.
     unsafe { vm.heap.collect(&[]) }.unwrap();
-    let saved = vm.heap.root_slot(&root).unwrap();
+    let saved = vm.heap.root_slot(root.root()).unwrap();
     // SAFETY: the independently acquired root keeps the string readable.
     assert_eq!(unsafe { vm.heap.string(saved) }, Ok("saved"));
 }
@@ -491,7 +503,7 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
                 ReturnTo::Caller(_) => None,
             })
             .expect("counted loop must be inside an admitted initializer");
-        checkpoint = Some((slot, frame.word_pc()));
+        checkpoint = Some((slot, frame.pc));
         if let Some(timer) = timer.take() {
             // Gate expiration on this exact instruction, not admission or
             // timing assumptions about how fast the interpreter reaches it.
@@ -517,7 +529,8 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
     if watch.is_some() {
         assert!(handle.check().is_ok());
     }
-    let (slot, pc) = checkpoint.expect("did not reach the initializer loop back edge");
+    let (slot, site) = checkpoint.expect("did not reach the initializer loop back edge");
+    let pc = vm.active.code.body(counted).unwrap().word_pc(site);
     task.finish(&mut vm.heap, vm.tasks.as_deref_mut().unwrap(), outcome);
     drop(task);
     let outcome = handle.outcome().unwrap();

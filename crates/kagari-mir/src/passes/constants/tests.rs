@@ -132,6 +132,7 @@ fn run(module: MirModule) -> (MirModule, PassStatistics) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 1_000,
         cancel: &cancel,
@@ -535,6 +536,7 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
         .into_unverified();
     let mut statistics = PassStatistics::default();
     let mut work = Work {
+        release: false,
         used: 0,
         limit: 16 * BLOCKS,
         cancel: &cancel,

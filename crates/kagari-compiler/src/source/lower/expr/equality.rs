@@ -137,7 +137,7 @@ impl FunctionLowerer<'_, '_> {
         }
         match plan {
             ProtocolPlan::Method { interface, method } => self
-                .lower_applied_method(interface, ty.clone(), &method, &[], args)?
+                .lower_applied_operator(interface, ty.clone(), &method, args)?
                 .required("equality or hash result"),
             ProtocolPlan::Primitive => unreachable!(),
             ProtocolPlan::Tuple(members) => {

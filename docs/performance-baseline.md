@@ -39,6 +39,55 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## Compiler modernization AWFY Windows 2026-12-13
+
+`a7ab9a22c` plus the CM compiler/interpreter changes. Official inputs, **14/14
+live VM/Lua pairs, 0.7181× Lua** (geometric mean of Lua time / VM time).
+This misses parity. The [earlier 0.5795× score](#awfy-windows-2026-12-13)
+used different rounds and a different checkout; their quotient is not a
+paired speedup. See the [port differences](../benchmarks/suites/awfy/README.md#what-is-comparable)
+and [CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation).
+
+```sh
+uv run python scripts/bench.py run awfy --full --engines vm,lua
+```
+
+Windows 11 build 26300, i9-12900K, 64 GiB, Rust 1.100.0 x86-64 MSVC,
+LLVM 23.1.5, workspace Release, default Cargo parallelism, benchmark defaults
+(`source,jit,stdlib`, cancellation off), interpreter route, vendored PUC Lua
+5.4.9. Normal GC, sequential single-threaded isolated workers, two rounds,
+two warmups and three samples per process. Excludes setup, frame probes,
+reused build (0.60 s) and 14 cold KBC preparations (four workers, 2.35 s wall).
+SHA-256: worker `62b3a1dd31aeeb9c254b866d8868d965194583288f3dbc43ccfb3547f7b479e9`,
+workload `5a4e3a0bad0e374060826fd820f1ccbf5afe73808a187c8d4930813ef9615fe9`.
+
+The **last column only** is a separate development-input comparison against
+`a7ab9a22c`. Rebuild the old and new workers independently, using each build's
+own cached KBC for the same inputs (verify artifact hashes against its run
+metadata). Pin to logical CPU 4; run old/new/new/old, all 14 cases sequentially
+per process, two warmups, five samples, 50 ms batch target. Average the two
+process medians per revision and case. Geometric mean new/old time **0.83996**
+(−16.0% time, +19.1% throughput). One ABBA sequence, not confidence intervals.
+The separate daily `run awfy --baseline cm00-a7ab9a22c` against the frozen
+pre-change run showed −15.64% time; that historical comparison is not paired.
+
+| Case | Full VM ms | Full Lua ms | Lua / VM | Dev VM time change |
+| --- | ---: | ---: | ---: | ---: |
+| Sieve | 834.336 | 551.160 | 0.668 | −32.2% |
+| Mandelbrot | 304.835 | 247.124 | 0.816 | −35.2% |
+| NBody | 992.493 | 591.493 | 0.603 | +4.5% |
+| Queens | 799.141 | 584.495 | 0.727 | −8.5% |
+| Permute | 959.027 | 695.357 | 0.724 | −26.3% |
+| List | 1298.041 | 574.642 | 0.443 | −22.3% |
+| Towers | 1714.217 | 761.762 | 0.444 | −21.0% |
+| Bounce | 1033.638 | 676.790 | 0.656 | −1.0% |
+| Storage | 1482.886 | 1752.851 | 1.181 | −7.4% |
+| Json | 1974.257 | 689.126 | 0.349 | −5.5% |
+| Richards | 2842.802 | 3332.586 | 1.162 | −14.7% |
+| DeltaBlue | 622.736 | 502.294 | 0.806 | −15.3% |
+| CD | 1736.762 | 1508.428 | 0.868 | −21.5% |
+| Havlak | 2497.435 | 3236.886 | 1.295 | −6.8% |
+
 ## AWFY Windows 2026-12-13
 
 **Exploratory baseline: one complete process round, not a two-round acceptance

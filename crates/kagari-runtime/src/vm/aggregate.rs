@@ -311,29 +311,32 @@ impl Execution<'_> {
         self.scratch.refs[ref_out..].fill(GcSlot::NULL);
     }
 
-    /// Attempt only non-allocating struct reads and scalar writes. A failed
-    /// check leaves both banks and the object untouched for ordinary dispatch.
+    /// Non-allocating field transfers only. A failed tag or bounds check
+    /// leaves both banks untouched for precise faults in effect dispatch.
     #[inline(never)]
-    pub(super) fn try_struct_field(
+    pub(super) fn try_field(
         &mut self,
         body: &PreparedFunc,
         instruction: &PreparedInstruction,
         ref_base: usize,
         scalar_base: usize,
     ) -> bool {
-        let AggregateSite::Field {
-            tag: FieldTag::Struct,
-            offset,
-            ..
-        } = body.aggregate_site(instruction.extension().bits())
+        let AggregateSite::Field { tag, offset, .. } =
+            body.aggregate_site(instruction.extension().bits())
         else {
-            unreachable!("linked struct field");
+            unreachable!("linked field");
+        };
+        // The leaf route handles neither tuples nor diagnostic construction.
+        let expected = match tag {
+            FieldTag::Struct => 0,
+            FieldTag::Enum(variant) => variant,
+            FieldTag::Tuple => return false,
         };
         let parent = self.scratch.refs[ref_base + instruction.a() as usize];
         // SAFETY: verification fixes the receiver, field bank and operand
         // type. The caller's rooted slot remains live through this transfer.
         unsafe {
-            check_field_tag(self.heap, parent, FieldTag::Struct).is_ok()
+            matches!(self.heap.layout_tag(parent), Ok(actual) if actual == expected)
                 && self.try_transfer(
                     parent,
                     offset,
@@ -367,7 +370,7 @@ impl Execution<'_> {
                 };
                 self.scratch.scalars[scalars + slot] = bits;
             }
-            Opcode::GetStructFieldRef => {
+            Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef => {
                 let Ok(Some(edge)) = (unsafe { ref_at(self.heap, parent, offset) }) else {
                     return false;
                 };

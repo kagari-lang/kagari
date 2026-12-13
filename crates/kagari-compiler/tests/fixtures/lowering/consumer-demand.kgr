@@ -1,0 +1,59 @@
+struct Log {
+    var digits: i32
+}
+
+fn effect(log: Log, digit: i32) {
+    log.digits = log.digits * 10 + digit;
+}
+
+fn probe(log: Log, digit: i32, answer: bool) -> bool {
+    effect(log, digit);
+    answer
+}
+
+fn stop() -> ! {
+    loop {}
+}
+
+fn guarded(log: Log, ready: bool, count: i32) {
+    while ready && count < 50 {
+        if !probe(log, 1, count == 1) || probe(log, 2, false) {
+            effect(log, 3);
+        }
+        break;
+    }
+    match count {
+        1 if ready && probe(log, 4, true) => effect(log, 5),
+        _ => {
+            return effect(log, 6);
+        }
+    }
+}
+
+pub fn trace(ready: bool, count: i32) -> i32 {
+    val log = Log { digits: 0 };
+    guarded(log, ready, count);
+    log.digits
+}
+
+fn partial(log: Log, ready: bool) {
+    if ready && stop() {
+        effect(log, 7);
+    }
+}
+
+fn keep<T>(item: T) -> Option<T> {
+    Some(item)
+}
+
+fn used(log: Log) -> Option<()> {
+    val saved = effect(log, 8);
+    keep(saved)
+}
+
+async fn pause() {}
+
+pub async fn resume() -> Option<()> {
+    pause().await;
+    Some(pause().await)
+}

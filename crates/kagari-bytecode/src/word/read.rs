@@ -372,7 +372,14 @@ impl PreparedInstruction {
         self.payload as i32
     }
 
-    /// The target word PC of a verified relative branch, including any `Wide` prefix.
+    /// Relocate a resolved word target to its ordinal in a linked execution image.
+    /// The caller supplies the verified instruction-start mapping for this body.
+    pub fn relocate_branch(&mut self, ordinal: u32) {
+        assert!(self.opcode.form().is_relative());
+        self.payload = ordinal;
+    }
+
+    /// Absolute target in word PCs before relocation, execution ordinals afterwards.
     #[inline]
     pub fn branch_target(self) -> usize {
         self.payload as usize

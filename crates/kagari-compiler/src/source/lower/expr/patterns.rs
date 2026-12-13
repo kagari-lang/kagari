@@ -3,7 +3,7 @@ use crate::source::lower::{
     MirLoweringError,
     completion::{
         Completion::{Diverged, Normal},
-        Lowered,
+        Demand, Join, Lowered,
     },
     state::FunctionLowerer,
     support::lower_scalar,
@@ -30,11 +30,16 @@ pub(in crate::source::lower) struct PatternBinding {
 }
 
 impl FunctionLowerer<'_, '_> {
-    pub(super) fn lower_match(&mut self, scrutinee: ExprId, arms: Vec<CheckedMatchArm>) -> Lowered {
+    pub(super) fn lower_match(
+        &mut self,
+        scrutinee: ExprId,
+        arms: Vec<CheckedMatchArm>,
+        demand: &mut Demand<'_>,
+    ) -> Lowered<Option<MirValue>> {
         let Normal(scrutinee_temp) = self.lower_expr(scrutinee)? else {
             return Ok(Diverged);
         };
-        let exit_block = self.new_block();
+        let mut join = Join::Unreached;
         let fail_block = self.new_block();
         let mut decision_block = self.current_block;
         let scrutinee_ty = self
@@ -63,24 +68,26 @@ impl FunctionLowerer<'_, '_> {
             self.switch_to_block(arm_block);
             self.publish_pattern_bindings(bindings)?;
             if let Some(guard) = arm.guard {
-                let Normal(predicate) = self.lower_expr(guard)? else {
+                let mut success = None;
+                let _ = self.lower_into(
+                    guard,
+                    &mut Demand::Condition {
+                        on_true: &mut success,
+                        on_false: &mut Some(next_decision),
+                    },
+                )?;
+                let Some(body_block) = success else {
                     self.current_scope = outer_scope;
                     decision_block = next_decision;
                     continue;
                 };
-                let body_block = self.new_block();
-                self.set_terminator(Terminator::Branch {
-                    cond: predicate,
-                    then_block: body_block,
-                    else_block: next_decision,
-                });
                 self.switch_to_block(body_block);
             }
-            if let Normal(arm_value) = self.lower_expr(arm.value.ok_or(
-                MirLoweringError::MissingBinding("reachable match arm value"),
-            )?)? {
-                self.jump_with_value(exit_block, arm_value)?;
-            }
+            let expr = arm.value.ok_or(MirLoweringError::MissingBinding(
+                "reachable match arm value",
+            ))?;
+            let output = self.lower_into(expr, demand)?;
+            self.join_arm(&mut join, demand, output)?;
 
             self.current_scope = outer_scope;
 
@@ -93,7 +100,7 @@ impl FunctionLowerer<'_, '_> {
         self.switch_to_block(fail_block);
         self.set_terminator(Terminator::Unreachable);
 
-        Ok(self.finish_value_join(exit_block))
+        Ok(self.finish_join(join))
     }
 
     pub(in crate::source::lower) fn lower_pattern_decision(

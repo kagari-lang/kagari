@@ -4,6 +4,7 @@ mod assembly;
 mod debug;
 mod function;
 mod fusion;
+mod layout;
 mod liveness;
 mod metadata;
 mod slots;

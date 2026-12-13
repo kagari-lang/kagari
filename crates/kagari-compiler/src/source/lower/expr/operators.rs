@@ -2,7 +2,7 @@ use crate::source::{
     elaborate::model::{CheckedCall, CheckedCallTarget},
     lower::{
         MirLoweringError,
-        completion::{Completion, Completion::Normal, Lowered},
+        completion::{Completion, Completion::Normal, Demand, Lowered},
         instances::methods::{MethodApplication, MethodOperation},
         state::FunctionLowerer,
     },
@@ -28,7 +28,8 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         call: &CheckedCall,
         args: &[MirValue],
-    ) -> Lowered {
+        demand: &Demand<'_>,
+    ) -> Lowered<Option<MirValue>> {
         let CheckedCallTarget::Method {
             method,
             interface,
@@ -39,7 +40,14 @@ impl FunctionLowerer<'_, '_> {
         else {
             return Err(MirLoweringError::MissingBinding("operator method"));
         };
-        self.lower_applied_method(interface.clone(), receiver.clone(), method, arguments, args)
+        self.lower_applied_method(
+            interface.clone(),
+            receiver.clone(),
+            method,
+            arguments,
+            args,
+            demand,
+        )
     }
 
     pub(in crate::source::lower) fn lower_applied_operator(
@@ -49,17 +57,19 @@ impl FunctionLowerer<'_, '_> {
         method: &DefinitionId,
         args: &[MirValue],
     ) -> Lowered {
-        self.lower_applied_method(interface, receiver, method, &[], args)
+        self.lower_applied_method(interface, receiver, method, &[], args, &Demand::Value)?
+            .value()
     }
 
-    pub(super) fn lower_applied_method(
+    pub(in crate::source::lower) fn lower_applied_method(
         &mut self,
         interface: NominalTy,
         receiver: Ty,
         method: &DefinitionId,
         method_arguments: &[Ty],
         args: &[MirValue],
-    ) -> Lowered {
+        demand: &Demand<'_>,
+    ) -> Lowered<Option<MirValue>> {
         let plan = self.planner.method_plan(
             MethodApplication {
                 interface: &interface,
@@ -82,13 +92,17 @@ impl FunctionLowerer<'_, '_> {
             )) => Normal(
                 self.lower_builtin_order(args, primitive == RuntimePrimitive::ValuePartialCmp)?,
             ),
-            MethodOperation::Call(callee) => self.emit_operation(result, |dst| Instruction::Call {
-                dst,
-                callee,
-                args: args.iter().copied().collect(),
-            }),
+            MethodOperation::Call(callee) => {
+                return Ok(
+                    self.emit_operation(result, demand, |dst| Instruction::Call {
+                        dst,
+                        callee,
+                        args: args.iter().copied().collect(),
+                    }),
+                );
+            }
             MethodOperation::Callable { params } => {
-                self.lower_callable_method(result, &params, args)
+                return Ok(self.lower_callable_method(result, &params, args, demand));
             }
             MethodOperation::Convert(conversion) => {
                 self.emit_value(result, |dst| Instruction::Convert {
@@ -132,7 +146,8 @@ impl FunctionLowerer<'_, '_> {
                     index: args[1],
                 })
             }
-        })
+        }
+        .map(Some))
     }
 
     fn lower_callable_method(
@@ -140,7 +155,8 @@ impl FunctionLowerer<'_, '_> {
         result: Ty,
         params: &[Ty],
         args: &[MirValue],
-    ) -> Completion {
+        demand: &Demand<'_>,
+    ) -> Completion<Option<MirValue>> {
         let mut values = ValueBuffer::new();
         let mut representations = Vec::new();
         for (position, param) in params.iter().enumerate() {
@@ -158,7 +174,7 @@ impl FunctionLowerer<'_, '_> {
             representations.push(value.ty);
         }
         let return_type = semantic_representation(&result);
-        self.emit_operation(result, |dst| Instruction::Call {
+        self.emit_operation(result, demand, |dst| Instruction::Call {
             dst,
             callee: CallTarget::Closure {
                 value: args[0],
@@ -202,7 +218,8 @@ impl FunctionLowerer<'_, '_> {
         }
 
         let value = self
-            .lower_selected_operator(call, args)?
+            .lower_selected_operator(call, args, &Demand::Value)?
+            .value()?
             .required("comparison result")?;
         let optional = traits::ordering_type(self.planner.catalog, true);
         let ordering = traits::ordering_type(self.planner.catalog, false);

@@ -569,7 +569,7 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
             Returned::Scalar(37)
         ));
         assert_eq!(
-            execution.scratch.frames.last().unwrap().word_pc(),
+            body.word_pc(execution.scratch.frames.last().unwrap().pc),
             return_pc
         );
     });

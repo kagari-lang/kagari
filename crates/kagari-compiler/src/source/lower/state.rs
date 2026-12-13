@@ -53,8 +53,9 @@ impl From<&TypedFunction> for LoweringSignature {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum LoopExit {
-    Statement { reachable: bool },
+    Statement,
     Value,
+    Discard,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +63,7 @@ pub(super) struct LoopScope {
     pub(super) break_block: BlockId,
     pub(super) continue_block: BlockId,
     pub(super) exit: LoopExit,
+    pub(super) reachable: bool,
 }
 
 pub(crate) struct FunctionLowerer<'a, 'p> {

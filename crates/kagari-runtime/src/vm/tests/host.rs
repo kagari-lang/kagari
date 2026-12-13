@@ -459,7 +459,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                             .find(|local| {
                                 local.name == "player"
                                     && local.bank == SlotBank::Ref
-                                    && local.pcs.contains(&frame.pc)
+                                    && local.pcs.contains(&(body.word_pc(frame.pc) as u32))
                             })
                             .expect("Host parameter is visible at Await");
                         // Normal entry uses a durable Host. Inject the real scoped loan
@@ -499,14 +499,14 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                 };
                 let frame = *execution.scratch.frames.last().unwrap();
                 let body = linked.image.code.body(frame.body).unwrap();
-                assert_eq!(body.instruction(frame.word_pc()).opcode, Opcode::Await);
+                assert_eq!(body.record(frame.pc).opcode, Opcode::Await);
                 let local = body
                     .debug_locals()
                     .iter()
                     .find(|local| {
                         local.name == "player"
                             && local.bank == SlotBank::Ref
-                            && local.pcs.contains(&frame.pc)
+                            && local.pcs.contains(&(body.word_pc(frame.pc) as u32))
                     })
                     .unwrap();
                 let index = usize::from(local.slot);
@@ -836,12 +836,7 @@ fn probe_storage_operand(
     let mut scratch = Scratch::default();
     let mut observe = |_: &mut _, scratch: &mut Scratch, frame: CallFrame, op| {
         if op == opcode {
-            let instruction = vm
-                .active
-                .code
-                .body(frame.body)
-                .unwrap()
-                .instruction(frame.pc as usize);
+            let instruction = vm.active.code.body(frame.body).unwrap().record(frame.pc);
             let src = match op {
                 Opcode::ArrayRepeatRef => instruction.b(),
                 Opcode::ArraySetRef => instruction.c(),

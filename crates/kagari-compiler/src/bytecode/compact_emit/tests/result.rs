@@ -70,15 +70,19 @@ fn impossible_and_empty_entries_start_at_their_real_terminators() {
         );
         assert_eq!(body.param_counts(), (1, 1));
         assert_eq!((body.refs.len(), body.scalars.len()), (1, 1));
-        assert_eq!(body.debug.locals.len(), 2);
-        for (name, bank) in [("other", SlotBank::Scalar), ("items", SlotBank::Ref)] {
-            let watch = body
-                .debug
-                .locals
-                .iter()
-                .find(|local| local.name == name)
-                .unwrap();
-            assert_eq!((watch.bank, watch.slot, watch.pcs.clone()), (bank, 0, 0..1));
+        if level == OptLevel::Release {
+            assert!(body.debug.locals.is_empty());
+        } else {
+            assert_eq!(body.debug.locals.len(), 2);
+            for (name, bank) in [("other", SlotBank::Scalar), ("items", SlotBank::Ref)] {
+                let watch = body
+                    .debug
+                    .locals
+                    .iter()
+                    .find(|local| local.name == name)
+                    .unwrap();
+                assert_eq!((watch.bank, watch.slot, watch.pcs.clone()), (bank, 0, 0..1));
+            }
         }
         let verified = VerifiedCompactProgram::new(program, &cancel).unwrap();
         let project = function_id(verified.program(), "project");
@@ -116,13 +120,11 @@ fn impossible_and_empty_entries_start_at_their_real_terminators() {
             assert!(matches!(origin.origin, Origin::Source { .. }));
         }
         let body = verified.function(empty).unwrap();
-        let value = body
-            .debug
-            .locals
-            .iter()
-            .find(|local| local.name == "value")
-            .unwrap();
-        assert_eq!(value.pcs, 0..1);
+        let value = body.debug.locals.iter().find(|local| local.name == "value");
+        assert_eq!(
+            value.map(|local| local.pcs.clone()),
+            (level != OptLevel::Release).then_some(0..1)
+        );
     }
 }
 

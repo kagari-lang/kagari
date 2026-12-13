@@ -2,7 +2,7 @@
 
 use kagari_bytecode::{
     program::SlotBank,
-    word::{Opcode, formatting::BuiltinFormat, hashing::HashInput},
+    word::{Opcode, formatting::BuiltinFormat, hashing::HashInput, read::PreparedInstruction},
 };
 
 use super::FrameEffect;
@@ -16,15 +16,25 @@ use crate::{
 };
 
 impl Execution<'_> {
-    #[inline(never)]
+    /// External projection has already published its site in the frame.
     pub(in crate::vm) fn dispatch_effect(
         &mut self,
         frame: CallFrame,
         epoch: u64,
         body: &PreparedFunc,
     ) -> Result<FrameEffect, Fault> {
-        self.advance(frame.word_pc());
-        let instruction = body.instruction(frame.word_pc());
+        self.execute_effect(frame, epoch, body, body.record(frame.pc))
+    }
+
+    /// The caller publishes the executing site before handing off the record.
+    #[inline(never)]
+    pub(super) fn execute_effect(
+        &mut self,
+        frame: CallFrame,
+        epoch: u64,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+    ) -> Result<FrameEffect, Fault> {
         let op = instruction.opcode;
         let ext = instruction.extension();
         let s = |slot: u32| frame.scalar_base as usize + slot as usize;
@@ -194,12 +204,12 @@ impl Execution<'_> {
                 return Ok(FrameEffect::EnteredFrame);
             }
             Opcode::CallNative => {
-                self.call_native(frame, instruction)?;
+                self.call_native(frame, *instruction)?;
             }
             Opcode::MakeRange => {
                 self.make_range(
                     frame,
-                    instruction,
+                    *instruction,
                     ext.range_kind().expect("verified Range shape"),
                 )?;
             }
@@ -208,7 +218,7 @@ impl Execution<'_> {
                 else {
                     unreachable!("linked RangeBound shape");
                 };
-                self.range_bound(frame, instruction, kind, inline)?;
+                self.range_bound(frame, *instruction, kind, inline)?;
             }
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
                 let AggregateSite::Construct {

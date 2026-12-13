@@ -241,27 +241,31 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
         assert_eq!(call.extension().function_target() as usize, slot.index());
         assert_eq!(call.direct_result(), Some(ResultSlot::Scalar(0)));
         assert_eq!(call.next_pc(0), 2);
-        assert!(caller.park(0).is_none());
-        assert_eq!(caller.word_count(), 3);
+        assert!(caller.park(caller.entry_pc).is_none());
+        assert_eq!(caller.packed_instructions().count(), 2);
+        assert_eq!(caller.word_pc(caller.entry_pc.next()), 2);
     }
     let old_body = first.image.function(slot).unwrap();
     let new_body = second.image.function(slot).unwrap();
     assert!(!ptr::eq(old_body, new_body));
     assert_eq!(old_body.constant_bits(0), Some(-7_i64 as u64));
     assert_eq!(new_body.constant_bits(0), Some(-19_i64 as u64));
-    assert_eq!(new_body.word_count(), 5);
+    assert_eq!(new_body.packed_instructions().count(), 3);
     let jump = new_body.instruction(0);
     assert_eq!(
         (jump.opcode, jump.next_pc(0), jump.branch_target()),
-        (Opcode::JumpLong, 2, 2)
+        (Opcode::JumpLong, 2, 1)
     );
     let load = new_body.instruction(2);
     assert_eq!((load.opcode, load.next_pc(2)), (Opcode::LoadConstWide, 4));
     assert_eq!(new_body.instruction(4).opcode, Opcode::ReturnScalar);
-    // Every word of an instruction indexes that instruction's resolved record.
-    assert_eq!(new_body.word_count(), 5);
+    // Original word spans remain observable without replicating records.
+    let mut pc = new_body.entry_pc;
     for (start, next) in [(0, 2), (2, 4), (4, 5)] {
-        let record = new_body.instruction(start);
+        assert_eq!(new_body.word_pc(pc), start);
+        assert_eq!(new_body.exec_pc(start), pc);
+        let record = *new_body.record(pc);
+        pc = pc.next();
         assert_eq!(record.next_pc(start), next);
         for word in start..next {
             assert_eq!(new_body.instruction(word), record);

@@ -46,8 +46,9 @@ pub enum SafepointKind {
 }
 
 /// Facts immediately before an instruction or terminator executes. A destination
-/// defined by that operation is not yet available. Debugger reads participate in
-/// liveness, so a visible heap local remains rooted even without a script read.
+/// defined by that operation is not yet available. `live` and `roots` describe
+/// program demand only. `debug_available` is independent of that demand and
+/// does not guarantee a physical watch location in optimized code.
 #[derive(Debug, Clone)]
 pub struct PointAnalysis {
     pub(crate) logical_offset: usize,
