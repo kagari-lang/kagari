@@ -1118,10 +1118,6 @@ impl PreparedFunc {
                 {
                     *last = CompactOp(host_fields.link(field, &mut link.linked.host)?);
                 }
-                Operands::Numeric { op, .. } | Operands::NumericImm { op, .. } => {
-                    let evaluation = op.contract().expect("verified numeric contract").evaluation;
-                    *last = numeric::prepare(evaluation, &mut numeric_sites);
-                }
                 Operands::Abc { b, c, .. }
                     if instruction.opcode == Opcode::HashValue
                         && matches!(HashInput::decode(c), Some(HashInput::Tuple)) =>
@@ -1156,7 +1152,7 @@ impl PreparedFunc {
                 }
             }
         }
-        let projection = Projection::link(&body, facts, cancel)?;
+        let projection = Projection::link(&body, facts, &mut numeric_sites, cancel)?;
         let (ref_param_count, scalar_param_count) = body.param_counts();
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
         for local in &body.debug.locals {

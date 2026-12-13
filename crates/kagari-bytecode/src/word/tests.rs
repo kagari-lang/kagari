@@ -33,7 +33,7 @@ pub(super) fn golden(requested: Opcode, actual: Opcode, operands: Operands, byte
     // A resolved record repeats the framing without reading the words again.
     let prepared = read.resolve();
     assert_eq!(
-        (prepared.opcode, prepared.next_pc(0)),
+        (prepared.opcode(), prepared.next_pc(0)),
         (actual, words.len())
     );
     assert_eq!(

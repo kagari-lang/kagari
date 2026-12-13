@@ -82,20 +82,20 @@ fn join_phase(image: &ProgramImage, render: FunctionRef) -> (Opcode, usize, usiz
     let body = image.function(render).unwrap();
     let op = body
         .packed_instructions()
-        .find(|op| matches!(op.opcode, Opcode::StrConcatN | Opcode::MakeArrayRef))
+        .find(|op| matches!(op.opcode(), Opcode::StrConcatN | Opcode::MakeArrayRef))
         .expect("render has a join phase");
-    let (dst, array) = if op.opcode == Opcode::StrConcatN {
+    let (dst, array) = if op.opcode() == Opcode::StrConcatN {
         (op.a(), op.c())
     } else {
         let join = body
             .packed_instructions()
-            .find(|op| op.opcode == Opcode::StringPartsJoin)
+            .find(|op| op.opcode() == Opcode::StringPartsJoin)
             .unwrap();
         assert_eq!(op.a(), join.b());
         (join.a(), op.a())
     };
     (
-        op.opcode,
+        op.opcode(),
         dst as usize,
         array as usize,
         op.b() as usize,
@@ -206,7 +206,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
                     Err(Fault::Heap(GcError::AllocationFailure))
                 ));
                 assert_eq!(dst, prev_dst, "failed join must not commit its result");
-                assert_eq!(body.instruction(location.pc).opcode, join);
+                assert_eq!(body.instruction(location.pc).opcode(), join);
                 let span = location.source.unwrap().span;
                 assert_eq!(
                     &SOURCE[span.start as usize..span.end as usize],
@@ -288,7 +288,7 @@ fn formatter_poll_and_limit_precede_the_join() {
                 });
                 let pc = error.location.unwrap().pc;
                 assert_eq!(
-                    body.instruction(pc).opcode,
+                    body.instruction(pc).opcode(),
                     if bytes == 4095 {
                         construct
                     } else {

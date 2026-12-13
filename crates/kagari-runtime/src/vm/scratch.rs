@@ -43,7 +43,23 @@ pub(super) struct Admission {
     bytes: usize,
 }
 
+/// The active frame's local and outgoing slots. A loan ends before a
+/// safepoint, observer, reentry or change of frame. Scratch keeps ownership
+/// of the full banks, including all roots in suspended callers.
+pub(super) struct Registers<'a> {
+    pub(super) refs: &'a mut [GcSlot],
+    pub(super) scalars: &'a mut [u64],
+}
+
 impl Scratch {
+    #[inline]
+    pub(super) fn registers(&mut self, frame: CallFrame) -> Registers<'_> {
+        Registers {
+            refs: &mut self.refs[frame.ref_base as usize..],
+            scalars: &mut self.scalars[frame.scalar_base as usize..],
+        }
+    }
+
     pub(super) fn reusable(&self) -> bool {
         stack_bytes(
             self.refs.capacity(),
@@ -164,7 +180,13 @@ impl Scratch {
     pub(super) fn reset_ref_tail(&mut self, keep: usize, end: usize) {
         debug_assert!(keep <= self.refs.len() && keep <= end);
         self.refs.truncate(keep);
-        if keep != end {
+        // Keep tiny handoffs inline. Restoring a wide caller (for
+        // example after an array literal) needs a bulk fill.
+        if end - keep <= 4 {
+            while self.refs.len() < end {
+                self.refs.push(GcSlot::NULL);
+            }
+        } else {
             self.refs.resize(end, GcSlot::NULL);
         }
     }

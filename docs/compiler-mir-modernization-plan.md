@@ -1656,3 +1656,238 @@ three compiler and four Runtime cases after adjusting comparison placement.
 Structure, workspace formatting, all-target Clippy, links and diff passed.
 No carried errors. CI retains full workspace and platform coverage. Next
 compare shorter transfers and branches on the new KBCs.
+
+#### IE10 transfer, packing and branch screens
+
+[IE06 method](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14).
+As in the window screens, all 14 dev inputs, one warmup and three calibrated
+samples in forward and reverse processes. First compare seven variants on
+the [IE11 worker](performance-baseline.md#ie11-array-length-and-enum-representation-on-m1-max)
+with original KBC. Then use [the new compiler](performance-baseline.md#ie07-loop-preparation-on-m1-max)
+and the same freshly compiled KBC per case for runtime comparisons.
+
+At 0x100605aa4 the non-tail CallDirect first spends 14 instructions through
+5ad8 publishing PC and decoding the call before the plain path at 5b40.
+It reads the frame vector again at 5b68, follows the selected slot into
+a 376-byte PreparedFunc at 5ce8 and compares both needs and recorded
+capacities. A dense active call does not require a hash lookup or an Arc
+increment. The frame uses 24 bytes with two u32 bases, a body index,
+ordinal, image and packed destination. The 6-instruction per-word scalar
+growth path includes a capacity branch. The Ref path calls Vec::resize
+at 5e48. A nonempty receiver must still be live in the outgoing window
+before publication.
+
+- Return the exact frame copy from PC publication (−0.31%), omit PC stores
+  when retiring an ordinary frame and immediately resuming a caller inside
+  the loop (−0.52%), or both (−1.36%, Havlak −4.01%, Towers −2.10%).
+  Boundary and slow returns still publish before faultable work. Retest
+  together with the new representation before retention.
+- Filling initialized tails directly after capacity checks cost 1.50%.
+  Pushing individual nulls instead of Vec::resize saved 5.20% on Havlak
+  but cost 32.59% on Bounce (49.491 → 65.619 ms, 65.60 and 65.63).
+  The combined publication and push probe still cost 31.99%. Reject.
+  Bounce body 243 has 102 local refs and **100 outgoing refs** for the
+  [array literal](../benchmarks/suites/awfy/micro/bounce.kgr). Its call
+  at word 417 passes one ref into body 242 with just two ref locals.
+  7.5M returns therefore rebuild 750M slots. Replacing bulk clears with
+  per-element pushes penalizes exactly this case. Frame-wide reservation
+  and clearing all potential staging slots are separate decisions.
+- Look ahead on i32 conditional fallthrough and take a following JumpBack
+  with its own cancellation PC. −5.03% Sieve but −0.29% overall. Linking
+  a bit into C instead gave −2.45% and +0.58%. Combining a tag test with
+  an adjacent boolean branch on the destination saved 8.45% List but only
+  0.61% overall. Both lookaheads together saved 1.05%. They still need
+  separate entry points and must never skip observers. Do not add the
+  link bit. Test the tag case with the representation it accelerates.
+- All executed lanes and loaded body bank extents in these cases fit u8.
+  Requiring that narrow form and deriving length from opcode shape reduced
+  records to eight bytes but elapsed time by just 0.39%. No wide support.
+  A different experiment selects f64 add, multiply and subtract in the
+  primary byte. For the diagnostic build only, borrow the three non-executed
+  prefix/capture discriminants. This omits correct observer and external
+  opcode recovery and cannot ship. The selector saves 26.12% Mandelbrot,
+  10.31% NBody and 2.74% overall. Narrowing as well saves 2.93% overall.
+  Keep u16 operands. Compare genuinely typed one-byte selection next.
+
+#### IE10 typed execution selection
+
+Same new compiler and dev protocol. The [HotSpot and BEAM studies](#ie09-source-checks-for-arm64-experiments)
+suggest selecting common typed register operations while linking, with a
+recoverable original PC. Two safe one-byte representations tried three
+register binaries (f64 add, multiply, subtract), then six (also f64 divide,
+greater-than and u64 less-than). Neither changes the 12-byte record.
+
+| Primary selection | GM | Mandelbrot | NBody | Sieve | Bounce |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Generated flat enum, three | +2.52% | −9.93% | −5.75% | +16.05% | +23.80% |
+| Generated flat enum, six | +1.24% | −14.54% | −9.28% | +16.54% | +22.60% |
+| Word(Opcode) plus three | −2.65% | −24.76% | −13.35% | +4.79% | +1.06% |
+| Word(Opcode) plus six | −3.40% | −27.49% | −15.01% | +4.93% | −0.30% |
+
+The flat enum emitted a lookup for observation and a second jump table
+on the exceptional path at 0x100604740 in the six-key build. Neither table
+alone explains the regression. In particular an ordinary AddI32 loads its
+base twice from [sp, #0xd8] at 0x1006043d0 and 4408 before addressing lanes.
+The nested enum lets the common path retain the original tag. In the
+subsequent disjoint-key build the main fetch at 0x1006041a0 gains cmp and
+b.hi before the existing jump table. A multiply then takes 24 instructions
+from 0x10060425c through 42b8, including three bounds comparisons and a
+direct fmul, followed by the shared store. It skips both the primary
+indirect jump and the secondary extension dispatch. This does not reduce
+bytecode count. Sieve still pays the two extra classification instructions
+on practically every dispatch. Repeating the six-key prototype against
+disjoint keys (no redundant secondary arm) gave −3.01% and −2.50% respectively.
+
+**The aggregate missed a regression.** Dev ABCDEFFEDCBA, six-key
+disjoint −2.46%. Replace the entire secondary table with indexed
+ScalarOperation and either inline evaluation (−3.21%) or call it
+(−2.49%, 11,168 vs 15,612 B). Four f64 operations with indexing
+also saved 3.40%. Deferring opcode recovery to each handler cost 10.91%
+overall. Now a Word dispatch first executes sub, cmp, csel, cmp, b.le,
+cbz at 0x1006041bc–1cc and 422c to synthesize and test the discriminant
+before even starting the Word jump table. Sieve lost 30.65%.
+
+Independent kg-built loops on the same machine, 250,000 updates with
+initial x = f = 1, returning 1 iff the final x matches the stated result.
+One warmup and three 50 ms calibrated samples, ABCDDCBA. ns per iteration
+including the loop. The comparison is against the same KBC in all cases.
+
+| Recurrence | Result | Original | Six + secondary | Six + indexed | Four + indexed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x * f + f, f32 | 250001 | 11.20 | 11.28 | 12.24 | 12.29 |
+| x * f + f, f64 | 250001 | 11.30 | 7.05 | 7.11 | 6.91 |
+| x + f, u64 | 250001 | 4.96 | 5.04 | 6.52 | 6.23 |
+| (x << 1u32) xor f, i32 | −1 | 7.58 | 8.01 | 12.63 | 12.31 |
+| x / f + f, i32 | 250001 | 8.10 | 8.70 | 9.63 | 9.32 |
+
+Keep secondary keys. The indexed case loses constant evaluation of the
+domain and operator in the interpreter's Rust compilation. For example
+the u64 addition then has to select integer addition again from the
+body table. The shift also has an independent right operand domain.
+Prefer four arithmetic cases for primary selection if comparable in
+the combined model.
+
+**Store forwarding control.** Same compiler protocol as the [loop changes](performance-baseline.md#ie07-loop-preparation-on-m1-max).
+In MIR, clear the written alias class then make the exact successful store
+available to subsequent reads of that same base in the block. Try fields,
+also array indices and cells, then also canonicalize Move operands.
+Dev ABCDDCBA on a single unchanged VM gave −0.07%, −0.38% and −0.15%.
+All three removed 432,000 of 3,349,440 scalar field reads on Bounce
+(−1.75%, −2.09%, −1.88%) and 122,880 of 409,620 on Storage, with
+unchanged scalar move counts. Towers stayed at 9,663,633 dispatches.
+Reject these extra alias and availability rules for the limited gain.
+
+#### IE10 register lifetime and observation
+
+A register loan used to end even for simple field access in the first
+window experiment. Instead keep both slices through arithmetic, branches,
+non-collecting field transfers, array reads and scalar writes. Split the
+heap borrow. Poll the token independently of the bank borrow. No loan
+across an observer, allocator, transfer, reference store effect or reentry.
+Use the six disjoint-key version as control. Same dev protocol, seven
+workers in each direction.
+
+| Change | GM | Sieve | Permute | NBody | List | Loop bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Extended checked windows | −2.91% | −3.12% | −5.36% | −6.62% | −5.16% | 15456 |
+| Also inline array transfer | −4.95% | −11.15% | −17.80% | −7.97% | −5.16% | 16312 |
+| Also unchecked arithmetic and move slots | −6.07% | −13.19% | −18.84% | −10.38% | −5.38% | 14916 |
+| Inline array only | −2.37% | −12.09% | −16.55% | −1.52% | +2.11% | 16076 |
+| Separate observer instantiation | +0.69% | −19.99% | +5.59% | +1.77% | +3.44% | 10752 + 8300 |
+| Separate observer, checked windows and inline array | −1.41% | −15.81% | −7.17% | −9.64% | −3.30% | 11392 plus observer |
+
+Separate observation duplicates machine code and hurts CD by 9.11% or
+7.06%. Reject. Keep ordinary checked indexing. The unchecked probe still
+required all dynamic bounds on arrays and tails. It saved about one
+additional percentage point over these checked windows. That does not
+justify a new unsafe interface for all registers. Keep the array access
+inline for combination studies. This revises the Windows choice only for
+the changed interpreter. The shared helper still owns all projected reads
+and scalar writes. Edge stores need the full Execution for Host checks.
+Against the original post-MIR control, ABCDDCBA, four arithmetic keys
+alone −3.16%, with checked windows and inline arrays −7.58%, six with
+those windows and arrays −7.33%. Prefer four.
+
+#### IE10 integration and a stronger placement control
+
+The first integrated version gave **+1.19%**, compared with −7.21% for
+the checked prototype on the same inputs (dev ABCCBA). It reacquired
+frame bases after every effect. It also lost on Mandelbrot, 19.91 vs
+17.39 ms, despite the same instructions for both operand loads, fmul and
+store. The call model alone cannot explain this.
+
+On this slower variant place 0, 1, 2, 9 or 10 nops in inline assembly once
+before entry. These binaries use the same i32 jump-table scheme. Compare
+within this set. Removing the prefix, normalizing addresses and stripping
+symbol comments, 3,956 instructions agree for 0/1/2, also for 9/10 with
+40 different data offsets relative to the first group. Run the IE06 dev
+method on Sieve, Mandelbrot, NBody, Permute, List and CD in ABCDEEDCBA
+then EDCBAABCDE order. The first indirect branch lands at 0x1006042d8,
+42dc, 42e0, 42fc and 4300 respectively. Six-case GM changes from zero
+padding are **−7.32%, +0.60%, −7.29%, +0.13%**. For Mandelbrot, 19.96,
+17.64, 20.37, 17.90, 19.96 ms. List 29.38, 27.25, 29.63, 27.43,
+29.51 ms. All four process medians of each fast variant beat every slow
+one on both cases. This reproduces the regression by position alone.
+Many branches move together. It does not prove which alignment or
+prediction mechanism dominates. No alignment padding in production.
+
+Keep the active bases from frame selection for rebinding. Read live PC
+and return metadata at their actual uses. Compare dev ABCDEFFEDCBA on
+all 14 against the loop worker. Re-reading the frame +0.19%, keeping
+bases −6.79%, keeping bases with both publication changes −1.01%,
+publication changes alone −1.90%, keeping bases, publication changes
+and pushing nulls only for at most four slots −8.62%. The ordinary
+dispatch branch ends at 42bc, 42c0 and 42fc for the three base-retaining
+cases. Do not credit the full difference to small clears.
+
+Repeat with bases retained and the same order. With ordinary publication
+−6.05%, adding short clears −6.17%. On top of short clears, returning the
+published frame −7.19%, deferring publication on infallible in-loop returns
+−6.70%, both −7.56%. These versions all keep the primary branch near the
+end of its 64-byte region. The short clear alone took Bounce from 47.43
+to 45.64 ms but Permute from 40.41 to 41.67 ms. Use one shared tail reset
+with the bulk path for wide restores. Retain the two publication changes
+because they remove redundant lookups and stores. On a plain same-image
+return the new suffix determines the caller PC, with no operation between
+the pop and resumption that could need the frame PC. A slow or boundary
+return still publishes. The ordinary observer sees every original site.
+
+#### IE11 integrated tagged edge probe
+
+Against the loop worker, dev ABCDDCBA. Return to a single-edge tag-zero
+enum with low bits 10. Allow only an aligned non-null object, never
+another tag or inline word. Use [Rust strict provenance](https://doc.rust-lang.org/std/ptr/index.html#strict-provenance)
+`map_addr` for setting and clearing bits. This preserves provenance on
+address transformation. It supplies no lifetime guarantee. Normal pointer
+access must reject tagged words, marking must reach the original child,
+and reflection, DTO export, Native, join and entry projections must all
+see a synthetic one-element reference tail. Unlike the first probe, apply
+these adaptations in the worker and include the Native return route.
+
+Construction in the general tail path saved 1.65%. Selecting at MakeEnum
+saved 1.66%. Also selecting the single edge directly at ref_at saved 2.10%,
+Towers 12.31%, List 6.03%, Richards 8.31% but cost Bounce 4.73% and Storage
+3.31%. The representation adds tests even on unrelated ordinary pointers.
+This was a partial diagnostic, with no full proof of root handling, quotas
+or platform coverage. Do not adopt based on these percentages. Recheck
+with the retained bank model and the placement evidence.
+
+#### IE10 retained bank and dispatch checkpoint
+
+Keep [checked loans, primary arithmetic](architecture/runtime/scalar-execution.md)
+and the [call publication rules](architecture/runtime.md) with the noted
+[placement limits and Storage regression](performance-baseline.md#ie10-borrowed-banks-and-primary-arithmetic-on-m1-max).
+The [walkthrough](architecture/runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
+uses inspected KBCs with and without a materialized Point. The arithmetic
+test now compares the observer's full word-PC and opcode trace to independently
+decoded product instructions for a multiply followed by an add. It still
+checks numerical results including NaN, separate rounding and signed zero.
+
+Passed 22 focused Runtime tests with cancellation including reentry and
+bank growth, observer and JIT effects, retained and resumed frames,
+checked arithmetic, aliases, failed array writes, enum variants, wide
+operands, self-tail and interface calls. Two Bytecode operand tests and
+the prepared record doctest passed. Structure, formatting, workspace
+all-target Clippy, diff and links passed. No carried build errors. Full
+workspace and platform matrices remain CI-only. Next compare remaining
+call, branch and managed representation costs with these combined changes.

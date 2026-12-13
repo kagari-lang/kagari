@@ -1,9 +1,12 @@
-//! Link a bounded set of frequent operations directly into the numeric
-//! extension. Other operations use the high bit and a body-local index.
+//! Select common register binaries at primary dispatch. Remaining forms
+//! use direct numeric keys or the high bit and a body-local index.
 //! These keys are private to the prepared body; they never enter the wire product.
 
 use super::PreparedFunc;
-use kagari_bytecode::word::{CompactOp, MAX_FUNCTION_WORDS};
+use kagari_bytecode::word::{
+    CompactOp, MAX_FUNCTION_WORDS, Opcode,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_exec::numeric_exec::payload::{
     comparison::{Comparison, ComparisonDomain},
     operation::{FloatType, ScalarOperation, ShiftKind},
@@ -16,6 +19,30 @@ use kagari_types::{
 const INDEXED: u32 = 1 << 31;
 const _: () = assert!(MAX_FUNCTION_WORDS < INDEXED as usize);
 
+/// Specialize register binaries only. An immediate still needs decoding
+/// from the signed C lane, even when its scalar operation is identical.
+pub(super) fn prepare(
+    record: &mut PreparedInstruction,
+    op: ScalarOperation,
+    sites: &mut Vec<ScalarOperation>,
+) {
+    match (record.opcode(), op) {
+        (Opcode::NumericBinary, ScalarOperation::FloatAdd(FloatType::F64)) => {
+            record.dispatch = Dispatch::AddF64
+        }
+        (Opcode::NumericBinary, ScalarOperation::FloatMul(FloatType::F64)) => {
+            record.dispatch = Dispatch::MulF64
+        }
+        (Opcode::NumericBinary, ScalarOperation::FloatSub(FloatType::F64)) => {
+            record.dispatch = Dispatch::SubF64
+        }
+        (Opcode::NumericBinary, ScalarOperation::FloatDiv(FloatType::F64)) => {
+            record.dispatch = Dispatch::DivF64
+        }
+        _ => record.relocate_numeric(key(op, sites)),
+    }
+}
+
 // Keep selection and execution in one list. Each direct arm passes a constant
 // operation to the same checked evaluator as the general path.
 macro_rules! direct_keys {
@@ -25,7 +52,7 @@ macro_rules! direct_keys {
             const _: () = assert!($tag < INDEXED);
         )+
 
-        pub(super) fn prepare(op: ScalarOperation, sites: &mut Vec<ScalarOperation>) -> CompactOp {
+        fn key(op: ScalarOperation, sites: &mut Vec<ScalarOperation>) -> CompactOp {
             match op {
                 $($name => CompactOp($tag),)+
                 _ => {
@@ -54,29 +81,25 @@ macro_rules! direct_keys {
 }
 
 direct_keys! {
-    0 => ADD_F64 = ScalarOperation::FloatAdd(FloatType::F64),
-    1 => ADD_F32 = ScalarOperation::FloatAdd(FloatType::F32),
-    2 => MUL_F64 = ScalarOperation::FloatMul(FloatType::F64),
-    3 => MUL_F32 = ScalarOperation::FloatMul(FloatType::F32),
-    4 => ADD_U32 = ScalarOperation::Integer { domain: IntegerType::U32, op: IntegerBinaryOp::Add },
-    5 => ADD_U64 = ScalarOperation::Integer { domain: IntegerType::U64, op: IntegerBinaryOp::Add },
-    6 => DIV_I32 = ScalarOperation::Integer { domain: IntegerType::I32, op: IntegerBinaryOp::Div },
-    7 => XOR_I32 = ScalarOperation::BitXor(IntegerType::I32),
-    8 => SHL_I32 = ScalarOperation::Shift {
+    0 => ADD_F32 = ScalarOperation::FloatAdd(FloatType::F32),
+    1 => MUL_F32 = ScalarOperation::FloatMul(FloatType::F32),
+    2 => ADD_U32 = ScalarOperation::Integer { domain: IntegerType::U32, op: IntegerBinaryOp::Add },
+    3 => ADD_U64 = ScalarOperation::Integer { domain: IntegerType::U64, op: IntegerBinaryOp::Add },
+    4 => DIV_I32 = ScalarOperation::Integer { domain: IntegerType::I32, op: IntegerBinaryOp::Div },
+    5 => XOR_I32 = ScalarOperation::BitXor(IntegerType::I32),
+    6 => SHL_I32 = ScalarOperation::Shift {
         kind: ShiftKind::Left(IntegerType::I32),
         count_domain: IntegerType::U32,
     },
-    9 => SHR_I32 = ScalarOperation::Shift {
+    7 => SHR_I32 = ScalarOperation::Shift {
         kind: ShiftKind::Right(IntegerType::I32),
         count_domain: IntegerType::U32,
     },
-    10 => SUB_F64 = ScalarOperation::FloatSub(FloatType::F64),
-    11 => DIV_F64 = ScalarOperation::FloatDiv(FloatType::F64),
-    12 => GT_F64 = ScalarOperation::Compare {
+    8 => GT_F64 = ScalarOperation::Compare {
         domain: ComparisonDomain::F64,
         condition: Comparison::Gt,
     },
-    13 => LT_U64 = ScalarOperation::Compare {
+    9 => LT_U64 = ScalarOperation::Compare {
         domain: ComparisonDomain::U64,
         condition: Comparison::Lt,
     },

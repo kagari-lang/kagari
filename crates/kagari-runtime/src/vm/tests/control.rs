@@ -190,7 +190,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 let location = error.location.unwrap();
                 assert_eq!(location.body, entry_body);
                 let body = image.image.code.body(location.body).unwrap();
-                assert_eq!(body.instruction(location.pc).opcode, boundary);
+                assert_eq!(body.instruction(location.pc).opcode(), boundary);
             } else {
                 match result {
                     Ok(Value::Scalar(value)) => assert_eq!(value, expected),
@@ -319,7 +319,7 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
     let linked = image.image.function(FunctionRef::new(callee)).unwrap();
     let latch = linked.instruction(5);
     assert_eq!(
-        (latch.opcode, latch.branch_target()),
+        (latch.opcode(), latch.branch_target()),
         (Opcode::ForLoopNeI32, 2)
     );
     assert_eq!(linked.instruction(7), latch);
@@ -402,7 +402,7 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
         assert_eq!(body.exec_pc(op.start_pc), pc);
         assert_eq!(body.word_pc(pc), op.start_pc);
         let record = body.record(pc);
-        assert_eq!(record.opcode, op.opcode);
+        assert_eq!(record.opcode(), op.opcode);
         for word in op.start_pc..op.next_pc {
             assert_eq!(body.instruction(word), *record);
         }
@@ -519,7 +519,7 @@ fn observe_fault(
         body.word_pc(execution.scratch.frames.last().unwrap().pc),
         location.pc
     );
-    let opcode = body.instruction(location.pc).opcode;
+    let opcode = body.instruction(location.pc).opcode();
     (
         fault,
         opcode,
@@ -563,19 +563,19 @@ fn induction_overflow_keeps_the_index_and_taken_edge_polls_after_the_write() {
             let (update, overflow_index, committed_index, edge) = if level == OptLevel::Release {
                 let site = body
                     .packed_instructions()
-                    .find(|code| code.opcode == fused)
+                    .find(|code| code.opcode() == fused)
                     .unwrap();
                 let index = site.a();
                 (fused, index, index, fused)
             } else {
                 let add_op = body
                     .packed_instructions()
-                    .filter(|code| code.opcode == add)
+                    .filter(|code| code.opcode() == add)
                     .nth(1)
                     .unwrap();
                 let compare = body
                     .packed_instructions()
-                    .find(|code| code.opcode == less)
+                    .find(|code| code.opcode() == less)
                     .unwrap();
                 (add, add_op.b(), compare.b(), Opcode::JumpBack)
             };

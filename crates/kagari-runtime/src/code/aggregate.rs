@@ -101,7 +101,7 @@ impl AggregateSite {
     #[inline]
     pub(crate) fn tag(instruction: &PreparedInstruction) -> Self {
         let bits = instruction.extension().bits();
-        match instruction.opcode {
+        match instruction.opcode() {
             Opcode::EnumTag => Self::EnumTag {
                 variants: bits as usize,
             },
@@ -116,7 +116,7 @@ impl AggregateSite {
     /// Recover the full checked operation for fault reporting and native effects.
     pub(crate) fn field(instruction: &PreparedInstruction) -> Self {
         let (expected, offset) = field_operand(instruction);
-        let (tag, bank) = match instruction.opcode {
+        let (tag, bank) = match instruction.opcode() {
             Opcode::GetStructFieldScalar | Opcode::SetStructFieldScalar => {
                 (FieldTag::Struct, SlotBank::Scalar)
             }

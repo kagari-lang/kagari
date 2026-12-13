@@ -122,7 +122,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             .scan(body.word_pc(body.entry_pc) as u32, |pc, op| {
                 let start = *pc;
                 *pc = op.next_pc(*pc as usize) as u32;
-                Some((start, op.opcode))
+                Some((start, op.opcode()))
             })
             .find_map(|(pc, opcode)| (opcode == Opcode::CallDirect).then_some(pc))
             .unwrap();

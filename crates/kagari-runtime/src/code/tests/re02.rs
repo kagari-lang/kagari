@@ -81,7 +81,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
     assert!(!factory_body.is_async);
     let make = factory_body
         .packed_instructions()
-        .find(|instruction| instruction.opcode == Opcode::MakeFuture)
+        .find(|instruction| instruction.opcode() == Opcode::MakeFuture)
         .unwrap();
     let resume = staged
         .image
@@ -105,7 +105,7 @@ fn future_operands_select_exact_resumes_with_verified_watch_metadata() {
         .scan(resume.word_pc(resume.entry_pc) as u32, |pc, op| {
             let start = *pc;
             *pc = op.next_pc(*pc as usize) as u32;
-            Some((start, op.opcode))
+            Some((start, op.opcode()))
         })
         .find_map(|(pc, opcode)| (opcode == Opcode::Await).then_some(pc))
         .unwrap();
@@ -209,7 +209,7 @@ fn host_fields_are_relocated_and_keep_one_installation_on_reload() {
         let get = body.instruction(0);
         let set = body.instruction(get.next_pc(0));
         assert_eq!(
-            (get.opcode, set.opcode),
+            (get.opcode(), set.opcode()),
             (Opcode::HostGetFieldScalar, Opcode::HostSetFieldScalar)
         );
         assert_eq!((get.index(), set.index()), (0, 0));

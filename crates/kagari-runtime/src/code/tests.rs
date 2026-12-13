@@ -237,7 +237,7 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     for image in [&first.image, &second.image] {
         let caller = image.function(entry).unwrap();
         let call = caller.instruction(0);
-        assert_eq!(call.opcode, Opcode::CallDirect);
+        assert_eq!(call.opcode(), Opcode::CallDirect);
         assert_eq!(call.extension().function_target() as usize, slot.index());
         assert_eq!(call.direct_result(), Some(ResultSlot::Scalar(0)));
         assert_eq!(call.next_pc(0), 2);
@@ -253,12 +253,12 @@ fn renumbering_preserves_call_slots_without_sharing_bodies_or_pinning_the_base()
     assert_eq!(new_body.packed_instructions().count(), 3);
     let jump = new_body.instruction(0);
     assert_eq!(
-        (jump.opcode, jump.next_pc(0), jump.branch_target()),
+        (jump.opcode(), jump.next_pc(0), jump.branch_target()),
         (Opcode::JumpLong, 2, 1)
     );
     let load = new_body.instruction(2);
-    assert_eq!((load.opcode, load.next_pc(2)), (Opcode::LoadConstWide, 4));
-    assert_eq!(new_body.instruction(4).opcode, Opcode::ReturnScalar);
+    assert_eq!((load.opcode(), load.next_pc(2)), (Opcode::LoadConstWide, 4));
+    assert_eq!(new_body.instruction(4).opcode(), Opcode::ReturnScalar);
     // Original word spans remain observable without replicating records.
     let mut pc = new_body.entry_pc;
     for (start, next) in [(0, 2), (2, 4), (4, 5)] {

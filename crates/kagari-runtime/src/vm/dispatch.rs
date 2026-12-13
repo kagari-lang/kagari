@@ -4,14 +4,22 @@ mod effects;
 
 use std::sync::Arc;
 
-use kagari_bytecode::word::Opcode::{
-    self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong, JumpIfFalse,
-    JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst, LoadConstWide, LoadImmI,
-    LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar, MulI32, MulI32Imm, ReturnRef,
-    ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
+use kagari_bytecode::word::{
+    Opcode::{
+        self, AddI32, AddI32Imm, AddI64, CallDirect, EqI32, Jump, JumpBack, JumpBackLong,
+        JumpIfFalse, JumpIfFalseLong, JumpIfTrue, JumpIfTrueLong, JumpLong, LoadConst,
+        LoadConstWide, LoadImmI, LtI32, LtI64, MoveRef, MoveScalar, MoveToOutRef, MoveToOutScalar,
+        MulI32, MulI32Imm, ReturnRef, ReturnScalar, ReturnUnit, SubI32, SubI32Imm, SubI64, Trap,
+    },
+    ResultSlot,
+    read::Dispatch::{self, Word},
 };
-use kagari_bytecode::word::ResultSlot;
-use kagari_exec::{ids::FunctionRef, operations::LoopPredicate};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    ids::FunctionRef,
+    numeric_exec::payload::operation::{FloatType, ScalarOperation},
+    operations::LoopPredicate,
+};
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 
 use super::{
@@ -87,7 +95,9 @@ impl Execution<'_> {
                     self.observe_interpreted();
                 }
             }
-            let frame = *self.scratch.frames.last().expect("active compact frame");
+            // Only the bank bases of this snapshot survive a step. Read the
+            // live frame for the current PC and return or guard metadata.
+            let mut frame = *self.scratch.frames.last().expect("active compact frame");
             let image = self.image;
             let retained;
             let lease = if frame.image == 0 {
@@ -97,25 +107,11 @@ impl Execution<'_> {
                 &retained
             };
             let mut body = lease.body(frame.body).expect("linked body slot");
-            let mut scalar_base = frame.scalar_base as usize;
-            let mut ref_base = frame.ref_base as usize;
             let mut suffix = body.suffix(frame.pc);
-            // Absolute bank positions of a register in the frame the loop is
-            // running. They follow a frame switch inside the loop.
-            macro_rules! s {
-                ($slot:expr) => {
-                    scalar_base + $slot as usize
-                };
-            }
-            macro_rules! r {
-                ($slot:expr) => {
-                    ref_base + $slot as usize
-                };
-            }
-            // Continue in `next`, a frame of the active image, at `$at`.
-            // The frame itself is read from the record again where a transfer
-            // needs it, so only the body, both bases and the cursor stay live
-            // across an instruction.
+            let mut registers = self.scratch.registers(frame);
+
+            // Continue in an active frame after a transfer. Reborrow both
+            // banks even if the same body resumes. Either Vec may have moved.
             macro_rules! resume {
                 ($next:expr, $at:expr) => {
                     resume!(
@@ -126,19 +122,20 @@ impl Execution<'_> {
                 };
                 ($next:expr, $at:expr, $body:expr) => {{
                     body = $body;
-                    ref_base = $next.ref_base as usize;
-                    scalar_base = $next.scalar_base as usize;
+                    frame = $next;
+                    registers = self.scratch.registers(frame);
                     suffix = body.suffix($at);
                     continue;
                 }};
             }
+
             macro_rules! current {
                 () => {
                     *self.scratch.frames.last().expect("active compact frame")
                 };
             }
             loop {
-                // Only the immutable record suffix persists between steps.
+                // Only non-collecting operations share the register loan.
                 // Publish its ordinal for observation, transfer, parking or
                 // faults. A taken branch selects a new suffix in this body.
                 // An observer may reenter, so the record is fetched after it
@@ -146,22 +143,24 @@ impl Execution<'_> {
                 let pc = body.position(suffix);
                 if let Some(debug) = &mut debug {
                     self.publish_pc(pc);
-                    debug.observe(self, body.record(pc).opcode);
+                    debug.observe(self, body.record(pc).opcode());
+                    registers = self.scratch.registers(frame);
                 }
                 #[cfg(test)]
                 if self.before_instruction.is_some() {
                     self.publish_pc(pc);
                     if let Some(observe) = &mut self.before_instruction {
                         let frame = current!();
-                        observe(self.heap, self.scratch, frame, body.record(pc).opcode);
+                        observe(self.heap, self.scratch, frame, body.record(pc).opcode());
                     }
+                    registers = self.scratch.registers(frame);
                 }
                 let (instruction, remaining) = suffix.split_first().expect("verified cursor");
-                let op = instruction.opcode;
+                let op = instruction.opcode();
                 // The scalar bank as the straight-line arms reach it.
                 macro_rules! scalars {
                     ($slot:expr) => {
-                        self.scratch.scalars[s!($slot)]
+                        registers.scalars[$slot as usize]
                     };
                 }
                 macro_rules! checked {
@@ -190,73 +189,86 @@ impl Execution<'_> {
                 // ordinary path leaves no `Result` temporary to drop.
                 macro_rules! poll {
                     ($on_fault:expr) => {
-                        if self.cancellation_pending() {
+                        if EXECUTION_CANCELLATION && self.cancel.check().is_err() {
                             $on_fault;
                             return Err(Fault::Cancelled);
                         }
                     };
                 }
-                match op {
-                    LoadImmI => {
+                macro_rules! float64 {
+                    ($operation:ident) => {
+                        scalars!(instruction.a()) = ScalarOperation::$operation(FloatType::F64)
+                            .evaluate(scalars!(instruction.b()), scalars!(instruction.c()))
+                            .expect("infallible f64 arithmetic")
+                    };
+                }
+                match instruction.dispatch {
+                    Dispatch::AddF64 => float64!(FloatAdd),
+                    Dispatch::MulF64 => float64!(FloatMul),
+                    Dispatch::SubF64 => float64!(FloatSub),
+                    Dispatch::DivF64 => float64!(FloatDiv),
+                    Word(LoadImmI) => {
                         scalars!(instruction.a()) = instruction.imm() as i64 as u64;
                     }
-                    LoadConst | LoadConstWide => {
+                    Word(LoadConst | LoadConstWide) => {
                         scalars!(instruction.a()) = body
                             .constant_bits(instruction.index())
                             .expect("verified scalar constant");
                     }
-                    Opcode::LoadString | Opcode::LoadStringWide => {
-                        self.scratch.refs[r!(instruction.a())] =
+                    Word(Opcode::LoadString | Opcode::LoadStringWide) => {
+                        registers.refs[instruction.a() as usize] =
                             body.literal_slot(instruction.index());
                     }
-                    MoveScalar | MoveToOutScalar => {
+                    Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
-                    MoveRef | MoveToOutRef => {
-                        self.scratch.refs[r!(instruction.a())] =
-                            self.scratch.refs[r!(instruction.b())];
+                    Word(MoveRef | MoveToOutRef) => {
+                        registers.refs[instruction.a() as usize] =
+                            registers.refs[instruction.b() as usize];
                     }
-                    AddI32 => i32_binary!(checked_add, register),
-                    AddI32Imm => i32_binary!(checked_add, immediate),
-                    SubI32 => i32_binary!(checked_sub, register),
-                    SubI32Imm => i32_binary!(checked_sub, immediate),
-                    MulI32 => i32_binary!(checked_mul, register),
-                    MulI32Imm => i32_binary!(checked_mul, immediate),
-                    AddI64 => checked!(
+                    Word(AddI32) => i32_binary!(checked_add, register),
+                    Word(AddI32Imm) => i32_binary!(checked_add, immediate),
+                    Word(SubI32) => i32_binary!(checked_sub, register),
+                    Word(SubI32Imm) => i32_binary!(checked_sub, immediate),
+                    Word(MulI32) => i32_binary!(checked_mul, register),
+                    Word(MulI32Imm) => i32_binary!(checked_mul, immediate),
+                    Word(AddI64) => checked!(
                         (scalars!(instruction.b()) as i64)
                             .checked_add(scalars!(instruction.c()) as i64)
                     ),
-                    SubI64 => checked!(
+                    Word(SubI64) => checked!(
                         (scalars!(instruction.b()) as i64)
                             .checked_sub(scalars!(instruction.c()) as i64)
                     ),
-                    EqI32 => {
+                    Word(EqI32) => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i32)
                                 == (scalars!(instruction.c()) as i32),
                         );
                     }
-                    LtI32 => {
+                    Word(LtI32) => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i32) < (scalars!(instruction.c()) as i32),
                         );
                     }
-                    LtI64 => {
+                    Word(LtI64) => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i64) < (scalars!(instruction.c()) as i64),
                         );
                     }
-                    Opcode::RemI32Imm => {
+                    Word(Opcode::RemI32Imm) => {
                         let lhs = scalars!(instruction.b()) as i32;
                         match i32_remainder(lhs, instruction.imm()) {
                             Ok(remainder) => scalars!(instruction.a()) = remainder,
                             Err(error) => return Err(self.numeric_fault(error, pc)),
                         }
                     }
-                    Opcode::NumericUnary
-                    | Opcode::NumericConvert
-                    | Opcode::NumericBinary
-                    | Opcode::NumericBinaryImm => {
+                    Word(
+                        Opcode::NumericUnary
+                        | Opcode::NumericConvert
+                        | Opcode::NumericBinary
+                        | Opcode::NumericBinaryImm,
+                    ) => {
                         let lhs = scalars!(instruction.b());
                         // Only register binaries read C as a slot. Unary and
                         // conversion forms require a zero byte in that lane.
@@ -270,30 +282,32 @@ impl Execution<'_> {
                             Err(error) => return Err(self.numeric_fault(error, pc)),
                         }
                     }
-                    Jump | JumpLong => {
+                    Word(Jump | JumpLong) => {
                         suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
-                    JumpBack | JumpBackLong => {
-                        poll!({ self.publish_pc(pc) });
+                    Word(JumpBack | JumpBackLong) => {
+                        poll!({
+                            self.publish_pc(pc);
+                        });
                         suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
-                    JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
+                    Word(JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong) => {
                         let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
                         if (scalars!(instruction.a()) != 0) == when {
                             suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
-                    Opcode::JumpIfEqI32 => {
+                    Word(Opcode::JumpIfEqI32) => {
                         let equal = scalars!(instruction.a()) == scalars!(instruction.b());
                         if equal != (instruction.flags_c() != 0) {
                             suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
-                    Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm => {
+                    Word(Opcode::JumpIfLtI32 | Opcode::JumpIfLtI32Imm) => {
                         let rhs = if op == Opcode::JumpIfLtI32 {
                             scalars!(instruction.b()) as i32
                         } else {
@@ -305,15 +319,17 @@ impl Execution<'_> {
                             continue;
                         }
                     }
-                    Opcode::ForLoopI32
-                    | Opcode::ForLoopI64
-                    | Opcode::ForLoopNeI32
-                    | Opcode::ForLoopNeI64 => {
+                    Word(
+                        Opcode::ForLoopI32
+                        | Opcode::ForLoopI64
+                        | Opcode::ForLoopNeI32
+                        | Opcode::ForLoopNeI64,
+                    ) => {
                         let (width, predicate) = op.loop_control().expect("counted loop");
                         // The checked update commits before the edge is tested.
-                        let index = s!(instruction.a());
+                        let index = instruction.a() as usize;
                         let step = instruction.signed_c();
-                        let bank = &mut self.scratch.scalars;
+                        let bank = &mut *registers.scalars;
                         let next = if width == BuiltinType::I32 {
                             (bank[index] as i32)
                                 .checked_add(step)
@@ -327,7 +343,7 @@ impl Execution<'_> {
                             return Err(self.scalar_overflow(pc));
                         };
                         bank[index] = next;
-                        let limit = bank[s!(instruction.b())];
+                        let limit = bank[instruction.b() as usize];
                         let again = match predicate {
                             LoopPredicate::Less => (next as i64) < (limit as i64),
                             LoopPredicate::NotEqual => next != limit,
@@ -341,12 +357,12 @@ impl Execution<'_> {
                             continue;
                         }
                     }
-                    Opcode::Switch => {
+                    Word(Opcode::Switch) => {
                         suffix = body.suffix(body.switch_target(pc, scalars!(instruction.a())));
                         continue;
                     }
-                    CallDirect => {
-                        self.publish_pc(pc);
+                    Word(CallDirect) => {
+                        let caller = self.publish_pc(pc);
                         poll!({});
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
@@ -354,8 +370,9 @@ impl Execution<'_> {
                         if instruction.is_self_tail()
                             && debug.is_none()
                             && let Some(entry) =
-                                self.restart_self_tail(current!(), body, slot, bases[1])
+                                self.restart_self_tail(caller, body, slot, bases[1])
                         {
+                            registers = self.scratch.registers(frame);
                             suffix = body.suffix(entry);
                             continue;
                         }
@@ -364,7 +381,6 @@ impl Execution<'_> {
                         // Growth, leases and native preflight stay with `call`;
                         // its fallible result carries drop glue.
                         let entered = 'direct: {
-                            let caller = current!();
                             if caller.image != 0 {
                                 break 'direct None;
                             }
@@ -389,14 +405,14 @@ impl Execution<'_> {
                             }
                             resume!(entered, entered.pc, callee);
                         }
-                        let entered = self.call(current!(), body, slot, bases, result)?;
+                        let entered = self.call(caller, body, slot, bases, result)?;
                         fresh_frame = native_enabled || observing;
                         if fresh_frame || entered.image != 0 {
                             continue 'frame;
                         }
                         resume!(entered, entered.pc);
                     }
-                    Opcode::CallClosure => {
+                    Word(Opcode::CallClosure) => {
                         self.publish_pc(pc);
                         poll!({});
                         let entered_in_loop = !native_enabled
@@ -415,17 +431,16 @@ impl Execution<'_> {
                         let entered = current!();
                         resume!(entered, entered.pc);
                     }
-                    ReturnUnit | ReturnScalar | ReturnRef => {
-                        self.publish_pc(pc);
+                    Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let returned = match op {
                             ReturnUnit => Returned::Unit,
-                            ReturnScalar => {
-                                Returned::Scalar(self.scratch.scalars[s!(instruction.a())])
-                            }
-                            ReturnRef => Returned::Ref(self.scratch.refs[r!(instruction.a())]),
+                            ReturnScalar => Returned::Scalar(scalars!(instruction.a())),
+                            ReturnRef => Returned::Ref(registers.refs[instruction.a() as usize]),
                             _ => unreachable!("verified return"),
                         };
+
                         if self.scratch.frames.len() == floor + 1 {
+                            self.publish_pc(pc);
                             return self.complete_boundary(returned, boundary);
                         }
                         // The common return stays inside the active image and
@@ -466,12 +481,10 @@ impl Execution<'_> {
                                 }
                                 _ => unreachable!("verified return bank"),
                             }
+                            // The returning frame is gone and no observer or
+                            // faultable work intervenes. As on fallthrough, the
+                            // suffix owns the PC until the next publication.
                             let next = caller.pc.next();
-                            scratch
-                                .frames
-                                .last_mut()
-                                .expect("surviving compact caller")
-                                .pc = next;
                             break 'returned Some((caller, next, caller_body));
                         };
                         match resumed {
@@ -479,7 +492,8 @@ impl Execution<'_> {
                             None => {
                                 // Only a frame of the active image can be resumed
                                 // without reloading a retained lease.
-                                let resumed = self.return_to_caller(current!(), returned)?;
+                                let returning = self.publish_pc(pc);
+                                let resumed = self.return_to_caller(returning, returned)?;
                                 if resumed.image != 0 {
                                     continue 'frame;
                                 }
@@ -490,34 +504,36 @@ impl Execution<'_> {
 
                     // The current image selects the adapter. Only aggregate
                     // construction needs the executing lease's epoch.
-                    Opcode::CallNative => {
-                        self.publish_pc(pc);
-                        self.call_native(current!(), *instruction)?;
+                    Word(Opcode::CallNative) => {
+                        let caller = self.publish_pc(pc);
+                        self.call_native(caller, *instruction)?;
+                        registers = self.scratch.registers(frame);
                     }
-                    Trap => {
+                    Word(Trap) => {
                         self.publish_pc(pc);
                         return Err(Fault::Trap);
                     }
-                    Opcode::GetStructFieldScalar
-                    | Opcode::GetStructFieldRef
-                    | Opcode::GetEnumPayloadRef
-                    | Opcode::SetStructFieldScalar
-                        if self.try_field(instruction, ref_base, scalar_base) => {}
-                    Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar => {
-                        if let Err(fault) = self.array_access([ref_base, scalar_base], instruction)
-                        {
+                    Word(
+                        Opcode::GetStructFieldScalar
+                        | Opcode::GetStructFieldRef
+                        | Opcode::GetEnumPayloadRef
+                        | Opcode::SetStructFieldScalar,
+                    ) if registers.try_field(instruction, self.heap) => {}
+                    Word(Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar) => {
+                        if let Err(fault) = registers.array_access(self.heap, instruction) {
                             self.publish_pc(pc);
                             return Err(fault);
                         }
                     }
-                    Opcode::EnumTag | Opcode::TestEnumVariant
-                        if self.try_enum_tag(instruction, ref_base, scalar_base) => {}
-                    _ => {
-                        self.publish_pc(pc);
-                        let current = current!();
+                    Word(Opcode::EnumTag | Opcode::TestEnumVariant)
+                        if registers.try_enum_tag(instruction, self.heap) => {}
+                    Word(_) => {
+                        let current = self.publish_pc(pc);
                         let epoch = self.frame_lease(current).epoch();
                         match self.execute_effect(current, epoch, body, instruction)? {
-                            FrameEffect::Continue => {}
+                            FrameEffect::Continue => {
+                                registers = self.scratch.registers(frame);
+                            }
                             FrameEffect::EnteredInitializer => {
                                 fresh_frame = native_enabled || observing;
                                 continue 'frame;

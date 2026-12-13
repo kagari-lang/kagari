@@ -276,15 +276,15 @@ impl InstructionWords {
 ///
 /// let encoded = encode(Opcode::AddI32Imm, Operands::AluImm { dst: 1, lhs: 2, imm: -3 })?;
 /// let prepared = InstructionWords::at(encoded.as_words(), 0)?.resolve();
-/// assert_eq!(prepared.opcode, Opcode::AddI32Imm);
+/// assert_eq!(prepared.opcode(), Opcode::AddI32Imm);
 /// assert_eq!((prepared.a(), prepared.b(), prepared.signed_c()), (1, 2, -3));
 /// assert_eq!(prepared.next_pc(0), 1);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedInstruction {
-    /// The primary opcode.
-    pub opcode: Opcode,
+    /// The selected action. Observers use [`Self::opcode`] for the original tag.
+    pub dispatch: Dispatch,
     len: u8,
     a: u16,
     b: u16,
@@ -292,6 +292,19 @@ pub struct PreparedInstruction {
     payload: u32,
 }
 
+/// Primary selection in a linked record. Specialized register binaries
+/// keep the original three lanes and map back to [`Opcode::NumericBinary`].
+/// These discriminants are private to execution and have no wire encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    Word(Opcode),
+    AddF64,
+    MulF64,
+    SubF64,
+    DivF64,
+}
+
+const _: () = assert!(size_of::<Dispatch>() == 1);
 const PREPARED_SELF_TAIL: u32 = 1 << 31;
 
 impl InstructionWords {
@@ -313,7 +326,7 @@ impl InstructionWords {
             _ => self.extension.bits(),
         };
         PreparedInstruction {
-            opcode: self.opcode,
+            dispatch: Dispatch::Word(self.opcode),
             len,
             a: lanes.a() as u16,
             b: lanes.b() as u16,
@@ -324,6 +337,27 @@ impl InstructionWords {
 }
 
 impl PreparedInstruction {
+    /// The verified opcode, including for specialized dispatch.
+    #[inline]
+    pub fn opcode(self) -> Opcode {
+        match self.dispatch {
+            Dispatch::Word(op) => op,
+            _ => Opcode::NumericBinary,
+        }
+    }
+
+    /// Replace the numeric extension with a body-local operation key.
+    pub fn relocate_numeric(&mut self, key: CompactOp) {
+        assert!(matches!(
+            self.opcode(),
+            Opcode::NumericUnary
+                | Opcode::NumericConvert
+                | Opcode::NumericBinary
+                | Opcode::NumericBinaryImm
+        ));
+        self.payload = key.0;
+    }
+
     /// Register lane A after `Wide`.
     #[inline]
     pub fn a(self) -> u32 {
@@ -375,7 +409,7 @@ impl PreparedInstruction {
     /// Relocate a resolved word target to its ordinal in a linked execution image.
     /// The caller supplies the verified instruction-start mapping for this body.
     pub fn relocate_branch(&mut self, ordinal: u32) {
-        assert!(self.opcode.form().is_relative());
+        assert!(self.opcode().form().is_relative());
         self.payload = ordinal;
     }
 
@@ -401,14 +435,14 @@ impl PreparedInstruction {
     /// Attach the verifier's self-tail certificate at link time.
     /// This bit occupies reserved call payload space in the prepared record.
     pub fn certify_self_tail(&mut self) {
-        debug_assert_eq!(self.opcode, Opcode::CallDirect);
+        debug_assert_eq!(self.opcode(), Opcode::CallDirect);
         self.payload |= PREPARED_SELF_TAIL;
     }
 
     /// Whether the linker attached a self-tail certificate to this direct call.
     #[inline]
     pub fn is_self_tail(self) -> bool {
-        debug_assert_eq!(self.opcode, Opcode::CallDirect);
+        debug_assert_eq!(self.opcode(), Opcode::CallDirect);
         self.payload & PREPARED_SELF_TAIL != 0
     }
 

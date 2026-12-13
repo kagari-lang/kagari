@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
-    poll_heap, valid_scalar,
+    poll_heap, scratch::Registers, valid_scalar,
 };
 
 /// A checked reflection failure; actor, bounds and cancellation errors retain
@@ -310,87 +310,6 @@ impl Execution<'_> {
         self.scratch.refs[ref_out..].fill(GcSlot::NULL);
     }
 
-    /// Non-allocating field transfers only. A failed tag or bounds check
-    /// leaves both banks untouched for precise faults in effect dispatch.
-    /// Inline so each dispatch arm can specialize the transfer by opcode.
-    #[inline(always)]
-    pub(super) fn try_field(
-        &mut self,
-        instruction: &PreparedInstruction,
-        ref_base: usize,
-        scalar_base: usize,
-    ) -> bool {
-        let (expected, offset) = field_operand(instruction);
-        let parent = self.scratch.refs[ref_base + instruction.a() as usize];
-        // SAFETY: verification fixes the receiver, field bank and operand
-        // type. The caller's rooted slot remains live through this transfer.
-        unsafe {
-            matches!(self.heap.layout_tag(parent), Ok(actual) if actual == expected)
-                && self.try_transfer(
-                    parent,
-                    offset,
-                    instruction.opcode,
-                    [ref_base, scalar_base],
-                    instruction.b(),
-                )
-        }
-    }
-
-    /// Transfer one element without allocating or publishing a failed write.
-    /// The effect route owns precise fault construction and all edge writes.
-    ///
-    /// # Safety
-    /// The caller must root the receiver, check any layout tag and supply
-    /// the verified operation and local for the receiver's exact bank.
-    #[inline]
-    unsafe fn try_transfer(
-        &mut self,
-        parent: GcSlot,
-        offset: usize,
-        op: Opcode,
-        [refs, scalars]: [usize; 2],
-        value: u32,
-    ) -> bool {
-        let slot = value as usize;
-        match op {
-            Opcode::GetStructFieldScalar => {
-                let Ok(Some(bits)) = (unsafe { scalar_at(self.heap, parent, offset) }) else {
-                    return false;
-                };
-                self.scratch.scalars[scalars + slot] = bits;
-            }
-            Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef => {
-                let Ok(Some(edge)) = (unsafe { ref_at(self.heap, parent, offset) }) else {
-                    return false;
-                };
-                self.scratch.refs[refs + slot] = edge;
-            }
-            Opcode::SetStructFieldScalar => {
-                let bits = self.scratch.scalars[scalars + slot];
-                return unsafe { self.heap.set_scalar(parent, offset, bits) }.is_ok();
-            }
-            _ => unreachable!("verified non-allocating tail access"),
-        }
-        true
-    }
-
-    #[inline(always)]
-    pub(super) fn try_enum_tag(
-        &mut self,
-        instruction: &PreparedInstruction,
-        ref_base: usize,
-        scalar_base: usize,
-    ) -> bool {
-        let site = AggregateSite::tag(instruction);
-        let receiver = self.scratch.refs[ref_base + instruction.a() as usize];
-        // SAFETY: the live verified local keeps the exact enum receiver here.
-        let Ok(value) = (unsafe { enum_tag_bits(self.heap, receiver, site) }) else {
-            return false;
-        };
-        self.scratch.scalars[scalar_base + instruction.b() as usize] = value;
-        true
-    }
-
     pub(super) fn read_aggregate(
         &mut self,
         [ref_base, scalar_base]: [usize; 2],
@@ -578,5 +497,80 @@ pub(super) unsafe fn check_field_tag(
         }
         FieldTag::Struct if actual != 0 => Err(Fault::InvalidAggregateLayout),
         _ => Ok(()),
+    }
+}
+
+impl Registers<'_> {
+    /// Non-allocating field transfers only. A failed tag or bounds check
+    /// leaves both banks untouched for precise faults in effect dispatch.
+    /// Inline so each dispatch arm can specialize the transfer by opcode.
+    #[inline(always)]
+    pub(super) fn try_field(
+        &mut self,
+        instruction: &PreparedInstruction,
+        heap: &mut GcHeap,
+    ) -> bool {
+        let (expected, offset) = field_operand(instruction);
+        let parent = self.refs[instruction.a() as usize];
+        // SAFETY: verification fixes the receiver, field bank and operand
+        // type. The caller's rooted slot remains live through this transfer.
+        unsafe {
+            matches!(heap.layout_tag(parent), Ok(actual) if actual == expected)
+                && self.try_transfer(parent, offset, instruction.opcode(), heap, instruction.b())
+        }
+    }
+
+    /// Transfer one element without allocating or publishing a failed write.
+    /// The effect route owns precise fault construction and all edge writes.
+    ///
+    /// # Safety
+    /// The caller must root the receiver, check any layout tag and supply
+    /// the verified operation and local for the receiver's exact bank.
+    #[inline]
+    unsafe fn try_transfer(
+        &mut self,
+        parent: GcSlot,
+        offset: usize,
+        op: Opcode,
+        heap: &mut GcHeap,
+        value: u32,
+    ) -> bool {
+        let slot = value as usize;
+        match op {
+            Opcode::GetStructFieldScalar => {
+                let Ok(Some(bits)) = (unsafe { scalar_at(heap, parent, offset) }) else {
+                    return false;
+                };
+                self.scalars[slot] = bits;
+            }
+            Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef => {
+                let Ok(Some(edge)) = (unsafe { ref_at(heap, parent, offset) }) else {
+                    return false;
+                };
+                self.refs[slot] = edge;
+            }
+            Opcode::SetStructFieldScalar => {
+                let bits = self.scalars[slot];
+                return unsafe { heap.set_scalar(parent, offset, bits) }.is_ok();
+            }
+            _ => unreachable!("verified non-allocating tail access"),
+        }
+        true
+    }
+
+    #[inline(always)]
+    pub(super) fn try_enum_tag(
+        &mut self,
+        instruction: &PreparedInstruction,
+        heap: &mut GcHeap,
+    ) -> bool {
+        let site = AggregateSite::tag(instruction);
+        let receiver = self.refs[instruction.a() as usize];
+        // SAFETY: the live verified local keeps the exact enum receiver here.
+        let Ok(value) = (unsafe { enum_tag_bits(heap, receiver, site) }) else {
+            return false;
+        };
+        self.scalars[instruction.b() as usize] = value;
+        true
     }
 }

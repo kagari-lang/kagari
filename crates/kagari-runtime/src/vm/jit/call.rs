@@ -35,7 +35,10 @@ impl Execution<'_> {
             .body(caller.body)
             .expect("admitted native caller body");
         let instruction = caller_body.instruction(pc);
-        if !matches!(instruction.opcode, Opcode::CallDirect | Opcode::CallHelper) {
+        if !matches!(
+            instruction.opcode(),
+            Opcode::CallDirect | Opcode::CallHelper
+        ) {
             // SAFETY: dispatch is still at the exact verified call site, with
             // its same outgoing snapshot or rooted windows.
             return unsafe {
@@ -47,7 +50,7 @@ impl Execution<'_> {
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
         let target = instruction.extension().function_target();
         let bases = [instruction.a(), instruction.b()];
-        let (index, lease, retained) = if instruction.opcode == Opcode::CallDirect {
+        let (index, lease, retained) = if instruction.opcode() == Opcode::CallDirect {
             let slot = FunctionRef::new(target as usize);
             let index = self.image.body_index(slot).ok_or(Fault::InvalidEntry)?;
             (index, &self.image.code, None)
@@ -73,7 +76,7 @@ impl Execution<'_> {
             }
         }
         if !args.is_null()
-            && instruction.opcode == Opcode::CallDirect
+            && instruction.opcode() == Opcode::CallDirect
             && instruction.is_self_tail()
             && self
                 .restart_self_tail(
@@ -112,7 +115,7 @@ impl Execution<'_> {
         origin: &mut FaultOrigin,
     ) -> Result<Returned, Fault> {
         let ext = instruction.extension();
-        match instruction.opcode {
+        match instruction.opcode() {
             Opcode::CallNative => {
                 let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
                 let linked = self.image.native_call(ext.function_target());

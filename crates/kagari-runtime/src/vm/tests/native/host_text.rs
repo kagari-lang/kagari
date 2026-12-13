@@ -150,7 +150,7 @@ fn host_text_sink_lends_live_text_and_preserves_call_boundaries() {
         }
         let location = error.location.unwrap();
         assert!(location.origin.is_some());
-        assert_eq!(body.instruction(location.pc).opcode, Opcode::CallNative);
+        assert_eq!(body.instruction(location.pc).opcode(), Opcode::CallNative);
         assert_idle(vm.dedicated.as_deref().unwrap());
     }
     // SAFETY: failed runs left no active frames or bank roots.

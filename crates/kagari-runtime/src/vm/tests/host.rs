@@ -337,7 +337,10 @@ fn host_interface_box_retains_only_durable_receivers() {
     ));
     let location = scoped.location.unwrap();
     let body = vm.active.code.body(location.body).unwrap();
-    assert_eq!(body.instruction(location.pc).opcode, Opcode::MakeInterface);
+    assert_eq!(
+        body.instruction(location.pc).opcode(),
+        Opcode::MakeInterface
+    );
 }
 
 #[test]
@@ -384,7 +387,7 @@ fn scoped_script_preparation_cancellation_obeys_execution_policy() {
                 .function(slot)
                 .unwrap()
                 .instruction(location.pc)
-                .opcode,
+                .opcode(),
             Opcode::HostSetFieldScalar
         );
     } else {
@@ -499,7 +502,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                 };
                 let frame = *execution.scratch.frames.last().unwrap();
                 let body = linked.image.code.body(frame.body).unwrap();
-                assert_eq!(body.record(frame.pc).opcode, Opcode::Await);
+                assert_eq!(body.record(frame.pc).opcode(), Opcode::Await);
                 let local = body
                     .debug_locals()
                     .iter()
@@ -818,7 +821,7 @@ fn assert_host_storage(
             .body(location.body)
             .unwrap()
             .instruction(location.pc)
-            .opcode,
+            .opcode(),
         opcode
     );
     location

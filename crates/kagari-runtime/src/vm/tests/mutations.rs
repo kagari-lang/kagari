@@ -73,7 +73,7 @@ fn local_reads_keep_their_snapshots_when_a_later_argument_stores_the_local() {
                     .function(entry)
                     .unwrap()
                     .packed_instructions()
-                    .filter(|word| word.opcode == opcode)
+                    .filter(|word| word.opcode() == opcode)
                     .count()
             }),
         );
@@ -167,7 +167,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             .function(words)
             .unwrap()
             .packed_instructions()
-            .find(|site| site.opcode == Opcode::ArrayRepeatRef)
+            .find(|site| site.opcode() == Opcode::ArrayRepeatRef)
             .unwrap();
         let dst = repeat.a();
         let mut scratch = Scratch::default();

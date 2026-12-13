@@ -1,7 +1,8 @@
 use super::{
-    Argument, CancellationToken, CheckedCompilation, Fault, Limits, MirLoweringOptions, Opcode,
-    Origin, SemanticDb, SourceFile, SourceSnapshot, StagedProgram, Value, VerifiedCompactProgram,
-    Vm, assert_idle, compact_emit, lower_program_with_demands, wire,
+    Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, GcHeap, Limits,
+    MirLoweringOptions, Opcode, Origin, Scratch, SemanticDb, SourceFile, SourceSnapshot,
+    StagedProgram, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle, compact_emit,
+    function, lower_program_with_demands, wire,
 };
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
@@ -61,18 +62,49 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 })
             })
             .collect();
+        let (wire_float, _) = function(&product, "float64_mul_add");
+        let expected: Vec<_> = product
+            .instructions(wire_float)
+            .unwrap()
+            .iter()
+            .map(|op| (op.start_pc, op.opcode))
+            .collect();
         let image = StagedProgram::link(product, &cancel).unwrap();
         let entry = |name| image.function_ref(&identities[name]).unwrap();
         let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
         let mask = image.image.function(entry("mask")).unwrap();
         assert_eq!(
             mask.packed_instructions()
-                .any(|instruction| instruction.opcode == Opcode::NumericConvert),
+                .any(|instruction| instruction.opcode() == Opcode::NumericConvert),
             level == OptLevel::None
         );
         let float = entry("float64_mul_add");
         let args = [f64::INFINITY, 0.0, 1.0].map(|value| Argument::Scalar(value.to_bits()));
-        let nan = vm.run(float, &args, &cancel).unwrap();
+        // The straight-line trace must expose both original binary sites
+        // even when the linked interpreter selects them at primary dispatch.
+        let body = image.image.function(float).unwrap();
+        let mut observed = Vec::new();
+        let mut observe = |_: &mut GcHeap, _: &mut Scratch, frame: CallFrame, opcode| {
+            observed.push((body.word_pc(frame.pc), opcode));
+        };
+        let mut scratch = Scratch::default();
+        let nan = Execution {
+            image: &image.image,
+            heap: &mut GcHeap::new(),
+            statics: &mut StaticCells::default(),
+            scratch: &mut scratch,
+            limits: Limits::default(),
+            cancel: &cancel,
+            host: None,
+            tasks: None,
+            native: None,
+            observation: None,
+            before_instruction: Some(&mut observe),
+        }
+        .run(float, &args)
+        .unwrap();
+        assert_eq!(observed, expected);
+        assert_idle(&scratch);
         assert!(matches!(nan, Value::Scalar(bits) if f64::from_bits(bits).is_nan()));
         let f32_bits = |n: f32| u64::from(n.to_bits());
         let cases: [(&str, &[u64], u64); _] = [
@@ -256,7 +288,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 .function(entry)
                 .unwrap()
                 .instruction(location.pc);
-            assert_eq!(instruction.opcode, opcode, "{level:?} {name}");
+            assert_eq!(instruction.opcode(), opcode, "{level:?} {name}");
             let Some(Origin::Source { span, .. }) = location.origin else {
                 panic!("missing {name} origin")
             };

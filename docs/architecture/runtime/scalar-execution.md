@@ -19,6 +19,16 @@ Subtracting the remaining length from the record count recovers the current
 ordinal, including before an observer or a fault. No register borrow spans
 observation or reentry. A frame saves the ordinal, never a borrowed slice.
 
+[Scratch](../../../crates/kagari-runtime/src/vm/scratch.rs) lends the two
+active suffixes to `Registers`. Lane zero is the frame base. Both loans
+include the outgoing area. Arithmetic, moves, branches, non-allocating
+field accesses and [array reads and scalar writes](../../../crates/kagari-runtime/src/vm/arrays.rs)
+share the loans. They use ordinary checked slice indexing. The dynamic
+array index still has to fit u32 and be below the current extent. Reference
+stores pass through Execution for retention checks. Only the two numeric
+bases survive reentry. Reborrow after observation, a Native or other
+effect, or self-tail restart. Frame switches replace both bases and slices.
+
 The selected body owns the mapping back to word PCs for debugger locations,
 faults, retained frames and native boundaries. A mixed-width body stores the
 rank and start bits for each 32-word group; a single-word-only body needs no
@@ -78,13 +88,14 @@ For a scalar escape, [Bytecode](../../../crates/kagari-bytecode/src/word/numeric
 checks the operand and result types, including the independent shift-count
 type. Its contract supplies the same [scalar operation](../../../crates/kagari-exec/src/numeric_exec/payload/operation.rs)
 to the linker and to compiled projection. The [linker](../../../crates/kagari-runtime/src/code/numeric.rs)
-encodes floating multiply/add, `f64` subtract, divide and greater-than, and
-selected integer operations in the prepared extension. Float keys specify
-operation and precision in the same table as integer keys. These select
+selects f64 register addition, subtraction, multiplication and division
+in the [prepared dispatch byte](../../../crates/kagari-bytecode/src/word/read.rs).
+`opcode()` always reports the original instruction, here `NumericBinary`.
+No wire tag changes. The extension handles f32 multiply/add, f64 greater-than,
 u32/u64 addition, u64 less-than, i32 division and xor, and i32 shifts
-with a u32 count. A high-bit index selects any other operation
-from the body's immutable dense table. Verified function size bounds
-the indices. Direct and indexed forms use Exec's checked evaluator.
+with a u32 count. A high-bit index selects other operations from the body's
+immutable dense table. Verified function size bounds the indices. All forms
+use Exec's checked evaluator.
 The keys are private to the linked body. Its table and operation
 selection survive reload with it.
 
@@ -104,8 +115,7 @@ result with the same semantic type and representation. The ordinary copy
 rules still govern observation points. Equal carrier bits alone do not
 authorize coalescing differently typed locations.
 
-The VM uses a frame-local scalar cursor and outlines managed allocation and
-parking. Each opcode reads only the lanes it uses from its record. Exact
+The VM outlines managed allocation and parking. Each opcode reads only the lanes it uses from its record. Exact
 typed-local operations can share scalar slots when checked source
 semantics permit the same load/store lifetime. The emitter preserves snapshots and
 commits when an expression can observe a previous value. Counted-loop rotation

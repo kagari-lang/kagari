@@ -344,6 +344,60 @@ Bounce loses 22,500,000 scalar copies. NBody loses 249,999 literal loads.
 CD loses 199 loads and adds one scalar copy. Havlak adds 110 scalar copies.
 There is no time claim for these last three changes.
 
+## IE10 borrowed banks and primary arithmetic on M1 Max
+
+[IE06 settings](#ie06-arm64-interpreter-baseline-2026-12-14). Compare the
+[loop worker](#ie07-loop-preparation-on-m1-max) with the integrated interpreter
+using identical KBCs from that compiler. Full KBC set digest in manifest
+order `7fb7ff74ca9122b6b097b213bc3597f3c388942053cb5cfe296099a7f9f501a5`.
+Candidate `74b67c26d69c5c109222b83f739309aa5f368bf0ba910e4bf8beff08e0cc4065`,
+25,588,160 bytes, incremental Cargo 8.95 s. Dispatch 14,716 → 15,584 B.
+No change to dynamic dispatch count. Dev ABBA saved 7.13% over 14 cases.
+The separate [arithmetic controls](compiler-mir-modernization-plan.md#ie10-typed-execution-selection)
+in ns per iteration for f32, f64, u64, shift and divide respectively were
+11.20 → 11.09, 11.20 → 6.83, 5.07 → 4.97, 7.56 → 7.45 and 8.07 → 8.19.
+The last candidate processes measured 8.31 and 8.07. No claim for small
+changes.
+
+**Machine path.** Offset from 0x100600000. In the continuing inner Sieve
+iteration, five primary dispatches from 4214–4220 then 42c0–42fc take 20
+instructions each. Four pass through 4210 as well. The checked subtract at
+5770 and add at 5424 take 15 and 18 including 57cc–57dc. The bool store at
+50b8–515c, 5d44–48 and 5d60–64 takes 46. The live receiver, length, physical
+kind, u32 index, carrier and all three bank bounds remain checked. One
+indirect kind dispatch remains. No call or array helper prologue. The
+fallthrough compare at 4610–20, 4744–70 and 5bb0–b8 takes 20. The back
+edge at 47f0–480c takes eight. **211 vs [281 initially](#ie08-m1-max-instruction-paths)**.
+This counts a path with no observer or cancellation. The compiler removed
+the in-loop load. The interpreter eliminated the helper call and repeated
+base resolution. The suffix recomputes a target on back edges.
+
+An f64 register multiply takes 29 instructions through the next loop edge
+(4210–20, 42c0–cc, 5280–98, 5a40–70). x23 is the record, x28 and x20 the
+scalar base and length. Both operand loads use the scaled lane directly.
+Only fmul d0,d0,d1 computes a result. Three independent slot bounds remain.
+A field read at 54d8 still depends on a reference load from x16 followed by
+the object's tag at offset two before the physical tail selection. The
+direct call prefix at 4624–60 now addresses the current frame once to
+publish and read both bases and the image. None of these counts imply cycles.
+
+**Full inputs, live ABBA.** Two warmups and three samples, independent
+process medians in ms. Include Storage because it regressed in dev.
+
+| Case | Post-MIR | Integrated | Elapsed change |
+| --- | ---: | ---: | ---: |
+| Sieve | 694.11 / 702.36 | 645.59 / 643.55 | −7.68% |
+| Mandelbrot | 360.44 / 360.26 | 260.68 / 261.94 | −27.48% |
+| NBody | 674.52 / 671.42 | 551.32 / 546.20 | −18.46% |
+| Permute | 930.49 / 928.37 | 825.74 / 821.28 | −11.40% |
+| Towers | 1469.60 / 1475.49 | 1412.12 / 1409.22 | −4.20% |
+| Storage | 1175.61 / 1160.84 | 1186.68 / 1196.65 | +2.01% |
+
+Read these numbers alongside the [placement control](compiler-mir-modernization-plan.md#ie10-integration-and-a-stronger-placement-control).
+The main indirect branch at 42fc is in a favorable position in this build.
+Future changes can move it. The instruction counts and eliminated ownership
+transitions are more portable evidence than the exact elapsed changes.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

@@ -359,7 +359,7 @@ fn field_fault(
             .body(location.body)
             .unwrap()
             .instruction(location.pc)
-            .opcode,
+            .opcode(),
         opcode
     );
     error.fault

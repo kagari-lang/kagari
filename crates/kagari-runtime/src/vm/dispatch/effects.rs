@@ -35,7 +35,7 @@ impl Execution<'_> {
         body: &PreparedFunc,
         instruction: &PreparedInstruction,
     ) -> Result<FrameEffect, Fault> {
-        let op = instruction.opcode;
+        let op = instruction.opcode();
         let ext = instruction.extension();
         let s = |slot: u32| frame.scalar_base as usize + slot as usize;
         let r = |slot: u32| frame.ref_base as usize + slot as usize;
@@ -62,13 +62,11 @@ impl Execution<'_> {
                     bank,
                 )?;
             }
-            Opcode::ArrayGetScalar
-            | Opcode::ArrayGetRef
-            | Opcode::ArraySetScalar
-            | Opcode::ArraySetRef => self.array_access(
-                [frame.ref_base as usize, frame.scalar_base as usize],
-                instruction,
-            )?,
+            Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar => self
+                .scratch
+                .registers(frame)
+                .array_access(self.heap, instruction)?,
+            Opcode::ArraySetRef => self.set_array_ref(frame, instruction)?,
             Opcode::DisplayString => {
                 self.display_string(frame, instruction.a(), instruction.b())?;
             }

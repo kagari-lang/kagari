@@ -5,12 +5,13 @@ use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
     verify::ParkLiveness,
     word::{
-        DecodedInstruction, Opcode,
+        DecodedInstruction, Opcode, Operands,
         read::{InstructionWords, PreparedInstruction},
     },
 };
+use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
-use super::{BodyFacts, ExecPc, LinkError, PreparedFunc, poll, scalar_bits};
+use super::{BodyFacts, ExecPc, LinkError, PreparedFunc, numeric, poll, scalar_bits};
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
 /// reverse table per instruction. Single-word bodies need no index at all.
@@ -98,6 +99,7 @@ impl Projection {
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,
+        numeric_sites: &mut Vec<ScalarOperation>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let starts = Starts::link(facts.decoded, body.words.len(), cancel)?;
@@ -120,6 +122,10 @@ impl Projection {
                 )?);
             } else if op.branch_offset_base().is_some() {
                 record.relocate_branch(starts.start(record.branch_target()).0);
+            }
+            if let Operands::Numeric { op, .. } | Operands::NumericImm { op, .. } = op.operands {
+                let operation = op.contract().expect("verified numeric contract").evaluation;
+                numeric::prepare(&mut record, operation, numeric_sites);
             }
             records.push(record);
         }

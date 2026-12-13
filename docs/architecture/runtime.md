@@ -246,6 +246,14 @@ handoff. The [interpreter](../../crates/kagari-runtime/src/vm/dispatch.rs)
 can reuse the selected active body for this transfer only. The next ordinary
 call selects the current implementation again.
 
+The PC published at a call identifies that call until execution resumes.
+The publication hands the caller snapshot directly to admission. A plain
+return to an active-image caller with no pending cleanup can pop, restore
+the banks and select the next record without another PC store. The next
+observer, fault or external operation sees the published ordinal before it
+runs. A return through the general path or the execution boundary publishes
+its own site before any fallible cleanup or result transfer.
+
 Scalar slots contain initialized Rust words. Their old bits need no clearing because they carry
 no GC edges and verification requires fresh writes before reuse. Bank growth
 still initializes new storage. Debugger watches and parked snapshots use locals.

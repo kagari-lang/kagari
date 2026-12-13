@@ -307,7 +307,7 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
     assert!(task.outcome().is_none());
     let location = vm.parked_location(&task, 0).unwrap();
     let body = vm.active.code.body(location.body).unwrap();
-    assert_eq!(body.instruction(location.pc).opcode, Opcode::Await);
+    assert_eq!(body.instruction(location.pc).opcode(), Opcode::Await);
     let key = vm.heap.root_slot(text.root()).unwrap();
     drop(text);
     // SAFETY: the key was rooted until this sweep, Scratch is idle, and the
@@ -440,7 +440,7 @@ fn scope_drop_only_cancels_success_not_yet_published() {
     assert_eq!(location.image_id, unpublished.admission_origin().image_id);
     assert_eq!(location.function, unpublished.admission_origin().callable);
     let body = vm.active.code.body(location.body).unwrap();
-    assert_eq!(body.instruction(location.pc).opcode, Opcode::ReturnUnit);
+    assert_eq!(body.instruction(location.pc).opcode(), Opcode::ReturnUnit);
     assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
 }
 
@@ -741,7 +741,7 @@ mod native_return {
                 .body(location.body)
                 .unwrap()
                 .instruction(location.pc)
-                .opcode,
+                .opcode(),
             Opcode::ReturnUnit
         );
         drop(task);

@@ -52,7 +52,7 @@ impl Execution<'_> {
 
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
-        match instruction.opcode {
+        match instruction.opcode() {
             Opcode::ReturnUnit | Opcode::ReturnScalar | Opcode::ReturnRef => {
                 return Err(Fault::InvalidEntry);
             }

@@ -17,7 +17,7 @@ on `kagari-syntax`, `kagari-hir`, `kagari-sema`, `kagari-mir`, or
 When studying the runtime, treat everything upstream as a black box:
 
 ```text
-.kgr source ──► [ Frontend + MIR + Verifier ] ──► VerifiedBytecodeProgram (.kbc)
+.kgr source ──► [ Frontend + MIR + Verifier ] ──► VerifiedCompactProgram
                                                                │
                                                 only thing the Runtime sees
                                                                ▼
@@ -53,7 +53,7 @@ Host FFI, and the entire runtime reduces to **five core pieces**:
                                   │ fetch instruction
                                   ▼
   [2. Execution Loop]    Execution::drive_until_boundary()
-                         └─ one big `loop { match op { ... } }`
+                         └─ one loop matching the prepared dispatch byte
                             ├─ scalar math / jumps / direct calls ──► [3. Scratch]
                             ├─ structs / arrays / boxed enums / strings ──► [4. GcHeap]
                             ├─ Rust stdlib / Host calls           ──► [5a. Native]
@@ -65,7 +65,7 @@ Host FFI, and the entire runtime reduces to **five core pieces**:
                           └─ frames:  Vec<CallFrame> ← active call stack (24 bytes/frame)
 
   [4. Heap & GC]         GcHeap (4 KiB size-classed pages + large `individual` blocks)
-                         ├─ Every heap object = [8 B ObjHeader] + [refs] + [scalars]
+                         ├─ [8 B ObjHeader] + storage selected by object kind
                          └─ Stop-the-world Mark-Sweep starting from `Scratch.refs` & roots
 ```
 
@@ -94,22 +94,21 @@ Read in **data-flow order**, not alphabetical directory order.
        `destination`.
      - `Execution` ([L641-L656](../../crates/kagari-runtime/src/vm.rs#L641-L656)):
        the short-lived mutable borrow bundle created for one VM run.
-3. **[`vm/dispatch.rs`](../../crates/kagari-runtime/src/vm/dispatch.rs#L67-L612)**
-   - This is the heart of the VM (`drive_until_boundary`). Do not read every
-     match arm on the first pass—trace just four:
-     - `LoadImmI` / `AddI32` ([L199-L223](../../crates/kagari-runtime/src/vm/dispatch.rs#L199-L223)):
-       how `scalars!(slot)` indexes `self.scratch.scalars[scalar_base + slot]`.
-     - `ForLoopI32` ([L315-L345](../../crates/kagari-runtime/src/vm/dispatch.rs#L315-L345)):
-       fused loop increment, branch, and cancellation/GC `poll`.
-     - `CallDirect` ([L352-L461](../../crates/kagari-runtime/src/vm/dispatch.rs#L352-L461)):
-       how the caller's outgoing window becomes the callee's local window
-       without copying arguments.
-     - `ReturnScalar` ([L484-L563](../../crates/kagari-runtime/src/vm/dispatch.rs#L484-L563)):
-       how a return value lands in the caller's destination slot and pops the
-       frame.
-   - Glance at [`vm/dispatch/effects.rs`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs#L19-L266)
-     to see the Tier-3 fallback handler where allocations, `CallNative`, and
-     heap operations go.
+3. **[`vm/dispatch.rs`](../../crates/kagari-runtime/src/vm/dispatch.rs)**
+   - In `drive_until_boundary`, start with the two loans. The remaining
+     instructions come from the selected immutable body. The reference
+     and scalar slices in `Registers` come from the active frame of Scratch.
+   - Trace `LoadImmI` and `AddI32`. The local lane indexes the scalar slice.
+     A floating multiply can instead arrive as `Dispatch::MulF64`, with
+     its original `NumericBinary` visible to observers.
+   - Follow `ForLoopI32` through the checked update and the cancellation
+     check on a taken edge. No automatic GC poll occurs on this edge.
+   - Follow `CallDirect` and `ReturnScalar` through the overlapping
+     windows below. A register loan never survives a change of frame.
+   - `CallNative` enters the selected adapter from this loop. Look in
+     [`execute_effect`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+     for construction, reference stores and suspension. Compiled effects
+     enter through `dispatch_effect`.
 
 ### Stage 2: Object Memory Layout & Garbage Collector
 
@@ -127,14 +126,14 @@ Read in **data-flow order**, not alphabetical directory order.
 6. **[`heap.rs`](../../crates/kagari-runtime/src/heap.rs#L727-L887)**
    - Read `GcHeap::collect` ([L727-L768](../../crates/kagari-runtime/src/heap.rs#L727-L768)),
      `GcHeap::sweep` ([L770-L789](../../crates/kagari-runtime/src/heap.rs#L770-L789)),
-     and `MarkCycle::mark` ([L843-L887](../../crates/kagari-runtime/src/heap.rs#L843-L887)).
+     and `MarkCycle::mark` ([L790-L834](../../crates/kagari-runtime/src/heap.rs#L790-L834)).
    - Notice how GC never triggers inside `alloc*` directly; instead, the VM
      calls `poll_heap` at explicit safepoints when `&scratch.refs` is
      consistent.
 
 ### Stage 3: Rust Interop & Cranelift JIT Boundary
 
-7. **[`vm/native.rs`](../../crates/kagari-runtime/src/vm/native.rs#L587-L668)**
+7. **[`vm/native.rs`](../../crates/kagari-runtime/src/vm/native.rs#L482-L615)**
    - Read `call_native` and `call_linked_native` to see how a script call hands
      argument windows to Rust, checks cancellation/reentry, and writes back the
      result.
@@ -169,129 +168,108 @@ are needed to understand the core execution model**. Skip them until Stages
 
 ---
 
-## 5. Concrete Walkthrough: Tracing a 10-Line Program by Hand
+## 5. Walk through a field read and two calls
 
-To turn the code into an intuitive picture, trace this tiny program through
-`Scratch`, `dispatch.rs`, and `GcHeap`:
+This example passes a Point to a separate function so the compiler must
+materialize it. If you instead create a local Point in main and pass its
+two fields directly to add, release optimization can remove the object
+and both field reads. Inspecting those two programs shows the difference.
 
 ```text
-struct Point { x: i32, y: i32 }
+struct Point {
+    val x: i32,
+    val y: i32
+}
 
 fn add(a: i32, b: i32) -> i32 {
     a + b
 }
 
-fn main() -> i32 {
-    val p = Point { x: 1, y: 2 }
+fn sum(p: Point) -> i32 {
     add(p.x, p.y)
+}
+
+fn main() -> i32 {
+    sum(Point { x: 1, y: 2 })
 }
 ```
 
-### Step 1: Entering `main`
-
-Suppose `main` needs 1 ref local (`r0` for `p`), 4 scalar slots (`s0..s1` for
-locals, `s2..s3` as the outgoing argument window), and `add` needs 2 scalar
-parameters (`s0` = `a`, `s1` = `b`, plus 1 temp `s2` for the sum).
-
-When `main` begins, `Scratch` holds:
+Here is the stripped product from `kg build`. Numbers on the left are
+word PCs within each body. The runtime converts them to instruction
+ordinals when linking. Each body has its own lane numbers.
 
 ```text
-frames:  [ Frame 0 { body: main, pc: 0, ref_base: 0, scalar_base: 0 } ]
-refs:    [ NULL ]                      // r0 = p (uninitialized yet)
-scalars: [ 0, 0, 0, 0 ]                // s0..s1 locals, s2..s3 outgoing window
+main    0,1  LoadImmI 1 into s0, 2 into s1
+        2,3  MoveToOutScalar s0 → s2, s1 → s3
+          4  MakeStruct using s2 and s3, result r0
+          6  MoveToOutRef r0 → r1
+          7  CallDirect sum with r1, result s0
+          9  ReturnScalar s0
+
+sum     0,2  GetStructFieldScalar r0 fields 0 and 1 → s0 and s1
+        4,5  MoveToOutScalar s0 → s3, s1 → s4
+          6  CallDirect add with s3 and s4, result s2
+          8  ReturnScalar s2
+
+add       0  AddI32 s0 + s1 → s2
+          1  ReturnScalar s2
 ```
 
-### Step 2: `LoadImmI` + `MakeStruct` (`val p = Point { x: 1, y: 2 }`)
+### Construct and publish
 
-1. Two `LoadImmI` instructions run inline inside `dispatch.rs`
-   ([L199-L201](../../crates/kagari-runtime/src/vm/dispatch.rs#L199-L201)),
-   writing `1` and `2` into `main`'s outgoing scalar slots `s2` and `s3`:
-   ```text
-   scalars: [ 0, 0, 1, 2 ]
-   ```
-2. `MakeStruct` falls through to `dispatch_effect`
-   ([`effects.rs:212-227`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs#L212-L227))
-   → `construct_tail`:
-   - `Point` has 0 refs and 2 scalars → total size = `8 B (ObjHeader) + 2 × 8 B (u64) = 24 B`.
-   - `Classes::class_for(24)` picks the **32-byte size class** (`SLOT_SIZES[1] = 32`).
-   - `Page::allocate` finds a free bit in a 4 KiB page's `occupied` bitmap and
-     returns a raw pointer `ptr: GcPtr`.
-   - The 32-byte slot in the page is initialized as:
-     ```text
-     offset  0..8 : ObjHeader { gc_color: 0, kind: Scalar, layout_tag: 0, aux: 2 }
-     offset  8..16: 1u64   (Point.x)
-     offset 16..24: 2u64   (Point.y)
-     offset 24..32: unused padding inside 32 B slot
-     ```
-   - `construct_tail` stores `ptr` into `refs[0]` (`p`) and zeroes the outgoing
-     scalar slots `s2..s3`:
-     ```text
-     refs:    [ ptr(Point) ]
-     scalars: [ 0, 0, 0, 0 ]
-     ```
+`main` needs one reference local, one outgoing reference slot, two
+scalar locals and two outgoing scalar slots. Construction goes through
+[`execute_effect`](../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+and [`construct_tail`](../../crates/kagari-runtime/src/vm/aggregate.rs).
+The VM polls allocation pressure with the existing references rooted.
+Point has an 8-byte header and two 8-byte scalar fields. On the ordinary
+page path, the 24-byte layout fits a 32-byte slot. Publication puts the
+pointer into r0 before retiring the outgoing references. Scalar staging
+bits may remain. Verification requires fresh writes before reuse.
 
-> **What if GC ran right now?**
-> `MarkCycle::mark` scans `&scratch.refs`, sees `ptr(Point)` at `refs[0]`,
-> masks `ptr & !4095` to reach the page's `PageHeader`, sets its bit in
-> `PageHeader::marked`, sees `ObjKind::Scalar` (`needs_scan() == false`), and
-> moves on without pushing `Point` onto the gray stack.
+When a collection sees this Point in the reference bank, it marks the
+object. There are no child references to put on the gray stack. During
+`sum`, both main's local and the argument can keep that same Point alive.
 
-### Step 3: `GetStructFieldScalar` (`p.x`, `p.y`)
+### Borrow the callee's window
 
-1. Two `GetStructFieldScalar` instructions hit the Tier-2 fast wrapper
-   `try_struct_field` ([`dispatch.rs:572-575`](../../crates/kagari-runtime/src/vm/dispatch.rs#L572-L575))
-   → `read_aggregate`, reading offset `0` (`1`) and offset `1` (`2`) from
-   `ptr(Point)` into `main`'s outgoing scalar slots `s2` and `s3`:
-   ```text
-   scalars: [ 0, 0, 1, 2 ]
-                     ▲  ▲
-                     └──┴── outgoing argument window for `add(a, b)`
-   ```
+`CallDirect` publishes **the call site** and checks cancellation when
+enabled. The current installation selects the body of sum. After capacity
+and depth admission, main's outgoing r1 is sum's r0. No reference is copied
+again. The scalar arguments are empty, so sum's scalar base is the end of
+main's two locals even though the unused wire operand is zero.
 
-### Step 4: `CallDirect` (`add(p.x, p.y)`) — Overlapping Window
+Inside sum, [`Registers::try_field`](../../crates/kagari-runtime/src/vm/aggregate.rs)
+loads that reference, checks the live tag and tail bounds, and reads
+the linked scalar offsets. The first and second fields yield 1 and 2.
+Moves stage them for add. At add entry the physical scalar bank looks like
 
-`CallDirect` runs inline in `dispatch.rs`
-([L352-L461](../../crates/kagari-runtime/src/vm/dispatch.rs#L352-L461)):
+```text
+absolute slot     0   1   2   3   4   5   6   7
+main locals       1   2
+sum locals                1   2   _
+sum outgoing                          1   2
+add registers                         1   2   _
+```
 
-1. Saves `main`'s next PC on Frame 0.
-2. Resolves `add` via `self.image.body_index(slot)` (current active image).
-3. Sets `add`'s `scalar_base = 2` — **overlapping directly onto `main`'s
-   outgoing slots `s2..s3`** so `a = 1` and `b = 2` are already in `add`'s `s0`
-   and `s1` with **zero copying**! Extends `scalars` by 1 slot for `add`'s `s2`:
-   ```text
-   frames:  [ Frame 0 { main, ref_base: 0, scalar_base: 0 },
-              Frame 1 { add,  ref_base: 1, scalar_base: 2, destination: s0 } ]
-   refs:    [ ptr(Point) ]
-   scalars: [ 0, 0, | 1, 2, 0 ]
-              main  | add (a=1, b=2, tmp=0)
-   ```
-4. Updates the local loop variables (`body`, `scalar_base`, `ref_base`, `pc = 0`)
-   in place and continues the loop—no Rust recursion.
+An underscore marks an unwritten logical value. Slots 5 and 6 are shared
+by the last two rows. Each frame switch reborrows the new slices after
+any Vec growth. There is no Rust recursion on this path.
 
-### Step 5: `AddI32` + `ReturnScalar`
+### Commit the sum and return
 
-1. In `add`, `AddI32` computes `(scalars[2] as i32).checked_add(scalars[3] as i32)`
-   → writes `3` into `scalars[4]` (`add`'s `s2`).
-2. `ReturnScalar` ([`dispatch.rs:484-563`](../../crates/kagari-runtime/src/vm/dispatch.rs#L484-L563)):
-   - Polls cancellation/GC.
-   - Pops Frame 1 (`add`), truncates `scalars` back to `main`'s end.
-   - Writes `3` into Frame 0's destination slot (`main`'s `s0`), restores
-     `main`'s `body`/`pc`/`bases`, and continues.
+Add reads lanes 0 and 1 in its own scalar window, checks i32 addition
+and writes 3 to lane 2 (absolute slot 7). An overflow would publish
+add's word 0 and leave the destination unwritten. The suspended frames
+still identify their calls at sum word 6 and main word 7.
 
-### Step 6: Comparing What Happens Under Current Cranelift JIT
-
-If `main` and `add` run under the current Cranelift JIT (`6eb7c931d`):
-- `MakeStruct` and both `GetStructFieldScalar` ops exit generated code via
-  `call_indirect(native_effect)` → `catch_unwind` → `Arc::clone` → `dispatch_effect`.
-- `CallDirect` to `add` exits generated code via `call_indirect(native_call)` →
-  `catch_unwind` → `Arc::clone` → OS `remaining_stack()` → pushes Frame 1 →
-  re-enters `drive_until_boundary` → `try_run_native` (second OS stack probe +
-  `Arc::clone`) → calls `add`'s machine code.
-- Inside `add`, `AddI32` runs in 2 native instructions (`sadd_overflow`), and
-  then `ReturnScalar` calls `native_poll` via C-ABI FFI before returning.
-
-That contrast makes the entire [runtime architecture review](../runtime-architecture-review.md)
-concrete in one glance.
+On success the interpreter pops add, restores sum's bank lengths, writes
+3 to sum's s2 (absolute slot 4) and selects sum's word 8, ordinal 5.
+The next return sends 3 to main's s0. No automatic cancellation or GC
+poll occurs on either plain return. A debugger sees each site before
+execution. The outer return publishes its site before handing off the
+result. See the [execution model](runtime/scalar-execution.md) and
+[compiled projection](runtime.md) for the other execution boundaries.
 
 ---
 
@@ -304,9 +282,10 @@ Compact instructions and slot counts with `kg inspect` (see
 ```text
 cargo run -p kagari-cli -- build path/to/sample.kgr -o target/sample.kbc
 cargo run -p kagari-cli -- inspect target/sample.kbc --list-functions
-cargo run -p kagari-cli -- inspect target/sample.kbc --function 'main'
+cargo run -p kagari-cli -- inspect target/sample.kbc --function '@240'
 ```
 
+Replace `@240` with the slot printed for your own main.
 Start with a 5-line scalar function, then add a `struct`, then a function call,
 and watch how the emitted opcodes map 1-to-1 onto
 [`vm/dispatch.rs`](../../crates/kagari-runtime/src/vm/dispatch.rs) and

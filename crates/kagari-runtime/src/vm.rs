@@ -832,12 +832,14 @@ impl<'a> Execution<'a> {
     }
 
     #[inline]
-    fn publish_pc(&mut self, pc: ExecPc) {
-        self.scratch
+    fn publish_pc(&mut self, pc: ExecPc) -> CallFrame {
+        let frame = self
+            .scratch
             .frames
             .last_mut()
-            .expect("active compact frame")
-            .pc = pc;
+            .expect("active compact frame");
+        frame.pc = pc;
+        *frame
     }
 
     fn finish(&mut self, frame: CallFrame, returned: Returned) -> Result<Value, Fault> {
@@ -857,11 +859,6 @@ impl<'a> Execution<'a> {
     #[inline]
     fn check_cancel(&self) -> Result<(), Fault> {
         check_execution_cancel(self.cancel)
-    }
-
-    #[inline]
-    fn cancellation_pending(&self) -> bool {
-        EXECUTION_CANCELLATION && self.cancel.check().is_err()
     }
 
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {

@@ -197,7 +197,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     assert_eq!(location.function.declaration.name(), Some("branch"));
     let body = image.image.code.body(location.body).unwrap();
     assert_eq!(
-        body.instruction(location.pc).opcode,
+        body.instruction(location.pc).opcode(),
         Opcode::GetEnumPayloadScalar
     );
 }
@@ -226,7 +226,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     ));
     let location = error.location.unwrap();
     let body = image.image.code.body(location.body).unwrap();
-    assert_eq!(body.instruction(location.pc).opcode, Opcode::MakeEnum);
+    assert_eq!(body.instruction(location.pc).opcode(), Opcode::MakeEnum);
     assert_idle(vm.dedicated.as_deref().unwrap());
     assert_eq!(vm.heap.live_bytes(), before_failure);
 

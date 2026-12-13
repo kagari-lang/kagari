@@ -225,7 +225,7 @@ impl Execution<'_> {
         } else {
             Opcode::ReturnScalar
         };
-        if instruction.opcode != expected {
+        if instruction.opcode() != expected {
             return Err(Fault::InvalidEntry);
         }
         self.advance(pc);

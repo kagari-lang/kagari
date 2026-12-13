@@ -121,7 +121,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
         let location = error.location.unwrap();
         assert!(!location.tail_calls_elided);
         let body = image.image.function(rotate).unwrap();
-        assert_eq!(body.instruction(location.pc).opcode, Opcode::CallDirect);
+        assert_eq!(body.instruction(location.pc).opcode(), Opcode::CallDirect);
         assert_idle(&scratch);
     }
 }

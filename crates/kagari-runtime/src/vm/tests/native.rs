@@ -347,7 +347,10 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     assert!(cancel.check().is_err());
     let location = error.location.unwrap();
     assert!(location.origin.is_some());
-    assert_eq!(run_body.instruction(location.pc).opcode, Opcode::CallNative);
+    assert_eq!(
+        run_body.instruction(location.pc).opcode(),
+        Opcode::CallNative
+    );
     let cancel = CancellationToken::default();
     assert!(matches!(
         vm.run_named(&run, &[Argument::Scalar(8)], &cancel),
