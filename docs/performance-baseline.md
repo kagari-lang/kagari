@@ -683,6 +683,272 @@ executing the word. See the [intervention](compiler-mir-modernization-plan.md#ie
 for measured transition effects. Do not generalize the AWFY result to
 all numerical code.
 
+## IE13 final M1 Max comparison
+
+**1.0343× PUC Lua 5.4.9** across 14 official inputs, up from 0.6160×.
+Micro 1.0089× and macro 1.0816×. 7 leads and 7 deficits.
+Round GMs 1.0360× and 1.0324×. Largest deficits in Towers, DeltaBlue and List.
+The [review](runtime-architecture-review.md#14-interpreter-convergence-on-apple-arm64)
+covers remaining work and the [plan](compiler-mir-modernization-plan.md#ie13-integration-decision)
+records integration limits. The lead is narrow and specific to this host.
+
+### Official pairs
+
+A is [IE06](#ie06-arm64-interpreter-baseline-2026-12-14) at `9f985d07f`.
+B is clean `53e16951b` after the [counted step](compiler-mir-modernization-plan.md#ie13-short-numeric-loops).
+Repeat `uv run python scripts/bench.py run awfy --full --engines vm,lua`.
+Same M1 Max, toolchains, Release profile, features, cancellation off,
+normal GC, warmups, samples, input sizes and workload hash as A. No
+concurrent profiling or build. AC power, load averages 11.33/8.98/10.45
+before and 3.88/5.75/8.56 after. No thermal or performance warning from
+pmset. Core selection, temperature, clocks and desktop activity uncontrolled.
+Wall 255.65 s including 0.10 s Cargo and 0.01 s for 14 KBC cache hits.
+The preceding warm incremental Release build took 8.90 s. All oracles passed.
+The separate first-round VM probes show only interpreted frames, zero
+JIT and AOT in every case. Worker SHA-256
+`8c5230c1ff72aa904b21a23b92d82c05b7fb16122e47deda76563d0e0664c911`.
+KBC digest as in the [first IE13 comparison](#ie13-first-m1-max-comparison),
+identical bytes in each of the 14 products.
+
+A/B divides VM medians from separate official sessions. Each vs Lua
+column divides live Lua by VM within each round and takes the median
+of those ratios. Times in ms per invocation. Summary rows are the
+geometric mean of each column with equal case weights.
+
+| Case | VM A ms | VM B ms | Lua A ms | Lua B ms | A/B | A vs Lua | B vs Lua | B round 1 / 2 vs Lua |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 894.841 | 313.458 | 507.206 | 503.263 | 2.855 | 0.5668 | 1.6055 | 1.6014 / 1.6096 |
+| Mandelbrot | 414.648 | 186.186 | 183.543 | 180.760 | 2.227 | 0.4426 | 0.9709 | 0.9713 / 0.9704 |
+| NBody | 819.048 | 369.101 | 442.036 | 385.987 | 2.219 | 0.5397 | 1.0458 | 1.0662 / 1.0254 |
+| Queens | 774.345 | 514.530 | 507.221 | 469.970 | 1.505 | 0.6550 | 0.9134 | 0.9165 / 0.9103 |
+| Permute | 983.125 | 628.962 | 646.290 | 642.400 | 1.563 | 0.6574 | 1.0214 | 1.0254 / 1.0174 |
+| List | 1248.958 | 687.061 | 594.520 | 580.942 | 1.818 | 0.4760 | 0.8456 | 0.8497 / 0.8414 |
+| Towers | 1640.122 | 1017.499 | 697.453 | 667.240 | 1.612 | 0.4253 | 0.6558 | 0.6425 / 0.6691 |
+| Bounce | 1042.488 | 601.260 | 632.994 | 627.748 | 1.734 | 0.6073 | 1.0440 | 1.0285 / 1.0595 |
+| Storage | 1454.777 | 1086.997 | 1347.980 | 1336.900 | 1.338 | 0.9266 | 1.2302 | 1.2539 / 1.2065 |
+| Json | 1628.141 | 632.134 | 599.117 | 589.064 | 2.576 | 0.3680 | 0.9319 | 0.9169 / 0.9468 |
+| Richards | 2819.576 | 1767.875 | 2690.473 | 2694.267 | 1.595 | 0.9541 | 1.5242 | 1.5656 / 1.4827 |
+| DeltaBlue | 592.852 | 438.949 | 377.042 | 357.073 | 1.351 | 0.6360 | 0.8135 | 0.8148 / 0.8122 |
+| CD | 1766.379 | 1232.746 | 1246.747 | 1232.183 | 1.433 | 0.7058 | 0.9995 | 0.9962 / 1.0029 |
+| Havlak | 2317.131 | 1816.372 | 2505.068 | 2327.993 | 1.276 | 1.0811 | 1.2817 | 1.2836 / 1.2798 |
+| Micro | 963.969 | 527.922 | 552.186 | 532.605 | 1.826 | 0.5728 | 1.0089 | 1.0104 / 1.0073 |
+| Macro | 1619.464 | 1018.945 | 1136.752 | 1102.055 | 1.589 | 0.7019 | 1.0816 | 1.0838 / 1.0791 |
+| All | 1160.193 | 667.671 | 714.625 | 690.542 | 1.738 | 0.6160 | 1.0343 | 1.0360 / 1.0324 |
+
+VM elapsed GM fell 42.45%. All 14 improved. Largest reduction
+Sieve (64.97%), smallest Havlak (21.61%). Live Lua elapsed
+fell 3.37%. Between rounds the median process spread
+(max/min − 1) in B is 0.49% VM and 1.05% Lua. Largest spreads
+2.49% on Storage for VM and 4.89% on Richards for Lua. Two rounds provide
+limited evidence about variability. In a sensitivity check removing
+Sieve alone lowers the GM to 0.9999×. All 14 count officially.
+See the [workload differences](../benchmarks/suites/awfy/README.md#what-is-comparable),
+especially variable arrays in Storage, optional links in List, initialization
+in Json and graph construction and pass counts in Havlak.
+
+### Live VM pairs
+
+After the Lua run, alternate frozen workers BAAB per case. Check both
+executables and their own KBC hashes. Fresh process per letter with
+`awfy vm full 2 3 0 false NAME 0 KBC`. Validate each result through
+[the official reader](../benchmarks/tools/awfy_results.py). Take each
+process median, then the median for each worker. This includes all
+compiler and interpreter changes. Load averages 3.88/5.75/8.56 →
+2.58/3.47/6.62. Independent speedup **1.718×**, elapsed reduction **41.79%**.
+
+| Case | A processes ms | B processes ms | A/B | B elapsed reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Sieve | 884.17 / 885.81 | 314.92 / 312.50 | 2.821 | 64.55% |
+| Mandelbrot | 414.16 / 415.73 | 186.49 / 186.24 | 2.227 | 55.09% |
+| NBody | 803.50 / 804.65 | 365.22 / 365.78 | 2.200 | 54.54% |
+| Queens | 767.81 / 766.20 | 516.28 / 512.53 | 1.491 | 32.93% |
+| Permute | 972.76 / 976.22 | 629.47 / 628.11 | 1.550 | 35.48% |
+| List | 1238.98 / 1237.51 | 688.05 / 685.11 | 1.803 | 44.55% |
+| Towers | 1616.42 / 1614.04 | 1022.34 / 1016.94 | 1.584 | 36.87% |
+| Bounce | 1017.78 / 1018.51 | 599.48 / 599.04 | 1.699 | 41.14% |
+| Storage | 1442.01 / 1437.91 | 1079.98 / 1079.39 | 1.334 | 25.02% |
+| Json | 1610.63 / 1625.18 | 631.55 / 631.45 | 2.562 | 60.97% |
+| Richards | 2793.75 / 2785.24 | 1767.60 / 1758.98 | 1.582 | 36.79% |
+| DeltaBlue | 573.60 / 577.62 | 438.93 / 438.34 | 1.312 | 23.80% |
+| CD | 1750.87 / 1751.14 | 1230.15 / 1232.82 | 1.422 | 29.67% |
+| Havlak | 2257.93 / 2262.40 | 1811.93 / 1809.58 | 1.248 | 19.88% |
+| Micro | 952.60 / 952.99 | 527.72 / 526.10 | 1.808 | 44.70% |
+| Macro | 1591.30 / 1596.10 | 1017.79 / 1016.67 | 1.567 | 36.17% |
+| All | 1144.18 / 1145.72 | 667.24 / 665.65 | 1.718 | 41.79% |
+
+### Final preparation and storage
+
+Repeat the [IE13 phase and peak measurements](#compilation-storage-and-memory)
+with the final worker sources and the original setup control. Four
+processes per side in ABBABAAB order for preparation, same four inputs
+for the separate ABBA execution memory check. Rebuilt bytes checked
+against each frozen product after timing. Cells give medians and
+min–max over fresh processes. Preparation times sum all 14 inputs.
+RSS and footprint include setup and process resources.
+
+| Measurement | A | B |
+| --- | ---: | ---: |
+| Compile ms | 4751.51 (4727.63–4858.20) | 4745.55 (4738.37–4768.83) |
+| Verify ms | 744.61 (742.67–748.86) | 745.60 (741.64–755.62) |
+| Link ms | 111.77 (111.72–115.83) | 113.89 (112.12–114.96) |
+| Runtime constructor ms | 0.0113 (0.0108–0.0951) | 0.0139 (0.0109–0.0270) |
+| Preparation peak RSS MiB | 131.75 (130.81–136.44) | 133.02 (129.69–134.83) |
+| Preparation peak footprint MiB | 94.37 (93.69–98.38) | 95.27 (91.25–96.77) |
+| Four cases peak RSS MiB | 78.10 (77.77–78.44) | 75.79 (75.61–75.97) |
+| Four cases peak footprint MiB | 61.20 (60.84–61.55) | 63.08 (62.89–63.27) |
+
+The executable is 25,592,752 B, up 17,056 B from IE06. The Rust
+dispatcher spans 15,512 B from 0x100603d40. ARM leaf at 0x1006e9100,
+2,396 B of instructions plus a 1,024 B relative table at 0x1006e9a5c.
+42 entries select handlers and 214 select the uncommitted return.
+The counted step adds 64 B. The [first IE13 type sizes](#compilation-storage-and-memory)
+still apply. No per-body storage, worker size or KBC change for this step.
+The compile and link ranges overlap. There is no basis for claiming
+faster preparation or a consistent reduction in process memory.
+
+### Counter and cost definitions
+
+Count a separate Release build. For each full product run the ordinary
+benchmark VM worker with zero warmups, one sample, no batching and no
+observer. Count one entry at each original record after observation in
+a portable build using the same KBC, including the four f64 primary
+forms under NumericBinary. With segments enabled count fetches within
+the leaf, subtract its final uncommitted fetch on each visit and add
+one Rust step on return. Check both totals for every input. A Rust exit
+can be a successful call or return. It need not be a trap. The table
+below reports committed instructions, not fetch attempts. No Lua hook
+or timing instrumentation is involved in the official elapsed results.
+
+The 14 products together have 82,587 → 80,832 compact 4-byte words
+and 58,353 → 56,961 prepared 12-byte records, including repeated
+dependencies. This gives 330,348 → 323,328 bytes of words and
+700,236 → 683,532 bytes of records alone. Other tables and debug data
+are separate. Summing declared local slots by body gives 12,585 → 12,036
+references and 9,579 → 9,261 scalars. Maximum outgoing counts summed by
+body stay at 4,214 and 3,186. These sums do not measure stack peaks.
+
+One invocation per full input gives 3,722,483,091 → 3,476,307,543
+committed operations (−6.61%). Ordinary moves drop 243,681,890 →
+51,080,434. Staging stays at 537,935,801. For attribution, group
+consecutive staged moves immediately before an operation in the same
+body and require every site's execution count to match the consumer.
+360,518,707 precede direct calls, 70,281,630 Native calls, 23,516,358
+closure calls and 83,619,106 other constructions and concatenation.
+Equal frequencies do not prove the absence of alternate entries for
+fusion. The [call packing and chaining experiments](compiler-mir-modernization-plan.md#ie12-short-transfers-after-segmentation)
+show why this number is not a forecast of removable time.
+
+Measure heap admissions and GC separately at the same points as IE06.
+The arithmetic totals below are for exposure only. Each workload has
+its own fresh actor and full input count. The speed estimator weights
+workloads equally, independent of those totals.
+
+A second screen looks backward through each same-count staging run to
+the preceding producer in that body. Match its written bank and slot
+against each move source. Include constants, copies, ordinary arithmetic,
+casts, comparisons, tag reads, field, payload and array reads. This finds
+115,940,496 potential matches, only 41,968,756 immediately adjacent
+(1.21% of all operations). Reference fields account for 25,214,287
+adjacent matches. No last-use, intervening entry or alias proof in
+this count. It measures the opportunity for that particular local rule.
+Earlier arguments and direct staging of call returns pose separate
+lifetime questions.
+
+Peak is the maximum live-byte charge observed after publication for the
+given input. Count collections and time from MarkCycle creation through
+marking it finished, including instrumentation. GC ms are cumulative for
+each diagnostic process. A and B totals are 412.49 and 255.66 ms across
+14 processes with different counter overhead. Do not divide by official
+times or use these to estimate a speedup or the worst individual pause.
+ARM % counts committed operations in the leaf, including branches.
+Steps/visit includes visits with zero completed operations. Sieve still executes 21,003
+Rust steps despite rounding to 100.0%.
+
+| Case | KBC B | Words / records | Steps M | ARM % | Steps/visit | Objects | Charged B | Peak B | GC | GC ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 1287079 | 4862 / 3426 | 263.001 | 100.0 | 12521.07 | 3000 | 15024000 | 260416 | 57 | 0.05 |
+| Mandelbrot | 1293071 | 4968 / 3511 | 129.277 | 99.4 | 171.02 | 0 | 0 | 0 | 0 | 0.00 |
+| NBody | 1325949 | 5360 / 3750 | 201.001 | 95.1 | 19.62 | 7 | 384 | 384 | 0 | 0.00 |
+| Queens | 1296368 | 4954 / 3496 | 170.203 | 85.8 | 6.03 | 40005 | 1280112 | 262176 | 4 | 0.01 |
+| Permute | 1290506 | 4895 / 3448 | 201.095 | 81.4 | 4.37 | 1002 | 32048 | 32048 | 0 | 0.00 |
+| List | 1302792 | 5027 / 3544 | 348.906 | 95.1 | 19.38 | 93001 | 2232016 | 262144 | 8 | 0.02 |
+| Towers | 1301253 | 4994 / 3520 | 280.070 | 80.7 | 4.18 | 9846602 | 157689648 | 262144 | 603 | 1.09 |
+| Bounce | 1324236 | 5395 / 3808 | 242.855 | 89.8 | 8.76 | 153000 | 8436000 | 262176 | 32 | 0.08 |
+| Storage | 1298964 | 5022 / 3553 | 222.344 | 75.0 | 3.0 | 10923001 | 433808016 | 524304 | 1999 | 105.47 |
+| Json | 1444458 | 5983 / 4263 | 139.353 | 67.6 | 2.09 | 2055302 | 48147492 | 1285460 | 101 | 14.17 |
+| Richards | 1347617 | 5471 / 3845 | 446.978 | 83.8 | 5.16 | 12396200 | 198457600 | 262144 | 762 | 1.56 |
+| DeltaBlue | 1563900 | 7496 / 5249 | 97.974 | 77.7 | 3.48 | 1548874 | 38549600 | 11612952 | 17 | 16.22 |
+| CD | 1706016 | 8933 / 6277 | 366.243 | 82.0 | 4.56 | 5183875 | 147329016 | 620304 | 803 | 32.72 |
+| Havlak | 1586183 | 7472 / 5271 | 367.008 | 72.2 | 2.6 | 7475525 | 280273896 | 14209408 | 68 | 84.26 |
+| Total | 19368392 | 80832 / 56961 | 3476.308 | 84.7 | 5.54 | 49719394 | 1331259828 | — | 4454 | 255.66 |
+
+2,945,037,439 operations in the leaf plus 531,270,104 Rust steps.
+Managed publications 80,106,017 → 49,719,394 and cumulative charge
+1,845,599,572 → 1,331,259,828 B. Collections 5,350 → 4,454, VM root
+slots presented 257,762 → 241,143, gray pops 22,686,008 → 19,043,995,
+outgoing slots scanned 67,344,659 → 56,431,860. Storage alone goes
+from 1,832 to 1,999 collections despite less allocation. Collection
+frequency depends on survivors and threshold changes too.
+
+### Independent controls after the counted step
+
+Repeat [the numeric comparison](#independent-numeric-controls) ABBA
+on the same fixed products. Original and final process medians, ns per
+iteration. A register u64 addition still executes in Rust. ForLoopI32
+now completes in the segment, halving the number of Rust steps in
+that two-record loop body. A chain with three u8 conversion operations
+and an unsigned add still exits four times per turn.
+
+| Update | A | B | Elapsed |
+| --- | ---: | ---: | ---: |
+| i64 add | 4.968 / 4.979 | 3.547 / 3.549 | -28.66% |
+| u32 add | 5.896 / 5.896 | 4.654 / 4.665 | -20.97% |
+| u64 add | 5.276 / 5.274 | 4.351 / 4.358 | -17.45% |
+| i32 shift and xor | 8.999 / 9.201 | 9.308 / 8.999 | +0.59% |
+| u8 via u64 | 20.971 / 20.471 | 26.476 / 25.959 | +26.53% |
+| f64 multiply and add | 12.412 / 12.415 | 6.821 / 6.824 | -45.04% |
+| char alternation | 16.998 / 17.340 | 8.780 / 8.972 | -48.30% |
+| i8 xor | 7.912 / 8.130 | 5.799 / 5.848 | -27.40% |
+| f32 multiply and add | 12.548 / 12.648 | 11.236 / 11.253 | -10.74% |
+| bool negation | 6.548 / 6.531 | 4.513 / 4.445 | -31.51% |
+| i32 divide and add | 9.825 / 9.835 | 6.583 / 6.565 | -33.12% |
+
+Separate [collection controls](compiler-mir-modernization-plan.md#ie11-aggregate-projections-and-independent-collections)
+on the same fixed products, ABBA, two warmups and five calibrated
+50 ms samples. Process medians in ms.
+
+| Input | A | B |
+| --- | ---: | ---: |
+| Vec | 8.836 / 8.837 | 7.287 / 7.286 |
+| HashMap | 11.025 / 11.049 | 9.775 / 10.055 |
+
+### Collection intervals
+
+In a separate Release worker measure only from MarkCycle creation to
+completion in [collect_with_weak](../crates/kagari-runtime/src/heap.rs#L701-L727).
+Save Instant deltas after each interval, emit at thread exit. No dispatch,
+root, gray or edge counts in this worker. One fresh invocation per input,
+no warmup, normal GC. Match each number of cycles to the count worker.
+These intervals include marking, weak processing, finalization and
+sweep. They exclude earlier root release draining and surrounding
+allocation work. Wall times can include scheduling. Sparse samples,
+especially a nearest-rank p95 from fewer than 20 observations, do not
+establish a latency bound. Cases without a collection omitted.
+
+| Case | Cycles | Sum ms | Median µs | p95 µs | Max µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 57 | 0.053 | 0.88 | 1.12 | 2.25 |
+| Queens | 4 | 0.008 | 1.50 | 3.54 | 3.54 |
+| List | 8 | 0.014 | 1.48 | 3.46 | 3.46 |
+| Towers | 603 | 0.955 | 1.54 | 1.71 | 4.50 |
+| Bounce | 32 | 0.070 | 2.17 | 2.46 | 3.04 |
+| Storage | 1999 | 81.534 | 58.21 | 59.08 | 79.42 |
+| Json | 101 | 11.486 | 113.54 | 143.92 | 153.71 |
+| Richards | 762 | 1.504 | 1.92 | 2.08 | 23.00 |
+| DeltaBlue | 17 | 13.150 | 791.25 | 2089.62 | 2089.62 |
+| CD | 803 | 25.891 | 30.71 | 52.75 | 60.46 |
+| Havlak | 68 | 68.015 | 1402.52 | 1665.08 | 2546.96 |
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

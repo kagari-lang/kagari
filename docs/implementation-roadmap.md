@@ -1276,19 +1276,18 @@ is claimed.
 
 ## Interpreter performance follow-up
 
-The active [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
-owns CM00–CM06. CM00–CM05 are implemented; [CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
-and the [call-window follow-up](compiler-mir-modernization-plan.md#call-window-follow-up)
-leave Lua parity and compiler scaling open. The [post-CM06 interpreter study](compiler-mir-modernization-plan.md#ie05-portable-leaves-and-dispatch-experiments)
-retains IE05-A's single checked array path. Sieve improved against the handoff
-control, but layout sensitivity and a Mandelbrot slowdown remain open. The
-branch pair and generated tail handlers were experiments only.
+The [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
+owns CM00–CM06. CM00–CM05 are implemented. The [earlier CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
+leaves compiler scaling open. The [IE06–IE13 study](compiler-mir-modernization-plan.md#ie06ie13-arm64-interpreter-study)
+completed local ARM64 interpreter acceptance on 2026-12-14. The
+[live 14-case comparison](performance-baseline.md#ie13-final-m1-max-comparison) improved
+from 0.6160× to 1.0343× PUC Lua 5.4.9 on M1 Max. The result includes
+a bounded macOS ARM64 interpreter segment. Windows and other targets
+need their own measurements. Full test and platform matrices remain
+with CI. See the [review](runtime-architecture-review.md#14-interpreter-convergence-on-apple-arm64)
+for limits on generalization, numeric fallback costs and remaining
+call and object representation questions.
 
-**Active from 2026-12-14.** [IE06–IE13](compiler-mir-modernization-plan.md#ie06ie13-arm64-interpreter-study)
-start with a live Mac ARM64 AWFY control, trace generated work through machine
-code, compare interpreter and object models, then consolidate and validate
-against the original worker and PUC Lua. Interpreter parity remains open.
-Keep language changes isolated and native backends as compatibility checks.
 These study labels are local to CM, separate from the historical IP13 checklist IDs below.
 The earlier IP measurements below are historical controls, not CM acceptance.
 

@@ -1,12 +1,15 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
-**Status: CM00–CM05 implemented; CM06 measured, performance acceptance open.**
-See the [integrated evaluation](#integrated-evaluation), [latest 14-case VM/Lua comparison](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
-and [post-CM06 interpreter study](#post-cm06-hotspot-interpreter-research).
-[IE06–IE13](#ie06ie13-arm64-interpreter-study) are active from 2026-12-14.
-The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation. `CM00` is preparation for the six implementation phases, not a
-separate work queue. Phase IDs here refer to compiler modernization, not the
-historical VM package migration. Keep the [interpreter plan](interpreter-performance-plan.md)
+**CM00–CM05 implemented. CM06 compiler scaling remains open.**
+[IE06–IE13](#ie06ie13-arm64-interpreter-study) reached 1.0343× PUC Lua 5.4.9
+in the [14-case live comparison](performance-baseline.md#ie13-final-m1-max-comparison) on M1 Max.
+See the [integration decision](#ie13-integration-decision) for limits.
+The [earlier evaluation](#integrated-evaluation) and
+[Windows baseline](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
+remain specific to their revisions and machines.
+The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation.
+`CM00` prepares the six compiler modernization phases. Their IDs are
+independent of the historical VM package migration. Keep the [interpreter plan](interpreter-performance-plan.md)
 as the record of earlier experiments and the [benchmark guide](../benchmarks/README.md)
 as the owner of runner commands and comparison rules.
 
@@ -1157,12 +1160,12 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | --- | --- | --- |
 | IE06 | Freeze M1 Max worker, KBC identities and full live Lua control. Check measurement tools. | Frozen, 0.6160× |
 | IE07 | Compare necessary work with optimized MIR, emitted, linked and executed operations. | Promotion, guarded hoisting and input reuse retained |
-| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Measured, revisit changed paths |
+| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Traced through final segment and Rust exits |
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
 | IE10 | Compare execution, register, call and numerical models with layout controls. | Borrowed banks, sequential cursor and numeric keys retained |
 | IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native, managed and heap changes measured |
-| IE12 | Combine survivors, check interference and remove superseded paths. | Combined and frozen, including polarity, selected callers and string comparisons |
-| IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Final measurements and integration checks in progress |
+| IE12 | Combine survivors, check interference and remove superseded paths. | Combined, counted loop follow-up in IE13 |
+| IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | 1.0343× Lua on M1 Max, local checks passed, CI pending |
 
 #### Experiment protocol
 
@@ -2776,7 +2779,7 @@ quota admission, rooted Option construction, precise slice failure and
 numeric carriers. Local structure, formatting, workspace all-target Clippy,
 links and diff passed. No carried error. Freeze this version for IE13.
 
-#### IE13 integration and final freeze
+#### IE13 integration and first freeze
 
 The SDK run (`cargo test -p kagari --features jit,aot-build,stdlib,cancellation --test compact_jit scalar_cfg_reaches_switch`)
 caught an IE07 regression. The original compiler emits JumpIfEqI32 at
@@ -2934,5 +2937,60 @@ Eight focused Runtime tests passed with default features and the same
 eight with cancellation enabled, including both projection boundaries,
 fused and unfused loops, overflow state, polling, numeric escapes,
 wide calls and transfers. Structure, formatting, workspace all-target
-Clippy and diff checks passed. No carried failure. Repeat the full
-live comparisons with this implementation.
+Clippy and diff checks passed. No carried failure. The final comparison
+uses this implementation.
+
+#### IE13 integration decision
+
+Apply the [ARM64 results](performance-baseline.md#ie13-final-m1-max-comparison)
+only to the measured workload and machine. The original worker also ran
+against the final one in independent processes in mirrored order. This
+includes compiler changes. In that BAAB comparison the VM took 41.79%
+less time across the 14 full cases. The two final Lua rounds scored
+1.0360× and 1.0324×. The independent u8 round trip still costs 26.53%
+more than IE06. See the [independent review](runtime-architecture-review.md#14-interpreter-convergence-on-apple-arm64)
+for remaining costs and the [walkthrough](architecture/runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls)
+for the actual field, allocation and call model. The source-facing change
+to the low-level Rust API is intentional. Read the original opcode through
+`PreparedInstruction::opcode()`. The new dispatch field names the selected action.
+No KBC or runtime ABI version change.
+
+**Boundary checks.** Reuse the focused results at the implementation
+checkpoints for unchanged behavior. These included verified and rejected
+products, numeric faults, fields and array stores, enum and generic
+layouts, object identity, GC under pressure, rooted returns, Host loans,
+reentry, parked frames, cancellation, stepping, reload, stack limits and
+cleanup. The final changes after the string checkpoint cover the guard
+correction and the macOS counted step. Both have targeted retests.
+
+- SDK with jit, aot-build, stdlib and cancellation. Eight selected
+  compact JIT cases pass including the correction above. They sample
+  integer and float behavior, control flow, reference calls, native
+  snapshots, crossing tiers, retained closures and Host reentry. Two
+  composition cases cover reload and source-free residuals. The AOT
+  manifest test rejects altered callee metadata. No native Windows
+  DLL execution here.
+- SDK without default features. Missing generated mixed and Native
+  async artifacts initially blocked the selection. Use the fixture
+  emitters in [check_features.py](../scripts/check_features.py), then
+  rerun the four affected cases. Source-free carriers and corrupt
+  import rejection in artifact_features plus async string failure and
+  independent waiter cancellation in async_execution all pass.
+- `uv run python scripts/bench.py check awfy --engines jit --only sieve,nbody,json,richards`
+  passed on the full-native route for all four. Correctness only.
+- Local implementation gate passed. Structure checked 1,615 Rust files,
+  zero violations, 21 documented exceptions. Cargo format, workspace
+  all-target Clippy with warnings denied and diff checks passed. Full
+  workspace tests, feature, platform and backend matrices belong to CI.
+  No outstanding local integration failure.
+
+**Stop decision.** Additional fetch variations, staging chains, call
+packing, fused variant projections, broad edge tagging and redundant
+caches either moved costs, regressed controls or required a larger
+lifetime and verification contract for narrow gains. A private leaf is
+justified here by the full comparisons with the portable implementation,
+the matched branch control and the common immutable program. It introduces
+no program-specific native code. Keep the operation set bounded. Reopen a
+specific transfer only with evidence of removable work and a complete
+account of observers, roots and error recovery. Compiler scaling and
+the earlier cross-platform evaluation stay open independently.

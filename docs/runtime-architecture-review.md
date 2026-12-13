@@ -1,11 +1,9 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
-> **M1 Max follow-up.** The [ARM64 experiments](compiler-mir-modernization-plan.md#ie10-windows-segments-and-shared-abi-on-linked-workloads)
-> found that a second dispatch engine helps long runs but loses time at
-> repeated handoffs. [Empty variants and direct tag checks](performance-baseline.md#ie11-array-length-and-enum-representation-on-m1-max)
-> separately reduce wrapper allocations and the cost of reading existing
-> values. These changes retain the managed bank. The [Json result](performance-baseline.md#ie11-native-result-lifetime-on-m1-max)
-> concerns the AWFY Script parser, independently of Std JSON.
+> **M1 Max follow-up.** The [closing review](#14-interpreter-convergence-on-apple-arm64)
+> supersedes earlier descriptions of the execution loop, managed layout
+> and Native returns. The [measured result](performance-baseline.md#ie13-final-m1-max-comparison)
+> applies to the original 14 inputs on macOS ARM64.
 
 > **After SC06:** [§13](#13-string-and-bulk-byte-operations-after-sc06) separates
 > the cost of building text from JSON traversal and encoding. The proposed
@@ -2910,3 +2908,240 @@ Check alias mutation after snapshot, invalid and truncated UTF-8, quota failure
 and retry. Preserve [builder semantics](spec/builtins.md#stringbuilder) and
 [execution cancellation](spec/execution.md#opt-in-execution-cancellation):
 finite copies need no per-byte polling or rollback.
+
+## 14. Interpreter convergence on Apple ARM64
+
+This review covers `9f985d07f` through `53e16951b`. It supersedes
+the implementation descriptions in earlier passes for the [interpreter](architecture/runtime/scalar-execution.md),
+[managed representation](architecture/runtime.md#values-and-roots) and
+[call handoff](architecture/runtime/calls.md). The [experiments](compiler-mir-modernization-plan.md#ie06ie13-arm64-interpreter-study)
+separate controls from retained changes. Reference mechanisms and pinned
+sources are in [IE09](compiler-mir-modernization-plan.md#ie09-source-checks-for-arm64-experiments).
+Only PUC Lua was timed as a language control in the Mac comparison.
+
+### Follow one update
+
+Consider `a[k - 1] = false`, followed by `k += step` in a loop. The
+[measured path](performance-baseline.md#ie12-arm64-segments-on-m1-max)
+comes from Sieve. The minimum useful work includes locating the element,
+writing a byte, advancing an integer and deciding whether to continue.
+Kagari also requires checked arithmetic, an actual bounds check, once-only
+evaluation, the right failure location and preservation of committed stores.
+A register interpreter still has to select actions and address slots.
+
+1. Type checking establishes i32 arithmetic and the element type. MIR
+   can move a literal out of this loop. It cannot assume that an earlier
+   read through a mutable alias stays current. The emitter allocates a
+   typed slot for each live range and can use the signed immediate for 1.
+   A conditional transfer cannot bypass a polling edge.
+2. An artifact supplies words. Independent verification proves legal
+   targets, lane roles, exact types, initialized inputs and outgoing writes.
+   Linking resolves branch ordinals and operand contracts for the selected
+   body. No analysis database is needed to run those words.
+3. The VM borrows the remaining records and the frame windows. On macOS
+   ARM64, in the absence of stepping or Host access, the static leaf
+   dispatches on byte 11. It reads the array reference from the reference
+   window, the index from the scalar window and the length from the object.
+   A negative index has high bits set, so the unsigned comparison rejects
+   it. On success it writes the byte. Reading an element follows the same
+   path up to the width-specific load, which extends i32 or reads a bool
+   byte. A missing reference cannot become a live value.
+4. If k overflows on the next instruction, that instruction has no write.
+   The leaf returns its address. Rust handles the original operation, maps
+   the record to its word in the **selected** image and reports the fault.
+   A later reader can still see the preceding array update. A checked
+   back edge gives control to Rust before the jump when cancellation is on.
+5. For a call, allocation or collection, see the [Point example](architecture/runtime-reading-guide.md#5-walk-through-a-field-read-and-two-calls).
+   The outgoing window is the child's parameter prefix. The selected
+   caller owns the window coordinates. An ordinary call still consults
+   the current installation. Tracing sees the reference bank, temporary
+   scopes, leased external roots and actor state. A slot number is never
+   sufficient evidence that an object is live.
+
+### What each layer still pays
+
+For `a = b + c`, the algorithm needs only an addition if b and c are
+already available. Checked i32 adds require a way to detect overflow
+and leave a unchanged on failure. On a path with a fetched three-lane
+register instruction and canonical inputs, the [final handler](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s#L78-L102)
+uses three lane loads, two data loads, `adds`, an overflow branch, sign
+extension and one store. That is nine instructions on this path.
+Fallthrough and the next dispatch add five. The nine are specific to
+this representation. A constant or an operand already in a register
+would change the count. This says nothing about a cycle lower bound.
+
+| Operation | Fact established before entry | Live work and lifetime limit |
+| --- | --- | --- |
+| Arithmetic and conversion | Exact domains, lane numbers, immediate width and operation | Overflow, division failure and shift bounds depend on values. The common primary float op skips a type switch. An unhandled key must leave the original operation available for Rust. |
+| Branch and constant | Verification admits instruction starts and both successors. Linking binds ordinal and constant storage to this body. | Test a live condition. A taken polling edge needs its own fault origin. Changing the selected body changes the coordinate system. |
+| Field and variant | Verified logical field, packed bank-local position and expected tag | Follow the current receiver. Check the actual tag, shape, bounds and write restrictions. Another alias can change the value. A tuple, cell or guarded view cannot use an ordinary mutable struct write. |
+| Array and Buffer | Verified receiver and element types, read or write lane | Check current length and physical representation. Vacant reference slots and Buffer initialization remain observable. |
+| Direct call and return | The installation verifies the signature, bank counts, result kind and destination. | Select current target. Check available stack and depth, publish call site and loan arguments. Retire child references and restore the suspended selected frame. |
+| Closure and interface | Callable and interface contracts, declared slots | The receiver, retained image, capture environment and current provider still matter. The [one-entry proof](compiler-mir-modernization-plan.md#ie12-exposure-after-linking-bank-extents) cannot survive a different weak entry. |
+| Allocation and GC | The constructor fixes the tail counts and edge positions | Charge actual storage, retain input roots at the poll, publish once. Marking has to discover live edges. The physical wrapper count depends on the representation. |
+| String, Native and Host | Concrete adapter and typed input and return layouts | Resolve live slots, validate ranges, observe cancellation and root a result across allocating projections. Scope, actor, generation, dynamic loans and Host retention checks are independent of static typing. |
+
+The distinction matters in a call such as `add(p.x, p.y)`. Static
+selection can remove almost all work for the two field coordinates.
+The reads use the actual object. The argument writes remain. Replacing
+the call itself by a sum would need proof about the selected implementation
+and a way to account for its frame on depth exhaustion, a cancelled
+call or an overflow in add. A local arithmetic rewrite alone cannot
+supply that proof.
+
+### Recheck the boundaries
+
+- **Compiler.** Recycled load IDs are private to one SSA rewrite. Close
+  aliases before reuse, replace the semantic type and carrier together
+  and verify again. The guarded preheader admits only scalar literals.
+  The first instruction retains its entry span. A negated guard exposed a
+  regression in the JIT suite and is now protected at its MIR owner.
+  Cross-block input aliases depend on an entire function's store inventory.
+  Calls may mutate the object, but cannot change an unassigned local binding.
+- **Instruction shape.** The primary byte, direct numeric keys and indexed
+  operations serve different costs. Common f64 operations avoid secondary
+  selection. Less frequent operations can share the checked evaluator.
+  Removing direct keys penalized independent integer kernels. Keep 12 B
+  prepared records. None of the experiments established a need for a
+  per-instruction handler pointer, another executable image or writable
+  instruction patching. The word-to-ordinal map is still needed for faults,
+  debug and native projection.
+- **Unsafe surface.** The macOS leaf deliberately duplicates part of the
+  portable arithmetic and heap access logic. This is the largest new
+  maintenance cost. No call, ownership transfer, root scan or error object
+  belongs there. Every unsupported shape must stop before its first write.
+  Rust supplies the actual keys and storage offsets are asserted. An ABI or
+  layout edit requires checking the table, including nonselected entries.
+  A new collector barrier, new observer, new polling rule or change to
+  scalar representation must cover both projections or withdraw the
+  affected keys. A passing structure checker cannot establish those facts.
+- **Frame lifetime.** The frame snapshot contributes bank bases only
+  across a step. No pointer from a bank is retained across Vec growth,
+  callbacks, collection or parking. The active PC may be local until an
+  effect, trap or observation needs it. A retained frame owns the old
+  body, its constants and metadata. The five real vector capacities
+  already determine stack cost. The removed cache imposed a second
+  invalidation obligation even on failed growth.
+- **Objects.** Packed counts preserve exact tracing and checks without
+  a third offset per access. Unusually wide objects need the extended
+  header and can cross a size class. Charging follows actual storage.
+  Empty variants are non-null immediates on 64-bit targets. Present
+  reference payloads remain traced. A single edge is still an ordinary
+  allocation, so nesting, Buffer holes and identity do not need another
+  decoding convention.
+- **Native.** A detached string block has a single owner until publication.
+  A returned root is resolved while live. No collection occurs between
+  resolution and publication or installation of a temporary root for an
+  allocating Option or interface box. The immutable empty and one-byte
+  leaves have a closed domain, validated UTF-8 and no quota exemption for
+  bounded actors. Host loans, current provider admission, cancellation and
+  sticky reentry errors still constrain real Host calls.
+
+### Why the remaining hot paths differ
+
+These are counts from one full invocation using the final products.
+A dynamic count measures exposure. Causal estimates require paired
+interventions. The [wall samples](performance-baseline.md#where-execution-still-spends-time)
+precede the last counted step change. A separate [timing probe](performance-baseline.md#collection-intervals)
+in the final build measures 0.955 ms over 603 Towers collections and
+0.014 ms over eight List collections. These intervals leave allocation,
+initialization and later dereferences outside the timer. They give
+little support to prioritizing collector throughput for these two cases.
+
+- **Towers.** [Pop and push](../benchmarks/suites/awfy/micro/towers.kgr#L16-L41)
+  can each create a Some containing one edge. There are 9,837,600
+  such constructions, 4,924,800 immediate enums and 19,668,601 direct
+  calls. Of 68,860,203 staging moves, 59,004,001 precede direct calls
+  and 9,837,600 precede enums. [Lua](../benchmarks/upstream/awfy/lua/towers.lua#L42-L61)
+  transfers a disk or nil. An extra wrapper is an implementation choice.
+  Treating an absent value and an uninitialized Buffer slot identically
+  would change behavior. [Tagged-edge trials](compiler-mir-modernization-plan.md#ie11-integrated-tagged-edge-probe)
+  show a local benefit but add checks to unrelated pointer paths.
+- **List.** Of 348,906,011 steps, 272,115,000 are in
+  [is_shorter_than](../benchmarks/suites/awfy/micro/list.kgr#L39-L51).
+  Advancing one cursor typically checks Some, loads the node from
+  its payload, then loads next from that node. The next test depends on
+  both loads. Whole workload totals are 62,634,000 tests, 58,390,500
+  reference payload reads and 57,339,000 reference field reads.
+  [Lua](../benchmarks/upstream/awfy/lua/list.lua#L68-L80) can follow the
+  node directly. Only 93,001 managed allocations and eight collections.
+  Reducing the cost of allocating Some alone does little for this walk.
+- **DeltaBlue.** [Constraint execution](../benchmarks/suites/awfy/macro/deltablue.kgr#L254-L272)
+  accounts for 22,645,405 records. One [vector traversal](../benchmarks/suites/awfy/som/vector.kgr#L116-L123)
+  instantiation accounts for 20,751,037. Its linked loop reads last,
+  checks the index, reads storage, converts the index and invokes the
+  Buffer read and a closure 1,812,211 times each. The callback can
+  mutate aliased state, so length and storage cannot be treated as
+  invariant across it. Across the workload 5,641,899 direct calls,
+  2,929,467 Native calls and 1,992,233 closure calls. The Script strength
+  table and local sort also limit a direct implementation comparison.
+- **Json.** The Script reader and string scanner account for 49,059,400
+  and 27,363,400 records. Across the workload 11,380,707 string loads,
+  10,736,400 equality tests and 7,172,600 Native calls remain. Short
+  results remove allocations but still require validating byte ranges,
+  serving the call and sometimes wrapping the result. A general string
+  interner or views retaining the entire parent would introduce new
+  ownership and quota costs.
+- **Mandelbrot.** [Kagari](../benchmarks/suites/awfy/micro/mandelbrot.kgr#L20-L30)
+  and [Lua](../benchmarks/upstream/awfy/lua/mandelbrot-fn-53.lua#L34-L45)
+  update a value that feeds the next multiply and eventually the next
+  iteration. Kagari completes 99.4% of steps in the ARM leaf. There are
+  no managed allocations on this path. It still performs 74,507,423
+  binary numeric operations, 16,640,095 JumpIfFalse and 8,345,191
+  JumpBack. The [pair experiments](compiler-mir-modernization-plan.md#ie12-transfers-on-the-compact-field-layout)
+  did not justify the extra selection. Neither these counts nor the
+  rounded timing gap identify a unique remaining cause.
+- **Queens.** [Testing a square](../benchmarks/suites/awfy/micro/queens.kgr#L11-L35)
+  stops at the first conflict. It can require three array references,
+  three checked indices and the reads themselves. The full input has
+  12,082,001 direct calls, 37,273,005 staging moves and 14,520,000
+  scalar array reads. The [counted step](compiler-mir-modernization-plan.md#ie13-short-numeric-loops)
+  helps loop control. It leaves all that data movement intact.
+- **Short functions.** Permute's six-instruction swap executes 10,078,000
+  times. The Queens getter uses 66,840,000 steps. Saving a
+  few instructions in a tail is different from eliminating a call.
+  Any shortcut must select the current target, respect depth, handle
+  reentry and expose the precise call stack when a later operation traps.
+  CD still has 26,148,064 direct calls. is_in_voxel, compare_to and
+  compare_numbers together account for 148,488,981 steps. Eliminating
+  ordinal conversion at every arithmetic operation helps, but field,
+  branch and call dependencies remain.
+
+### Decision order for further work
+
+1. **Outgoing locations.** First test direct production into an existing
+   verified, typed outgoing window for **final** pure argument producers.
+   The [local adjacency screen](performance-baseline.md#counter-and-cost-definitions)
+   finds 41.97M immediate matches, 1.21% of total steps. Require proof
+   that no other use, nested call, trap or observer needs the old location.
+   Medium implementation risk. Require independent verifier support,
+   observer and fault tests. Merely packing the sources left the copies.
+2. **Single-edge values.** High potential on Towers, List and Richards,
+   high ownership cost. A new representation needs a uniform way to read
+   a payload from Script, Native and exported data and to trace a nested
+   edge through reload, cancellation and suspension. Require a net win
+   against the compact field layout including unrelated array and float
+   controls. Do not retag every reference for the benefit of a constructor.
+3. **Collection calls.** Measure whether a sealed, bounded storage read
+   can borrow existing coordinates through the current provider without
+   a second preparation. Preserve access and initialization checks.
+   The [independent collection controls](compiler-mir-modernization-plan.md#ie11-aggregate-projections-and-independent-collections)
+   matter here. The AWFY SOM vector is a different program from Std Vec.
+4. **Conversion chains.** The [short loops](compiler-mir-modernization-plan.md#ie13-short-numeric-loops)
+   regress when each step reenters Rust. Compare general sequences on
+   real clients before expanding the leaf. Any new mechanism needs to
+   preserve narrowing behavior, independent shift counts, trap PCs and
+   the existing indexed evaluator. A blanket delay is sensitive to the
+   next operation and can make unrelated work slower.
+5. **Other platforms.** Start with an interpreter-only control on the
+   target machine. Share preparation and tests. Budget a target leaf only
+   if long runs dominate and equivalent Rust experiments miss materially.
+   The Apple measurements give no x86 speed estimate.
+
+**Separate product decisions.** Freezing reloadable calls for inlining,
+giving up precise depth or trap visibility, making Option nullable at
+public boundaries, changing integer overflow or replacing the Script
+collections with Rust would change a contract. None was adopted. The
+experiments do not establish a general speed estimate for those changes.
+Keep the original [compiler scale limits](compiler-mir-modernization-plan.md#integrated-evaluation)
+open independently of interpreter throughput.
