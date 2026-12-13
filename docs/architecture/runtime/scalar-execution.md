@@ -19,6 +19,19 @@ map. An interior word may carry a second origin, never a new execution entry.
 `RemI32Imm` reads its signed divisor from the prepared record and shares checked
 `i32` remainder with the register form.
 
+For verified struct, tuple and enum payload fields the [aggregate linker](../../../crates/kagari-runtime/src/code/aggregate.rs)
+replaces the layout selector with the physical **bank-local element index**
+(low 16 bits) and expected enum variant (high 16 bits, zero for other kinds).
+The index cannot exceed the wire field ordinal. The opcode identifies the
+bank and distinguishes a struct, tuple or variant zero. No heap address or
+object lifetime is cached. For example, a struct's second scalar is at index
+1 even if reference fields precede it. The [inline transfer](../../../crates/kagari-runtime/src/vm/aggregate.rs)
+still checks the live receiver tag and tail bounds. A failed attempt leaves
+state untouched before the [effect path](../../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+reports the precise fault. That path also handles reference writes, tuple
+checks, scalar enum payloads and projected native effects. Constructors and
+enum tag tests still use the selected body's metadata table.
+
 The release [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/fusion.rs)
 uses verified SSA literal definitions before physical slot allocation. Each
 consumer can select an immediate even across blocks or intervening operations.

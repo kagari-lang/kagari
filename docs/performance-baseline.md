@@ -39,6 +39,52 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## Linked field dispatch AWFY Windows 2026-12-13
+
+`2663762ad` vs the linked-field change, same [machine, build, workflow and
+workload](#compiler-modernization-awfy-windows-2026-12-13): i9-12900K, Windows
+11 build 26300, 64 GiB, Rust 1.100.0 MSVC, LLVM 23.1.5, workspace Release,
+default Cargo jobs, `source,jit,stdlib`, no cancellation, interpreter only,
+normal GC, vendored Lua 5.4.9. SHA-256 of rebuilt control and final worker:
+`f773af5b2cb4bc8ad44ed543ca9207625bb9207cf16ce17ee855ef46aa342812` and
+`14bc858ce19f58e8b891fd7837ac54a6dd459db4ea8a352846eafcf8f066756c`.
+
+- **Dev VM change**: CPU 4, same cached KBC checked by SHA-256, sequential
+  workers running all 14 cases, two warmups, five samples, 50 ms batch target.
+  Run ABBA then BAAB (A = control). Per case divide the means of the four
+  process medians per version. Geometric mean time ratio **0.89526** (−10.47%,
+  +11.70% throughput). These are small local samples, not a confidence bound.
+- **Full live score**: `uv run python scripts/bench.py run awfy --full --engines vm,lua`,
+  two rounds of isolated processes, two warmups, three samples. **0.7329× Lua**
+  across 14 valid pairs. Excludes build (12.64 s), 14 cold KBC preparations
+  (four workers, 4.79 s), setup and probes. All 14 KBC hashes matched the
+  previous full run. Lua times also moved; do not divide the two scores to
+  estimate this change's effect.
+
+| Case | Full VM ms | Full Lua ms | Lua / VM | Dev VM change |
+| --- | ---: | ---: | ---: | ---: |
+| Sieve | 643.474 | 553.214 | 0.860 | −12.55% |
+| Mandelbrot | 285.191 | 209.683 | 0.735 | −10.32% |
+| NBody | 665.864 | 459.249 | 0.690 | −18.63% |
+| Queens | 662.700 | 447.076 | 0.675 | −10.96% |
+| Permute | 867.048 | 573.952 | 0.662 | −7.64% |
+| List | 962.452 | 590.625 | 0.614 | −23.94% |
+| Towers | 1615.152 | 699.439 | 0.433 | −3.96% |
+| Bounce | 824.459 | 660.440 | 0.801 | −16.15% |
+| Storage | 1542.869 | 1486.105 | 0.972 | −5.28% |
+| Json | 1889.812 | 652.319 | 0.345 | −4.15% |
+| Richards | 2423.340 | 2519.010 | 1.039 | −9.19% |
+| DeltaBlue | 565.533 | 446.921 | 0.790 | −10.77% |
+| CD | 1620.755 | 1408.031 | 0.869 | −6.34% |
+| Havlak | 2312.607 | 2998.884 | 1.297 | −4.06% |
+
+Separate full-input CPU 4 VM ABBA, same KBC, two warmups, three samples,
+no batching, mean of two process medians: NBody 821.045 → 656.245 ms
+(−20.07%), List 1,267.892 → 933.954 ms (−26.34%), Json 1,948.318 →
+1,855.612 ms (−4.76%). Only these three cases were paired at full size.
+See [field dispatch attribution](compiler-mir-modernization-plan.md#field-dispatch-follow-up)
+for the mechanisms, alternatives and limits.
+
 ## Compiler modernization AWFY Windows 2026-12-13
 
 `a7ab9a22c` plus the CM compiler/interpreter changes. Official inputs, **14/14

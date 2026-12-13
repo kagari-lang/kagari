@@ -1,7 +1,8 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
 **Status: CM00–CM05 implemented; CM06 measured, performance acceptance open.**
-See the [integrated evaluation](#integrated-evaluation) and [14-case results](performance-baseline.md#compiler-modernization-awfy-windows-2026-12-13).
+See the [integrated evaluation](#integrated-evaluation), [field dispatch follow-up](#field-dispatch-follow-up)
+and [latest 14-case results](performance-baseline.md#linked-field-dispatch-awfy-windows-2026-12-13).
 The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation. `CM00` is preparation for the six implementation phases, not a
 separate work queue. Phase IDs here refer to compiler modernization, not the
 historical VM package migration. Keep the [interpreter plan](interpreter-performance-plan.md)
@@ -582,6 +583,66 @@ and linker changes and excludes headers, switch data and other side tables.
   sampled native projections. Structure, formatting and workspace Clippy passed.
   Full workspace tests and exhaustive feature, backend and platform matrices
   remain CI-only. Peak analysis allocation and total linked memory remain unmeasured.
+
+### Field dispatch follow-up
+
+**CM06 follow-up against `2663762ad`.** The [paired measurements](performance-baseline.md#linked-field-dispatch-awfy-windows-2026-12-13)
+show −10.47% time across 14 dev cases and −20.07% for full NBody on identical
+KBC. Full live VM/Lua score: **0.7329×**, still below parity. This addresses a
+measured cost, not a unique causal explanation of the previous NBody regression.
+
+`uv run python scripts/bench.py count awfy --only nbody` observed 201,250,773
+instructions: 84,250,231 `NumericBinary`, 73,000,159 field accesses and 9,250,037
+`CallNative`. Unlike the original four controls, [NBody](../benchmarks/suites/awfy/micro/nbody.kgr#L118-L148)
+uses array length and `sqrt` in the loop. Its total time is not a scalar-only
+measurement. With `profile awfy --only nbody` use the profiling build, not
+ordinary Release (98.84% unresolved). The symbolized control had 4,341 RIP
+samples: 922 in `try_field` (21.2%) and 2,446 in `drive_until_boundary` (56.3%).
+`llvm-objdump -d` at the PDB-verified function RVAs showed four dispatch call
+sites to one out-of-line handler, which checked a site index, addressed a
+24-byte record and decoded the field kind before checking the receiver.
+
+Keep [direct field operands](architecture/runtime/scalar-execution.md) and
+inline just the nonallocating field transfer. As with the OpenJDK 17 resolved
+field mechanism above, the opcode already identifies the kind. Unlike HotSpot,
+Kagari knows its split-bank layout when linking a verified body and never
+patches live bytecode. The [wire selectors](../crates/kagari-bytecode/src/word/form.rs#L480-L515)
+fit in 16 bits; no change to KBC or native ABI. The selected body owns its
+packed extension across reload. Wrong variants, bounds and storage faults
+still go through the precise effect path. On the candidate, the sampled
+field arm compares the actual tag against the high half of the operand
+inside dispatch. 3,234/4,482 samples now fall inside the loop **including**
+field work, not 72% dispatch overhead. Release PE `.text` grew 1,568 bytes;
+the profiling loop's stack reservation rose from 568 to 584 bytes.
+
+Exploratory CPU 4 dev ABBA screens used the same settings as the paired run.
+Keep the combined design, not a general policy of inlining more handlers:
+
+- Packing alone with a generic decoder was slower in both orders. Against
+  inlining alone, the combined version reduced NBody/Bounce/List time by
+  4.2/5.0/5.4% respectively in one screen. Changes to unrelated scalar cases
+  indicate layout sensitivity; do not attribute the entire gain to table reads.
+- Also forcing `try_enum_tag` inline cost 3.1% across the eight-case screen
+  (NBody, Bounce, List, Mandelbrot, Sieve, Permute, Towers, Json). Splitting
+  observed/unobserved loops via a const parameter cost 0.06% on all 14 dev
+  cases and added 13,312 executable bytes. Reject both.
+- Routing array length through the scalar Native adapter and reusing the
+  caller's body helped NBody by roughly 2–5%, but the eight-case aggregate
+  slowed in both orders. Retain the original Native protocol. Next isolate
+  call-window staging/retirement on call-heavy workloads, not a `sqrt` or
+  array-specific opcode. No unchecked bank access or templates introduced.
+
+Local tests covered mixed layouts, wrong-tag fault PC and no failed write,
+GC, reload, field mutations, projected roots and selected cancellation paths.
+`check awfy --engines jit --only nbody,list,richards` confirmed actual native
+routes and oracles without scoring. The new width boundary test writes scalar
+field 256 without changing field zero. A generated 257-field **constructor**
+hit `Update { stage: "capture preoptimization evidence", error: LimitExceeded }`
+while lowering, before runtime. Reproduce by constructing all `f0: 0` through
+`f256: 256` in `main` and calling `update` in the [width test](../crates/kagari-runtime/src/vm/tests/aggregates.rs#L145-L172).
+The runtime test instead supplies the same rooted layout. Compiler update
+evidence scaling remains open under CM03-C; no limits were relaxed. Structure,
+format, workspace Clippy and diff checks passed. Exhaustive matrices remain CI-only.
 
 ## 4. Explicit deferrals
 

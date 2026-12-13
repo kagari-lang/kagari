@@ -13,7 +13,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     program::{CompactModule, SlotBank, SlotType},
-    word::{AggregateMember, Operands},
+    word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{
     exec_types::named::correspondence::normalization::{
@@ -62,6 +62,50 @@ pub(crate) enum FieldTag {
     Struct,
     Enum(u16),
     Tuple,
+}
+
+/// Linked field operands are independent of the module's layout numbering.
+#[inline]
+pub(crate) fn field_operand(instruction: &PreparedInstruction) -> (u16, usize) {
+    let bits = instruction.extension().bits();
+    ((bits >> 16) as u16, bits as u16 as usize)
+}
+
+impl AggregateSite {
+    pub(super) fn prepare(self, sites: &mut Vec<Self>) -> CompactOp {
+        if let Self::Field { tag, offset, .. } = self {
+            // Bank-local offsets cannot exceed the verified u16 field ordinal.
+            // The opcode already distinguishes the bank and nominal/tuple kind.
+            let offset = u16::try_from(offset).expect("verified field position");
+            let expected = match tag {
+                FieldTag::Enum(variant) => variant,
+                FieldTag::Struct | FieldTag::Tuple => 0,
+            };
+            return CompactOp(u32::from(offset) | (u32::from(expected) << 16));
+        }
+        let index = u32::try_from(sites.len()).expect("aggregate sites bounded by word count");
+        sites.push(self);
+        CompactOp(index)
+    }
+
+    /// Recover the full checked operation for fault reporting and native effects.
+    pub(crate) fn field(instruction: &PreparedInstruction) -> Self {
+        let (expected, offset) = field_operand(instruction);
+        let (tag, bank) = match instruction.opcode {
+            Opcode::GetStructFieldScalar | Opcode::SetStructFieldScalar => {
+                (FieldTag::Struct, SlotBank::Scalar)
+            }
+            Opcode::GetStructFieldRef | Opcode::SetStructFieldRef => {
+                (FieldTag::Struct, SlotBank::Ref)
+            }
+            Opcode::GetTupleFieldScalar => (FieldTag::Tuple, SlotBank::Scalar),
+            Opcode::GetTupleFieldRef => (FieldTag::Tuple, SlotBank::Ref),
+            Opcode::GetEnumPayloadScalar => (FieldTag::Enum(expected), SlotBank::Scalar),
+            Opcode::GetEnumPayloadRef => (FieldTag::Enum(expected), SlotBank::Ref),
+            _ => unreachable!("verified field operation"),
+        };
+        AggregateSite::Field { tag, bank, offset }
+    }
 }
 
 /// The exact tags and inline tail bank of a checked Core Option application.

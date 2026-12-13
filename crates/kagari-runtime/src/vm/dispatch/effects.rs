@@ -253,7 +253,10 @@ impl Execution<'_> {
             | Opcode::GetEnumPayloadRef
             | Opcode::EnumTag
             | Opcode::TestEnumVariant => {
-                let site = body.aggregate_site(ext.bits());
+                let site = match op {
+                    Opcode::EnumTag | Opcode::TestEnumVariant => body.aggregate_site(ext.bits()),
+                    _ => AggregateSite::field(instruction),
+                };
                 self.read_aggregate(
                     [frame.ref_base as usize, frame.scalar_base as usize],
                     instruction.a(),
@@ -262,7 +265,7 @@ impl Execution<'_> {
                 )?;
             }
             Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {
-                let site = body.aggregate_site(ext.bits());
+                let site = AggregateSite::field(instruction);
                 self.write_struct_field(
                     [frame.ref_base as usize, frame.scalar_base as usize],
                     instruction.a(),

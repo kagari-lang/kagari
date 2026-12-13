@@ -9,8 +9,8 @@ use crate::code::{LinkError, aggregate::AggregateSite};
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
     FunctionRef, GcHeap, Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty,
-    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as, compile_draft,
-    compile_with_level, emit, parameter, verify, wire_draft,
+    TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as,
+    compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
 };
 use kagari_mir::passes::OptLevel;
 use kagari_types::ty::TyKind;
@@ -140,6 +140,35 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
     assert!(collected_with_staging);
     assert!(checked_empty);
     assert!(consumed.is_none());
+}
+
+#[test]
+fn wide_field_update_does_not_alias_the_first_scalar() {
+    let cancel = CancellationToken::default();
+    let fields: String = (0..=256).map(|i| format!("var f{i}: i32,")).collect();
+    let product = compile(&format!(
+        "pub struct Wide {{ {fields} }}
+         pub fn update(w: Wide) -> i32 {{ w.f256 += 1; w.f0 * 1000 + w.f256 }}"
+    ));
+    let update = wire_body(&product, "update");
+    let ty = product.function(update).unwrap().signature.params[0].clone();
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image, Limits::default());
+    let mut values = [0; 257];
+    values[256] = 256;
+    // SAFETY: Wide has only i32 fields, and no collection precedes rooting.
+    let root = unsafe {
+        let slot = vm
+            .heap
+            .alloc_struct(vm.active.epoch(), &[], &values)
+            .unwrap();
+        vm.heap.root(slot).unwrap()
+    };
+    let wide = TypedRoot { ty, root };
+    assert!(matches!(
+        vm.run(update, &[Argument::Ref(&wide)], &cancel).unwrap(),
+        Value::Scalar(257)
+    ));
 }
 
 #[test]

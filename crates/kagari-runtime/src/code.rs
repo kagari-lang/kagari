@@ -1151,10 +1151,7 @@ impl PreparedFunc {
                         _ => link.linked.aggregates.site(operands),
                     };
                     if let Some(site) = site {
-                        let index = u32::try_from(aggregate_sites.len())
-                            .expect("verified product bounds aggregate sites by its word count");
-                        *last = CompactOp(index);
-                        aggregate_sites.push(site);
+                        *last = site.prepare(&mut aggregate_sites);
                     }
                 }
             }
@@ -1212,7 +1209,7 @@ impl PreparedFunc {
         })
     }
 
-    /// Metadata for a linked aggregate construction, read, or write.
+    /// Metadata for non-field aggregate operations.
     pub(super) fn aggregate_site(&self, index: u32) -> AggregateSite {
         self.aggregate_sites[index as usize]
     }

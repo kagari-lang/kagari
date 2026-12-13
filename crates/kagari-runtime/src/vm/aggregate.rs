@@ -14,7 +14,7 @@ use thiserror::Error;
 use crate::{
     code::{
         PreparedFunc,
-        aggregate::{AggregateSite, FieldTag},
+        aggregate::{AggregateSite, FieldTag, field_operand},
         reflection::{FieldSelection, ReflectedStruct},
     },
     heap::{GcError, GcHeap, GcSlot},
@@ -313,25 +313,15 @@ impl Execution<'_> {
 
     /// Non-allocating field transfers only. A failed tag or bounds check
     /// leaves both banks untouched for precise faults in effect dispatch.
-    #[inline(never)]
+    /// Inline so each dispatch arm can specialize the transfer by opcode.
+    #[inline(always)]
     pub(super) fn try_field(
         &mut self,
-        body: &PreparedFunc,
         instruction: &PreparedInstruction,
         ref_base: usize,
         scalar_base: usize,
     ) -> bool {
-        let AggregateSite::Field { tag, offset, .. } =
-            body.aggregate_site(instruction.extension().bits())
-        else {
-            unreachable!("linked field");
-        };
-        // The leaf route handles neither tuples nor diagnostic construction.
-        let expected = match tag {
-            FieldTag::Struct => 0,
-            FieldTag::Enum(variant) => variant,
-            FieldTag::Tuple => return false,
-        };
+        let (expected, offset) = field_operand(instruction);
         let parent = self.scratch.refs[ref_base + instruction.a() as usize];
         // SAFETY: verification fixes the receiver, field bank and operand
         // type. The caller's rooted slot remains live through this transfer.

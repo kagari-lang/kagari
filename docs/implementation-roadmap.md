@@ -1278,7 +1278,8 @@ is claimed.
 
 The active [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
 owns CM00–CM06. CM00–CM05 are implemented; [CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
-leaves Lua parity, the NBody regression and cost attribution open. HotSpot
+and the [field dispatch follow-up](compiler-mir-modernization-plan.md#field-dispatch-follow-up)
+leave Lua parity, call-window costs and compiler scaling open. HotSpot
 techniques beyond this portable interpreter are separate post-CM06 research.
 The earlier IP measurements below are historical controls, not CM acceptance.
 
