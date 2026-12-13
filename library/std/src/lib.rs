@@ -33,6 +33,7 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "cmp"),
             module!("std", "collections"),
             module!("std", "collections", "comparison"),
+            module!("std", "collections", "formatting"),
             module!("std", "collections", "hash"),
             module!("std", "collections", "hash", "map"),
             module!("std", "collections", "hash", "set"),

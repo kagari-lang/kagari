@@ -638,7 +638,8 @@ impl Lowering<'_, '_> {
         )?;
         let opcode = match callee.instance.generated.as_deref() {
             Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
-                protocol: Protocol::Hash | Protocol::PartialEq,
+                protocol: Protocol::Hash | Protocol::PartialEq | Protocol::Debug,
+                interface: None,
                 ..
             })) => Opcode::CallHelper,
             _ => Opcode::CallDirect,

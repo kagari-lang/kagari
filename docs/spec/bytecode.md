@@ -561,6 +561,13 @@ Calls distinguish:
 
 The `CallTarget` model records this distinction.
 
+In compact bytecode, `CallHelper` targets an exact module-local `PartialEq`,
+`Hash` or `Debug` protocol helper under the caller's code lease, not a named
+script body. Intrinsic `Hash` and `Debug` interface tables require the matching
+wrapper identity, receiver and result (`i64` and `String`, respectively).
+For example, boxing `List<i8>` as `Debug` also requires evidence for `i8: Debug`;
+the bridge does not grant that capability on its own.
+
 Host calls and runtime helpers remain explicit because they can:
 
 - trap

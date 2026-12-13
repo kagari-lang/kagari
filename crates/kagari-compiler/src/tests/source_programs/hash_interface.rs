@@ -84,7 +84,7 @@ fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
     assert!(matches!(
         VerifiedCompactProgram::new(wrong_role, &cancel),
         Err(VerifyError::InvalidProduct(
-            "compact Hash bridge target identity or role"
+            "compact intrinsic bridge target identity or role"
         ))
     ));
     let mut wrong_signature = program.clone();

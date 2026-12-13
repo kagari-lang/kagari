@@ -41,7 +41,7 @@ fn main() -> i32 {
     }
     val al: List<i32> = a;
     val bl: List<i32> = b;
-    if al.debug() != "<interface>" {
+    if al.debug() != "[1, 2]" {
         return 11;
     }
     if !(list_content_equal(as_list(a), as_list(b)) && list_content_equal(al, bl)) {
@@ -54,7 +54,8 @@ fn main() -> i32 {
     val t = HashSet::from([2, 1]);
     val sl: Set<i32> = s;
     val tl: Set<i32> = t;
-    if sl.debug() != "<interface>" {
+    val members = sl.debug();
+    if members != "Set(1, 2)" && members != "Set(2, 1)" {
         return 12;
     }
     if !(s == t && same(s, t) && s.hash() == t.hash() && set_content_equal(sl, tl)) {
@@ -71,7 +72,8 @@ fn main() -> i32 {
     n.insert(1, 10);
     val ml: Map<i32, i32> = m;
     val nl: Map<i32, i32> = n;
-    if ml.debug() != "<interface>" {
+    val entries = ml.debug();
+    if entries != "Map(1: 10, 2: 20)" && entries != "Map(2: 20, 1: 10)" {
         return 13;
     }
     if !(m == n && same(m, n) && m.hash() == n.hash() && map_content_equal(ml, nl)) {

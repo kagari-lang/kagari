@@ -271,14 +271,15 @@ fn preview_list() {
     val scratch = [0; 150000];
     val indirect = dynamic.debug();
     val reboxed = boxed.debug();
-    if list.index(0u64) == 40i8 && scratch[149999] == 0 && calls[0] == 1 {
+    val first: Debug = list.index(0u64);
+    if first.debug() == "40" && list.index(0u64) == 40i8 && scratch[149999] == 0 && calls[0] == 1 {
         val unboxed = concrete.debug();
         if list.index(0u64) == 41i8 {
             println("{direct}/{indirect}/{reboxed}/{unboxed}");
         }
     }
 }
-// Admit all six exact Native applications even where this fixture has no mutable storage.
+// Compile all six Script formatting implementations, including mutable views.
 pub fn preview_collections(
     list: List<i8>,
     mutable_list: MutableList<i8>,

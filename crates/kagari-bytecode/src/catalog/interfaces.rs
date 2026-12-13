@@ -130,12 +130,16 @@ fn template<'a>(
         ))
 }
 
-pub(super) fn hash_bridge(table: &InterfaceTable) -> bool {
+pub(super) fn intrinsic_bridge(table: &InterfaceTable) -> bool {
     let InterfaceTableKey::Intrinsic(key) = &table.key else {
         return false;
     };
-    key.interface.declaration == Protocol::Hash.definition()
-        && key.interface.arguments.is_empty()
+    let (name, result) = match Protocol::from_definition(&key.interface.declaration) {
+        Some(Protocol::Hash) => ("hash", BuiltinType::I64),
+        Some(Protocol::Debug) => ("debug", BuiltinType::String),
+        _ => return false,
+    };
+    key.interface.arguments.is_empty()
         && key.interface.associated_types.is_empty()
         && key.receiver == table.for_type
         && table.trait_type == Ty::interface(key.interface.clone())
@@ -148,12 +152,12 @@ pub(super) fn hash_bridge(table: &InterfaceTable) -> bool {
         && !key.receiver.is_never()
         && matches!(table.methods.as_slice(), [method]
             if method.implementation == CallableImplementation::Script
-                && method.signature.name == "hash"
+                && method.signature.name == name
                 && method.signature.generic_params.is_empty()
                 && method.signature.bounds.is_empty()
                 && method.signature.params.len() == 1
                 && method.signature.params[0].ty == key.receiver
-                && method.signature.return_type == Ty::builtin(BuiltinType::I64))
+                && method.signature.return_type == Ty::builtin(result))
 }
 
 pub(crate) fn applied_abi(
@@ -528,7 +532,7 @@ pub(super) fn verify_tables(
             check(cancel)?;
             if app.key.is_bridge() {
                 let invalid =
-                    VerifyError::InvalidProduct("compact Hash bridge target identity or role");
+                    VerifyError::InvalidProduct("compact intrinsic bridge target identity or role");
                 let member = interface
                     .declaration
                     .child(DefinitionKind::Method, &method.signature.name, 0)
@@ -542,8 +546,8 @@ pub(super) fn verify_tables(
                     body.identity == expected
                         && !body.is_async
                         && body.signature.params == [abi.receiver.clone()]
-                        && body.signature.result == Ty::builtin(BuiltinType::I64),
-                    "compact Hash bridge target identity or role",
+                        && body.signature.result == template.methods[slot].signature.return_type,
+                    "compact intrinsic bridge target identity or role",
                 )?;
                 continue;
             }

@@ -359,6 +359,8 @@ policies in the closest common parent: [sequence](../../library/std/std/collecti
 owns growth, formatting and list extensions; [hash](../../library/std/std/collections/hash.kgr)
 owns the private table. [Content comparison](../../library/std/std/collections/comparison.kgr)
 works across implementations through the public interfaces.
+[Interface formatting](../../library/std/std/collections/formatting.kgr) uses
+public cursors, while concrete formatters read their own storage directly.
 
 The containers are shared Script structs with private fields. Inherent, generic
 and interface calls use ordinary checked methods. Runtime has no Vec, deque,

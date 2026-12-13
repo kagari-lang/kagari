@@ -1,0 +1,80 @@
+//! Format collection views through their public cursors, not the hidden receiver's Debug.
+
+use super::{List, Map, MutableList, MutableMap, MutableSet, Set};
+
+use alloc::string::{String, StringBuilder};
+
+use core::fmt::Debug;
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::Some;
+
+impl<T: Debug> Debug for List<T> {
+    fn debug(self) -> String {
+        debug_items(self.iter(), "[", "]")
+    }
+}
+
+impl<T: Debug> Debug for MutableList<T> {
+    fn debug(self) -> String {
+        debug_items(self.iter(), "[", "]")
+    }
+}
+
+impl<T: Debug> Debug for Set<T> {
+    fn debug(self) -> String {
+        debug_items(self.iter(), "Set(", ")")
+    }
+}
+
+impl<T: Debug> Debug for MutableSet<T> {
+    fn debug(self) -> String {
+        debug_items(self.iter(), "Set(", ")")
+    }
+}
+
+impl<K: Debug, V: Debug> Debug for Map<K, V> {
+    fn debug(self) -> String {
+        debug_map(self.iter())
+    }
+}
+
+impl<K: Debug, V: Debug> Debug for MutableMap<K, V> {
+    fn debug(self) -> String {
+        debug_map(self.iter())
+    }
+}
+
+fn debug_items<T: Debug>(cursor: Iterator<Item = T>, open: String, close: String) -> String {
+    val output = StringBuilder::new();
+    output.push_str(open);
+    var first = true;
+    while val Some(item) = cursor.next() {
+        if !first {
+            output.push_str(", ");
+        }
+        first = false;
+        output.push_str(item.debug());
+    }
+    output.push_str(close);
+    output.to_string()
+}
+
+fn debug_map<K: Debug, V: Debug>(cursor: Iterator<Item = (K, V)>) -> String {
+    val output = StringBuilder::new();
+    output.push_str("Map(");
+    var first = true;
+    while val Some(entry) = cursor.next() {
+        if !first {
+            output.push_str(", ");
+        }
+        first = false;
+        val (key, value) = entry;
+        output.push_str(key.debug());
+        output.push_str(": ");
+        output.push_str(value.debug());
+    }
+    output.push_str(")");
+    output.to_string()
+}

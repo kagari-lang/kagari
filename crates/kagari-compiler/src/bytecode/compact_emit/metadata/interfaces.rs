@@ -331,8 +331,13 @@ impl Links<'_> {
                         generated: None,
                     },
                     InterfaceTableKey::Intrinsic(key) => {
-                        if key.interface.declaration != Protocol::Hash.definition() {
-                            return Err(unsupported());
+                        if !matches!(
+                            Protocol::from_definition(&key.interface.declaration),
+                            Some(Protocol::Hash | Protocol::Debug)
+                        ) {
+                            return Err(EmitError::UnsupportedMetadata(
+                                "unsupported compact intrinsic interface bridge",
+                            ));
                         }
                         let member = key
                             .interface

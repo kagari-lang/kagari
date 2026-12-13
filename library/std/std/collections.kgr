@@ -8,6 +8,8 @@
 
 mod comparison;
 
+mod formatting;
+
 mod hash;
 
 mod sequence;
@@ -18,11 +20,7 @@ pub use self::hash::{HashMap, HashMapIter, HashSet, HashSetIter};
 
 pub use self::sequence::{DequeIter, ListExt, MutableListExt, Vec, VecDeque, VecIter};
 
-use alloc::string::String;
-
 use core::cmp::Ordering;
-
-use core::fmt::Debug;
 
 use core::iter::Iterable;
 
@@ -327,42 +325,6 @@ pub trait MutableSet<T>: Set<T> {
     /// fn add(values: std::collections::MutableSet<i32>) { values.insert(1); }
     /// ```
     fn clear(self);
-}
-
-impl<T> Debug for List<T> {
-    fn debug(self) -> String {
-        "<interface>"
-    }
-}
-
-impl<T> Debug for MutableList<T> {
-    fn debug(self) -> String {
-        "<interface>"
-    }
-}
-
-impl<T> Debug for Set<T> {
-    fn debug(self) -> String {
-        "<interface>"
-    }
-}
-
-impl<T> Debug for MutableSet<T> {
-    fn debug(self) -> String {
-        "<interface>"
-    }
-}
-
-impl<K, V> Debug for Map<K, V> {
-    fn debug(self) -> String {
-        "<interface>"
-    }
-}
-
-impl<K, V> Debug for MutableMap<K, V> {
-    fn debug(self) -> String {
-        "<interface>"
-    }
 }
 
 native fn inconsistent_collection_length() -> !;

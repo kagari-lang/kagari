@@ -142,7 +142,7 @@ pub(super) fn helper<'a>(
         .ok_or(VerifyError::InvalidProduct("compact helper target index"))?;
     require(
         !body.is_async && protocol_helper(&body.identity, &graph.program.modules[owner].identity),
-        "compact helper must be an exact local Hash or equality body",
+        "compact helper must be an exact local protocol body",
     )?;
     Ok(body)
 }
@@ -152,7 +152,7 @@ pub(super) fn protocol_helper(identity: &ConcreteFunctionIdentity, owner: &Modul
         && matches!(
             identity.generated.as_deref(),
             Some(GeneratedEntry::ProtocolHelper(ProtocolHelper::Closed {
-                protocol: Protocol::Hash | Protocol::PartialEq,
+                protocol: Protocol::Hash | Protocol::PartialEq | Protocol::Debug,
                 interface: None,
                 ..
             }))

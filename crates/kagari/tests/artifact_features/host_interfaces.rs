@@ -188,7 +188,7 @@ fn invalid_host_associated_schemas_and_dispatch_targets_are_rejected() {
     }
     require_invalid(
         changed,
-        "intrinsic interface implementation unsupported in Slice 1",
+        "invalid or unsupported compact intrinsic interface bridge",
         &cancel,
     );
 

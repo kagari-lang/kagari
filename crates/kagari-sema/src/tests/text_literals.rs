@@ -107,10 +107,16 @@ fn interpolation_checks_name_resolution_and_each_format_protocol() {
         "{:?}",
         analysis.diagnostics()
     );
-    for (hole, protocol) in [("{value}", "Display"), ("{value:?}", "Debug")] {
+    for (ty, hole, protocol) in [
+        ("T", "{value}", "Display"),
+        ("T", "{value:?}", "Debug"),
+        ("std::collections::List<T>", "{value:?}", "Debug"),
+        ("std::collections::Map<T, i32>", "{value:?}", "Debug"),
+        ("std::collections::MutableMap<i32, T>", "{value:?}", "Debug"),
+    ] {
         let source = SourceFile::new(
             "protocol.kgr",
-            format!("fn render<T>(value: T) -> String {{ \"{hole}\" }}"),
+            format!("fn render<T>(value: {ty}) -> String {{ \"{hole}\" }}"),
         );
         let analysis = analyze_with_standard(&source).unwrap();
         assert!(analysis.diagnostics().iter().any(|d| matches!(&d.kind, DiagnosticKind::InvalidCallTarget { type_name } if type_name.contains(&format!("interpolation requires {protocol}")))), "{:?}", analysis.diagnostics());

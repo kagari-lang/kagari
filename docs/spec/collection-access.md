@@ -130,10 +130,17 @@ interface type still merge. Non-interface readonly adaptation remains separate.
 Underlying object identity survives interface wrapping and upcasting, but
 `===`/`!==` require statically known concrete object operands. Interface operands
 are rejected, as described in [value semantics](value-semantics.md#operators-and-defaults).
-Boxing grants no comparison capability. The six collection interfaces implement
-`Debug` with the constant `"<interface>"` and provide no `PartialEq`, `Eq`, `Hash`
-or hidden receiver comparison forwarding.
-Use the explicit content helpers below for cross-implementation comparison.
+Boxing grants no comparison capability. The six collection interfaces provide
+no `PartialEq`, `Eq`, `Hash` or hidden receiver comparison forwarding. Use the
+explicit content helpers below for cross-implementation comparison.
+
+Readonly and mutable views implement [Debug](../../library/std/std/collections/formatting.kgr)
+when their elements implement `Debug` (both `K` and `V` for maps). Formatting
+uses the public iterator, not the underlying receiver's `debug()` method.
+For example, views can render as `[1, 2]`, `Set(1, 2)` or `Map(1: 10, 2: 20)`.
+Iteration order is not sorted. Each map entry supplies both fields before the
+key is formatted, then the value. Callback effects, iterator invalidation and
+traps are observable as in ordinary traversal.
 
 Generic calls select a checked implementation; dynamic calls use ordinary
 interface tables. Std implements both routes in Script. Creating a view can allocate

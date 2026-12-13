@@ -76,8 +76,8 @@ pub(super) fn proofs<'a>(
                 }
                 PublicItem::InterfaceTable(table) => {
                     require(
-                        !table.key.is_bridge() || interfaces::hash_bridge(table),
-                        "intrinsic interface implementation unsupported in Slice 1",
+                        !table.key.is_bridge() || interfaces::intrinsic_bridge(table),
+                        "invalid or unsupported compact intrinsic interface bridge",
                     )?;
                     implementations.push(Implementation::Interface(table));
                 }
@@ -461,10 +461,11 @@ pub(super) fn verify_module(
             let member = declaration
                 .child(
                     DefinitionKind::Method,
-                    if *protocol == Protocol::Hash {
-                        "hash"
-                    } else {
-                        "eq"
+                    match protocol {
+                        Protocol::Hash => "hash",
+                        Protocol::PartialEq => "eq",
+                        Protocol::Debug => "debug",
+                        _ => unreachable!("checked local protocol helper"),
                     },
                     0,
                 )

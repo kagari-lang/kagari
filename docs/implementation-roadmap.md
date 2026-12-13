@@ -1097,7 +1097,14 @@ keep public imports under `std::collections`. Private sequence and hash modules
 now own the concrete definitions. Rebuild images and dependent artifacts after
 the split: a re-export preserves source spelling, not the old type identity.
 Local checks covered public imports, canonical method and interface targets,
-image regeneration and a source-free Std consumer.
+image regeneration and a source-free Std consumer. [Interface formatting](spec/collection-access.md#conversion-and-dispatch)
+now requires `Debug` on the elements (both keys and values for maps). Generic
+callers that format views must supply those bounds. Reboxing `List<i8>` as
+`Debug` requires a scalar `Debug` bridge as well as the view implementation.
+Compact emission and verification now support that bridge through the
+[checked helper path](spec/bytecode.md#calls-and-helpers).
+Local regressions cover missing bounds, callback edits, cursor invalidation
+and reboxing through an offline Std image.
 
 Local coverage sampled open declaration rejection and closed installation,
 source-free Core, independent Std and JIT consumers, the [external History](../crates/kagari-runtime/tests/compact_facade/history.rs)

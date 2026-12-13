@@ -216,10 +216,7 @@ fn offline_core_to_std_candidate() {
             ("list interface".into(), "\n"),
             ("set content equality".into(), "\n"),
             ("map content equality".into(), "\n"),
-            (
-                "<interface>/<interface>/<interface>/concrete list".into(),
-                "\n"
-            ),
+            ("[40, 2]/[40, 2]/[40, 2]/concrete list".into(), "\n"),
         ]
     );
 }

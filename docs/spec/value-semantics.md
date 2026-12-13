@@ -236,7 +236,8 @@ PartialEq and remains stable through mutation and GC relocation.
 | Unit / bool / char / integers / String | Value | Value | Builtin |
 | Float | IEEE comparison, PartialEq only | None | Builtin |
 
-The six collection interfaces provide bounded Debug, without PartialEq/Eq/Hash.
+The six collection interfaces provide [conditional Debug](collection-access.md#conversion-and-dispatch),
+without PartialEq/Eq/Hash.
 Concrete collection bounds and cross-implementation helpers are specified in
 [collection content protocols](collection-access.md#content-protocols-and-helpers).
 Other interfaces, Host handles and function values gain no automatic equality

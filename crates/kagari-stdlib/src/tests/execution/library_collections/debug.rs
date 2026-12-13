@@ -23,23 +23,27 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
     let result = actor.call(nested, (), &cancel).unwrap();
     assert_eq!(actor.string(&result).unwrap(), "[[\"中\\n\"], []]");
 
-    let map = program.bind::<(i32,), StringRoot>("map").unwrap();
-    let vec = program.bind::<(i32,), StringRoot>("vec").unwrap();
+    let map = program.bind::<(i32, bool), StringRoot>("map").unwrap();
+    let vec = program.bind::<(i32, bool), StringRoot>("vec").unwrap();
     let effects = program
         .bind::<(), DtoRoot<(Trace, i32, u64, u64)>>("effects")
         .unwrap();
 
-    for (entry, is_map, mode) in [
-        (map, true, 1),
-        (map, true, 2),
-        (vec, false, 1),
-        (vec, false, 2),
+    for (entry, is_map, mode, view) in [
+        (map, true, 1, false),
+        (map, true, 2, false),
+        (vec, false, 1, false),
+        (vec, false, 2, false),
+        // The interface cursor captures a pair before key formatting and
+        // checks for invalidation even after formatting the last list item.
+        (map, true, 1, true),
+        (vec, false, 2, true),
     ] {
         let mut actor = program.runtime(Limits {
             max_heap_bytes: 8192,
             ..Limits::default()
         });
-        let result = actor.call(entry, (mode,), &cancel);
+        let result = actor.call(entry, (mode, view), &cancel);
         let snapshot = actor.call(effects, (), &cancel).unwrap();
         let (trace, work, rows, items) = actor
             .decode_dto(&snapshot, Default::default(), &cancel)
@@ -55,8 +59,9 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
                 keys.sort_unstable();
                 assert_eq!(keys, [1, 2, 3]);
                 assert_eq!((cv, rows), (c + 6, 3));
+                let name = if view { "Map" } else { "HashMap" };
                 Some(format!(
-                    "HashMap(key:{a}: value:{av}, key:{b}: value:{bv}, key:{c}: value:{cv})"
+                    "{name}(key:{a}: value:{av}, key:{b}: value:{bv}, key:{c}: value:{cv})"
                 ))
             } else {
                 assert_eq!((c, cv, rows), (0, 0, 0));
