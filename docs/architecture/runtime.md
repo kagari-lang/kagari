@@ -331,6 +331,15 @@ On success the heap takes ownership and charges its actual size. The caller
 publishes the slot before another safepoint. For `get_slice`, a scoped root
 protects the new string across the allocating `Some` wrapper.
 
+For `"aé".slice(0, 1)` the result is an immutable one-byte String. When
+the actor has no heap quota, [text copying](../../crates/kagari-runtime/src/native/bundled/string/text.rs)
+can select a [static leaf](../../crates/kagari-runtime/src/heap/storage.rs)
+from the validated UTF-8 range. There is one per valid single byte plus
+a distinct empty leaf. Each has the ordinary String header, remains
+read-only through marking and outlives every image. Cancellation is still
+checked before return. Actors with a finite quota use ordinary admission
+and copying even for these ranges.
+
 String `cmp` and `partial_cmp` return the comparison outcome to the VM.
 The [aggregate linker](../../crates/kagari-runtime/src/code/aggregate.rs)
 resolves the three named, fieldless Core Ordering variants and any outer

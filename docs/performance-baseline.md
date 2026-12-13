@@ -398,6 +398,28 @@ The main indirect branch at 42fc is in a favorable position in this build.
 Future changes can move it. The instruction counts and eliminated ownership
 transitions are more portable evidence than the exact elapsed changes.
 
+## IE11 immutable UTF-8 leaves on M1 Max
+
+[IE06 environment and method](#ie06-arm64-interpreter-baseline-2026-12-14),
+same KBC from `48f874452` in both workers. Full Json ABBA, 100 iterations,
+two warmups and three samples per process. Control SHA-256
+`5672e5a87ff888f0048f9f4f614158d381eabb6d2c9066358dcfb82947d36557`,
+893.43 / 896.83 ms. Static leaves
+`7aaa422b63069bc85677887e8511590e6f318a7edc6cd6c2ccc15f469509c899`,
+812.71 / 803.44 ms, **−9.73%**. Release rebuild 9.04 s incremental,
+25,588,048 → 25,588,176 file bytes. Both loops 15,584 B with first
+indirect branch at 0x10060403c and 0x10060407c respectively.
+
+Separate diagnostic workers on that product. Count the two string paths
+at materialization, charges at publication, and visits inside the marker.
+143,175,034 dispatches on both. 2,607,300 static results leave 240,800
+owned blocks. Object publications 4,662,602 → 2,055,302, charged bytes
+80,823,892 → 49,536,292, collections 156 → 101, gray pops 1,700,953 →
+1,057,740 and edge slots 3,648,956 → 2,268,783. The 31,287,600 B
+difference equals 12 charged bytes per avoided block. No new execution
+records, per-actor cache or product preparation. Static storage for the
+129 leaves is 1,548 B on this host. File growth includes linker padding.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

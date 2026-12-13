@@ -34,7 +34,7 @@ use crate::{
     heap::{
         GcError, GcSlot,
         roots::Root,
-        storage::{StringBuilder, native::NativePayload},
+        storage::{NativeString, ShortLiteral, StringBuilder, native::NativePayload},
     },
     native::{
         binding::{
@@ -708,7 +708,10 @@ impl Execution<'_> {
         match value {
             NativeValue::Ref(root) => Ok(self.heap.root_slot(&root)?),
             NativeValue::String(text) => self.native_string(&text),
-            NativeValue::BuiltString(builder) => Ok(self.heap.finish_string(builder)?),
+            NativeValue::FlatString(NativeString::Built(builder)) => {
+                Ok(self.heap.finish_string(builder)?)
+            }
+            NativeValue::FlatString(NativeString::Static(text)) => Ok(text.slot()),
             NativeValue::Scalar(_) => unreachable!("link proved the reference bank"),
         }
     }
@@ -831,6 +834,14 @@ impl Execution<'_> {
 }
 
 impl NativeCtx<'_, '_> {
+    /// Keep exact allocation admission for actors with a finite heap budget.
+    pub(crate) fn shared_string(&self, text: &str) -> Option<NativeString> {
+        if self.execution.limits.max_heap_bytes != usize::MAX {
+            return None;
+        }
+        ShortLiteral::lookup(text).map(NativeString::Static)
+    }
+
     /// Fill exactly `len` UTF-8 bytes in the final, unpublished allocation.
     /// The shared context permits fresh input loans but neither collection nor
     /// reentry. The sealed adapter transfers the owned block through outgoing
@@ -840,10 +851,10 @@ impl NativeCtx<'_, '_> {
         &mut self,
         len: usize,
         fill: impl FnOnce(&Self, &mut StringBuilder) -> Result<(), NativeFault>,
-    ) -> Result<StringBuilder, NativeFault> {
+    ) -> Result<NativeString, NativeFault> {
         let mut builder = self.execution.admit_native_string(len)?;
         fill(self, &mut builder)?;
         self.check_cancel()?;
-        Ok(builder)
+        Ok(NativeString::Built(builder))
     }
 }

@@ -3,12 +3,12 @@
 use std::ops::Range;
 
 use crate::{
-    heap::storage::StringBuilder,
+    heap::storage::NativeString,
     native::binding::{NativeFault, NativeRef},
     vm::{Fault, native::NativeCtx},
 };
 
-pub(super) type Output = StringBuilder;
+pub(super) type Output = NativeString;
 
 pub(super) fn get_slice(source: &str, start: u64, end: u64) -> Option<Range<usize>> {
     let range = usize::try_from(start).ok()?..usize::try_from(end).ok()?;
@@ -24,6 +24,12 @@ pub(super) fn copy<'call>(
     source: &NativeRef<'call, str>,
     range: Range<usize>,
 ) -> Result<Output, NativeFault> {
+    if range.len() <= 1
+        && let Some(leaf) = cx.shared_string(&cx.string(source)?[range.clone()])
+    {
+        cx.check_cancel()?;
+        return Ok(leaf);
+    }
     cx.build_string(range.len(), |cx, output| {
         output.push(&cx.string(source)?[range]);
         Ok(())

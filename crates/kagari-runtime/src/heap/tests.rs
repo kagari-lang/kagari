@@ -29,6 +29,7 @@ use crate::{
 use super::{
     GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool,
     callables::{Callable, CallerSlot},
+    storage::ShortLiteral,
     strings::StringLiteralPool,
 };
 
@@ -510,17 +511,24 @@ fn host_proxy_preserves_the_exact_capability_as_a_traced_leaf() {
 fn leased_literals_are_marked_without_joining_the_heap() {
     let mut literals = StringLiteralPool::default();
     let literal = literals.intern("κ").unwrap();
-    let slot = literal.slot();
     let mut heap = GcHeap::new();
-    // SAFETY: the literal stays leased, and `collect_with_weak` queries it
-    // before sweep. The scalar setter must reject this shared leaf.
-    unsafe {
-        heap.collect_with_weak(&[slot], |marked| assert!(marked.is_marked(slot)))
-            .unwrap();
-        assert_eq!(heap.set_scalar(slot, 0, 42), Err(GcError::InvalidSlot));
-        assert_eq!(heap.string(slot), Ok("κ"));
-        assert_eq!(heap.refs(slot), Ok(&[][..]));
-        assert_eq!(heap.host_handle(slot), None);
+    assert!(ShortLiteral::lookup("κ").is_none());
+    for (text, slot) in [
+        ("κ", literal.slot()),
+        ("", ShortLiteral::lookup("").unwrap().slot()),
+        ("\0", ShortLiteral::lookup("\0").unwrap().slot()),
+        ("\x7f", ShortLiteral::lookup("\x7f").unwrap().slot()),
+    ] {
+        // SAFETY: the pool literal stays leased and the static leaves
+        // outlive this heap. Mark queries run before sweep.
+        unsafe {
+            heap.collect_with_weak(&[slot], |marked| assert!(marked.is_marked(slot)))
+                .unwrap();
+            assert_eq!(heap.set_scalar(slot, 0, 42), Err(GcError::InvalidSlot));
+            assert_eq!(heap.string(slot), Ok(text));
+            assert_eq!(heap.refs(slot), Ok(&[][..]));
+            assert_eq!(heap.host_handle(slot), None);
+        }
     }
     assert!(heap.individual.is_empty());
     assert_eq!(heap.live_bytes, 0);

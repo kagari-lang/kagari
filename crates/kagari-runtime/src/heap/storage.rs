@@ -2,6 +2,7 @@
 
 use std::{
     alloc::{Layout, alloc, dealloc},
+    mem::offset_of,
     ptr::{self, NonNull},
     slice,
 };
@@ -557,7 +558,7 @@ impl GcPtr {
         if !matches!(header.kind, ObjKind::String) {
             return Err(GcError::InvalidSlot);
         }
-        // SAFETY: only a completed string builder installs this kind; it wrote
+        // SAFETY: a completed builder or immutable ShortLiteral supplies
         // exactly `aux` initialized UTF-8 bytes, which are never changed.
         Ok(unsafe {
             let bytes = slice::from_raw_parts(self.at(HEADER_SIZE), header.aux as usize);
@@ -578,6 +579,61 @@ impl GcPtr {
     #[cfg(test)]
     pub(super) fn addr(self) -> usize {
         self.0.as_ptr().addr()
+    }
+}
+
+/// A completed native UTF-8 result can own its storage or select an
+/// immutable leaf. Neither form needs a root before publication.
+pub(crate) enum NativeString {
+    Built(StringBuilder),
+    Static(&'static ShortLiteral),
+}
+
+/// A String in immutable static storage, with room for one UTF-8 byte. The trailing
+/// padding is never part of the text, including for the empty string.
+#[repr(C)]
+pub(crate) struct ShortLiteral {
+    header: ObjHeader,
+    byte: u8,
+}
+
+const _: () = assert!(offset_of!(ShortLiteral, byte) == HEADER_SIZE);
+
+impl ShortLiteral {
+    const fn new(byte: u8, len: u32) -> Self {
+        Self {
+            header: ObjHeader {
+                gc_color: GC_IMMORTAL,
+                kind: ObjKind::String,
+                layout_tag: 0,
+                aux: len,
+            },
+            byte,
+        }
+    }
+
+    pub(crate) fn lookup(text: &str) -> Option<&'static Self> {
+        static EMPTY: ShortLiteral = ShortLiteral::new(0, 0);
+        static SINGLE: [ShortLiteral; 128] = {
+            let mut entries = [const { ShortLiteral::new(0, 1) }; 128];
+            let mut i = 0;
+            while i < entries.len() {
+                entries[i] = ShortLiteral::new(i as u8, 1);
+                i += 1;
+            }
+            entries
+        };
+        match text.as_bytes() {
+            [] => Some(&EMPTY),
+            [byte] => SINGLE.get(usize::from(*byte)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn slot(&'static self) -> GcSlot {
+        // Keep provenance over the whole object including the byte. Marking
+        // tests GC_IMMORTAL before attempting an exclusive header borrow.
+        GcSlot::from_ptr(GcPtr(NonNull::from(self).cast()))
     }
 }
 

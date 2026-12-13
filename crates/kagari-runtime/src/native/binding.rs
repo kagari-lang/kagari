@@ -39,7 +39,7 @@ use thiserror::Error;
 use crate::code::interfaces::InterfaceTarget;
 use crate::{
     code::aggregate::NativeOptionLayout,
-    heap::{GcError, roots::Root, storage::StringBuilder},
+    heap::{GcError, roots::Root, storage::NativeString},
     host::HostError,
     host::HostHandle,
     native::managed::ManagedType,
@@ -207,7 +207,7 @@ impl ResultEncoding {
 pub(crate) enum NativeValue {
     Scalar(u64),
     String(String),
-    BuiltString(StringBuilder),
+    FlatString(NativeString),
     Ref(Root),
 }
 
@@ -897,7 +897,7 @@ mod carrier {
 
     use crate::{
         api::value::{FutureRoot, Parameter as ApiParameter, ValueType},
-        heap::storage::{StringBuilder, native::NativePayload},
+        heap::storage::{NativeString, native::NativePayload},
     };
 
     #[cfg(test)]
@@ -1045,13 +1045,13 @@ mod carrier {
         }
     }
 
-    impl ValueOutput for StringBuilder {
+    impl ValueOutput for NativeString {
         fn ty() -> Ty {
             Ty::builtin(BuiltinType::String)
         }
 
         fn encode_value(self) -> NativeValue {
-            NativeValue::BuiltString(self)
+            NativeValue::FlatString(self)
         }
     }
 

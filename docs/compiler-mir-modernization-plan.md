@@ -1983,3 +1983,38 @@ emission, closure and async watches, reentry, aliased updates, arithmetic,
 resume, GC and reload. Structure, formatting, workspace Clippy, links and
 diff passed. No carried build errors. Full workspace and platform tests
 remain with CI. Next evaluate bounded, immutable UTF-8 result sharing.
+
+#### IE11 immutable text results
+
+[CPython 3.14.0 unicode_char](https://github.com/python/cpython/blob/v3.14.0/Objects/unicodeobject.c#L1823-L1840)
+selects an existing Latin-1 singleton for small code points. Kagari
+[String values](spec/value-semantics.md) have UTF-8 byte boundaries.
+Use an immutable leaf for a validated empty or one-byte range, keeping
+NUL distinct. No assumption about the input language or character count.
+The [lifetime and quota rules](architecture/runtime.md#scoped-native-values)
+use the existing immortal flag and the sealed Native output. No actor
+pointer is retained by the table. Multibyte characters still copy.
+
+On the borrowed-bank worker and loop products, dev Json, Storage and
+Mandelbrot ABCDDCBA. Transport up to eight bytes through NativeOutput
+and probe the image literal pool at publication, allocate a page slot
+at publication, or select a static single byte. Json −2.23%, −2.39%,
+−9.69%. The page variant also regressed Mandelbrot 14.20%. Reject
+hashing and the extra copy. Return a static reference or the original
+builder directly. Dev all 14 ABBA −1.15%, Json −9.64%. Confirm on the
+[latest full product](performance-baseline.md#ie11-immutable-utf-8-leaves-on-m1-max).
+
+At 0x1006a4e48 the copy routine still has a 208 B frame, receiver and
+UTF-8 range checks at 4e7c–4ef4 and the quota check at 4ef8–4f00.
+The single byte takes 5180 then 51dc without the builder. Preparing
+the leaf during the first range check and carrying it beside the range
+gave 793.31 / 795.10 ms vs 793.85 / 802.68 ms in another full ABBA.
+Reject the extra representation for that overlapping 0.51% difference.
+
+Nine Runtime cases passed, covering UTF-8 validation, escaped literals,
+marking, rollback, quota and cancellation-enabled Native return. Extended
+the mark and weak query test across empty, NUL and DEL. Rechecked the
+slice failure case with zero quota and exact Native site. No new unsafe
+operation, import exception or re-export. Structure, formatting, workspace
+Clippy, diff and links passed. No carried build errors. CI retains the full
+matrix. Next compare linked control transfers at matched positions.

@@ -11,6 +11,7 @@ use crate::{
         compact_fixture::{compile_fixture, stripped_product},
         value::StringRoot,
     },
+    heap::GcError,
     native::{
         binding::{NativeNominalSchema, NativeStruct, ReferenceType},
         bundled::CompactProviders,
@@ -61,7 +62,18 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
         error.fault.to_string(),
         "String slice 2..3 requires ordered byte offsets within bounds and on UTF-8 boundaries"
     );
-    assert!(error.location.unwrap().origin.is_some());
+    let site = error.location.unwrap();
+    assert!(site.origin.is_some());
+    let mut bounded = program.runtime(Limits {
+        max_heap_bytes: 0,
+        ..Limits::default()
+    });
+    let Err(error) = bounded.call(slice, (0, 1), &cancel) else {
+        panic!("a bounded actor must still admit the one-byte result")
+    };
+    assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
+    let denied = error.location.unwrap();
+    assert_eq!((denied.body, denied.pc), (site.body, site.pc));
     let valid = actor.call(slice, (1, 7), &cancel).unwrap();
     assert_eq!(actor.string(&valid).unwrap(), "é🙂");
 
