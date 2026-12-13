@@ -260,11 +260,54 @@ fn release_moves_literals_without_claiming_their_source_path_or_moving_traps() {
 }
 
 #[test]
-fn declines_cycles_without_a_unique_dedicated_entry() {
+fn rotated_single_block_hoists_before_the_guard_without_claiming_the_body_span() {
+    let guard = I::Binary {
+        dst: value(0, ValueType::Bool),
+        op: BinaryOp::Lt,
+        lhs: int(1),
+        rhs: int(2),
+    };
+    let mut entry = block(vec![load(1, 9), load(2, 3), guard], branch(1, 2));
+    let guard_span = Span::new(4, 9);
+    entry.instruction_spans[2] = guard_span;
+    let mut body = block(vec![load(3, 42)], branch(1, 2));
+    body.instruction_spans[0] = Span::new(12, 14);
+    let optimized = run(module(
+        vec![entry, body, block(vec![], T::Return(None))],
+        &[
+            BuiltinType::Bool,
+            BuiltinType::I32,
+            BuiltinType::I32,
+            BuiltinType::I32,
+        ],
+    ));
+    let blocks = &optimized.functions[0].blocks;
+    assert!(blocks[1].instructions.is_empty());
+    assert!(matches!(
+        &blocks[0].instructions[2..],
+        [
+            I::LoadConst {
+                constant: Constant::I32(42),
+                ..
+            },
+            I::Binary {
+                op: BinaryOp::Lt,
+                ..
+            }
+        ]
+    ));
+    assert_eq!(
+        &blocks[0].instruction_spans[2..],
+        &[Span::default(), guard_span]
+    );
+}
+
+#[test]
+fn declines_cycles_with_multiple_entries_or_a_guarded_multi_block_body() {
     for (case, terminators, literal) in [
         (
-            "predecessor has another successor",
-            vec![branch(1, 2), jump(1), T::Return(None)],
+            "conditional entry to a multi-block loop",
+            vec![branch(1, 3), jump(2), jump(1), T::Return(None)],
             1,
         ),
         (

@@ -311,6 +311,39 @@ uses twice the live bytes after sweep with a minimum threshold. Fewer
 allocated bytes do not imply fewer cycles when the survivors also change.
 No threshold tuning or inference of pauses from collection counts.
 
+## IE07 loop preparation on M1 Max
+
+[IE06 settings](#ie06-arm64-interpreter-baseline-2026-12-14). Keep the
+[IE11 worker](#ie11-array-length-and-enum-representation-on-m1-max)
+fixed for execution on both sides. Compile original inputs with the
+initial worker and with the new compiler, SHA-256
+`63c5615119d01ce289ce400abbc856f8b62950346d1b6782d87317ba42db5ac3`.
+Incremental Cargo 11.28 s. Control execution has the *same* interpreter
+and machine layout as candidate execution. Only the input KBC varies.
+
+On 14 dev cases ABCDDCBA, sharing deleted IDs saved 0.62%, moving
+literals across single-block guards saved 0.53%, together 1.05%.
+In the first combination, Sieve reloaded false 2,007,000 times instead
+of 33,207,000 but separated a compare from a branch, replacing 2,007,000
+JumpIfLtI32 by that many NumericBinary plus JumpIfFalse. Keep that pair
+adjacent. ABCCBA with the original, combined and adjacency-preserving
+versions saved 1.22% and 1.51% overall. Sieve 38.698 → 35.882 → 35.091 ms.
+The retained version also leaves the first instruction untouched for
+source attribution. Full ABBA on the three affected inner loops with
+two warmups, three unbatched samples per process. Process medians in ms.
+
+| Case | Initial KBC | New KBC | Elapsed change | KBC bytes | Dynamic dispatches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 775.89 / 774.55 | 703.02 / 704.02 | −9.25% | 1,295,634 → 1,295,634 | 294,204,009 → 263,004,009 |
+| Mandelbrot | 393.40 / 392.18 | 369.57 / 382.42 | −4.28% | 1,302,575 → 1,301,688 | 138,091,422 → 129,277,731 |
+| Bounce | 929.89 / 927.91 | 878.90 / 877.06 | −5.48% | 1,333,395 → 1,333,042 | 295,356,009 → 272,856,009 |
+
+The separate invocation counter sees only the removed 31,200,000 loads
+in Sieve. Mandelbrot loses 9,063,691 scalar copies and adds 250,000 jumps.
+Bounce loses 22,500,000 scalar copies. NBody loses 249,999 literal loads.
+CD loses 199 loads and adds one scalar copy. Havlak adds 110 scalar copies.
+There is no time claim for these last three changes.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

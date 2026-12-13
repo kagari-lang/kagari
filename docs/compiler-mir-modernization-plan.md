@@ -1634,3 +1634,25 @@ form and traces the retained payload across forced collection. Structure,
 workspace formatting, all-target Clippy, links and diff passed. No carried
 build errors. Other platforms and exhaustive tests remain in CI. Next
 isolate release loop preparation and the remaining transfer overhead.
+
+#### IE07 retained loop changes
+
+[Paired evidence](performance-baseline.md#ie07-loop-preparation-on-m1-max)
+supports revising both failed compiler probes. Keep pruned SSA placement,
+the original dense verifier size bound and the [promotion ownership](architecture/runtime/scalar-execution.md).
+A function-wide free list of deleted direct loads replaces the local lists.
+In the extended test a bool load provides one of two IDs needed for i32 joins
+while a captured cell remains distinct. Reverify the edited function. No
+new release or debug ABI. The guard case has one proven self predecessor
+and the DFS parent. Keep the entry span and compare tail. Hoisting through
+a larger conditional region is still declined. The comparison test checks
+both the moved literal and the unmoved guard's origin.
+
+Local acceptance passed 11 MIR promotion and LICM tests, four compiler
+cases covering copy cycles, immediate origins, source-free windows and
+loop liveness, and five Runtime cases covering checked carriers, induction,
+switches and array failures with cancellation. Reran the affected five MIR,
+three compiler and four Runtime cases after adjusting comparison placement.
+Structure, workspace formatting, all-target Clippy, links and diff passed.
+No carried errors. CI retains full workspace and platform coverage. Next
+compare shorter transfers and branches on the new KBCs.

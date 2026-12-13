@@ -45,9 +45,16 @@ fn hoist(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerif
     for &(header, preheader) in &search.candidates {
         work.charge(1)?;
         let destination = &function.blocks[preheader];
-        if !matches!(terminator(destination), Terminator::Jump(target) if target.index() == header)
-        {
-            continue;
+        // Rotation can leave a guarded entry to a single-block loop.
+        // Its only other predecessor is itself. Release may speculate
+        // literals across the guard without extending them across a nest.
+        match terminator(destination) {
+            Terminator::Jump(target) if target.index() == header => {}
+            Terminator::Branch { .. }
+                if work.release
+                    && predecessors[header].len() == 2
+                    && predecessors[header].contains(&header) => {}
+            _ => continue,
         }
         // The emitter takes the function-entry point's span from the first op.
         if preheader == entry
@@ -170,7 +177,7 @@ impl LoopMembers {
         self.marked_by[header] = header;
         let mut position = 0;
         // The DFS tree parent reaches the header without passing through it,
-        // so it must be the preheader if one exists. Cut that single Jump and
+        // so it must be the preheader if one exists. Cut that entry edge and
         // walk backwards from all other incoming edges together. Reaching
         // entry would expose a path into a latch that bypasses the header.
         while let Some(&block) = self.blocks.get(position) {
@@ -204,6 +211,7 @@ fn hoist_block(
     scope: usize,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
+    let before = destination.instructions.len();
     let mut kept = 0;
     for read in 0..source.instructions.len() {
         work.charge(1)?;
@@ -227,6 +235,22 @@ fn hoist_block(
             source.instruction_scopes.swap(kept, read);
         }
         kept += 1;
+    }
+    // A conditional entry may end in the comparison consumed by its branch.
+    // Only operand-free, nontrapping literals were appended. Keep that pair
+    // adjacent for instruction selection, preserving all origin columns.
+    let after = destination.instructions.len();
+    // Leave the first instruction in place for the function entry span.
+    if before > 1
+        && after > before
+        && let Terminator::Branch { cond, .. } = terminator(destination)
+        && let Instruction::Binary { dst, .. } = &destination.instructions[before - 1]
+        && dst == cond
+    {
+        work.charge(3)?;
+        destination.instructions.swap(before - 1, after - 1);
+        destination.instruction_spans.swap(before - 1, after - 1);
+        destination.instruction_scopes.swap(before - 1, after - 1);
     }
     while source.instructions.len() > kept {
         // Only the cloned scalar loads remain in the tail.

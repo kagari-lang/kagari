@@ -101,7 +101,7 @@ struct Plan {
     // Provisional parameter IDs follow the existing temps. Assign final IDs
     // only after folding trivial parameters and collecting deleted loads.
     aliases: Vec<Option<MirValue>>,
-    reusable: Vec<Vec<TempId>>,
+    reusable: Vec<TempId>,
     edit_cost: usize,
 }
 
@@ -112,13 +112,13 @@ enum Visit {
 
 impl Plan {
     fn new(function: &MirFunction, effort: &mut Effort<'_, '_>) -> Result<Self, Stop> {
-        effort.charge(2 * function.locals.len() + function.blocks.len() + function.temps.len())?;
+        effort.charge(function.locals.len() + function.blocks.len() + function.temps.len())?;
         Ok(Self {
             promoted: vec![false; function.locals.len()],
             parameters: Vec::new(),
             by_block: vec![Vec::new(); function.blocks.len()],
             aliases: vec![None; function.temps.len()],
-            reusable: vec![Vec::new(); function.locals.len()],
+            reusable: Vec::new(),
             edit_cost: 0,
         })
     }
@@ -188,7 +188,7 @@ impl Plan {
                     Instruction::LoadLocal { dst, local } if self.promoted[local.index()] => {
                         let value = current[local.index()].ok_or(Stop::Skip)?;
                         self.aliases[dst.temp.index()] = Some(value);
-                        self.reusable[local.index()].push(dst.temp);
+                        self.reusable.push(dst.temp);
                     }
                     Instruction::Move { dst, src } => {
                         self.aliases[dst.temp.index()] =
@@ -279,7 +279,7 @@ impl Plan {
         let mut next = base;
         for param in &mut self.parameters {
             effort.charge(1)?;
-            let slot = self.reusable[param.local.index()].pop().unwrap_or_else(|| {
+            let slot = self.reusable.pop().unwrap_or_else(|| {
                 let fresh = TempId::new(next);
                 next += 1;
                 fresh
@@ -351,16 +351,20 @@ impl Plan {
                 compaction::compact_block(block, remove.into_iter(), work)?;
             }
         }
-        // Incoming values already refer to final IDs. A recycled load has
-        // exactly the local's semantic type and no remaining original uses.
+        // All original uses have been rewritten. A deleted load can now
+        // supply an ID to any promoted local, including one of another type.
+        // Only ordinary values enter the pool. Cell carriers stay untouched.
         for param in self.parameters {
             work.charge(4)?;
             let MirValue { temp, ty } = param.value;
             if temp.index() == function.temps.len() {
                 function.temps.push(MirTemp { ty });
-                let semantic = function.semantic.locals[&param.local.index()].clone();
-                function.semantic.registers.insert(temp.index(), semantic);
+            } else {
+                debug_assert!(!function.carriers.registers.contains_key(&temp.index()));
+                function.temps[temp.index()].ty = ty;
             }
+            let semantic = function.semantic.locals[&param.local.index()].clone();
+            function.semantic.registers.insert(temp.index(), semantic);
             function.blocks[param.block.index()]
                 .parameters
                 .push(param.value);

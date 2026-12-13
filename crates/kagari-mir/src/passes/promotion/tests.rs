@@ -318,6 +318,12 @@ fn early_exit_and_backedge_feed_distinct_joins_without_promoting_a_cell() {
         ty: ValueType::HeapObject,
     };
     let home = LocalId::new(1);
+    // Two joins need fresh values, but x0 is loaded only once. The
+    // flag load frees a second ID whose original type is different.
+    let flag = MirValue {
+        temp: TempId::new(6),
+        ty: ValueType::Bool,
+    };
     let mut raw = module(
         vec![
             block(
@@ -326,6 +332,7 @@ fn early_exit_and_backedge_feed_distinct_joins_without_promoting_a_cell() {
                         dst: value(0),
                         constant: Constant::Bool(true),
                     },
+                    store(2, 0),
                     literal(1),
                     store(0, 1),
                     I::MakeCell {
@@ -339,7 +346,17 @@ fn early_exit_and_backedge_feed_distinct_joins_without_promoting_a_cell() {
                 ],
                 jump(1),
             ),
-            block(vec![], branch(2, 3)),
+            block(
+                vec![I::LoadLocal {
+                    dst: flag,
+                    local: LocalId::new(2),
+                }],
+                T::Branch {
+                    cond: flag,
+                    then_block: BlockId::new(2),
+                    else_block: BlockId::new(3),
+                },
+            ),
             block(vec![literal(2), store(0, 2)], branch(1, 3)),
             block(
                 vec![
@@ -356,17 +373,25 @@ fn early_exit_and_backedge_feed_distinct_joins_without_promoting_a_cell() {
                 T::Return(Some(value(3))),
             ),
         ],
-        6,
-        2,
+        7,
+        3,
     );
     let f = &mut raw.functions[0];
+    f.locals[2].ty = ValueType::Bool;
+    f.semantic.locals.insert(2, Ty::builtin(BuiltinType::Bool));
+    f.temps[6].ty = ValueType::Bool;
+    f.semantic
+        .registers
+        .insert(6, Ty::builtin(BuiltinType::Bool));
     f.locals[1].ty = ValueType::HeapObject;
     f.carriers.locals.insert(1, MirCarrier::Cell);
     for index in [4, 5] {
         f.temps[index].ty = ValueType::HeapObject;
         f.carriers.registers.insert(index, MirCarrier::Cell);
     }
+    let original_temps = f.temps.len();
     let result = run(raw, 10_000, false);
+    assert_eq!(result.functions[0].temps.len(), original_temps);
     let blocks = &result.functions[0].blocks;
     let [header] = blocks[1].parameters.as_slice() else {
         panic!("loop input")

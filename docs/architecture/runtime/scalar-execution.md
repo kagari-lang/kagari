@@ -43,6 +43,15 @@ valid representable ordinal in the high half. For an enum with two variants,
 testing variant zero carries 0x00010000. The linked operand establishes the
 allowed range. The actual tag still comes from the live receiver.
 
+Release [promotion](../../../crates/kagari-mir/src/passes/promotion.rs)
+closes aliases and rewrites old uses before reassigning a removed load's
+temporary ID to a block parameter. The new local supplies both the semantic
+type and the carrier width. Cells and suspended functions stay excluded.
+For a rotated loop with one block and one outside edge, [literal motion](../../../crates/kagari-mir/src/passes/licm.rs)
+can place a nontrapping scalar load before the entry guard. Its synthetic
+span cannot claim a statement in the skipped body. The guard comparison
+stays adjacent to its branch when this preserves the first instruction.
+
 The release [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/fusion.rs)
 uses verified SSA literal definitions before physical slot allocation. Each
 consumer can select an immediate even across blocks or intervening operations.
