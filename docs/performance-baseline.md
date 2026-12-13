@@ -41,7 +41,7 @@ Matched comparisons keep their own estimators and units.
 
 ## IE06 ARM64 interpreter baseline 2026-12-14
 
-**0.6160× Lua**, micro 0.5729×, macro 0.7019×, rounds 0.6172× and
+**0.6160× Lua**, micro 0.5728×, macro 0.7019×, rounds 0.6172× and
 0.6147×. All 14 official inputs and both engines passed. The largest
 between-round process median spread (max/min − 1) was 6.72% on Lua Richards.
 Two rounds characterize this session only. Use live alternating worker pairs
@@ -537,6 +537,151 @@ index against actual length, bool kind and canonical value. Five indirect
 branches remain. Path instructions do not measure cycles. In particular
 the [conditional select control](compiler-mir-modernization-plan.md#ie12-arm64-branch-dependency)
 hurts despite similar counts.
+
+## IE13 first M1 Max comparison
+
+**1.0358× PUC Lua 5.4.9** across all 14 inputs, up from 0.6160×.
+Micro 1.0198×, macro 1.0652×. Seven leads, seven deficits. Both rounds
+independently clear parity (1.0300× and 1.0410×). The largest remaining
+deficits are Towers, DeltaBlue and List.
+
+This is the first integration control, before the counted i32 step.
+See the [additional experiments](compiler-mir-modernization-plan.md#ie13-short-numeric-loops).
+Only the i32 counted step changes after this checkpoint.
+
+Repeat `uv run python scripts/bench.py run awfy --full --engines vm,lua`
+on clean B `d5cf19a00` using the [A environment, inputs and scoring](#ie06-arm64-interpreter-baseline-2026-12-14).
+MacBook on AC, load averages 2.48/12.99/15.94 before and 1.82/7.01/12.52
+after, no thermal or performance warning from pmset. No concurrent builds
+or profiles. Desktop scheduling, core placement and clocks uncontrolled.
+B wall 255.27 s including 0.09 s Cargo and 0.01 s for 14 cache hits.
+The preceding warm incremental Release build took 11.31 s. Comparing
+these Cargo times with a partially cold build would mix different work.
+All oracles passed. The separate first-round probes report interpreted
+frames only on each input, zero JIT and AOT. Workload hash unchanged.
+B worker SHA-256
+`260313a4ca5708cc86424c86c36b90f3b81dd2f2d4c938c5d43256c3a99143a1`.
+Aggregate KBC digest
+`28c2fac6e2847494333498d5cf93c3faa85cdc958d6e158736e2071e17a679fa`.
+
+The live ABBA check uses A and B with their own verified products,
+before this Lua comparison. Two warmups and three samples per fresh
+process. Load began at 55.58/30.51/21.34 with indexing activity and
+declined to 2.48/12.99/15.94. VM elapsed GM fell 41.74% over 14, vs
+42.37% comparing the two official sessions. Between rounds the median
+process spread (max/min − 1) is 0.50% VM and 0.78% Lua. Largest spreads
+3.25% VM DeltaBlue and 13.63% Lua List. A lead of this size needs
+qualification. Omitting Sieve alone would give 1.0025×.
+
+### Compilation, storage and memory
+
+Use the original and first IE13 sources with the same temporary timing probes
+in the [AWFY worker](../benchmarks/src/awfy.rs). Eight fresh Release
+processes in ABBABAAB order. In each, one SDK and engine, all 14 full
+sources once in manifest order, current files and warm OS caches. Time
+the four calls separately with Instant. Assert every recompiled artifact
+is byte-identical to its frozen version outside those intervals. No script
+execution. The table gives median summed ms over 14 per process with
+min–max across the four processes. Actor creation here covers only the
+runtime constructor. Deferred work, source assembly, SDK setup and
+destruction are outside those four timers.
+
+| Phase | A ms | B ms |
+| --- | ---: | ---: |
+| compile_artifact | 4746.02 (4738.69–4790.37) | 4753.95 (4724.21–4779.06) |
+| verify_artifact | 746.32 (743.62–750.31) | 742.87 (740.95–753.81) |
+| engine.link | 112.75 (111.67–114.38) | 113.14 (112.54–115.53) |
+| program.runtime | 0.0104 (0.0100–0.1472) | 0.0130 (0.0105–0.0230) |
+
+No clear compile or link movement here. The constructor is very small
+relative to timer and startup noise. No clean Cargo build comparison.
+The larger [compiler scaling issue](compiler-mir-modernization-plan.md#integrated-evaluation)
+has a different workload.
+
+Use `/usr/bin/time -l`, median process peaks in MiB. Also run the frozen
+execution workers ABBA with NBody, Storage, Json and Havlak in one process,
+each once, no warmup, from verified KBC. These sample floating arithmetic,
+tree allocation, strings and deep calls. Peak resident set and Darwin peak
+memory footprint count different process resources. Both include executable
+and setup. Neither isolates managed memory or measures a retained leak.
+
+| Group | A RSS | B RSS | A footprint | B footprint |
+| --- | ---: | ---: | ---: | ---: |
+| Compile, verify and link | 133.45 | 132.90 | 96.86 | 96.56 |
+| Four execution cases | 78.75 | 75.73 | 61.86 | 62.98 |
+
+Release executable 25,575,696 → 25,592,752 B (+17,056). This includes
+other linked backends and the Lua worker. Use the [IE08 method](#ie08-m1-max-instruction-paths).
+Rust drive_until_boundary 13,868 → 15,512 B, B at 0x100603d40.
+The fixed ARM64 leaf begins at 0x1006e9100. 2,332 B instructions and
+1,024 B relative table at 0x1006e9a1c, excluding the 60 B gap to the
+next symbol. All 256 offsets checked against aligned code in the leaf.
+41 primary keys enter handlers and 215 go to the uncommitted return at
+0x1006e9118. Byte-identical to the [numeric and caller checkpoint](compiler-mir-modernization-plan.md#ie12-residual-exits-and-selected-callers)
+including the table. B call_native 312 B at 0x10060c628.
+Release size_of for Scratch 184 → 144 B and NativeOutput 32 → 40 B.
+Unchanged sizes in bytes are CallFrame 24, PreparedFunc 376, GcHeap 544,
+AggregateSite 24, PreparedNativeCall 112, GcSlot 8, PreparedInstruction 12,
+Limits 24. These exclude owned buffers. All 14 serialized KBC files total
+19,515,169 → 19,368,392 B including metadata and repeated libraries.
+
+### Where execution still spends time
+
+Same [wall sampling method](#ie08-m1-max-instruction-paths), three full
+warmups followed by a ten-second execution window per input. Use the first IE13
+worker with `awfy profile NAME`. Count the top frames in a separate five
+second sample. Ignore the waiting parent. Inline work can appear in the
+loop itself. These counts verify exposure independently of inserted
+counters. They cannot resolve the fraction of the gap to Lua.
+
+| Case | Rust loop | Leaf | Other top frames |
+| --- | ---: | ---: | --- |
+| Towers | 1,560 | 1,362 | execute_effect 264, Classes::allocate 81, alloc_edge 79, publish_tail 62 |
+| List | 882 | 2,697 | Scratch::registers 37 |
+| DeltaBlue | 1,467 | 851 | try_call_active_closure 202, call_linked_native 127, buffer_operation 61 |
+| Json | 1,502 | 917 | execute_effect 281, call_linked_native 212, call_native and materialize_native_output 95 each |
+
+[Independent collection controls](compiler-mir-modernization-plan.md#ie11-aggregate-projections-and-independent-collections)
+on the same fixed inputs, ABBA, two warmups and five calibrated 50 ms
+samples. Process medians in ms, Vec 9.119 / 9.001 → 7.322 / 7.298 and
+HashMap 11.039 / 11.029 → 9.780 / 9.767. The Script collections still
+execute their guards, calls and Buffer access. No Lua score for these.
+
+### Independent numeric controls
+
+Use the [scalar recurrence protocol](compiler-mir-modernization-plan.md#ie10-typed-execution-selection)
+with the [extended set](compiler-mir-modernization-plan.md#ie12-transfers-on-the-compact-field-layout).
+The two engines receive the same kg-built KBC for each input. One warmup,
+three calibrated 50 ms samples, ABBA. Process medians in ns per loop
+iteration. The last column counts instructions executed in the ARM leaf
+in the repeated portion, separately from timing. The numerator excludes
+entry and final result validation. These small programs isolate a risk
+which the AWFY averages obscure.
+
+| Update | A | B | ARM steps / loop steps |
+| --- | ---: | ---: | ---: |
+| i64 add | 4.977 / 4.964 | 6.211 / 6.215 | 0 / 2 |
+| u32 add | 5.895 / 5.896 | 8.070 / 8.115 | 0 / 2 |
+| u64 add | 5.408 / 5.438 | 8.067 / 8.070 | 0 / 2 |
+| i8 xor | 7.757 / 7.757 | 9.621 / 9.617 | 0 / 2 |
+| u8 add via u64 | 20.481 / 20.520 | 29.583 / 29.403 | 0 / 5 |
+| i32 shift and xor | 9.000 / 9.020 | 14.391 / 13.958 | 0 / 3 |
+| bool negation | 6.514 / 6.515 | 7.448 / 7.447 | 0 / 2 |
+| char alternation | 17.016 / 16.987 | 12.816 / 12.811 | 3.5 / 5.5 |
+| f32 multiply and add | 12.396 / 12.398 | 12.410 / 12.434 | 0 / 3 |
+| f64 multiply and add | 12.427 / 12.424 | 6.854 / 6.828 | 2 / 3 |
+| i32 divide and add | 9.616 / 9.620 | 9.008 / 8.998 | 1 / 3 |
+
+A 250,000-turn u64 addition executes NumericBinary key 3 and ForLoopI32
+250,000 times each. Both return before committing. The only 13 committed
+leaf steps occur outside the loop. At 0x1006040ac–c4 the caller prepares
+arguments and calls the leaf. Even an unmapped opcode needs six entry
+instructions and two for return at 0x1006e9100–1c. A register binary
+also checks up to five secondary keys. At 0x1006040c8–e0 Rust reconstructs
+the suffix length using madd, sub, lsr and a reciprocal multiply before
+executing the word. See the [intervention](compiler-mir-modernization-plan.md#ie13-short-numeric-loops)
+for measured transition effects. Do not generalize the AWFY result to
+all numerical code.
 
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 

@@ -248,9 +248,11 @@ and depth admission, main's outgoing r1 is sum's r0. No reference is copied
 again. The scalar arguments are empty, so sum's scalar base is the end of
 main's two locals even though the unused wire operand is zero.
 
-Inside sum, [`Registers::try_field`](../../crates/kagari-runtime/src/vm/aggregate.rs)
+Inside sum, the portable [`Registers::try_field`](../../crates/kagari-runtime/src/vm/aggregate.rs)
 loads that reference, checks the live tag and tail bounds, and reads
-the linked scalar offsets. The first and second fields yield 1 and 2.
+the linked scalar offsets. The [ARM64 segment](runtime/scalar-execution.md#arm64-instruction-segments-on-macos)
+can read the same packed fields directly when eligible. The first and
+second fields yield 1 and 2.
 Moves stage them for add. At add entry the physical scalar bank looks like
 
 ```text

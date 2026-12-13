@@ -1,5 +1,8 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{Opcode, Operands};
+use kagari_bytecode::{
+    program::{Origin, PcOrigin},
+    word::{Opcode, Operands},
+};
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 
 use super::advance;
@@ -64,4 +67,55 @@ fn wide_update_stops_at_the_poll_or_first_uncommitted_record() {
     assert_eq!(body.word_pc(body.position(rest)), update);
     assert_eq!(registers.scalars[256], (i32::MIN + 1) as u64);
     assert_eq!(registers.scalars[0], 0);
+}
+
+#[test]
+fn counted_step_returns_before_a_polling_update_or_overflow() {
+    let mut program = calling_product(i32_constant(i32::MIN + 3), false);
+    let helper = &mut program.functions[1];
+    helper.words.clear();
+    helper.debug.origins.clear();
+    helper.scalars.resize(3, helper.scalars[0].clone());
+    emit(
+        helper,
+        Opcode::LoadConst,
+        Operands::Index { reg: 0, index: 0 },
+    );
+    emit(helper, Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 0 });
+    emit(helper, Opcode::MoveScalar, Operands::Ab { a: 2, b: 0 });
+    let update = helper.words.len();
+    emit(
+        helper,
+        Opcode::ForLoopI32,
+        Operands::ForLoop {
+            index: 0,
+            limit: 1,
+            step: -2,
+            offset: -1,
+        },
+    );
+    helper.debug.origins.push(PcOrigin {
+        pc: (helper.words.len() - 1) as u32,
+        origin: Origin::Synthetic,
+    });
+    emit(helper, Opcode::ReturnScalar, Operands::A { a: 2 });
+
+    let image = StagedProgram::link(verify(program), &CancellationToken::default()).unwrap();
+    let body = image.image.function(FunctionRef::new(1)).unwrap();
+    let mut heap = GcHeap::new();
+    let mut registers = Registers {
+        scalars: &mut [0; 3],
+        refs: &mut [],
+    };
+    // SAFETY: verified, input-free helper with its full scalar window.
+    let rest = unsafe { advance(body, body.suffix(body.entry_pc), &mut registers, &mut heap) };
+    assert_eq!(body.word_pc(body.position(rest)), update);
+    // A taken edge can require a poll after the write. In that build
+    // Rust owns the entire update. Otherwise the second update overflows.
+    let expected = if EXECUTION_CANCELLATION {
+        i32::MIN + 3
+    } else {
+        i32::MIN + 1
+    } as u64;
+    assert_eq!(registers.scalars, &[expected, 0, expected]);
 }

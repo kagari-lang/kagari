@@ -194,7 +194,11 @@ address is serialized, stored in a frame or trusted from a script.
   constant indices. Frame admission provides both initialized extents.
   This permits scaled lane addressing for the duration of the loan.
 - Checked i32 addition and subtraction branch on signed overflow before
-  the store. Negative results are sign-extended. Floating instructions
+  the store. Negative results are sign-extended. ForLoopI32 adds the
+  signed i8 step, commits the checked index and compares it to the
+  distinct limit. With cancellation enabled this entire instruction
+  goes to Rust before the write. Rust then owns both the update and
+  the poll on a taken edge. Floating instructions
   round separately. The same declaration that selects numeric keys in
   Rust supplies constants to the segment. For the four f64 comparisons
   above, unordered operands yield false. Unsigned less-than compares

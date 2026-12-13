@@ -134,6 +134,7 @@ unsafe extern "C" fn run(
         JumpIfFalseLong => false,
         JumpIfLtI32 => branch_lt,
         JumpIfLtI32Imm => branch_lt_imm,
+        ForLoopI32 => latch,
         AddI32Imm => add_imm,
         SubI32Imm => sub_imm,
         GetStructFieldScalar => scalar_field,

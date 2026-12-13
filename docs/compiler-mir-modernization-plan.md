@@ -2803,3 +2803,136 @@ formatting, workspace all-target Clippy, documentation links and diff
 passed. No carried JIT failure. The same SDK selection had also passed
 seven other JIT cases, two composition cases and the AOT manifest check.
 See the final integration record below for the other target selections.
+
+#### IE13 short numeric loops
+
+The first [IE13 comparison](performance-baseline.md#ie13-first-m1-max-comparison)
+at `d5cf19a00` clears parity. Independent [numeric loops](performance-baseline.md#independent-numeric-controls)
+show regressions as large as 57% for i32 shift and xor. In particular
+an i64 addition and ForLoopI32 both return immediately. Each step
+pays to enter the leaf, fetch a key, return and recover the suffix before
+doing any useful work. Reopen only this transition. Preserve existing
+numeric validation, trap and polling behavior.
+
+**Causal check.** Gate segment use once on entry to drive_until_boundary
+in a temporary executable. Same binary with and without the segment.
+As in the [250,000 iteration method](#ie10-typed-execution-selection),
+one warmup, three calibrated 50 ms samples with fresh processes forward
+then reverse. Medians in ns per iteration. First two columns use the
+same binary (Rust loop 15,436 B). Remaining columns are interventions on
+the initial IE13 worker. They include layout effects.
+
+| Recurrence | Enabled | Disabled | ARM counted step | Stay in Rust one step | Partial filter | Full filter |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| i64 add | 5.781 | 4.551 | 3.704 | 4.438 | 5.725 | 6.007 |
+| u32 add | 7.726 | 5.692 | 4.857 | 5.578 | 6.968 | 7.271 |
+| u64 add | 7.588 | 5.449 | 4.463 | 5.375 | 6.706 | 6.957 |
+| i8 xor | 9.367 | 6.947 | 5.902 | 6.646 | 7.777 | 8.378 |
+| u8 via u64 | 28.623 | 20.989 | 26.675 | 19.922 | 24.555 | 26.375 |
+| shift and xor | 13.276 | 7.957 | 9.168 | 7.944 | 10.750 | 10.764 |
+| char alternation | 12.288 | 16.473 | 8.942 | 16.160 | 12.913 | 13.430 |
+| f64 multiply and add | 6.833 | 6.957 | 6.838 | 6.841 | 6.909 | 6.953 |
+
+Compare (1) adding the existing checked i32 less-than counted step to
+the segment only with execution cancellation off, (2) suppressing entry
+for one operation after a Rust numeric evaluator, counted loop or i64 add,
+(3) prechecking common unhandled opcodes, (4) also checking numeric keys
+(partial filter), (5) checking membership in the whole primary set with
+those secondary checks (full filter). Dev ABCDEFFEDCBA with the initial
+IE13 worker first. All 14 grouped, one warmup, three calibrated samples,
+same polarity KBCs. Elapsed changes −0.72%, 0.00%, −0.96%, −1.13%,
+−0.88%. Rust loop 15,512 / 15,732 / 15,732 / 15,820 / 15,776 B vs
+15,512. The filters add work before every entry. The one-step delay
+loses the ARM path on char alternation. The counted step removes a
+transfer without classifying anything else.
+
+**Layout control.** Compare the counted step worker
+`8c5230c1ff72aa904b21a23b92d82c05b7fb16122e47deda76563d0e0664c911`
+with the same code but pointing entry 32 at the ordinary uncommitted
+return (`37dee4f394eeba1267c975bb793e9876a659bdbaff12aeb8bc999efbb24fb0fc`).
+Byte-identical Rust dispatcher and ARM instructions. Only two bytes
+differ in the relative table. ABBA, same recurrence protocol.
+Disabled → enabled process medians in ns per iteration.
+
+| Loop | Disabled | Enabled |
+| --- | ---: | ---: |
+| i64 add | 6.251 / 6.201 | 3.612 / 3.656 |
+| u32 add | 8.061 / 8.071 | 4.652 / 4.654 |
+| u64 add | 8.120 / 8.082 | 4.357 / 4.394 |
+| i8 xor | 9.618 / 9.612 | 5.786 / 5.971 |
+| u8 via u64 | 28.538 / 29.391 | 26.047 / 26.042 |
+| i32 shift and xor | 13.981 / 13.954 | 9.004 / 9.005 |
+| char alternation | 12.794 / 12.778 | 8.780 / 8.748 |
+| bool negation | 7.461 / 7.478 | 4.389 / 4.357 |
+| f32 multiply and add | 12.453 / 12.399 | 11.030 / 11.025 |
+| f64 multiply and add | 6.837 / 6.832 | 6.987 / 6.846 |
+| i32 divide and add | 8.995 / 9.003 | 6.462 / 6.462 |
+
+**Broader controls.** Extract [direct and byte_state](../benchmarks/suites/matched/source_forms.kgr)
+unchanged with 5,000 iterations. Also use [arithmetic](../benchmarks/suites/matched/arithmetic.kgr)
+and [branches](../benchmarks/suites/matched/branches.kgr) at 250,000. Wrap
+each in a result check against a separate integer implementation of the
+same recurrence. Use kg build once per source. ABCDEEDCBA two warmups,
+five calibrated 50 ms samples. Process medians in µs.
+
+| Loop | IE06 | First IE13 | Disabled | Enabled | Stay in Rust one step |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct | 70.39 / 68.42 | 73.69 / 71.52 | 71.52 / 71.54 | 53.27 / 53.10 | 54.99 / 53.40 |
+| Byte state | 493.66 / 493.83 | 550.35 / 538.75 | 537.53 / 538.65 | 538.53 / 538.23 | 465.42 / 464.89 |
+| Arithmetic | 2094.60 / 2138.10 | 1966.80 / 1938.64 | 1942.68 / 1938.53 | 1138.40 / 1070.37 | 1354.81 / 1354.45 |
+| Branches | 6827.20 / 6830.49 | 6716.71 / 6713.99 | 6657.96 / 6662.01 | 5944.70 / 5951.50 | 6231.90 / 6291.78 |
+
+Full BAAB before/after with unchanged KBC against `d5cf19a00`, two
+warmups and three samples, fresh process medians in ms. NBody
+366.15 / 366.05 → 367.65 / 365.28, Queens 525.74 / 522.89 → 513.63 /
+514.60, Richards 1762.46 / 1757.77 → 1765.90 / 1755.22 and Havlak
+1803.62 / 1811.16 → 1801.51 / 1808.06. Across all 14 full inputs
+9,912,763 counted i32 updates, 8,691,000 in Queens. The small change
+on AWFY alone would give little reason for adoption. Ordinary Script
+numerical loops supply the independent evidence.
+
+**One more comparison.** Dev ABCDEFFEDCBA followed by the same mixed
+programs and selected scalar controls in the same process order. Times
+are µs per invocation for the two Script functions and ns per iteration
+for the three scalar recurrences.
+
+| Change | Rust B | Dev elapsed | Direct | Byte state | u64 add | u8 via u64 | char |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First IE13 | 15512 | — | 71.47 | 537.90 | 8.236 | 28.543 | 12.815 |
+| Counted i32 step | 15512 | +0.05% | 53.12 | 537.66 | 4.354 | 26.068 | 8.747 |
+| One Rust step after taken counted edge | 15440 | −1.47% | 54.45 | 528.50 | 5.906 | 27.691 | 14.525 |
+| Also after a Rust numeric evaluation | 15448 | −1.79% | 59.09 | 493.15 | 5.583 | 22.378 | 17.902 |
+| Only after a Rust numeric evaluation | 15428 | −2.60% | 66.86 | 465.02 | 6.669 | 22.038 | 14.139 |
+| Counted i32 step plus keep adjacent numeric evaluations in Rust | 15676 | −1.65% | 53.13 | 550.01 | 5.160 | 23.571 | 9.065 |
+
+The strongest dev GM also improves Permute by 5.06%, although its
+loop does not depend on a chain of Rust numeric evaluations. The loop
+layout and register allocation change too. Keep the counted i32 step.
+It addresses the common transition and has evidence under matched
+placement in both mixed and isolated code. Adding 64 B to the leaf
+avoids an extra decision on other entries. No dispatch policy flag or
+copy of the key classifier. Byte state and u8 casts remain risks on
+this machine. A delay after arbitrary arithmetic can help those cases
+but loses on others. Avoid growing a second numeric evaluator.
+
+The verifier requires distinct typed index and limit slots, a valid
+back target and fallthrough. The signed step update checks overflow
+before the store. The updated index controls the branch. With execution
+cancellation enabled Rust owns the whole instruction, including the
+write before a taken poll. A new direct projection case uses a negative
+step at the lower limit. A VM-level overflow test with an instruction
+observer cannot catch a leaf writing before it returns. Keep the original
+cancellation and source-location checks at their existing owner.
+
+The integrated worker is byte-identical to the counted step trial
+(8.90 s warm incremental Release). At 0x1006e9568–90 the step loads
+two lane numbers and the signed increment. The overflow branch at
+957c precedes the store at 9584. A taken branch at 9590 goes straight
+to the common target calculation and fetch. 42 handler keys, all 256
+relative table entries checked. No changes to any of the 14 KBCs.
+Eight focused Runtime tests passed with default features and the same
+eight with cancellation enabled, including both projection boundaries,
+fused and unfused loops, overflow state, polling, numeric escapes,
+wide calls and transfers. Structure, formatting, workspace all-target
+Clippy and diff checks passed. No carried failure. Repeat the full
+live comparisons with this implementation.

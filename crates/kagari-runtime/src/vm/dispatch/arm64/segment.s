@@ -187,6 +187,25 @@ Lkg_binary_imm:
     str x12, [x2, x9, lsl #3]
     kg_next
 
+// Counted i32 loop. With polling, Rust owns both the update and
+// the edge so a cancellation still observes the committed index.
+Lkg_latch:
+.if {cancellation}
+    b Lkg_stop
+.else
+    kg_ab
+    ldrsb w11, [x1, #8]
+    ldr x12, [x2, x9, lsl #3]
+    adds w12, w12, w11
+    b.vs Lkg_stop
+    sxtw x12, w12
+    str x12, [x2, x9, lsl #3]
+    ldr x13, [x2, x10, lsl #3]
+    cmp x12, x13
+    b.lt Lkg_jump
+    kg_next
+.endif
+
 // Branch to the taken path. A conditional select would serialize the
 // next fetch behind the data load and comparison even for a fallthrough.
 Lkg_back:
