@@ -1475,3 +1475,120 @@ format, workspace all-target Clippy, diff and documentation links passed.
 No carried failures. Continue with register windows spanning straight-line
 steps, projected transfers and enum representation. Full workspace and
 platform matrices remain in CI.
+
+#### IE10 windows, segments and shared ABI on linked workloads
+
+Use the [IE06 worker and KBC protocol](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14)
+with [sequential execution](performance-baseline.md#ie10-sequential-execution-on-m1-max)
+as control. All results below are dev elapsed changes against that live control
+across 14 cases, one grouped process per worker in forward then reverse order,
+one warmup and three calibrated samples. Negative changes save time. Each
+screen has its own control. Do not chain percentages or infer a Lua score.
+
+| Representation | Mechanism and result | Decision |
+| --- | --- | --- |
+| Two borrowed windows | Bind the suffix of each bank at frame selection. End loans at observation, field and array helpers, effects, back-edge polls and frame switches. Rebind on continuation. +3.36%, Mandelbrot −14.14%, List +13.95%, Sieve +7.21%. Loop 15,048 B, 195 static sp references vs 160. | Reject. Stable bases across arithmetic sequences cost more at boundaries. |
+| Whole-bank borrows | Same lifetimes, retain base additions. +0.96%, Mandelbrot −12.55%, List +5.20%. 14,128 B. | Reject. |
+| Verified windows | Project only verified scalar register lanes and ref move lanes without indexing checks during those same borrows. +0.52%, Mandelbrot −20.87%, Sieve +16.86%, List +11.02%. 14,100 B. | Reject. Shorter arithmetic paths alone cannot justify unsafe access or the rebind rules. |
+| Numeric segments | Consume following NumericBinary records in one arm until a different opcode, using the current suffix for precise faults. No grouping across observations. Ordinary indexing +0.35%, borrowing a checked local slice +1.06%, verified projection −1.21%. The latter saved 18.26% on Mandelbrot but cost Permute 4.10% and List 3.21%. | Reject. An additional loop and proof for a concentrated, layout-sensitive win. |
+| Linked argument groups | Use the free C and extension lanes of MoveToOut to gather up to two more sources into consecutive outgoing slots of that bank. Preserve individual entries. Up to 19.67M, 16.85M and 22.92M fewer primary dispatches in full Towers, List and CD from adjacent record counts. Actual dev times +1.57%, +2.59%, +1.24%, overall +1.60%, loop 14,744 B. | Reject. Group checks and decoding remain even for single moves and mixed bank lists. |
+
+**Larger ARM64 experiment.** The six-operation kernel could not predict the
+cost of transitions. Build the worker with a temporary generic interpreter
+segment in global assembly. Keep x0 first record, x1 current record, x2/x3
+frame scalar/ref bases, x4 constants, x5 handler table and x6 stride. No
+private stack, no calls inside a segment. The link probe copies each record
+to an extra 12 bytes (payload, A, B, C, dispatch byte, spare byte), resolves
+f64 and u64 keys, duplicates scalar constants per body and uses a 256-entry
+pointer table. The current record returns to Rust on an unsupported operation
+or before committing a failed check. The caller recovers the ordinal, does
+the operation or reports the fault, then reacquires all bases. Rust retains
+all frame changes, GC, allocation, Native calls, host validation and parking.
+Only observer-free, cancellation-off execution uses the segment. Check signed
+overflow, dynamic array bounds and kind, live variant, field bounds and
+write restrictions. No ref field stores, opaque storage, source-specific code,
+fused float rounding or altered oracles. No test of this experimental private
+ABI outside the selected benchmarks.
+
+- Moves, constants, common integer and float arithmetic and conditional
+  transfers alone cost **+13.42%**, List +47.25%. Too many exits. Add
+  common scalar and ref field transfers, tag tests and bool/i32/ref array
+  access. Replicating the fetch at handler ends gave **−8.63%**, jumping
+  back to shared fetch gave −6.22%. Symbol spans 1,044 / 1,796 / 1,556 B
+  respectively, plus the table and the Rust loop (14,444 B).
+- Prechecking membership before calling the replicated segment gave
+  **−9.39%**, NBody −40.70%, Permute −23.49%, Sieve −14.77%, List −13.11%
+  but Json +4.36%, Richards +2.96%, Havlak +2.48%. The static data shape
+  and transitions also changed. This experiment cannot assign the whole
+  gain to threading.
+- Repeat the split in Rust, using existing checked operations. A separate
+  function using Execution cost 3.48%, two local bank slices with inlined
+  field and array helpers cost 2.99%, verified arithmetic and move lanes
+  cost 1.94%. Inlining that last loop gave +0.38%, Permute −13.93%, Sieve
+  −15.14% and Bounce +12.89%. The Rust probes retained the ordinary numeric
+  selector and a different set of array kinds. No language-level comparison.
+
+Reject a permanent second engine, duplicated per-body data and mirrored
+physical access rules. Frequent escapes penalize workloads with calls and
+short arithmetic sequences. The effect of direct operations and stable
+bases on longer sequences warrants further work on the single interpreter.
+
+#### IE11 aggregate projections and independent collections
+
+Same protocol, six-worker screen. Packing the expected u16 and maximum
+possible u16 ordinal into a TestEnumVariant extension (and full count into
+EnumTag) removed the site lookup. +0.17% alone, inlining the helper alone
++0.48%, both −1.03% with List −8.44%, 14,580 B. The dynamic ordinal still
+needs checking. A separate checked struct projection encoded the physical
+tail start alongside the element index. On this machine a homogeneous tail
+starts at 8, mixed refs at 16, mixed scalars at 16 + 8 × ref count. Checking
+shape, actual bounds and write eligibility alongside the new address saved
+no time (+0.12% overall, List +2.96%, NBody −0.30%). Reject duplicate layout
+computation. The [allocation owner](../crates/kagari-runtime/src/heap/storage.rs)
+also handles futures, tuples, arrays and non-aggregate storage. A constant
+offset alone cannot grant access to those shapes.
+
+**Managed variants.** Against the Native checkpoint before sequential fetch,
+eight dev cases (Mandelbrot, List, Towers, Bounce, Storage, Json, Richards,
+CD), ABCDDCBA and two warmups. Inline empty Script variants in the existing
+odd immediate, or use low bits 10 to carry a non-null aligned object edge
+for tag zero with exactly one reference, or both. Use map_addr to preserve
+provenance and untag for marking and projection. Never consume null, odd
+immediates or a previously tagged word as a child of this optimization.
+Nested values can still box.
+
+| Change | Eight-case GM | Towers | List | Storage | Richards | Json |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty | −3.17% | −4.76% | −1.41% | −12.19% | −5.40% | +0.67% |
+| Tagged edge | −4.31% | −12.69% | −5.23% | −1.83% | −9.03% | −0.02% |
+| Both | −6.54% | −16.65% | −5.55% | −9.61% | −12.33% | +0.23% |
+
+The tagged probe supports these Script paths and GC only. A synthetic
+reference tail would have to survive reflection, DTO export, Native root
+handling, reload and suspension with no observable change. Defer that
+representation pending an integrated test. An empty variant needs no new
+slot form. Combined with direct tag selection and inlining on the sequential
+control, it saved 2.79% over 14 cases, Storage 13.11% and List 9.02%.
+
+**Script containers.** Standalone [Vec](../benchmarks/suites/matched/arrays.kgr)
+and [HashMap](../benchmarks/suites/matched/maps.kgr) sources with n = 16,384
+and 4,096. Wrap main to return 1 iff the result equals the sum of
+3 × (i mod 97) + 1 or (i mod 97) + 1 respectively over 0 ≤ i < n.
+Compile once with kg build. Two warmups, five calibrated samples, ABCCBA.
+Initial → sequential → sequential with projected tags and empty variants,
+medians in ms. Vec 8.989 → 8.244 → 8.311, HashMap 11.025 → 10.392 → 10.416.
+Separate count worker, one invocation per input.
+
+- Vec executes 1,999,239 instructions, 491,662 outgoing moves, 163,873
+  direct calls, 81,951 Native calls and just 18 allocations, zero GC.
+  [Index](../library/std/std/collections/sequence/vec.kgr#L416-L422) needs
+  a guard, logical length check and initialized Buffer read. Its 32,768
+  executions each dispatch 13 records including a guard call, two local
+  copies and three staging moves.
+- HashMap executes 2,184,659 instructions, 455,409 outgoing moves, 106,498
+  direct calls, 109,955 Native calls, 8,228 allocations and two collections.
+  find_slot alone accounts for 682,754 records. Both [HashRow constructors](../library/std/std/collections/hash.kgr#L135-L160)
+  execute 4,096 times. Replacement retains the original key and checks
+  Buffer admission again. The shared ARM64 segment with entry check also
+  lost to the sequential worker in a separate pair, 8.58 vs 8.40 ms on
+  Vec, 10.94 vs 10.58 on HashMap. Keep these controls distinct from AWFY.
