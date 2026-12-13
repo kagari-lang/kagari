@@ -1282,9 +1282,14 @@ and the [call-window follow-up](compiler-mir-modernization-plan.md#call-window-f
 leave Lua parity and compiler scaling open. The [post-CM06 interpreter study](compiler-mir-modernization-plan.md#ie05-portable-leaves-and-dispatch-experiments)
 retains IE05-A's single checked array path. Sieve improved against the handoff
 control, but layout sensitivity and a Mandelbrot slowdown remain open. The
-branch pair and generated tail handlers were experiments only. No new engine
-or IE06 migration is activated. These study
-labels are local to CM, not the historical IP13 checklist IDs below.
+branch pair and generated tail handlers were experiments only.
+
+**Active from 2026-12-14.** [IE06–IE13](compiler-mir-modernization-plan.md#ie06ie13-arm64-interpreter-study)
+start with a live Mac ARM64 AWFY control, trace generated work through machine
+code, compare interpreter and object models, then consolidate and validate
+against the original worker and PUC Lua. Interpreter parity remains open.
+Keep language changes isolated and native backends as compatibility checks.
+These study labels are local to CM, separate from the historical IP13 checklist IDs below.
 The earlier IP measurements below are historical controls, not CM acceptance.
 
 The finite compact-value, execution-architecture and IP01-IP07 interpreter work

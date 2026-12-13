@@ -3,7 +3,7 @@
 **Status: CM00–CM05 implemented; CM06 measured, performance acceptance open.**
 See the [integrated evaluation](#integrated-evaluation), [latest 14-case VM/Lua comparison](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
 and [post-CM06 interpreter study](#post-cm06-hotspot-interpreter-research).
-[ARM64 research leads](#arm64-interpreter-research-leads) are proposals, not an activated migration.
+[IE06–IE13](#ie06ie13-arm64-interpreter-study) are active from 2026-12-14.
 The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation. `CM00` is preparation for the six implementation phases, not a
 separate work queue. Phase IDs here refer to compiler modernization, not the
 historical VM package migration. Keep the [interpreter plan](interpreter-performance-plan.md)
@@ -723,7 +723,7 @@ not the older IP13 remediation items. No new backend, ABI or KBC change.
 [IE04](#ie04-execution-boundary-and-decision) keeps portable Rust as the
 reference and recommends testing the cost of one verified operation before
 changing how all operations dispatch. [IE05](#ie05-portable-leaves-and-dispatch-experiments)
-subsequently tested that decision. IE06 has not been activated.
+subsequently tested that decision. IE06 begins from the post-IE05 implementation.
 
 #### IE01 Release path reconstruction
 
@@ -977,7 +977,7 @@ To distinguish code placement from changed instructions, vary layout alone
 and verify equal hot paths before interpreting hardware counters. Do not
 promote a template prototype without repeatable gains over **that** portable
 baseline, one semantic owner, bounded stack, full fault equivalence and
-accounted startup, executable size and platform costs. IE06 remains unapproved.
+accounted startup, executable size and platform costs.
 
 #### IE05 Portable leaves and dispatch experiments
 
@@ -1143,7 +1143,28 @@ explanation of AWFY's own helpers. Profile [page marking](../crates/kagari-runti
 before assuming a hardware divide dominates. Compare field packing, page
 waste and weak-table traffic against live bytes and actual GC share.
 
-#### Proposed exploration order
+### IE06–IE13 ARM64 interpreter study
+
+Authorized 2026-12-14 at clean `9f985d07f`. Scope covers pure interpretation
+through compiler, verifier, linker, VM, heap and Native boundaries. Isolate
+experiments that change semantics or omit capabilities. Production keeps
+observable contracts, independent validation, roots and safety guarantees.
+Measure elapsed time without profiling, counting or concurrent builds. Keep
+the initial worker and inputs for live pairs. A 14-case geometric mean below
+1.0× PUC Lua 5.4 leaves the goal open. Parity alone does not end research.
+
+| Phase | Evidence or decision required | State |
+| --- | --- | --- |
+| IE06 | Freeze M1 Max worker, KBC identities and full live Lua control. Check measurement tools. | Started |
+| IE07 | Compare necessary work with optimized MIR, emitted, linked and executed operations. | Open |
+| IE08 | Map Release ARM64 paths and dependencies to ownership and proof boundaries. | Open |
+| IE09 | Check versioned runtime implementations and transfer assumptions. | Source review started |
+| IE10 | Compare execution, register, call and numerical models with layout controls. | Open |
+| IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Open |
+| IE12 | Combine survivors, check interference and remove superseded paths. | Open |
+| IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
+
+#### Experiment protocol
 
 - **IE06–IE08:** establish a fresh Mac ARM64 VM/Lua baseline. Count separately
   from timing; observers can change dispatch. Derive the minimum semantic work
