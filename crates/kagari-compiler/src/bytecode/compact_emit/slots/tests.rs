@@ -43,13 +43,24 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
         .position(|s| s.local == Some(seen))
         .unwrap();
     let ty = Ty::builtin(BuiltinType::I32);
-    let [first, old, second, now, bias, diff, left, right, result] =
-        std::array::from_fn(|i| MirValue {
-            temp: TempId::new(i),
-            ty: ValueType::I32,
-        });
-    function.temps = vec![MirTemp { ty: ValueType::I32 }; 9];
-    function.semantic.registers = (0..9).map(|i| (i, ty.clone())).collect();
+    let [
+        first,
+        old,
+        second,
+        now,
+        bias,
+        diff,
+        left,
+        right,
+        result,
+        seed,
+        final_value,
+    ] = std::array::from_fn(|i| MirValue {
+        temp: TempId::new(i),
+        ty: ValueType::I32,
+    });
+    function.temps = vec![MirTemp { ty: ValueType::I32 }; 11];
+    function.semantic.registers = (0..11).map(|i| (i, ty.clone())).collect();
     let span = function.debug.source_span;
     let block =
         |parameters, edge_arguments, instructions: Vec<Instruction>, terminator| BasicBlock {
@@ -78,6 +89,10 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
             vec![],
             [vec![diff, now], vec![]],
             vec![
+                Instruction::LoadLocal {
+                    dst: seed,
+                    local: function.params[0].local,
+                },
                 constant(first, 9),
                 Instruction::StoreLocal {
                     local: seen,
@@ -104,13 +119,13 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
         block(
             vec![left, right],
             Default::default(),
-            vec![sub(result, left, right)],
-            Terminator::Return(Some(result)),
+            vec![sub(result, left, right), sub(final_value, seed, result)],
+            Terminator::Return(Some(final_value)),
         ),
     ];
-    // The second load escapes the lexical scope of the binding. Its value
+    // The second load of seen escapes the lexical scope of the binding. Its value
     // must still be available until the edge, after the bias and subtraction.
-    function.blocks[0].instruction_scopes[2..6].fill(scope);
+    function.blocks[0].instruction_scopes[3..7].fill(scope);
     let module = common::verify_edited(module).unwrap();
     let mir = common::mir_with_edited_root(&checked, &module);
     let program = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
@@ -126,8 +141,9 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
             .unwrap(),
     );
     let body = verified.function(id).unwrap();
-    // One fixed input plus the three simultaneously live operands (now, old,
-    // bias). The subtraction reuses a dying input; the join needs no scratch.
+    // The seed read crosses the edge without a copy. Only now, old and bias
+    // need slots alongside the input. Subtraction reuses a dying input,
+    // and the join needs no scratch.
     assert_eq!(body.scalars, vec![SlotType::Value(ty); 4]);
     let mut values = [None; 4];
     values[0] = Some(99);
@@ -153,7 +169,7 @@ fn release_reuses_local_homes_without_losing_snapshots_or_reversing_edge_values(
         }
     }
     assert_eq!(values[0], Some(99));
-    assert_eq!(returned, Some((17 - 9) - 3));
+    assert_eq!(returned, Some(99 - ((17 - 9) - 3)));
 
     let snapshot = snapshot.expect("pre-assignment snapshot") as usize;
     let mut mistyped = wire::decode(&bytes, &cancel).unwrap();

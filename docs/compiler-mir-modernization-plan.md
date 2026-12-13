@@ -1891,3 +1891,95 @@ the prepared record doctest passed. Structure, formatting, workspace
 all-target Clippy, diff and links passed. No carried build errors. Full
 workspace and platform matrices remain CI-only. Next compare remaining
 call, branch and managed representation costs with these combined changes.
+
+#### IE10 other transfer and layout comparisons
+
+Use the [borrowed bank worker](performance-baseline.md#ie10-borrowed-banks-and-primary-arithmetic-on-m1-max)
+and the same dev protocol. Probe results refer to elapsed time.
+
+- Four workers ABCDDCBA with inert assembly before entry, zero or one
+  nop. Plain at 42fc, plain at 4300, tagged edge at 4400, tagged edge
+  at 4404. Relative to the first, +7.24%, +5.37%, −1.42%. Without
+  assembly the tag version costs 5.85%. Compare like positions where
+  possible. Against the fast plain run the fast tagged build saves
+  12.49% Towers, 8.60% Richards and 4.92% List. Against slow plain,
+  slow tagged saves 11.42%, 9.52% and 3.02%. Costs on unrelated cases
+  include +4.09% and +4.15% NBody. Real local effect. The broad GC and
+  projection obligations remain disproportionate for the present benefit.
+- Linked tag test and following conditional, retaining both original
+  entries, materializing the condition. Also recognize successful
+  fallthrough to a same-receiver same-variant reference read, preserving
+  the separate payload entry on error. Alternatively link an i32 checked
+  add to a following strict less-than exit and a polled JumpBack. Store
+  the limit lane and direction in the unused payload of the add and
+  commit before polling. Skip lookahead under debug. These probes do not
+  implement all test observers. The last comparison exposes a branch
+  on every ordinary add too. ABCDEFFEDCBA, plain, tag, tag with payload,
+  step, step with direct bool array check, bool alone. GM +5.56%, +3.81%,
+  +6.22%, +6.43%, +0.02%. List −12.42% with payload, Sieve −20.20% with
+  step, −0.76% with bool alone. Bool special handling did not justify
+  duplicating the scalar access rules. Recheck the other two at controlled
+  positions. A one-instruction shift left both variants in the slower band,
+  with six-worker GM +7.30% for shifted plain vs +4.06/+4.18% for tag with
+  payload and +6.58/+6.53% for step. The last also costs 16.55–17.34%
+  on Permute. The first indirect branch's low bit pattern alone does not
+  predict a favorable build.
+- Pack a direct caller destination from verified result-kind bits and C
+  on direct admission. Leave full decoding on the slow route. Or lay out
+  PreparedFunc with the six bank counts and record slice in the first 64 B.
+  Dev ABCDEEDCBA, destination −0.94%, layout +0.27%, combined −0.79%.
+  Those dispatch branches all end at 42fc. The packed form saves 6.26%
+  Permute but only 0.55% Towers. Reject a special struct layout and
+  handwritten mirroring of wire flag bits. A combined loop executing
+  adjacent staging moves through the next direct call costs 6.07%, with
+  the branch now at 4328. No evidence for changing the staging contract.
+
+#### IE07 cross-block snapshots
+
+An immutable input already occupies a dedicated slot but a load of it
+can serve several successor blocks. For example, a Ball receiver is
+read before x changes and is used again to test y. Mutation through
+the receiver does not replace that slot. The release linear scan refused
+this alias as soon as a use was in another block. Use the complete
+StoreLocal inventory before the second walk. If no store exists, retain
+the alias. Otherwise apply the existing local version test at every use.
+No change to cell carriers, standalone observations, type matching,
+edge moves or the treatment of a binding that can be overwritten.
+
+On the unchanged bank VM, dev ABCDEEDCBA, compare the loop compiler,
+relaxing statement exclusions on reference loads, cross-block reuse,
+both, and both also relaxing adjacent initialization. GM −0.02%,
+−2.46%, −2.70% and −2.50%. The second and third alternatives have the
+same per-case moves, total dispatch counts and record counts, including
+no change to the number of executed instructions on Sieve or Storage.
+Keep only cross-block reuse. Removing statement exclusions does not
+explain this win. Permute loses 433,000 moves in each bank, Queens loses
+613,200 reference and 927,500 scalar moves. On Bounce the 1,600,000
+fewer reference moves already equal the total dispatch reduction.
+Do not add the reduced number of scalar moves to that total.
+The additional 57,040 fewer scalar moves coincide with 57,040 more
+jumps in the dev counter.
+
+**Retain.** Same [IE06 setup](performance-baseline.md#ie06-arm64-interpreter-baseline-2026-12-14),
+the [same interpreter](performance-baseline.md#ie10-borrowed-banks-and-primary-arithmetic-on-m1-max)
+for both products. Rebuilt compiler worker SHA-256
+`5672e5a87ff888f0048f9f4f614158d381eabb6d2c9066358dcfb82947d36557`
+(11.78 s incremental Cargo). Full ABBA, two warmups, three samples. Process
+medians in ms. Dynamic reductions from separate counters. Static counts
+include dependencies. No different native code on the timed path.
+
+| Case | Before | After | Elapsed | Dispatches removed | Records removed | KBC bytes removed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Queens | 690.36 / 687.84 | 646.28 / 646.32 | −6.21% | 22,010,000 | 64 | 7509 |
+| Permute | 834.96 / 835.38 | 763.75 / 762.79 | −8.61% | 17,320,000 | 62 | 7223 |
+| Bounce | 864.24 / 862.17 | 805.03 / 804.50 | −6.77% | 30,000,000 | 63 | 7310 |
+| Richards | 2439.09 / 2415.01 | 2370.88 / 2378.60 | −2.16% | 25,855,200 | 77 | 9083 |
+
+The slot test now carries a seed through a join beside a required
+pre-assignment snapshot. It checks the four-slot bound, exact subtraction
+order, watch and rejection of a mistyped replacement. Six compiler and
+eight cancellation-enabled Runtime tests passed, covering source-free
+emission, closure and async watches, reentry, aliased updates, arithmetic,
+resume, GC and reload. Structure, formatting, workspace Clippy, links and
+diff passed. No carried build errors. Full workspace and platform tests
+remain with CI. Next evaluate bounded, immutable UTF-8 result sharing.

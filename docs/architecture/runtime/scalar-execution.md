@@ -62,6 +62,14 @@ can place a nontrapping scalar load before the entry guard. Its synthetic
 span cannot claim a statement in the skipped body. The guard comparison
 stays adjacent to its branch when this preserves the first instruction.
 
+The release [slot scan](../../../crates/kagari-compiler/src/bytecode/compact_emit/slots/local_slots.rs)
+can reuse the input's typed slot for a read even when a successor block
+consumes the result, provided no store anywhere rebinds that slot. A
+method can update a field of `self` without rebinding `self`. In contrast,
+`f(x, { x += 1; x })` needs a snapshot if evaluation of the second argument
+stores a new value in the same local. A cell and a load of its contents
+remain distinct.
+
 The release [emitter](../../../crates/kagari-compiler/src/bytecode/compact_emit/fusion.rs)
 uses verified SSA literal definitions before physical slot allocation. Each
 consumer can select an immediate even across blocks or intervening operations.

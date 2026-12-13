@@ -18,14 +18,25 @@ struct LocalSlot {
     initializing_store: Option<usize>,
 }
 
-type Store = Option<(usize, usize)>;
+#[derive(Clone, Copy, Default)]
+struct Stores {
+    written: bool,
+    last: Option<(usize, usize)>,
+}
+
+impl Stores {
+    fn preceding(self, block: usize) -> Option<usize> {
+        self.last
+            .and_then(|(owner, index)| (owner == block).then_some(index))
+    }
+}
 
 pub(super) fn select(
     function: &MirFunction,
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<LocalId>>, EmitError> {
     let mut selected = vec![None; function.temps.len()];
-    let mut stores = vec![None; function.locals.len()];
+    let mut stores = vec![Stores::default(); function.locals.len()];
     for (block_id, block) in function.blocks.iter().enumerate() {
         check_cancel(cancel)?;
         for (index, instruction) in block.instructions.iter().enumerate() {
@@ -39,12 +50,15 @@ pub(super) fn select(
                     selected[dst.temp.index()] = Some(LocalSlot {
                         block: block_id,
                         local,
-                        preceding_store: preceding_store(stores[local.index()], block_id),
+                        preceding_store: stores[local.index()].preceding(block_id),
                         initializing_store: None,
                     });
                 }
                 Instruction::StoreLocal { local, .. } => {
-                    stores[local.index()] = Some((block_id, index))
+                    stores[local.index()] = Stores {
+                        written: true,
+                        last: Some((block_id, index)),
+                    }
                 }
                 _ => {}
             }
@@ -71,7 +85,12 @@ pub(super) fn select(
         }
     }
 
-    stores.fill(None);
+    // The first walk establishes which homes can ever be rebound.
+    // Replay positions only for those homes. An untouched input keeps
+    // its original carrier across branches, calls and loop back edges.
+    for history in &mut stores {
+        history.last = None;
+    }
     for (block_id, block) in function.blocks.iter().enumerate() {
         check_cancel(cancel)?;
         for (index, instruction) in block.instructions.iter().enumerate() {
@@ -80,7 +99,7 @@ pub(super) fn select(
                 observe_use(&mut selected, &stores, block_id, index, input);
             }
             if let Instruction::StoreLocal { local, .. } = *instruction {
-                stores[local.index()] = Some((block_id, index));
+                stores[local.index()].last = Some((block_id, index));
             }
         }
         for input in block
@@ -131,13 +150,9 @@ fn initializes_local(instruction: &Instruction, bank: SlotBank, observed_store: 
     }
 }
 
-fn preceding_store(store: Store, block: usize) -> Option<usize> {
-    store.and_then(|(owner, index)| (owner == block).then_some(index))
-}
-
 fn observe_use(
     selected: &mut [Option<LocalSlot>],
-    stores: &[Store],
+    stores: &[Stores],
     block: usize,
     position: usize,
     input: MirValue,
@@ -146,9 +161,11 @@ fn observe_use(
     // Only a frame-local store can replace its carrier. Mutating a referent
     // through an alias cannot change the reference held in this frame slot.
     if slot.is_some_and(|slot| {
-        slot.block != block
-            || (slot.initializing_store != Some(position)
-                && preceding_store(stores[slot.local.index()], block) != slot.preceding_store)
+        let history = stores[slot.local.index()];
+        history.written
+            && (slot.block != block
+                || (slot.initializing_store != Some(position)
+                    && history.preceding(block) != slot.preceding_store))
     }) {
         *slot = None;
     }
