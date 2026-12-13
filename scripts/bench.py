@@ -23,7 +23,11 @@ SUITES = {
     "stdlib": "collections and standalone standard library probes",
     "frontend": "AST, HIR and LSP drivers",
 }
-FREEZABLE = ("matched", "micro", "embedding", "runtime")
+FREEZABLE = ("matched", "micro", "embedding", "runtime", "awfy")
+
+
+def freeze_target(name: str) -> tuple[str, Path]:
+    return name, baseline.named_executable(name)
 
 
 def inventory(suite: str | None) -> None:
@@ -144,12 +148,12 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="action", required=True)
     listing = commands.add_parser("list", help="list suites or the groups and workloads in a suite")
     listing.add_argument("suite", nargs="?", choices=SUITES)
-    for action in ("check", "run", "count", "profile"):
+    for action in ("check", "run", "count", "profile", "reference"):
         command = commands.add_parser(action, help=f"{action} a suite")
-        command.add_argument("suite", choices=SUITES)
+        command.add_argument("suite", choices=("awfy",) if action == "reference" else SUITES)
         command.add_argument("options", nargs=argparse.REMAINDER, help="suite options; see list SUITE")
     freeze = commands.add_parser("freeze", help="save an interpreter baseline", allow_abbrev=False)
-    freeze.add_argument("--name", required=True, type=baseline.named_executable, metavar="NAME")
+    freeze.add_argument("--name", required=True, type=freeze_target, dest="target", metavar="NAME")
     freeze.add_argument("--suite", choices=FREEZABLE, help="defaults to matched; accepts the suite's run options")
     commands.add_parser("gates", help="validate a paired results.json", add_help=False)
     argv = sys.argv[1:] if argv is None else argv
@@ -171,8 +175,18 @@ def main(argv: list[str] | None = None) -> int:
     options = getattr(args, "options", extra)
     if args.suite in FREEZABLE and any(arg.split("=", 1)[0] == "--freeze-baseline" for arg in options):
         parser.error("use freeze --name NAME, not a destination path")
+    if args.suite == "awfy":
+        if any(arg.split("=", 1)[0] in ("--baseline-executable", "--baseline-report") for arg in options):
+            parser.error("AWFY accepts only named baselines, not paths")
+        names = argparse.ArgumentParser(prog=f"bench.py {args.action} awfy", add_help=False, allow_abbrev=False)
+        names.add_argument("--baseline", type=baseline.named_executable, metavar="NAME")
+        names.parse_known_args(options)
     if args.action == "freeze":
-        options.extend(["--freeze-baseline", str(args.name)])
+        name, executable = args.target
+        if args.suite == "awfy":
+            options = ["--name", name, *options]
+        else:
+            options.extend(["--freeze-baseline", str(executable)])
     try:
         return route(args.action, args.suite, options)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

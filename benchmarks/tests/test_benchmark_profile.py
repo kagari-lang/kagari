@@ -22,9 +22,9 @@ if WINDOWS_X64:
 def write_manifest(root):
     manifest = root / "benchmarks/suites/awfy/cases.csv"
     manifest.parent.mkdir(parents=True)
-    manifest.write_text("name,java,group,size,check,quick,helpers\n"
-                        "nbody,NBody,micro,100,1,1,\n"
-                        "havlak,Havlak,macro,10,1,1,\"Set,Vector\"\n", encoding="utf-8")
+    manifest.write_text("name,java,group,size,check,dev,bench,helpers\n"
+                        "nbody,NBody,micro,100,1,10,50,\n"
+                        "havlak,Havlak,macro,10,1,1,5,vector dictionary set\n", encoding="utf-8")
     return manifest
 
 

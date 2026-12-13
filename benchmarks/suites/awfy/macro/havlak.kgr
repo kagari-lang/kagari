@@ -445,7 +445,12 @@ fn havlak(n: i32, iterations: i32) ->(i32, i32) {
 }
 
 pub fn run(n: i32) -> i32 {
-    val (loops, nodes) = havlak(n, 50);
+    run_passes(n, 50)
+}
+// Only the additional recognition passes discard their graph. Keep the initial
+// graph, nesting and upstream result oracle identical at every scale.
+fn run_passes(n: i32, passes: i32) -> i32 {
+    val (loops, nodes) = havlak(n, passes);
     val expected = match n {
         1 => 1605,
         15 => 1647,

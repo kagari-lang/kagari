@@ -101,6 +101,45 @@ was correctly rejected by the gate; the seven-pair run passed. Other platforms,
 workspace tests and broader native matrices remain CI scope. The longer second
 round is outstanding, not silently replaced with a smaller workload.
 
+### AWFY feedback latency (2026-12-13)
+
+The original five-engine round took about 699 s by log timestamps, including
+445 s for Kagari JIT. It is not the right feedback loop for interpreter work.
+The [development workflow](../benchmarks/suites/awfy/README.md) now measures
+all 14 VM cases by default. Calibrated smaller inputs and bounded batching keep
+work visible without changing the problem per engine. Havlak needed a second
+knob: even `n=1` builds 5,213 nodes. Limit only extra recognition passes in
+short runs and keep the initial recognition and upstream oracle. `--full` owns
+live official-size comparisons; historical VM and external medians are separate
+trend columns, never regression gates or live scores.
+
+At `e3b32a3a1` plus this change, same [Windows host and Release setup](performance-baseline.md#awfy-windows-2026-12-13),
+normal GC, default Cargo jobs, one execution worker at a time. Cold sequential
+KBC preparation initially took 11.10 s of 22.48 s. Grouping misses into at most
+four parallel compiler processes avoids overlapping compilation and measurement.
+Each group reuses the SDK. The [Engine](../crates/kagari-runtime/src/api/engine.rs#L52)
+links programs independently and shares its page pool; each case gets its own
+actor and heap. Do not use grouped measurements as process-isolated evidence.
+
+Measured wall seconds inside the driver, including metadata and Cargo checks,
+excluding shell startup and final report output. These are individual samples,
+not a speedup estimate. The Release build was cached for all three VM commands.
+
+| `uv run python scripts/bench.py` arguments | KBC hits | Cargo | KBC prep | Workers | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `freeze --name awfy-dev-initial --suite awfy` | 0/14 | 0.57 | 2.00 | 5.06 | 9.74 |
+| `run awfy --baseline awfy-dev-initial` | 14/14 | 0.53 | 0.02 | 5.28 | 7.85 |
+| `run awfy --bench` | 0/14 | 0.67 | 2.10 | 26.84 | 31.65 |
+
+`reference awfy` ran Lua and both JVM modes once each on the development set
+(15.56 s including setup). Even with the same VM binary, CD showed +51.08%
+(88.57 vs 58.63 ms); `--only cd` returned 59.57 ms (+1.62%). Keep outliers
+and investigate before treating a change as causal. Selected checks covered
+all check-scale VM/Lua oracles, grouped JIT on Mandelbrot and Havlak, full
+Mandelbrot VM/Lua/JIT/AOT rotation with two rounds, reduced NBody counting,
+snapshot compatibility and batch validation. No repeat of the long five-engine
+full run. Other platforms and workspace test matrices remain CI scope.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating

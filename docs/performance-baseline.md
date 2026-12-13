@@ -46,10 +46,12 @@ run.** On `fd84fac13` plus the uncommitted benchmark migration, the following
 command hit a 1,200 s wall limit in round two. Revalidated the 70 complete
 round-one logs (14 × 5, 210 samples); excluded all 51 completed workers of the
 incomplete second round. No per-case outlier filtering. New runs automatically
-write a checkpoint after each complete intermediate round.
+write a checkpoint after each complete intermediate round. The command below
+uses today's explicit `--full` selection; the original driver used full inputs
+by default. Reduced development timings are not comparable with this table.
 
 ```sh
-uv run python scripts/bench.py run awfy --engines vm,lua,jit,java-int,java-jit --runs 2 --warmups 2 --samples 3
+uv run python scripts/bench.py run awfy --full --engines vm,lua,jit,java-int,java-jit --runs 2 --warmups 2 --samples 3
 ```
 
 Windows 11 build 26300, i9-12900K (24 logical CPUs), 64 GiB; rustc/Cargo 1.100.0

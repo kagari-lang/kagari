@@ -39,6 +39,27 @@ class BenchmarkCliTests(unittest.TestCase):
                 self.assertEqual(bench.main(["profile", "awfy", "--only", "havlak"]), 0)
                 sampler.main.assert_called_once_with(["awfy", "--only", "havlak"])
 
+    def test_awfy_reference_and_named_baselines(self):
+        awfy = Mock()
+        awfy.main.return_value = 7
+        options = ["--only=havlak", "--runs", "2"]
+        with patch.dict(sys.modules, {"awfy": awfy}):
+            self.assertEqual(bench.main(["reference", "awfy", *options]), 7)
+            awfy.main.assert_called_once_with("reference", options)
+            awfy.main.reset_mock()
+            self.assertEqual(bench.main(["freeze", "--name", "before", "--suite", "awfy", *options]), 7)
+            awfy.main.assert_called_once_with("freeze", ["--name", "before", *options])
+            awfy.main.reset_mock()
+            self.assertEqual(bench.main(["run", "awfy", "--baseline", "before", *options]), 7)
+            awfy.main.assert_called_once_with("run", ["--baseline", "before", *options])
+
+    def test_reference_is_awfy_only(self):
+        with (patch.object(bench.matched, "main") as run, redirect_stderr(io.StringIO()),
+              self.assertRaises(SystemExit) as status):
+            bench.main(["reference", "matched"])
+        self.assertEqual(status.exception.code, 2)
+        run.assert_not_called()
+
     def test_matched_routes_reach_the_existing_argument_contract(self):
         for command, suite, option in (
             ("check matched --all-native --runs 1", "all-native", "aot"),
@@ -95,6 +116,22 @@ class BenchmarkCliTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 bench.main(["freeze", "--name", "before", "--freeze-baseline=outside"])
             run.assert_not_called()
+
+    def test_awfy_rejects_baseline_paths_before_dispatch(self):
+        awfy = Mock()
+        with patch.dict(sys.modules, {"awfy": awfy}), redirect_stderr(io.StringIO()):
+            for command in (
+                "freeze --name ../escape --suite awfy",
+                "freeze --name before --suite awfy --freeze-baseline=outside",
+                "run awfy --baseline ../escape",
+                "run awfy --baseline=C:drive",
+                "run awfy --baseline-executable outside",
+                "run awfy --baseline before --baseline-report=outside",
+            ):
+                with self.subTest(command=command), self.assertRaises(SystemExit) as status:
+                    bench.main(command.split())
+                self.assertEqual(status.exception.code, 2)
+            awfy.main.assert_not_called()
 
     def test_experiment_and_frontend_forward_driver_arguments(self):
         with patch.object(bench.experiments, "run", return_value=0) as run:

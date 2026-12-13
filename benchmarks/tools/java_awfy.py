@@ -1,6 +1,7 @@
 """Compile and launch the vendored Are We Fast Yet Java benchmarks."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -26,6 +27,9 @@ def prepare() -> tuple[Path, dict]:
         "javac_version": _version("javac"),
         "javac_flags": JAVAC_FLAGS,
         "flags": FLAGS,
+        "environment": {key: os.environ[key] for key in (
+            "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVAC_OPTIONS"
+        ) if key in os.environ},
     }
     digest = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())
     for source in sources:
@@ -48,8 +52,9 @@ def prepare() -> tuple[Path, dict]:
     return classes, metadata
 
 
-def worker(classes: Path, engine: str, class_name: str, size: int, warmups: int, samples: int) -> list[str]:
+def worker(classes: Path, engine: str, class_name: str, size: int, warmups: int, samples: int,
+           batch_ms: int, passes: int) -> list[str]:
     if engine not in FLAGS:
         raise ValueError(f"unknown Java engine: {engine}")
     return ["java", *FLAGS[engine], "-cp", str(classes), "AwfyRunner", class_name,
-            str(size), str(warmups), str(samples)]
+            str(size), str(warmups), str(samples), str(batch_ms), str(passes)]

@@ -2,96 +2,144 @@
 
 Use this suite to compare execution of complete algorithms, not a particular
 standard library or foreign function interface. See [the benchmark guide](../../README.md)
-for regression gates, smaller mechanism tests and profiling. The [pinned upstream
+for paired regression gates, smaller mechanism tests and profiling. The [pinned
 sources](../../upstream/awfy/README.md) include Java and Lua implementations and
 license notices. Kagari ports are derived from those sources; retain the notices.
-No upstream checkout, system Lua, network download of benchmarks or JDK is needed
-for `vm,lua` once Cargo dependencies are available.
+
+## Daily workflow
 
 ```sh
 uv run python scripts/bench.py list awfy
+uv run python scripts/bench.py run awfy
+uv run python scripts/bench.py run awfy --only list,json
+uv run python scripts/bench.py run awfy --bench --group macro
 uv run python scripts/bench.py check awfy --engines vm,lua,jit
-uv run python scripts/bench.py run awfy --quick --runs 1
-uv run python scripts/bench.py run awfy --only list,nbody --engines vm,lua,jit
-uv run python scripts/bench.py run awfy --group macro --engines vm,lua,java-int
-uv run python scripts/bench.py run awfy --engines vm,lua,jit,java-int,java-jit --runs 2 --warmups 2 --samples 3
 uv run python scripts/bench.py count awfy --only json,richards --reduced
 uv run python scripts/bench.py profile awfy --only list
 ```
 
-## Selection and costs
+`run awfy` now defaults to **all 14 cases on the interpreter**. Use `--only`
+or `--group micro|macro` to focus. The old six-case `--quick` selection is
+replaced by smaller, independently verified inputs, not fewer cases. See
+[cases.csv](cases.csv) for the nine [micro](micro/) and five [macro](macro/)
+inputs and ordered [SOM dependencies](som/). AWFY micro cases are independent
+of `bench.py run micro`.
 
-- [cases.csv](cases.csv) specifies the Java class, group, upstream inner argument
-  from [rebench.conf](../../upstream/awfy/rebench.conf), smaller check argument,
-  quick subset and ordered SOM sources. There are nine [micro](micro/) and five
-  [macro](macro/) cases. AWFY micro cases are independent of `bench.py run micro`.
-- `check` invokes each oracle once with the smaller argument; no samples or score.
-  Havlak still performs the graph construction and additional recognition passes.
-  `--quick` selects six cases, **not** smaller inputs. Use one of `--only`,
-  `--quick`, `--group` at a time. `count` observes VM instructions, not elapsed
-  time. It uses full inputs unless `--reduced` is given. `profile` samples one
-  full VM workload on Windows x64 or macOS, separately from timing.
-- `run` defaults to `vm,lua`, two independent process rounds, two untimed warmups
-  and three measured samples per worker. A sample is one verified complete inner
-  loop, not a single iteration or a process. A full five-engine comparison can
-  take **over 20 minutes**. Use a focused selection during development.
-- `jit` and `aot` request Kagari native code; AOT deployment requires x86-64
-  Windows MSVC. `java-int` and `java-jit` need `java` and `javac` on PATH
-  (tested with JDK 17). Both use `-Xss16m`; only `java-int` uses `-Xint`.
-  `java-jit` means JVM defaults, not verified C2 compilation or convergence.
-  Avoid inherited JVM flags and competing builds or workloads while timing.
+| Command or scale | Default engines | Rounds × warmups / samples | Target per sample | Isolation |
+| --- | --- | --- | --- | --- |
+| `check awfy` | VM, Lua | one verification only | none | grouped |
+| `run awfy` or `--dev` | VM | 1 × 1 / 3 | 50 ms | grouped |
+| `run awfy --bench` | VM | 1 × 1 / 5 | 100 ms | grouped |
+| `run awfy --full` | VM | 2 × 2 / 3 | one official invocation | per case |
+
+Override `--runs`, `--warmups` and `--samples` for a specific experiment. A
+worker estimates the batch length from its last warmup (round up to the target,
+clamp to 1–1024). It repeats **the same verified invocation**, not a different
+problem size, and divides each sample's elapsed ns by its batch length. The
+target is not a timeout. A slow invocation can exceed it. Every invocation
+checks its oracle. `count` observes VM instructions on full inputs unless
+`--reduced` selects check inputs. `profile` samples one full VM case on Windows
+x64 or macOS. Neither is a timing run.
+
+## Reuse results instead of rerunning controls
+
+```sh
+# Optional, once per scale/environment. Select --engines lua for Lua only.
+uv run python scripts/bench.py reference awfy
+# Before a change; choose a new name for each freeze.
+uv run python scripts/bench.py freeze --name before --suite awfy
+# After a change; the same freeze also supports a subset.
+uv run python scripts/bench.py run awfy --baseline before
+uv run python scripts/bench.py run awfy --baseline before --only list
+```
+
+- `reference` measures all 14 cases on `lua,java-int,java-jit` by default. It
+  refreshes only selected engines under `target/bench/references/awfy/<scale>/`.
+  VM runs automatically display compatible historical reference time divided by
+  current VM time, with timestamps. Explicitly selected live engines take
+  precedence. No Java classes are built when reusing Java results; the driver
+  checks the installed JVM version. Missing or incompatible references are
+  skipped, never substituted for live pairs.
+- `freeze` stores validated VM **results**, not an executable, in
+  `target/bench/baselines/NAME/awfy.json`. It never replaces an existing freeze.
+  `--baseline NAME` reports elapsed change against these historical medians;
+  positive means slower. Only a complete set reports the geometric mean change.
+  An absent, incompatible or corrupt named baseline fails before timing.
+- Use the same scale and sampling options for all three commands. Checks cover
+  workload and harness bytes, inputs, sampling, machine, environment and relevant
+  toolchains. The Kagari implementation itself may change between runs.
+  [Snapshot validation](../../tools/awfy_snapshots.py) keeps original samples and
+  provenance separate from live scores. **These are unpaired trends, not gates.**
+  Recheck large changes on the same case and inspect raw samples. Use the
+  [paired workflow](../../README.md#beforeafter-workflow) for regression gates.
+
+## Official-size comparison
+
+```sh
+uv run python scripts/bench.py run awfy --full --engines vm,lua,java-int
+uv run python scripts/bench.py run awfy --full --engines vm,lua,jit,java-int,java-jit
+```
+
+Only `run --full` uses [official inner arguments](../../upstream/awfy/rebench.conf)
+for scoring. A five-engine run can take **over 20 minutes**. Times are medians
+of process medians. For speed, pair by round, divide live Lua time by engine
+time and take the median of those ratios per case. Higher is faster. Only 14
+valid, unmixed live pairs earn an equally weighted geometric mean. No imputed
+times, reused historical results, smaller inputs or stdlib rows count.
+
+`jit` and `aot` request Kagari native code; AOT deployment requires x86-64
+Windows MSVC. `java-int` and `java-jit` need `java` and `javac` on PATH (tested
+with JDK 17). Both use `-Xss16m`; only `java-int` uses `-Xint`. `java-jit`
+means JVM defaults, not verified C2 compilation or convergence. No system Lua,
+external benchmark checkout or JDK is needed for VM and vendored Lua runs.
 
 ## Execution and evidence
 
-[The scheduler](../../tools/awfy.py) builds once, prepares bytecode and JVM
-classes before timing, and rotates engine order by case and round. It starts a
-fresh process per (round, case, engine). Kagari source is the required [SOM
-helpers](som/), the case and a generated `main` calling `run(n)`. The cache key
-includes the worker binary, manifest, exact component bytes and input scale.
-The worker verifies and links the bytecode in each process. Java classes use a
-separate key covering the JDK versions, flags and Java sources. Delete
-`target/bench/cache/` to rebuild disposable inputs. Named executable freezes
-are for matched comparisons, not cross-language scoring.
+[The scheduler](../../tools/awfy.py) builds once and groups cold KBC misses into
+at most four compiler processes, all joined before timing. The key covers the
+worker binary, manifest, component bytes, scale and Havlak passes. Java classes
+use a separate key covering JDK versions, flags, environment and Java sources.
+Delete `target/bench/cache/` to rebuild disposable inputs. Keep other builds,
+profiling and competing workloads out of measurements.
 
-[The Rust worker](../../src/awfy.rs) uses a separate, untimed actor to count
-interpreted/JIT/AOT frames on the selected input. The machine stack is 64 MiB;
-Compact permits 16,384 frames and 32 MiB of execution storage to accommodate
-Havlak DFS. The measured actor does not run with observation enabled. A probe
-classifies the route, **not** native instruction coverage. Native frames may
-still use Runtime helpers. Mixed routes retain their timings but no speed score;
-all-interpreted fallback and unavailable AOT have no native timings. A trap or
-wrong result fails the command. Lua uses the vendored modules directly, with
-`package.path` restricted to the pinned directory. [Java](../../tools/AwfyRunner.java)
-uses upstream `innerBenchmarkLoop`. All workers check the oracle on every
-invocation. Timers are `Instant` or `System.nanoTime`; GC runs normally.
+For short runs [the Rust worker](../../src/awfy.rs) shares SDK setup within an
+engine round. Each case still verifies and links its own program and creates
+its own actor or Lua state. Engines rotate by round. Full runs rotate by case
+and round with a new process for every case and engine. Java always gets a
+fresh JVM per case. Timers are `Instant` or `System.nanoTime`; normal GC stays
+on. The Rust worker stack is 64 MiB; Compact permits 16,384 frames and 32 MiB
+of execution storage for Havlak DFS.
+
+VM-only development timing has no frame probe. Correctness checks and the first
+full VM round verify execution frames. Native requests always probe the selected
+input on a separate actor, never during timing. This proves frame routing, not
+native instruction coverage. Mixed routes retain timings but no speed score;
+all-interpreted fallback and unavailable AOT have no native timing.
 
 Each run writes metadata and worker logs under `target/bench/runs/`. Timing adds
-`samples.csv` (ns), `results.json` and `report.md` (ms). For multiple rounds,
-`checkpoint-N/` contains only complete rounds through N, explicitly marked as
-interim. Do not pool partial processes or substitute a checkpoint for the
-requested final report. Take the median within each process, then the median of
-those medians for time. For speed, pair by round, divide Lua time by engine time
-and take the median of those ratios for each case. Higher is faster. Only the
-full set of 14 valid pairs earns an equally weighted geometric mean. Report
-coverage separately; no imputed times, Java from other machines or stdlib rows.
+`samples.csv` (batch and ns per invocation), `results.json` and `report.md` (ms).
+For multiple `run` rounds, `checkpoint-N/` contains completed rounds through N,
+not a final report. No checkpoint publishes a freeze or refreshes a reference.
 
 ## What is comparable
 
-All data structures and algorithms under test run in Script, including the JSON
+Algorithms and data structures under test run in Script, including the JSON
 parser, Richards task functions, CD red-black tree and Havlak loop finder. Basic
-arrays, `Buffer`, string operations and math primitives remain language services.
-This is not a claim of identical machine work, zero runtime helpers or bitwise
-identical allocation behavior. In particular:
+arrays, `Buffer`, strings and math remain language services. Notable differences:
 
 - [List](micro/list.kgr) uses `Option<Element>` rather than nullable pointers.
-  [Storage](micro/storage.kgr) creates actual variable-size arrays as in Java;
+  [Storage](micro/storage.kgr) creates variable-size arrays as in Java;
   [Lua](../../upstream/awfy/lua/storage.lua#L41) stores the length in a table.
 - [JSON](macro/json.kgr#L291) assembles the 25,820-byte input in a static
-  initializer once per actor, then parses it `n` times per invocation. DeltaBlue uses Script strength lookup and a local
-  sort. Specialized SOM helpers implement the subset needed by these algorithms.
-- [Havlak](macro/havlak.kgr) follows [Java](../../upstream/awfy/java/havlak/LoopTesterApp.java#L105).
-  [Upstream Lua](../../upstream/awfy/lua/havlak.lua#L576) runs an inclusive
-  additional-pass loop (51 vs 50) and connects trees differently. The upstream
-  oracle passes, but that ratio cannot isolate interpreter efficiency.
+  initializer once per actor, then parses it `n` times per invocation. DeltaBlue
+  uses Script strength lookup and a local sort.
+- [Havlak](macro/havlak.kgr#L427) builds the full 5,213-node graph even at `n=1`.
+  Dev and bench retain the first recognition, nesting and original result oracle,
+  but run **1 or 5** additional discarded passes on every engine. [Java](../../tools/AwfyRunner.java)
+  calls the upstream loop tester. The pinned Lua tester is private; the worker
+  adjusts only its iteration argument in memory, accounting for the inclusive
+  zero-based loop. Full and check retain the original 50 additional passes in
+  Java/Kagari and 51 in [Lua](../../upstream/awfy/lua/havlak.lua#L576). Lua also
+  connects trees differently. Do not infer interpreter cost from this ratio alone.
 
 See [first measurements and attribution](../../../docs/performance-baseline.md#awfy-windows-2026-12-13).

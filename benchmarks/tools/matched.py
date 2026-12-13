@@ -233,7 +233,7 @@ def profile_args(parser, argv, root: Path, *, defaults=()):
         try:
             with manifest.open(encoding="utf-8", newline="") as stream:
                 records = csv.DictReader(stream)
-                if records.fieldnames != ["name", "java", "group", "size", "check", "quick", "helpers"]:
+                if records.fieldnames != ["name", "java", "group", "size", "check", "dev", "bench", "helpers"]:
                     parser.error(f"invalid AWFY header: {manifest}")
                 cases = [row["name"] for row in records]
         except (OSError, csv.Error) as error:
