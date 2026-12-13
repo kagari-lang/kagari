@@ -27,19 +27,21 @@ COST_CONTRASTS = (
     ("call_host", "call_inline", "host call plus moved computation"),
     ("ref_script", "ref_inline", "reference identity call"),
 )
-MICRO_CASES = {
-    name: 50_003 for name in (
-        "switch_dispatch", "call_one_arg_scalar", "call_multi_arg_scalar",
-        "call_one_arg_ref", "call_multi_arg_ref",
-        "array_i32_rw", "array_ref_rw", "array_ref_rw_host", "struct_field_flat_rw",
-        "struct_field_rw", "enum_match", "enum_construct_match", "option_chain", "result_chain",
-        "interface_poly", "closure_stateless", "closure_captured_read", "closure_captured_cell",
-        "string_eq_equal_length", "string_eq_different_length", "string_eq_same_ref",
-        "string_eq_equal_distinct", "string_concat",
-        "alloc_short_lived_struct", "alloc_struct_reuse_control", "alloc_short_lived_enum",
-        "float_f64_loop",
-    )
-} | {"tail_recursion": 1_000, "nested_loop": 3_127}
+MICRO_GROUPS = {
+    "dispatch": ("switch_dispatch", "nested_loop"),
+    "calls": ("tail_recursion", "call_one_arg_scalar", "call_multi_arg_scalar",
+              "call_one_arg_ref", "call_multi_arg_ref"),
+    "aggregate": ("array_i32_rw", "array_ref_rw", "array_ref_rw_host", "struct_field_flat_rw",
+                  "struct_field_rw"),
+    "enum": ("enum_match", "enum_construct_match", "option_chain", "result_chain"),
+    "dynamic": ("interface_poly", "closure_stateless", "closure_captured_read", "closure_captured_cell"),
+    "string": ("string_eq_equal_length", "string_eq_different_length", "string_eq_same_ref",
+               "string_eq_equal_distinct", "string_concat"),
+    "allocation": ("alloc_short_lived_struct", "alloc_struct_reuse_control", "alloc_short_lived_enum"),
+    "numeric": ("float_f64_loop",),
+}
+MICRO_CASES = {name: 50_003 for group in MICRO_GROUPS.values() for name in group}
+MICRO_CASES.update(tail_recursion=1_000, nested_loop=3_127)
 MIGRATIONS = ("legacy", "fixed")
 NATIVE_SUITES = ("original", "forms", "micro")
 SCRIPT_ENGINES = ("kagari_vm", "kagari_jit", "kagari_aot")
@@ -85,6 +87,13 @@ def fixture_names(suite: str, migration: str | None = None) -> tuple[str, ...]:
     return ()
 
 
+def micro_cases(metadata: dict) -> list[str]:
+    names = metadata.get("micro_cases", list(MICRO_CASES))
+    require(isinstance(names, list) and names and all(isinstance(n, str) and n in MICRO_CASES for n in names)
+            and len(set(names)) == len(names), "unknown, empty or duplicate micro selection")
+    return names
+
+
 def expected_rows(metadata: dict) -> dict[tuple[str, str, str], int]:
     """Keep the finite timing schema explicit so an entirely absent row is detected."""
     require(metadata["interpreter_only"], "acceptance requires interpreter-only evidence")
@@ -96,6 +105,10 @@ def _timing_rows(metadata: dict, *, native: bool = False) -> dict[tuple[str, str
     setup = metadata["setup_samples_per_workload"]
     require(type(samples) is int and samples > 0, "invalid execution sample count")
     require(type(setup) is int and setup == 1, "one preparation per workload is required")
+    if any(k in metadata for k in ("micro_cases", "kagari_only", "precompiled")):
+        require(metadata["suite"] == "micro" and not native, "micro options require interpreter-only micro runs")
+        require(all(type(metadata.get(k, False)) is bool for k in ("kagari_only", "precompiled")),
+                "invalid micro mode")
     result = {}
     if metadata["suite"] == "original":
         inventory = tuple(metadata.get("original_inventory", ORIGINAL))
@@ -132,10 +145,13 @@ def _timing_rows(metadata: dict, *, native: bool = False) -> dict[tuple[str, str
         else:
             result["runtime_init", module, "kagari_vm"] = setup
     elif metadata["suite"] == "micro":
-        for name in MICRO_CASES:
-            for engine in ("kagari_vm", "lua54"):
-                result["execute", name, engine] = samples
-            for phase in ("source_to_artifact", "artifact_prepare", "runtime_init", "program_link"):
+        require(not metadata["workload"], "micro cannot select an original workload")
+        source = "artifact_read" if metadata.get("precompiled") else "source_to_artifact"
+        for name in micro_cases(metadata):
+            result["execute", name, "kagari_vm"] = samples
+            if not metadata.get("kagari_only"):
+                result["execute", name, "lua54"] = samples
+            for phase in (source, "artifact_prepare", "runtime_init", "program_link"):
                 result[phase, name, "kagari_vm"] = setup
     elif metadata["suite"] == "controls":
         require(not metadata["workload"], "controls cannot select an original workload")
@@ -169,6 +185,13 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
     schema = expected_rows(metadata)
     variants = 2 if metadata["paired"] else 1
     validate_fixture_evidence(report, metadata["runs"] * variants)
+    if metadata.get("precompiled"):
+        names = set(micro_cases(metadata))
+        for key in ("kbc_sha256", "baseline_kbc_sha256")[:variants]:
+            digests = metadata.get(key)
+            require(isinstance(digests, dict) and digests.keys() == names and all(
+                isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in digests.values()),
+                f"invalid micro artifact manifest: {key}")
     grouped = defaultdict(list)
     contracts = {}
     process_ids = set()
@@ -207,7 +230,7 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
             require(sorted(row["sample"] for row in rows) == list(range(count)),
                     f"invalid sample identities: process {run} {key}")
     for key, contract in contracts.items():
-        if key[0] == "execute":
+        if key[0] == "execute" and not metadata.get("kagari_only"):
             peer = key[0], key[1], "lua54" if key[2] == "kagari_vm" else "kagari_vm"
             require(contracts.get(peer) == contract, f"engine checksum mismatch: {key}")
     return dict(grouped)
@@ -483,7 +506,15 @@ def validate_baseline(current: dict, baseline: dict) -> None:
         if cutover is not None and key in ("workload_sha256", "lock_sha256"):
             continue  # The runner checked exact workload inputs and external package identities.
         require(current[key] == baseline["metadata"][key], f"baseline configuration mismatch: {key}")
-    if current["suite"] in ("forms", "cost"):
+    if current["suite"] == "micro":
+        for key in ("precompiled", "kagari_only"):
+            require(current.get(key, False) == frozen.get(key, False), f"baseline configuration mismatch: {key}")
+        names = micro_cases(current)
+        require(set(names) <= set(micro_cases(frozen)), "micro selection absent from frozen baseline")
+        if current.get("precompiled"):
+            require(current.get("baseline_kbc_sha256") == {n: frozen["kbc_sha256"][n] for n in names},
+                    "baseline KBC does not match frozen report")
+    if current["suite"] in ("forms", "cost", "micro"):
         require(current.get("fixture_sha256") == baseline["metadata"]["fixture_sha256"],
                 "baseline fixture manifest differs")
     require(current["baseline_binary_sha256"] == baseline["metadata"]["binary_sha256"],
@@ -518,7 +549,12 @@ def compare(report: dict, targets: dict[str, float] | None = None,
                     if row["phase"] in ("execute", "retire") and row["engine"] == "kagari_vm"}
     require(targets.keys() <= target_names, "target absent from selected matrix")
     gates = timing_comparisons(measured, metadata["runs"], targets)
-    return dict(scope="Kagari execution/lifecycle timing only",
+    scope = "Kagari execution/lifecycle timing only"
+    if metadata["suite"] == "micro":
+        scope = f"Micro interpreter: {len(micro_cases(metadata))}/{len(MICRO_CASES)} workloads"
+        if metadata.get("kagari_only"):
+            scope += ", Kagari only"
+    return dict(scope=scope,
                 passed=all(row["status"] == "pass" for row in gates), gates=gates,
                 diagnostics=timing_comparisons(diagnostics, metadata["runs"]), processes=summaries)
 

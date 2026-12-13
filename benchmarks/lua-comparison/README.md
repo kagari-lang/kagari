@@ -198,8 +198,8 @@ uv run python scripts/benchmark_lua.py --interpreter-only --runs 7
 uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --runs 7
 ```
 
-`--micro-ops` forces interpreter-only mode. It adds no dependencies or changes to
-existing workload sources or checksum oracles. The four matched fixture pairs in
+`--micro-ops` alone includes native comparison. Use `--interpreter-only` to
+skip it. The four matched fixture pairs in
 [`workloads/micro_ops`](workloads/micro_ops/) cover control/calls, data, dynamic
 calls, and strings/allocation/float. Every warmup, sample and observed run checks
 that engine's result against the independent Rust oracle in
@@ -357,6 +357,51 @@ medians, not the paired micro estimator above.
 | Forms `native` | 184.2 | 113.1 | 1.63× |
 | Forms `string_calls` | 396.6 | 137.8 | 2.88× |
 | Forms `string_constants` | 265.9 | 81.4 | 3.27× |
+
+## Fast interpreter micro runs
+
+For a quick directional check, select just the entries you are changing:
+
+```text
+uv run python scripts/benchmark_lua.py --micro-ops --only result_chain,option_chain --kagari-only --precompile --runs 2
+```
+
+For repeated A/B work, freeze **before editing**. A full freeze can serve any
+subset. Use a new destination per baseline and keep equal-length executable
+paths in the same directory (omit `.exe` on Unix).
+
+```text
+uv run python scripts/benchmark_lua.py --micro-ops --kagari-only --precompile --freeze-baseline target/release/kagari-lua-reference.exe
+uv run python scripts/benchmark_lua.py --micro-ops --kagari-only --precompile --only result_chain,option_chain --baseline-executable target/release/kagari-lua-reference.exe --runs 2
+uv run python scripts/benchmark_lua.py --micro-ops --kagari-only --precompile --group enum --baseline-executable target/release/kagari-lua-reference.exe
+```
+
+- `--only` takes unique, exact names separated by commas. `--group` selects
+  `dispatch`, `calls`, `aggregate`, `enum`, `dynamic`, `string`, `allocation`
+  or `numeric`. Choose one selector or omit both for all 29. Selection keeps
+  suite order and its usual reversal, sizes, entry wrappers and checksums.
+- `--kagari-only` skips Lua initialization and execution, not the independent
+  Rust oracle. Omit it on **both** commands for matched Lua measurements.
+- `--precompile` compiles the selected entries once per candidate invocation
+  into the report's `kbc/`. Freeze saves a copy at `<binary>.micro.kbc/` next
+  to `<binary>.micro.json`. Keep these together. Each timed process reads its
+  own version's bytes, verifies them, links and initializes a fresh Runtime.
+  Missing or changed artifacts invalidate the run. Baseline and candidate KBC
+  need not match each other. Without `--precompile`, every process compiles
+  the sources as before; use that path to study source setup.
+- All four switches imply `--interpreter-only` and require `--micro-ops`
+  without `--aot` or `--micro-counts`. Pair the same precompile and engine
+  modes. Harness changes invalidate old freezes. The checker reports the
+  selected scope; a subset is not full regression evidence. Short runs are
+  diagnostic only; the ordinary gate still requires at least seven pairs.
+
+`results.json` includes `time_seconds`: Cargo build, candidate precompile and
+measurement process wall times, cumulative timed phases (including KBC read,
+verification, linking and per-engine execution) and remaining process time
+including warmups. Phases are **inside** measurement wall time; do not add
+them twice. Python orchestration and report writing are not subprocess time.
+Paired `vm_comparison` ratios describe the selected execution samples only.
+Use the checker below for declared gates, not the quick summary.
 
 ## Before/after workflow
 

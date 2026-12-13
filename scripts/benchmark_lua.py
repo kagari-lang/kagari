@@ -19,9 +19,9 @@ import time
 import tomllib
 
 from benchmark_results import (
-    AOT_SETUP, COST_CASES, COST_ITERATIONS, JIT_SETUP, MICRO_CASES, NATIVE_SUITES, ORIGINAL,
+    AOT_SETUP, COST_CASES, COST_ITERATIONS, JIT_SETUP, MICRO_CASES, MICRO_GROUPS, NATIVE_SUITES, ORIGINAL,
     SCRIPT_ENGINES, EvidenceError, compare_lua_routes, cost_deltas, diagnostic_process_summary,
-    fixture_names, native_report, process_summary, summarize, validate_baseline,
+    fixture_names, micro_cases, native_report, process_summary, summarize, timing_comparisons, validate_baseline,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -281,6 +281,12 @@ def parse_args(argv=None):
                            help="Compare matched numeric, array and call cases against their controls")
     selection.add_argument("--micro-ops", action="store_true",
                            help="Measure matched low-level operations")
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument("--only", metavar="CASE[,CASE...]", help="Select exact micro workload names")
+    focus.add_argument("--group", choices=MICRO_GROUPS, help="Select a micro workload group")
+    parser.add_argument("--kagari-only", action="store_true", help="Measure micro VM execution without Lua")
+    parser.add_argument("--precompile", action="store_true",
+                        help="Compile selected micro KBC once per image, then verify and link in each process")
     parser.add_argument("--micro-counts", action="store_true",
                         help="Observe each micro entry separately and inspect its exact Compact artifact with kg")
     parser.add_argument("--cost-counts", action="store_true",
@@ -309,6 +315,16 @@ def parse_args(argv=None):
         parser.error("--cost-counts requires --cost-breakdown")
     if args.micro_counts and suite != "micro":
         parser.error("--micro-counts requires --micro-ops")
+    if args.only is not None or args.group or args.kagari_only or args.precompile:
+        if suite != "micro" or args.micro_counts:
+            parser.error("--only, --group, --kagari-only and --precompile require --micro-ops without --micro-counts")
+        args.interpreter_only = True
+    args.micro_cases = list(MICRO_GROUPS[args.group]) if args.group else list(MICRO_CASES)
+    if args.only is not None:
+        selected = [name.strip() for name in args.only.split(",")]
+        if len(set(selected)) != len(selected) or not set(selected) <= MICRO_CASES.keys():
+            parser.error("specify unique micro names from: " + ", ".join(MICRO_CASES))
+        args.micro_cases = selected
     interpreter_required = (suite not in (*NATIVE_SUITES, "all-native") or args.baseline_executable
                             or args.freeze_baseline or args.micro_counts)
     args.aot = args.aot or args.all_native
@@ -405,6 +421,11 @@ def suite_metadata(args, suite: str) -> dict:
                         if suite == "forms" and not args.interpreter_only else "one matrix module per process"),
         "workload_sha256": workload_digest(suite, migration),
     }
+    if suite == "micro" and args.interpreter_only:
+        metadata.update(micro_cases=args.micro_cases, kagari_only=args.kagari_only, precompiled=args.precompile,
+                        workloads=", ".join(args.micro_cases))
+        if args.precompile:
+            metadata["setup_scope"] = "compile once per image; read, verify and link each workload per process"
     if suite == "original":
         metadata["original_inventory"] = ORIGINAL
     if suite == "controls":
@@ -433,10 +454,51 @@ def build_benchmark(args, output: Path, metadata: dict) -> Path:
     return executable
 
 
+def run_csv(argv, output, stem, fixtures):
+    start = time.perf_counter()
+    stderr_path = output / f"{stem}.stderr.log"
+    csv_path = output / f"{stem}.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as stdout, stderr_path.open("wb") as stderr:
+        subprocess.run(argv, cwd=ROOT, stdout=stdout, stderr=stderr, check=True)
+    wall = time.perf_counter() - start
+    observed = process_fixture_hashes(stderr_path) if fixtures else None
+    if fixtures and observed != fixtures:
+        raise EvidenceError(f"fixture bytes differ in {stem}: {stderr_path}")
+    with csv_path.open(encoding="utf-8", newline="") as raw:
+        rows = list(csv.DictReader(raw))
+    for row in rows:
+        row.update({key: int(row[key]) for key in ("size", "batch", "sample", "ns", "checksum")})
+    return rows, wall, observed
+
+
+def kbc_hashes(directory, names):
+    return {name: hashlib.sha256((directory / f"{name}.kbc").read_bytes()).hexdigest() for name in names}
+
+
+def precompile_micro(executable, output, metadata, selection):
+    directory = output / "kbc"
+    directory.mkdir()
+    argv = [str(executable), "--micro-ops", "--interpreter-only", "--fixture-evidence",
+            f"--emit-kbc={directory}", *selection]
+    rows, wall, _ = run_csv(argv, output, "precompile", metadata["fixture_sha256"])
+    names = micro_cases(metadata)
+    expected = {(name, MICRO_CASES[name]) for name in names}
+    if (len(rows) != len(names) or {(r["workload"], r["size"]) for r in rows} != expected
+            or any((r["phase"], r["engine"], r["batch"], r["sample"], r["checksum"]) !=
+                   ("source_to_artifact", "kagari_vm", 1, 0, 0) or r["ns"] < 0 for r in rows)):
+        raise EvidenceError("invalid micro precompile rows")
+    metadata["precompile_wall_seconds"] = wall
+    metadata["compile_ns"] = {row["workload"]: row["ns"] for row in rows}
+    metadata["kbc_sha256"] = kbc_hashes(directory, names)
+    return directory
+
+
 def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock: bytes) -> dict:
     suite = metadata["suite"]
     migration = args.shared_generic_migration
     names = fixture_names(suite, migration)
+    selection = ["--only=" + ",".join(args.micro_cases)] if args.only or args.group else []
+    artifacts = {}
     if args.baseline_executable:
         args.baseline_executable = args.baseline_executable.resolve()
         metadata["baseline_executable"] = str(args.baseline_executable)
@@ -446,7 +508,17 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock
         baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
         if args.runtime_cutover:
             metadata["runtime_cutover"] = cutover_evidence(metadata, baseline["metadata"])
+        if args.precompile:
+            frozen = baseline["metadata"].get("kbc_sha256", {})
+            metadata["baseline_kbc_sha256"] = {n: frozen[n] for n in args.micro_cases if n in frozen}
         validate_baseline(metadata, baseline)
+        if args.precompile:
+            directory = Path(f"{args.baseline_executable}.micro.kbc")
+            if kbc_hashes(directory, args.micro_cases) != metadata["baseline_kbc_sha256"]:
+                raise EvidenceError("baseline KBC differs from frozen report")
+            artifacts["baseline"] = directory
+    if args.precompile:
+        artifacts["candidate"] = precompile_micro(executable, output, metadata, selection)
     rows = []
     process_fixtures = []
     routes = []
@@ -468,30 +540,23 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock
                          "cost": "--cost-breakdown", "micro": "--micro-ops",
                          "controls": "--execution-controls",
                          "forms-migration": f"--shared-generic-migration={migration}"}[suite])
+        argv.extend(selection)
+        if args.kagari_only:
+            argv.append("--kagari-only")
+        if args.precompile:
+            argv.append(f"--load-kbc={artifacts[variant]}")
         if names:
             argv.append("--fixture-evidence")
         reverse = (pair // 2) % 2 if args.baseline_executable else pair % 2
         if reverse:
             argv.append("--reverse")
-        start = time.perf_counter()
-        stderr_path = output / f"run-{run}.stderr.log"
-        with (output / f"run-{run}.csv").open("w", encoding="utf-8", newline="") as stdout, \
-                stderr_path.open("wb") as stderr:
-            subprocess.run(argv, cwd=ROOT, stdout=stdout, stderr=stderr, check=True)
-        metadata[f"run_{run}_wall_seconds"] = time.perf_counter() - start
+        measured, wall, observed = run_csv(argv, output, f"run-{run}", metadata.get("fixture_sha256"))
+        metadata[f"run_{run}_wall_seconds"] = wall
         if names:
-            observed = process_fixture_hashes(stderr_path)
-            if observed != metadata["fixture_sha256"]:
-                raise EvidenceError(f"fixture bytes differ in process {run} ({variant}): {stderr_path}")
             process_fixtures.append(observed)
-        with (output / f"run-{run}.csv").open(encoding="utf-8", newline="") as raw:
-            measured = csv.DictReader(raw)
-            for row in measured:
-                row.update({key: int(row[key]) for key in ("size", "batch", "sample", "ns", "checksum")})
-                row["run"] = run
-                row["pair"] = pair
-                row["variant"] = variant
-                rows.append(row)
+        for row in measured:
+            row.update(run=run, pair=pair, variant=variant)
+        rows.extend(measured)
         print(f"{suite}: run {run + 1}/{len(routes)} ({variant}): all checksums pass", flush=True)
     counts = None
     if args.cost_counts:
@@ -501,6 +566,10 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock
         print("Observing micro instructions and running kg inspect outside the timing runs", flush=True)
         kg = executable.with_name("kg" + executable.suffix)
         counts = count_micro_workloads(executable, kg, output, metadata["fixture_sha256"])
+    for variant, directory in artifacts.items():
+        key = "baseline_kbc_sha256" if variant == "baseline" else "kbc_sha256"
+        if kbc_hashes(directory, args.micro_cases) != metadata[key]:
+            raise EvidenceError(f"{variant} KBC changed during measurement")
     images = {executable: metadata["binary_sha256"]}
     if args.baseline_executable:
         images[args.baseline_executable] = metadata["baseline_binary_sha256"]
@@ -529,7 +598,9 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock
         report["cost_deltas"] = cost_deltas(processes)
     if counts is not None:
         report["instruction_counts"] = counts
-    comparison = compare_lua_routes(processes, counts)
+    if suite == "micro" and args.interpreter_only:
+        report_micro(report)
+    comparison = [] if args.kagari_only else compare_lua_routes(processes, counts)
     if comparison:
         metadata["lua_version"] = locked_lua_version(lock)
         report["lua_comparison"] = comparison
@@ -547,6 +618,8 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock
         snapshot = Path(str(frozen) + f".{metadata['suite']}.json")
         if snapshot.exists():
             parser.error("frozen matrix report already exists; preserve it and select another path")
+        if args.precompile:
+            shutil.copytree(artifacts["candidate"], Path(f"{frozen}.micro.kbc"))
         if not frozen.exists():
             shutil.copy2(executable, frozen)
         snapshot.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -570,6 +643,47 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path, lock
                   f"Lua {lua['median_ns']:.2f} [{lua['min_ns']:.2f}, {lua['max_ns']:.2f}]; "
                   f"extra Kagari cost {gap['median_ns']:.2f}")
     return report
+
+
+def report_micro(report: dict) -> None:
+    """Keep cumulative timed work distinct from wall time and paired estimators."""
+    meta = report["metadata"]
+    count = meta["runs"] * (2 if meta["paired"] else 1)
+    stages = {}
+    for row in report["raw"]:
+        phase = row["phase"] if row["phase"] != "execute" else f"execute_{row['engine']}"
+        stages[phase] = stages.get(phase, 0) + row["ns"]
+    wall = sum(meta[f"run_{i}_wall_seconds"] for i in range(count))
+    report["time_seconds"] = {
+        "build_wall": meta["build_wall_seconds"],
+        "precompile_wall": meta.get("precompile_wall_seconds", 0),
+        "measurement_wall": wall,
+        "measured_phases": {key: ns / 1e9 for key, ns in stages.items()},
+        "warmups_and_other": wall - sum(stages.values()) / 1e9,
+    }
+    mode = "checksum check" if meta["check"] else "timing"
+    routes = "VM only" if meta["kagari_only"] else "VM + Lua"
+    print(f"Micro {mode}: {len(micro_cases(meta))}/{len(MICRO_CASES)} workloads, {routes}, processes={count}")
+    if meta["precompiled"]:
+        print(f"Precompile wall: {meta['precompile_wall_seconds']:.3f}s "
+              f"(candidate compile {sum(meta['compile_ns'].values()) / 1e9:.3f}s)")
+    print(f"Measurement wall: {wall:.3f}s; cumulative sampled phases (excluding warmups):")
+    print("  " + ", ".join(f"{key}={ns / 1e9:.4f}s" for key, ns in stages.items()))
+    if meta["check"]:
+        return
+    if meta["paired"]:
+        vm = [row for row in report["processes"] if row["phase"] == "execute" and row["engine"] == "kagari_vm"]
+        pairs = report["vm_comparison"] = timing_comparisons(vm, meta["runs"])
+        print("VM baseline -> candidate (us), paired median [min, max] (descriptive, not a gate):")
+        for row in pairs:
+            ratio = ("n/a" if row["ratio"] is None else
+                     f"{row['ratio']:.4f} [{row['min_ratio']:.4f}, {row['max_ratio']:.4f}]")
+            print(f"  {row['workload']}: {row['baseline_ns'] / 1000:.3f} -> "
+                  f"{row['candidate_ns'] / 1000:.3f}  {ratio}")
+    elif meta["kagari_only"]:
+        for row in report["summary"]:
+            if row["phase"] == "execute":
+                print(f"  {row['workload']}: {row['median_ns'] / 1000:.3f} us")
 
 
 def write_comparison(output: Path, report: dict) -> str:

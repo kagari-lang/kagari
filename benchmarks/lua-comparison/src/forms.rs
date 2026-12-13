@@ -308,6 +308,16 @@ pub(super) fn lua_with_native_step() -> Lua {
     lua
 }
 
+fn timing_engines(options: &Options, reverse: bool) -> &'static [&'static str] {
+    if options.kagari_only {
+        &["kagari_vm"]
+    } else if reverse {
+        &["lua54", "kagari_vm"]
+    } else {
+        &["kagari_vm", "lua54"]
+    }
+}
+
 pub(super) fn warm_pair(
     options: &Options,
     name: &str,
@@ -315,7 +325,7 @@ pub(super) fn warm_pair(
     mut execute: impl FnMut(&str) -> i32,
 ) {
     for _ in 0..options.warmups {
-        for engine in ["kagari_vm", "lua54"] {
+        for &engine in timing_engines(options, false) {
             assert_eq!(execute(engine), expected, "warmup {name}/{engine}");
         }
     }
@@ -329,11 +339,8 @@ pub(super) fn measure_pair(
     mut execute: impl FnMut(&str) -> i32,
 ) {
     for sample in 0..options.samples {
-        let mut engines = ["kagari_vm", "lua54"];
-        if (sample % 2 == 1) != options.reverse {
-            engines.reverse();
-        }
-        for engine in engines {
+        let reverse = (sample % 2 == 1) != options.reverse;
+        for &engine in timing_engines(options, reverse) {
             let start = Instant::now();
             let value = black_box(execute(engine));
             let elapsed = start.elapsed().as_nanos();

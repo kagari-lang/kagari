@@ -1,5 +1,12 @@
 //! Single-operation contrasts with matched script inputs and independent Rust oracles.
-use std::{fs, slice, time::Instant};
+use std::{
+    cell::LazyCell,
+    collections::HashSet,
+    fs::{self, File},
+    io::Write,
+    slice,
+    time::Instant,
+};
 
 use kagari::engine::source::SourceSession;
 
@@ -18,7 +25,7 @@ use kagari_stdlib::portable;
 use mlua::{Function, Lua, Table};
 
 use crate::{
-    Options, benchmark_sdk,
+    MicroKbc, Options,
     comparison::{Case as ComparisonCase, Comparison, Entry, Report},
     compile_artifact,
     forms::{emit_fixture, measure_pair, setup, warm_pair},
@@ -79,6 +86,34 @@ impl Case {
 
     fn has_host_registry(&self) -> bool {
         self.name == "array_ref_rw_host"
+    }
+
+    fn compile(&self, sdk: &SourceSession, cancel: &CancellationToken) -> Vec<u8> {
+        let source = format!(
+            "{}\nfn main() -> i32 {{ {}() }}\n",
+            self.fixture.kagari.replace("__N__", &self.n.to_string()),
+            self.export(),
+        );
+        let start = Instant::now();
+        let artifact = compile_artifact(
+            sdk,
+            SourceFile::new(format!("micro_{}.kgr", self.name), source),
+            cancel,
+        );
+        setup("source_to_artifact", self.name, self.n, start);
+        artifact
+    }
+
+    fn lua(&self) -> (Lua, Function) {
+        let lua = Lua::new();
+        assert_eq!(lua.globals().get::<String>("_VERSION").unwrap(), "Lua 5.4");
+        let exports: Table = lua
+            .load(self.fixture.lua.replace("__N__", &self.n.to_string()))
+            .set_name(self.name)
+            .eval()
+            .unwrap();
+        let entry = exports.get(self.export()).unwrap();
+        (lua, entry)
     }
 }
 
@@ -149,16 +184,36 @@ fn enum_score(n: i32) -> i32 {
     2 * ((n + 1) / 2) + 3 * (n / 2)
 }
 
+fn named_case(name: &str) -> &'static Case {
+    CASES
+        .iter()
+        .find(|case| case.name == name)
+        .unwrap_or_else(|| panic!("unknown micro case: {name:?}"))
+}
+
+fn selected_cases(options: &Options) -> Vec<&'static Case> {
+    if let Some(name) = &options.profile {
+        return vec![named_case(name)];
+    }
+    let mut cases: Vec<_> = CASES.iter().collect();
+    if let Some(only) = &options.only {
+        let mut names = HashSet::new();
+        for name in only.split(',') {
+            assert!(
+                names.insert(named_case(name).name),
+                "duplicate micro case: {name}"
+            );
+        }
+        cases.retain(|case| names.contains(case.name));
+    }
+    if options.reverse {
+        cases.reverse();
+    }
+    cases
+}
+
 pub(super) fn run(options: &Options) {
-    let cases = if let Some(name) = &options.profile {
-        let case = CASES
-            .iter()
-            .find(|case| case.name == name)
-            .unwrap_or_else(|| panic!("unknown micro case: {name}"));
-        slice::from_ref(case)
-    } else {
-        CASES
-    };
+    let cases = selected_cases(options);
     for fixture in [CONTROL, DATA, DYNAMIC, VALUES] {
         emit_fixture(
             options.fixture_evidence,
@@ -172,14 +227,39 @@ pub(super) fn run(options: &Options) {
         );
     }
     let cancel = CancellationToken::default();
-    let (sdk, engine) = benchmark_sdk();
-    let mut standard = Some(engine);
-    let mut with_host = Some(host_engine(&cancel));
-    let mut cases: Vec<_> = cases.iter().collect();
-    if options.reverse {
-        cases.reverse();
+    if let Some(MicroKbc::Emit(directory)) = &options.kbc {
+        let mut entries =
+            fs::read_dir(directory).expect("--emit-kbc requires an existing directory");
+        assert!(
+            entries.next().is_none(),
+            "--emit-kbc requires an empty directory"
+        );
     }
+    let sdk = LazyCell::new(|| {
+        SourceSession::standard(None, &cancel).expect("standard benchmark sources")
+    });
+    let mut standard = None;
+    let mut with_host = None;
     for case in cases {
+        let artifact = match &options.kbc {
+            Some(MicroKbc::Load(directory)) => {
+                let path = directory.join(format!("{}.kbc", case.name));
+                let start = Instant::now();
+                let bytes = fs::read(&path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                setup("artifact_read", case.name, case.n, start);
+                bytes
+            }
+            Some(MicroKbc::Emit(directory)) => {
+                let bytes = case.compile(&sdk, &cancel);
+                let path = directory.join(format!("{}.kbc", case.name));
+                File::create_new(&path)
+                    .and_then(|mut file| file.write_all(&bytes))
+                    .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+                continue;
+            }
+            None => case.compile(&sdk, &cancel),
+        };
         // Configuring JIT consumes the case's engine after all routes use its
         // exact installation. Paired and diagnostic cases keep reusing theirs.
         let (slot, install): (_, fn(&CancellationToken) -> Engine) = if case.has_host_registry() {
@@ -188,36 +268,20 @@ pub(super) fn run(options: &Options) {
             (&mut standard, standard_engine)
         };
         let engine = slot.take().unwrap_or_else(|| install(&cancel));
-        *slot = run_case(case, options, &sdk, engine, &cancel);
+        *slot = run_case(case, options, artifact, engine, &cancel);
     }
 }
 
 fn run_case(
     case: &Case,
     options: &Options,
-    sdk: &SourceSession,
+    artifact: Vec<u8>,
     engine: Engine,
     cancel: &CancellationToken,
 ) -> Option<Engine> {
     let Case {
-        name,
-        fixture,
-        n,
-        reference,
+        name, n, reference, ..
     } = *case;
-    let size = n.to_string();
-    let export = case.export();
-    let source = format!(
-        "{}\nfn main() -> i32 {{ {export}() }}\n",
-        fixture.kagari.replace("__N__", &size)
-    );
-    let start = Instant::now();
-    let artifact = compile_artifact(
-        sdk,
-        SourceFile::new(format!("micro_{name}.kgr"), source),
-        cancel,
-    );
-    setup("source_to_artifact", name, n, start);
     let start = Instant::now();
     let verified = verify_artifact(&artifact, cancel);
     setup("artifact_prepare", name, n, start);
@@ -233,20 +297,14 @@ fn run_case(
     }
     let mut runtime = program.runtime(limits);
     setup("runtime_init", name, n, start);
+    let expected = reference(n);
     if options.profile.is_some() {
-        profile::run(name, reference(n), || run_entry(&mut runtime, cancel));
+        profile::run(name, expected, || run_entry(&mut runtime, cancel));
         return Some(engine);
     }
-    let lua = Lua::new();
-    assert_eq!(lua.globals().get::<String>("_VERSION").unwrap(), "Lua 5.4");
-    let exports: Table = lua
-        .load(fixture.lua.replace("__N__", &size))
-        .set_name(name)
-        .eval()
-        .unwrap();
-    let entry: Function = exports.get(export).unwrap();
-    let expected = reference(n);
+    let lua = (!options.kagari_only).then(|| case.lua());
     if let Some(directory) = &options.micro_counts {
+        let (lua, entry) = lua.expect("micro counts require Lua");
         fs::write(directory.join(format!("{name}.kbc")), artifact)
             .expect("write micro evidence artifact");
         println!("PROFILE_WORKLOAD,{name}");
@@ -254,6 +312,10 @@ fn run_case(
         profile::count_entry(&mut runtime, expected);
         return Some(engine);
     }
+    let execute_lua = || {
+        let (_, entry) = lua.as_ref().expect("Lua route enabled");
+        entry.call::<i32>(()).expect("micro ops Lua execution")
+    };
     if options.compare_native() {
         let report = Report { name, size: n };
         let case = ComparisonCase {
@@ -270,13 +332,11 @@ fn run_case(
             cancel,
             options.aot,
         )
-        .measure(options, case, Entry::Main, &mut runtime, || {
-            entry.call::<i32>(()).expect("micro ops Lua execution")
-        });
+        .measure(options, case, Entry::Main, &mut runtime, execute_lua);
         return None;
     }
     let mut execute = |route: &str| match route {
-        "lua54" => entry.call::<i32>(()).expect("micro ops Lua execution"),
+        "lua54" => execute_lua(),
         _ => run_entry(&mut runtime, cancel),
     };
     warm_pair(options, name, expected, &mut execute);

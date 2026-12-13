@@ -2949,6 +2949,57 @@ Full workspace tests and exhaustive backend and platform matrices
 remain CI-only. This closes the bounded P0–P5 trials, with the remaining
 costs above, independently of the larger interpreter plan.
 
+### Micro benchmark turnaround (2026-12-13)
+
+The previous 29-row, seven-pair run spent 113.96 of 165.38 process seconds
+compiling 406 entries, 20.48 verifying and 3.42 linking. This was not VM
+execution time. [Focused micro runs](../benchmarks/lua-comparison/README.md#fast-interpreter-micro-runs)
+now select exact names or groups, optionally skip Lua and compile KBC once
+per candidate invocation. The frozen executable owns its report and KBC
+hashes; use only a covered subset, the same routes and the same setup mode.
+The driver checks artifact bytes before and after measurement. No shared
+cross-version cache, persistent actor or worker: every process verifies and
+links its own input, and warmups and samples keep the Rust checksums.
+The source setup path remains distinct. Short or focused runs do not close
+full regression gates.
+
+A separate Cargo invalidation cost surfaced during the first comparison:
+`cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark -vv`
+reported a missing `kagari-hir/tests/fixtures/ui` and rebuilt HIR and its
+consumers in 24.54 s with no source change. `52500e4c0` moved the fixtures
+and `rstest` discovery to Sema. Move the directory watch to that owner,
+not a dummy HIR path. Two consecutive builds then took 24.37 and 0.48 s
+with identical executable hashes. The initial pre-fix comparison had
+different executable hashes and is not an identical-image control.
+
+**Local process budget, not a VM speedup.** Windows 11 build 26300, i9-12900K,
+Rust/Cargo 1.100.0, workspace Release and default features/parallelism, warm
+Cargo cache, ordinary OS scheduling (no affinity override), sequential processes.
+On `3aeabfefb` plus Plain Result and these harness changes, both A/A pairs of
+images had SHA-256 prefix `2af8cb7e9bb6`. Use the README freeze/compare
+commands with `--only result_chain,option_chain` and seven pairs, first without
+`--precompile` on both sides, then with it. The latter selected two entries
+from a full freeze. Three warmups and eleven measured samples per process.
+The following excludes the one-time freeze and Python orchestration.
+
+| VM only | Cargo build | Candidate KBC generation | 14 measurement processes | Source compilations after freeze |
+| --- | ---: | ---: | ---: | ---: |
+| Per-process source | 0.595 s | — | 18.641 s | 28 |
+| Precompiled | 1.116 s | 1.027 s | 10.499 s | 2 |
+
+The two KBCs matched the frozen bytes. Their 28 reads took 0.012 s total;
+verification and linking still took 1.905 and 0.342 s. System noise was
+substantial: even on identical images precompiled `result_chain` yielded
+0.903 [0.637, 1.192]. Do not attribute that ratio to runtime changes or
+use it to explain away P1's three failed guards. Measure stability separately.
+
+Selected validation: all 29 VM entries on freeze, the seven-pair focused
+checker, a two-pair aggregate group including Host registration, the enum
+VM/Lua checksum route, and rejection before timing of an Option KBC renamed
+as Result. Python runner/evidence and profiler tests, Sema UI inventory and
+bare cases, structure, formatting, workspace Clippy and diff checks passed.
+No full workspace or native matrix locally; those remain CI-owned.
+
 ## Verification and performance acceptance
 
 Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)

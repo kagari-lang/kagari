@@ -158,6 +158,20 @@ class LuaNativeHarnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(EvidenceError, error):
                     native_report(broken)
 
+    def test_focused_micro_modes_are_explicit_and_interpreter_only(self):
+        _, args, _ = parse_args(["--micro-ops", "--group", "enum", "--kagari-only", "--precompile"])
+        self.assertTrue(args.interpreter_only)
+        self.assertEqual(args.micro_cases, ["enum_match", "enum_construct_match", "option_chain", "result_chain"])
+        _, args, _ = parse_args(["--micro-ops", "--only", "result_chain,option_chain"])
+        self.assertEqual(args.micro_cases, ["result_chain", "option_chain"])
+        for flags in (["--only", ""], ["--only", "missing"], ["--only", "enum_match,enum_match"],
+                      ["--only", "enum_match", "--group", "calls"], ["--kagari-only", "--aot"],
+                      ["--precompile", "--micro-counts"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(["--micro-ops", *flags])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(["--source-forms", "--kagari-only"])
+
     def test_route_selection_keeps_interpreter_evidence_separate(self):
         for selection in ((), ("--source-forms",), ("--micro-ops",), ("--workload", "entry")):
             for extra in ((), ("--aot",)):

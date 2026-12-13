@@ -182,6 +182,41 @@ class BenchmarkResultsTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "one complete fixed-size entry"):
             process_summary(report)
 
+    def test_focused_vm_pair_consumes_only_its_frozen_artifacts(self):
+        config = dict(metadata(), suite="micro", workload=None, kagari_only=True, precompiled=True,
+                      fixture_sha256={name: "d" * 64 for name in fixture_names("micro")},
+                      micro_cases=["enum_match", "result_chain"],
+                      kbc_sha256={"enum_match": "e" * 64, "result_chain": "f" * 64})
+        current = dict(config, paired=True, runs=7, micro_cases=["result_chain"],
+                       baseline_binary_sha256=config["binary_sha256"], binary_sha256="1" * 64,
+                       baseline_kbc_sha256={"result_chain": "f" * 64}, kbc_sha256={"result_chain": "2" * 64})
+
+        def evidence(meta, runs):
+            rows = []
+            for run in range(runs):
+                variant = "baseline" if meta["paired"] and run % 4 in (0, 3) else "candidate"
+                for name in meta["micro_cases"]:
+                    for phase in ("artifact_read", "artifact_prepare", "program_link", "runtime_init", "execute"):
+                        for sample in range(11 if phase == "execute" else 1):
+                            rows.append(dict(run=run, pair=run // 2, variant=variant, phase=phase, workload=name,
+                                             engine="kagari_vm", size=50_003, batch=1, sample=sample, ns=90,
+                                             checksum=42 if phase == "execute" else 0))
+            return dict(metadata=meta, raw=rows, process_fixtures=[meta["fixture_sha256"]] * runs)
+
+        baseline = evidence(config, 1)
+        report = dict(evidence(current, 14), baseline=baseline)
+        result = compare(report)
+        self.assertEqual([gate["workload"] for gate in result["gates"]], ["result_chain"])
+        self.assertIn("1/29", result["scope"])
+        for change, message in ((dict(kagari_only=False), "kagari_only"),
+                                (dict(micro_cases=["array_ref_rw"]), "absent"),
+                                (dict(baseline_kbc_sha256=current["kbc_sha256"]), "baseline KBC")):
+            with self.subTest(change=change), self.assertRaisesRegex(EvidenceError, message):
+                validate_baseline(current | change, baseline)
+        report["raw"].pop()
+        with self.assertRaisesRegex(EvidenceError, "missing/duplicate samples"):
+            compare(report)
+
     def test_lua_comparison_ignores_baseline_and_jit_but_requires_complete_pairs(self):
         report = fixture(before=[80, 80, 80], after=[10, 10, 100])
         for row in report["raw"]:

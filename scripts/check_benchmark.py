@@ -27,6 +27,7 @@ def main() -> None:
         parser.exit(2, f"Invalid benchmark evidence: {error}\n")
     if args.output:
         args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(result["scope"])
     for gate in result["gates"]:
         print(f"{gate['status']}: {gate['phase']}/{gate['workload']}/{gate['engine']} "
               f"ratio={gate['ratio']} range={gate['min_ratio']}..{gate['max_ratio']} "

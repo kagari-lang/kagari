@@ -23,6 +23,11 @@ use comparison::{Case, Comparison, Entry, Report};
 use mlua::{Function, Lua};
 use workloads::{WORKLOADS, Workload};
 
+enum MicroKbc {
+    Emit(PathBuf),
+    Load(PathBuf),
+}
+
 struct Options {
     samples: usize,
     warmups: usize,
@@ -36,6 +41,9 @@ struct Options {
     cost_breakdown: bool,
     micro_ops: bool,
     micro_counts: Option<PathBuf>,
+    only: Option<String>,
+    kagari_only: bool,
+    kbc: Option<MicroKbc>,
     shared_generic_migration: bool,
     fixture_evidence: bool,
     diagnostics: bool,
@@ -57,6 +65,9 @@ impl Options {
             cost_breakdown: false,
             micro_ops: false,
             micro_counts: None,
+            only: None,
+            kagari_only: false,
+            kbc: None,
             shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
@@ -74,6 +85,24 @@ impl Options {
                 "--numeric-matrix" => options.numeric_matrix = true,
                 "--source-forms" => options.source_forms = true,
                 "--micro-ops" => options.micro_ops = true,
+                "--kagari-only" => options.kagari_only = true,
+                _ if argument.starts_with("--only=") => {
+                    assert!(options.only.is_none(), "specify --only once");
+                    options.only = Some(argument["--only=".len()..].to_owned());
+                }
+                _ if argument.starts_with("--emit-kbc=") || argument.starts_with("--load-kbc=") => {
+                    assert!(
+                        options.kbc.is_none(),
+                        "specify --emit-kbc or --load-kbc only once, not both"
+                    );
+                    let (flag, directory) = argument.split_once('=').unwrap();
+                    assert!(!directory.is_empty(), "{flag} requires a directory");
+                    options.kbc = Some(if flag == "--emit-kbc" {
+                        MicroKbc::Emit(directory.into())
+                    } else {
+                        MicroKbc::Load(directory.into())
+                    });
+                }
                 _ if argument.starts_with("--micro-counts=") => {
                     options.micro_counts = Some(argument["--micro-counts=".len()..].into());
                 }
@@ -102,7 +131,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --aot, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --micro-counts=DIR, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --aot, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --only=CASE[,CASE...], --kagari-only, --emit-kbc=DIR, --load-kbc=DIR, --micro-counts=DIR, --shared-generic-migration=fixed, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }
@@ -158,6 +187,16 @@ impl Options {
                     && options.workload.is_none()),
             "micro ops requires a separate run"
         );
+        if options.only.is_some() || options.kagari_only || options.kbc.is_some() {
+            assert!(
+                options.micro_ops
+                    && options.interpreter_only
+                    && !options.aot
+                    && options.profile.is_none()
+                    && options.micro_counts.is_none(),
+                "--only, --kagari-only, --emit-kbc and --load-kbc require --micro-ops --interpreter-only without --aot, --profile or --micro-counts"
+            );
+        }
         assert!(
             options.micro_ops || options.micro_counts.is_none(),
             "--micro-counts requires --micro-ops"
@@ -459,6 +498,9 @@ mod tests {
             cost_breakdown: false,
             micro_ops: false,
             micro_counts: None,
+            only: None,
+            kagari_only: false,
+            kbc: None,
             shared_generic_migration: false,
             fixture_evidence: false,
             diagnostics: false,
