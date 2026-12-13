@@ -1,13 +1,10 @@
 //! Scalar construction keeps independent declaration targets for shared Rust bodies.
-pub(super) mod aggregation;
+
 pub(super) mod conversion;
 mod float;
 mod integer;
 mod power;
-use crate::native::{
-    bundled::{Binding, CompactBinding, NativeModule},
-    reduction::Reduction,
-};
+use crate::native::bundled::{Binding, CompactBinding, NativeModule};
 use kagari_types::{
     conversion::checked_conversion_fallible, scalar::BuiltinType, surface::builtin_type_spec,
 };
@@ -68,21 +65,5 @@ pub(crate) fn register(bindings: &mut NativeModule) {
             "from_str",
             conversion::from_str_compact(target),
         ));
-        if target.number_type().is_some() {
-            for (contract, method, product) in [("Sum", "sum", false), ("Product", "product", true)]
-            {
-                bindings.bind(
-                    Binding::method(
-                        format!("impl {contract}<{name}> for {name}"),
-                        method,
-                        Reduction {
-                            item: target,
-                            product,
-                        },
-                    )
-                    .with_requirements(aggregation::requirements),
-                );
-            }
-        }
     }
 }

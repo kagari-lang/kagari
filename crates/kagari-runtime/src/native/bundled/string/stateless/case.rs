@@ -1,131 +1,100 @@
-//! Default Unicode and ASCII casing with bounded staging across scratch growth.
+//! Locale-independent casing with checked UTF-8 result sizes.
 
 use std::str;
 
 use crate::{
     native::{
-        bundled::{
-            CompactBinding, ModuleOperation,
-            string::{
-                poller,
-                text::{WORK_BYTES, WorkBudget},
-            },
-        },
-        generic::{GenericAdapter, GenericResult},
+        binding::{NativeFault, NativeFn, NativeRef, typed},
+        bundled::{CompactBinding, ModuleOperation, string::text},
     },
-    vm::{Fault, native::generic::GenericOutput},
+    vm::{Fault, native::NativeCtx},
 };
-
-use super::{STRING, build};
 
 impl CompactBinding {
     pub(crate) fn string_case<const UPPER: bool, const ASCII: bool>() -> Self {
-        change_case::<UPPER, ASCII>().into_binding()
+        typed::<Case<UPPER, ASCII>>().into_binding()
     }
 }
 
-fn change_case<const UPPER: bool, const ASCII: bool>() -> GenericAdapter {
-    GenericAdapter::plain(&[STRING], GenericResult::Value(STRING), |cx| {
-        let source = cx.arg(0)?;
-        let result = build(cx, |cx| {
-            let mut offset = 0;
-            let mut bytes = [0; WORK_BYTES];
-            loop {
-                cx.check_cancel()?;
-                let (end, len) = cx.with_string(&source, |text| {
-                    case_chunk::<UPPER, ASCII>(
-                        text,
-                        offset,
-                        &mut bytes,
-                        &mut WorkBudget::new(&mut poller(cx.cancel())),
-                    )
-                })??;
-                if offset == end {
-                    return Ok(());
-                }
-                cx.append_text(str::from_utf8(&bytes[..len]).expect("case mapping writes UTF-8"))?;
-                offset = end;
-            }
-        })?;
-        Ok(GenericOutput::Value(result))
+struct Case<const UPPER: bool, const ASCII: bool>;
+
+impl<const UPPER: bool, const ASCII: bool> NativeFn for Case<UPPER, ASCII> {
+    type Args = (&'static str,);
+    type Output = text::Output;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (source,): (NativeRef<'call, str>,),
+    ) -> Result<Self::Output, NativeFault> {
+        let input = cx.string(&source)?;
+        let ascii = ASCII || input.is_ascii();
+        let len = mapped_len::<UPPER>(input, ascii)?;
+        cx.build_string(len, |cx, output| {
+            let mut bytes = [0; char::MAX_LEN_UTF8];
+            map_case::<UPPER>(cx.string(&source)?, ascii, |ch| {
+                output.push(ch.encode_utf8(&mut bytes));
+            });
+            Ok(())
+        })
+    }
+}
+
+fn mapped_len<const UPPER: bool>(source: &str, ascii: bool) -> Result<usize, Fault> {
+    if ascii {
+        return Ok(source.len());
+    }
+    // Final and medial sigma have the same UTF-8 width. Sizing never has to
+    // scan their context or retain a mapping table across the allocation poll.
+    source.chars().try_fold(0usize, |len, ch| {
+        let width = if UPPER {
+            ch.to_uppercase().map(char::len_utf8).sum()
+        } else {
+            ch.to_lowercase().map(char::len_utf8).sum()
+        };
+        len.checked_add(width).ok_or(Fault::StringTooLong)
     })
 }
 
-fn case_chunk<const UPPER: bool, const ASCII: bool>(
-    text: &str,
-    start: usize,
-    buffer: &mut [u8; WORK_BYTES],
-    budget: &mut WorkBudget<'_>,
-) -> Result<(usize, usize), Fault> {
-    if ASCII {
-        let end = text.floor_char_boundary(start.saturating_add(WORK_BYTES));
-        let bytes = &mut buffer[..end - start];
-        bytes.copy_from_slice(&text.as_bytes()[start..end]);
-        if UPPER {
-            bytes.make_ascii_uppercase();
+fn map_case<const UPPER: bool>(source: &str, ascii: bool, mut emit: impl FnMut(char)) {
+    for (at, ch) in source.char_indices() {
+        if ascii {
+            emit(if UPPER {
+                ch.to_ascii_uppercase()
+            } else {
+                ch.to_ascii_lowercase()
+            });
+        } else if UPPER {
+            ch.to_uppercase().for_each(&mut emit);
+        } else if ch == 'Σ' && final_sigma(source, at) {
+            emit('ς');
         } else {
-            bytes.make_ascii_lowercase();
+            ch.to_lowercase().for_each(&mut emit);
         }
-        return Ok((end, bytes.len()));
     }
-
-    let mut end = start;
-    let mut len = 0;
-    for ch in text[start..].chars() {
-        // Rust's full scalar mapping may expand to three scalars.
-        if buffer.len() - len < 3 * char::MAX_LEN_UTF8 {
-            break;
-        }
-        if UPPER {
-            len += encode_mapping(ch.to_uppercase(), &mut buffer[len..]);
-        } else if ch == 'Σ' && final_sigma(text, end, budget)? {
-            len += 'ς'.encode_utf8(&mut buffer[len..]).len();
-        } else {
-            len += encode_mapping(ch.to_lowercase(), &mut buffer[len..]);
-        }
-        end += ch.len_utf8();
-    }
-    Ok((end, len))
 }
 
-fn encode_mapping(iter: impl Iterator<Item = char>, buffer: &mut [u8]) -> usize {
-    let mut len = 0;
-    for ch in iter {
-        len += ch.encode_utf8(&mut buffer[len..]).len();
-    }
-    len
+fn final_sigma(text: &str, at: usize) -> bool {
+    adjacent_cased(text[..at].chars().rev()) && !adjacent_cased(text[at + 'Σ'.len_utf8()..].chars())
 }
 
-fn final_sigma(text: &str, at: usize, budget: &mut WorkBudget<'_>) -> Result<bool, Fault> {
-    let before = adjacent_cased(text[..at].chars().rev(), budget)?;
-    Ok(before && !adjacent_cased(text[at + 'Σ'.len_utf8()..].chars(), budget)?)
-}
-
-fn adjacent_cased(
-    chars: impl Iterator<Item = char>,
-    budget: &mut WorkBudget<'_>,
-) -> Result<bool, Fault> {
+fn adjacent_cased(chars: impl Iterator<Item = char>) -> bool {
     for ch in chars {
-        budget.step()?;
         if ch == 'Σ' || ch.is_ascii_alphabetic() {
-            return Ok(true);
+            return true;
         }
         if ch.is_ascii_digit() || ch.is_ascii_whitespace() {
-            return Ok(false);
+            return false;
         }
-        // Rust's default string lowercase exposes the Cased and Case_Ignorable
-        // tables through final-sigma context, while char casing alone does not.
-        // Probe a bounded input instead of embedding another Unicode version.
-        // Each scan stops at the next sigma, so intervening text is visited at
-        // most once from each side (including a long run of combining marks).
+        // Rust exposes Cased and Case_Ignorable through string lowercase, not
+        // scalar casing. Probe bounded context rather than duplicating its tables.
         if sigma_followed_by_cased(ch, b' ') {
-            return Ok(true);
+            return true;
         }
         if !sigma_followed_by_cased(ch, b'A') {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(false)
+    false
 }
 
 fn sigma_followed_by_cased(ch: char, sentinel: u8) -> bool {
@@ -141,56 +110,22 @@ fn sigma_followed_by_cased(ch: char, sentinel: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{WORK_BYTES, WorkBudget, case_chunk};
-    use std::str;
+    use super::{map_case, mapped_len};
 
-    use crate::vm::Fault;
+    fn change_case<const UPPER: bool, const ASCII: bool>(source: &str) -> String {
+        let mut result = String::new();
+        map_case::<UPPER>(source, ASCII, |ch| result.push(ch));
+        assert_eq!(mapped_len::<UPPER>(source, ASCII).unwrap(), result.len());
+        result
+    }
 
     #[test]
-    fn unicode_casing_matches_whole_string_across_chunks() {
-        let marks = "\u{0345}".repeat(WORK_BYTES);
+    fn unicode_casing_preserves_sigma_context_through_ignorable_marks() {
+        let marks = "\u{0345}".repeat(4096);
         let text = format!("İßÉ ΑΣ{marks} ΑΣ{marks}Α ǅΣ 'Σ {marks}Σ");
-        assert_eq!(case::<false, false>(&text), text.to_lowercase());
-        assert_eq!(case::<true, false>(&text), text.to_uppercase());
-        assert_eq!(case::<false, true>(&text), text.to_ascii_lowercase());
-        assert_eq!(case::<true, true>(&text), text.to_ascii_uppercase());
-    }
-
-    #[test]
-    fn long_sigma_context_checks_cancellation_before_mapping() {
-        let text = "AΣ".to_owned() + &"\u{0345}".repeat(WORK_BYTES * 2);
-        let mut polls = 0;
-        let mut poll = || {
-            polls += 1;
-            if polls == 2 {
-                Err(Fault::Cancelled)
-            } else {
-                Ok(())
-            }
-        };
-        assert!(matches!(
-            case_chunk::<false, false>(
-                &text,
-                0,
-                &mut [0; WORK_BYTES],
-                &mut WorkBudget::new(&mut poll)
-            ),
-            Err(Fault::Cancelled)
-        ));
-    }
-
-    fn case<const UPPER: bool, const ASCII: bool>(text: &str) -> String {
-        let mut out = String::new();
-        let mut bytes = [0; WORK_BYTES];
-        let mut start = 0;
-        let mut poll = || Ok(());
-        let mut budget = WorkBudget::new(&mut poll);
-        while start < text.len() {
-            let (end, len) =
-                case_chunk::<UPPER, ASCII>(text, start, &mut bytes, &mut budget).unwrap();
-            out.push_str(str::from_utf8(&bytes[..len]).unwrap());
-            start = end;
-        }
-        out
+        assert_eq!(change_case::<false, false>(&text), text.to_lowercase());
+        assert_eq!(change_case::<true, false>(&text), text.to_uppercase());
+        assert_eq!(change_case::<false, true>(&text), text.to_ascii_lowercase());
+        assert_eq!(change_case::<true, true>(&text), text.to_ascii_uppercase());
     }
 }

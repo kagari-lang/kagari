@@ -1,6 +1,6 @@
 use super::{cold_compact_artifact, compile_compact};
 use crate::{authored_standard, io, portable};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{program::SlotBank, verify::VerifiedCompactProgram};
 use kagari_runtime::{
     compact::{DtoRoot, Limits},
@@ -28,27 +28,36 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
     .unwrap()
     .into_engine();
     for product in [compiled, cold] {
-        for owner in ["Vec", "HashSet"] {
+        for (owner, family, module) in [("Vec", "sequence", "vec"), ("HashSet", "hash", "set")] {
+            let implementation =
+                ModuleIdentity::new("kagari-std", ["collections", family, module]).unwrap();
             for reference in [false, true] {
                 assert!(
-                    product.program().modules.iter().any(|module| {
-                        module.native_imports.iter().any(|import| {
-                            import.instance.declaration.name() == Some("from")
-                                && matches!(import.signature.result.kind(), TyKind::NativeObject(ty)
-                                if ty.declaration.name() == Some(owner))
-                                && matches!(import.signature.params.as_slice(), [ty]
-                                if matches!(ty.kind(), TyKind::Array(element)
-                                    if (SlotBank::for_value(element) == SlotBank::Ref) == reference))
-                        })
+                    product.program().functions.iter().any(|body| {
+                        let [source] = body.signature.params.as_slice() else {
+                            return false;
+                        };
+                        let (TyKind::Array(element), TyKind::Struct(result)) =
+                            (source.kind(), body.signature.result.kind())
+                        else {
+                            return false;
+                        };
+                        body.identity.module() == &implementation
+                            && body.identity.declaration.name() == Some("from")
+                            && result.declaration.module() == &implementation
+                            && result.declaration.name() == Some(owner)
+                            && element.is_concrete()
+                            && result.single_argument() == Some(element.as_ref())
+                            && (SlotBank::for_value(element) == SlotBank::Ref) == reference
                     }),
-                    "missing direct {owner}::from (reference element: {reference})"
+                    "missing concrete Script {owner}::from (reference element: {reference})"
                 );
             }
         }
         let program = engine.link(product, &cancel).unwrap();
         let routes = program.bind::<(), bool>("routes").unwrap();
         let live = program
-            .bind::<(), DtoRoot<(i32, i32, i32, i32, i32)>>("live")
+            .bind::<(), DtoRoot<(bool, i32, i32)>>("live")
             .unwrap();
         let mut actor = program.runtime(Limits {
             max_heap_bytes: 8192,
@@ -60,7 +69,7 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
                 .unwrap(),
-            (103140, 1334, 528, 9, 4)
+            (true, 528, 9)
         );
     }
 }
@@ -91,7 +100,6 @@ fn nc04b_array_constructors_bound_quota_and_apply_callback_cancellation_policy()
     let set = program.bind::<(u64, bool), u64>("build_set").unwrap();
     let vec = program.bind::<(u64,), u64>("build_vec").unwrap();
     let keys = program.bind::<(i32,), u64>("build_keys").unwrap();
-    let calls = program.bind::<(), i32>("calls").unwrap();
 
     let mut limited = program.runtime(Limits {
         max_heap_bytes: 12 * 1024,
@@ -116,14 +124,9 @@ fn nc04b_array_constructors_bound_quota_and_apply_callback_cancellation_policy()
     {
         let error = result.unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
-        assert_eq!(limited.call(calls, (), &cancel).unwrap(), 3);
     }
     #[cfg(not(feature = "cancellation"))]
-    {
-        assert_eq!(result.unwrap(), 7);
-        assert_eq!(limited.call(calls, (), &cancel).unwrap(), 8);
-    }
-    // Seven distinct keys grow the table; the duplicate still hashes once.
+    assert_eq!(result.unwrap(), 7);
+    // Reuse the actor without requesting cancellation, including the duplicate key.
     assert_eq!(limited.call(keys, (0,), &cancel).unwrap(), 7);
-    assert_eq!(limited.call(calls, (), &cancel).unwrap(), 8);
 }

@@ -2,16 +2,48 @@ pub trait Item<T> {
     fn value(self) -> T;
 }
 
-pub native struct Box<T>;
-
-impl<T> Item<T> for Box<T> {
-    native fn value(self) -> T;
+pub struct Payload {
+    pub var value: i32
 }
 
-pub native fn singleton<T>(value: T) -> Item<T>;
+pub native struct ScalarBox;
 
-pub native fn wrong() -> Item<i32>;
+pub native struct ArrayBox;
 
-pub trait Factory {
-    native fn one<T>(self, value: T) -> Item<T>;
+pub native struct RecordBox;
+
+impl Item<i32> for ScalarBox {
+    native fn value(self) -> i32;
+}
+
+impl Item<[i32]> for ArrayBox {
+    native fn value(self) -> [i32];
+}
+
+impl Item<Payload> for RecordBox {
+    native fn value(self) -> Payload;
+}
+
+pub native fn singleton(value: i32) -> Item<i32>;
+
+pub native fn singleton_array(value: [i32]) -> Item<[i32]>;
+
+pub native fn answer() -> Item<i32>;
+
+pub struct Maker {}
+
+impl Maker {
+    pub native fn scalar(self, value: i32) -> Item<i32>;
+
+    pub native fn array(self, value: [i32]) -> Item<[i32]>;
+
+    pub native fn record(self, value: Payload) -> Item<Payload>;
+}
+
+pub trait Factory<T> {
+    fn make(self, value: T) -> Item<T>;
+
+    fn one(self, value: T) -> Item<T> {
+        self.make(value)
+    }
 }

@@ -63,8 +63,12 @@ fn builder_and_utf8_roundtrip() -> bool {
     val snapshot = builder.to_string();
     alias.clear();
     val cleared = builder.is_empty();
-    builder.push_str("reused");
-    val good = match String::from_utf8([195u8, 169u8, 240u8, 159u8, 153u8, 130u8]) {
+    builder.push_str("x");
+    val bytes = [195u8, 169u8, 240u8, 159u8, 153u8, 130u8];
+    val byte_alias = bytes;
+    val decoded = String::from_utf8(bytes);
+    byte_alias[2u64] = 255u8;
+    val good = match decoded {
         Ok(text) => text == snapshot,
         Err(_) => false,
     };
@@ -72,12 +76,12 @@ fn builder_and_utf8_roundtrip() -> bool {
         Err(error) => error.valid_up_to() == 1u64 && error.error_len() == None,
         Ok(_) => false,
     };
-    val bad = match String::from_utf8([97u8, 255u8]) {
-        Err(error) => error.valid_up_to() == 1u64 && error.error_len() == Some(1u64),
+    val bad = match String::from_utf8(bytes) {
+        Err(error) => error.valid_up_to() == 2u64 && error.error_len() == Some(1u64),
         Ok(_) => false,
     };
-    started_empty && cleared && bytes_written == 6u64 && snapshot == "é🙂" &&
-        builder.to_string() == "reused" &&
+    started_empty && cleared && bytes_written == 6u64 && snapshot == "é🙂" && builder.len() == 1u64 &&
+        alias.to_string() == "x" &&
         good &&
         truncated &&
         bad
@@ -102,6 +106,7 @@ fn scalars_and_edits() -> bool {
         text.strip_prefix("a") == Some("é🙂") &&
         text.strip_suffix("🙂") == Some("aé") &&
         String::from_char('é').repeat(3u64).replacen("é", "🙂", 2u64) == "🙂🙂é" &&
+        "é🙂z".replacen("", "|", 2u64) == "|é|🙂z" &&
         "ΟΣ".to_lowercase() == "ος" &&
         "Straße".to_uppercase() == "STRASSE" &&
         "éAz".to_ascii_lowercase().to_ascii_uppercase() == "éAZ"

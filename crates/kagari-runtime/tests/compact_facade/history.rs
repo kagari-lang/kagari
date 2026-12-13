@@ -1,0 +1,220 @@
+//! An external Script collection using only Core and Alloc, without a Rust provider.
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    program::{CompactProgram, ConstantOperand},
+    verify::VerifiedCompactProgram,
+};
+use kagari_exec::updates::limits::UpdateError;
+use kagari_runtime::{
+    compact::{
+        BindError, CompactProviders, Limits, LinkError, Program, Runtime, StringRoot,
+        StructBindError, StructFieldBindError,
+    },
+    error::RuntimeErrorKind,
+};
+use kagari_source::source::SourceFile;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+use crate::compact_fixture::{compile_fixture, compile_fixture_with_demands, stripped_product};
+
+const HISTORY: &str = include_str!("../fixtures/providers/history.kgr");
+const SAVE: &str = include_str!("../fixtures/providers/buffer-save.kgr");
+const INTERIM: &str = include_str!("../fixtures/providers/buffer-interim.kgr");
+const RESTORE: &str = include_str!("../fixtures/providers/buffer-restore.kgr");
+const OLD_LITERAL: &str = "Alice from A 🦀";
+
+fn limited_heap() -> Limits {
+    Limits {
+        max_heap_bytes: 8 * 1024,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn script_history_runs_from_source_and_standalone_bytecode() {
+    let cancel = CancellationToken::default();
+    let compile =
+        |text: &str| compile_fixture(SourceFile::new("history.kgr", text), None, &[], &cancel);
+    let draft = compile(HISTORY);
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let source = VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap();
+    let from_source = engine.link(source, &cancel).unwrap();
+    let decoded = engine
+        .link(stripped_product(draft, &cancel), &cancel)
+        .unwrap();
+    for program in [&from_source, &decoded] {
+        let mut actor = program.runtime(Limits::default());
+        let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
+        assert_eq!(actor.string(&result).unwrap(), "-123456789|250|history 🦀");
+    }
+    check_access_and_recovery(&decoded, &cancel);
+
+    let shared = decoded.into_shared();
+    let capture = shared.bind::<(i32,), ()>("capture").unwrap();
+    let apply = shared.bind::<(i32,), i32>("apply").unwrap();
+    let mut actor = shared.runtime(limited_heap());
+    actor.call(capture, (4,), &cancel).unwrap();
+    let next = HISTORY
+        .replace("value * 2", "value * 3")
+        .replace("adjust(value + offset) + 1", "adjust(value + offset) + 10");
+    let update = shared.prepare_update(compile(&next), &cancel).unwrap();
+    shared.publish(update).unwrap();
+    actor.call(capture, (5,), &cancel).unwrap();
+    collect_under_quota(&mut actor, &cancel);
+    // Both closures call current adjust, but the older one retains its +1 body
+    // and its captured offset across the backing buffer's growth and GC.
+    for expected in [34, 22, -1] {
+        assert_eq!(actor.call(apply, (3,), &cancel).unwrap(), expected);
+    }
+}
+
+fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
+    let text = [Ty::builtin(BuiltinType::String)];
+    let stage = program
+        .bind_struct::<(i32,)>("stage", "History", &text)
+        .unwrap();
+    assert!(matches!(
+        program.bind_struct::<(i32,)>("stage", "History", &[Ty::builtin(BuiltinType::U8)]),
+        Err(StructBindError::Function(BindError::Signature))
+    ));
+    let len = program
+        .bind_method::<(), u64>("History", &text, "len", &[])
+        .unwrap();
+    let inspect = program.bind::<(), u64>("inspect").unwrap();
+    let write = program.bind::<(), u64>("write_during_probe").unwrap();
+    let read = program.bind::<(), ()>("read_during_revision").unwrap();
+    let collect = program.bind::<(i32,), StringRoot>("collect").unwrap();
+    let mut actor = program.runtime(limited_heap());
+    let owner = actor.call_struct(&stage, (17,), cancel).unwrap();
+    assert!(matches!(
+        owner.bind_field::<u64>("count"),
+        Err(StructFieldBindError::Missing)
+    ));
+    let mut sibling = program.runtime(Limits::default());
+    assert_eq!(
+        sibling
+            .call_method(&owner, &len, (), cancel)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_eq!(actor.call(inspect, (), cancel).unwrap(), 1);
+    assert_eq!(
+        actor.call(write, (), cancel).unwrap_err().kind(),
+        RuntimeErrorKind::HostCallFailure
+    );
+    assert_eq!(
+        actor.call(read, (), cancel).unwrap_err().kind(),
+        RuntimeErrorKind::HostCallFailure
+    );
+    assert_eq!(actor.call_method(&owner, &len, (), cancel).unwrap(), 1);
+
+    // The callback's 4 KiB array cannot fit beside live ballast. A failed
+    // revision must neither replace the entry nor strand the exclusive guard.
+    let ballast = actor.root_string(&"b".repeat(6 * 1024), cancel).unwrap();
+    let Err(error) = actor.call(collect, (23,), cancel) else {
+        panic!("the callback must exceed the live quota");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(
+        error.location().unwrap().function().declaration.name(),
+        Some("step")
+    );
+    assert_eq!(actor.string(&ballast).unwrap().len(), 6 * 1024);
+    drop(ballast);
+    let result = actor.call(collect, (23,), cancel).unwrap();
+    assert_eq!(actor.string(&result).unwrap(), "stored 17|fresh 🦀 23");
+    assert_eq!(actor.call_method(&owner, &len, (), cancel).unwrap(), 0);
+}
+
+#[test]
+fn buffer_edges_survive_a_publication_without_current_string_operations() {
+    let cancel = CancellationToken::default();
+    let file = |text: &str| SourceFile::new("saved-buffer.kgr", text);
+    let first = compile_fixture(file(SAVE), None, &[], &cancel);
+    assert!(contains_old_literal(&first));
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let shared = engine
+        .link(stripped_product(first, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let mut actor = shared.runtime(limited_heap());
+    let step = shared.bind::<(), StringRoot>("step").unwrap();
+    let assert_step = |actor: &mut Runtime, expected| {
+        let result = actor.call(step, (), &cancel).unwrap();
+        assert_eq!(actor.string(&result).unwrap(), expected);
+    };
+    assert_step(&mut actor, "A: staged");
+
+    let interim = compile_fixture(file(INTERIM), None, &[], &cancel);
+    assert!(!has_string_buffer_import(&interim));
+    let Err(error) = shared.prepare_update(interim, &cancel) else {
+        panic!("the static type alone cannot satisfy a retained Buffer<String> call");
+    };
+    assert!(
+        matches!(&error, LinkError::RetainedDemand(UpdateError::MissingNative(instance))
+        if instance.declaration.module().path_eq(&["buffer"])
+            && instance.arguments == [Ty::builtin(BuiltinType::String)]),
+        "{error:?}"
+    );
+
+    let prepare = |text| {
+        shared.prepare_update_with::<LinkError>(&cancel, |demands, headers| {
+            let draft = compile_fixture_with_demands(
+                file(text),
+                None,
+                &[],
+                Some((demands, headers)),
+                &cancel,
+            );
+            assert!(!contains_old_literal(&draft));
+            assert!(has_string_buffer_import(&draft));
+            Ok(stripped_product(draft, &cancel))
+        })
+    };
+    let next = prepare(INTERIM).unwrap();
+    let stale = prepare(RESTORE).unwrap();
+    shared.publish(next).unwrap();
+    assert_eq!(
+        shared.publish(stale).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_step(&mut actor, "B: 90");
+    collect_under_quota(&mut actor, &cancel);
+    shared.publish(prepare(RESTORE).unwrap()).unwrap();
+    assert_step(&mut actor, "C: highest|replacement|Alice from A 🦀");
+    assert_step(&mut actor, "C: empty");
+}
+
+fn collect_under_quota(actor: &mut Runtime, cancel: &CancellationToken) {
+    let ballast = actor.root_string(&"b".repeat(6 * 1024), cancel).unwrap();
+    let pressure = "p".repeat(4 * 1024);
+    let Err(error) = actor.root_string(&pressure, cancel) else {
+        panic!("both live Strings must not fit in the 8 KiB heap");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    drop(ballast);
+    let result = actor.root_string(&pressure, cancel).unwrap();
+    assert_eq!(actor.string(&result).unwrap(), pressure);
+}
+
+fn contains_old_literal(draft: &CompactProgram) -> bool {
+    draft.modules.iter().any(|module| {
+        module.constants.iter().any(|constant| {
+            matches!(&constant.value, ConstantOperand::Str(text) if text.as_str() == OLD_LITERAL)
+        })
+    })
+}
+
+fn has_string_buffer_import(draft: &CompactProgram) -> bool {
+    draft.modules[draft.root.index()]
+        .native_imports
+        .iter()
+        .any(|import| {
+            let owner = import.instance.declaration.module();
+            owner.package().as_str() == "kagari-alloc"
+                && owner.path_eq(&["buffer"])
+                && import.instance.arguments == [Ty::builtin(BuiltinType::String)]
+        })
+}

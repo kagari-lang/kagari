@@ -3,13 +3,19 @@
 //! Arrays and objects share their backing collections. Serialization expands
 //! shared subtrees but rejects a reference back to an active ancestor.
 
-use alloc::string::String;
+use alloc::string::{String, StringBuilder};
 
 use core::convert::TryFrom;
 
+use core::fmt as _;
+
 use core::hash as _;
 
+use core::iter::{Iterable, Iterator};
+
 use core::num as _;
+
+use core::ops as _;
 
 use core::option::{None, Option, Some};
 
@@ -71,19 +77,229 @@ pub trait FromJson {
     fn from_json(value: JsonValue) -> Result<Self, JsonError>;
 }
 
+native fn input_limit() -> u64;
+
+native fn output_limit() -> u64;
+// The private preorder tape carries arities and length-prefixed raw UTF-8.
+// Numbers travel as bits, not decimal JSON reparsed through a second codec.
+native fn parse_tape(text: String, depth: u64) -> String;
+
+native fn read_header(tape: String, offset: u64) ->(char, u64, u64);
+
+native fn format_tape(tape: String, limit: u64, pretty: bool, indent: u64) -> Option<String>;
+
 /// Parse a Serde JSON value, subject to the installed host's input limit, if any.
-pub native fn parse(text: String) -> Result<JsonValue, JsonError>;
+pub fn parse(text: String) -> Result<JsonValue, JsonError> {
+    parse_with_limits(text, 128u64, 18446744073709551615u64)
+}
 
 /// Limit this input and its retained DOM depth without raising the host's input limit.
-pub native fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
+pub fn parse_with_limits(text: String, max_depth: u64, max_bytes: u64) -> Result<
     JsonValue, JsonError
->;
+> {
+    val bytes = text.len();
+    if bytes > max_bytes || bytes > input_limit() {
+        return Err(JsonError::new(JsonErrorKind::SizeLimit));
+    }
+    val reader = Reader { tape: parse_tape(text, max_depth), offset: 0u64 };
+    reader.value()
+}
+
+struct Reader {
+    val tape: String,
+    var offset: u64
+}
+
+impl Reader {
+    fn header(self) ->(char, u64, u64) {
+        val header = read_header(self.tape, self.offset);
+        self.offset = header[2];
+        header
+    }
+
+    fn text(self, len: u64) -> String {
+        val start = self.offset;
+        self.offset += len;
+        self.tape.slice(start, self.offset)
+    }
+
+    fn syntax(self, byte_offset: u64) -> JsonError {
+        val (_, line, _) = self.header();
+        val (_, column, _) = self.header();
+        if line == 0u64 {
+            return JsonError::new(JsonErrorKind::Syntax);
+        }
+        JsonError {
+            kind: JsonErrorKind::Syntax, location: Some(JsonLocation { byte_offset, line, column })
+        }
+    }
+
+    fn value(self) -> Result<JsonValue, JsonError> {
+        val (tag, word, _) = self.header();
+        match tag {
+            'n' => Ok(JsonValue::Null),
+            't' => Ok(JsonValue::Bool(true)),
+            'f' => Ok(JsonValue::Bool(false)),
+            'i' => Ok(JsonValue::Int(word as i64)),
+            'u' => Ok(JsonValue::Uint(word)),
+            'd' => Ok(JsonValue::Float(f64::from_bits(word))),
+            's' => Ok(JsonValue::String(self.text(word))),
+            'a' => {
+                val items: Vec<JsonValue> = Vec::new();
+                items.reserve(word);
+                for _ in 0u64..word {
+                    items.push(self.value()?);
+                }
+                Ok(JsonValue::Array(items))
+            },
+            'o' => {
+                val items: HashMap<String, JsonValue> = HashMap::new();
+                for _ in 0u64..word {
+                    val (_, len, _) = self.header();
+                    val key = self.text(len);
+                    items.insert(key, self.value()?);
+                }
+                Ok(JsonValue::Object(items))
+            },
+            '!' => Err(self.syntax(word)),
+            _ => Err(JsonError::new(JsonErrorKind::DepthLimit)),
+        }
+    }
+}
 
 /// Serialize using Serde's compact formatter and the installed host's output limit, if any.
-pub native fn stringify(value: JsonValue) -> Result<String, JsonError>;
+pub fn stringify(value: JsonValue) -> Result<String, JsonError> {
+    encode(value, false, 0u64)
+}
 
 /// Serialize using Serde's pretty formatter with 0–16 spaces per indentation level.
-pub native fn stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError>;
+pub fn stringify_pretty(value: JsonValue, indent: u64) -> Result<String, JsonError> {
+    if indent > 16u64 {
+        return Err(JsonError::new(JsonErrorKind::InvalidIndent));
+    }
+    encode(value, true, indent)
+}
+
+fn encode(value: JsonValue, pretty: bool, indent: u64) -> Result<String, JsonError> {
+    val limit = output_limit();
+    if limit == 0u64 {
+        return Err(JsonError::new(JsonErrorKind::SizeLimit));
+    }
+    val writer = Writer { tape: StringBuilder::new(), path: Vec::new(), remaining: limit - 1u64 };
+    writer.value(value)?;
+    match format_tape(writer.tape.to_string(), limit, pretty, indent) {
+        Some(text) => Ok(text),
+        None => Err(JsonError::new(JsonErrorKind::SizeLimit)),
+    }
+}
+
+struct Writer {
+    val tape: StringBuilder,
+    val path: Vec<JsonValue>,
+    var remaining: u64
+}
+
+impl Writer {
+    // Bound expansion before copying text or descending into shared children.
+    // Serde counts the actual output, including escapes and pretty spacing.
+    fn charge(self, bytes: u64) -> Result<(), JsonError> {
+        if bytes > self.remaining {
+            return Err(JsonError::new(JsonErrorKind::SizeLimit));
+        }
+        self.remaining -= bytes;
+        Ok(())
+    }
+
+    fn enter(self, value: JsonValue, count: u64, per_entry: u64) -> Result<(), JsonError> {
+        if self.path.len() == 128u64 {
+            return Err(JsonError::new(JsonErrorKind::DepthLimit));
+        }
+        // The parent already charged one byte for this value. For a nonempty
+        // container the closing delimiter replaces the last entry's comma.
+        if count == 0u64 {
+            self.charge(1u64)?;
+        } else {
+            if count > self.remaining / per_entry {
+                return Err(JsonError::new(JsonErrorKind::SizeLimit));
+            }
+            self.remaining -= count * per_entry;
+        }
+        for ancestor in self.path {
+            val same = match (ancestor, value) {
+                (JsonValue::Array(a), JsonValue::Array(b)) => a === b,
+                (JsonValue::Object(a), JsonValue::Object(b)) => a === b,
+                _ => false,
+            };
+            if same {
+                return Err(JsonError::new(JsonErrorKind::Cycle));
+            }
+        }
+        self.path.push(value);
+        Ok(())
+    }
+
+    fn text(self, text: String) -> Result<(), JsonError> {
+        val len = text.len();
+        self.charge(len)?;
+        self.tape.push_str("s{len}:");
+        self.tape.push_str(text);
+        Ok(())
+    }
+
+    fn value(self, value: JsonValue) -> Result<(), JsonError> {
+        match value {
+            JsonValue::Null => {
+                self.charge(3u64)?;
+                self.tape.push_char('n');
+            },
+            JsonValue::Bool(flag) => {
+                if flag {
+                    self.charge(3u64)?;
+                    self.tape.push_char('t');
+                } else {
+                    self.charge(4u64)?;
+                    self.tape.push_char('f');
+                }
+            },
+            JsonValue::Int(number) => {
+                val bits = number as u64;
+                self.tape.push_str("i{bits}:");
+            },
+            JsonValue::Uint(number) => self.tape.push_str("u{number}:"),
+            JsonValue::Float(number) => {
+                if !number.is_finite() {
+                    self.charge(3u64)?;
+                }
+                val bits = number.to_bits();
+                self.tape.push_str("d{bits}:");
+            },
+            JsonValue::String(text) => {
+                self.charge(1u64)?;
+                self.text(text)?;
+            },
+            JsonValue::Array(items) => {
+                val count = items.len();
+                self.enter(value, count, 2u64)?;
+                self.tape.push_str("a{count}:");
+                for child in items {
+                    self.value(child)?;
+                }
+                self.path.pop();
+            },
+            JsonValue::Object(items) => {
+                val count = items.len();
+                self.enter(value, count, 5u64)?;
+                self.tape.push_str("o{count}:");
+                for (key, child) in items {
+                    self.text(key)?;
+                    self.value(child)?;
+                }
+                self.path.pop();
+            },
+        };
+        Ok(())
+    }
+}
 
 impl JsonValue {
     pub fn is_null(self) -> bool {

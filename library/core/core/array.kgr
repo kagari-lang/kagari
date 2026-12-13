@@ -22,7 +22,9 @@ impl<T> [T] {
     /// ```kgr
     /// fn example(values: [i32]) { val result = values.is_empty(); }
     /// ```
-    pub native fn is_empty(self) -> bool;
+    pub fn is_empty(self) -> bool {
+        self.len() == 0u64
+    }
 
     /// Return the number of entries.
     ///
@@ -70,5 +72,18 @@ impl<T> Iterable for [T] {
 
 impl<T> PartialEq for [T] where T: PartialEq {
     /// Compare lengths, then compare elements in order using their selected PartialEq implementation.
-    native fn eq(self, other: [T]) -> bool;
+    fn eq(self, other: [T]) -> bool {
+        val len = self.len();
+        if len != other.len() {
+            return false;
+        }
+        var index = 0u64;
+        while index < len {
+            if self[index] != other[index] {
+                return false;
+            }
+            index += 1u64;
+        }
+        true
+    }
 }

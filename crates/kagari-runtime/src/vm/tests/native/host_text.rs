@@ -62,11 +62,10 @@ fn write_declaration(owner: &ModuleIdentity, policy: Option<HostCallPolicy>) -> 
     let import = native_import(
         owner,
         "write",
-        vec![],
         vec![text.clone()],
         Ty::builtin(BuiltinType::Unit),
     );
-    let mut write = declaration(import, vec![param("text", text)], vec![]);
+    let mut write = declaration(import, vec![param("text", text)]);
     write.function.host_policy = policy;
     write
 }
@@ -283,11 +282,10 @@ fn compact_native_call_rejects_unique_host_loan_without_mutation_effect() {
         let import = native_import(
             &identity,
             "use_sink",
-            vec![],
             vec![ty.clone()],
             Ty::builtin(BuiltinType::Unit),
         );
-        let mut native = declaration(import, vec![param("sink", ty)], vec![]);
+        let mut native = declaration(import, vec![param("sink", ty)]);
         native.function.host_policy = Some(HostCallPolicy {
             passing: vec![HostPassingStyle::UniqueBorrow],
             effects: HostFunctionEffects::default(),

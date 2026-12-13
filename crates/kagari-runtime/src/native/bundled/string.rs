@@ -1,6 +1,6 @@
 //! Exact Compact adapters for the packaged `String` methods.
 
-pub(super) mod builder;
+mod builder;
 mod cursor;
 mod stateless;
 mod text;
@@ -10,17 +10,11 @@ mod tests;
 
 use std::cmp::Ordering;
 
-use kagari_base::cancellation::CancellationToken;
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
-
 use crate::{
     native::binding::{
         ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeRef, typed,
     },
-    vm::{
-        Fault,
-        native::{NativeCtx, enumeration::NativeEnumVariant},
-    },
+    vm::native::{NativeCtx, enumeration::NativeEnumVariant},
 };
 
 use super::{CompactBinding, ModuleOperation};
@@ -73,10 +67,6 @@ impl CompactBinding {
     pub(crate) fn string_trim_end() -> Self {
         typed::<Trim<false, true>>().into_binding()
     }
-
-    pub(crate) fn string_replace() -> Self {
-        typed::<Replace>().into_binding()
-    }
 }
 
 struct OrderingSchema;
@@ -97,11 +87,7 @@ impl NativeFn for Compare {
         cx: &mut NativeCtx<'call, '_>,
         (left, right): (NativeRef<'call, str>, NativeRef<'call, str>),
     ) -> Result<Self::Output, NativeFault> {
-        let order = text::compare(
-            cx.string(&left)?,
-            cx.string(&right)?,
-            &mut poller(cx.cancel()),
-        )?;
+        let order = cx.string(&left)?.cmp(cx.string(&right)?);
         let variant = NativeEnumVariant::new::<OrderingSchema>(match order {
             Ordering::Less => "Less",
             Ordering::Equal => "Equal",
@@ -149,12 +135,7 @@ impl NativeFn for Contains {
         cx: &mut NativeCtx<'call, '_>,
         (source, pattern): (NativeRef<'call, str>, NativeRef<'call, str>),
     ) -> Result<bool, NativeFault> {
-        Ok(text::find(
-            cx.string(&source)?,
-            cx.string(&pattern)?,
-            &mut poller(cx.cancel()),
-        )?
-        .is_some())
+        Ok(cx.string(&source)?.contains(cx.string(&pattern)?))
     }
 }
 
@@ -168,12 +149,13 @@ impl<const SUFFIX: bool> NativeFn for Affix<SUFFIX> {
         cx: &mut NativeCtx<'call, '_>,
         (source, pattern): (NativeRef<'call, str>, NativeRef<'call, str>),
     ) -> Result<bool, NativeFault> {
-        Ok(text::affix(
-            cx.string(&source)?,
-            cx.string(&pattern)?,
-            SUFFIX,
-            &mut poller(cx.cancel()),
-        )?)
+        let source = cx.string(&source)?;
+        let pattern = cx.string(&pattern)?;
+        Ok(if SUFFIX {
+            source.ends_with(pattern)
+        } else {
+            source.starts_with(pattern)
+        })
     }
 }
 
@@ -202,10 +184,7 @@ impl NativeFn for CharCount {
         cx: &mut NativeCtx<'call, '_>,
         (source,): (NativeRef<'call, str>,),
     ) -> Result<u64, NativeFault> {
-        Ok(text::char_count(
-            cx.string(&source)?,
-            &mut poller(cx.cancel()),
-        )?)
+        Ok(cx.string(&source)?.chars().count() as u64)
     }
 }
 
@@ -213,14 +192,14 @@ struct Slice;
 
 impl NativeFn for Slice {
     type Args = (&'static str, u64, u64);
-    type Output = String;
+    type Output = text::Output;
 
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
         (source, start, end): (NativeRef<'call, str>, u64, u64),
-    ) -> Result<String, NativeFault> {
-        let slice = text::slice(cx.string(&source)?, start, end)?;
-        Ok(text::copy(slice, &mut poller(cx.cancel()))?)
+    ) -> Result<Self::Output, NativeFault> {
+        let range = text::slice(cx.string(&source)?, start, end)?;
+        text::copy(cx, &source, range)
     }
 }
 
@@ -228,50 +207,20 @@ struct Trim<const START: bool, const END: bool>;
 
 impl<const START: bool, const END: bool> NativeFn for Trim<START, END> {
     type Args = (&'static str,);
-    type Output = String;
+    type Output = text::Output;
 
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
         (source,): (NativeRef<'call, str>,),
-    ) -> Result<String, NativeFault> {
-        let poll = &mut poller(cx.cancel());
-        let trimmed = text::trim(cx.string(&source)?, START, END, poll)?;
-        Ok(text::copy(trimmed, poll)?)
-    }
-}
-
-struct Replace;
-
-type TextTrio<'call> = (
-    NativeRef<'call, str>,
-    NativeRef<'call, str>,
-    NativeRef<'call, str>,
-);
-
-impl NativeFn for Replace {
-    type Args = (&'static str, &'static str, &'static str);
-    type Output = String;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (source, from, to): TextTrio<'call>,
-    ) -> Result<String, NativeFault> {
-        Ok(text::replace(
-            cx.string(&source)?,
-            cx.string(&from)?,
-            cx.string(&to)?,
-            &mut poller(cx.cancel()),
-        )?)
-    }
-}
-
-fn poller(cancel: &CancellationToken) -> impl FnMut() -> Result<(), Fault> + '_ {
-    // The borrowed strings live in the outgoing reference bank. Poll only the
-    // token here, never a collecting safepoint while a heap string is lent out.
-    || {
-        if EXECUTION_CANCELLATION {
-            cancel.check().map_err(|_| Fault::Cancelled)?;
-        }
-        Ok(())
+    ) -> Result<Self::Output, NativeFault> {
+        let input = cx.string(&source)?;
+        let tail = if START { input.trim_start() } else { input };
+        let start = input.len() - tail.len();
+        let len = if END {
+            tail.trim_end().len()
+        } else {
+            tail.len()
+        };
+        text::copy(cx, &source, start..start + len)
     }
 }

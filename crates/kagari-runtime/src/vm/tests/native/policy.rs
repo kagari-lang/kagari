@@ -200,7 +200,7 @@ impl<const CHECK_COLLECTION: bool> NativeFn for SetEdge<CHECK_COLLECTION> {
 
 fn provider(owner: ModuleIdentity) -> ExecutableModule {
     let method = |name, access, tail: Vec<_>| {
-        let mut import = native_import(&owner, name, vec![], vec![], Ty::builtin(BuiltinType::I32));
+        let mut import = native_import(&owner, name, vec![], Ty::builtin(BuiltinType::I32));
         import.instance.declaration = DefinitionId::root(owner.clone())
             .unwrap()
             .child(DefinitionKind::Impl, "", 0)
@@ -210,15 +210,14 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
         import.binding = import.instance.declaration.clone();
         let mut params = vec![param("self", nominal("Counter"))];
         params.extend(tail);
-        let mut declaration = declaration(import, params, vec![]);
+        let mut declaration = declaration(import, params);
         declaration.function.method_policy.receiver_access = Some(access);
         declaration
     };
     let edge = |name| {
         declaration(
-            native_import(&owner, name, vec![], vec![], Ty::builtin(BuiltinType::Unit)),
+            native_import(&owner, name, vec![], Ty::builtin(BuiltinType::Unit)),
             vec![param("holder", Holder::ty()), param("child", Child::ty())],
-            vec![],
         )
     };
     let native_storage = ["Counter", "Holder", "Child"].map(|name| {
@@ -241,9 +240,8 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
     ExecutableModule {
         native_declarations: vec![
             declaration(
-                native_import(&owner, "counter", vec![], vec![], nominal("Counter")),
+                native_import(&owner, "counter", vec![], nominal("Counter")),
                 vec![param("value", Ty::builtin(BuiltinType::I32))],
-                vec![],
             ),
             method("read", ReferenceAccess::Shared, vec![]),
             method(

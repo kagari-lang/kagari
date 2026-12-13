@@ -149,10 +149,18 @@ AOT scheduling remains interpreted; neither IP14 nor J07 adds native suspension.
 
 [`kagari_exec::abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs)
 is the sole effective Cargo execution policy. The default-off `cancellation`
-feature is forwarded through SDK, Runtime, compiler, Std and codegen. Enabled VM
-calls, taken back edges and long Native chunks check cancellation cooperatively;
-default-off active execution has no interruption guarantee. Tokens themselves,
-compilation and explicit provider token checks, Host ingress/lifecycle checks,
+feature is forwarded through SDK, Runtime, compiler, Std and codegen. When enabled,
+Script calls and taken back edges cover runaway loops and recursion. Native
+code owns cooperative checks on potentially unbounded paths outside those
+boundaries. Default-off active execution has no interruption guarantee.
+
+Finite primitives use the same algorithm in either mode. Do not add a token,
+chunk loop or undo path solely to interrupt a copy or scan. Existing internal
+polls in some finite operations are [pending removal](../interpreter-performance-plan.md#ip15-finite-native-operations),
+not a promised response interval. A request during a commit can be observed
+later; an already observed termination cannot be ignored.
+
+Tokens themselves, compilation and explicit provider token checks, Host ingress/lifecycle checks,
 queued/waiting and scope retirement, terminal arbitration and sticky nested
 failures remain active. Host borrowing, owner/generation checks and resource limits
 are unchanged. An armed watchdog is not a hard deadline or forced preemption.
@@ -197,8 +205,8 @@ verified tracing edges. The reference bank is a bank of managed **slots**, not
 an array of dereferenceable addresses. The [storage owner](../../crates/kagari-runtime/src/heap/storage.rs)
 keeps zero for null, aligned pointers with their original provenance for objects,
 and, on 64-bit targets only, odd words without provenance for inline enums.
-Only object slots can yield a `GcPtr`. Marking skips immediates even in Native
-lanes, object tails and external roots. Root leases still check heap and generation.
+Only object slots can yield a `GcPtr`. Marking skips immediates in managed
+array slots, object tails and external roots. Root leases still check heap and generation.
 
 [Linking](../../crates/kagari-runtime/src/code/aggregate.rs) considers every
 variant of the verified application. Each must have zero fields or one Unit,
@@ -227,8 +235,8 @@ no GC edges and verification requires fresh writes before reuse. Bank growth
 still initializes new storage. Debugger watches and parked snapshots use locals.
 
 Small string joins check allocation pressure with their inputs rooted before
-reserving a page slot. Filling the reserved slot does not collect; long copies
-can check cancellation under the effective policy without a GC pressure query.
+reserving a page slot. Filling the reserved slot does not collect. Internal
+copy checks in the current implementation are not GC pressure queries.
 Publication initializes the header and charges the page stride. A bounded actor
 keeps individual allocation when that stride would change checked quota admission.
 Errors release the reservation.
@@ -261,216 +269,134 @@ retained independently still needs its own root and retention checks.
 Host-facing rooted access checks owner and generation before using the
 same payload projection. Traced fields keep their scoped edit protocol.
 
-### Open-generic Native storage
+### Closed Native bindings
 
-`HostPackage::bind_generic_storage` authorizes one lane template for an opaque
-Native declaration. `HostPackage::bind_native` and bundled module selectors
-convert a Rust function, a typed adapter or a `GenericAdapter` to the
-same ordinary operation. Host policies and receiver loans have separate
-admission paths. Installation checks every open parameter and result against
-its authored binder. Exact typed specializations may supply different
-concrete signatures for the same template.
+The unit of authorization is a **closed declaration**, not a particular call
+of a generic declaration. [Source checking](../../crates/kagari-sema/src/language/native.rs)
+and [executable validation](../../crates/kagari-exec/src/declarations/native.rs)
+check the declaration and its enclosing context independently. The linker
+matches the authorized identity, signature, storage, access policy, concrete
+result and ordered callable requirements. It does not select an adapter by
+runtime argument type. A closed use of a generic Script type retains the full
+application; it does not grant access to the fields of that type.
 
-Linking independently authenticates each import and its selected callbacks.
-Signature types and admitted fields use the same type preparation. A scoped
-call gets array and function access from its own carriers, including storage
-lanes and admitted payloads. An exact nominal root can lead to requested
-layouts only through public fields and enum payloads. An opaque parameter
-or an unrelated import grants no nominal layout access. A record with private
-fields can travel opaquely. Explicitly requesting its layout fails linking.
-
-A storage tag names a concrete application for the life of its installation
-lineage. A prepared value token names an exact type only within the linked
-image. Each token indexes an immutable descriptor with its exact scalar
-kind or reference kind and optional storage layout. The kind determines
-the bank. Generic calls, borrowed projections and nominal fields use
-the same prepared kind. For example, admission checks an i32 argument
-for sign extension even if the callback ignores it. A u32 request for
-that position fails. Unit occupies a zero word on entry and a distinct
-carrier inside the callback. Reference identity still requires the exact
-token. Linking uses the type map. The current image also indexes builtins
-directly.
-
-A scoped value carries its token, scope identity and scalar or root
-coordinate. Each [generic scope](../../crates/kagari-runtime/src/vm/native/generic.rs)
-borrows a distinct local byte for its lifetime. Values and variant
-handles borrow the same byte under an invariant lifetime. Address
-equality with the current scope or a live ancestor establishes scope
-membership. The byte's contents have no meaning. A child returning a
-value to its parent must first protect any reference in the parent's
-root suffix and issue a new value with the parent's identity. The
-identity cannot escape or require a process-wide sequence number.
-A scoped value owns no storage descriptor. A
-[`BoundStorage`](../../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
-pairs a rooted owner with that image's layout and checks the metadata type
-and lane count. Field indices are resolved inside this handle. For example,
-two same-type lanes can exchange a value, but neither lane supplies the
-authority to access a different owner. A paired read accepts two lane and
-index coordinates under one loan. Vec compares two positions in one lane.
-HashMap reads a key and value from two lanes at the same position. Both
-values are checked before reserving their roots together. The loan ends
-before any script callback runs.
-
-A [borrowed operation](../../crates/kagari-runtime/src/native/generic/borrowed.rs)
-projects one prefix of a managed receiver with unit metadata. The
-receiver can have multiple fields. Linking checks the field shape and
-the exact element token at every element position. When only scalars
-cross the boundary, it packs the parameter and result kinds once.
-The [VM](../../crates/kagari-runtime/src/vm/native/generic/borrowed.rs)
-checks the receiver and every scalar, including unused arguments.
-The provider sees a short borrow with no script allocation or reentry.
-For example, a Vec replacement reads its index from argument one and
-writes argument two under a checked heap loan. The provider owns the
-bounds error. The heap owns guard, tag, shape and initialized bounds.
-Reference or unit element transfer uses the same callback with scoped
-access and checks bounds before retention. A length query transfers
-no element even for a reference lane. Outputs are invocation-bound.
-The VM restores the call window and checks cancellation before publication.
-
-A [prefix search](../../crates/kagari-runtime/src/vm/native/generic/lanes/search.rs)
-lets Std choose the candidate rows, their order and the output fields.
-For example, Map get prepares a hash once, follows bucket links and
-selects rows with matching stored hashes. Runtime evaluates the predicate
-with the query first. Only a match permits reading the output field.
-
-For an exact protocol, the [linker](../../crates/kagari-runtime/src/code/protocol.rs)
-can prove a closed scalar hash or i32 equality from the entire verified
-two-instruction body. The proof belongs to that immutable body. The
-unobserved interpreter consults the selected body before preparing
-general callback arguments. Checked scalar arguments travel on the Rust
-stack. The same logical frame reservation, depth, cancellation, quarantine
-and sticky failure rules apply. Named targets, observed execution,
-native execution and general callbacks keep the full route.
-
-When both search operations have matching proofs, one non-reentrant
-read loan covers preparation, candidate selection, exact comparisons
-and projection. The heap checks the receiver tag and access conflict.
-The loan excludes mutation, GC and arbitrary callbacks. Only the VM
-stack can grow. Each comparison is admitted when its candidate is due.
-A prefix view borrows the checked descriptor and still enforces shape,
-kind and initialized bounds. The unchanged owner protects copied
-references until Runtime publishes their roots together after the loan.
-
-Otherwise Runtime enters a probe guard before the first callback.
-Each selected candidate becomes a scoped value before equality runs.
-Only the guard spans the call. The first candidate uses the probe scope
-and further candidates use child scopes to bound the live root suffix.
-No probe caches a selected callback across invocations or reload.
-
-The heap owns exact-width packed scalar or pointer-width traced reference
-lanes alongside fixed, recursively edge-free `NativeData` metadata. Only the
-live elements are traced, including both runs of a wrapped reference ring.
-Scalar lanes add no per-item trace work. Safe providers cannot extract GC edges, borrow arbitrary traced Rust
-payloads mutably or hide unaccounted backing storage in metadata. Same-lineage
-leased string literals can be stored without copying and outlive a retired
-body lease. Growth checks GC pressure with complete roots and admits the combined
-peak before allocation, stages all requested lanes without collecting, and
-replaces their backing blocks only
-after preparation succeeds. Capacity changes do not advance
-logical revisions. Row append validates all fields and advances the revision
-with the commit. A provider can rebuild selected `u32` index lanes and append a
-checked row as one operation. Its staging loan exposes only the owner's checked
-scalar lanes; it can check feature-controlled cancellation but cannot collect
-or invoke the VM.
-Runtime owns admission and commit. Std owns index policy. Staged failure
-leaves the prior backing and revision intact. Backing capacity is charged
-while live and reclaimed on shrink or sweep.
-Actor-local guards reject aliased receiver access during exclusive edits and
-reject writes during shared probes. Checked reference ingress enforces exact
-types, Host containment (including nested handles) and scoped-loan rules.
-
-`GenericCtx` scopes register temporary edges in the heap's traced root stack.
-The scope releases its suffix, including on unwind. Selected callbacks can
-allocate and collect only at rooted allocation boundaries after payload loans
-end, and reference results are transferred to a
-reserved caller root before the nested frame releases its roots. This handoff
-is not an external `RootSlab` lease. A checked function value uses the same
-scoped handoff: a named function selects the active implementation, while a
-closure retains its selected body and capture layout. No payload loan spans
-callback execution. Generic providers may reserve exact-layout, non-traced
-index or UTF-8 scratch charged to the actor across collection and released on
-scope exit. String scratch admits both allocations during growth and remains
-charged while the final flat String is allocated; the provider cannot retain
-a heap text loan while entering the VM. Checked generic array reads root each
-reference before returning it to the caller's scope. Native `Option<(A, B)>`
-results use the linked tuple field types and bank positions; Runtime roots the
-tuple until the outer Option is ready. The [generic provider witness](../../crates/kagari-runtime/tests/compact_facade/generic_native.rs)
-uses the same lane and callback checks from source and stripped `.kbc`.
+The [registration boundary](../../crates/kagari-runtime/src/api/engine/registration.rs)
+separates ordinary scalar and typed operations, receiver loans, external Host
+calls and opaque payloads. A payload tag identifies an installed Rust storage
+type, not an element parameter. No provider can register a storage template or
+override one instantiation. Language-owned storage and operations have separate
+[canonical contracts](../spec/standard-declarations.md#language-owned-contracts).
 
 ### Scoped Native values
 
-The [module inventory](../../crates/kagari-stdlib/src/source.rs) supplies both
-source image construction and portable installation. Scalar operations infer
-a sealed parameter and result adapter once at registration. Generic operations
-declare relationships between values, lanes and callbacks. The linked call
-stores a bank and offset for every argument and validates the whole window
-before dispatch, even for arguments the provider never reads. It owns
-the exact carrier tokens, function signatures and
-[nominal layouts](../../crates/kagari-runtime/src/native/generic/nominal.rs).
-Exact enum and struct carriers come from the authenticated parameters,
-callbacks and result. An adapter must request nested types explicitly.
-Linking follows only matching payloads and public records, rejecting
-unreachable requests. Rust `TypeId` selects a plan within a linked call.
-It never supplies script identity or crosses the artifact boundary.
-A type parameter alone gives no structural authority. Opaque managed storage
-still requires its registered data type.
-Runtime validates scope, type, tag and field position on access. Construction
-uses the aggregate allocator shared with DTOs, including for `Ok` and `Err`.
+The [typed decoder](../../crates/kagari-runtime/src/native/binding.rs) gives a
+`NativeFn` exact scalars and call-scoped `NativeRef` coordinates. The live
+argument window protects managed inputs. A coordinate is neither an independent
+root nor a Rust borrow of the bank. For example, `NativeCtx::string` lends UTF-8
+text; [split_once](../../crates/kagari/examples/typed_native.rs) copies the two
+fields before encoding their owned pair. A managed result needs a checked root
+through allocation and return. `return_reference` forwards an existing admitted
+reference; it does not authorize reconstruction from a private layout.
 
-Direct and selected invocations share dispatch and result publication.
-The direct path hands back its outgoing banks after protecting aliases.
-The selected path retains a temporary scratch suffix through publication.
-A JIT snapshot reuses the admitted slot and handoff. Callback results
-already written to the reserved caller slot are checked and adopted in
-place. A String cursor stages progress only at the top-level call and
-commits after successful delivery. A deque pop commits the edit before
-constructing the optional result, so a later quota fault leaves it applied.
+Loans end before collection or synchronous reentry. The actor owns temporary
+roots and scratch. Nested execution releases only its own suffix and cannot
+clear an observed terminal failure. Named calls select current implementations;
+created closures and admitted work retain their selected bodies and providers.
+See [Host interop](../spec/host-interop.md#function-registration).
 
-A `GenericCallback` borrows the function and its prepared signature. Only
-reference results need a reserved return root. Guards that return plain Rust
-data release their entire child scope. Promoting one managed result is an
-explicit operation. A direct Native member with no script frame uses the
-invocation image for enum and DTO layouts. An admitted script frame retains
-its own lease.
+### Arrays, buffers and guards
+
+The [heap array operations](../../crates/kagari-runtime/src/heap/arrays.rs) share
+one [physical layout](../../crates/kagari-runtime/src/heap/storage/arrays.rs)
+between fixed arrays and `alloc::buffer::Buffer<T>`. The header records element
+kind and physical extent, not logical length or membership. The verified type
+and operation distinguish an initialized `[T]` from writable backing storage.
+The [storage linker](../../crates/kagari-runtime/src/code/native/storage.rs)
+recognizes the canonical Buffer declaration, not an arbitrary opaque payload
+with the same name. It checks stored fields and enum payloads transitively
+for Host values, not unused type arguments. Managed ingress still requires
+live, retainable values of the exact type, including behind opaque owners.
+
+Scalar slots use their physical width and start at zero in a fresh buffer.
+Managed slots start vacant. A vacant slot is not a valid element, including
+an inline enum: reading it fails. GC follows object edges, skipping vacancies
+and immediates. Releasing a range clears managed edges, not scalar bytes.
+Copy checks both ranges and physical kinds before an overlap-safe move that
+also preserves vacancies. Only a buffer may receive such moves or releases.
+No pointer or slice survives the short heap operation. Growth allocates a new
+object with the old one still rooted and charged; the Script owner publishes
+the replacement after preparing it. Physical capacity determines the managed
+scan range, even for a nearly empty buffer. See the [sparse scan control](../performance-baseline.md#sc06-script-collections-windows-x64).
+
+For example, inserting into a Vec with spare capacity validates the value and
+both ranges before `shift_right`. The move and fill are one bounded operation.
+Only ordinary non-failing stores may follow it before length and revision agree.
+The [Host storage check](../../crates/kagari-runtime/src/vm/host.rs) still rejects
+Host handles, but installing Host must not add a poll between plain stores.
+Calls and loop edges remain possible interruption points. No rollback runs.
+
+A separate `Guard` stays with the logical owner, not the replaceable buffer.
+A read probe permits nested reads but excludes writes. An exclusive edit
+excludes alias access to the protected slots. Script methods check access;
+the [VM guard operations](../../crates/kagari-runtime/src/vm/native/guard.rs)
+root the guard and save its previous state and Script frame depth before
+entering a scope. No payload loan spans a callback. Explicit leave restores
+the matching scope in that frame. On return, trap, cancellation, depth failure
+or unwind, cleanup restores the exiting suffix before retiring its roots or
+reusing frames. A failed inner call must not release an outer probe.
 
 ### Library-owned collections
 
-[Std](../../crates/kagari-stdlib/src/collections.rs) uses the public Native
-boundary available to external providers. It owns the collection declarations,
-concrete storage algorithms and cursor policy. Runtime supplies no
-collection-specific opcode, heap kind or legacy shape adapter. Ordinary
-checked Native methods link directly for both inherent and interface calls;
-Both `Vec.sort_by` and `MutableList.sort_by` enter the same provider with
-the original comparator. It checks the `Ordering.Less` variant on each
-callback result. Default and key-based comparators and interface content
-helpers remain in Script. Core's fixed arrays and bounded
-integer ranges use authored iterators and do not depend on Std.
+[std::collections](../../library/std/std/collections.kgr) declares the six
+collection interfaces and explicitly re-exports the public names of private
+submodules. For example, callers import `std::collections::Vec`, but the
+canonical definition belongs to `kagari-std::collections::sequence::vec`.
+The interface `MutableList` stays in `collections`, including for
+[index assignment](../../crates/kagari-sema/src/typeck/body/places.rs).
 
-Vec stores elements in one typed lane. Stable merge sort uses `O(n log n)`
-comparisons and moves, planning each merge in accounted index scratch before
-swapping elements. Linear compaction tracks original encounter positions in
-index scratch and commits each completed removal.
-Elements stay in the traced owner throughout, and callback arguments get
-scoped roots. A Vec read returns a protected element or absence in one
-visit. Append tries available capacity before requesting growth. Hash tables
-keep dense typed rows and scalar bucket heads, links and stored hashes.
-A probe releases any payload loan before reentrant comparison. A hit or
-vacancy is consumed within the operation before further callbacks or edits.
-A paired read roots both fields together. Non-growing insert and removal
-prevalidate row fields and ordered index writes, then apply both under one
-short loan with a single revision change. Rebuild uses stored
-hashes and stages index changes and the incoming row together. Long operations
-check feature-controlled cancellation without collecting while they hold staged
-backing loans.
-Cursors retain the collection, index and logical revision, not a pointer into
-a backing allocation. See [collection semantics](../spec/collection-access.md)
-for the observable mutation and reload rules.
+Keep each container, its cursor and its implementations together. Put shared
+policies in the closest common parent: [sequence](../../library/std/std/collections/sequence.kgr)
+owns growth, formatting and list extensions; [hash](../../library/std/std/collections/hash.kgr)
+owns the private table. [Content comparison](../../library/std/std/collections/comparison.kgr)
+works across implementations through the public interfaces.
 
-The [external ordered provider](../../crates/kagari-runtime/tests/compact_facade/generic_publication.rs)
-exercises the public staging boundary with a scalar B-tree topology lane and a
-separate traced value lane, including node splits and rejection after staging.
-It is a source-free integration witness, not an installed Std B-tree or a
-performance model for one.
+The containers are shared Script structs with private fields. Inherent, generic
+and interface calls use ordinary checked methods. Runtime has no Vec, deque,
+table or cursor storage codec.
+
+- [Vec](../../library/std/std/collections/sequence/vec.kgr) owns length and
+  revision. Its stable merge sort stages a run in a second buffer before
+  copying a complete permutation back. A later comparison failure
+  can leave earlier merges in place, never a lost or duplicated element.
+  `retain` and `dedup` preserve completed removals. The first committed reorder
+  or removal invalidates old cursors, not entry to the guarded method.
+- [VecDeque](../../library/std/std/collections/sequence/deque.kgr) owns the
+  head and circular addressing. Growth copies the live runs in logical order;
+  removal releases the vacated edge.
+- [HashMap](../../library/std/std/collections/hash/map.kgr) and
+  [HashSet](../../library/std/std/collections/hash/set.kgr) share a Script
+  hash table (unit values for Set). The
+  current implementation probes a power-of-two row buffer with triangular
+  offsets, tracks occupied buckets with dense indices and rebuilds privately
+  from stored hashes using the same probe sequence. These
+  are implementation choices, not a [callback trace](../spec/value-semantics.md#hash-containers-and-user-obligations).
+  An equal-key update writes a replacement row through Buffer admission, so
+  values face the same retention checks as on insertion. The original key and
+  revision survive. A callback trap prevents
+  the pending edit, not completed effects elsewhere.
+
+Cursors retain the object and logical position, not a backing pointer. They
+check the revision even before reporting exhaustion. Map iteration builds the
+optional pair before advancing. A parked cursor holds no edit lease. See
+[collection access](../spec/collection-access.md) for aliasing and reload.
+
+[JSON](../../library/std/std/json.kgr) constructs and traverses the DOM through
+these public collections. The [codec](../../crates/kagari-stdlib/src/json.rs)
+exchanges a private preorder tape as managed text, not Rust collection views.
+[Random streams](../../library/std/std/random.kgr), numeric reductions and
+[String cursors and builders](../../library/core/alloc/string.kgr) likewise
+keep state in Script. Their closed Native helpers do not need access to a
+generic collection layout.
 
 ### Error reasons and diagnostic context
 

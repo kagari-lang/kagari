@@ -9,6 +9,8 @@ use crate::{
         },
     },
     declarations::Declarations,
+    language::native,
+    semantic::signatures::FunctionImplementation,
     typeck::{
         GenericBounds, ModuleSignatures,
         aliases::{self, AliasValidation},
@@ -622,6 +624,11 @@ pub(crate) fn validate_signatures(
         if cancel.check().is_err() {
             return;
         }
+        if matches!(function.implementation, FunctionImplementation::Native)
+            && let Some(error) = native::check(&lowered.module, declarations, catalog, function)
+        {
+            diagnostics.push(error);
+        }
         for parameter in &function.params {
             interfaces::validate_type(
                 &parameter.ty,
@@ -767,17 +774,26 @@ pub(crate) fn validate_signatures(
         }
     }
     let identity = lowered.source.module_identity();
-    for (_, bounds, fields) in catalog
+    for (id, bounds, fields, native_storage) in catalog
         .structures()
-        .map(|s| (s.id.clone(), &s.bounds, &s.fields))
-        .chain(
-            catalog
-                .native_types()
-                .map(|s| (s.id.clone(), &s.bounds, &s.fields)),
-        )
-        .filter(|(id, _, _)| id.module() == identity)
+        .map(|s| (&s.id, &s.bounds, &s.fields, false))
+        .chain(catalog.native_types().map(|s| {
+            (
+                &s.id,
+                &s.bounds,
+                &s.fields,
+                !s.is_host && s.generic_params.is_empty(),
+            )
+        }))
+        .filter(|(id, _, _, _)| id.module() == identity)
     {
         for field in fields {
+            if native_storage && !catalog.normalize_type(&field.ty).is_concrete() {
+                diagnostics.push(
+                    native::invalid(id.name().expect("native type"))
+                        .with_span(field.declaration.diagnostic_span()),
+                );
+            }
             interfaces::validate_type(
                 &field.ty,
                 declarations,

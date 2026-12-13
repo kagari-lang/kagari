@@ -1,7 +1,11 @@
 //! Prepare the element bank and result contract for a concrete Core array operation.
 
+use crate::heap::arrays::ArrayKind;
 use kagari_bytecode::program::SlotBank;
-use kagari_exec::native_import::callables::NativeCallableApplication;
+use kagari_exec::{
+    declarations::native::{BufferMethod, is_buffer_declaration},
+    native_import::{NativeImport, callables::NativeCallableApplication},
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -12,9 +16,7 @@ use super::binding::ResultEncoding;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ArrayOperation {
     Length,
-    IsEmpty,
     Index,
-    Equal,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -36,17 +38,12 @@ impl ArrayOperation {
         };
         let expected = match (self, rest, selected) {
             (Self::Length, [], []) => matches!(result.kind(), TyKind::Builtin(BuiltinType::U64)),
-            (Self::IsEmpty, [], []) => matches!(result.kind(), TyKind::Builtin(BuiltinType::Bool)),
+
             (Self::Index, [index], []) => {
                 matches!(index.kind(), TyKind::Builtin(BuiltinType::U64))
                     && result == element.as_ref()
             }
-            (Self::Equal, [right], [equal]) => {
-                right == receiver
-                    && matches!(result.kind(), TyKind::Builtin(BuiltinType::Bool))
-                    && equal.signature.result == *result
-                    && matches!(equal.signature.params.as_slice(), [a, b] if a == element.as_ref() && b == a)
-            }
+
             _ => false,
         };
         if !expected {
@@ -57,12 +54,43 @@ impl ArrayOperation {
             bank: SlotBank::for_value(element),
         };
         // An array of Never can exist, but its checked index can only fail.
-        // Length and emptiness still return ordinary scalar values.
+        // Length still returns an ordinary scalar value.
         let encoding = if matches!(self, Self::Index) && element.is_never() {
             ResultEncoding::Never
         } else {
             ResultEncoding::Direct
         };
         Some((prepared, encoding))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedBuffer {
+    pub(crate) operation: BufferMethod,
+    pub(crate) kind: ArrayKind,
+}
+
+impl PreparedBuffer {
+    /// The verified declaration fixes all operand positions and equalities.
+    /// Read the instantiated element type once at link time.
+    pub(crate) fn new(operation: BufferMethod, import: &NativeImport) -> Option<Self> {
+        if BufferMethod::for_id(&import.instance.declaration)? != operation {
+            return None;
+        }
+        let signature = &import.signature;
+        let owner = match operation {
+            BufferMethod::New => &signature.result,
+            _ => signature.params.first()?,
+        };
+        let TyKind::NativeObject(buffer) = owner.kind() else {
+            return None;
+        };
+        if !is_buffer_declaration(&buffer.declaration) || !buffer.associated_types.is_empty() {
+            return None;
+        }
+        Some(Self {
+            operation,
+            kind: ArrayKind::for_element(buffer.single_argument()?),
+        })
     }
 }

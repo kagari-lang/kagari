@@ -1,18 +1,10 @@
-use example::results::Factory;
-
-struct F {}
-
-struct Payload {
-    var value: i32,
-}
-
-impl Factory for F {}
+use example::results::{Maker, Payload};
 
 pub fn run() -> i32 {
-    val f = F {};
+    val f = Maker {};
     val original = Payload { value: 1 };
-    val a = f.one(20);
-    val b = f.one(original);
+    val a = f.scalar(20);
+    val b = f.record(original);
     val alias = b.value();
     alias.value = 22;
     a.value() + original.value

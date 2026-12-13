@@ -1,18 +1,21 @@
-//! Genuine Native defaults retain ordinary executable contracts without source analysis.
+//! Trait defaults require Script bodies even if an implementation closes Self.
 use crate::declarations::{
     FnDecl, NativeDeclaration, TraitDef,
     callable::{CallableImplementation, MethodPolicy},
 };
-use crate::exec_types::{InterfaceTable, PublicItem, proofs::ProofCatalog, verify};
+use crate::exec_types::{
+    ConcreteFunctionIdentity, InterfaceTable, PublicItem, materialization, named::FunctionOrigin,
+    proofs::ProofCatalog, verify,
+};
+use crate::updates::SourceRecord;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
-    language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, substitution::TypeTransformError},
+    ty::{NominalTy, Ty, substitution::TypeTransformError},
 };
 use std::collections::BTreeMap;
 
@@ -59,28 +62,12 @@ fn function(name: &str, implementation: CallableImplementation, parameter: Ty) -
 struct Fixture {
     owner: DefinitionId,
     contract: TraitDef,
-    template: NativeDeclaration,
     table: InterfaceTable,
 }
 
 impl Fixture {
     fn new() -> Self {
         let owner = identity(DefinitionKind::Trait, "Echo");
-        let declaration = identity(DefinitionKind::Function, "default_echo");
-        let parameter = GenericParam {
-            owner: (&declaration).into(),
-            position: 0,
-        };
-        let mut body = function(
-            "default_echo",
-            CallableImplementation::Native(identity(DefinitionKind::Function, "handler")),
-            parameter.as_type(),
-        );
-        body.signature.generic_params.push(parameter.clone());
-        body.signature.bounds.push(GenericBound {
-            ty: parameter.as_type(),
-            constraints: vec![interface(&owner, vec![])],
-        });
         let binding = identity(DefinitionKind::Function, "handler");
         let method = function(
             "echo",
@@ -90,10 +77,7 @@ impl Fixture {
         let mut derived = method.clone();
         derived.signature.params[0].ty = scalar();
         let implementation = identity(DefinitionKind::Impl, "");
-        owner.child(DefinitionKind::Method, "echo", 0).unwrap();
-        implementation
-            .child(DefinitionKind::Method, "echo", 0)
-            .unwrap();
+
         Self {
             owner: owner.clone(),
             contract: TraitDef {
@@ -106,19 +90,12 @@ impl Fixture {
                 associated_consts: vec![],
                 methods: vec![method],
             },
-            template: NativeDeclaration {
-                concrete_result: None,
-                declaration,
-                function: body,
-                callable_requirements: vec![],
-            },
             table: InterfaceTable {
-                method_origins: vec![crate::exec_types::named::FunctionOrigin {
+                method_origins: vec![FunctionOrigin {
                     placement: implementation
                         .child(DefinitionKind::Method, "echo", 0)
-                        .ok()
                         .unwrap(),
-                    authored: owner.child(DefinitionKind::Method, "echo", 0).ok().unwrap(),
+                    authored: owner.child(DefinitionKind::Method, "echo", 0).unwrap(),
                 }],
                 key: implementation.into(),
                 name: "script_default".into(),
@@ -133,93 +110,55 @@ impl Fixture {
         }
     }
 
-    fn catalog(&self) -> Result<ProofCatalog<'_>, TypeTransformError> {
+    fn catalog<'a>(
+        &'a self,
+        provider: &'a NativeDeclaration,
+    ) -> Result<ProofCatalog<'a>, TypeTransformError> {
         ProofCatalog::new(
             vec![(&self.table).into()],
             [],
             [(self.owner.clone(), &self.contract)],
-            [&self.template],
+            [provider],
             &CancellationToken::default(),
         )
-    }
-
-    fn requirement(&self) -> NativeCallableRequirement {
-        let member = self.owner.child(DefinitionKind::Method, "echo", 0).unwrap();
-        NativeCallableRequirement {
-            receiver: self.table.for_type.clone(),
-            interface: match self.table.trait_type.kind() {
-                TyKind::Trait(ty) => ty.clone(),
-                _ => unreachable!(),
-            },
-            member,
-            arguments: vec![],
-        }
     }
 }
 
 #[test]
-fn native_defaults_preserve_inherited_binding_and_signature() {
-    let fixture = Fixture::new();
+fn closed_placement_cannot_authorize_an_open_native_default() {
+    let mut fixture = Fixture::new();
     let cancel = CancellationToken::default();
-    verify::validate(
-        &[
-            PublicItem::Trait(fixture.contract.clone()),
-            PublicItem::InterfaceTable(Box::new(fixture.table.clone())),
-        ],
-        &module(),
-        &cancel,
-    )
-    .unwrap();
-    let catalog = fixture.catalog().unwrap();
-    assert!(verify::interface_methods_match(
-        &fixture.table,
-        &fixture.contract,
-        &|ty| catalog.normalize(ty, &cancel),
-        &cancel
+    // No receiver type mentions Self, but the default still has an implicit binder.
+    fixture.contract.methods[0].signature.params[0].ty = scalar();
+    let validate_trait = |contract: &TraitDef| {
+        verify::validate(&[PublicItem::Trait(contract.clone())], &module(), &cancel)
+    };
+    assert!(validate_trait(&fixture.contract).is_err());
+    fixture.contract.methods[0].implementation = CallableImplementation::Script;
+    validate_trait(&fixture.contract).unwrap();
+
+    // A valid closed override cannot also be an inherited Script placement.
+    let origin = fixture.table.method_origins[0].clone();
+    let mut provider = NativeDeclaration {
+        declaration: origin.placement,
+        function: fixture.table.methods[0].clone(),
+        concrete_result: None,
+        callable_requirements: vec![],
+    };
+    assert!(matches!(
+        fixture.catalog(&provider),
+        Err(TypeTransformError::InvalidContract)
     ));
-    let selected = catalog
-        .select_callable(&fixture.requirement(), &cancel)
-        .unwrap()
-        .unwrap();
-    let method = fixture
-        .table
-        .key
-        .authored()
-        .unwrap()
-        .child(DefinitionKind::Method, "echo", 0)
-        .ok()
-        .unwrap();
-    assert_eq!(selected.instance.declaration, method);
-    assert!(selected.instance.arguments.is_empty());
-    assert_eq!(
-        selected.implementation,
-        fixture.contract.methods[0].implementation
-    );
-    assert_eq!(selected.signature.params, [scalar()]);
-    assert_eq!(selected.signature.result, scalar());
-    for mutation in 0..3 {
-        let mut table = fixture.table.clone();
-        match mutation {
-            0 => {
-                table.methods[0].implementation =
-                    CallableImplementation::Native(fixture.template.declaration.clone());
-            }
-            1 => table.methods[0].signature.params[0].ty = Ty::builtin(BuiltinType::Bool),
-            _ => table.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool),
-        }
-        assert!(!verify::interface_methods_match(
-            &table,
-            &fixture.contract,
-            &|ty| catalog.normalize(ty, &cancel),
-            &cancel
-        ));
-    }
-    let cancelled = CancellationToken::default();
-    cancelled.cancel();
-    assert_eq!(
-        catalog.select_callable(&fixture.requirement(), &cancelled),
-        Err(TypeTransformError::Cancelled)
-    );
+    fixture.table.method_origins.clear();
+    fixture.catalog(&provider).unwrap();
+
+    // Changing only the registration key cannot turn a trait member into a provider.
+    provider.function.implementation = CallableImplementation::Native(origin.authored);
+    fixture.table.methods[0] = provider.function.clone();
+    assert!(matches!(
+        fixture.catalog(&provider),
+        Err(TypeTransformError::InvalidContract)
+    ));
 }
 
 #[test]
@@ -249,21 +188,20 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
         )
     };
     assert!(valid(&fixture.table));
-    let identity = crate::exec_types::ConcreteFunctionIdentity {
+    let identity = ConcreteFunctionIdentity {
         generated: None,
         declaration: fixture.table.method_origins[0].placement.clone(),
         arguments: vec![],
     };
-    let mut source = crate::updates::SourceRecord {
+    let mut source = SourceRecord {
         declaration: fixture.table.method_origins[0].authored.clone(),
-
         tokens: vec![],
         inputs: vec![],
         calls: vec![],
         bodies: vec![identity.clone()],
     };
     assert_eq!(
-        crate::exec_types::materialization::script_bodies(
+        materialization::script_bodies(
             [&fixture.table],
             [&identity],
             &[source.clone()],
@@ -273,7 +211,7 @@ fn inherited_script_defaults_require_the_canonical_ordinary_materialization() {
     );
     source.declaration = identity.declaration.clone();
     assert_eq!(
-        crate::exec_types::materialization::script_bodies(
+        materialization::script_bodies(
             [&fixture.table],
             [&identity],
             &[source],

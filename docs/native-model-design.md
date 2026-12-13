@@ -45,7 +45,7 @@ Required trait members, Script blocks and Native declarations remain distinct. A
 means that its implementation is external, not that an implementation is already bound. HIR neither
 holds Native entry selectors nor checks binding completeness. Linking consumes checked declaration
 identities/contracts plus external implementations and validates missing, duplicate or mismatched
-bindings. Default methods use ordinary Script definitions/calls or genuine Native declarations;
+bindings. Default methods use ordinary Script bodies, optionally calling closed Native helpers;
 there is no dedicated default recipe or forwarding-call table. Runtime's real NativeBinding
 objects remain implementation-side installation data, not HIR declaration state.
 
@@ -342,9 +342,8 @@ parsed under the owning signature and binder environment. It must preserve cance
 source-view identity and body ownership; generated wrapper functions and string substitutions are
 not a replacement for a real fragment entrypoint. That generalized API remains deferred.
 Authored source retains complete Script blocks. Default methods can call private Native helpers
-using ordinary module-qualified references to avoid parameter capture. Runtime-only registration
-retains its own [ScriptExpr](../crates/kagari-exec/src/declarations/script.rs) expression records;
-these are not lowered by HIR.
+using ordinary module-qualified references to avoid parameter capture. Runtime links those helpers by their
+closed contracts, not by an installed expression for the caller.
 
 ### Origins, not mandatory generated text
 
@@ -1139,12 +1138,12 @@ valid, not Runtime authority. Some dynamic environments still need first-admissi
 ## 7. Replacement boundaries and acceptance
 
 Phases 1–3 implemented the binding-free frontend/compiler handoff, ordinary default bodies and
-separate Runtime implementation/authentication boundary described below. The authored-only
+separate Runtime linking boundary described below. The authored-only
 cutover replaces the structured input without implying new Runtime field adapters, provider
 products, binary formats, GC adapters or startup improvements. Reflection/output behavior, roots,
 cancellation and current-versus-retained reload selection retain their existing owners.
 
-Exact source packaging, installed implementation agreement, semantic authentication
+Exact source packaging, installed implementation agreement, materialization provenance
 and malformed-input rejection are separate obligations. The [roadmap](implementation-roadmap.md#native-model-replacement)
 owns follow-up sequencing; this document does not record test counts or claim
 performance or backend/platform acceptance.
@@ -1157,7 +1156,7 @@ Review repairs preserve module-qualified helper selection under parameter shadow
 package-alias precedence, canonical constructor identity and shape checks, and
 conversion rejection for extra obligations unsupported by intrinsic derivation. These are common
 semantic rules, not input-origin privileges. Source-free materialization provenance and independent
-Runtime authentication are distinct contracts, detailed in 9F; neither is inferred from a passing
+Native linking are distinct contracts, detailed in 9F; neither is inferred from a passing
 signature check or an artifact-supplied digest.
 
 Remaining directions require separate authorization: registration/provider products, reusable
@@ -1242,18 +1241,16 @@ installation trait requirements and matches installed implementations.
 
 **Implemented ownership.** Authored defaults are ordinary Script blocks and may call a private
 Native helper by its written path. Module-qualified references prevent same-named parameters from
-capturing those calls. Runtime-only default authoring
-can supply an ordinary Script expression and a separately declared private Native helper.
-[`ModuleDecl.script_bodies`](../crates/kagari-exec/src/declarations/module.rs) retains those
-expressions for executable registration and authentication, not as an input to HIR.
+capturing those calls. A trait default cannot itself be Native: even a static member
+has implicit `Self`. Explicit closed Native impl methods are separate declarations.
 
 Resolution, [ordinary call facts](../crates/kagari-sema/src/typeck/table.rs), checked body views and
 [generic instance planning](../crates/kagari-compiler/src/source/lower/instances/calls.rs) carry
 defaults through compilation. Trait, receiver, method and associated-output substitutions remain
-checked; Required members stay Required and genuine Native defaults stay Native declarations.
+checked; Required members stay Required.
 Dedicated default applications, forwarding-call tables and portable default recipes are removed.
 Unpublished affected products are disposable: no compatibility reader or routine format/ABI bump
-is introduced. Source-free materialization and semantic authentication have the distinct owners in 9F.
+is introduced. Source-free materialization and Native linking have the distinct owners in 9F.
 
 ### D. Remove NativeTypeKind as the mixed HIR type model
 
@@ -1321,22 +1318,13 @@ semantics. An attacker can change a product's body, origin and digest together. 
 signature match, coherent origins or a self-consistent instruction certificate is not an
 independent authority for an inherited installed body.
 
-Runtime Script authentication retains the installed module's canonical ScriptExpr and
-function contract independently of the product.
-It reads an actual bytecode call/value trace and compares callee identities, argument flow,
-ordered calls, type applications, signatures and returned value with that installed expression.
-Trait/receiver/method binders are applied before comparison; associated projections and families
-are normalized through the checked applied impl's outputs, with unrelated projections left
-symbolic and invalid/cyclic transforms rejected. Authentication does not parse source, invoke HIR,
-trust compiler assertions about expected instructions, or rerun trait selection. Unsupported
-instructions/effects reject rather than being skipped. A product claiming an inherited installed Script body must match its canonical
-expression. An explicit impl selects its own method instead. Ordinary authored traits
-without an installed owner do not require registration. This authenticator covers the current ScriptExpr grammar,
-not arbitrary future block-source semantics. Portable source/body evidence requires no physical
-source file or complete authored-source manifest.
+Script defaults are executable bodies, not expressions supplied by a Rust
+registration. Portable source/body evidence requires no physical source file or
+complete authored-source manifest. The provider contract authorizes closed
+Native imports, not the behavior of the Script caller.
 
 [Native linking](../crates/kagari-runtime/src/code/native.rs) independently matches installed
-entries and ordinary Native materializations.
+entries and demanded Native declarations.
 Runtime's actual NativeBinding objects, storage/access adapters, value checks, roots, loans,
 result publication, reentry/trap cleanup and generation ownership remain valid execution-side
 mechanisms. Missing demanded implementations, duplicates, wrong-context bindings and signature,

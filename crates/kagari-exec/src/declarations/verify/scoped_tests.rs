@@ -3,11 +3,12 @@ use crate::declarations::{
     callable::CallableImplementation,
     module::{ImplDecl, ModuleDecl},
     names::ExportName,
+    native::{NativeStorageLayout, is_buffer_declaration, is_foundation_provider},
     reference::ReferenceAccess,
     script::ScriptExpr,
     verify::{
         DeclarationValidationError, function_valid, scalar_const_valid, trait_valid,
-        validate_native_declarations,
+        type_definition_valid, validate_native_declarations,
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -366,6 +367,107 @@ fn canonical_type_order_covers_nested_nominals_and_binders() {
 }
 
 #[test]
+fn buffer_storage_and_copy_require_the_canonical_owner_and_exact_application() {
+    let cancel = CancellationToken::default();
+    let module = ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap();
+    let root = DefinitionId::root(module.clone()).unwrap();
+    let buffer = root.child(DefinitionKind::NativeType, "Buffer", 0).unwrap();
+    let binder = |owner: &DefinitionId| GenericParam {
+        owner: owner.into(),
+        position: 0,
+    };
+    let mut storage = TypeDef {
+        name: "Buffer".into(),
+        kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+        generic_params: vec![binder(&buffer)],
+        bounds: vec![],
+        fields: vec![],
+        variants: vec![],
+    };
+    assert!(is_buffer_declaration(&buffer));
+    assert!(type_definition_valid(&storage, &buffer, &cancel));
+    let other = DefinitionId::root(ModuleIdentity::new("example", ["buffer"]).unwrap()).unwrap();
+    let foreign = other
+        .child(DefinitionKind::NativeType, "Buffer", 0)
+        .unwrap();
+    storage.generic_params = vec![binder(&foreign)];
+    assert!(!is_buffer_declaration(&foreign));
+    assert!(!type_definition_valid(&storage, &foreign, &cancel));
+    storage.generic_params.clear();
+    assert!(type_definition_valid(&storage, &foreign, &cancel));
+    assert!(!type_definition_valid(&storage, &buffer, &cancel));
+
+    let copy = |root: &DefinitionId, occurrence| {
+        let owner = root.child(DefinitionKind::Impl, "", occurrence).unwrap();
+        let id = owner.child(DefinitionKind::Method, "copy", 0).unwrap();
+        let item = binder(&owner);
+        let applied = Ty::native_object(NominalTy {
+            arguments: vec![item.as_type()],
+            ..bare_nominal(buffer.clone())
+        });
+        let uint = Ty::builtin(BuiltinType::U64);
+        let params = [
+            ("self", applied.clone()),
+            ("source", uint.clone()),
+            ("dest", applied),
+            ("target", uint.clone()),
+            ("count", uint),
+        ]
+        .into_iter()
+        .map(|(name, ty)| Param {
+            name: name.into(),
+            ty,
+            mutable: false,
+        })
+        .collect();
+        NativeDeclaration {
+            declaration: id.clone(),
+            concrete_result: None,
+            callable_requirements: vec![],
+            function: FnDecl {
+                implementation: CallableImplementation::Native(id),
+                host_policy: None,
+                method_policy: Default::default(),
+                signature: FnSignatureCore {
+                    name: "copy".into(),
+                    generic_params: vec![item],
+                    bounds: vec![],
+                    params,
+                    return_type: Ty::builtin(BuiltinType::Unit),
+                },
+            },
+        }
+    };
+    let valid = |record: &NativeDeclaration| {
+        validate_native_declarations(
+            slice::from_ref(record),
+            record.declaration.module(),
+            &cancel,
+        )
+        .is_ok()
+    };
+    let mut record = copy(&root, 0);
+    assert!(is_foundation_provider(&record.declaration) && valid(&record));
+    for fake in [copy(&root, 1), copy(&other, 0)] {
+        assert!(!is_foundation_provider(&fake.declaration) && !valid(&fake));
+    }
+    let mut forged = record.clone();
+    forged.function.signature.params[2].ty = Ty::native_object(NominalTy {
+        arguments: vec![Ty::builtin(BuiltinType::I32)],
+        ..bare_nominal(buffer.clone())
+    });
+    assert!(!valid(&forged));
+    record.function.signature.generic_params.clear();
+    for index in [0, 2] {
+        record.function.signature.params[index].ty = forged.function.signature.params[2].ty.clone();
+    }
+    assert!(
+        !valid(&record),
+        "a closed specialization cannot replace the foundation schema"
+    );
+}
+
+#[test]
 fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
     let cancel = Default::default();
     let module = ModuleIdentity::single_file("scope");
@@ -422,6 +524,18 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
         );
         result
     };
+    assert_eq!(
+        validate(&declaration),
+        Err(DeclarationValidationError::Invalid)
+    );
+    declaration.function.signature.bounds[0].ty = Ty::builtin(BuiltinType::I32);
+    declaration.function.signature.return_type = Ty::builtin(BuiltinType::I32);
+    // Even an unused binder cannot be rescued by an exact registration.
+    assert_eq!(
+        validate(&declaration),
+        Err(DeclarationValidationError::Invalid)
+    );
+    declaration.function.signature.generic_params.clear();
     assert_eq!(validate(&declaration), Ok(()));
     let mut free = declaration.clone();
     free.function.signature.params.push(Param {
@@ -474,7 +588,14 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
         vec![declaration.clone()]
     );
     let mut wrong_owner = declaration.clone();
-    wrong_owner.function.signature.generic_params[0].owner = a.into();
+    wrong_owner
+        .function
+        .signature
+        .generic_params
+        .push(GenericParam {
+            owner: a.into(),
+            position: 0,
+        });
     assert_eq!(
         validate(&wrong_owner),
         Err(DeclarationValidationError::Invalid)

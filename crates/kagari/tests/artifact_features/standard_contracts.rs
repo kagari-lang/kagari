@@ -1,13 +1,16 @@
 //! Stripped Std product and engine installation, built in a frontend-free consumer.
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
-    artifact::CompactArtifact, evidence::project_evidence, program::CompactTarget,
+    artifact::CompactArtifact,
+    evidence::project_evidence,
+    program::{CompactFunction, CompactTarget},
     verify::VerifiedCompactProgram,
+    word::{Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
     declarations::callable::CallableImplementation,
     exec_types::{PublicItem, named::NamedContract, trait_contract},
-    native_import::NativeImport,
+    ids::FunctionRef,
     updates::CallRequirement,
 };
 use kagari_runtime::{
@@ -26,83 +29,136 @@ fn fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
     artifact.into_parts().0
 }
 
-fn assert_vec_native_routes(verified: &VerifiedCompactProgram) {
+fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &CancellationToken) {
     let program = verified.program();
+    let owner = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
+    let collections = program
+        .modules
+        .iter()
+        .find(|m| m.identity == owner)
+        .unwrap();
+    let vec_owner = ModuleIdentity::new("kagari-std", ["collections", "sequence", "vec"]).unwrap();
+    let implementation = program.modules.iter().find(|m| m.identity == vec_owner).unwrap();
+    let index = program
+        .functions
+        .iter()
+        .position(|f| {
+            f.identity.module() == &program.modules[program.root.index()].identity
+                && f.identity.declaration.name() == Some("required_vec")
+        })
+        .unwrap();
+    let caller = FunctionRef::new(index);
+    let code = verified.instructions(caller).unwrap();
     let body = program
         .update_evidence
         .bodies
         .iter()
-        .find(|body| body.requirement.origin.declaration.name() == Some("required_vec"))
+        .find(|body| body.requirement.origin == program.functions[index].identity)
         .unwrap();
+    let calls = &body.requirement.calls;
     let direct = |name| {
-        body.requirement
-            .calls
+        let target = code
             .iter()
-            .find_map(|call| match call {
-                CallRequirement::Native(witness)
-                    if witness.import.instance.declaration.name() == Some(name) =>
-                {
-                    Some(&witness.import)
-                }
-                _ => None,
+            .find_map(|op| {
+                let Operands::CallDirect { target, .. } = op.operands else {
+                    return None;
+                };
+                let function = &program.functions[target as usize];
+                let id = &function.identity;
+                (op.opcode == Opcode::CallDirect
+                    && id.module() == &vec_owner
+                    && id.declaration.name() == Some(name))
+                .then_some(function)
             })
-            .unwrap_or_else(|| panic!("missing direct native Vec::{name} call"))
+            .unwrap_or_else(|| panic!("missing direct Script Vec::{name} call"));
+        assert!(calls.contains(&CallRequirement::Direct(target.identity.clone())));
+        target
     };
     let get = direct("get");
     let push = direct("push");
-    let receiver = &get.signature.params[0];
+    let receiver = &direct("new").signature.result;
+    assert_eq!(
+        get.identity.declaration.parent(),
+        push.identity.declaration.parent()
+    );
+    assert_eq!(&get.signature.params[0], receiver);
+    assert_eq!(&push.signature.params[0], receiver);
     assert_eq!(&push.signature.result, receiver);
 
-    // Inspect the actual verified table slots used by this body's CallInterface
-    // instructions, not just the declarations or the result of running the calls.
-    let dynamic = |interface, name| -> &NativeImport {
-        let call = body
-            .requirement
-            .calls
+    // Resolve the actual CallInterface slot against the applied Vec table.
+    // A same-named member of another collection is not evidence for this route.
+    let dynamic = |interface, name| -> (&CompactFunction, ResultSlot) {
+        let (call, result, signature) = code
             .iter()
-            .find_map(|call| match call {
-                CallRequirement::Interface(contract)
-                    if contract.interface.declaration.name() == Some(interface)
-                        && program.modules.iter().any(|module| {
-                            trait_contract(
-                                &module.identity,
-                                &module.contract.public_items,
-                                &module.contract.trait_contracts,
-                                &contract.interface.declaration,
-                            )
-                            .is_some_and(|abi| {
-                                abi.methods[contract.method_slot as usize].signature.name == name
-                            })
-                        }) =>
-                {
-                    Some(contract)
-                }
-                _ => None,
-            })
-            .unwrap();
-        program
-            .modules
-            .iter()
-            .flat_map(|module| module.vtables.iter().map(move |table| (module, table)))
-            .filter(|(module, _)| &module.identity == call.interface.declaration.module())
-            .find_map(|(module, table)| {
-                let CompactTarget::Native(index) = table.targets.get(call.method_slot as usize)?
+            .find_map(|op| {
+                let Operands::CallInterface {
+                    contract, result, ..
+                } = op.operands
                 else {
                     return None;
                 };
-                let import = &module.native_imports[usize::from(*index)];
-                (import.instance.declaration.name() == Some(name)
-                    && import.signature.params.first() == Some(receiver))
-                .then_some(import)
+                let call = verified.interface_call(caller, contract)?;
+                let id = &call.interface.declaration;
+                if id.name() != Some(interface) {
+                    return None;
+                }
+                let abi = trait_contract(
+                    &owner,
+                    &collections.contract.public_items,
+                    &collections.contract.trait_contracts,
+                    id,
+                )?;
+                (abi.methods[call.method_slot as usize].signature.name == name)
+                    .then(|| (call, result, call.signature(abi, cancel).unwrap()))
             })
-            .unwrap_or_else(|| panic!("missing Native table target for {interface}::{name}"))
+            .unwrap_or_else(|| panic!("missing {interface}::{name} dispatch"));
+        assert!(
+            calls
+                .iter()
+                .any(|edge| matches!(edge, CallRequirement::Interface(c) if c.as_ref() == call))
+        );
+        let table = implementation
+            .vtables
+            .iter()
+            .find(|table| {
+                let app = &table.application;
+                implementation.contract.public_items.iter().any(|item| {
+                    let PublicItem::InterfaceTable(template) = item else {
+                        return false;
+                    };
+                    template.key == app.key
+                        && template
+                            .instantiate(&app.arguments, &[])
+                            .is_some_and(|applied| {
+                                &applied.for_type == receiver
+                                    && applied.trait_type == signature.params[0]
+                            })
+                })
+            })
+            .unwrap_or_else(|| panic!("missing Vec table for {interface}"));
+        let CompactTarget::Function(target) = table.targets[call.method_slot as usize] else {
+            panic!("expected Script target for {interface}::{name}");
+        };
+        let function = verified.function(target).unwrap();
+        assert_eq!(function.identity.declaration.name(), Some(name));
+        assert_eq!(
+            function.identity.declaration.parent(),
+            table.application.key.authored()
+        );
+        assert_eq!(function.identity.arguments, table.application.arguments);
+        assert_eq!(&function.signature.params[0], receiver);
+        assert_eq!(function.signature.result, signature.result);
+        (function, result)
     };
-    let list_get = dynamic("List", "get");
-    assert_ne!(get.binding, list_get.binding);
-    assert_eq!(get.signature.result, list_get.signature.result);
-    let list_push = dynamic("MutableList", "push");
-    assert_ne!(push.binding, list_push.binding);
+    let (list_get, get_result) = dynamic("List", "get");
+    assert_ne!(get.identity.declaration, list_get.identity.declaration);
+    assert_eq!(get.signature, list_get.signature);
+    assert!(matches!(get_result, ResultSlot::Ref(_)));
+    let (list_push, push_result) = dynamic("MutableList", "push");
+    assert_ne!(push.identity.declaration, list_push.identity.declaration);
+    assert_eq!(push.signature.params, list_push.signature.params);
     assert_ne!(push.signature.result, list_push.signature.result);
+    assert_eq!(push_result, ResultSlot::Unit);
 }
 
 #[test]
@@ -112,7 +168,7 @@ fn source_free_native_bindings_execute_and_release_scopes() {
         .unwrap()
         .into_engine();
     let verified = fixture(&cancel);
-    assert_vec_native_routes(&verified);
+    assert_vec_script_routes(&verified, &cancel);
     let program = engine.link(verified, &cancel).unwrap();
     let methods = program.bind::<(), i32>("required_methods").unwrap();
     let vector = program.bind::<(), i32>("required_vec").unwrap();
@@ -176,11 +232,11 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
     for (name, message) in [
         (
             "invalid_deque_cursor",
-            "native call failed: VecDeque iterator invalidated by structural mutation",
+            "native call failed: collection changed during iteration",
         ),
         (
             "invalid_vec_swap",
-            "native call failed: Vec index out of bounds",
+            "native call failed: collection index out of bounds",
         ),
     ] {
         let call = program.bind::<(), bool>(name).unwrap();
@@ -217,27 +273,36 @@ fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
         .modules
         .iter()
         .flat_map(|module| &module.native_imports);
-    let trim = imports
-        .clone()
-        .find(|import| import.instance.declaration.name() == Some("trim"))
-        .unwrap();
-    let replace = imports
-        .filter(|import| import.instance.declaration.name() == Some("replace"))
-        .find(|import| import.instance.declaration.parent() == trim.instance.declaration.parent())
-        .unwrap();
+    let string = ModuleIdentity::new("kagari-alloc", ["string"]).unwrap();
+    let method = |name| {
+        imports
+            .clone()
+            .find(|import| {
+                import.instance.module() == &string
+                    && import.instance.declaration.name() == Some(name)
+            })
+            .unwrap()
+    };
+    let trim = method("trim");
+    let trim_start = method("trim_start");
+    assert_eq!(
+        trim.instance.declaration.parent(),
+        trim_start.instance.declaration.parent()
+    );
     assert_eq!(trim.signature.params.len(), 1);
-    assert_eq!(replace.signature.params.len(), 3);
+    assert_eq!(trim.signature, trim_start.signature);
+    assert_ne!(trim.binding, trim_start.binding);
     let declaration = trim.instance.declaration.clone();
     let original_binding = CallableImplementation::Native(trim.binding.clone());
-    let replace_binding = replace.binding.clone();
-    let replacement = CallableImplementation::Native(replace_binding.clone());
+    let wrong_binding = trim_start.binding.clone();
+    let replacement = CallableImplementation::Native(wrong_binding.clone());
 
-    // Preserve the exact trim callable and its signature. Make both executable
-    // metadata and historical call evidence consistently ask for replace.
+    // Keep trim's declaration and identical Rust signature. Only the binding
+    // identity differs, consistently across executable and historical evidence.
     for module in &mut forged.modules {
         for import in &mut module.native_imports {
             if import.instance.declaration == declaration {
-                import.binding.clone_from(&replace_binding);
+                import.binding.clone_from(&wrong_binding);
             }
         }
         if &module.identity != declaration.module() {
@@ -273,7 +338,7 @@ fn structurally_valid_library_binding_mismatch_is_rejected_on_load() {
             if let CallRequirement::Native(witness) = call
                 && witness.import.instance.declaration == declaration
             {
-                witness.import.binding.clone_from(&replace_binding);
+                witness.import.binding.clone_from(&wrong_binding);
             }
         }
     }

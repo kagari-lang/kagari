@@ -1,4 +1,4 @@
-//! Specialize declared native trait dependencies using the checked source catalog.
+//! Select exact Native callbacks using the checked source catalog.
 use crate::source::lower::{MirLoweringError, instances::InstancePlanner};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 use kagari_exec::{
@@ -12,12 +12,12 @@ use kagari_exec::{
 };
 use kagari_sema::{
     aggregates::implementations::ImplementationSearchLimits,
-    types::{TyExt, TypeSubstitution as HirSubstitution},
+    types::{TyExt, TypeSubstitution},
 };
 use kagari_types::{
     callable::Signature,
     language::operation::NativeCallableRequirement,
-    ty::{Ty, TyKind, substitution::TypeSubstitution},
+    ty::{Ty, TyKind},
 };
 
 impl InstancePlanner<'_> {
@@ -34,33 +34,13 @@ impl InstancePlanner<'_> {
         span: Span,
     ) -> Result<Vec<NativeCallableApplication>, MirLoweringError> {
         import.result_adapter = self.native_result_adapter(import, span)?;
+        // Only closed providers can carry callback requirements.
         let declaration = self
             .native_declaration(&import.instance.declaration)
-            .cloned()
             .ok_or(MirLoweringError::MissingBinding(
                 "checked Native operation contract",
             ))?;
-        let invalid = || MirLoweringError::MissingBinding("checked native callable requirement");
-        let mut bindings = TypeSubstitution::default();
-        for (param, argument) in declaration
-            .function
-            .signature
-            .generic_params
-            .iter()
-            .zip(&import.instance.arguments)
-        {
-            bindings.bind(&param.owner, param.position, argument);
-        }
-        let requirements = declaration
-            .callable_requirements
-            .iter()
-            .map(|required| {
-                required
-                    .apply(&bindings, &self.options.cancel)
-                    .map_err(|_| invalid())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        self.bind_operations(requirements, span)
+        self.bind_operations(declaration.callable_requirements.clone(), span)
     }
 
     pub(crate) fn bind_operations(
@@ -115,6 +95,10 @@ impl InstancePlanner<'_> {
         let invalid = || MirLoweringError::MissingBinding("checked callable requirement");
         let mut selected = vec![];
         for mut required in requirements {
+            self.options
+                .cancel
+                .check()
+                .map_err(|_| MirLoweringError::Cancelled)?;
             required = self.normalize_callable_requirement(required)?;
             let receiver = required.receiver.clone();
             let interface = required.interface.clone();
@@ -188,7 +172,7 @@ impl InstancePlanner<'_> {
             if own.len() != required.arguments.len() {
                 return Err(invalid());
             }
-            let mut substitution: HirSubstitution = trait_
+            let mut substitution: TypeSubstitution = trait_
                 .generic_params
                 .iter()
                 .cloned()

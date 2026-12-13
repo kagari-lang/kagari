@@ -28,7 +28,7 @@ use kagari_sema::{
     },
     program::{CheckedProgram, exports::ProgramExports},
 };
-use std::{mem, ops::Deref, sync::Arc};
+use std::ops::Deref;
 
 /// Failure to prepare checked source and independent provider evidence for lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +72,7 @@ impl From<SourceInputError> for AdmissionError {
 pub struct CheckedModule<'a> {
     source: CheckedSourceModule<'a>,
     provider: ProviderEvidence,
-    admitted_natives: Option<Arc<HashMap<DefinitionId, NativeDeclaration>>>,
+
     provenance: SourceEvidence,
 }
 
@@ -126,7 +126,7 @@ impl<'a> CheckedModule<'a> {
         Ok(Self {
             source,
             provider,
-            admitted_natives: None,
+
             provenance,
         })
     }
@@ -141,12 +141,12 @@ impl<'a> CheckedModule<'a> {
         &self.provider.host_fields
     }
 
-    /// Looks up authored Native evidence, including defaults authored by another module.
+    /// Looks up admitted Native evidence authored by this module.
     pub fn admitted_native_declaration(
         &self,
         declaration: &DefinitionId,
     ) -> Option<&NativeDeclaration> {
-        self.admitted_natives.as_ref()?.get(declaration)
+        self.provider.natives.get(declaration)
     }
 
     pub(in crate::source) fn provenance(&self) -> &SourceEvidence {
@@ -277,23 +277,7 @@ impl<'a> CheckedCompilation<'a> {
             )?);
         }
         source_host::validate_schema_closure(&modules, cancel)?;
-        let mut admitted_natives = HashMap::default();
-        for module in &mut modules {
-            for (id, native) in mem::take(&mut module.provider.natives) {
-                cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-                if admitted_natives.insert(id, native).is_some() {
-                    return Err(AdmissionError::InvalidModule(
-                        "duplicate authored Native owner",
-                    ));
-                }
-            }
-        }
-        if !admitted_natives.is_empty() {
-            let admitted_natives = Arc::new(admitted_natives);
-            for module in &mut modules {
-                module.admitted_natives = Some(Arc::clone(&admitted_natives));
-            }
-        }
+
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         Ok(Self {
             program,

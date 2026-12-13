@@ -405,7 +405,7 @@ impl<'a> Graph<'a> {
             && self.local_access(&target.declaration, caller, target.module())
     }
 
-    pub(super) fn inherited_access(&self, id: &DefinitionId, accessor: usize) -> bool {
+    fn inherited_access(&self, id: &DefinitionId, accessor: usize) -> bool {
         self.inherited_method(id).is_some_and(|method| {
             method.authored.parent().is_some_and(|interface| {
                 self.owner(id.module())

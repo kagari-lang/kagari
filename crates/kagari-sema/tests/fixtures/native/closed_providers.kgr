@@ -1,0 +1,19 @@
+struct Box<T> {
+    val value: T,
+}
+
+native fn closed(values: [Box<i32>], map: fn(i32) -> bool) -> Box<bool>;
+
+impl Box<i32> {
+    native fn get(self) -> i32;
+}
+
+trait Read {
+    fn read(self) -> i32 {
+        Box { value: 1 }.get()
+    }
+}
+
+fn identity<T>(value: T) -> T {
+    value
+}

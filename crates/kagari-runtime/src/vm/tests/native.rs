@@ -5,7 +5,7 @@ mod ownership;
 mod policy;
 mod reentry;
 
-use std::{cell::Cell, marker::PhantomData, slice, sync::Arc};
+use std::{cell::Cell, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -32,7 +32,7 @@ use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::{GenericParam, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
 
 use crate::{
@@ -43,7 +43,6 @@ use crate::{
         binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script, typed},
         bundled::CompactProviders,
     },
-    scalar::Scalar,
     vm::{
         Argument, CallFrame, Execution, Fault, FaultOrigin, Limits, Scratch, Value, Vm,
         backtrace::ErrorTrace, native::NativeCtx, publication::SharedProgram,
@@ -58,17 +57,13 @@ const REENTRY_URI: &str = "compact-kernel-native-reentry.kgr";
 const REENTRY_SOURCE: &str =
     include_str!("../../../tests/fixtures/compact-kernel-native-reentry.kgr");
 
-struct Mix<T = i32>(PhantomData<T>);
+struct Mix;
 
-impl<T: Scalar> NativeFn for Mix<T>
-where
-    i32: TryFrom<T>,
-{
-    type Args = (T, i32);
+impl NativeFn for Mix {
+    type Args = (i32, i32);
     type Output = i32;
 
     fn call(cx: &mut NativeCtx<'_, '_>, (left, right): Self::Args) -> Result<i32, NativeFault> {
-        let left = i32::try_from(left).map_err(|_| NativeFault::Failed("mix overflow"))?;
         if left == -10 {
             cx.cancel().cancel();
             return Err(NativeFault::Failed("cancelled provider"));
@@ -108,18 +103,12 @@ impl NativeFn for Label {
     }
 }
 
-fn native_import(
-    module: &ModuleIdentity,
-    name: &str,
-    arguments: Vec<Ty>,
-    params: Vec<Ty>,
-    result: Ty,
-) -> NativeImport {
+fn native_import(module: &ModuleIdentity, name: &str, params: Vec<Ty>, result: Ty) -> NativeImport {
     let declaration: DefinitionId = binding_id(module, name).unwrap();
     NativeImport {
         instance: ConcreteFunctionIdentity {
             declaration: declaration.clone(),
-            arguments,
+            arguments: vec![],
             generated: None,
         },
         binding: declaration,
@@ -134,17 +123,10 @@ fn native_import(
 fn expected(module: &ModuleIdentity) -> [NativeImport; 2] {
     let i32_ty = Ty::builtin(BuiltinType::I32);
     [
-        native_import(
-            module,
-            "mix",
-            vec![i32_ty.clone()],
-            vec![i32_ty.clone(); 2],
-            i32_ty.clone(),
-        ),
+        native_import(module, "mix", vec![i32_ty.clone(); 2], i32_ty.clone()),
         native_import(
             module,
             "label",
-            vec![],
             vec![
                 i32_ty.clone(),
                 Ty::builtin(BuiltinType::String),
@@ -177,17 +159,13 @@ fn bound<M: NativeFn>(
     }
 }
 
-fn declaration(
-    import: NativeImport,
-    params: Vec<Param>,
-    generic_params: Vec<GenericParam>,
-) -> NativeDeclaration {
+fn declaration(import: NativeImport, params: Vec<Param>) -> NativeDeclaration {
     NativeDeclaration {
         function: FnDecl {
             signature: FnSignatureCore {
                 name: import.instance.declaration.name().unwrap().to_owned(),
                 params,
-                generic_params,
+                generic_params: vec![],
                 bounds: vec![],
                 return_type: import.signature.result,
             },
@@ -211,18 +189,16 @@ fn param(name: &str, ty: Ty) -> Param {
 
 fn provider(identity: ModuleIdentity) -> ExecutableModule {
     let [mix, label] = expected(&identity);
-    let t = GenericParam {
-        owner: (&mix.instance.declaration).into(),
-        position: 0,
-    };
     let i32_ty = Ty::builtin(BuiltinType::I32);
     ExecutableModule {
         identity,
         native_declarations: vec![
             declaration(
                 mix,
-                vec![param("left", t.as_type()), param("right", i32_ty.clone())],
-                vec![t],
+                vec![
+                    param("left", i32_ty.clone()),
+                    param("right", i32_ty.clone()),
+                ],
             ),
             declaration(
                 label,
@@ -232,7 +208,6 @@ fn provider(identity: ModuleIdentity) -> ExecutableModule {
                     param("next", i32_ty),
                     param("suffix", Ty::builtin(BuiltinType::String)),
                 ],
-                vec![],
             ),
         ],
         native_storage: vec![],
@@ -269,7 +244,7 @@ fn verify(draft: &CompactProgram, cancel: &CancellationToken) -> VerifiedCompact
 }
 
 #[test]
-fn one_provider_installation_links_two_generic_source_free_artifacts() {
+fn one_provider_installation_links_independent_source_free_artifacts() {
     let cancel = CancellationToken::default();
     let source = SourceFile::new(URI, SOURCE);
     let provider = provider(source.module_identity().clone());
@@ -282,7 +257,6 @@ fn one_provider_installation_links_two_generic_source_free_artifacts() {
         &cancel,
         |package| {
             package.bind_native(&mix.declaration, typed::<Mix>())?;
-            package.bind_native(&mix.declaration, typed::<Mix<u32>>())?;
             package.bind_native(&label.declaration, typed::<Label>())
         },
     )
@@ -293,25 +267,18 @@ fn one_provider_installation_links_two_generic_source_free_artifacts() {
             .link(verify(&compile(source, &cancel), &cancel), &cancel)
             .unwrap()
     };
-    let signed = prepare(SOURCE);
-    let unsigned_source = SOURCE.replace("fn run(left: i32)", "fn run(left: u32)");
-    let unsigned = prepare(&unsigned_source);
-    let signed_run = signed.bind::<(i32,), i32>("run").unwrap();
-    let unsigned_run = unsigned.bind::<(u32,), i32>("run").unwrap();
-    assert_eq!(
-        signed
-            .runtime(Limits::default())
-            .call(signed_run, (-2,), &cancel)
-            .unwrap(),
-        -16
-    );
-    assert_eq!(
-        unsigned
-            .runtime(Limits::default())
-            .call(unsigned_run, (6,), &cancel)
-            .unwrap(),
-        64
-    );
+    let first = prepare(SOURCE);
+    let second = prepare(&SOURCE.replace("    4", "    7"));
+    for (program, expected) in [(&first, -16), (&second, -13)] {
+        let run = program.bind::<(i32,), i32>("run").unwrap();
+        assert_eq!(
+            program
+                .runtime(Limits::default())
+                .call(run, (-2,), &cancel)
+                .unwrap(),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -324,14 +291,10 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         declaration: mix.declaration.clone(),
         source,
     };
+    let mut rejected = core_native(&cancel);
     assert_eq!(
-        StagedProgram::link_with_bindings(
-            verify(&draft, &cancel),
-            bound::<WrongMix>(expected.clone(), &cancel),
-            &cancel
-        )
-        .unwrap_err(),
-        failure(NativeLinkFault::Mismatch),
+        rejected.bind_operation(mix.clone(), typed::<WrongMix>()),
+        Err(NativeLinkFault::Mismatch),
     );
     let mut wrong_binding = expected.clone();
     wrong_binding[0].function.implementation =
@@ -349,7 +312,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         StagedProgram::link_with_bindings(
             verify(&draft, &cancel),
             Bindings {
-                native: Some(Arc::new(core_native(&cancel))),
+                native: Some(Arc::new(rejected)),
                 ..Bindings::default()
             },
             &cancel,
@@ -539,7 +502,7 @@ fn retained_native_site_requires_its_exact_import_in_current_admission() {
 
         fn call(cx: &mut NativeCtx<'_, '_>, args: Self::Args) -> Result<i32, NativeFault> {
             TRACE.set(Some(cx.capture_backtrace()?));
-            Mix::<i32>::call(cx, args)
+            Mix::call(cx, args)
         }
     }
 
@@ -656,13 +619,7 @@ fn drive_import(owner: &ModuleIdentity) -> NativeImport {
         params: vec![int.clone()],
         result: Box::new(int.clone()),
     });
-    native_import(
-        owner,
-        "drive",
-        vec![],
-        vec![string.clone(), callback, int],
-        string,
-    )
+    native_import(owner, "drive", vec![string.clone(), callback, int], string)
 }
 
 fn reentry_provider(identity: ModuleIdentity) -> ExecutableModule {
@@ -674,7 +631,7 @@ fn reentry_provider(identity: ModuleIdentity) -> ExecutableModule {
         .collect();
     ExecutableModule {
         identity,
-        native_declarations: vec![declaration(import, params, vec![])],
+        native_declarations: vec![declaration(import, params)],
         native_storage: vec![],
         host_schemas: vec![],
         host_fields: vec![],

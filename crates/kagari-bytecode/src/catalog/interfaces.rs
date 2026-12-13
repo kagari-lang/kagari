@@ -213,16 +213,12 @@ pub(crate) fn construction(
     })
 }
 
-/// Authenticate the authored default and its placement before either can grant
-/// call authority. The scoped proof catalog already re-derived any carried
-/// Native placement from its source; here we connect those records to the ABI.
+/// Only an authored Script default can grant call authority to an inherited placement.
 pub(super) fn verify_method_origin(
     graph: &Graph<'_>,
-    table: &InterfaceTable,
     interface: &TraitDef,
     origin: &FunctionOrigin,
     catalog: &ProofCatalog<'_>,
-    cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
     let invalid = VerifyError::InvalidProduct(
         "compact inherited method has no exact authored default or replaces an override",
@@ -237,40 +233,18 @@ pub(super) fn verify_method_origin(
         return Err(invalid);
     };
     let placed = graph.method_member(&origin.placement).ok_or(invalid)?;
-    let native_placement = catalog.native_declaration(origin.placement.clone());
     // Named declarations carry the trait binders; the member ABI does not.
     let trait_member = project_member(source, &interface.generic_params, &interface.bounds);
-    match &source.implementation {
-        CallableImplementation::Script
-            if interface.methods.contains(&trait_member)
-                && placed.implementation == CallableImplementation::Script
-                && native_placement.is_none() =>
-        {
-            Ok(())
-        }
-        CallableImplementation::Native(binding) if binding == &origin.authored => {
-            let source_native = catalog
-                .native_declaration(origin.authored.clone())
-                .ok_or(invalid)?;
-            require(
-                &source_native.function == source,
-                "compact inherited Native authored declaration",
-            )?;
-            require(
-                interface.methods.contains(&trait_member),
-                "compact inherited Native trait member",
-            )?;
-            check(cancel)?;
-            require(
-                native_placement.is_some_and(|native| {
-                    project_member(&native.function, &table.generic_params, &table.bounds)
-                        == *placed
-                }),
-                "compact inherited Native placement declaration",
-            )
-        }
-        _ => Err(invalid),
+    if source.implementation != CallableImplementation::Script
+        || !interface.methods.contains(&trait_member)
+        || placed.implementation != CallableImplementation::Script
+        || catalog
+            .native_declaration(origin.placement.clone())
+            .is_some()
+    {
+        return Err(invalid);
     }
+    Ok(())
 }
 
 fn project_member(

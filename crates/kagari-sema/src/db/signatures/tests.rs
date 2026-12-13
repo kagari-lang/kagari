@@ -42,7 +42,8 @@ fn provider_projection_rejects_nested_recovery_in_a_signature_snapshot() {
     let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &cancel)
         .unwrap();
-    project_provider_modules(&snapshot, [id], &cancel).expect("valid generic Native contract");
+    project_provider_modules(&snapshot, [id], &cancel)
+        .expect("valid Native and generic Script contracts");
     for recovery in [Ty::infer(23), Ty::unknown(), Ty::error()] {
         let mut forged = SemanticDb::default()
             .snapshot(sources.snapshot(), &cancel)
@@ -56,7 +57,7 @@ fn provider_projection_rejects_nested_recovery_in_a_signature_snapshot() {
         let function = signatures
             .functions
             .iter_mut()
-            .find(|function| function.name == "echo")
+            .find(|function| function.name == "hp")
             .unwrap();
         function.return_type = Ty::tuple(vec![function.return_type.clone(), recovery]);
         assert!(matches!(
@@ -469,7 +470,7 @@ fn signatures_own_constraints_for_shadowed_parameters_before_body_analysis() {
             .iter()
             .find(|f| f.name == "size")
             .unwrap();
-        let TyKind::NativeObject(receiver) = method.params[0].ty.kind() else {
+        let TyKind::Struct(receiver) = method.params[0].ty.kind() else {
             panic!("receiver");
         };
         let TyKind::Parameter(outer) = receiver.arguments[0].kind() else {

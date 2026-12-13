@@ -38,5 +38,9 @@ fn main() -> bool {
     val product = <i32 as Product<i32>>::product(Factors { values: [2, 3, 4] });
     val empty_sum = Cursor { values: [], index: 0 }.sum::<i32>();
     val empty_product = Cursor { values: [], index: 0 }.product::<i32>();
-    sum == 42 && product == 24 && empty_sum == 0 && empty_product == 1
+    // Rounding after each addition differs from reassociation or a wider accumulator.
+    val rounded = f32::sum([16777216.0f32, 1.0f32, -16777216.0f32]);
+    val negative_zero = f64::product([-0.0f64, 2.0f64]);
+    sum == 42 && product == 24 && empty_sum == 0 && empty_product == 1 && rounded.to_bits() == 0u32 &&
+        negative_zero.to_bits() == 0x8000000000000000u64
 }

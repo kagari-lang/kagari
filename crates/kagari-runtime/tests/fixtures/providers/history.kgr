@@ -1,0 +1,154 @@
+use alloc::buffer::{Buffer, Guard};
+
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+pub struct History<T> {
+    var entries: Buffer<T>,
+    var count: u64,
+    val guard: Guard
+}
+
+impl<T> History<T> {
+    pub fn new() -> Self {
+        val entries: Buffer<T> = Buffer::new(1u64);
+        History<T> { entries, count: 0u64, guard: Guard::new() }
+    }
+
+    pub fn len(self) -> u64 {
+        self.guard.check_read();
+        self.count
+    }
+
+    pub fn push(self, item: T) {
+        self.guard.check_write();
+        if self.count == self.entries.capacity() {
+            val larger: Buffer<T> = Buffer::new(self.count * 2u64);
+            self.entries.copy(0u64, larger, 0u64, self.count);
+            self.entries = larger;
+        }
+        self.entries.write(self.count, item);
+        self.count += 1u64;
+    }
+
+    pub fn pop(self) -> Option<T> {
+        self.guard.check_write();
+        if self.count == 0u64 {
+            return None;
+        }
+        val last = self.count - 1u64;
+        val result = Some(self.entries.read(last));
+        self.entries.release(last, 1u64);
+        self.count = last;
+        result
+    }
+
+    pub fn inspect(self, visit: fn(T) -> u64) -> u64 {
+        self.guard.probe();
+        val result = if self.count == 0u64 {
+            0u64
+        } else {
+            visit(self.entries.read(self.count - 1u64))
+        };
+        self.guard.leave();
+        result
+    }
+
+    pub fn revise(self, change: fn(T) -> T) {
+        self.guard.exclusive();
+        if self.count != 0u64 {
+            val last = self.count - 1u64;
+            val next = change(self.entries.read(last));
+            self.entries.write(last, next);
+        }
+        self.guard.leave();
+    }
+}
+
+fn roundtrip<T>(first: T, second: T) -> T {
+    val history: History<T> = History::new();
+    history.push(first);
+    history.push(second);
+    history.pop();
+    val Some(value) = history.pop() else {
+        return second;
+    };
+    if history.len() == 0u64 {
+        value
+    } else {
+        second
+    }
+}
+
+fn main() -> String {
+    val signed = roundtrip(-123456789i32, 0i32);
+    val narrow = roundtrip(250u8, 0u8);
+    val text = roundtrip("history 🦀", "missing");
+    "{signed}|{narrow}|{text}"
+}
+
+static val SAVED: History<String> = History::new();
+
+pub fn stage(seed: i32) -> History<String> {
+    SAVED.push("stored {seed}");
+    SAVED
+}
+
+pub fn inspect() -> u64 {
+    SAVED.inspect(|item| SAVED.len())
+}
+
+pub fn write_during_probe() -> u64 {
+    SAVED.inspect(
+        |item| {
+            SAVED.push(item);
+            0u64
+        }
+    )
+}
+
+pub fn read_during_revision() {
+    SAVED.revise(
+        |item| {
+            val count = SAVED.len();
+            "{count}: {item}"
+        }
+    );
+}
+
+fn step(seed: i32) -> String {
+    val scratch = [seed; 1024];
+    val sample = scratch[1023];
+    "fresh 🦀 {sample}"
+}
+
+pub fn collect(seed: i32) -> String {
+    SAVED.revise(
+        |item| {
+            val next = step(seed);
+            "{item}|{next}"
+        }
+    );
+    match SAVED.pop() {
+        Some(value) => value,
+        None => "empty",
+    }
+}
+
+static val ACTIONS: History<fn(i32) -> i32> = History::new();
+
+fn adjust(value: i32) -> i32 {
+    value * 2
+}
+
+pub fn capture(offset: i32) {
+    ACTIONS.push(|value: i32| adjust(value + offset) + 1);
+}
+
+pub fn apply(value: i32) -> i32 {
+    match ACTIONS.pop() {
+        Some(action) => action(value),
+        None => -1,
+    }
+}

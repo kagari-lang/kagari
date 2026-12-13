@@ -37,8 +37,7 @@ use rstest::rstest;
 use crate::{
     code::{BodyIndex, NamedEntry, StagedProgram},
     vm::{
-        Argument, EntryArguments, Execution, Fault, FaultOrigin, Limits, RunOutcome, TypedRoot,
-        Value, Vm,
+        Argument, Execution, Fault, FaultOrigin, Limits, RunOutcome, TypedRoot, Value, Vm,
         driver::{
             DriveStatus, TaskHandle,
             join::{ColdJoin, JoinValue},
@@ -361,7 +360,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
             entry,
             None,
             None,
-            EntryArguments::Ingress(&[Argument::Scalar(10), Argument::Ref(&gate)]),
+            &[Argument::Scalar(10), Argument::Ref(&gate)],
         )
         .unwrap();
     let mut origin = FaultOrigin::Instruction;
@@ -906,6 +905,7 @@ fn compile_draft(
                             module.segment(0),
                             Some(
                                 "future"
+                                    | "array"
                                     | "task"
                                     | "cmp"
                                     | "option"

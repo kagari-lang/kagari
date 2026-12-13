@@ -1,13 +1,9 @@
-use example::results::Factory;
-
-struct F {}
-
-impl Factory for F {}
+use example::results::Maker;
 
 pub fn run() -> i32 {
-    val f = F {};
+    val f = Maker {};
     val original = [20];
-    val alias = f.one(original).value();
+    val alias = f.array(original).value();
     alias[0u64] = 42;
     original[0u64]
 }

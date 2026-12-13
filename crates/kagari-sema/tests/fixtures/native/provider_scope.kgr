@@ -9,7 +9,9 @@ trait Mark {
 }
 
 trait Read<T: Mark> {
-    native fn read<U: Mark>(self, value: T, extra: U) -> U;
+    fn read<U: Mark>(self, value: T, extra: U) -> U {
+        extra
+    }
 }
 
 struct Cell<T: Mark> {}
@@ -17,7 +19,9 @@ struct Cell<T: Mark> {}
 impl<T: Mark> Read<T> for Cell<T> {}
 
 impl<T: Mark> Cell<T> {
-    native fn echo<U>(self, extra: U) -> U;
+    fn echo<U>(self, extra: U) -> U {
+        extra
+    }
 }
 
 enum Envelope<T> {

@@ -2,7 +2,6 @@
 
 use std::{
     alloc::{Layout, alloc, dealloc},
-    mem::MaybeUninit,
     ptr::{self, NonNull},
     slice,
 };
@@ -12,8 +11,9 @@ use crate::{
     host::HostHandle,
 };
 
-use super::{GcError, GcSlot, InterfaceReceiver, repeat::RepeatValue};
+use super::{GcError, GcSlot, InterfaceReceiver, arrays::ArrayKind};
 
+pub(super) mod arrays;
 pub(crate) mod native;
 
 type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
@@ -73,6 +73,7 @@ impl Drop for Block {
 #[derive(Clone, Copy)]
 enum ObjKind {
     Scalar,
+    Array,
     Refs,
     WithTailHeader,
     Future,
@@ -100,6 +101,10 @@ impl ObjHeader {
             | ObjKind::HostHandle
             | ObjKind::Native
             | ObjKind::RetiredNative => (0, 0),
+            ObjKind::Array if self.layout_tag == ArrayKind::Ref as u16 => {
+                (SINGLE_REFS, self.aux as usize)
+            }
+            ObjKind::Array => (0, 0),
             ObjKind::Refs => (SINGLE_REFS, self.aux as usize),
             ObjKind::Interface if self.layout_tag != INTERFACE_SCALAR => (SINGLE_REFS, 1),
             ObjKind::Interface => (0, 0),
@@ -241,7 +246,8 @@ impl GcPtr {
         let aux = match layout.kind {
             ObjKind::Scalar => layout.scalar_count,
             ObjKind::Refs | ObjKind::WithTailHeader | ObjKind::Future => layout.ref_count,
-            ObjKind::String
+            ObjKind::Array
+            | ObjKind::String
             | ObjKind::Interface
             | ObjKind::HostHandle
             | ObjKind::Native
@@ -471,7 +477,11 @@ impl GcPtr {
         if header.gc_color & (GC_IMMORTAL | TUPLE_VALUE) != 0
             || matches!(
                 header.kind,
-                ObjKind::Future | ObjKind::HostHandle | ObjKind::Native | ObjKind::RetiredNative
+                ObjKind::Array
+                    | ObjKind::Future
+                    | ObjKind::HostHandle
+                    | ObjKind::Native
+                    | ObjKind::RetiredNative
             )
         {
             return Err(GcError::InvalidSlot);
@@ -492,6 +502,7 @@ impl GcPtr {
         match header.kind {
             ObjKind::Scalar => (SINGLE_SCALARS, header.aux as usize),
             ObjKind::Refs
+            | ObjKind::Array
             | ObjKind::String
             | ObjKind::Interface
             | ObjKind::HostHandle
@@ -515,7 +526,8 @@ impl GcPtr {
         if header.gc_color & (GC_IMMORTAL | TUPLE_VALUE) != 0
             || matches!(
                 header.kind,
-                ObjKind::Interface
+                ObjKind::Array
+                    | ObjKind::Interface
                     | ObjKind::Future
                     | ObjKind::HostHandle
                     | ObjKind::Native
@@ -657,79 +669,6 @@ impl StringWriter {
     pub(super) unsafe fn finish_page(&self, ptr: GcPtr) {
         // SAFETY: the page reservation owns this slot and retains no GC flags.
         unsafe { self.finish(ptr, 0) };
-    }
-}
-
-/// Builds a single typed tail outside the collector's allocation lists.
-/// Until the last chunk is initialized, dropping this owner just frees bytes.
-pub(super) struct RepeatBuilder {
-    block: Block,
-    layout: ObjectLayout,
-    value: RepeatValue,
-    count: usize,
-    written: usize,
-}
-
-impl RepeatBuilder {
-    pub(super) fn new<E: From<GcError>>(
-        value: RepeatValue,
-        count: usize,
-        poll: impl FnOnce(usize) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        let (refs, scalars) = match value {
-            RepeatValue::Ref(_) => (count, 0),
-            RepeatValue::Scalar(_) => (0, count),
-        };
-        let layout = ObjectLayout::new(refs, scalars);
-        poll_before_allocation(poll, layout.map(ObjectLayout::complete))?;
-        let layout = layout?;
-        Ok(Self {
-            block: Block::new(layout.complete())?,
-            layout,
-            value,
-            count,
-            written: 0,
-        })
-    }
-
-    pub(super) fn append(&mut self, count: usize) {
-        assert!(count <= self.count - self.written);
-        let base = self.block.base();
-        // SAFETY: the layout was built for this exact carrier and bounds the
-        // appended range. The unpublished allocation has no tail aliases.
-        unsafe {
-            match self.value {
-                RepeatValue::Ref(slot) => {
-                    let tail = base
-                        .add(self.layout.refs_offset)
-                        .cast::<MaybeUninit<GcSlot>>();
-                    slice::from_raw_parts_mut(tail.add(self.written), count)
-                        .fill(MaybeUninit::new(slot));
-                }
-                RepeatValue::Scalar(bits) => {
-                    let tail = base
-                        .add(self.layout.scalars_offset)
-                        .cast::<MaybeUninit<u64>>();
-                    slice::from_raw_parts_mut(tail.add(self.written), count)
-                        .fill(MaybeUninit::new(bits));
-                }
-            }
-        }
-        self.written += count;
-    }
-
-    pub(super) fn finish(self) -> Block {
-        assert_eq!(self.written, self.count);
-        let header = ObjHeader {
-            gc_color: GC_LARGE,
-            kind: self.layout.kind,
-            layout_tag: 0,
-            aux: self.layout.ref_count + self.layout.scalar_count,
-        };
-        // SAFETY: the exclusive block was laid out for this header and has a
-        // fully initialized, single typed tail.
-        unsafe { self.block.object_ptr().0.as_ptr().write(header) };
-        self.block
     }
 }
 

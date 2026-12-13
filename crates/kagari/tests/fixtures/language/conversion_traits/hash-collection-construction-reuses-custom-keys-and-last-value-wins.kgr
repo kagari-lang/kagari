@@ -4,12 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 struct Key {
     val number: i32,
-    val calls: Vec<i32>
+    val observed: Vec<bool>
 }
 
 impl PartialEq for Key {
     fn eq(self, other: Self) -> bool {
-        self.calls[1] += 1;
+        self.observed[1] = true;
         self.number == other.number
     }
 }
@@ -18,7 +18,7 @@ impl Eq for Key {}
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        self.calls[0] += 1;
+        self.observed[0] = true;
         7
     }
 }
@@ -28,20 +28,22 @@ fn keys<I: Iterable<Item = Key>>(source: I) -> HashSet<Key> {
 }
 
 fn main() -> i32 {
-    val calls = Vec::from([0, 0]);
-    val a = Key { number: 1, calls };
-    val b = Key { number: 1, calls };
-    val c = Key { number: 2, calls };
+    val observed = Vec::from([false, false]);
+    val a = Key { number: 1, observed };
+    val b = Key { number: 1, observed };
+    val c = Key { number: 2, observed };
     val source = Vec::from([a, b, c]);
     val unique = keys(source.iter().map(|key| key));
-    if unique.len() != 2u64 || calls[0] != 3 || calls[1] != 2 {
+    if unique.len() != 2u64 || !observed[0] || !observed[1] {
         return 0;
     }
     source.push(c);
+    observed[0] = false;
+    observed[1] = false;
     val mapped: HashMap<Key, Vec<i32>> = [
         (a, Vec::from([10])), (b, Vec::from([42])), (c, Vec::from([20]))
     ].iter().filter(|pair| true).collect();
-    if mapped.len() != 2u64 || calls[0] != 6 || calls[1] != 4 {
+    if mapped.len() != 2u64 || !observed[0] || !observed[1] {
         return 0;
     }
     match mapped.get(a) {

@@ -28,9 +28,9 @@ shared storage, offsets and the process-local hash are not serialized.
 Physical source origins and file revisions are separate diagnostic inputs. Runtime
 handles and epochs identify an installation/generation, not another source field
 inside `ModuleIdentity`. [Package identity](packages.md#package-identity) defines
-source-derived families and exact selections. Host loading returns an installed
-`Program`; public `Module` navigation is a live logical namespace capability, not
-source acquisition or a physical executable slot. The [embedding specification](embedding-api.md#installed-programs-and-public-paths)
+source-derived families and exact selections. Linking returns a `Program`. Public paths
+resolve through its checked namespace, not source acquisition or physical
+executable slots. `into_shared()` enables publication. The [embedding specification](embedding-api.md#installed-programs-and-public-paths)
 owns that API, and the [activation specification](module-activation.md#live-installations-and-call-selection)
 owns its lifecycle and call selection.
 
@@ -134,7 +134,7 @@ for help, formatting, linting and offline inspection.
   package manifests or source files.
 - `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a native bundle;
   `kg run --aot <BUNDLE_DIR>` is the only route that loads one. It is an explicit
-  [trust decision](aot.md#example-and-verification), not directory auto-detection.
+  [trust decision](aot.md#bundle-and-trust-contract), not directory auto-detection.
 
 Without `--aot`, an explicit `run` target must be a regular `.kgr` or `.kbc` file;
 unsupported extensions and directory operands are usage errors (exit 2). Missing

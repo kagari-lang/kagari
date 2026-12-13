@@ -33,8 +33,8 @@ use self::{
     script::ScriptOwner,
 };
 use super::{
-    CallFrame, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Location,
-    PendingAwait, RunOutcome, TypedRoot, Value, Vm,
+    CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, RunOutcome,
+    TypedRoot, Value, Vm,
     debug::{DebugDispatch, Observer, WatchValue},
     parking::ParkedChain,
     scratch::Loan,
@@ -814,7 +814,7 @@ impl Task {
             Phase::Entry(entry) => {
                 let retained = (!Arc::ptr_eq(&execution.image.code, &entry.lease))
                     .then(|| entry.lease.clone());
-                execution.enter_body(entry.body, retained, None, EntryArguments::Ingress(&[]))
+                execution.enter_body(entry.body, retained, None, &[])
             }
             Phase::Cold(future) => execution.enter_future(future.slot),
             Phase::Endpoint(_) | Phase::Pair(_) => {

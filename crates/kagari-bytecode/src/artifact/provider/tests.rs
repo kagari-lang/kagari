@@ -2,7 +2,7 @@ use super::{ProviderEvidenceError, project};
 use crate::{
     program::ModuleRef,
     program::{CompactModule, CompactProgram},
-    verify::VerifiedCompactProgram,
+    verify::{VerifiedCompactProgram, VerifyError},
     wire,
 };
 use kagari_base::{
@@ -31,6 +31,33 @@ use kagari_types::{
     visibility::Visibility,
 };
 use std::{iter, slice};
+
+#[test]
+fn source_free_verification_rejects_unused_open_providers_before_projection() {
+    let cancel = CancellationToken::default();
+    let verified = fixture(&cancel);
+    let mut program = verified.program().clone();
+    let unused = &mut program.modules[0].contract.native_declarations[0];
+    unused.function.signature.generic_params.push(GenericParam {
+        owner: (&unused.declaration).into(),
+        position: 0,
+    });
+    assert_eq!(
+        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("linked type proofs")
+    );
+
+    let mut program = verified.program().clone();
+    let storage = &mut program.modules[1].contract.private_types[0];
+    storage.definition.generic_params.push(GenericParam {
+        owner: (&storage.declaration).into(),
+        position: 0,
+    });
+    assert_eq!(
+        VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("declarations or layout")
+    );
+}
 
 #[test]
 fn source_free_projection_keeps_only_exact_provider_contracts() {

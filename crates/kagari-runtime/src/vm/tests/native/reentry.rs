@@ -26,14 +26,13 @@ use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
 use crate::{
     code::{
-        Bindings, ClosureTarget, StagedProgram,
+        Bindings, StagedProgram,
         tests::{add_body, emit, empty_product, i32_constant, verify},
     },
     heap::GcHeap,
     native::binding::{NativeBindings, typed},
     vm::{
-        CallFrame, EntryArguments, Execution, Limits, Scratch, Value, Vm,
-        reentry::ScopedReturn,
+        Argument, CallFrame, Execution, Limits, Scratch, Value, Vm,
         tests::{assert_idle, compile, function, parameter},
     },
 };
@@ -383,7 +382,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         }
     };
     let mut scratch = Scratch::default();
-    let slot = Execution {
+    let Value::Ref(result) = (Execution {
         native: None,
         observation: None,
         tasks: None,
@@ -395,25 +394,15 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         cancel: &cancel,
         host: None,
         before_instruction: Some(&mut observe),
-    }
-    .with_temp_roots(|execution| {
-        let result_slot = execution.heap.scoped_reserve(1).unwrap();
-        let result = execution
-            .reenter_scoped(
-                ClosureTarget::Named(run),
-                EntryArguments::Ingress(&[]),
-                Some(result_slot),
-            )
-            .unwrap();
-        assert!(matches!(result, ScopedReturn::Ref));
-        let slot = execution.heap.scoped_slot(result_slot);
-        // SAFETY: the caller's result slot keeps the returned String live.
-        assert_eq!(
-            unsafe { execution.heap.string(slot) }.unwrap(),
-            "outer: 40+2=42"
-        );
-        slot // The initialized static independently keeps this slot live.
-    });
+    })
+    .reenter_named(run, &[])
+    .unwrap() else {
+        panic!("expected the initialized String");
+    };
+    let slot = vm.heap.root_slot(result.root()).unwrap();
+    // SAFETY: the returned root keeps the String live.
+    assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), "outer: 40+2=42");
+    drop(result); // The initialized static independently keeps this slot live.
     assert!(resumed);
     assert_idle(&scratch);
     assert_eq!(scratch.reentry_depth, 0);
@@ -424,61 +413,51 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
 }
 
 #[test]
-fn scoped_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
+fn rooted_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
     let cancel = CancellationToken::default();
     let product = compile(ARRAYS);
     let identities = ["make_numbers", "read_number"].map(|name| function(&product, name).1);
     let linked = StagedProgram::link(product, &cancel).unwrap();
     let [make, read] = identities.map(|identity| linked.function_ref(&identity).unwrap());
-    let target = ClosureTarget::Exact(linked.image.body_index(make).unwrap());
+    let target = linked.image.body_index(make).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.adopt().unwrap();
     let bytes = vm.heap.live_bytes();
     vm.with_execution([0, 0], &cancel, |execution| {
-        execution.with_temp_roots(|execution| {
-            let result_slot = execution.heap.scoped_reserve(1).unwrap();
-            let result = execution
-                .reenter_scoped(target, EntryArguments::Ingress(&[]), Some(result_slot))
-                .unwrap();
-            assert!(matches!(result, ScopedReturn::Ref));
-            assert_idle(execution.scratch);
-            let array = execution.heap.scoped_slot(result_slot);
-            assert!(!array.is_null());
-            // SAFETY: the temporary result is the only root of the fresh array;
-            // the weak witness has not been through a sweep since it was read.
-            unsafe {
-                execution.heap.collect_with_weak(&[], |marked| {
-                    assert!(marked.is_marked(array));
-                })
-            }
-            .unwrap();
-            let result = execution
-                .reenter_scoped(
-                    ClosureTarget::Named(read),
-                    EntryArguments::Selected {
-                        refs: &[array],
-                        scalars: &[1],
-                    },
-                    None,
-                )
-                .unwrap();
-            assert!(matches!(result, ScopedReturn::Scalar(8)));
-            assert_eq!(execution.heap.scoped_slot(result_slot), array);
-        });
+        let Value::Ref(result) = execution.reenter_exact(target, &[]).unwrap() else {
+            panic!("expected an array");
+        };
+        assert_idle(execution.scratch);
+        let array = execution.heap.root_slot(result.root()).unwrap();
+        assert!(!array.is_null());
+        // SAFETY: the result is the only root of the fresh array;
+        // the weak witness has not been through a sweep since it was read.
+        unsafe {
+            execution.heap.collect_with_weak(&[], |marked| {
+                assert!(marked.is_marked(array));
+            })
+        }
+        .unwrap();
+        let args = [Argument::Ref(&result), Argument::Scalar(1)];
+        assert!(matches!(
+            execution.reenter_named(read, &args),
+            Ok(Value::Scalar(8))
+        ));
+        assert_eq!(execution.heap.root_slot(result.root()).unwrap(), array);
         assert_idle(execution.scratch);
     });
-    // SAFETY: no VM frames or scoped handles remain.
+    // SAFETY: no VM frames or callback roots remain.
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert_eq!(vm.heap.live_bytes(), bytes);
 }
 
 #[test]
-fn scoped_callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
+fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     let cancel = CancellationToken::default();
     let product = compile(ARRAYS);
     let make = function(&product, "make_numbers").1;
     let linked = StagedProgram::link(product, &cancel).unwrap();
-    let target = ClosureTarget::Named(linked.function_ref(&make).unwrap());
+    let target = linked.function_ref(&make).unwrap();
     let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
     vm.adopt().unwrap();
     let panic_at_return = Cell::new(true);
@@ -504,30 +483,34 @@ fn scoped_callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     };
     let base = execution.heap.scoped_base();
     execution.with_temp_roots(|execution| {
-        let result_slot = execution.heap.scoped_reserve(1).unwrap();
-        let args = EntryArguments::Ingress(&[]);
+        execution.heap.scoped_reserve(1).unwrap();
+        let args = &[];
         let unwound = catch_unwind(AssertUnwindSafe(|| {
             execution.with_temp_roots(|execution| {
                 execution.heap.scoped_reserve(1).unwrap();
-                execution.reenter_scoped(target, args, Some(result_slot))
+                execution.reenter_named(target, args)
             })
         }));
         assert!(unwound.is_err());
         assert_idle(execution.scratch);
         assert_eq!(execution.scratch.reentry_depth, 0);
         assert_eq!(execution.heap.scoped_base(), base + 1);
-        assert!(execution.heap.scoped_slot(result_slot).is_null());
 
         panic_at_return.set(false);
-        let result = execution.reenter_scoped(target, args, Some(result_slot));
-        assert!(matches!(result, Ok(ScopedReturn::Ref)));
+        let Value::Ref(result) = execution.reenter_named(target, args).unwrap() else {
+            panic!("expected an array");
+        };
         assert!(cancel.check().is_err());
         assert_idle(execution.scratch);
         assert_eq!(execution.scratch.reentry_depth, 0);
-        let slot = execution.heap.scoped_slot(result_slot);
+        let slot = execution.heap.root_slot(result.root()).unwrap();
         assert!(!slot.is_null());
-        // SAFETY: the outer scoped result owns the successfully returned array.
-        assert_eq!(unsafe { execution.heap.scalars(slot) }.unwrap(), &[3, 8]);
+        // SAFETY: the callback result roots the successfully returned array.
+        unsafe {
+            assert_eq!(execution.heap.array_len(slot), Ok(2));
+            assert_eq!(execution.heap.array_scalar(slot, 0), Ok(3));
+            assert_eq!(execution.heap.array_scalar(slot, 1), Ok(8));
+        }
     });
     assert_eq!(execution.heap.scoped_base(), base);
 }

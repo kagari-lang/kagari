@@ -1,130 +1,64 @@
-//! Serde codecs over the declared Kagari DOM. No VM callback implements a DOM accessor.
+//! Closed Serde leaves. Only managed text and scalars cross the boundary;
+//! Script owns the DOM, its collection identities and the active write path.
 mod parse;
 mod write;
 
 use kagari_runtime::{
-    compact::{
-        GenericAdapter, GenericCtx, GenericOutput, GenericParam, GenericResult, GenericValue,
-        GenericVariant, Managed, NativeEnum, NativeFault, NativeNominalSchema, NativeStruct,
-    },
-    native::bundled::{Binding, NativeModule, hash_requirement, partial_eq_requirements},
+    compact::{Dto, ManagedOutput, NativeCtx, NativeFault, NativeFn, NativeRef, typed},
+    native::bundled::NativeModule,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::portable::JsonLimits;
 
-macro_rules! schema {
-    ($name:ident, $package:literal, $module:literal, $item:literal) => {
-        struct $name;
-
-        impl NativeNominalSchema for $name {
-            const PACKAGE: &'static str = $package;
-            const MODULE: &'static [&'static str] = &[$module];
-            const NAME: &'static str = $item;
-        }
-    };
-}
-
-schema!(Dom, "kagari-std", "json", "JsonValue");
-schema!(ErrorKind, "kagari-std", "json", "JsonErrorKind");
-schema!(Error, "kagari-std", "json", "JsonError");
-schema!(Location, "kagari-std", "json", "JsonLocation");
-schema!(Outcome, "kagari-core", "result", "Result");
-schema!(Optional, "kagari-core", "option", "Option");
-
-type LocationArgs = (Managed<NativeStruct<Location>>,);
-type ErrorValue = Managed<NativeStruct<Error>>;
-type ParseArgs = (Managed<NativeEnum<Dom>>, ErrorValue);
-type WriteArgs = (&'static str, ErrorValue);
-
-const STRING: GenericParam = GenericParam::Builtin(BuiltinType::String);
-const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
-const VALUE: GenericParam = GenericParam::exact::<NativeEnum<Dom>>();
-const PARSED: GenericResult =
-    GenericResult::Value(GenericParam::exact::<NativeEnum<Outcome, ParseArgs>>());
-const WRITTEN: GenericResult =
-    GenericResult::Value(GenericParam::exact::<NativeEnum<Outcome, WriteArgs>>());
-
-const ERROR: GenericParam = GenericParam::exact::<NativeStruct<Error>>();
-const KIND: GenericParam = GenericParam::exact::<NativeEnum<ErrorKind>>();
-const SITE: GenericParam = GenericParam::exact::<NativeEnum<Optional, LocationArgs>>();
-const LOCATION: GenericParam = GenericParam::exact::<NativeStruct<Location>>();
-
-// The writer receives JsonValue directly. Parsing reaches it through Result.
-const PARSE_LAYOUTS: &[GenericParam] = &[VALUE, ERROR, KIND, SITE, LOCATION];
-
 pub(crate) fn register(m: &mut NativeModule, limits: JsonLimits) {
-    let input = limits.max_input_bytes.unwrap_or(u64::MAX);
-    let output = limits.max_output_bytes.unwrap_or(u64::MAX);
-    let parsers = [
-        (
-            "parse",
-            GenericAdapter::configured(&[STRING], PARSED, move |cx| parse::parse(cx, input, false)),
-        ),
-        (
-            "parse_with_limits",
-            GenericAdapter::configured(&[STRING, U64, U64], PARSED, move |cx| {
-                parse::parse(cx, input, true)
-            }),
-        ),
-    ];
-    for (name, adapter) in parsers {
-        let adapter = adapter.with_nominals(PARSE_LAYOUTS);
-        // Map insertion uses the same ordered protocol witnesses as HashMap.
-        m.bind(
-            Binding::function(name, adapter).with_requirements(|_, catalog| {
-                let key = Ty::builtin(BuiltinType::String);
-                let mut requirements = vec![hash_requirement(catalog, key.clone())?];
-                requirements.extend(partial_eq_requirements(catalog, vec![key])?);
-                Ok(requirements)
-            }),
-        );
-    }
-    for (name, adapter) in [
-        (
-            "stringify",
-            GenericAdapter::configured(&[VALUE], WRITTEN, move |cx| {
-                write::stringify(cx, output, false)
-            }),
-        ),
-        (
-            "stringify_pretty",
-            GenericAdapter::configured(&[VALUE, U64], WRITTEN, move |cx| {
-                write::stringify(cx, output, true)
-            }),
-        ),
-    ] {
-        m.function(name, adapter.with_nominals(&PARSE_LAYOUTS[1..]));
-    }
+    m.function("input_limit", move || {
+        limits.max_input_bytes.unwrap_or(u64::MAX)
+    });
+    m.function("output_limit", move || {
+        limits.max_output_bytes.unwrap_or(u64::MAX)
+    });
+    m.function("parse_tape", typed::<parse::Parse>());
+    m.function("read_header", typed::<ReadHeader>());
+    m.function("format_tape", typed::<write::Format>());
 }
 
-fn finish<'a>(
-    cx: &mut GenericCtx<'a, '_>,
-    variant: GenericVariant<'a>,
-    payload: GenericValue<'a>,
-) -> Result<GenericOutput<'a>, NativeFault> {
-    cx.construct_enum(&variant, [&payload])
-        .map(GenericOutput::Value)
-}
+// Private preorder tape shared with std/json.kgr. n/t/f and D (depth failure)
+// stand alone. Other tags carry a decimal u64 followed by ':': scalar bits,
+// container arity, raw UTF-8 byte length, or one of three syntax coordinates.
+// A String carrier keeps the entire transfer rooted and charged to the actor;
+// no handle table, Rust tree or loan survives a call.
+const INVALID: NativeFault = NativeFault::Failed("invalid JSON transfer tape");
 
-fn error<'a>(
-    cx: &mut GenericCtx<'a, '_>,
-    kind: &str,
-    location: Option<[u64; 3]>,
-) -> Result<GenericValue<'a>, NativeFault> {
-    let kind = cx.construct_enum(&cx.enum_variant::<ErrorKind, ()>(kind)?, [])?;
-    let location = if let Some([offset, line, column]) = location {
-        let value = cx.construct_struct::<Location, (), 3>([
-            ("byte_offset", &cx.scalar(offset)?),
-            ("line", &cx.scalar(line)?),
-            ("column", &cx.scalar(column)?),
-        ])?;
-        cx.construct_enum(
-            &cx.enum_variant::<Optional, LocationArgs>("Some")?,
-            [&value],
-        )?
-    } else {
-        cx.construct_enum(&cx.enum_variant::<Optional, LocationArgs>("None")?, [])?
+fn header(input: &mut &str) -> Result<(char, u64), NativeFault> {
+    let tag = input.as_bytes().first().copied().ok_or(INVALID)?;
+    *input = input.get(1..).ok_or(INVALID)?;
+    let word = match tag {
+        b'n' | b't' | b'f' | b'D' => 0,
+        b'i' | b'u' | b'd' | b'a' | b'o' | b's' | b'!' => {
+            let (digits, rest) = input.split_once(':').ok_or(INVALID)?;
+            *input = rest;
+            digits.parse().map_err(|_| INVALID)?
+        }
+        _ => return Err(INVALID),
     };
-    cx.construct_struct::<Error, (), 2>([("kind", &kind), ("location", &location)])
+    Ok((char::from(tag), word))
+}
+
+struct ReadHeader;
+
+impl NativeFn for ReadHeader {
+    type Args = (&'static str, u64);
+    type Output = ManagedOutput<Dto<(char, u64, u64)>>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (tape, offset): (NativeRef<'call, str>, u64),
+    ) -> Result<Self::Output, NativeFault> {
+        let tape = cx.string(&tape)?;
+        let offset = usize::try_from(offset).map_err(|_| INVALID)?;
+        let mut rest = tape.get(offset..).ok_or(INVALID)?;
+        let (tag, word) = header(&mut rest)?;
+        let next = (tape.len() - rest.len()) as u64;
+        cx.encode_dto((tag, word, next))
+    }
 }

@@ -60,5 +60,8 @@ fn assert_watched(vm: &mut Vm, task: &TaskHandle, expected: u64) {
         .clone();
     let slot = vm.heap.root_slot(&root).unwrap();
     // SAFETY: the independent watch root is live and the fixture binds arrays of i32.
-    assert_eq!(unsafe { vm.heap.scalars(slot) }, Ok(&[expected][..]));
+    unsafe {
+        assert_eq!(vm.heap.array_len(slot), Ok(1));
+        assert_eq!(vm.heap.array_scalar(slot, 0), Ok(expected));
+    }
 }

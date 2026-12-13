@@ -1078,11 +1078,52 @@ rechecks current storage APIs on activation. Git history owns the completed OM l
 
 ## Library-owned native collections
 
-NC01–NC05 implemented the [public Native lane boundary](architecture/runtime.md#open-generic-native-storage),
-Core array and bounded integer range iteration, and the
-[concrete Std collections and cursors](spec/collection-access.md). Std binds
-methods directly and uses ordinary interfaces and Script helpers rather than a
-privileged Runtime adapter. At `5a492b0c7`, consumers were reconnected to the
+### Script collections and concrete Native bindings
+
+**SC00–SC06 implemented and locally exercised.** [Std](spec/collection-access.md)
+implements `Vec`, `VecDeque`,
+`HashMap`, `HashSet` and their cursors in Script over [Alloc buffers and guards](architecture/runtime.md#arrays-buffers-and-guards).
+Script also owns JSON DOM traversal, random state and sampling, reductions,
+String cursors and `StringBuilder`. [Ordinary Native declarations](native-registration.md#closed-declarations-and-typed-calls)
+must be closed at definition, not just at the call site. There is no open
+storage registration or per-application override. The [language-owned contracts](spec/standard-declarations.md#language-owned-contracts)
+are not provider extension points. Rebuild pre-migration images, caches and
+clients; switching existing live Native objects to Script layouts is not a
+compatible reload. Use closed Rust leaves or ordinary Script generics instead
+of generic provider registration.
+
+The [collection modules](architecture/runtime.md#library-owned-collections)
+keep public imports under `std::collections`. Private sequence and hash modules
+now own the concrete definitions. Rebuild images and dependent artifacts after
+the split: a re-export preserves source spelling, not the old type identity.
+Local checks covered public imports, canonical method and interface targets,
+image regeneration and a source-free Std consumer.
+
+Local coverage sampled open declaration rejection and closed installation,
+source-free Core, independent Std and JIT consumers, the [external History](../crates/kagari-runtime/tests/compact_facade/history.rs)
+collection, packed storage, Host retention, growth under quota, collision and
+reload behavior, callback cleanup, parked cursors, JSON, String and RNG. The
+collection and JSON selections ran with cancellation off and on. Focused Miri
+used isolated storage tests; no integrated full Miri run. Full workspace tests,
+AOT deployment and exhaustive feature/platform coverage remain CI-only.
+
+**Open performance work, not a migration gate.** The [paired SC06 measurements](performance-baseline.md#sc06-script-collections-windows-x64)
+show slower execution and larger images. Keep the Script ownership boundary;
+no JIT improvement is assumed. Prioritize these independent controls:
+
+1. Isolate JSON traversal, cycle checks, tape assembly and Rust re-decoding.
+   Compare the same nested input and byte oracle, including failure limits.
+2. Separate Script frame overhead from Buffer dispatch with fixed arrays,
+   direct Buffer access, reserved Vec and Map hits. Preserve callback, reload
+   and failure boundaries; no Std-only fast path.
+3. Measure replacement without fresh rows while preserving admission for every
+   new managed value. Compare overwrite allocation, reuse and post-GC retention.
+   Quantify scanning sparse capacity before considering storage metadata.
+4. Attribute image growth to retained code, specialization and metadata before
+   changing preparation. Compare stripped bytes and verify/link independently.
+
+**Historical NC01–NC05 baseline.** The earlier implementation used Native
+lanes and Std providers for the four collections. At `5a492b0c7`, consumers were reconnected to the
 restored APIs, the external provider exercised real node splits without private
 Runtime access, and the [original `arrays` and `maps` Lua comparison](performance-baseline.md#frozen-original-collection-baseline-windows-2026-12-10)
 was restored without replacing its workloads. The
@@ -1092,15 +1133,16 @@ rerun of v1 counters.
 
 ### Native collections final acceptance
 
-**NC06: locally complete on top of `5a492b0c7`.** The
-[parked `Vec<String>` cursor](../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs)
+**Historical NC06 evidence on top of `5a492b0c7`, not SC acceptance.**
+The following references describe the Native implementation at NC06. The
+[parked `Vec<String>` cursor](https://github.com/kagari-lang/kagari/blob/5f3bd970d0bb4e11cc4f266fbaa02cfc3b5fb1f4/crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs)
 keeps its collection and element across quota-forced GC: alias replacement is
 visible on resume, while structural mutation makes the first resumed read trap.
-The [retained zipper](../crates/kagari-stdlib/src/tests/execution/library_collections/library_mapping.rs)
+The [retained zipper](https://github.com/kagari-lang/kagari/blob/5f3bd970d0bb4e11cc4f266fbaa02cfc3b5fb1f4/crates/kagari-stdlib/src/tests/execution/library_collections/library_mapping.rs)
 keeps old closure bodies and their captured `Vec` across publication and GC,
 but its ordinary inner calls use the new implementation. The hash reload case
 still selects current key callbacks without rebuilding existing entries. The
-[Std Host fixture](../crates/kagari-stdlib/src/tests/execution/library_collections/host_containment.rs)
+[Std Host fixture](https://github.com/kagari-lang/kagari/blob/5f3bd970d0bb4e11cc4f266fbaa02cfc3b5fb1f4/crates/kagari-stdlib/src/tests/execution/library_collections/host_containment.rs)
 reaches source-free linking and rejects a nested tuple Host lane with
 `UnsupportedLaneType`; a separate Runtime test rejects a scoped capability
 hidden behind an otherwise admitted reference at dynamic ingress.
@@ -1128,13 +1170,10 @@ IndexMap/IndexSet/BTreeMap/BTreeSet products; the external fixed-key B-tree is
 not one of them. Transparent collection serialization and Serde sequence/map
 codecs are not part of the [Host/Serde delivery](#host-api-and-update-execution).
 
-Primitive callback shortcuts and layout changes are not activated. Any future
-shortcut must prove the exact selected executable recipe, not just a
-`ProtocolAdapter` origin, preserve current-call, cancellation and user-key
-behavior, and show stable paired gains on the frozen workloads. Attribute
-callback reentry, result materialization and lane traffic before changing hash
-layout. Provider builder, paired-borrow and specialized key API conveniences
-need concrete provider use cases before widening the public boundary.
+Any future shortcut must preserve [key semantics](spec/value-semantics.md#hash-containers-and-user-obligations),
+current-call selection, cancellation and completed effects. Attribute costs on
+current Script workloads before changing storage or dispatch. Earlier Native
+lane measurements cannot establish a bottleneck in the new implementation.
 
 ## Test execution cost
 
@@ -1545,7 +1584,7 @@ locally; full workspace tests and exhaustive matrices remain CI-only.
    `pkg::api::child::Token`) to coexist with a same-named Value declaration
    (`pub fn child()` in `pkg::api`).
 3. **Editor module bindings refresh on edits.**
-   [`LocalGraph`](../crates/kagari-analyzer/src/workspace/disk_project/local.rs) and
+   [`LocalGraph`](../crates/kagari-analyzer/src/workspace/local.rs) and
    [editor operations](../crates/kagari-analyzer/src/workspace.rs) now re-discover
    only the package trees owning the edited file using effective overlay/disk text,
    without a whole-workspace rescan or replacing open overlays. Adding unsaved
@@ -1587,7 +1626,7 @@ lowering.
 
 Local sampling passed CLI Task storage/cancellation, Web source and artifact routes,
 independent export/LSP processes, source-free Host interface and installed-trait
-contracts, authored Native defaults and overrides, and reload/GC boundaries. The
+contracts, then-supported Native defaults and overrides, and reload/GC boundaries. The
 migrated `native_schema` target passes all 16 cases. The broader
 `cargo test -p kagari-stdlib --lib --no-fail-fast -- native_boundary runtime_boundary`
 reports 184 passes and 12 failures; all 12 named failures also fail on exact
@@ -1647,7 +1686,7 @@ The workspace fixture lock has been regenerated; older unpublished locks and mat
 compile products should be rebuilt. This does not change the executable ABI or add a
 version solver. Local checks sampled package acquisition/locking, CLI/SDK use, exact
 editor selection and independent export/LSP processes. The
-[authored SDK regression](../crates/kagari/src/engine/tests/package_inputs.rs)
+[authored SDK regression](https://github.com/kagari-lang/kagari/blob/32a08c72911ca573247fe291416d17f761997a88/crates/kagari/src/engine/tests/package_inputs.rs)
 explicitly selects its importer and checks both detached replay and independent
 Runtime rejection of a mismatched trait.
 The package batch rejection still failed on `32a08c729` with MIR
@@ -1687,17 +1726,15 @@ missing implementation, and rejection of an overlap unused by the client's call.
 and records carry their origins. The graph solves imports from the source and package
 projection. Native signatures have one static kind without installed entries. Ordinary
 Script bodies replace dedicated default recipes; compiler ABI/templates derive from checked
-facts and admitted provider evidence. Runtime independently matches demanded implementations
-and authenticates installed Script expression contracts, including inherited defaults, against
-actual executable behavior. Portable origins and instruction certificates alone establish
-consistency, not independent library semantics. Runtime retains real bindings; no
-Runtime-to-HIR edge or Runtime trait solver was introduced.
+facts and admitted provider evidence. Runtime matches demanded closed Native
+imports independently. Portable origins and instruction certificates establish
+materialization consistency, not independent authentication of Script behavior.
+Runtime neither reconstructs defaults nor depends on HIR or a trait solver.
 
 [Private core Native bindings](native-registration.md#private-core-native-bindings)
-now link authored Range and Result declarations without a second module owner.
-The HIR name fallback and old script helpers are gone. A
-[script reflection API](spec/reflection.md#optional-script-reflection), moving
-String methods, and measuring Native call fast paths remain separate follow-ups.
+include range endpoint helpers. Core `Result` and its propagation rules are
+covered by [builtins](spec/builtins.md#propagation-protocols). A
+[script reflection API](spec/reflection.md#optional-script-reflection) remains separate.
 
 The linkage migration was checked locally with selected HIR/analyzer resolution,
 source reuse and diagnostics, compiler/codec verification, typed and Host access,
@@ -1837,7 +1874,7 @@ Current contracts live in [host interop](spec/host-interop.md),
 The [Opaque SDK example](../crates/kagari/examples/scoped_host.rs) registers shared
 and mutable Opaque methods and demonstrates checked read/edit loans and alias identity. [DTO/Opaque](../crates/kagari/examples/value_interop.rs),
 [optional Serde](../crates/kagari/examples/serde_interop.rs) and
-[cold source-free registration](../crates/kagari-runtime/examples/offline_host.rs)
+[closed typed Native registration](../crates/kagari/examples/typed_native.rs)
 provide the other runnable boundary cases. No implicit Rust trait exposure or GC
 object reinterpretation supplies host references.
 
@@ -2012,8 +2049,8 @@ provenance. Recipe-owned generated bodies are distinguished from ordinary callee
 source-free verification still independently reconciles inventory, provenance and
 executable facts. Frozen declarations/signatures/types/layouts/trait relationships,
 retained executable demands and all host-boundary safety checks remain mandatory.
-Host ScriptMap/ScriptSet lookup must select current callback bodies like script
-lookup, preserving roots, no-borrow-across-callback rules, reentry and cancellation.
+Lookup through a host-called Script wrapper follows the same current-call,
+rooting, reentry and cancellation rules as any other Script lookup.
 The former default-foundation freeze is removed; the default-Engine body/source
 update regression passes, including previously retained live handles.
 
@@ -2133,6 +2170,11 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 ### Runtime execution model review
 
+**Pre-SC evidence.** The following pilot, Native migration and benchmark
+results describe the former provider implementation. They are historical
+controls, not the current SDK or measurements of Script collections. See the
+[provider guide](native-registration.md) for current registration.
+
 The [post-IP19 Native and Std review](runtime-architecture-review.md#8-native-runtime-and-std-after-ip19)
 records the pre-pilot failures and collection costs. The
 [Native provider pilot](stdlib-expansion-plan.md#native-provider-pilot)
@@ -2142,8 +2184,7 @@ resolves the direct Native member enum layout failure. The
 identified an open generic binder mismatch. The
 [Native migration](stdlib-expansion-plan.md#native-api-and-storage-follow-up)
 covers registration, linked calls, bound collection storage and shared
-Core and Std inventories. Use the [provider guide](native-registration.md)
-for the current SDK and the [performance controls](stdlib-expansion-plan.md#final-native-measurements)
+Core and Std inventories. Use the [performance controls](stdlib-expansion-plan.md#final-native-measurements)
 when evaluating further execution changes. The
 [collection execution review](runtime-architecture-review.md#10-collection-execution-costs-after-the-native-migration)
 traces array lowering, Vec entry cost and nested hash protocols.
@@ -2153,17 +2194,27 @@ scalar callbacks. The [Native provider results](stdlib-expansion-plan.md#native-
 cover the shared safe borrow for Std and external providers, consolidated
 dispatch, collision scopes and the experiment with trusted field access.
 The [machine-code comparison](stdlib-expansion-plan.md#native-field-reads-in-release-machine-code)
-supports borrowing the checked field view for Vec get and JSON serialization.
+compared field access for the former Native Vec and JSON paths.
 The [Map implementation](stdlib-expansion-plan.md#p0-and-p1-implementation)
 uses exact protocol proofs before argument staging and a short checked
 read for eligible searches. The [remaining cost profile](stdlib-expansion-plan.md#where-the-remaining-map-time-goes)
 prioritizes repeated query preparation across reads and writes, then
-growth and row insertion separately from overwrite. Investigate
-the length-loop regression separately from predicate search, with Vec
-and array reads as dispatch controls.
+growth and row insertion separately from overwrite. The
+[Native controls](stdlib-expansion-plan.md#generic-native-argument-and-result-preparation)
+isolate generic call preparation. The
+[collection experiments](stdlib-expansion-plan.md#eight-collection-prototypes-and-the-lua-target)
+separate storage, argument moves, result handling and loop execution.
+The [managed aHash experiment](stdlib-expansion-plan.md#ahash-in-the-managed-runtime)
+found a smaller gain in full scripts than in compiled storage controls.
+Keep the tagged inputs and verify seed lifetime and platform support
+before changing the default.
+The [Script prototypes](stdlib-expansion-plan.md#script-collections-on-existing-arrays)
+provide interpreter controls for the [collection migration](#script-collections-and-concrete-native-bindings).
+It supersedes the [Native-first proposal](stdlib-expansion-plan.md#collection-storage-and-execution-boundaries);
+direct provider operands and compiled loops are not migration prerequisites.
 
 The [numeric execution review](interpreter-performance-plan.md#numeric-execution-review)
-takes priority over further Map and Vec work. Matched loops, sampled
+is independent of the collection migration. Matched loops, sampled
 execution and a checked interpreter experiment isolate the cost of
 general numeric evaluation even with identical instruction counts.
 The [production evaluation](interpreter-performance-plan.md#typed-numeric-execution)
@@ -2208,6 +2259,11 @@ The same work owns native return-PC publication and a minimal AOT mode bit.
 Core/Std products were regenerated without a version bump or compatibility bridge.
 The plan records passing focused local validation and paired interpreter timing.
 Exhaustive CI coverage and native timing remain separate.
+
+**Policy follow-up, implementation pending:** [IP15 finite Native operations](interpreter-performance-plan.md#ip15-finite-native-operations)
+removes cancellation-only chunking as the affected owners migrate. Keep runaway
+loop and recursion coverage, not a maximum interruption latency. The collection
+migration uses the same bulk operations in both feature modes.
 
 **Active user-authorized change (2026-12-11):**
 [IP14 await-only driving](interpreter-performance-plan.md#ip14--await-only-driving-in-progress)
@@ -2643,7 +2699,7 @@ The completed plan and resolved findings are retained in Git history.
 
 BI01–BI04 implement [conditional blanket trait impls](spec/traits.md#blanket-trait-implementations)
 and [library conversion forwarding](spec/builtins.md#conversion-protocols). Focused local checks cover
-unused header conflicts, generic caller evidence, installed Script authentication, reload, and
+unused header conflicts, generic caller evidence, the former installed Script check, reload, and
 once-only forwarding with the declared error in a frontend-free artifact consumer. Full workspace
 and exhaustive feature/backend checks remain CI-only.
 
@@ -2686,8 +2742,8 @@ execution, not fallback. Full workspace tests and the complete feature/backend/
 platform matrix remain unrun locally and CI-owned.
 
 Method authoring is implemented through
-[module-owned registration](native-registration.md#generic-contracts-defaults-and-selected-calls).
-SA23 scalar cleanup, native collection storage and
+[module-owned registration](native-registration.md#closed-declarations-and-typed-calls).
+SA23 scalar cleanup, Script collection performance and
 broader native-backend work remain separate. No performance improvement or
 completion of those tracks is implied.
 
@@ -2854,8 +2910,8 @@ Important ordering constraints and limits:
   Checked host initializers preserve their access contract; any future direct
   host/view destructuring requires an explicit scope decision and checked field
   projections rather than resolving/extracting patterns again in a backend.
-- [Library-owned Native collections](#library-owned-native-collections) use
-  ordinary interfaces and the installed Native lane API. They do not depend on
+- [Script collections](#script-collections-and-concrete-native-bindings) use
+  ordinary interfaces and typed Alloc buffers. They do not depend on
   persistent borrowed returns, host facade expansion or call-cost work.
 - SA21's retained [Host interop contract](spec/host-interop.md) owns Opaque receiver
   loans, checked Host roots/paths and explicit host method/trait registration. The
@@ -3025,8 +3081,8 @@ identities remain stable throughout compilation's fixed-point lowering rounds.
 Retained-demand lookup indexes exact native applications once per immutable
 candidate traversal, preserving every importing witness environment and charging
 the existing budget. It does not increase limits or persist query results between
-publications. Concrete native default applications do not supply nonexistent
-shared binder arguments. Scoped native receiver slots admit checked borrowed
+publications. The former Native default path is superseded by Script defaults and
+explicit closed Native impl members. Scoped native receiver slots admit checked borrowed
 views; native entry still owns loan validation. Admitted host interface methods
 root the original wrapper. Nested ordinary calls follow the existing same-
 installation current-code rule. Native products retain their code ownership but
@@ -3116,9 +3172,17 @@ The [managed-slot implementation](architecture/runtime.md#values-and-roots) is a
 bounded step, not the general EL cutover. It does not implement reference niches,
 wide payload packing or a scalar-bank call ABI.
 
-The [enum layout design](enum-layout-design.md) owns a common layout mechanism for
-Option, Result and eligible small standard/user enums, including required
-compositional niche encoding. The user deferred this work on 2026-11-08 to review
+**Stage 3 candidate (not scheduled).** First evaluate the narrower
+[compiler-owned scalar enum ABI](enum-layout-design.md#stage-3-candidate-compiler-owned-scalar-enum-abi)
+against [today's managed-slot baseline](runtime-architecture-review.md#12-scalar-enum-transport-after-managed-slot-inlining).
+Use verified concrete layouts to select existing scalar windows and returns.
+Retire managed immediates only after storage, Native, GC, reload and both
+execution backends agree. This experiment does not require 24-byte records or
+compositional niches and does not activate EL01–EL04.
+
+The broader [deferred EL proposal](enum-layout-design.md) covers a common layout
+mechanism for Option, Result and eligible small standard/user enums, including
+required compositional niche encoding. The user deferred this work on 2026-11-08 to review
 Runtime execution and ownership first. EL00 baseline/models are locally complete
 and retained; EL01-EL04 remain unstarted and inactive. Preserve nominal types,
 syntax, nested states and trait/propagation behavior. An `Err` carries only its
@@ -3199,8 +3263,10 @@ measurements refer to the previous standalone collector and keep that scope.
 The current collector's allocation, pressure and page reuse measurements use
 its own workload and denominators.
 
-[Open-generic Native lanes](architecture/runtime.md#open-generic-native-storage)
-are the safe path for collections. An arbitrary Rust payload holding traced
+[Typed GC buffers](architecture/runtime.md#arrays-buffers-and-guards) back
+[Script collections](spec/collection-access.md). Their elements use the array
+tracer, not an application-defined Native layout.
+An arbitrary Rust payload holding traced
 edges remains deferred as a separate unsafe-provider contract, not an extension
 of `NativeData`. Its authoring review needs explicit tracing, source protection,
 accounting and unwind evidence. Remaining collector characterization includes
@@ -3220,8 +3286,8 @@ families. Independently verified MIR retains their checked distinctions where
 implemented. Explicit closures, closed typed dynamic applications and exact
 associated outputs have active Compact execution tests. Support for more generated
 roles or dynamic applications requires producer, full verifier, retained-demand,
-attachment and execution evidence together. Concrete collection restoration remains
-in its own plan.
+attachment and execution evidence together. [Script collection performance](#script-collections-and-concrete-native-bindings)
+remains separate.
 
 The shared `kagari-exec` crate retains production validators at distinct declaration,
 ABI, named identity, proof, and publication boundaries. Future simplification

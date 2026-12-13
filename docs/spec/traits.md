@@ -10,7 +10,8 @@ in the `ops`, `cmp`, `hash`, `fmt`, `iter` and `convert` modules. They are check
 as ordinary source traits, whether or not the host installs stdlib. Reserved
 `#[lang = "role"]` attributes identify declarations for syntax and implicit value
 rules; an application trait with the same name does not acquire that role.
-Native libraries register their declarations and Rust implementations together.
+Source checking and Rust provider installation are separate. Linking matches
+demanded Native declarations to independently authorized implementations.
 Source-free hosts consume these records directly; no separate declaration binary
 is required. User-program artifacts carry the checked executable records they need.
 Security rules are defined separately in [security.md](security.md).
@@ -96,7 +97,7 @@ provides neither Any nor downcasts, broader host-reference escape, nested-contai
 conversion or common-trait inference.
 
 A [blanket impl](#blanket-trait-implementations) can match a type parameter;
-this does not make a trait eligible for dynamic dispatch. Installed native
+this does not make a trait eligible for dynamic dispatch. Closed Native
 implementations may also define protocols on nominal interface values. Their
 signatures, type-owned protocol ownership and executable targets are checked by
 the same declaration/proof owners. The standard library's collection-interface
@@ -175,7 +176,7 @@ The annotation is mandatory. Supported types and initializers use the same v1
 const-safe rules as module constants: `()`, `bool`, `char`, and primitive numeric
 types, scalar operations and references to module constants. Character constants
 support equality/order comparisons but no arithmetic or implicit integer conversion;
-registered conversion/default calls do not become const-safe. Initializers are checked
+conversion or default calls do not become const-safe. Initializers are checked
 even when unused, using the existing evaluation budget and overflow traps.
 Generic-dependent values, String/object values, script calls and host calls are excluded.
 Required constants must be defined in the impl; an explicit definition overrides
@@ -604,7 +605,7 @@ trait TraitName<T1, T2> {
 }
 ```
 
-See the [trait grammar](syntax.md#traits) for required, Script and Native members.
+See the [trait grammar](syntax.md#traits) for required members and Script defaults.
 
 Trait members are limited to:
 
@@ -696,7 +697,7 @@ An applied trait can be used as a dynamic interface only if erasing the concrete
 receiver still leaves every member's complete call contract expressible and
 checkable by the caller. Apply trait arguments and associated bindings before
 checking the interface and all its parents. Eligibility is structural, with the
-same rules for standard, user and registered native traits.
+same rules for standard and user traits, including those with closed Native impls.
 
 One incompatible member or parent rejects the entire trait application as an
 interface. The declaration itself remains legal for concrete calls and generic
@@ -788,7 +789,8 @@ Trait methods and inherent methods may have generic parameters in the syntax.
 
 Generic trait methods remain callable on concrete types or through static
 bounds. Each call supplies its method type arguments, proves their constraints,
-and selects a concrete Script or Native application. A trait that declares or
+and selects a Script implementation. An ordinary Native method cannot
+introduce method or enclosing impl binders. A trait that declares or
 inherits such a member cannot be used as a dynamic interface value type, even if
 the member is never called. A trait's own type parameters are different: for
 example, `Forward<i32>` can be a dynamic interface if each method has a fixed
@@ -1010,7 +1012,7 @@ current body of the receiver's checked implementation through the explicit frame
 stack. Publication does not change the selected implementation identity or infer a
 new trait implementation for an old receiver.
 The construction entry accepts verified concrete implementation tables,
-including generic impl instances and explicitly registered native impls. Native
+including generic Script impl instances and explicit closed Native impls. Native
 impls use the same declaration and method-slot validation as script impls;
 they do not introduce a second implementation-proof catalog or host bridge.
 
@@ -1151,8 +1153,8 @@ binding an inherited output directly on a child type is not yet supported.
 
 An expected parent type converts a child interface to a parent view. Calls to
 inherited parent methods use that same view. Both views retain the same concrete
-payload and original execution family. Parent method tables, including generic
-instances and explicitly registered native impls, are compiled and verified before execution. There
+payload and original execution family. Parent method tables, including generic Script
+instances and explicit closed Native impls, are compiled and verified before execution. There
 is no runtime generic specialization. GC, rooted host retention, declared host access
 and old-version calls use the existing interface ownership contracts.
 
@@ -1164,8 +1166,10 @@ returns `42` through static calls, inherited projections and dynamic parent view
 Omitting a method with a default inherits the trait’s implementation. An explicit
 member with a matching substituted signature overrides it; a mismatch is an
 error, not a request to fall back to the default. Required methods remain mandatory.
-This applies to Script and Native defaults whether the trait or impl comes from
-source or Rust registration. There is no final-method syntax or provider veto.
+A default must be Script. An ordinary Native declaration must be closed at
+its definition; even a static trait default with no written `Self` has an
+implicit `Self` binder. A closed impl may supply an explicit Native method
+with the matching signature. There is no final-method syntax or provider veto.
 Every Script default body is checked in the trait’s own declaration context,
 even if no impl uses it.
 
@@ -1173,7 +1177,7 @@ even if no impl uses it.
 including explicit overrides and parent implementations. Static calls,
 concrete method calls and dynamic interface slots use the same selected body.
 Static calls specialize generic impls and method-local generic defaults at compile
-time. Dynamic calls use checked shared entries with type and constraint arguments.
+time. Dynamic calls use the checked slots of the applied interface table.
 Erased `Self` in results remains incompatible with interfaces.
 Ordinary associated outputs and lexical closures follow the usual type and
 ownership rules.
@@ -1185,11 +1189,10 @@ module does not change the default body. Debug locations and breakpoints retain
 the original source module and span. No runtime default-method search, name
 resolution or generic specialization is performed.
 
-A registered Script default can call a private Native helper; that is an ordinary
-checked body, including its argument order, not a recipe inferred from a name.
-At source-free load, a body claiming to inherit an installed default must still
-match its independent [installation contract](standard-declarations.md#checked-executable-contracts).
-An explicit override does not authenticate a substituted inherited body.
+A generic Script default may call a private closed Native helper. Its argument
+order follows the authored body. Source-free verification checks the materialized
+Script body and its origin; linking checks any demanded Native helper separately
+against the [installed contracts](standard-declarations.md#checked-executable-contracts).
 
 See [default-methods.kgr](../../examples/syntax/default-methods.kgr), which returns
 `42` through default and overridden static/dynamic calls.

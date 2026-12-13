@@ -211,7 +211,7 @@ fn unused_declarations_and_semantic_slots_cannot_hide_unknown_traits() {
 
 #[test]
 fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
-    let module = ModuleIdentity::single_file("contracts.kgr");
+    let module = ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap();
     let root = DefinitionId::root(module.clone()).unwrap();
     let id = root.child(DefinitionKind::NativeType, "Buffer", 0).unwrap();
     let record = TypeDef {
@@ -260,8 +260,16 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
     );
     instance.associated_types.clear();
     instance.declaration = root.child(DefinitionKind::NativeType, "Buffer", 1).unwrap();
+    let lookalike = Ty::native_object(instance);
     assert_eq!(
-        check.validate_type(&Ty::native_object(instance)),
+        check.validate_type(&lookalike),
+        Err(TypeTransformError::InvalidContract)
+    );
+    // A source header can establish membership, not authorize open storage.
+    assert_eq!(
+        check
+            .for_registration(&|_, _, _| true)
+            .validate_type(&lookalike),
         Err(TypeTransformError::InvalidContract)
     );
 }

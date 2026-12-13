@@ -1,10 +1,9 @@
 //! Checked resume-body IR before source async syntax is enabled.
 use crate::{source::program::lower_program_with_demands, tests::common};
-use kagari_base::identity::DefinitionKind;
 use kagari_exec::{
     abi::representation::ValueType,
     declarations::{TypeDefKind, native::NativeStorageLayout},
-    exec_types::{PublicItem, named::NamedContract},
+    exec_types::PublicItem,
     updates::UpdateEvidence,
 };
 use kagari_mir::{
@@ -13,11 +12,26 @@ use kagari_mir::{
     instruction::{Instruction, MirValue, OperationResult},
     program::{VerifiedMirProgram, records::MirProgram, updates, verify_program},
 };
-use kagari_types::ty::{Ty, TyKind};
+use kagari_sema::db::SemanticDb;
+use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_types::language::binding;
 
 fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
-    let checked =
-        common::bare_program("pub struct Future<T> {} fn wait(value: Future<i32>) -> i32 { 0 }");
+    let mut sources = SourceDatabase::default();
+    sources
+        .bind_module("future.kgr", binding::future_declaration().module().clone())
+        .unwrap();
+    let file = sources
+        .set(
+            "future.kgr",
+            "pub native struct Future<T>; fn wait(value: Future<i32>) -> i32 { 0 }".into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let snapshot = SemanticDb::default()
+        .snapshot(sources.snapshot(), &Default::default())
+        .unwrap();
+    let checked = snapshot.check_program(file, &Default::default()).unwrap();
     let program = lower_program_with_demands(
         &common::bare_compilation(&checked),
         &Default::default(),
@@ -32,43 +46,12 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
         .position(|module| module.identity == root)
         .unwrap();
     let module = &mut modules[index];
-    for item in &mut module.abi.public_items {
-        if let PublicItem::Type(ty) = item {
-            assert_eq!(ty.name, "Future");
-            ty.kind = TypeDefKind::NativeStorage(NativeStorageLayout::Future);
-            let owner = &mut ty.generic_params[0].owner;
-            let mut declaration = owner.authored().expect("authored Future binder").clone();
-            common::edit_definition(&mut declaration, |_, segments| {
-                segments.last_mut().unwrap().kind = DefinitionKind::NativeType
-            });
-            *owner = declaration.into();
-        }
-    }
-    module.structures.clear();
     let function = module
         .functions
         .iter_mut()
         .find(|function| function.name == "wait")
         .unwrap();
-    let TyKind::Struct(mut nominal) = function.semantic.params[&0].clone().into_kind() else {
-        panic!("Future parameter");
-    };
-    common::edit_definition(&mut nominal.declaration, |_, segments| {
-        segments.last_mut().unwrap().kind = DefinitionKind::NativeType
-    });
-    let future = Ty::native_object(nominal);
-    function.semantic.params.insert(0, future.clone());
-    function.semantic.locals.insert(0, future.clone());
-    let declaration = module
-        .abi
-        .named_declarations
-        .iter_mut()
-        .find(|declaration| declaration.declaration == function.instance.declaration)
-        .expect("wait's authored function contract");
-    let NamedContract::Function(declaration) = &mut declaration.contract else {
-        panic!("wait must retain a function contract");
-    };
-    declaration.signature.params[0].ty = future.clone();
+    let future = function.semantic.params[&0].clone();
     let value = MirValue {
         temp: TempId::new(function.temps.len()),
         ty: ValueType::HeapObject,
@@ -95,11 +78,6 @@ fn program() -> (Vec<MirModule>, usize, UpdateEvidence) {
     block.instruction_scopes.push(block.instruction_scopes[0]);
     for instruction in &block.instructions {
         function.effects = function.effects.union(instruction.effects());
-    }
-    for item in &mut module.abi.public_items {
-        if let PublicItem::Function(declaration) = item {
-            declaration.signature.params[0].ty = function.semantic.params[&0].clone();
-        }
     }
     (modules, index, program.update_evidence)
 }

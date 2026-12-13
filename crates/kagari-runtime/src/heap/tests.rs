@@ -27,9 +27,8 @@ use crate::{
 };
 
 use super::{
-    GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool, StringBuilder,
+    GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool,
     callables::{Callable, CallerSlot},
-    repeat::RepeatValue,
     strings::StringLiteralPool,
 };
 
@@ -131,123 +130,6 @@ fn page_string_reservation_survives_collection_and_rolls_back() {
     }
     assert_eq!(heap.live_bytes, 0);
     assert!(heap.check_allocation(16).is_ok());
-}
-
-#[test]
-fn repeated_ref_tail_collects_only_before_filling_and_aborts_without_publication() {
-    #[derive(Debug, PartialEq, Eq)]
-    enum Abort {
-        Cancelled,
-        Heap(GcError),
-    }
-
-    impl From<GcError> for Abort {
-        fn from(error: GcError) -> Self {
-            Self::Heap(error)
-        }
-    }
-
-    let mut heap = GcHeap::new();
-    let mut text = StringBuilder::new(2).unwrap();
-    text.push("κ");
-    let source = heap.finish_string(text).unwrap();
-    let baseline = heap.live_bytes;
-    let count = 1025;
-    let allocation_bytes = 8 + count * size_of::<GcSlot>();
-    heap.set_min_gc_threshold(baseline + allocation_bytes);
-    let mut polls = 0;
-    let mut checks = 0;
-    // SAFETY: the single allocation poll retains the source. Filling only
-    // checks cancellation; a cancelled builder never joins the object list.
-    let result = unsafe {
-        heap.repeat_array(
-            RepeatValue::Ref(source),
-            count as u32,
-            |heap, upcoming| {
-                polls += 1;
-                assert_eq!(heap.live_bytes, baseline);
-                assert_eq!(heap.individual.len(), 1);
-                assert_eq!(upcoming, allocation_bytes);
-                assert!(heap.collection_due_for(upcoming));
-                heap.collect(&[source])?;
-                Ok(())
-            },
-            || {
-                checks += 1;
-                if checks == 3 {
-                    Err(Abort::Cancelled)
-                } else {
-                    Ok(())
-                }
-            },
-        )
-    };
-    assert_eq!(result, Err(Abort::Cancelled));
-    assert_eq!(polls, 1);
-    assert_eq!(checks, 3);
-    assert_eq!(heap.live_bytes, baseline);
-    assert_eq!(heap.individual.len(), 1);
-
-    // SAFETY: the String still lives and the callback protects it while the
-    // retry fills. The completed array then becomes its only root path.
-    unsafe {
-        let array = heap
-            .repeat_array(
-                RepeatValue::Ref(source),
-                count as u32,
-                |heap, _| heap.collect(&[source]),
-                || Ok::<_, GcError>(()),
-            )
-            .unwrap();
-        heap.collect(&[array]).unwrap();
-        assert_eq!(heap.refs(array).unwrap(), vec![source; count]);
-        assert_eq!(heap.string(source).unwrap(), "κ");
-        heap.collect(&[]).unwrap();
-    }
-    assert_eq!(heap.live_bytes, 0);
-}
-
-#[test]
-fn repeat_uses_the_full_page_slot_for_each_carrier() {
-    let ref_limit = if size_of::<GcSlot>() == 4 { 126 } else { 63 };
-    for (value, limit) in [
-        (RepeatValue::Ref(GcSlot::NULL), ref_limit),
-        (RepeatValue::Scalar(42), 63),
-    ] {
-        let mut heap = GcHeap::new();
-        for (count, individual) in [(limit, false), (limit + 1, true)] {
-            let mut polls = 0;
-            // SAFETY: neither carrier contains a non-null reference.
-            let array = unsafe {
-                heap.repeat_array(
-                    value,
-                    count,
-                    |_, upcoming| {
-                        assert_eq!(upcoming != 0, individual);
-                        polls += 1;
-                        Ok::<_, GcError>(())
-                    },
-                    || Ok::<_, GcError>(()),
-                )
-            }
-            .unwrap();
-            assert_eq!(polls, 1);
-            assert_eq!(!heap.individual.is_empty(), individual);
-            // SAFETY: the fresh array is live and collected only after the reads.
-            unsafe {
-                match value {
-                    RepeatValue::Ref(slot) => {
-                        assert_eq!(heap.refs(array).unwrap(), vec![slot; count as usize])
-                    }
-                    RepeatValue::Scalar(bits) => {
-                        assert_eq!(heap.scalars(array).unwrap(), vec![bits; count as usize])
-                    }
-                }
-                heap.collect(&[]).unwrap();
-            }
-            assert_eq!(heap.live_bytes, 0);
-        }
-    }
 }
 
 #[test]

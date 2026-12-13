@@ -92,7 +92,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         checked_native_signature(file, &baseline, &cancel),
         Err(SourceInputError::InvalidModule(_))
     ));
-    let native_declarations = [&default, &overridden, &inherent, &produce, &read_hp]
+    let native_declarations = [&overridden, &inherent, &produce, &read_hp]
         .into_iter()
         .map(|id| {
             let function = checked_native_signature(file, id, &cancel).unwrap();
@@ -107,12 +107,8 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
                 callable_requirements: vec![],
                 concrete_result: None,
             };
-            if id == &default {
-                native
-                    .callable_requirements
-                    .push(requirement(override_type.clone(), baseline.clone()));
-            } else if id == &produce {
-                let parameter = native.function.signature.generic_params[0].as_type();
+            if id == &produce {
+                let parameter = override_type.clone();
                 native.concrete_result = Some(parameter.clone());
                 native.callable_requirements = [&default, &baseline, &default]
                     .map(|member| requirement(parameter.clone(), member.clone()))
@@ -154,12 +150,12 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         host_fields: vec![field.clone()],
     };
     let mut wrong_signature = records.clone();
-    wrong_signature.native_declarations[2]
+    wrong_signature.native_declarations[1]
         .function
         .signature
         .return_type = bool_ty.clone();
     let mut wrong_binding = records.clone();
-    wrong_binding.native_declarations[2].function.implementation =
+    wrong_binding.native_declarations[1].function.implementation =
         CallableImplementation::Native(overridden.clone());
     let mut required_method = records.clone();
     let native = &mut required_method.native_declarations[0];
@@ -167,15 +163,15 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
     native.function.signature.name = "baseline".into();
     native.function.implementation = CallableImplementation::Native(baseline.clone());
     let mut wrong_result = records.clone();
-    wrong_result.native_declarations[3].concrete_result = Some(bool_ty);
+    wrong_result.native_declarations[2].concrete_result = Some(bool_ty);
     let mut unrelated_self = records.clone();
     let unrelated = child(&root, DefinitionKind::Trait, "Unrelated", 0);
-    let selected = &mut unrelated_self.native_declarations[0].callable_requirements[0];
+    let selected = &mut unrelated_self.native_declarations[2].callable_requirements[0];
     selected.receiver = Ty::self_type(read);
     selected.interface.declaration = unrelated.clone();
     selected.member = child(&unrelated, DefinitionKind::Method, "baseline", 0);
     let mut policy_free = records.clone();
-    policy_free.native_declarations[4].function.host_policy = None;
+    policy_free.native_declarations[3].function.host_policy = None;
     for (records, reason) in [
         (
             wrong_signature,
@@ -193,16 +189,13 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
             wrong_result,
             "Native callable requirements or concrete result are not proven",
         ),
-        (
-            unrelated_self,
-            "Native callable requirements or concrete result are not proven",
-        ),
+        (unrelated_self, "invalid executable Native declaration"),
         (policy_free, "invalid executable Native declaration"),
     ] {
         assert_eq!(
-            CheckedCompilation::from_program_with_provider_evidence(
+            CheckedCompilation::from_exact_provider_evidence(
                 &checked,
-                &[(identity, &records)],
+                [(identity, &records)],
                 &cancel
             )
             .err(),
@@ -210,9 +203,9 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         );
     }
     let provider = records;
-    let admitted = CheckedCompilation::from_program_with_provider_evidence(
+    let admitted = CheckedCompilation::from_exact_provider_evidence(
         &checked,
-        &[(identity, &provider)],
+        [(identity, &provider)],
         &cancel,
     )
     .unwrap();
@@ -229,9 +222,12 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
             .find(|import| &import.binding == binding)
             .unwrap()
     };
-    let inherited = get_import(&default);
-    assert_ne!(inherited.instance.declaration, default);
-    assert_eq!(inherited.callables[0].requirement.member, baseline);
+    assert!(
+        caller
+            .native_imports
+            .iter()
+            .all(|import| import.binding != default)
+    );
     for direct in [overridden, inherent, read_hp] {
         assert_eq!(get_import(&direct).instance.declaration, direct);
     }
@@ -245,6 +241,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         [default.clone(), baseline, default]
     );
     let result = adapted.result_adapter.as_ref().unwrap();
-    assert_eq!(result.receiver, adapted.instance.arguments[0]);
+    assert!(adapted.instance.arguments.is_empty());
+    assert_eq!(result.receiver, override_type);
     assert_eq!(result.receiver, adapted.callables[0].requirement.receiver);
 }

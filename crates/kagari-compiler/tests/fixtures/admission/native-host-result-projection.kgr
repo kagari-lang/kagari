@@ -10,4 +10,4 @@ impl Reader for R {
     type Item = Player;
 }
 
-pub native fn read<T>(arg: T) -> <R as Reader>::Item;
+pub native fn read(arg: i32) -> <R as Reader>::Item;

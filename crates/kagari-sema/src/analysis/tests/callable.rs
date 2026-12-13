@@ -280,8 +280,8 @@ fn async_callable_typing_contract() {
 }
 
 #[test]
-fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
-    for (text, native) in [
+fn script_generic_bounds_and_native_authority_do_not_depend_on_visibility() {
+    for (text, check_bound) in [
         (
             include_str!("../../../tests/fixtures/native/call_bounds_client.kgr"),
             true,
@@ -314,7 +314,7 @@ fn native_generic_bounds_and_authority_do_not_depend_on_script_visibility() {
             .unwrap();
         let analysis = snapshot.module(root).unwrap();
         let diagnostics = analysis.analyze(&Default::default()).unwrap().diagnostics();
-        if native {
+        if check_bound {
             assert!(
                 diagnostics.iter().any(|diagnostic| matches!(
                     diagnostic.kind,

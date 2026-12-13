@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-native fn mix<T>(left: T, right: i32) -> i32;
+native fn mix(left: i32, right: i32) -> i32;
 
 native fn label(value: i32, prefix: String, next: i32, suffix: String) -> String;
 

@@ -110,8 +110,8 @@ NUL and FF. Each evaluation of a byte-string literal creates fresh storage, even
 for `b""` or `br""`. Copying or returning an existing array shares that array
 instead. Compare contents with `==` and storage identity with `===`: separately
 evaluated empty byte arrays have equal contents but different identities.
-Elements can be replaced, but the array cannot grow. Builtin array iteration
-awaits a collection cursor provider.
+Elements can be replaced, but the array cannot grow. A fresh Core array cursor
+reads the current elements, including replacements made before their turn.
 
 Direct byte-literal text must be ASCII. Cooked forms accept quote/backslash
 escapes, `\n`, `\r`, `\t`, `\0` and `\x00` through `\xFF`, but no `\u{...}`
@@ -152,8 +152,10 @@ whose lifetime must be tied to the original string.
 For searching, `find(pattern)` returns `Option<u64>` containing a **byte**
 offset. `contains`, `starts_with`, `ends_with` and `replace` use literal patterns,
 not regular expressions. `trim` and its one-sided variants remove Unicode
-whitespace. The supplied surface has no `split`, `chars`, `char_indices` or
-`bytes` method, and String itself does not implement `Iterable`.
+whitespace. Choose a cursor explicitly: `chars()` yields Unicode scalars,
+`char_indices()` also gives byte offsets, and `bytes()` yields UTF-8 bytes.
+`lines()`, `split(separator)` and `split_whitespace()` yield strings lazily.
+String itself does not implement `Iterable`.
 
 Empty patterns have defined behavior: `find("")` returns `Some(0)`, while empty-pattern
 replacement uses Unicode scalar boundaries, including both ends.
@@ -217,8 +219,7 @@ collection can create a fresh traversal. A callback failure does not rewind an
 item already pulled. Core adapters do not reject a nested `next` just because
 it is nested; ordinary traps, cancellation and call-depth limits still apply.
 
-In the deferred native collection design, retaining a cursor does not lock its
-collection against writes. Replacing
+Retaining a Std cursor does not lock its collection against writes. Replacing
 a sequence element can be seen by the next read, but growth, removal or reordering
 changes the structure. Such an edit commits through any writable alias, and the
 existing cursor traps on its next source read. A read-only view does not prevent

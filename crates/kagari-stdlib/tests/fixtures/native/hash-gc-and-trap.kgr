@@ -11,8 +11,8 @@ struct Key {
 impl PartialEq for Key {
     fn eq(self, other: Key) -> bool {
         collect();
-        if self.value == 99 {
-            other.value / (self.value - self.value) == 0
+        if self.value == 99 && other.value == 99 {
+            other.value / (self.value - other.value) == 0
         } else {
             self.value == other.value
         }
@@ -30,7 +30,7 @@ impl Hash for Key {
 pub fn failing() -> i32 {
     val map = HashMap::new();
     map.insert(Key { value: 99 }, 1);
-    map.insert(Key { value: 1 }, 2);
+    map.insert(Key { value: 99 }, 2);
     0
 }
 

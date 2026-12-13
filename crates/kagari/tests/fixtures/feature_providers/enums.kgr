@@ -10,22 +10,34 @@ pub enum Other {
 
 pub enum Empty {}
 
-pub native fn make<T>(value: T, sequence: i32) -> Event<T>;
+pub struct Payload {
+    pub val value: i32
+}
 
-pub native fn wrong_payload<T>(value: T, sequence: i32) -> Event<T>;
+pub native fn make_array(value: [i32], sequence: i32) -> Event<[i32]>;
 
-pub native fn wrong_count<T>(value: T, sequence: i32) -> Event<T>;
+pub native fn make_nested(value: Event<[i32]>, sequence: i32) -> Event<Event<[i32]>>;
 
-pub native fn foreign_variant<T>(value: T, sequence: i32) -> Event<T>;
+pub native fn make_payload(value: Payload, sequence: i32) -> Event<Payload>;
 
-pub native fn closed<T>(value: T, sequence: i32) -> Event<T>;
+pub native fn make_scalar(value: i32, sequence: i32) -> Event<i32>;
 
-pub native fn sequence<T>(event: Event<T>) -> i32;
+pub native fn wrong_payload(value: i32, sequence: i32) -> Event<i32>;
 
-pub native fn wrong_field<T>(event: Event<T>) -> i32;
+pub native fn wrong_count(value: i32, sequence: i32) -> Event<i32>;
 
-pub native fn wrong_variant<T>(event: Event<T>) -> i32;
+pub native fn foreign_variant(value: i32, sequence: i32) -> Event<i32>;
 
-pub native fn is_data<T>(event: Event<T>) -> bool;
+pub native fn closed(value: i32, sequence: i32) -> Event<i32>;
 
-pub native fn roundtrip<T>(event: Event<T>) -> Event<T>;
+pub native fn sequence(event: Event<i32>) -> i32;
+
+pub native fn wrong_field(event: Event<i32>) -> i32;
+
+pub native fn wrong_variant(event: Event<i32>) -> i32;
+
+pub native fn is_data(event: Event<i32>) -> bool;
+
+pub native fn roundtrip_scalar(event: Event<i32>) -> Event<i32>;
+
+pub native fn roundtrip_nested(event: Event<Event<[i32]>>) -> Event<Event<[i32]>>;

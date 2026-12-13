@@ -49,6 +49,7 @@ pub(crate) fn compile_fixture_with_demands(
                             matches!(
                                 part,
                                 "future"
+                                    | "array"
                                     | "cmp"
                                     | "fmt"
                                     | "option"
@@ -59,7 +60,8 @@ pub(crate) fn compile_fixture_with_demands(
                                     | "convert"
                             ) || extra_core.contains(&part)
                         })
-                    || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"]))
+                    || module.package().as_str() == "kagari-alloc"
+                        && (module.path_eq(&["string"]) || module.path_eq(&["buffer"])))
                 .then(|| module.clone())
             },
             sources.packages().clone(),

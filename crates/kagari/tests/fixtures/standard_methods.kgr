@@ -205,7 +205,7 @@ pub fn required_json() -> bool {
 pub fn required_methods() -> i32 {
     val text = "  β,a  ";
     val clean = text.trim();
-    if clean.len() != 4u64 || clean.slice(0u64, 2u64) != "β" || text.is_empty() ||
+    if clean != "β,a" || clean.len() != 4u64 || clean.slice(0u64, 2u64) != "β" || text.is_empty() ||
         !text.contains("β") ||
         !text.starts_with("  ") ||
         !text.ends_with("  ") ||

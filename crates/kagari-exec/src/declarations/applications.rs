@@ -2,7 +2,10 @@
 //! Local validation checks binder ownership and wire shape; this pass checks
 //! referenced arity and members without an implicit standard-library catalog.
 
-use crate::declarations::{FnDecl, TraitDef, TypeDefKind, module::ModuleDecl, script::ScriptExpr};
+use crate::declarations::{
+    FnDecl, TraitDef, TypeDefKind, module::ModuleDecl, native::NativeStorageLayout,
+    script::ScriptExpr,
+};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_types::ty::{
     GenericBound, NominalTy, Ty, TyKind,
@@ -142,14 +145,14 @@ where
                     pending.extend(&applied.arguments);
                     pending.extend(applied.associated_types.values());
                 }
-                TyKind::NativeObject(applied) | TyKind::Struct(applied) | TyKind::Enum(applied)
+                TyKind::Struct(applied) | TyKind::Enum(applied)
                     if applied.associated_types.is_empty()
                         && self.matches_source(
                             &applied.declaration,
-                            match ty.kind() {
-                                TyKind::Struct(_) => SourceTypeKind::Struct,
-                                TyKind::Enum(_) => SourceTypeKind::Enum,
-                                _ => SourceTypeKind::NativeStorage,
+                            if matches!(ty.kind(), TyKind::Struct(_)) {
+                                SourceTypeKind::Struct
+                            } else {
+                                SourceTypeKind::Enum
                             },
                             applied.arguments.len(),
                         ) =>
@@ -158,15 +161,19 @@ where
                     pending.extend(applied.associated_types.values());
                 }
                 TyKind::NativeObject(applied) => {
-                    let (kind, arity) = (self.nominal)(&applied.declaration)
-                        .ok_or(TypeTransformError::InvalidContract)?;
-                    let TypeDefKind::NativeStorage(layout) = kind else {
+                    let id = &applied.declaration;
+                    let arity = applied.arguments.len();
+                    let layout = if self.matches_source(id, SourceTypeKind::NativeStorage, arity) {
+                        NativeStorageLayout::from_definition(id)
+                    } else if let Some((TypeDefKind::NativeStorage(layout), expected)) =
+                        (self.nominal)(id)
+                        && arity == expected
+                    {
+                        layout
+                    } else {
                         return Err(TypeTransformError::InvalidContract);
                     };
-                    if arity != applied.arguments.len()
-                        || !applied.associated_types.is_empty()
-                        || !layout.valid_parameters(applied.arguments.len())
-                    {
+                    if !applied.associated_types.is_empty() || !layout.valid_for(id, arity) {
                         return Err(TypeTransformError::InvalidContract);
                     }
                     pending.extend(&applied.arguments);

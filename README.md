@@ -122,7 +122,7 @@ suppressions, source acquisition and writeback guarantees.
 Every action requires a subcommand; start with `kg --help`. `kg build FILE.kgr`
 creates `FILE.kbc` next to the source unless `-o` overrides the path. `kg run`
 accepts a `.kgr` source file or a `.kbc` artifact; native bundles require an
-[explicit `--aot` flag](docs/spec/aot.md#example-and-verification).
+[explicit `--aot` flag](docs/spec/aot.md#cli-and-verification).
 Installed interfaces determine available APIs; execution supports cancellation and a runtime call-depth limit.
 Use `kg run --jit FILE.kgr` for source-backed JIT with the `jit` feature;
 `--no-jit` forces interpreter execution. `.kbc` artifacts are bytecode-only until
@@ -150,21 +150,16 @@ in place of `kg inspect`.
 
 ## Standard Library
 
-Source compilation includes eleven authored modules. They define traits such as
-`PartialEq`, `Iterable` and `Iterator`, the `Option` and `Result` enums, and Script
-defaults. A collection implements `Iterable` to return an ordinary
-`Iterator<Item = T>` interface, so `bag.iter().map(f)` needs no bundled collection
-or Rust registration. `for` requires `Iterable`: a concrete `Iterator` alone is
-not enough, and builtin array and range iteration remain unavailable. See the
-[iteration protocols](docs/spec/builtins.md#iteration-protocols). Compiled Script
-code runs without core source files or stdlib at execution.
+Core and Alloc supply the foundation traits, `Option`, `Result`, String methods
+such as `trim`, and lazy iterators. `for` requires `Iterable`: a concrete
+`Iterator` alone is not enough. Arrays and bounded integer ranges implement the
+[iteration protocols](docs/spec/builtins.md#iteration-protocols) in Script.
 
-The optional `kagari-stdlib` supplies the `std` prelude and re-exports, six
-collection interfaces, and native operations such as String's `trim`. Importing
-`alloc::string::String` alone does not install that method. Bundled `Vec`,
-`HashMap` and `HashSet` implementations are currently withdrawn. See the
-[foundation inventory](docs/spec/builtins.md#foundation-trait-inventory) and
-[native registration guide](docs/native-registration.md).
+Optional Std supplies the prelude, six collection interfaces and the Script
+[collections](docs/spec/collection-access.md) `Vec`, `VecDeque`, `HashMap` and
+`HashSet`. They use typed GC storage through `alloc::buffer::Buffer<T>`.
+Source-free execution needs the verified program and its demanded bindings,
+not the `.kgr` files. See the [native registration guide](docs/native-registration.md).
 Host-sensitive capabilities such as I/O remain explicit embedding interfaces.
 
 ## Engineering Priorities

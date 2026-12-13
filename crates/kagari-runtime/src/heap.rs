@@ -22,14 +22,12 @@ use self::{
     structure_origins::StructureOrigins,
 };
 
+pub(super) mod arrays;
 pub(super) mod callables;
 mod futures;
-pub(super) mod index_scratch;
 pub(super) mod page;
-pub(super) mod repeat;
 pub(super) mod roots;
 pub(super) mod storage;
-pub(super) mod string_scratch;
 pub(super) mod strings;
 mod structure_origins;
 
@@ -37,23 +35,6 @@ mod structure_origins;
 mod tests;
 
 const MIN_THRESHOLD: usize = 256 * 1024;
-
-struct PendingScratchCharge<'a> {
-    heap: &'a mut GcHeap,
-    bytes: usize,
-}
-
-impl PendingScratchCharge<'_> {
-    fn keep(mut self) {
-        self.bytes = 0;
-    }
-}
-
-impl Drop for PendingScratchCharge<'_> {
-    fn drop(&mut self) {
-        self.heap.refund_scoped_scratch(self.bytes);
-    }
-}
 
 fn object_storage_bytes(layout: Layout, class: Option<usize>) -> usize {
     class.map_or(layout.size(), |index| SLOT_SIZES[index])
@@ -128,7 +109,6 @@ pub(super) struct GcHeap {
     finalizers: Vec<GcPtr>,
     quarantined: bool,
     live_bytes: usize,
-    scoped_scratch_bytes: usize,
     max_live_bytes: usize,
     min_threshold: usize,
     next_threshold: usize,
@@ -136,8 +116,6 @@ pub(super) struct GcHeap {
     pub(super) fail_mark_growth: bool,
     #[cfg(test)]
     pub(super) fail_object_allocation: bool,
-    #[cfg(test)]
-    pub(super) fail_lane_allocation_at: Option<usize>,
 }
 
 impl Default for GcHeap {
@@ -162,7 +140,6 @@ impl GcHeap {
             finalizers: Vec::new(),
             quarantined: false,
             live_bytes: 0,
-            scoped_scratch_bytes: 0,
             max_live_bytes,
             min_threshold: MIN_THRESHOLD,
             next_threshold: MIN_THRESHOLD,
@@ -170,8 +147,6 @@ impl GcHeap {
             fail_mark_growth: false,
             #[cfg(test)]
             fail_object_allocation: false,
-            #[cfg(test)]
-            fail_lane_allocation_at: None,
         }
     }
 
@@ -398,21 +373,31 @@ impl GcHeap {
     /// Publish a complete, flat UTF-8 allocation as a collectible leaf.
     /// Allocation and publication do not collect; the caller roots the result.
     pub(super) fn finish_string(&mut self, builder: StringBuilder) -> Result<GcSlot, GcError> {
-        self.publish_individual(builder.finish(false))
+        self.publish_string(builder, |_, slot| Ok(slot))
     }
 
-    // Takes an already initialized individual block. If reservation fails,
-    // dropping the still-unpublished block releases the allocation.
-    fn publish_individual(&mut self, block: Block) -> Result<GcSlot, GcError> {
+    /// Register a Native result before committing its allocation. A failed root
+    /// reservation drops the unpublished block without charging the actor.
+    pub(super) fn finish_rooted_string(&mut self, builder: StringBuilder) -> Result<Root, GcError> {
+        self.publish_string(builder, RootSlab::insert)
+    }
+
+    fn publish_string<R>(
+        &mut self,
+        builder: StringBuilder,
+        register: impl FnOnce(&mut RootSlab, GcSlot) -> Result<R, GcError>,
+    ) -> Result<R, GcError> {
         self.check_quarantine()?;
+        let block = builder.finish(false);
         let live_bytes = self.admit_bytes(block.size())?;
         self.individual
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)?;
-        let slot = GcSlot::from_ptr(block.object_ptr());
+        // No safepoint or further fallible work between registration and commit.
+        let result = register(&mut self.roots, GcSlot::from_ptr(block.object_ptr()))?;
         self.individual.push(block);
         self.live_bytes = live_bytes;
-        Ok(slot)
+        Ok(result)
     }
 
     fn admit_bytes(&self, bytes: usize) -> Result<usize, GcError> {
@@ -420,22 +405,6 @@ impl GcHeap {
             .checked_add(bytes)
             .filter(|&next| next <= self.max_live_bytes)
             .ok_or(GcError::LimitExceeded)
-    }
-
-    fn charge_scoped_scratch(&mut self, bytes: usize) -> Result<PendingScratchCharge<'_>, GcError> {
-        self.check_quarantine()?;
-        self.live_bytes = self.admit_bytes(bytes)?;
-        self.scoped_scratch_bytes += bytes;
-        Ok(PendingScratchCharge { heap: self, bytes })
-    }
-
-    fn refund_scoped_scratch(&mut self, bytes: usize) {
-        self.scoped_scratch_bytes -= bytes;
-        self.live_bytes -= bytes;
-        if bytes != 0 {
-            // A sweep inside a large scratch scope may have raised the threshold.
-            self.next_threshold = self.next_threshold.min(self.paced_threshold());
-        }
     }
 
     pub(super) fn check_allocation(&self, upcoming_bytes: usize) -> Result<(), GcError> {
@@ -756,14 +725,13 @@ impl GcHeap {
         unsafe { marked.prune_weak() };
         // A destructor failure is reported after reclamation, not as an
         // aborted mark: weak entries are already pruned and Drop is irreversible.
-        let (panicked, native_bytes) = cycle.heap.finalize_native(false);
-        cycle.heap.quarantined = panicked;
-        cycle.heap.sweep(native_bytes);
+        cycle.heap.quarantined = cycle.heap.finalize_native(false);
+        cycle.heap.sweep();
         cycle.finished = true;
         cycle.heap.check_quarantine()
     }
 
-    fn sweep(&mut self, native_bytes: usize) {
+    fn sweep(&mut self) {
         let reserved_bytes = self.reserved_string.map_or(0, |(ptr, class)| {
             // SAFETY: the private string scope still owns this page slot.
             unsafe { ptr.keep_reserved_page_slot() };
@@ -779,8 +747,7 @@ impl GcHeap {
             }
             keep
         });
-        // Active non-traced scratch is still live even if a callback triggered this sweep.
-        self.live_bytes = small_bytes + individual_bytes + native_bytes + self.scoped_scratch_bytes;
+        self.live_bytes = small_bytes + individual_bytes;
         self.update_threshold();
     }
 

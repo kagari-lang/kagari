@@ -33,7 +33,7 @@ fn analyze(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
 }
 
 #[test]
-fn native_and_script_defaults_keep_source_identity() {
+fn script_defaults_and_closed_native_helpers_keep_source_identity() {
     let mut sources = SourceDatabase::default();
     let root = insert(
         &mut sources,
@@ -121,12 +121,12 @@ fn native_and_script_defaults_keep_source_identity() {
         );
         let call_offset = source
             .text()
-            .find(&format!("default_{name}::<Self>(self)"))
+            .find(&format!("self::default_{name}()"))
             .unwrap();
         assert_eq!(
             FileQueries::new(native, &Default::default())
                 .unwrap()
-                .definition_at(call_offset)
+                .definition_at(call_offset + "self::".len())
                 .unwrap()
                 .name,
             format!("default_{name}")

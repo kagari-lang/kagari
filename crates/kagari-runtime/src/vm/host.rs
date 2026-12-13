@@ -347,7 +347,8 @@ impl Execution<'_> {
         pending: &mut Vec<&'a [GcSlot]>,
         seen: &mut HashSet<GcSlot>,
     ) -> Result<(), Fault> {
-        self.check_cancel()?;
+        // A sequence of plain field stores may publish a completed Buffer edit.
+        // This finite storage check must not introduce a cancellation point.
         // SAFETY: callers supply rooted operands. Following immutable tuple
         // fields does not collect, reenter, or inspect opaque object payloads.
         if unsafe { self.heap.host_handle(slot) }.is_some() {

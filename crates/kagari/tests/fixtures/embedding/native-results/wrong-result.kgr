@@ -1,5 +1,5 @@
-use example::results::wrong;
+use example::results::answer;
 
 pub fn run() -> i32 {
-    wrong().value()
+    answer().value()
 }

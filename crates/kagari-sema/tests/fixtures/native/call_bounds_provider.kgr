@@ -1,3 +1,5 @@
 use core::hash::Hash;
 
-pub native fn choose<T: Hash>(first: T, second: T, third: T) -> T;
+pub fn choose<T: Hash>(first: T, second: T, third: T) -> T {
+    first
+}

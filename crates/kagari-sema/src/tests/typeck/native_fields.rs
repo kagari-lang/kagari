@@ -20,16 +20,20 @@ fn analyze(text: &str) -> (ProjectView, FileId) {
 }
 
 #[test]
-fn unused_generic_host_declaration_is_rejected_at_its_binder() {
+fn unused_generic_storage_declarations_are_rejected_at_their_binders() {
     let text = "native struct Storage<T>; host struct Handle<T>;";
     let (snapshot, id) = analyze(text);
     let file = snapshot.module(id).unwrap();
-    let [error] = file.analyze(&Default::default()).unwrap().diagnostics() else {
+    let [native, error] = file.analyze(&Default::default()).unwrap().diagnostics() else {
         panic!(
             "{:?}",
             file.analyze(&Default::default()).unwrap().diagnostics()
         );
     };
+    assert!(
+        matches!(&native.kind, DiagnosticKind::InvalidNativeSignature { function, .. } if function == "Storage")
+    );
+    assert_eq!(native.span.unwrap().start, text.find('T').unwrap());
     assert!(matches!(&error.kind, DiagnosticKind::GenericHostType { name } if name == "Handle"));
     assert_eq!(error.kind.code(), "KG_TYPE_GENERIC_HOST_TYPE");
     assert_eq!(
@@ -198,10 +202,10 @@ fn native_fields_share_ownership_types_and_assignment_rules_without_storage_auth
     );
 
     let types = signatures.signature_facts();
-    assert!(matches!(
-        (types.field_type(field.id)).as_ref().map(|ty| ty.kind()),
-        Some(TyKind::Parameter(_))
-    ));
+    assert_eq!(
+        types.field_type(field.id),
+        Some(Ty::builtin(BuiltinType::I32))
+    );
     assert_eq!(
         types.field_type(cell.fields[2].id),
         Some(Ty::builtin(BuiltinType::I32))

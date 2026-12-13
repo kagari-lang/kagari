@@ -1,0 +1,187 @@
+use super::{HashTable, table_eq};
+
+use crate::collections::{Set, MutableSet};
+
+use alloc::string::{String, StringBuilder};
+
+use core::cmp::{Eq, PartialEq};
+
+use core::hash::Hash;
+
+use core::fmt::Debug;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
+/// A shared set with no traversal-order guarantee.
+pub struct HashSet<T> where T: Eq + Hash {
+    val table: HashTable<T, ()>
+}
+
+/// A live cursor over a set. Structural edits invalidate the next read.
+pub struct HashSetIter<T> where T: Eq + Hash {
+    val values: HashSet<T>,
+    var index: u64,
+    val revision: u64
+}
+
+impl<T> HashSet<T> where T: Eq + Hash {
+    /// Constructs an empty set.
+    pub fn new() -> Self {
+        val table: HashTable<T, ()> = HashTable::new();
+        HashSet<T> { table }
+    }
+
+    /// Copies array elements into independent set storage, discarding equal duplicates.
+    pub fn from(source: [T]) -> Self {
+        val values: HashSet<T> = HashSet::new();
+        val length = source.len();
+        var index = 0u64;
+        while index < length {
+            values.table.insert(source[index], ());
+            index += 1u64;
+        }
+        values
+    }
+
+    /// Returns the number of entries.
+    pub fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    /// Returns whether the set contains no entries.
+    pub fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    /// Tests membership using the element's hash and equality protocols.
+    pub fn contains(self, value: T) -> bool {
+        self.table.contains(value)
+    }
+
+    /// Inserts an element if absent and returns this set. An equal stored element is retained.
+    pub fn insert(self, value: T) -> Self {
+        self.table.insert(value, ());
+        self
+    }
+
+    /// Removes an element and reports whether it was present.
+    pub fn remove(self, value: T) -> bool {
+        self.table.remove_member(value)
+    }
+
+    /// Removes all entries, retains the backing capacity, and returns this set.
+    pub fn clear(self) -> Self {
+        self.table.clear();
+        self
+    }
+
+    /// Starts a new live cursor without taking a snapshot.
+    pub fn iter(self) -> HashSetIter<T> {
+        set_iter(self)
+    }
+}
+
+fn set_iter<T>(values: HashSet<T>) -> HashSetIter<T> where T: Eq + Hash {
+    values.table.guard.check_read();
+    HashSetIter<T> { values, index: 0u64, revision: values.table.revision }
+}
+
+impl<T> Iterator for HashSetIter<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val table = self.values.table;
+        if self.index >= table.checked_length(self.revision) {
+            return None;
+        }
+        val item = Some(table.row(self.index).key);
+        self.index += 1u64;
+        item
+    }
+}
+
+impl<T> Iterable for HashSetIter<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
+impl<T> Iterable for HashSet<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        set_iter(self)
+    }
+}
+
+impl<T> Set<T> for HashSet<T> where T: Eq + Hash {
+    fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    fn contains(self, value: T) -> bool {
+        self.table.contains(value)
+    }
+}
+
+impl<T> MutableSet<T> for HashSet<T> where T: Eq + Hash {
+    fn insert(self, value: T) {
+        self.table.insert(value, ());
+    }
+
+    fn remove(self, value: T) -> bool {
+        self.table.remove_member(value)
+    }
+
+    fn clear(self) {
+        self.table.clear();
+    }
+}
+
+impl<T> FromIterator<T> for HashSet<T> where T: Eq + Hash {
+    fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
+        val values: HashSet<T> = HashSet::new();
+        for item in source {
+            values.insert(item);
+        }
+        values
+    }
+}
+
+impl<T> PartialEq for HashSet<T> where T: Eq + Hash {
+    fn eq(self, other: Self) -> bool {
+        table_eq(self.table, other.table)
+    }
+}
+
+impl<T> Debug for HashSet<T> where T: Eq + Hash + Debug {
+    fn debug(self) -> String {
+        val table = self.table;
+        if table.len() == 0u64 {
+            return "HashSet()";
+        }
+        val revision = table.revision;
+        val output = StringBuilder::new();
+        var index = 0u64;
+        while index < table.checked_length(revision) {
+            val text = table.row(index).key.debug();
+            if index == 0u64 {
+                output.push_str("HashSet(");
+            } else {
+                output.push_str(", ");
+            }
+            output.push_str(text);
+            index += 1u64;
+        }
+        output.push_str(")");
+        output.to_string()
+    }
+}

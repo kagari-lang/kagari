@@ -6,9 +6,9 @@ description: Choose arrays or growable storage, expose live read-only views, and
 
 import { page, source } from '@site/links.mjs';
 
-The optional stdlib provides six collection interfaces, not concrete `Vec`,
-`HashMap` or `HashSet` providers. The examples below describe their intended
-storage and access contracts; they are not runnable with the current bundle. Before using this chapter, read about
+The optional standard library defines `Vec`, `VecDeque`, `HashMap`, `HashSet`
+and their cursors in Script. Six interfaces let callers use a collection without
+choosing its storage. Before using this chapter, read about
 <a href={page('language/values')}>shared values</a> and the
 <a href={page('library/overview')}>library prelude</a>.
 
@@ -18,12 +18,17 @@ storage and access contracts; they are not runnable with the current bundle. Bef
 | --- | --- | --- |
 | A fixed number of elements | An array, written `[T]` | Array literals such as `[20, 22]` create fixed-length shared objects. Elements can be replaced, but the array cannot grow. Length is not part of its type. |
 | Ordered, growable storage | `Vec<T>` | Preserves order and duplicates; supports collection mutation through its checked implementations. |
+| Push and pop at either end | `VecDeque<T>` | A double-ended sequence with its own API, not a `List`. |
+| Key lookup or membership | `HashMap<K, V>` or `HashSet<T>` | Uses equality and hashing, without a traversal-order guarantee. |
 | Read access without choosing storage | `List<T>` | An interface implemented by `Vec`, not a concrete allocation or a copy. It exposes reads and iteration, not container mutation. |
 
 `Vec::from(array)` explicitly creates independent sequence storage. It does not
 deep-copy referenced elements. An array is not implicitly a `Vec` or `List`, and
-arrays do not implement `List`, `MutableList` or `Iterable`. Array indexing
-works, but builtin array iteration is not available.
+arrays do not implement `List` or `MutableList`. They do implement `Iterable`:
+a loop reads the existing array without copying it. For custom storage,
+`alloc::buffer::Buffer<T>` supplies fixed-capacity slots, not a logical length.
+The Script container tracks its live elements and can keep a separate
+`alloc::buffer::Guard` to protect accesses across callbacks.
 
 For empty storage, use `Vec::new()`, `HashMap::new()` or `HashSet::new()`, with a
 type annotation or explicit type arguments when the element types are otherwise
@@ -33,7 +38,7 @@ is no map/set literal syntax.
 ## Give a reader a live view
 
 The <a href={source('examples/syntax/collection-access.kgr')}>collection-access example</a>
-illustrates this contract for the deferred providers.
+illustrates the difference between changing the storage and changing the view.
 
 `values` begins with one element, `20`. Assigning it to `readonly: List<i32>`
 keeps the same underlying object. `append` accepts `MutableList<i32>`, so it can
@@ -88,9 +93,12 @@ terminate the call.
 
 The example's `HashMap<String, i32>` requires `String: Eq + Hash`, and its
 `HashSet<i32>` requires `i32: Eq + Hash`. Those built-in types already satisfy
-the contracts. Inserting an equal map key keeps the latest value (`42` here);
-inserting an equal set element does not add a duplicate. Neither hash container
-promises insertion order or sorted traversal.
+the contracts. Inserting an equal map key keeps the original key and the latest
+value (`42` here); a set keeps the original member. Neither hash container
+promises insertion order or sorted traversal. Do not rely on the number or
+order of key callbacks. Nested reads are allowed during a probe, but writing
+to that table traps, even through an alias. A callback trap leaves the pending
+edit unapplied without undoing earlier effects elsewhere.
 
 For a user struct or enum key, implement `PartialEq`, `Eq` and `Hash` explicitly
 in its defining module. `Eq` promises an equivalence relation, and equal keys
@@ -104,13 +112,14 @@ requirements.
 
 ## Algorithms, sharing and iteration
 
-The deferred List algorithms include new-result operations such as `sorted` and `reversed`;
-`MutableList` provides in-place operations such as `sort`, `reverse`, `retain`
-and `dedup`. Natural sorting requires `Ord`. A new result copies the container
-structure, not referenced element objects. In-place algorithms are not
-transactions: callback failure or cancellation does not undo completed effects.
+Import `ListExt` for `sorted`, `sorted_by` and `sorted_by_key` on list views.
+They copy the container structure, not referenced objects. `MutableList` has
+`sort_by`; `MutableListExt` adds `sort` and `sort_by_key`. Natural sorting
+requires `Ord`. On a concrete `Vec`, `retain` and `dedup` also work in place.
+Callback failure or cancellation does not undo completed removals. A failed
+sort can change the order but cannot lose or duplicate elements.
 
-A saved native iterator is also not a snapshot. A structural edit through an alias
+A saved collection cursor is not a snapshot. A structural edit through an alias
 commits, then its next affected read traps. Element replacement is different from
 growth or reordering; see <a href={page('library/strings-iteration')}>iteration and mutation</a>.
 

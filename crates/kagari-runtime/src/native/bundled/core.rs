@@ -10,7 +10,8 @@ use kagari_base::identity::ModuleIdentity;
 
 pub(super) fn modules() -> impl Iterator<Item = (ModuleIdentity, NativeModule)> {
     type Populate = fn(&mut NativeModule);
-    let owners: [(_, _, Populate); 5] = [
+    let owners: [(_, _, Populate); 6] = [
+        ("kagari-alloc", "buffer", arrays::buffer),
         ("kagari-alloc", "string", string::register),
         ("kagari-core", "array", arrays::register),
         ("kagari-core", "char", character::register),

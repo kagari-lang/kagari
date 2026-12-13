@@ -1,13 +1,22 @@
-use std::collections::HashSet;
+//! Match each image's Native storage declarations to the immutable installation.
+
+use std::collections::{HashMap, HashSet};
 
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::program::CompactProgram;
 use kagari_exec::{
-    declarations::{TypeDef, TypeDefKind},
-    exec_types::PublicItem,
+    declarations::{
+        TypeDef, TypeDefKind,
+        native::{BufferMethod, is_buffer_declaration},
+    },
+    exec_types::{PublicItem, verify::private_types::struct_matches},
     native_import::NativeImport,
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{GenericParam, NominalTy, Ty, TyKind},
+    visibility::Visibility,
+};
 
 use crate::{
     code::{LinkError, ProgramImage, poll},
@@ -15,14 +24,10 @@ use crate::{
         NativeLinkFault,
         storage::{ManagedStorage, NativeStorageFault},
     },
+    vm::native::guard::GuardOperation,
 };
 
 impl ProgramImage {
-    #[cfg(test)]
-    pub(crate) fn test_storage_mut(&mut self) -> &mut ManagedStorage {
-        &mut self.natives.storage
-    }
-
     pub(crate) fn native_storage(&self) -> &ManagedStorage {
         &self.natives.storage
     }
@@ -31,583 +36,561 @@ impl ProgramImage {
 pub(super) fn link(
     program: &CompactProgram,
     installed: Option<&ManagedStorage>,
-    previous: Option<&ManagedStorage>,
-    has_open_generic_calls: bool,
     cancel: &CancellationToken,
 ) -> Result<ManagedStorage, LinkError> {
     poll(cancel)?;
-    let mut linked =
-        ManagedStorage::stage(installed, previous, cancel).map_err(|_| LinkError::Cancelled)?;
-    if let Some(installed) = installed.filter(|storage| !storage.is_empty()) {
-        link_declarations(&mut linked, program, installed, cancel)?;
-    }
-    if has_open_generic_calls || linked.has_open_generics() {
-        let mut seen = HashSet::new();
+    let mut linked = ManagedStorage::default();
+    let Some(installed) = installed.filter(|storage| !storage.is_empty()) else {
+        return Ok(linked);
+    };
+    let mut elements = BufferElements::default();
+    link_declarations(&mut linked, program, installed, &mut elements, cancel)?;
+    if installed.has_buffer() {
+        let mut guard_checked = false;
         for import in program
             .modules
             .iter()
             .flat_map(|module| &module.native_imports)
         {
-            prepare_import(&mut linked, &mut seen, import, cancel)?;
+            poll(cancel)?;
+            if !guard_checked
+                && [
+                    GuardOperation::Probe,
+                    GuardOperation::Exclusive,
+                    GuardOperation::Leave,
+                ]
+                .iter()
+                .any(|operation| operation.matches(import))
+            {
+                check_guard(program, import, cancel)?;
+                guard_checked = true;
+            }
+            if linked.has_buffer() && BufferMethod::for_id(&import.instance.declaration).is_some() {
+                elements.check_application(import, cancel)?;
+            }
         }
     }
     Ok(linked)
 }
 
-fn link_declarations(
+fn link_declarations<'a>(
     storage: &mut ManagedStorage,
-    program: &CompactProgram,
+    program: &'a CompactProgram,
     installed: &ManagedStorage,
+    elements: &mut BufferElements<'a>,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
-    let mut link_type = |id: DefinitionId, definition: &TypeDef| {
-        storage
-            .link_type(installed, id.clone(), definition)
-            .map_err(|_| LinkError::NativeStorage(id))
+    let mut link_type = |id: DefinitionId, definition: &'a TypeDef| {
+        match definition.kind {
+            TypeDefKind::NativeStorage(_) => storage
+                .link_type(installed, id.clone(), definition)
+                .map_err(|_| LinkError::NativeStorage(id))?,
+            TypeDefKind::Struct | TypeDefKind::Enum if installed.has_buffer() => {
+                elements.definitions.insert(
+                    id,
+                    Aggregate {
+                        definition,
+                        visited: false,
+                    },
+                );
+            }
+            _ => {}
+        }
+        Ok::<_, LinkError>(())
     };
     for module in &program.modules {
         poll(cancel)?;
         for item in &module.contract.public_items {
             poll(cancel)?;
             if let PublicItem::Type(definition) = item
-                && matches!(definition.kind, TypeDefKind::NativeStorage(_))
+                && (matches!(definition.kind, TypeDefKind::NativeStorage(_))
+                    || installed.has_buffer()
+                        && matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Enum))
             {
                 let id = DefinitionId::root(module.identity.clone())
                     .and_then(|owner| {
                         owner.child(definition.kind.definition_kind(), &definition.name, 0)
                     })
-                    .expect("verified public Native storage identity");
+                    .expect("verified public type identity");
                 link_type(id, definition)?;
             }
         }
         for ty in &module.contract.private_types {
             poll(cancel)?;
-            if matches!(ty.definition.kind, TypeDefKind::NativeStorage(_)) {
-                link_type(ty.declaration.clone(), &ty.definition)?;
-            }
+            link_type(ty.declaration.clone(), &ty.definition)?;
         }
     }
     Ok(())
 }
 
-fn prepare_import<'a>(
-    storage: &mut ManagedStorage,
-    seen: &mut HashSet<&'a Ty>,
-    import: &'a NativeImport,
+/// The adapter accesses scalar zero directly. A matching receiver alone proves
+/// neither public ownership nor the existence of this exact physical layout.
+fn check_guard(
+    program: &CompactProgram,
+    import: &NativeImport,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
-    poll(cancel)?;
-    let mut pending = Vec::new();
-    pending.extend(&import.instance.arguments);
-    pending.extend(&import.signature.params);
-    pending.push(&import.signature.result);
-    if let Some(adapter) = &import.result_adapter {
-        pending.push(&adapter.receiver);
-        pending.extend(&adapter.implementation.arguments);
-    }
-    for call in &import.callables {
+    let TyKind::Struct(receiver) = import.signature.params[0].kind() else {
+        unreachable!("matched Guard operation")
+    };
+    let id = &receiver.declaration;
+    let invalid = || LinkError::NativeStorage(id.clone());
+    let mut declaration = None;
+    let mut layout = None;
+    for module in &program.modules {
         poll(cancel)?;
-        pending.extend(&call.instance.arguments);
-        pending.extend(&call.signature.params);
-        pending.push(&call.signature.result);
-    }
-    let storage_fault = |source| {
-        if source == NativeStorageFault::Cancelled {
-            LinkError::Cancelled
-        } else {
-            LinkError::NativeImport {
-                declaration: import.instance.declaration.clone(),
-                source: NativeLinkFault::Storage(source),
+        if &module.identity == id.module() {
+            for item in &module.contract.public_items {
+                poll(cancel)?;
+                if let PublicItem::Type(ty) = item
+                    && ty.name == "Guard"
+                {
+                    declaration = Some(ty);
+                }
             }
         }
-    };
-    storage
-        .prepare_carriers(&mut pending, seen, cancel)
-        .map_err(storage_fault)
+        for candidate in &module.structures {
+            poll(cancel)?;
+            if &candidate.declaration == id && candidate.arguments.is_empty() {
+                layout = Some(candidate);
+            }
+        }
+    }
+    let definition = declaration.ok_or_else(invalid)?;
+    let layout = layout.ok_or_else(invalid)?;
+    if !definition.generic_params.is_empty()
+        || !matches!(definition.fields.as_slice(), [field] if field.name == "state"
+            && field.mutable && field.visibility == Visibility::Private
+            && field.ty == Ty::builtin(BuiltinType::U64))
+        || !struct_matches(layout, definition, cancel)
+    {
+        poll(cancel)?;
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Only paths that physically store a parameter propagate Host containment.
+/// Index declarations, not just emitted layouts: an empty Buffer<Row<T>> may
+/// be constructed in a program that never constructs a Row.
+#[derive(Default)]
+struct BufferElements<'a> {
+    definitions: HashMap<DefinitionId, Aggregate<'a>>,
+    pending: Vec<&'a Ty>,
+    reached: HashSet<&'a Ty>,
+    parameters: HashMap<&'a GenericParam, ParameterUses<'a>>,
+}
+
+struct Aggregate<'a> {
+    definition: &'a TypeDef,
+    visited: bool,
+}
+
+#[derive(Default)]
+struct ParameterUses<'a> {
+    stored: bool,
+    arguments: Vec<&'a Ty>,
+}
+
+impl<'a> BufferElements<'a> {
+    fn check_application(
+        &mut self,
+        import: &'a NativeImport,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        let fault = |source| LinkError::NativeImport {
+            declaration: import.instance.declaration.clone(),
+            source: NativeLinkFault::Storage(source),
+        };
+        // Every verified Buffer method has exactly the impl's T. Walking the
+        // whole import would rediscover even a Buffer named only by a phantom.
+        let [item] = import.instance.arguments.as_slice() else {
+            return Err(fault(NativeStorageFault::Mismatch));
+        };
+        self.pending.push(item);
+        while let Some(ty) = self.pending.pop() {
+            poll(cancel)?;
+            if !self.reached.insert(ty) {
+                continue;
+            }
+            match ty.kind() {
+                TyKind::Host(_) => return Err(fault(NativeStorageFault::UnsupportedBufferElement)),
+                TyKind::Tuple(items) => self.pending.extend(items),
+                TyKind::Array(item) | TyKind::Range(item, _) => self.pending.push(item),
+                TyKind::NativeObject(nominal) if is_buffer_declaration(&nominal.declaration) => {
+                    let item = nominal
+                        .single_argument()
+                        .ok_or_else(|| fault(NativeStorageFault::Mismatch))?;
+                    self.pending.push(item);
+                }
+                TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
+                    self.follow_aggregate(nominal, &import.instance.declaration, cancel)?;
+                }
+                TyKind::Parameter(parameter) => {
+                    let uses = self.parameters.entry(parameter).or_default();
+                    uses.stored = true;
+                    self.pending.append(&mut uses.arguments);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn follow_aggregate(
+        &mut self,
+        nominal: &'a NominalTy,
+        import: &DefinitionId,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        let aggregate = self
+            .definitions
+            .get_mut(&nominal.declaration)
+            .filter(|entry| entry.definition.generic_params.len() == nominal.arguments.len())
+            .ok_or_else(|| LinkError::NativeImport {
+                declaration: import.clone(),
+                source: NativeLinkFault::Storage(NativeStorageFault::Mismatch),
+            })?;
+        let definition = aggregate.definition;
+        // Record each application, but walk the declaration only once. Expanding
+        // recursive fields such as Node<(T, T)> by substitution need not terminate.
+        for (param, arg) in definition.generic_params.iter().zip(&nominal.arguments) {
+            poll(cancel)?;
+            let uses = self.parameters.entry(param).or_default();
+            if uses.stored {
+                self.pending.push(arg);
+            } else {
+                uses.arguments.push(arg);
+            }
+        }
+        if !aggregate.visited {
+            aggregate.visited = true;
+            for field in &definition.fields {
+                poll(cancel)?;
+                self.pending.push(&field.ty);
+            }
+            for variant in &definition.variants {
+                poll(cancel)?;
+                self.pending.extend(&variant.payload);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{any::TypeId, sync::Arc};
-
-    use kagari_base::identity::{DefinitionKind, ModuleIdentity};
-    use kagari_bytecode::{
-        program::{ConstantOperand, SlotType, TypedConstant},
-        word::{Opcode, Operands},
-    };
+    use kagari_base::identity::DefinitionKind;
     use kagari_exec::{
-        declarations::{
-            FnDecl, NativeDeclaration, TypeDeclaration, callable::CallableImplementation,
-            native::NativeStorageLayout,
-        },
+        declarations::{FieldDef, TypeDeclaration, native::NativeStorageLayout},
         exec_types::ConcreteFunctionIdentity,
+        layout::{StructFieldLayout, StructLayout},
     };
-    use kagari_types::{
-        callable::Signature,
-        declaration::FnSignatureCore,
-        language::binding::option_declaration,
-        scalar::BuiltinType,
-        ty::{GenericParam, NominalTy},
-    };
+    use kagari_types::{callable::Signature, declaration::VariantDef, scalar::BuiltinType};
 
     use crate::{
-        code::{
-            Bindings, StagedProgram,
-            tests::{add_body, emit, empty_product, verify, wire_draft},
-        },
-        heap::storage::native::lanes::{
-            LaneKind, LaneLayout, LaneValue,
-            resize::{
-                NO_REBUILD,
-                ResizeTarget::{Keep, Preserve},
-            },
-        },
+        code::tests::empty_product,
         native::{
-            binding::{NativeBindings, storage::GenericLane},
+            binding::{NativeBindings, ReferenceType, storage::valid_storage},
+            bundled::StorageBinding,
             managed::{ManagedType, NativeTarget},
         },
-        vm::{Limits, Value, Vm, publication::SharedProgram},
     };
 
-    use super::{
-        CancellationToken, CompactProgram, DefinitionId, LinkError, NativeImport, NativeLinkFault,
-        NativeStorageFault, PublicItem, Ty, TypeDef, TypeDefKind, link,
-    };
-
-    const PACKAGE: &str = "open-storage-link";
-    const LANES: &[GenericLane] = &[
-        GenericLane::TypeParam(0),
-        GenericLane::Scalar(BuiltinType::U8),
-    ];
+    use super::*;
 
     crate::native_data! {
         struct Closed {}
     }
 
     impl ManagedType for Closed {
-        const TARGET: NativeTarget = NativeTarget::new(PACKAGE, &[], "Closed");
+        const TARGET: NativeTarget = NativeTarget::new("storage-link", &[], "Closed");
     }
 
-    fn origin() -> DefinitionId {
-        DefinitionId::root(ModuleIdentity::root(PACKAGE)).unwrap()
+    crate::native_data! {
+        struct Absent {}
     }
 
-    fn storage_declaration(name: &str, arity: usize) -> TypeDeclaration {
-        let declaration = origin().child(DefinitionKind::NativeType, name, 0).unwrap();
-        let definition = TypeDef {
-            name: name.into(),
-            kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-            generic_params: (0..arity)
-                .map(|position| GenericParam {
-                    owner: declaration.clone().into(),
-                    position,
-                })
-                .collect(),
-            bounds: vec![],
-            fields: vec![],
-            variants: vec![],
-        };
+    impl ManagedType for Absent {
+        const TARGET: NativeTarget = NativeTarget::new("storage-link", &[], "Absent");
+    }
+
+    fn opaque(declaration: DefinitionId) -> TypeDeclaration {
         TypeDeclaration {
+            definition: TypeDef {
+                name: declaration.name().unwrap().into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
             declaration,
-            definition,
         }
     }
 
-    fn nominal(declaration: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
+    fn buffer() -> TypeDeclaration {
+        let mut ty = opaque(StorageBinding::buffer().declaration().clone());
+        ty.definition.generic_params.push(GenericParam {
+            owner: ty.declaration.clone().into(),
+            position: 0,
+        });
+        ty
+    }
+
+    fn application(buffer: &TypeDeclaration, item: Ty) -> Ty {
+        Ty::native_object(NominalTy {
+            declaration: buffer.declaration.clone(),
+            arguments: vec![item],
+            associated_types: Default::default(),
+        })
+    }
+
+    #[test]
+    fn only_sealed_buffer_storage_can_coexist_with_concrete_payloads() {
+        let cancel = CancellationToken::default();
+        let buffer = buffer();
+        let closed = opaque(Closed::TARGET.declaration());
+        let mut bindings = NativeBindings::default();
+        assert!(!valid_storage(&buffer, &cancel));
+        let mut impostor = opaque(NativeTarget::new("storage-link", &[], "Buffer").declaration());
+        impostor.definition.generic_params.push(GenericParam {
+            owner: impostor.declaration.clone().into(),
+            position: 0,
+        });
+        assert_eq!(
+            StorageBinding::buffer().install(&mut bindings, &impostor),
+            Err(NativeStorageFault::Mismatch)
+        );
+        assert!(!valid_storage(&impostor, &cancel));
+        assert_eq!(
+            StorageBinding::buffer().install(&mut bindings, &opaque(buffer.declaration.clone())),
+            Err(NativeStorageFault::InvalidContract)
+        );
+        StorageBinding::buffer()
+            .install(&mut bindings, &buffer)
+            .unwrap();
+        assert_eq!(
+            StorageBinding::buffer().install(&mut bindings, &buffer),
+            Err(NativeStorageFault::Duplicate)
+        );
+        bindings
+            .bind_storage::<Absent>(&opaque(Absent::TARGET.declaration()))
+            .unwrap();
+        bindings.bind_storage::<Closed>(&closed).unwrap();
+        let mut program = empty_product("storage-link");
+        let module = &mut program.modules[0];
+        module.identity = closed.declaration.module().clone();
+        module.contract.private_types.push(closed);
+        let installed = Some(bindings.storage());
+        let linked = link(&program, installed, &cancel).unwrap();
+        assert!(!linked.has_buffer());
+        assert_eq!(
+            linked.tag::<Absent>(&Absent::ty()),
+            Err(NativeStorageFault::Missing)
+        );
+        // The absent payload reserves zero; Buffer consumes no tag.
+        assert_eq!(linked.tag::<Closed>(&Closed::ty()), Ok(1));
+        let mut alloc = empty_product("buffer").modules.remove(0);
+        alloc.identity = buffer.declaration.module().clone();
+        alloc
+            .contract
+            .public_items
+            .push(PublicItem::Type(buffer.definition.clone()));
+        program.modules.push(alloc);
+        let linked = link(&program, installed, &cancel).unwrap();
+        assert!(linked.has_buffer());
+        let words = application(&buffer, Ty::builtin(BuiltinType::String));
+        assert_eq!(
+            linked.tag::<Closed>(&words),
+            Err(NativeStorageFault::Missing)
+        );
+        assert_eq!(
+            linked.payload_tags(&[words, Closed::ty()]).as_ref(),
+            &[None, Some(1)]
+        );
+    }
+
+    fn import(id: DefinitionId, params: Vec<Ty>, result: Ty) -> NativeImport {
+        NativeImport {
+            receiver_access: None,
+            result_adapter: None,
+            instance: ConcreteFunctionIdentity {
+                declaration: id.clone(),
+                arguments: vec![],
+                generated: None,
+            },
+            binding: id,
+            signature: Signature { params, result },
+            requirements: vec![],
+            callables: vec![],
+        }
+    }
+
+    fn field(name: &str, ty: Ty) -> FieldDef {
+        FieldDef {
+            name: name.into(),
+            ty,
+            mutable: true,
+            visibility: Visibility::Private,
+            host_policy: None,
+        }
+    }
+
+    fn nominal(declaration: &DefinitionId, arguments: Vec<Ty>) -> NominalTy {
         NominalTy {
-            declaration,
+            declaration: declaration.clone(),
             arguments,
             associated_types: Default::default(),
         }
     }
 
-    fn application(element: Ty) -> Ty {
-        let container = origin()
-            .child(DefinitionKind::NativeType, "Buffer", 0)
+    #[test]
+    fn guard_import_requires_public_contract_and_exact_concrete_layout() {
+        let cancel = CancellationToken::default();
+        let mut bindings = NativeBindings::default();
+        let buffer = buffer();
+        StorageBinding::buffer()
+            .install(&mut bindings, &buffer)
             .unwrap();
-        Ty::native_object(nominal(container, vec![element]))
-    }
-
-    fn item(name: &str) -> Ty {
-        Ty::structure(nominal(
-            origin().child(DefinitionKind::Struct, name, 0).unwrap(),
-            vec![],
-        ))
-    }
-
-    // The storage linker consumes checked contract metadata, not bodies. These
-    // fixtures exercise that boundary directly without constructing adapters.
-    fn product(declaration: &TypeDeclaration, results: Vec<Ty>) -> CompactProgram {
-        let mut product = empty_product(PACKAGE);
-        let module = &mut product.modules[0];
-        module.identity = origin().module().clone();
+        let mut program = empty_product("guard");
+        let module = &mut program.modules[0];
+        module.identity = buffer.declaration.module().clone();
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
+        let guard = root.child(DefinitionKind::Struct, "Guard", 0).unwrap();
+        let probe = root
+            .child(DefinitionKind::Impl, "", 1)
+            .unwrap()
+            .child(DefinitionKind::Method, "probe", 0)
+            .unwrap();
+        module.native_imports.push(import(
+            probe,
+            vec![Ty::structure(nominal(&guard, vec![]))],
+            Ty::builtin(BuiltinType::Unit),
+        ));
+        let state = field("state", Ty::builtin(BuiltinType::U64));
+        let check = |program: &CompactProgram| link(program, Some(bindings.storage()), &cancel);
+        let invalid = || Some(LinkError::NativeStorage(guard.clone()));
+        let mut contract = opaque(guard.clone()).definition;
+        contract.kind = TypeDefKind::Struct;
+        contract.fields.push(state.clone());
         module
             .contract
             .public_items
-            .push(PublicItem::Type(declaration.definition.clone()));
-        for (index, result) in results.into_iter().enumerate() {
-            let id = origin()
-                .child(DefinitionKind::Function, &format!("native_{index}"), 0)
-                .unwrap();
-            module.native_imports.push(NativeImport {
-                receiver_access: None,
-                result_adapter: None,
-                instance: ConcreteFunctionIdentity {
-                    declaration: id.clone(),
-                    arguments: vec![],
-                    generated: None,
-                },
-                binding: id,
-                signature: Signature {
-                    params: vec![],
-                    result,
-                },
-                requirements: vec![],
-                callables: vec![],
-            });
-        }
-        product
+            .push(PublicItem::Type(contract));
+        assert_eq!(check(&program).err(), invalid());
+        program.modules[0].structures.push(StructLayout {
+            declaration: guard.clone(),
+            arguments: vec![],
+            fields: vec![StructFieldLayout {
+                declaration: guard.child(DefinitionKind::Field, "state", 0).unwrap(),
+                name: state.name,
+                ty: state.ty,
+                mutable: state.mutable,
+                visibility: state.visibility,
+            }],
+        });
+        check(&program).unwrap();
+        program.modules[0].structures[0].fields[0].mutable = false;
+        assert_eq!(check(&program).err(), invalid());
+        program.modules[0].structures[0].fields[0].mutable = true;
+        program.modules[0].contract.public_items.clear();
+        assert_eq!(check(&program).err(), invalid());
     }
 
     #[test]
-    fn absent_middle_image_preserves_tags_without_committing_sibling_tags() {
+    fn buffer_applications_reject_host_values_only_at_storage_boundaries() {
         let cancel = CancellationToken::default();
-        let open = storage_declaration("Buffer", 1);
-        let closed = storage_declaration("Closed", 0);
+        let buffer = buffer();
         let mut bindings = NativeBindings::default();
-        bindings.bind_generic_storage::<u32>(&open, LANES).unwrap();
-        bindings.bind_storage::<Closed>(&closed).unwrap();
-        let installed = Some(bindings.storage());
-
-        let first = application(item("Foo"));
-        let optional = Ty::enumeration(nominal(option_declaration(), vec![first.clone()]));
-        let a = link(
-            &product(&open, vec![optional]),
-            installed,
-            None,
-            false,
-            &cancel,
-        )
-        .unwrap();
-        let entry = a.generic(&first).unwrap();
-        assert_eq!(
-            entry.tag, 1,
-            "the absent closed declaration already reserves tag zero"
-        );
-        assert_eq!(entry.payload, TypeId::of::<u32>());
-        assert_eq!(
-            entry.lanes.as_ref(),
-            &[item("Foo"), Ty::builtin(BuiltinType::U8)]
-        );
-        assert_eq!(
-            entry.layouts.as_ref(),
-            &[LaneKind::Ref, LaneKind::U8].map(LaneLayout::Prefix)
-        );
-        assert_eq!(entry.tokens.len(), 2);
-        assert_ne!(entry.tokens[0], entry.tokens[1]);
-        for (ty, &token) in entry.lanes.iter().zip(&entry.tokens) {
-            assert_eq!(a.type_token(ty), Some(token));
-        }
-
-        let stale_only = application(Ty::builtin(BuiltinType::String));
-        let sibling = link(
-            &product(&open, vec![stale_only.clone()]),
-            installed,
-            Some(&a),
-            false,
-            &cancel,
-        )
-        .unwrap();
-        let tentative_tag = sibling.generic(&stale_only).unwrap().tag;
-        assert_eq!(tentative_tag, 2);
-
-        let b = link(
-            &product(&closed, vec![]),
-            installed,
-            Some(&a),
-            false,
-            &cancel,
-        )
-        .unwrap();
-        let closed_ty = Ty::native_object(nominal(Closed::TARGET.declaration(), vec![]));
-        assert_eq!(b.tag::<Closed>(&closed_ty), Ok(0));
-        assert!(b.generic(&first).is_none());
-        assert_eq!(b.type_token(&Ty::builtin(BuiltinType::U8)), None);
-        assert!(a.generic(&stale_only).is_none());
-
-        let rebuilt_first = application(item("Foo"));
-        let new = application(item("Bar"));
-        let c = link(
-            &product(&open, vec![rebuilt_first.clone(), new.clone()]),
-            installed,
-            Some(&b),
-            false,
-            &cancel,
-        )
-        .unwrap();
-        assert_eq!(c.generic(&rebuilt_first).unwrap().tag, entry.tag);
-        assert_eq!(c.generic(&new).unwrap().tag, tentative_tag);
-        assert!(c.generic(&stale_only).is_none());
-
-        let d = link(
-            &product(&open, vec![stale_only.clone()]),
-            installed,
-            Some(&c),
-            false,
-            &cancel,
-        )
-        .unwrap();
-        assert_eq!(d.generic(&stale_only).unwrap().tag, 3);
-    }
-
-    fn publication_product(element: BuiltinType, literal: &str) -> CompactProgram {
-        let string = Ty::builtin(BuiltinType::String);
-        let element = Ty::builtin(element);
-        let mut draft = product(
-            &storage_declaration("Buffer", 1),
-            vec![application(element.clone())],
-        );
-        let module = &mut draft.modules[0];
-        let import = &mut module.native_imports[0];
-        import.instance.arguments.push(element);
-        let id = &import.instance.declaration;
+        StorageBinding::buffer()
+            .install(&mut bindings, &buffer)
+            .unwrap();
+        let mut program = empty_product("buffer");
+        let module = &mut program.modules[0];
+        module.identity = buffer.declaration.module().clone();
+        module
+            .contract
+            .public_items
+            .push(PublicItem::Type(buffer.definition.clone()));
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
+        let host = Ty::host(root.child(DefinitionKind::HostType, "Ticket", 0).unwrap());
+        let id = root
+            .child(DefinitionKind::Impl, "", 0)
+            .unwrap()
+            .child(DefinitionKind::Method, "new", 0)
+            .unwrap();
+        let new_buffer = |item: Ty| {
+            let mut call = import(
+                id.clone(),
+                vec![Ty::builtin(BuiltinType::U64)],
+                application(&buffer, item.clone()),
+            );
+            call.instance.arguments.push(item);
+            call
+        };
+        let marker = root.child(DefinitionKind::Struct, "Marker", 0).unwrap();
+        let mut phantom = opaque(marker.clone());
+        phantom.definition.kind = TypeDefKind::Struct;
+        phantom.definition.generic_params.push(GenericParam {
+            owner: marker.clone().into(),
+            position: 0,
+        });
+        phantom
+            .definition
+            .fields
+            .push(field("value", Ty::builtin(BuiltinType::U32)));
+        module.contract.private_types.push(phantom);
+        let choice = root.child(DefinitionKind::Enum, "Choice", 0).unwrap();
+        let mut recursive = opaque(choice.clone());
+        recursive.definition.kind = TypeDefKind::Enum;
         let parameter = GenericParam {
-            owner: id.clone().into(),
+            owner: choice.clone().into(),
             position: 0,
         };
-        module.contract.native_declarations.push(NativeDeclaration {
-            declaration: id.clone(),
-            function: FnDecl {
-                signature: FnSignatureCore {
-                    name: id.name().unwrap().into(),
-                    params: vec![],
-                    return_type: application(parameter.as_type()),
-                    generic_params: vec![parameter],
-                    bounds: vec![],
-                },
-                implementation: CallableImplementation::Native(id.clone()),
-                host_policy: None,
-                method_policy: Default::default(),
+        let item = parameter.as_type();
+        recursive.definition.generic_params.push(parameter);
+        recursive.definition.variants = vec![
+            VariantDef {
+                shape: Default::default(),
+                name: "Leaf".into(),
+                payload: vec![item.clone()],
             },
-            callable_requirements: vec![],
-            concrete_result: None,
-        });
-        module.constants.push(TypedConstant {
-            ty: BuiltinType::String,
-            value: ConstantOperand::Str(literal.into()),
-        });
-        // The only executable loads a literal. No body uses the checked import,
-        // so removing its application does not discard a retained Native demand.
-        let index = add_body(&mut draft, "literal", string.clone());
-        let body = &mut draft.functions[index];
-        body.refs.push(SlotType::Value(string));
-        emit(
-            body,
-            Opcode::LoadString,
-            Operands::Index { reg: 0, index: 0 },
-        );
-        emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
-        draft
-    }
-
-    #[test]
-    fn published_gap_reconnects_the_original_tag_and_lane_literal_after_lease_drop() {
-        const OLD_LITERAL: &str = "Alice from the retired image 🦀";
-        let cancel = CancellationToken::default();
-        let mut native = NativeBindings::default();
-        native
-            .bind_generic_storage::<u32>(&storage_declaration("Buffer", 1), LANES)
-            .unwrap();
-        let product = verify(publication_product(BuiltinType::String, OLD_LITERAL));
-        let identity = product.program().functions[0].identity.clone();
-        let first = StagedProgram::link_with_bindings(
-            product,
-            Bindings {
-                native: Some(Arc::new(native)),
-                ..Bindings::default()
+            VariantDef {
+                shape: Default::default(),
+                name: "Next".into(),
+                payload: vec![Ty::enumeration(nominal(&choice, vec![item]))],
             },
-            &cancel,
-        )
-        .unwrap();
-        let literal_entry = first.bind_named(&identity).unwrap();
-        let old_lease = Arc::downgrade(&first.image.code);
-        let ty = application(Ty::builtin(BuiltinType::String));
-        let layout = first.image.native_storage().generic(&ty).unwrap();
-        let tag = layout.tag;
-        let shared = Arc::new(SharedProgram::new(first.clone()));
-        let mut actor = Vm::actor(shared.clone(), Limits::default());
-        let Value::Ref(literal) = actor.run_named(&literal_entry, &[], &cancel).unwrap() else {
-            panic!("expected the leased String");
-        };
-        let original = actor.heap.root_slot(&literal.root).unwrap();
-        let owner = actor
-            .heap
-            .alloc_lane_native(tag, 37u32, &layout.layouts)
-            .unwrap();
-        drop(first);
-        let input = actor.heap.scoped_reserve(1).unwrap();
-        // SAFETY: owner was just allocated in this heap and remains rooted.
-        // Its input is a literal leased by the actor's lineage.
-        let owner_root = unsafe {
-            let root = actor.heap.root(owner).unwrap();
-            actor.heap.scoped_set(input, original);
-            actor
-                .heap
-                .resize_lane_targets::<u32, _>(
-                    owner,
-                    tag,
-                    None,
-                    &[Preserve(1), Keep],
-                    &cancel,
-                    NO_REBUILD,
-                )
-                .unwrap();
-            actor
-                .heap
-                .edit_lane_native::<u32, _>(owner, tag, None, |_, mut lanes| {
-                    lanes.push(0, LaneValue::Ref(input))
-                })
-                .unwrap()
-                .unwrap();
-            root
-        };
-        actor.heap.scoped_truncate(input);
-        drop(literal);
-
-        let publish = |element, text| {
-            let next = shared
-                .prepare(&cancel, |_| {
-                    Ok(wire_draft(publication_product(element, text)))
-                })
-                .unwrap();
-            shared.publish(next).unwrap();
-        };
-        publish(BuiltinType::I32, "middle image");
-        let middle = shared.snapshot();
-        assert!(middle.native_storage().generic(&ty).is_none());
-        let other = application(Ty::builtin(BuiltinType::I32));
-        let middle_tag = middle.native_storage().generic(&other).unwrap().tag;
-        assert_ne!(middle_tag, tag);
-        drop(middle);
-        drop(actor.run_named(&literal_entry, &[], &cancel).unwrap());
-        assert!(
-            old_lease.upgrade().is_none(),
-            "actor must have released A's actual CodeLease"
-        );
-        // SAFETY: the actor is idle and the lane owner is still explicitly rooted.
-        unsafe { actor.heap.collect(&[]) }.unwrap();
-
-        publish(BuiltinType::String, "last image");
-        drop(actor.run_named(&literal_entry, &[], &cancel).unwrap());
-        let last = shared.snapshot();
-        assert!(last.native_storage().generic(&other).is_none());
-        let reconnected = last.native_storage().generic(&ty).unwrap();
-        assert_eq!(reconnected.tag, tag);
-        let owner = actor.heap.root_slot(&owner_root).unwrap();
-        let output = actor.heap.scoped_reserve(1).unwrap();
-        // SAFETY: the owner is still rooted and output is an active scoped slot.
-        let value = unsafe {
-            actor.heap.read_lane_native::<u32, _>(
-                owner,
-                reconnected.tag,
-                None,
-                |data, mut lanes| {
-                    assert_eq!(*data, 37);
-                    lanes.get(0, 0, Some(output))
-                },
-            )
-        }
-        .unwrap()
-        .unwrap();
-        assert_eq!(value, LaneValue::Ref(output));
-        let restored = actor.heap.scoped_slot(output);
-        assert_eq!(
-            restored, original,
-            "the lane must hold the original literal, not a copy"
-        );
-        // SAFETY: the lane edge and the output slot are covered by the adopted lease.
-        assert_eq!(unsafe { actor.heap.string(restored) }.unwrap(), OLD_LITERAL);
-        actor.heap.scoped_truncate(output);
-    }
-
-    #[test]
-    fn open_call_tokens_do_not_require_registered_storage() {
-        let cancel = CancellationToken::default();
-        let scalar = Ty::builtin(BuiltinType::I32);
-        let optional = Ty::enumeration(nominal(option_declaration(), vec![scalar.clone()]));
-        let program = product(&storage_declaration("Buffer", 1), vec![optional.clone()]);
-        let legacy = link(&program, None, None, false, &cancel).unwrap();
-        assert_eq!(legacy.type_token(&scalar), None);
-        let linked = link(&program, None, None, true, &cancel).unwrap();
-        assert_ne!(
-            linked.type_token(&scalar).unwrap(),
-            linked.type_token(&optional).unwrap()
-        );
-    }
-
-    #[test]
-    fn registration_schema_is_unique_and_lanes_use_the_checked_element_type() {
-        let cancel = CancellationToken::default();
-        let open = storage_declaration("Buffer", 1);
-        let mut bindings = NativeBindings::default();
-        assert_eq!(
-            bindings.bind_generic_storage::<u32>(&open, &[GenericLane::RingTypeParam(1)]),
-            Err(NativeStorageFault::InvalidLaneSchema)
-        );
-        assert_eq!(
-            bindings
-                .bind_generic_storage::<u32>(&open, &[GenericLane::Scalar(BuiltinType::String)]),
-            Err(NativeStorageFault::InvalidLaneSchema)
-        );
-        bindings
-            .bind_generic_storage::<u32>(
-                &open,
-                &[
-                    GenericLane::RingTypeParam(0),
-                    GenericLane::Scalar(BuiltinType::U8),
-                ],
-            )
-            .unwrap();
-        assert_eq!(
-            bindings.bind_generic_storage::<u64>(&open, &[GenericLane::Scalar(BuiltinType::Bool)]),
-            Err(NativeStorageFault::Duplicate)
-        );
-        let installed = Some(bindings.storage());
-        let scalar = application(Ty::builtin(BuiltinType::I32));
-        let nested = application(scalar.clone());
-        let linked = link(
-            &product(&open, vec![nested.clone()]),
-            installed,
-            None,
-            false,
-            &cancel,
-        )
-        .unwrap();
-        assert_eq!(
-            linked.generic(&scalar).unwrap().layouts.as_ref(),
-            &[
-                LaneLayout::Ring(LaneKind::I32),
-                LaneLayout::Prefix(LaneKind::U8)
-            ]
-        );
-        assert_eq!(
-            linked.generic(&nested).unwrap().layouts.as_ref(),
-            &[
-                LaneLayout::Ring(LaneKind::Ref),
-                LaneLayout::Prefix(LaneKind::U8)
-            ]
-        );
-
-        let host = origin()
-            .child(DefinitionKind::HostType, "Handle", 0)
-            .unwrap();
-        let program = product(&open, vec![application(Ty::tuple(vec![Ty::host(host)]))]);
-        assert!(matches!(
-            link(&program, installed, Some(&linked), false, &cancel),
-            Err(LinkError::NativeImport {
-                source: NativeLinkFault::Storage(NativeStorageFault::UnsupportedLaneType),
-                ..
-            })
+        ];
+        module.contract.private_types.push(recursive);
+        let row = root.child(DefinitionKind::Struct, "Row", 0).unwrap();
+        let mut wrapper = opaque(row.clone());
+        wrapper.definition.kind = TypeDefKind::Struct;
+        wrapper.definition.fields.push(field(
+            "stored",
+            Ty::enumeration(nominal(&choice, vec![Ty::tuple(vec![host.clone()])])),
         ));
+        module.contract.private_types.push(wrapper);
+        let unused = Ty::tuple(vec![host.clone(), application(&buffer, host.clone())]);
+        let marker = Ty::structure(nominal(&marker, vec![unused]));
+        let safe = Ty::enumeration(nominal(&choice, vec![marker]));
+        module.native_imports.push(new_buffer(safe));
+        let installed = Some(bindings.storage());
+        link(&program, installed, &cancel).unwrap();
+        for item in [
+            host.clone(),
+            Ty::tuple(vec![Ty::builtin(BuiltinType::I32), Ty::tuple(vec![host])]),
+            Ty::structure(nominal(&row, vec![])),
+        ] {
+            program.modules[0].native_imports.push(new_buffer(item));
+            assert!(matches!(
+                link(&program, installed, &cancel),
+                Err(LinkError::NativeImport {
+                    declaration,
+                    source: NativeLinkFault::Storage(NativeStorageFault::UnsupportedBufferElement),
+                }) if declaration == id
+            ));
+            program.modules[0].native_imports.pop();
+        }
     }
 }

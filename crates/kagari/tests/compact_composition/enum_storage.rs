@@ -6,7 +6,7 @@ use kagari_base::{
 };
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::{
-    compact::{Limits, ManagedType, NativeRoot, NativeTarget, Program},
+    compact::{Limits, Program},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -16,56 +16,19 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
-use std::marker::PhantomData;
 
 const SOURCE_NAME: &str = "memory://enum-layout-baseline.kgr";
 const INPUT: u64 = 1_024;
 const SUM: u64 = INPUT * (INPUT - 1) / 2;
 const HEAP: usize = 256 * 1024;
 
-trait Element: 'static {
-    fn ty() -> Ty;
-}
-
-impl Element for u64 {
-    fn ty() -> Ty {
-        Ty::builtin(BuiltinType::U64)
-    }
-}
-
-struct Player;
-
-impl Element for Player {
-    fn ty() -> Ty {
-        let root = DefinitionId::root(ModuleIdentity::single_file(SOURCE_NAME)).unwrap();
-        Ty::structure(NominalTy {
-            declaration: root.child(DefinitionKind::Struct, "Player", 0).unwrap(),
-            arguments: vec![],
-            associated_types: Default::default(),
-        })
-    }
-}
-
-impl Element for Option<u64> {
-    fn ty() -> Ty {
-        binding::option(u64::ty())
-    }
-}
-
-impl Element for Result<u64, u64> {
-    fn ty() -> Ty {
-        binding::result(u64::ty(), u64::ty())
-    }
-}
-
-struct FixtureVec<T>(PhantomData<T>);
-
-impl<T: Element> ManagedType for FixtureVec<T> {
-    const TARGET: NativeTarget = NativeTarget::new("kagari-std", &["collections"], "Vec");
-
-    fn type_arguments() -> Vec<Ty> {
-        vec![T::ty()]
-    }
+fn struct_ty(module: ModuleIdentity, name: &str, arguments: Vec<Ty>) -> Ty {
+    let root = DefinitionId::root(module).unwrap();
+    Ty::structure(NominalTy {
+        declaration: root.child(DefinitionKind::Struct, name, 0).unwrap(),
+        arguments,
+        associated_types: Default::default(),
+    })
 }
 
 #[test]
@@ -119,43 +82,69 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
         }
     }
 
-    assert_storage::<u64>(&program, "scalar_storage", None, limits, &cancel);
-    assert_storage::<Player>(&program, "object_storage", None, limits, &cancel);
-    assert_storage::<Option<u64>>(
-        &program,
-        "option_storage",
-        Some("option_storage_sum"),
-        limits,
-        &cancel,
-    );
-    for name in ["result_storage", "error_storage"] {
-        assert_storage::<Result<u64, u64>>(&program, name, None, limits, &cancel);
+    let scalar = Ty::builtin(BuiltinType::U64);
+    let player = struct_ty(ModuleIdentity::single_file(SOURCE_NAME), "Player", vec![]);
+    let option = binding::option(scalar.clone());
+    let result = binding::result(scalar.clone(), scalar.clone());
+    for (name, element) in [
+        ("scalar_storage", scalar),
+        ("object_storage", player),
+        ("option_storage", option),
+        ("result_storage", result.clone()),
+        ("error_storage", result),
+    ] {
+        assert_storage(&program, name, element, limits, &cancel);
     }
 }
 
-fn assert_storage<T: Element>(
+fn assert_storage(
     program: &Program,
     name: &str,
-    sum: Option<&str>,
+    element: Ty,
     limits: Limits,
     cancel: &CancellationToken,
 ) {
-    let make = program
-        .bind::<(u64,), NativeRoot<FixtureVec<T>>>(name)
-        .unwrap();
-    let len = program
-        .bind::<(NativeRoot<FixtureVec<T>>,), u64>(&format!("{name}_len"))
-        .unwrap();
-    let sum = sum.map(|name| {
-        program
-            .bind::<(NativeRoot<FixtureVec<T>>,), u64>(name)
-            .unwrap()
-    });
+    let module = ModuleIdentity::new("kagari-std", ["collections", "sequence", "vec"]).unwrap();
+    let expected = struct_ty(module, "Vec", vec![element.clone()]);
+    let args = [element];
+    assert_eq!(program.public_type("Vec", &args).unwrap().ty, expected);
+    let make = program.bind_struct::<(u64,)>(name, "Vec", &args).unwrap();
+    let check_probe = |probe: &str| {
+        let signature = program.function_metadata(probe).unwrap().signature;
+        assert_eq!(signature.params.len(), 1, "{probe}");
+        assert_eq!(signature.params[0].ty, expected, "{probe}");
+        assert_eq!(
+            signature.return_type,
+            Ty::builtin(BuiltinType::U64),
+            "{probe}"
+        );
+    };
+    check_probe(&format!("{name}_len"));
+
+    let (make, len, sum) = if name == "option_storage" {
+        check_probe("option_storage_sum");
+        let receiver = "RetainedOptions";
+        let make = program
+            .bind_struct::<(u64,)>("retained_options", receiver, &[])
+            .unwrap();
+        let len = program
+            .bind_method::<(), u64>(receiver, &[], "len", &[])
+            .unwrap();
+        let sum = program
+            .bind_method::<(), u64>(receiver, &[], "sum", &[])
+            .unwrap();
+        (make, len, Some(sum))
+    } else {
+        let len = program
+            .bind_method::<(), u64>("Vec", &args, "len", &[])
+            .unwrap();
+        (make, len, None)
+    };
     let mut runtime = program.runtime(limits);
     let ballast = "b".repeat(192 * 1024);
     let pressure = "p".repeat(128 * 1024);
     for _ in 0..3 {
-        let values = runtime.call(make, (INPUT,), cancel).unwrap();
+        let values = runtime.call_struct(&make, (INPUT,), cancel).unwrap();
         let ballast = runtime.root_string(&ballast, cancel).unwrap();
         let Err(error) = runtime.root_string(&pressure, cancel) else {
             panic!("both Strings fit while ballast is still rooted: {name}");
@@ -165,13 +154,13 @@ fn assert_storage<T: Element>(
         // This allocation needs the retired ballast to be swept while the Vec is rooted.
         drop(runtime.root_string(&pressure, cancel).unwrap());
         assert_eq!(
-            runtime.call(len, (&values,), cancel).unwrap(),
+            runtime.call_method(&values, &len, (), cancel).unwrap(),
             INPUT,
             "{name}"
         );
-        if let Some(sum) = sum {
+        if let Some(sum) = &sum {
             assert_eq!(
-                runtime.call(sum, (&values,), cancel).unwrap(),
+                runtime.call_method(&values, sum, (), cancel).unwrap(),
                 SUM,
                 "{name}"
             );

@@ -2,7 +2,11 @@
 use crate::{
     declarations::{
         FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind,
-        callable::CallableImplementation, host::function_policy_valid,
+        callable::CallableImplementation,
+        host::function_policy_valid,
+        native::{
+            NativeStorageLayout, is_buffer_declaration, is_foundation_provider, provider_valid,
+        },
     },
     decode_limits::MAX_NESTED_RECORDS,
 };
@@ -123,8 +127,7 @@ pub fn validate_native_declarations(
         }
         let receiver = id.parent();
         let parent_kind = receiver.and_then(DefinitionId::kind);
-        let self_owner = receiver.filter(|_| parent_kind == Some(DefinitionKind::Trait));
-        let valid = |ty: &Ty| type_valid(ty, &params, self_owner, cancel);
+        let valid = |ty: &Ty| type_valid(ty, &params, None, cancel);
         let before = |left: &Ty, right: &Ty| {
             left.canonical_cmp(right, cancel)
                 .is_ok_and(|order| order.is_lt())
@@ -143,7 +146,11 @@ pub fn validate_native_declarations(
                 .chain(iter::once(&function.signature.return_type))
                 .all(&valid)
             || !function_policy_valid(function)
+            || !provider_valid(id, function, &Parameters::new())
             || declaration.callable_requirements.len() > 4096
+            || (is_foundation_provider(id)
+                && (declaration.concrete_result.is_some()
+                    || !declaration.callable_requirements.is_empty()))
         {
             return Err(DeclarationValidationError::Invalid);
         }
@@ -154,6 +161,7 @@ pub fn validate_native_declarations(
                 DefinitionKind::Method,
             ) || required.arguments.len() > 4096
                 || !valid(&required.receiver)
+                || !required.interface.within_wire_limits(cancel)
                 || !valid(&Ty::interface(required.interface.clone()))
                 || required.arguments.iter().any(|ty| !valid(ty))
             {
@@ -255,7 +263,7 @@ pub fn aggregate_shape_valid(ty: &TypeDef, cancel: &CancellationToken) -> bool {
             }
             TypeDefKind::Native(kind) => !kind.shape_valid(ty.shape()),
             TypeDefKind::NativeStorage(layout) => {
-                !ty.variants.is_empty() || !layout.valid_parameters(ty.generic_params.len())
+                !ty.variants.is_empty() || !layout.accepts_arity(ty.generic_params.len())
             }
         }
         || ty.fields.iter().any(|field| match ty.kind {
@@ -330,6 +338,8 @@ pub fn function_valid(
                 .chain(iter::once(&function.signature.return_type))
                 .all(|ty| type_valid(ty, &params, self_owner, cancel))
     }) && function_policy_valid(function)
+        && (!matches!(function.implementation, CallableImplementation::Native(_))
+            || (self_owner.is_none() && provider_valid(owner, function, outer)))
 }
 
 fn parameter_names_valid(function: &FnDecl) -> bool {
@@ -380,6 +390,13 @@ pub fn type_definition_valid(
     match ty.kind {
         TypeDefKind::Native(tag) if reserved() != Some(tag) => return false,
         TypeDefKind::NativeStorage(_) | TypeDefKind::Host(_) if reserved().is_some() => {
+            return false;
+        }
+        TypeDefKind::NativeStorage(layout)
+            if !layout.valid_for(owner, ty.generic_params.len())
+                || ((layout != NativeStorageLayout::Opaque || is_buffer_declaration(owner))
+                    && (!ty.fields.is_empty() || !ty.bounds.is_empty())) =>
+        {
             return false;
         }
         _ => {}

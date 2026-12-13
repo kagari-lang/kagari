@@ -1,11 +1,11 @@
-use demo::bindings::{echo, choose};
+use demo::bindings::{echo_i8, echo_u64, choose};
 
 fn narrow() {
-    echo(1i8);
+    echo_i8(1i8);
     choose(1i8, 2i8, 3i8);
 }
 
 fn wide() {
-    echo(1u64);
+    echo_u64(1u64);
     choose(1u64, 2u64, 3u64);
 }

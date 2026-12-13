@@ -107,10 +107,14 @@ fn module_facade_bindings_share_canonical_type_and_call_targets() {
     let constructor = call_target("facade::new");
     assert_eq!(constructor, call_target("facade::collections::Vec::new"));
     let CallTarget::SourceFunction(constructor) = constructor else {
-        panic!("both routes must resolve to the authored Native constructor");
+        panic!("both routes must resolve to the authored Script constructor");
     };
     assert_eq!(constructor.module().package().as_str(), "kagari-std");
-    assert!(constructor.module().path_eq(&["collections"]));
+    assert!(
+        constructor
+            .module()
+            .path_eq(&["collections", "sequence", "vec"])
+    );
     assert_eq!(constructor.name(), Some("new"));
 }
 

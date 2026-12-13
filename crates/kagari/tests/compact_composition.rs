@@ -44,8 +44,8 @@ use kagari_runtime::compact::DebugPoint;
 use kagari_runtime::compact::Engine;
 use kagari_runtime::{
     compact::{
-        BindError, CompactProviders, DriveStatus, HostPackage, Limits, LinkError, NativeCtx,
-        NativeFault, NativeFn, NativeLinkFault, StructBindError, typed,
+        BindError, CompactProviders, DriveStatus, HostPackage, InstallError, Limits, LinkError,
+        NativeCtx, NativeFault, NativeFn, NativeLinkFault, StructBindError, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -178,6 +178,14 @@ fn authored_provider_sources_and_native_installation_are_independent() {
     assert!(matches!(core.link(verified, &cancel),
         Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
         if declaration == binding));
+    // The same scalar bank is not evidence for the declared signed result.
+    assert!(matches!(
+        HostPackage::install(std::slice::from_ref(&contract), &cancel, |package| {
+            package.bind_native(&binding, |value: i32| value as u32)
+        }),
+        Err(InstallError::Native { declaration, source: NativeLinkFault::Mismatch })
+            if declaration == binding
+    ));
     let (engine, ()) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
         &[contract],

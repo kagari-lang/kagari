@@ -2663,11 +2663,23 @@ impl FromStr for i8 {
 }
 
 impl Sum<i8> for i8 {
-    native fn sum<T>(source: T) -> i8 where T: Iterable<Item = i8>;
+    fn sum<T>(source: T) -> i8 where T: Iterable<Item = i8> {
+        var result: i8 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<i8> for i8 {
-    native fn product<T>(source: T) -> i8 where T: Iterable<Item = i8>;
+    fn product<T>(source: T) -> i8 where T: Iterable<Item = i8> {
+        var result: i8 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for i16 {
@@ -2677,11 +2689,23 @@ impl FromStr for i16 {
 }
 
 impl Sum<i16> for i16 {
-    native fn sum<T>(source: T) -> i16 where T: Iterable<Item = i16>;
+    fn sum<T>(source: T) -> i16 where T: Iterable<Item = i16> {
+        var result: i16 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<i16> for i16 {
-    native fn product<T>(source: T) -> i16 where T: Iterable<Item = i16>;
+    fn product<T>(source: T) -> i16 where T: Iterable<Item = i16> {
+        var result: i16 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for i32 {
@@ -2691,11 +2715,23 @@ impl FromStr for i32 {
 }
 
 impl Sum<i32> for i32 {
-    native fn sum<T>(source: T) -> i32 where T: Iterable<Item = i32>;
+    fn sum<T>(source: T) -> i32 where T: Iterable<Item = i32> {
+        var result: i32 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<i32> for i32 {
-    native fn product<T>(source: T) -> i32 where T: Iterable<Item = i32>;
+    fn product<T>(source: T) -> i32 where T: Iterable<Item = i32> {
+        var result: i32 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for i64 {
@@ -2705,11 +2741,23 @@ impl FromStr for i64 {
 }
 
 impl Sum<i64> for i64 {
-    native fn sum<T>(source: T) -> i64 where T: Iterable<Item = i64>;
+    fn sum<T>(source: T) -> i64 where T: Iterable<Item = i64> {
+        var result: i64 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<i64> for i64 {
-    native fn product<T>(source: T) -> i64 where T: Iterable<Item = i64>;
+    fn product<T>(source: T) -> i64 where T: Iterable<Item = i64> {
+        var result: i64 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for u8 {
@@ -2719,11 +2767,23 @@ impl FromStr for u8 {
 }
 
 impl Sum<u8> for u8 {
-    native fn sum<T>(source: T) -> u8 where T: Iterable<Item = u8>;
+    fn sum<T>(source: T) -> u8 where T: Iterable<Item = u8> {
+        var result: u8 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<u8> for u8 {
-    native fn product<T>(source: T) -> u8 where T: Iterable<Item = u8>;
+    fn product<T>(source: T) -> u8 where T: Iterable<Item = u8> {
+        var result: u8 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for u16 {
@@ -2733,11 +2793,23 @@ impl FromStr for u16 {
 }
 
 impl Sum<u16> for u16 {
-    native fn sum<T>(source: T) -> u16 where T: Iterable<Item = u16>;
+    fn sum<T>(source: T) -> u16 where T: Iterable<Item = u16> {
+        var result: u16 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<u16> for u16 {
-    native fn product<T>(source: T) -> u16 where T: Iterable<Item = u16>;
+    fn product<T>(source: T) -> u16 where T: Iterable<Item = u16> {
+        var result: u16 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for u32 {
@@ -2747,11 +2819,23 @@ impl FromStr for u32 {
 }
 
 impl Sum<u32> for u32 {
-    native fn sum<T>(source: T) -> u32 where T: Iterable<Item = u32>;
+    fn sum<T>(source: T) -> u32 where T: Iterable<Item = u32> {
+        var result: u32 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<u32> for u32 {
-    native fn product<T>(source: T) -> u32 where T: Iterable<Item = u32>;
+    fn product<T>(source: T) -> u32 where T: Iterable<Item = u32> {
+        var result: u32 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for u64 {
@@ -2761,11 +2845,23 @@ impl FromStr for u64 {
 }
 
 impl Sum<u64> for u64 {
-    native fn sum<T>(source: T) -> u64 where T: Iterable<Item = u64>;
+    fn sum<T>(source: T) -> u64 where T: Iterable<Item = u64> {
+        var result: u64 = 0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<u64> for u64 {
-    native fn product<T>(source: T) -> u64 where T: Iterable<Item = u64>;
+    fn product<T>(source: T) -> u64 where T: Iterable<Item = u64> {
+        var result: u64 = 1;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for f32 {
@@ -2775,11 +2871,23 @@ impl FromStr for f32 {
 }
 
 impl Sum<f32> for f32 {
-    native fn sum<T>(source: T) -> f32 where T: Iterable<Item = f32>;
+    fn sum<T>(source: T) -> f32 where T: Iterable<Item = f32> {
+        var result: f32 = 0.0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<f32> for f32 {
-    native fn product<T>(source: T) -> f32 where T: Iterable<Item = f32>;
+    fn product<T>(source: T) -> f32 where T: Iterable<Item = f32> {
+        var result: f32 = 1.0;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }
 
 impl FromStr for f64 {
@@ -2789,9 +2897,21 @@ impl FromStr for f64 {
 }
 
 impl Sum<f64> for f64 {
-    native fn sum<T>(source: T) -> f64 where T: Iterable<Item = f64>;
+    fn sum<T>(source: T) -> f64 where T: Iterable<Item = f64> {
+        var result: f64 = 0.0;
+        for item in source {
+            result += item;
+        }
+        result
+    }
 }
 
 impl Product<f64> for f64 {
-    native fn product<T>(source: T) -> f64 where T: Iterable<Item = f64>;
+    fn product<T>(source: T) -> f64 where T: Iterable<Item = f64> {
+        var result: f64 = 1.0;
+        for item in source {
+            result *= item;
+        }
+        result
+    }
 }

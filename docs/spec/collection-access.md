@@ -1,16 +1,12 @@
 # Collection Interfaces and Storage
 
-The optional standard library provides `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`,
-`HashSet<T>` and their cursors over Runtime's public open-generic Native storage API. A
-script collection can implement the authored `Iterable`, `Iterator` and
-`FromIterator` traits without Std.
-
-This defines the collection access and construction contract. Value, identity
-and failure rules are defined in [value semantics](value-semantics.md).
-The optional standard library declares the six collection interfaces through
-[ordinary native registration](standard-declarations.md). An interface does not
-select a default storage class at runtime. Generated .kgr files are tooling
-views, not the source of these declarations.
+[std::collections](../../library/std/std/collections.kgr) defines six collection
+interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`
+and their cursors. The containers are shared Script structs with private fields. They use
+[Alloc storage and guards](builtins.md#backing-storage-and-guards), not a Rust
+layout selected by an interface. Custom Script collections can implement Core's
+`Iterable`, `Iterator` and `FromIterator` without Std. See also
+[value semantics](value-semantics.md).
 
 ## Types
 
@@ -23,19 +19,18 @@ views, not the source of these declarations.
 These are ordinary installed trait contracts, usable as generic bounds or
 dynamic interface types. Native and script types implement them through ordinary
 trait checking. Their methods and declared parents determine available operations;
-there is no separate collection marker or Object upper bound. The optional Std
-bundle installs the authored declarations and their checked providers.
+there is no separate collection marker or Object upper bound.
 
 `[T]` is a builtin fixed-length array. `[1, 2]` and `[value; count]` construct
 arrays; their length is established at construction and is absent from the type.
 Arrays permit bounded element replacement and share identity through assignment,
 arguments and returns. They do not implement List/MutableList or expose growth,
-removal, capacity or detached sequence edits. Their core registrations supply
-`len`, `is_empty`, `Index`, and `Iterable` independently of Vec's declarations.
+removal, capacity or detached sequence edits. [Core](../../library/core/core/array.kgr) supplies
+`len`, `is_empty`, `Index` and `Iterable` independently of Vec.
 A fresh array cursor reads the array's current elements without copying it.
 
-`Vec<T>` is distinct nominal native sequence storage. It implements List and
-MutableList through ordinary checked registrations. Use `Vec::from(array)` or
+`Vec<T>` is a distinct Script type implementing List and MutableList.
+Use `Vec::from(array)` or
 `HashSet::from(array)` for explicit construction; there is no implicit conversion
 between Array and either Vec or List. A new collection has independent storage
 and shares referenced element objects. Vec preserves order and duplicates; HashSet applies
@@ -45,31 +40,29 @@ Core does not install these classes. Interfaces provide no implicit
 constructors, and there is no map/set literal syntax. `Vec::from_fn` and further
 callback conveniences remain library work.
 
-Concrete additional classes register native storage independently of their trait
-impls. An interface does not select an allocator or implementation. Additional
-list/hash/tree/queue types use the same checked registration path without extending
-core value/type enums for each collection.
+Other Script containers can choose their own layout, membership rules and
+cursor policy without changing the compiler, VM or Rust provider inventory.
 
 Map and Set interfaces do not impose Eq/Hash or traversal order. `HashMap`
 requires `K: Eq + Hash`; `HashSet` requires `T: Eq + Hash`. These concrete types
 promise neither insertion order nor sorted traversal. Equal map keys keep the
-last inserted value; sets discard equal duplicates. Stored key equality and hashes
-must remain stable, including changes through aliases. Ordered hash and tree
-containers are not installed by Std.
+original key and the last inserted value; sets keep the original member on
+duplicate insertion. Stored key equality and hashes must remain stable, including
+changes through aliases. Ordered hash and tree containers are not installed by Std.
 
-Std implements the hash tables over Runtime-accounted lanes, not Rust standard
-hash containers. Probing uses the selected Kagari `Hash` and `PartialEq`
-callbacks (equality tests candidates with the same stored hash). Same-table
-writes during a probe are rejected, not retried. An equal-key overwrite keeps the
-original key. Rebuilding the index uses stored hashes without invoking key
-callbacks.
+Probing uses the selected Kagari `Hash` and `PartialEq` implementations under
+`Eq`. The [key contract](value-semantics.md#hash-containers-and-user-obligations)
+specifies membership, not a callback trace or a hash caching strategy. Collision
+comparisons need not follow insertion order. Nested reads are allowed, but
+same-table writes during a probe trap. A [callback failure](value-semantics.md#callback-failure-boundary)
+leaves the pending edit unapplied and completed effects intact.
 
 Hash cursors are live: value overwrite preserves existing map cursors and is
 visible to subsequent reads. A map cursor advances only after its checked
 `Option<(K, V)>` result is constructed; a failed result allocation does not
-consume an entry. Inserting or removing an entry, clearing, or rehashing
-invalidates existing cursors; the next read traps. Duplicate set insertion and
-missed removal do not invalidate cursors.
+consume an entry. Adding a new entry, removing an existing entry or clearing
+the table invalidates existing cursors; the next read traps. Duplicate set
+insertion and missed removal do not invalidate cursors.
 
 ## Stored key protocols across reload
 
@@ -82,9 +75,9 @@ and trait relationships remain frozen; Hash/Eq bodies and ordinary helpers may c
 Publication does not rehash or reindex existing tables and does not execute pinned
 old key protocols. Users own [key-stability obligations](value-semantics.md#hash-containers-and-user-obligations),
 including across code updates. For example, changing a helper so a stored key hashes
-to a different value leaves the entry indexed by its original hash; a later lookup
-using the current helper can miss it. A compatible publication is not proof of
-semantic equivalence or a guarantee of lookup after a broken user key contract.
+to a different value can make a later lookup miss the entry. A compatible
+publication does not prove semantic equivalence or guarantee lookup after a
+user breaks the key contract.
 
 Engine memory, GC and host-borrow safety remain enforced. Runtime ownership,
 liveness, complete types and execution-phase restrictions still apply. The collection
@@ -120,7 +113,7 @@ fn main() -> u64 {
 Replacing `readable[0]` or calling `readable.push(...)` is rejected. Updating its
 referenced Cell is permitted and requires no container writeback. Read-only views
 provide neither deep freezing nor snapshots. Structural edits through any writable alias
-invalidate existing native cursors, which check revisions on subsequent reads.
+invalidate existing Std cursors, which check revisions on subsequent reads.
 
 ## Conversion and dispatch
 
@@ -142,9 +135,8 @@ Boxing grants no comparison capability. The six collection interfaces implement
 or hidden receiver comparison forwarding.
 Use the explicit content helpers below for cross-implementation comparison.
 
-Concrete Native methods use checked bindings. Generic calls select a concrete
-implementation during compilation; dynamic calls use ordinary interface
-tables, which can target Native methods directly. Creating a view can allocate
+Generic calls select a checked implementation; dynamic calls use ordinary
+interface tables. Std implements both routes in Script. Creating a view can allocate
 an interface wrapper, which retains its data object and execution version.
 Views do not copy collection storage.
 
@@ -192,16 +184,15 @@ return unit.
 
 ## Concrete Std surface
 
-The [authored declarations](../../library/std/std/collections.kgr) define the
-signatures. In addition to the corresponding interface operations, the concrete
-types provide:
+The linked Script declarations define the signatures. Import these types from
+`std::collections`, not from their private implementation modules.
 
 | Type | Construction | Concrete cursor from `iter()` | Other inherent operations |
 | --- | --- | --- | --- |
-| `Vec<T>` | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
-| `VecDeque<T>` | `new`, `with_capacity(capacity)` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
-| `HashMap<K, V>` | `new` | `HashMapIter<K, V>` | — |
-| `HashSet<T>` | `new`, `from([T])` | `HashSetIter<T>` | — |
+| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
+| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new`, `with_capacity(capacity)` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
+| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new` | `HashMapIter<K, V>` | — |
+| [`HashSet<T>`](../../library/std/std/collections/hash/set.kgr) | `new`, `from([T])` | `HashSetIter<T>` | — |
 
 All four implement `FromIterator`, `Iterable`, and conditional `PartialEq`
 and `Debug`. Concrete `Debug` renders contents when the element types (both
@@ -237,9 +228,10 @@ empty pop returns `None` without invalidating them. `clear` keeps the backing
 capacity. A pop roots a removed reference before clearing its slot; once the
 removal commits, a later failure to publish the `Option` does not undo it.
 
-The Runtime owns the physical ring and traces only its live intervals. Growth
-checks peak quota with both blocks live and stages the new block before replacing
-the old one. Std owns the logical front-to-back order and cursor policy.
+Script owns the head, length and circular addressing. Growth copies the live
+runs in front-to-back order into a new buffer before replacing the old one.
+Both allocations count toward peak quota. Removed managed slots are released
+so the backing buffer does not retain their objects.
 
 ## Content protocols and helpers
 
@@ -260,8 +252,9 @@ Vec<f32> has content PartialEq without Eq/Hash. Arrays supply PartialEq only,
 comparing length and then corresponding elements in order through selected
 callbacks; sharing an object does not bypass those callbacks. Vec and VecDeque
 likewise compare corresponding elements in order. Concrete sets and maps probe the
-right table under its checked membership relation; maps then compare matched
-values. These paths do not construct an iterator result per item.
+right table under its checked membership relation. As in lookup, the key
+comparison order is unspecified. Maps then compare matched values. These paths
+do not construct an iterator result per item.
 
 `std::collections::list_content_equal`, `set_content_equal` and
 `map_content_equal` accept two List<T>, Set<T> or Map<K,V> interfaces. Their bounds
@@ -275,11 +268,14 @@ recorded comparisons, without replaying callbacks or substituting the receiver's
 lookup policy. An observed mismatch between `len()` and cursor length traps;
 a helper that already short-circuited does not read further to detect one.
 
-Callbacks and iterator reads preserve left-to-right execution and completed effects.
-Builtin structural edits invalidate existing cursors; the next affected read traps.
-Custom iterators retain their declared behavior. Working values are rooted and
-long operations poll cancellation. No implicit snapshot, freeze, rollback or
-coinductive cycle comparison is introduced; recursion retains call-depth limits.
+These interface helpers preserve left-to-right execution of callbacks and iterator
+reads and retain completed effects.
+Structural edits to Std collections invalidate existing cursors; the next affected read traps.
+Custom iterators retain their declared behavior. Working values stay rooted.
+Script calls and loops follow [execution cancellation](execution.md#opt-in-execution-cancellation);
+finite storage moves need no internal polls. No implicit snapshot, freeze,
+rollback or coinductive cycle comparison is introduced; recursion retains
+call-depth limits.
 
 ## Foundation algorithms
 
@@ -303,7 +299,7 @@ a statically selected extension, not a dynamic `MutableList` method.
 
 Sorting is stable. Key selectors run during comparisons without an implicit
 cached-key prepass. In-place algorithms preserve container identity and do not
-promise rollback on callback failure, receiver failure or cancellation. Built-in
+promise rollback on callback failure, receiver failure or cancellation.
 Vec sorting preserves the original element multiset; its order may change
 on failure. `retain` and `dedup` process elements in encounter order and keep
 survivors in order on success. On failure, completed removals stay committed;
@@ -312,13 +308,13 @@ values but is not guaranteed to retain its order. Completed callback effects
 remain visible.
 Comparator consistency is the caller's obligation; comparison counts are unspecified.
 
-Native direct sequence edits hold an exclusive lease on receiver slots. Callback
-access to those slots is rejected until the lease ends; unrelated values and
-referenced element objects remain usable. Storage is restored on every exit path,
-including errors and unwinds, with completed edits preserved.
+Vec sorting, `retain` and `dedup` enter an exclusive guard on the shared
+sequence. Callbacks cannot access its slots through another alias, but unrelated
+values and referenced element objects remain usable. No Rust borrow spans a
+callback. Guard cleanup on every exit restores access, not the original contents.
 
-Vec operates on its actual compact storage. Work that does not change length
-or order, such as `set` or capacity-only `reserve`, leaves existing cursors
+Vec owns its buffer, logical length and structural revision. Work that does not
+change length or order, such as `set` or capacity-only `reserve`, leaves existing cursors
 valid. The first completed removal or reorder invalidates them, including when
 a subsequent callback fails.
 
@@ -332,7 +328,7 @@ cursor, not extra checks imposed by MapIterator. See [native declarations](stand
 
 ## Construction
 
-Use Vec::new, HashMap::new and HashSet::new for empty storage. Context or
+Use `Vec::new`, `VecDeque::new`, `HashMap::new` or `HashSet::new` for empty storage. Context or
 explicit type arguments supply otherwise unknown element types. Interfaces do not
 have constructors that silently choose a concrete implementation.
 
@@ -345,23 +341,21 @@ val set: HashSet<i32> = HashSet::new();
 
 Array literals and `[value; count]` construct builtin fixed-length arrays. Repetition
 retains its value-only rule, including empty results. Distinct reference objects
-require separate construction; the application-provider factory in the reset
-proof demonstrates how an optional native function supplies that algorithm.
+require separate construction.
 
-`collect<C>()` delegates to FromIterator. Vec collects items in source order;
-HashSet deduplicates Eq + Hash items; HashMap collects `(K, V)` pairs with Eq +
-Hash keys and preserves the last value for an equal key. Custom destinations
+`collect::<C>()` delegates to `FromIterator`. Vec and VecDeque collect in
+source order. HashSet keeps the first of equal members. HashMap collects
+`(K, V)` pairs and keeps the original key and last value for equal keys. Custom destinations
 retain their own consumption rules, including short circuit. Construction keeps
 source items' shared identity and checks source revisions before subsequent reads.
 
 ## Compiler, artifacts and host boundaries
 
-The six optional stdlib registrations own their interface signatures, documentation
-and parent contracts. Their `Iterable` and `Index` parents refer to authored core
+The six authored Std traits own their signatures, documentation and parent contracts. Their `Iterable` and `Index` parents refer to authored core
 traits; navigation to those parents resolves to the actual `.kgr` definitions,
-not generated stdlib views. Runtime neither declares the three default container
-types nor installs their storage.
-HIR owns coercions and checked implementation selection. Completion exposes only
+not generated views. Runtime implements the shared storage operations, not the
+container types. Sema checks coercions and implementation selection.
+Completion exposes only
 the members of the visible type. Native entries are checked against concrete
 signatures; interface contracts and parent tables are verified/linked before
 execution. Rust bodies remain trusted implementations, not bytecode whose
@@ -373,29 +367,22 @@ operations; see [artifact versions](artifacts.md).
 
 ## Validation
 
-Retained coverage exercises native and script implementations, generic and dynamic
-calls, mutable-to-read-only upcasts, live aliasing, indexed compound assignment,
-custom Eq/Hash keys, concrete identity and rejection of interface identity, malformed artifacts and generated
-navigation. The collection tests exercise source and encoded artifacts, GC during callbacks,
-cleanup, reload and independent source-free loading. See the
-[roadmap](../implementation-roadmap.md#native-collections-final-acceptance)
-for acceptance status.
-The [performance report](../performance-baseline.md) records scoped measurements;
-coverage for retired algorithms does not imply that those APIs remain installed.
+Collection behavior must agree across direct calls, interface dispatch and
+source-free loading. For example, overwriting a map value through a writable
+alias preserves a cursor held by a reader. Inserting a new key instead makes the
+next read trap, even if the cursor was parked across suspension.
 
 ## Host storage boundary
 
-Std containers are nominal Native objects. Read-only collection capability is
+Std containers have ordinary Script object identity. Read-only access is
 expressed by ordinary interface types, not by a `CollectionAccess` descriptor
 or a separate concrete read-only Map/Set family. A read-only interface cannot
 recover writable access; another concrete alias can still mutate the receiver.
 External Host state and scoped Host handles remain subject to
 [Host interop](host-interop.md), not a collection-specific exception. Linking
-rejects lanes whose types are direct Host capabilities or tuples containing
-such capabilities. An admitted opaque reference can still hide a scoped or
-actively borrowed capability, so writing it goes through the runtime retention
-checks before publication. See [open-generic Native storage](../architecture/runtime.md#open-generic-native-storage)
-for checked lane ingress and roots.
+rejects direct and tuple-wrapped Host handles as Buffer elements. A different
+admitted reference can still hide a scoped or actively borrowed capability;
+retention checks apply before publication. See [arrays, buffers and guards](../architecture/runtime.md#arrays-buffers-and-guards).
 
 The [single-entry Serde DTO witness](../../crates/kagari/tests/compact_composition/map_entry_dto.rs)
 uses an explicit record conversion and ordinary `Map`/`MutableMap` calls. It

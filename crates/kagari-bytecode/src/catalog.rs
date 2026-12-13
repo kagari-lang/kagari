@@ -197,14 +197,9 @@ pub(super) fn range_bound_import(
 /// Bare provider metadata can describe an import without granting a call route.
 pub(super) fn native_callable_access(graph: &Graph<'_>, owner: usize, id: &DefinitionId) -> bool {
     (id.kind() == Some(DefinitionKind::Method) || id.parent().is_some_and(DefinitionId::is_root))
-        && if let Some(record) = graph.named(id) {
-            graph.callable_access(record, owner)
-        } else {
-            graph.inherited_access(id, owner)
-                && graph.method_member(id).is_some_and(|member| {
-                    matches!(member.implementation, CallableImplementation::Native(_))
-                })
-        }
+        && graph
+            .named(id)
+            .is_some_and(|record| graph.callable_access(record, owner))
 }
 
 /// A named local owns its own generic parameters. The caller must also

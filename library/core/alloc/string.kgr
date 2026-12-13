@@ -54,7 +54,25 @@ impl Utf8Error {
 
 native fn utf8_error(bytes: [u8]) -> Option<Utf8Error>;
 
-native fn copy_utf8<T>(bytes: [T]) -> String;
+native fn copy_utf8(bytes: [u8], len: u64) -> String;
+
+native fn string_capacity(needed: u64, current: u64) -> u64;
+
+native fn repeat_len(len: u64, count: u64) -> u64;
+
+native fn char_byte(ch: char, index: u64) -> u8;
+
+native fn byte_at(source: String, offset: u64) -> u8;
+
+native fn char_at(source: String, offset: u64) -> char;
+
+native fn char_width(ch: char) -> u64;
+
+native fn find_from(source: String, pattern: String, offset: u64) -> Option<u64>;
+
+native fn word_start(source: String, offset: u64) -> u64;
+
+native fn word_end(source: String, offset: u64) -> u64;
 
 impl Default for String {
     /// Return an empty immutable String.
@@ -65,24 +83,36 @@ impl Default for String {
 
 impl String {
     /// Traverse Unicode scalar values in source order without copying the text.
-    pub native fn chars(self) -> Chars;
+    pub fn chars(self) -> Chars {
+        Chars { source: self, position: 0u64 }
+    }
 
     /// Traverse UTF-8 byte offsets paired with their Unicode scalar values.
-    pub native fn char_indices(self) -> CharIndices;
+    pub fn char_indices(self) -> CharIndices {
+        CharIndices { source: self, position: 0u64 }
+    }
 
     /// Traverse the UTF-8 encoded bytes in source order.
-    pub native fn bytes(self) -> Bytes;
+    pub fn bytes(self) -> Bytes {
+        Bytes { source: self, position: 0u64 }
+    }
 
     /// Traverse lines separated by LF or CRLF, omitting terminators.
     /// A final terminator does not add an empty item; an empty string has no lines.
-    pub native fn lines(self) -> Lines;
+    pub fn lines(self) -> Lines {
+        Lines { source: self, position: 0u64 }
+    }
 
     /// Split at non-overlapping literal separators, preserving empty fields.
     /// An empty separator matches at every scalar boundary, including both ends.
-    pub native fn split(self, sep: String) -> Split;
+    pub fn split(self, sep: String) -> Split {
+        Split { source: self, sep, position: 0u64, leading: sep.is_empty() }
+    }
 
     /// Traverse nonempty fields separated by Unicode whitespace.
-    pub native fn split_whitespace(self) -> SplitWhitespace;
+    pub fn split_whitespace(self) -> SplitWhitespace {
+        SplitWhitespace { source: self, position: 0u64 }
+    }
 
     /// Return the number of Unicode scalar values, not bytes or grapheme clusters.
     pub native fn char_count(self) -> u64;
@@ -122,7 +152,7 @@ impl String {
     pub fn from_utf8(bytes: [u8]) -> Result<String, Utf8Error> {
         match utf8_error(bytes) {
             Some(error) => Err(error),
-            None => Ok(copy_utf8(bytes)),
+            None => Ok(copy_utf8(bytes, bytes.len())),
         }
     }
 
@@ -152,7 +182,27 @@ impl String {
     pub native fn len(self) -> u64;
 
     /// Concatenate `count` copies. Zero copies give the empty string; excessive sizes trap.
-    pub native fn repeat(self, count: u64) -> String;
+    pub fn repeat(self, count: u64) -> String {
+        val len = self.len();
+        if len == 0u64 || count == 1u64 {
+            return self;
+        }
+        if count == 0u64 {
+            return "";
+        }
+        val total = repeat_len(len, count);
+        val bytes = [0u8; total];
+        var i = 0u64;
+        while i < len {
+            bytes[i] = byte_at(self, i);
+            i += 1u64;
+        }
+        while i < total {
+            bytes[i] = bytes[i - len];
+            i += 1u64;
+        }
+        copy_utf8(bytes, total)
+    }
 
     /// Replace all non-overlapping literal matches. An empty pattern inserts at Unicode scalar boundaries, including both ends.
     ///
@@ -161,11 +211,43 @@ impl String {
     /// ```kgr
     /// fn example(values: String) { val result = values.replace("a", "b"); }
     /// ```
-    pub native fn replace(self, from: String, to: String) -> String;
+    pub fn replace(self, from: String, to: String) -> String {
+        self.replacen(from, to, self.len() + 1u64)
+    }
 
     /// Replace up to `count` non-overlapping literal matches from left to right.
     /// An empty pattern matches at every scalar boundary, including both ends.
-    pub native fn replacen(self, from: String, to: String, count: u64) -> String;
+    pub fn replacen(self, from: String, to: String, count: u64) -> String {
+        val len = self.len();
+        val width = from.len();
+        if count == 0u64 || width > len || (width == 0u64 && to.is_empty()) {
+            return self;
+        }
+        val output = StringBuilder::new();
+        var start = 0u64;
+        var search = 0u64;
+        var remaining = count;
+        while remaining > 0u64 {
+            if val Some(at) = find_from(self, from, search) {
+                output.push_range(self, start, at);
+                output.push_str(to);
+                start = at + width;
+                remaining -= 1u64;
+                search = start;
+                // Empty matches advance the search but consume no source bytes.
+                if width == 0u64 {
+                    if at == len {
+                        break;
+                    }
+                    search += char_width(char_at(self, at));
+                }
+            } else {
+                break;
+            }
+        }
+        output.push_range(self, start, len);
+        output.to_string()
+    }
 
     /// Return the last matching byte offset, or `None`. An empty pattern matches at `len()`.
     pub native fn rfind(self, pattern: String) -> Option<u64>;
@@ -268,12 +350,23 @@ impl String {
 }
 
 /// A lazy scalar cursor. Copies share progress.
-pub native struct Chars;
+pub struct Chars {
+    val source: String,
+    var position: u64
+}
 
 impl Iterator for Chars {
     type Item = char;
 
-    native fn next(self) -> Option<char>;
+    fn next(self) -> Option<char> {
+        if self.position == self.source.len() {
+            return None;
+        }
+        val ch = char_at(self.source, self.position);
+        val item = Some(ch);
+        self.position += char_width(ch);
+        item
+    }
 }
 
 impl Iterable for Chars {
@@ -285,12 +378,23 @@ impl Iterable for Chars {
 }
 
 /// A lazy cursor over scalar values and UTF-8 byte offsets. Copies share progress.
-pub native struct CharIndices;
+pub struct CharIndices {
+    val source: String,
+    var position: u64
+}
 
 impl Iterator for CharIndices {
     type Item = (u64, char);
 
-    native fn next(self) -> Option<(u64, char)>;
+    fn next(self) -> Option<(u64, char)> {
+        if self.position == self.source.len() {
+            return None;
+        }
+        val ch = char_at(self.source, self.position);
+        val item = Some((self.position, ch));
+        self.position += char_width(ch);
+        item
+    }
 }
 
 impl Iterable for CharIndices {
@@ -302,12 +406,22 @@ impl Iterable for CharIndices {
 }
 
 /// A lazy UTF-8 byte cursor. Copies share progress.
-pub native struct Bytes;
+pub struct Bytes {
+    val source: String,
+    var position: u64
+}
 
 impl Iterator for Bytes {
     type Item = u8;
 
-    native fn next(self) -> Option<u8>;
+    fn next(self) -> Option<u8> {
+        if self.position == self.source.len() {
+            return None;
+        }
+        val item = Some(byte_at(self.source, self.position));
+        self.position += 1u64;
+        item
+    }
 }
 
 impl Iterable for Bytes {
@@ -319,12 +433,34 @@ impl Iterable for Bytes {
 }
 
 /// A lazy line cursor. Copies share progress.
-pub native struct Lines;
+pub struct Lines {
+    val source: String,
+    var position: u64
+}
 
 impl Iterator for Lines {
     type Item = String;
 
-    native fn next(self) -> Option<String>;
+    fn next(self) -> Option<String> {
+        val start = self.position;
+        val len = self.source.len();
+        if start == len {
+            return None;
+        }
+        if val Some(lf) = find_from(self.source, "\n", start) {
+            val end = if lf > start && byte_at(self.source, lf - 1u64) == 13u8 {
+                lf - 1u64
+            } else {
+                lf
+            };
+            val item = Some(self.source.slice(start, end));
+            self.position = lf + 1u64;
+            return item;
+        }
+        val item = Some(self.source.slice(start, len));
+        self.position = len;
+        item
+    }
 }
 
 impl Iterable for Lines {
@@ -336,12 +472,44 @@ impl Iterable for Lines {
 }
 
 /// A lazy literal split cursor. Copies share progress.
-pub native struct Split;
+pub struct Split {
+    val source: String,
+    val sep: String,
+    var position: u64,
+    var leading: bool
+}
 
 impl Iterator for Split {
     type Item = String;
 
-    native fn next(self) -> Option<String>;
+    fn next(self) -> Option<String> {
+        val start = self.position;
+        val len = self.source.len();
+        // The end boundary can still yield a trailing empty field. Only len + 1 is exhausted.
+        if start > len {
+            return None;
+        }
+        if self.leading {
+            val item = Some(self.source.slice(start, start));
+            self.leading = false;
+            return item;
+        }
+        if self.sep.is_empty() {
+            if start < len {
+                val end = start + char_width(char_at(self.source, start));
+                val item = Some(self.source.slice(start, end));
+                self.position = end;
+                return item;
+            }
+        } else if val Some(end) = find_from(self.source, self.sep, start) {
+            val item = Some(self.source.slice(start, end));
+            self.position = end + self.sep.len();
+            return item;
+        }
+        val item = Some(self.source.slice(start, len));
+        self.position = len + 1u64;
+        item
+    }
 }
 
 impl Iterable for Split {
@@ -353,12 +521,26 @@ impl Iterable for Split {
 }
 
 /// A lazy Unicode whitespace split cursor. Copies share progress.
-pub native struct SplitWhitespace;
+pub struct SplitWhitespace {
+    val source: String,
+    var position: u64
+}
 
 impl Iterator for SplitWhitespace {
     type Item = String;
 
-    native fn next(self) -> Option<String>;
+    fn next(self) -> Option<String> {
+        val start = word_start(self.source, self.position);
+        if start == self.source.len() {
+            val item: Option<String> = None;
+            self.position = start;
+            return item;
+        }
+        val end = word_end(self.source, start);
+        val item = Some(self.source.slice(start, end));
+        self.position = end;
+        item
+    }
 }
 
 impl Iterable for SplitWhitespace {
@@ -370,32 +552,94 @@ impl Iterable for SplitWhitespace {
 }
 
 /// A shared, mutable UTF-8 buffer. Materialized strings are immutable snapshots.
-pub native struct StringBuilder;
+pub struct StringBuilder {
+    var bytes: [u8],
+    var length: u64
+}
 
 impl StringBuilder {
     /// Construct an empty builder with no reserved text capacity.
-    pub native fn new() -> Self;
+    pub fn new() -> Self {
+        StringBuilder::with_capacity(0u64)
+    }
 
     /// Construct an empty builder with space for at least `capacity` bytes.
-    pub native fn with_capacity(capacity: u64) -> Self;
+    pub fn with_capacity(capacity: u64) -> Self {
+        val size = string_capacity(capacity, 0u64);
+        StringBuilder { bytes: [0u8; size], length: 0u64 }
+    }
+
+    // The initialized prefix stays untouched until the complete UTF-8 tail is ready.
+    fn storage(self, needed: u64) -> [u8] {
+        val capacity = self.bytes.len();
+        if needed <= capacity {
+            return self.bytes;
+        }
+        val size = string_capacity(needed, capacity);
+        val grown = [0u8; size];
+        var i = 0u64;
+        while i < self.length {
+            grown[i] = self.bytes[i];
+            i += 1u64;
+        }
+        grown
+    }
+
+    fn push_range(self, text: String, start: u64, end: u64) {
+        if start == end {
+            return;
+        }
+        val len = self.length;
+        val needed = len + (end - start);
+        val bytes = self.storage(needed);
+        var i = start;
+        while i < end {
+            bytes[len + (i - start)] = byte_at(text, i);
+            i += 1u64;
+        }
+        self.bytes = bytes;
+        self.length = needed;
+    }
 
     /// Append the bytes of a String.
-    pub native fn push_str(self, text: String);
+    pub fn push_str(self, text: String) {
+        self.push_range(text, 0u64, text.len());
+    }
 
     /// Append one Unicode scalar, encoded as UTF-8.
-    pub native fn push_char(self, ch: char);
+    pub fn push_char(self, ch: char) {
+        val len = self.length;
+        val width = char_width(ch);
+        val needed = len + width;
+        val bytes = self.storage(needed);
+        var i = 0u64;
+        while i < width {
+            bytes[len + i] = char_byte(ch, i);
+            i += 1u64;
+        }
+        self.bytes = bytes;
+        self.length = needed;
+    }
 
     /// Return the initialized UTF-8 byte length.
-    pub native fn len(self) -> u64;
+    pub fn len(self) -> u64 {
+        self.length
+    }
 
     /// Return whether the builder has no initialized bytes.
-    pub native fn is_empty(self) -> bool;
+    pub fn is_empty(self) -> bool {
+        self.length == 0u64
+    }
 
     /// Discard the text, retaining allocated capacity for reuse.
-    pub native fn clear(self);
+    pub fn clear(self) {
+        self.length = 0u64;
+    }
 
     /// Copy the current text into an independent immutable String.
-    pub native fn to_string(self) -> String;
+    pub fn to_string(self) -> String {
+        copy_utf8(self.bytes, self.length)
+    }
 }
 
 impl Ord for String {

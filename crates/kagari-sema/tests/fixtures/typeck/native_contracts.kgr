@@ -12,7 +12,7 @@ pub struct Bounded<T: Marker> {
     pub val value: T,
 }
 
-pub native struct Native<T>;
+pub native struct Native;
 
 pub trait Read {
     type Item;
@@ -34,12 +34,14 @@ impl<T> Read for Box<T> {
     }
 }
 
-impl<T> Read for Native<T> {
+impl Read for Native {
     type Item = Good;
 
     native fn read(self) -> i32;
 
-    native fn bounded<U: Marker>(self, value: U) -> U;
+    fn bounded<U: Marker>(self, value: U) -> U {
+        value
+    }
 }
 
 pub trait Family<K: Marker> {
@@ -48,35 +50,7 @@ pub trait Family<K: Marker> {
     fn read(self) -> i32;
 }
 
-pub trait Other {
-    fn op(self) -> i32;
-}
-
-pub trait NativeRead<T: Marker> {
-    fn read(self) -> i32;
-
-    native fn defaulted(self) -> i32 where Self: NativeRead<T>;
-
-    native fn unbounded(self) -> i32;
-
-    native fn produce(self) -> Other;
-}
-
-pub trait DerivedRead<T: Marker>: NativeRead<T> + Other {
-    native fn defaulted(self) -> i32 where Self: Other;
-
-    native fn produce(self) -> Other where Self: Other;
-}
-
-pub trait Producer<K: Marker> {
-    type Value<T: Marker>: Read<Item = (K, T)>;
-    type Unbounded<T: Marker>;
-    type Wrong<T: Marker>: Read<Item = bool>;
-}
-
-pub native fn projected<T: Producer<Good>>();
-
-pub native fn check<T: Marker + Family<Good>>();
+pub native fn check(value: Box<Good>) -> i32;
 
 pub trait Produced {
     type Item;
@@ -86,4 +60,4 @@ impl<T> Produced for Box<T> {
     type Item = Good;
 }
 
-pub native fn produce<T: Marker>() -> Produced<Item = Good>;
+pub native fn produce() -> Produced<Item = Good>;

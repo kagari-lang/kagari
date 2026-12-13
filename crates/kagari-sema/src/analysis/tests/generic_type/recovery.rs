@@ -537,12 +537,13 @@ fn failed_generic_inference_retains_known_members_inside_each_type_argument() {
             argument,
             Ty::tuple(vec![
                 Ty::builtin(BuiltinType::I32),
-                Ty::native_object(NominalTy {
+                Ty::structure(NominalTy {
                     declaration: facts
                         .declarations
                         .top_level(
-                            &ModuleIdentity::new("kagari-std", ["collections"]).unwrap(),
-                            DefinitionKind::NativeType,
+                            &ModuleIdentity::new("kagari-std", ["collections", "hash", "map"])
+                                .unwrap(),
+                            DefinitionKind::Struct,
                             "HashMap",
                         )
                         .unwrap()

@@ -10,7 +10,8 @@ use kagari_runtime::{
 };
 
 #[test]
-fn nc04b_debug_reads_live_lanes_but_keeps_both_fields_of_the_current_row() {
+fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
+    type Trace = (i32, i32, i32, i32, i32, i32);
     let cancel = CancellationToken::default();
     let program = linked_compact(
         "debug-live.kgr",
@@ -25,47 +26,59 @@ fn nc04b_debug_reads_live_lanes_but_keeps_both_fields_of_the_current_row() {
     let map = program.bind::<(i32,), StringRoot>("map").unwrap();
     let vec = program.bind::<(i32,), StringRoot>("vec").unwrap();
     let effects = program
-        .bind::<(), DtoRoot<(i32, i32, u64, u64)>>("effects")
+        .bind::<(), DtoRoot<(Trace, i32, u64, u64)>>("effects")
         .unwrap();
 
-    for (entry, collection, mode, rendered, expected) in [
-        (
-            map,
-            "HashMap",
-            1,
-            Some("HashMap(key:5: value:6, key:1: value:3, key:2: value:7)"),
-            (561327, 528, 3, 0),
-        ),
-        (map, "HashMap", 2, None, (5613, 528, 0, 0)),
-        (vec, "Vec", 1, Some("[1, 3]"), (13, 0, 0, 2)),
-        (vec, "Vec", 2, None, (13, 0, 0, 3)),
+    for (entry, is_map, mode) in [
+        (map, true, 1),
+        (map, true, 2),
+        (vec, false, 1),
+        (vec, false, 2),
     ] {
         let mut actor = program.runtime(Limits {
             max_heap_bytes: 8192,
             ..Limits::default()
         });
         let result = actor.call(entry, (mode,), &cancel);
-        if let Some(text) = rendered {
+        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let (trace, work, rows, items) = actor
+            .decode_dto(&snapshot, Default::default(), &cancel)
+            .unwrap();
+        let expected = if is_map {
+            let (a, av, b, bv, c, cv) = trace;
+            assert!((1..=3).contains(&a) && (1..=3).contains(&b) && a != b);
+            // Both values must predate the edit made while formatting the second key.
+            assert_eq!((av, bv), (a + 3, b + 3));
+            assert_eq!((work, items), (528, 0));
+            if mode == 1 {
+                let mut keys = [a, b, c];
+                keys.sort_unstable();
+                assert_eq!(keys, [1, 2, 3]);
+                assert_eq!((cv, rows), (c + 6, 3));
+                Some(format!(
+                    "HashMap(key:{a}: value:{av}, key:{b}: value:{bv}, key:{c}: value:{cv})"
+                ))
+            } else {
+                assert_eq!((c, cv, rows), (0, 0, 0));
+                None
+            }
+        } else {
+            assert_eq!(trace, (1, 3, 0, 0, 0, 0));
+            assert_eq!((work, rows, items), (0, 0, if mode == 1 { 2 } else { 3 }));
+            (mode == 1).then(|| "[1, 3]".to_owned())
+        };
+        if let Some(text) = expected {
             assert_eq!(actor.string(&result.unwrap()).unwrap(), text);
         } else {
             let Err(error) = result else {
-                panic!("{collection} read after structural mutation succeeded");
+                panic!("read after structural mutation succeeded");
             };
             assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
             assert_eq!(
                 error.to_string(),
-                format!(
-                    "native call failed: {collection} iterator invalidated by structural mutation"
-                )
+                "native call failed: collection changed during iteration"
             );
         }
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
-        assert_eq!(
-            actor
-                .decode_dto(&snapshot, Default::default(), &cancel)
-                .unwrap(),
-            expected
-        );
     }
 }
 

@@ -1,0 +1,279 @@
+//! Shared open-addressed storage, probing and equality for maps and sets.
+
+mod map;
+
+mod set;
+
+pub use self::map::{HashMap, HashMapIter};
+
+pub use self::set::{HashSet, HashSetIter};
+
+use alloc::buffer::{Buffer, Guard};
+
+use core::cmp::{Eq, PartialEq};
+
+use core::hash::Hash;
+
+use core::option::{Option, Some, None};
+
+struct HashRow<K, V> {
+    val hash: i64,
+    val key: K,
+    val value: V
+}
+
+/// `slots[0..length]` lists occupied buckets. The inverse `positions` array
+/// encodes empty (0), deleted (1), or dense index + 2. Only occupied buckets
+/// own rows. At most 3/4 of the buckets are used (including deletions), so a
+/// probe always reaches an empty bucket and the encoded indices fit in u32.
+struct HashTable<K, V> where K: Eq + Hash {
+    val guard: Guard,
+    var rows: Buffer<HashRow<K, V>>,
+    var positions: [u32],
+    var slots: [u32],
+    var used: u64,
+    var length: u64,
+    var revision: u64
+}
+
+fn hash_bucket(hash: i64, mask: u64) -> u64 {
+    val bits = hash as u64;
+    (bits ^ (bits >> 32)) & mask
+}
+
+impl<K, V> HashTable<K, V> where K: Eq + Hash {
+    fn new() -> Self {
+        val rows: Buffer<HashRow<K, V>> = Buffer::new(8u64);
+        HashTable<K, V> {
+            guard: Guard::new(),
+            rows,
+            positions: [0u32; 8],
+            slots: [0u32; 6],
+            used: 0u64,
+            length: 0u64,
+            revision: 0u64
+        }
+    }
+
+    fn len(self) -> u64 {
+        self.guard.check_read();
+        self.length
+    }
+
+    fn checked_length(self, revision: u64) -> u64 {
+        self.guard.check_read();
+        if revision != self.revision {
+            alloc::buffer::fail_revision();
+        }
+        self.length
+    }
+
+    fn row(self, index: u64) -> HashRow<K, V> {
+        self.rows.read(self.slots[index] as u64)
+    }
+
+    // Called under a probe. A deleted slot can be reused only after ruling
+    // out an equal key farther along the same run.
+    fn find_slot(self, key: K, hash: i64) -> u64 {
+        val positions = self.positions;
+        val size = positions.len();
+        val mask = size - 1u64;
+        var slot = hash_bucket(hash, mask);
+        // Triangular offsets visit every bucket of a power-of-two table
+        // without joining adjacent collision groups into a single run.
+        var step = 1u64;
+        var vacant = size;
+        while positions[slot] != 0u32 {
+            if positions[slot] == 1u32 {
+                if vacant == size {
+                    vacant = slot;
+                }
+            } else {
+                val row = self.rows.read(slot);
+                if row.hash == hash && key == row.key {
+                    return slot;
+                }
+            }
+            slot = (slot + step) & mask;
+            step += 1u64;
+        }
+        if vacant == size {
+            slot
+        } else {
+            vacant
+        }
+    }
+
+    // A miss returns the end of the dense range, not an allocated Option.
+    fn lookup(self, key: K) -> u64 {
+        self.guard.probe();
+        val hash = key.hash();
+        var index = self.length;
+        if index != 0u64 {
+            val slot = self.find_slot(key, hash);
+            val position = self.positions[slot];
+            if position > 1u32 {
+                index = (position - 2u32) as u64;
+            }
+        }
+        self.guard.leave();
+        index
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        val index = self.lookup(key);
+        if index == self.length {
+            return None;
+        }
+        Some(self.row(index).value)
+    }
+
+    fn contains(self, key: K) -> bool {
+        self.lookup(key) != self.length
+    }
+
+    fn insert(self, key: K, value: V) {
+        self.guard.check_write();
+        // Clear retains storage. While empty no read consults positions, so
+        // even an interrupted reset is safe to repeat before the first write.
+        if self.length == 0u64 && self.used != 0u64 {
+            val size = self.positions.len();
+            var i = 0u64;
+            while i < size {
+                self.positions[i] = 0u32;
+                i += 1u64;
+            }
+            self.used = 0u64;
+        }
+        self.guard.probe();
+        val hash = key.hash();
+        val slot = self.find_slot(key, hash);
+        self.guard.leave();
+        if self.positions[slot] > 1u32 {
+            // Re-admit the new value through Buffer, retaining the original key.
+            val row = self.rows.read(slot);
+            self.rows.write(slot, HashRow<K, V> { hash: row.hash, key: row.key, value });
+            return;
+        }
+        self.append(slot, HashRow<K, V> { hash, key, value });
+    }
+
+    fn append(self, vacant: u64, row: HashRow<K, V>) {
+        val length = self.length + 1u64;
+        val revision = self.revision + 1u64;
+        var used = self.used;
+        if self.positions[vacant] == 0u32 {
+            used += 1u64;
+        }
+        if used <= self.slots.len() {
+            val position = (self.length + 2u64) as u32;
+            val bucket = vacant as u32;
+            // After writing live storage, finish with in-range builtin stores
+            // and field assignments only, with no intervening call or loop.
+            self.rows.write(vacant, row);
+            self.positions[vacant] = position;
+            self.slots[self.length] = bucket;
+            self.used = used;
+        } else {
+            // Rebuild privately from cached hashes, including the pending row.
+            // Compact in place of growing if that leaves half the buckets free.
+            var size = self.positions.len();
+            if length > size / 2u64 {
+                size *= 2u64;
+            }
+            val mask = size - 1u64;
+            val positions = [0u32; size];
+            val slots = [0u32; size - size / 4u64];
+            val rows: Buffer<HashRow<K, V>> = Buffer::new(size);
+            var i = 0u64;
+            while i < length {
+                val entry = if i == self.length {
+                    row
+                } else {
+                    self.row(i)
+                };
+                var target = hash_bucket(entry.hash, mask);
+                var step = 1u64;
+                while positions[target] != 0u32 {
+                    target = (target + step) & mask;
+                    step += 1u64;
+                }
+                rows.write(target, entry);
+                positions[target] = (i + 2u64) as u32;
+                slots[i] = target as u32;
+                i += 1u64;
+            }
+            self.rows = rows;
+            self.positions = positions;
+            self.slots = slots;
+            self.used = length;
+        }
+        self.length = length;
+        self.revision = revision;
+    }
+
+    fn erase(self, index: u64) {
+        val last = self.length - 1u64;
+        val revision = self.revision + 1u64;
+        val slot = self.slots[index] as u64;
+        val tail = self.slots[last];
+        val position = self.positions[slot];
+        self.rows.release(slot, 1u64);
+        // Move only the dense index. Marking the victim last also handles
+        // removal of the tail itself, where both slots are the same.
+        self.slots[index] = tail;
+        self.positions[tail] = position;
+        self.positions[slot] = 1u32;
+        self.length = last;
+        self.revision = revision;
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        self.guard.check_write();
+        val index = self.lookup(key);
+        if index == self.length {
+            return None;
+        }
+        val result = Some(self.row(index).value);
+        self.erase(index);
+        result
+    }
+
+    fn remove_member(self, key: K) -> bool {
+        self.guard.check_write();
+        val index = self.lookup(key);
+        if index == self.length {
+            return false;
+        }
+        self.erase(index);
+        true
+    }
+
+    fn clear(self) {
+        self.guard.check_write();
+        val revision = self.revision + 1u64;
+        self.rows.release(0u64, self.positions.len());
+        self.length = 0u64;
+        self.revision = revision;
+    }
+}
+
+fn table_eq<K: Eq + Hash, V: PartialEq>(left: HashTable<K, V>, right: HashTable<K, V>) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    val revision = left.revision;
+    var index = 0u64;
+    while index < left.checked_length(revision) {
+        val row = left.row(index);
+        // The right probe can change the left row. Compare the value already
+        // read, after releasing the right probe and before the next left read.
+        val value = row.value;
+        val candidate = right.lookup(row.key);
+        if candidate == right.length || !(value == right.row(candidate).value) {
+            return false;
+        }
+        index += 1u64;
+    }
+    true
+}

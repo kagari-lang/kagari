@@ -52,10 +52,12 @@ pub(super) fn matches_declaration(
     if bounds != import.requirements {
         return Ok(false);
     }
+    // Foundation signatures can have binders, but only closed declarations
+    // can supply a result adapter or callback requirements.
     match (&declaration.concrete_result, &import.result_adapter) {
         (None, None) => {}
         (Some(receiver), Some(adapter))
-            if normalize(receiver)? == adapter.receiver
+            if catalog.normalize(receiver, cancel)? == adapter.receiver
                 && catalog.native_result_matches(
                     adapter,
                     &import.signature.result,
@@ -77,8 +79,7 @@ pub(super) fn matches_declaration(
         .iter()
         .zip(&import.callables)
     {
-        let applied = required.apply(&substitution, cancel)?;
-        let required = normalize_requirement(&applied, catalog, cancel)?;
+        let required = normalize_requirement(required, catalog, cancel)?;
         if selected.requirement() != &required || !selected.valid(catalog, cancel)? {
             return Ok(false);
         }

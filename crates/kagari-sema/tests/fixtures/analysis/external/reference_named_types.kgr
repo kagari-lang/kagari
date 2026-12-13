@@ -1,7 +1,7 @@
-pub native struct Ref<T> {
-    pub val value: T,
+pub native struct Ref {
+    pub val value: i32,
 }
 
-pub native struct RefMut<T, U> {
-    pub val value: U,
+pub native struct RefMut {
+    pub val value: Ref,
 }

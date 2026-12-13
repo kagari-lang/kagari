@@ -1,8 +1,14 @@
+use alloc::string::String;
+
 use core::ops::{ControlFlow, FromResidual, Try};
 
 use core::option::Option;
 
-/// An application-owned propagation carrier with traced payloads.
+pub struct FeaturePayload {
+    pub val values: [i32]
+}
+
+/// A Script carrier with closed Native propagation operations.
 pub enum Carrier<T> {
     /// Continue with one application item.
     Data(T),
@@ -11,16 +17,36 @@ pub enum Carrier<T> {
     Stop
 }
 
-impl<T> FromResidual<Option<!>> for Carrier<T> {
+impl FromResidual<Option<!>> for Carrier<FeaturePayload> {
     native fn from_residual(residual: Option<!>) -> Self;
 }
 
-impl<T> Try for Carrier<T> {
-    type Output = T;
+impl Try for Carrier<FeaturePayload> {
+    type Output = FeaturePayload;
     type Residual = Option<!>;
 
-    native fn from_output(output: T) -> Self;
+    native fn from_output(output: FeaturePayload) -> Self;
 
-    /// Inspect the installed carrier once; preserve its traced item.
-    native fn branch(self) -> ControlFlow<Option<!>, T>;
+    native fn branch(self) -> ControlFlow<Option<!>, FeaturePayload>;
+}
+
+impl FromResidual<Option<!>> for Carrier<String> {
+    native fn from_residual(residual: Option<!>) -> Self;
+}
+
+impl FromResidual<Option<!>> for Carrier<i32> {
+    fn from_residual(residual: Option<!>) -> Self {
+        Carrier::Stop
+    }
+}
+
+impl Try for Carrier<i32> {
+    type Output = i32;
+    type Residual = Option<!>;
+
+    fn from_output(output: i32) -> Self {
+        Carrier::Data(output)
+    }
+
+    native fn branch(self) -> ControlFlow<Option<!>, i32>;
 }

@@ -2,8 +2,6 @@
 
 pub mod jit;
 
-use crate::heap::storage::native::lanes::resize::RebuildLanes;
-
 pub use crate::{
     api::{
         engine::{
@@ -38,24 +36,6 @@ pub use crate::{
         watchdog::Watchdog,
     },
 };
-
-pub use crate::{
-    native::{
-        binding::storage::GenericLane,
-        generic::{GenericAdapter, GenericParam, GenericResult},
-    },
-    vm::native::generic::{
-        GenericCtx, GenericOutput, GenericValue,
-        borrowed::{BorrowedLane, LaneOutput},
-        callbacks::GenericCallback,
-        lanes::{BoundStorage, LaneScan},
-        nominal::GenericVariant,
-    },
-};
-
-/// Temporary access to one managed owner's original and staged scalar lanes.
-/// This loan cannot allocate in the VM, collect, or call back into Kagari.
-pub struct LaneRebuild<'a>(pub(crate) RebuildLanes<'a>);
 
 pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 

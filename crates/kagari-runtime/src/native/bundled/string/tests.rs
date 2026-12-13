@@ -1,16 +1,36 @@
 mod composition;
 
+use std::marker::PhantomData;
+
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
+use kagari_types::ty::Ty;
 
 use crate::{
     api::{
         compact_fixture::{compile_fixture, stripped_product},
         value::StringRoot,
     },
-    native::bundled::CompactProviders,
-    vm::{Fault, Limits},
+    native::{
+        binding::{NativeNominalSchema, NativeStruct, ReferenceType},
+        bundled::CompactProviders,
+    },
+    vm::{
+        Fault, Limits,
+        dto::types::{Codec, Reference},
+    },
 };
+
+// Retain an exact Script object between calls without decoding its private fields.
+pub(super) struct TextObject<S>(PhantomData<S>);
+
+impl<S: NativeNominalSchema> Reference for TextObject<S> {}
+
+impl<S: NativeNominalSchema> Codec for TextObject<S> {
+    fn ty() -> Ty {
+        NativeStruct::<S>::ty()
+    }
+}
 
 const URI: &str = "compact-kernel-string-slice.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-string-slice.kgr");

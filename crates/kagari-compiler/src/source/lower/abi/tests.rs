@@ -369,9 +369,7 @@ fn installed_trait_contracts_and_defaults_lower_from_checked_source() {
                 let expected = match &method.default {
                     None => CallableImplementation::Required,
                     Some(MethodDefault::Script) => CallableImplementation::Script,
-                    Some(MethodDefault::Native) => {
-                        CallableImplementation::Native(method.id.clone())
-                    }
+                    Some(MethodDefault::Native) => panic!("open Native default on {id:?}"),
                 };
                 assert_eq!(record.methods[slot].implementation, expected);
             }

@@ -1,10 +1,16 @@
-use example::results::Factory;
+use example::results::{Factory, Item, Maker};
 
-struct F {}
+struct F {
+    val maker: Maker
+}
 
-impl Factory for F {}
+impl Factory<i32> for F {
+    fn make(self, value: i32) -> Item<i32> {
+        self.maker.scalar(value)
+    }
+}
 
 pub fn run() -> i32 {
-    val f = F {};
+    val f = F { maker: Maker {} };
     f.one(20).value() + f.one(22).value()
 }

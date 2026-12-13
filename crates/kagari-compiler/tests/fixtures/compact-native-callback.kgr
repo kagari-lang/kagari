@@ -12,7 +12,7 @@ impl Transform for Input {
     }
 }
 
-native fn apply<T: Transform>(value: T) -> i32;
+native fn apply(value: Input) -> i32;
 
 pub fn run(value: i32) -> i32 {
     apply(Input { count: value })

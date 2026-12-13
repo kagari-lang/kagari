@@ -22,7 +22,7 @@ impl Counter {
     /// Creates a counter without granting an offline executable binding.
     pub native fn new() -> Counter;
 
-    pub native fn echo<T>(self, value: T) -> T;
+    pub native fn echo(self, value: bool) -> bool;
 
     native fn hidden(self) -> i32;
 }
@@ -31,7 +31,9 @@ impl Read for Counter {
     native fn read(self) -> i32;
 }
 
-pub native fn bounded<T: Read>(value: T) -> T;
+pub fn bounded<T: Read>(value: T) -> T {
+    value
+}
 
 pub fn embedded(value: Counter) -> i32 {
     value.defaulted()

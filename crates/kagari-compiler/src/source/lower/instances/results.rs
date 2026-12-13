@@ -6,7 +6,7 @@ use kagari_exec::{
     native_import::{NativeImport, result::NativeResultAdapter},
 };
 use kagari_sema::{aggregates::implementations::ImplementationSearchLimits, typeck::GenericBounds};
-use kagari_types::ty::{TyKind, substitution::TypeSubstitution};
+use kagari_types::ty::TyKind;
 
 impl InstancePlanner<'_> {
     pub(crate) fn native_result_adapter(
@@ -26,21 +26,7 @@ impl InstancePlanner<'_> {
         let TyKind::Trait(interface) = import.signature.result.kind() else {
             return Err(invalid());
         };
-        let mut substitution = TypeSubstitution::default();
-        for (parameter, argument) in declaration
-            .function
-            .signature
-            .generic_params
-            .iter()
-            .zip(&import.instance.arguments)
-        {
-            substitution.bind(&parameter.owner, parameter.position, argument);
-        }
-        let receiver = self.catalog.normalize_type(
-            &substitution
-                .apply(receiver, &self.options.cancel)
-                .map_err(|_| invalid())?,
-        );
+        let receiver = self.catalog.normalize_type(receiver);
         let assumptions: GenericBounds = import
             .requirements
             .iter()

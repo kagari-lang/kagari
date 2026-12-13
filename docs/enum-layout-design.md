@@ -8,6 +8,11 @@ Baseline: `7837fed4`. The [roadmap](implementation-roadmap.md#enum-layouts)
 owns activation. This document owns the proposed architecture, finite delivery
 sequence and acceptance gates until completion or replacement.
 
+**Historical scope.** The Native collection and generic callback sketches below
+predate [Script collections](architecture/runtime.md#library-owned-collections).
+They are superseded as provider designs. The [closed SDK](native-registration.md)
+does not expose a generic storage or callback registration API.
+
 The API sketches and EL00 layout choices are research inputs for later review,
 not requirements imposed on the upcoming Runtime refactor. Before reactivation,
 recheck the transport/layout decisions and refresh affected cost baselines against
@@ -19,6 +24,9 @@ heap quota. It checks behavioral results and GC retention, not the historical
 v1 allocation/timing counters. Its u64 carriers still require boxes.
 
 ## Purpose and scope
+
+The following scope and acceptance requirements apply to the deferred EL proposal,
+not to the narrower [Stage 3 candidate](#stage-3-candidate-compiler-owned-scalar-enum-abi).
 
 Introduce a common enum layout mechanism covering Option, Result, small standard
 enums and eligible user enums. Keep their existing nominal types, constructors,
@@ -78,6 +86,86 @@ This is a representation-model mismatch, not primarily an allocator defect.
 Caching None, optimizing only stdlib constructors or duplicating Option/Result
 semantics in VM handlers would leave source, native and generic routes inconsistent.
 These are source-derived observations; this design has no measured speedup.
+
+## Stage 3 candidate: compiler-owned scalar enum ABI
+
+**Research only.** Prefer testing the existing one-word case before revisiting
+EL00's packed records. Stage 1 boxed every enum. Stage 2 (P4/P5) removed many
+wrappers but kept the reference calling convention. Stage 3 would change **where
+that word travels**, not which source types exist. It is independent of the
+P3 Backtrace work and does not activate EL01–EL04. See the
+[review and measurement gate](runtime-architecture-review.md#12-scalar-enum-transport-after-managed-slot-inlining).
+
+### One decision per concrete layout
+
+Keep nominal types in HIR and MIR. Following the [rustc layout precedent](#reference-mechanisms-and-differing-assumptions),
+classify an applied type from all checked variants and instantiated fields, never
+from the current value. Unlike a private compiler layout, this choice also governs
+portable executable validation, GC root maps and calls across reloads.
+
+```text
+Checked concrete layout     Physical representation     Existing bank
+ordinary scalar          -> Scalar64                 -> Scalar
+eligible enum            -> InlineEnum64             -> Scalar
+other managed value      -> ManagedRef               -> Ref
+```
+
+These are conceptual classes, not a third bank, a wider `Value` or a descriptor
+attached to each word. Start with [today's eligibility](architecture/runtime.md#values-and-roots)
+on 64-bit targets: every variant is empty or has one Unit, bool, signed or unsigned
+8/16/32-bit field. Keep the boxed fallback on 32-bit targets and for wider,
+nested, multi-field or reference-bearing enums. A scalar slot must never hide a
+GC edge. Keep an explicit discriminant; a scalar word needs no pointer marker.
+`None`, `Some(0)` and `Some(())` must round-trip in their respective layouts.
+`Some(42)` and `Ok(42)` retain distinct nominal types even if their bits agree.
+
+- **P0 — ownership.** `kagari-exec` defines the shared representation rules,
+  canonical encodings and executable layout evidence. The compiler applies them
+  before slot allocation and signature lowering. [SlotBank::for_value](../crates/kagari-bytecode/src/program.rs)
+  sees a `Ty`, not the applied variant layouts; changing its default is insufficient.
+  The [verifier](../crates/kagari-bytecode/src/verify/structure.rs) independently
+  checks evidence against executable layouts, operand banks, signatures and
+  operations, including source-free inputs. Runtime and Cranelift consume admitted
+  facts, not source declarations. Shared generic bodies need a fixed bank per
+  signature: specialize by proven shape or keep a uniform boxed boundary with
+  explicit conversion. Never vary a live frame's bank by payload.
+- **P0 — transport.** Allocate eligible locals, parameter prefixes, outgoing
+  windows and returns in the existing scalar bank. Reuse `ReturnScalar`. Lower
+  construction to packing, matching to a tag test and projection to extraction
+  with the declared sign or zero extension. Exercise `i32::MIN` and `u32::MAX`.
+  Preserve wrong-variant traps unless control flow proves the active variant.
+- **P1 — consumers.** Lower these operations directly in Cranelift rather than
+  via the [Runtime effect bridge](../crates/kagari-runtime/src/vm/jit/effect.rs).
+  Omit payload-domain checks only for proven canonical values. Validate external
+  inputs at admission or conversion. Migrate fields, arrays, closure captures,
+  interface boxes, Native providers, generic collections, DTO/Serde, parked tasks
+  and root maps together with their readers and writers. A call ABI alone does
+  not establish a storage layout or remove dynamic bounds, ownership, generation,
+  Host borrow, cancellation or trap checks.
+
+### Boundaries and retirement gate
+
+- [Fallible join](../crates/kagari-runtime/src/vm/driver/join/fallible.rs) can
+  currently forward an `Err` when the success type changes to a tuple. A scalar
+  `Result<i32, i32>` and a boxed tuple result cannot share that return path.
+  Project the error using the source layout and construct the destination variant
+  using the target layout, retaining any live payload across allocation. No
+  implicit diagnostics are attached. [Host DTOs](../crates/kagari-runtime/src/vm/dto.rs)
+  without executable evidence may still box; convert at the typed boundary.
+- Retained callers can select current implementations after reload. Check physical
+  signatures and shared layouts before publication; reject incompatible changes.
+  Validate the same contract for interpreter, JIT and AOT, and invalidate stale
+  unpublished products rather than maintaining a second reader.
+- Restore pointer-or-null `GcSlot` only when **no** producer or consumer needs
+  managed immediates, including Native storage and suspended frames. Remove the
+  tag helpers, GC filtering and any temporary adapters at that checkpoint. If the
+  experiment fails, keep Stage 2 rather than shipping two permanent inline ABIs.
+
+**P2 research only:** evaluate a null niche for `Option<Ref>` separately with
+rooting and nullability proofs. Consider multi-slot `i64` payloads only if measured
+workloads justify a new calling convention. Neither needs to block the one-word
+experiment. The 24-byte records and compositional niches below belong to the
+broader deferred EL proposal.
 
 ## Reference mechanisms and differing assumptions
 
@@ -430,8 +518,8 @@ The following names describe responsibilities, not accepted public API spellings
 - The native result is published into a prepared, type-checked result destination.
   Constructing Some/Ok writes its record there; it does not return a new heap enum
   or require a universal owned Value large enough for every representation.
-- An escaping host value retains an explicit typed root. A native collection
-  instead owns bulk typed storage and traces its records as payload edges; it
+- An escaping host value retains an explicit typed root. In this sketch a native
+  collection instead owns bulk typed storage and traces its records as payload edges; it
   must not register an independent external root for every element, which would
   hide cycles and add per-element root costs.
 - Typed Rust bindings keep their ordinary Option<T>/Result<T,E> conversions where
@@ -603,9 +691,9 @@ name below is a proposal, not an alias for current payload operations.
 | `ManagedStorage` access | Checked managed field operations and edit_data for fixed Rust data | Actual field publication/accounting and fixed-data editing proof remain mandatory |
 | [GcObject provider kernel](gc-implementation-design.md) | Reviewed unsafe construction/mutation/scanning/charge | Collection storage/algorithms and safe authoring wrappers remain library/NC responsibilities |
 
-EL01 must preserve these checks while changing enum transport/layout. The general
-collection provider and broader safe builder design remain at NC/the GC follow-up
-owner; the sketches below do not activate them or grant blanket mutable access.
+EL01 must preserve these checks while changing enum transport/layout. The following
+historical sketches do not authorize a general collection provider or blanket
+mutable access.
 
 #### Complete synchronous usage sketch
 
@@ -852,8 +940,8 @@ this same access owner, as detailed in the following walkthrough.
 
 The payload-edit signatures are proposed extensions of checked access, not a
 claim that arbitrary handwritten tracing providers already receive safe mutable
-access. The native collection plan still owns provider integration classification
-and registration proof. EL01 must establish that boundary before exposing these
+access. The sketches assumed a Native storage provider; current Script
+collections instead use [typed buffers](architecture/runtime.md#arrays-buffers-and-guards). EL01 must establish that boundary before exposing these
 operations; the safe call/value APIs cannot bypass it.
 
 #### Representation and lifetime obligations
@@ -922,12 +1010,9 @@ protection before ending the source loan; removal cannot expose an unrooted valu
 StoredValues may not be safely extracted from its traced owner and treated as
 an independently rooted Rust value. Detached algorithms must keep it registered
 as protected work state or retain required temporary values before a collecting
-boundary. Any raw provider access retains the audited integration obligations of
-the [open-generic Native boundary](architecture/runtime.md#open-generic-native-storage).
+boundary. Raw provider access is not part of the [closed Native boundary](architecture/runtime.md#closed-native-bindings).
 This proposal does not settle the separate
 [unsafe-provider contract](implementation-roadmap.md#gc-library-redesign).
-Ordinary Native callers use retained handles and checked access rather than
-that raw provider boundary.
 
 ### HashMap insert/get walkthrough
 

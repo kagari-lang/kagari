@@ -16,14 +16,14 @@ static var EQ_EFFECT: i32 = 0;
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        HASH_EFFECT += 1;
+        HASH_EFFECT |= 1;
         7
     }
 }
 
 impl PartialEq for Key {
     fn eq(self, other: Self) -> bool {
-        EQ_EFFECT += 1;
+        EQ_EFFECT |= 1;
         self.number == other.number
     }
 }
@@ -33,6 +33,11 @@ impl Eq for Key {}
 pub fn start() {
     TABLE.insert(Key { number: 1 }, 10).insert(Key { number: 2 }, 42);
     LITERALS.insert("old image only: 魏");
+}
+
+pub fn reset_effects() {
+    HASH_EFFECT = 0;
+    EQ_EFFECT = 0;
 }
 
 pub fn lookup() -> Option<i32> {

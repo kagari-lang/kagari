@@ -12,7 +12,9 @@ impl Transform for Input {
     }
 }
 
-native fn apply<T: Transform + TransformAgain>(value: T) -> i32;
+native fn apply(value: Input) -> i32;
+
+native fn apply_meter(value: Meter) -> i32;
 
 native fn upcast(value: Input) -> Transform;
 
@@ -33,7 +35,7 @@ pub fn run(value: i32) -> i32 {
 }
 
 pub fn select_native(value: i32) -> i32 {
-    apply(meter(value))
+    apply_meter(meter(value))
 }
 
 pub fn update(value: i32) -> i32 {

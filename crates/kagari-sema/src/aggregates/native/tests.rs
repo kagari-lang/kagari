@@ -56,7 +56,7 @@ fn snapshot(text: &str) -> (ProjectView, FileId) {
 fn native_receivers_require_declared_impls_and_satisfied_bounds() {
     let source = SourceFile::new(
         "native-collections.kgr",
-        "native struct BareCursor<T>; fn inspect(cursor: BareCursor<i32>) {}",
+        "native struct BareCursor; fn inspect(cursor: BareCursor) {}",
     );
     let analysis = analyze_with_standard(&source).unwrap();
     assert!(
@@ -70,16 +70,16 @@ fn native_receivers_require_declared_impls_and_satisfied_bounds() {
     let empty_catalog = AggregateCatalog::default();
     let empty = empty_catalog.scope(&cancel).unwrap();
     let bounds = Default::default();
-    let collections = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
-    let native = |name, arguments| {
+    let collection = |family, module, name, arguments| {
+        let owner = ModuleIdentity::new("kagari-std", ["collections", family, module]).unwrap();
         let declaration = facts
             .declarations
-            .top_level(&collections, DefinitionKind::NativeType, name)
+            .top_level(&owner, DefinitionKind::Struct, name)
             .unwrap();
-        Ty::native_object(collection_application(declaration.clone(), arguments))
+        Ty::structure(collection_application(declaration.clone(), arguments))
     };
     let item = Ty::builtin(BuiltinType::I32);
-    let vec = native("Vec", vec![item.clone()]);
+    let vec = collection("sequence", "vec", "Vec", vec![item.clone()]);
     let array = Ty::array(Box::new(item.clone()));
     for kind in ["List", "MutableList"] {
         let interface = collection_application(fixture_trait(kind), vec![item.clone()]);
@@ -132,7 +132,7 @@ fn native_receivers_require_declared_impls_and_satisfied_bounds() {
 
     for (key, admitted) in [(BuiltinType::I32, true), (BuiltinType::F64, false)] {
         let arguments = vec![Ty::builtin(key), item.clone()];
-        let target = native("HashMap", arguments.clone());
+        let target = collection("hash", "map", "HashMap", arguments.clone());
         let interface = collection_application(fixture_trait("Map"), arguments);
         assert_eq!(
             catalog

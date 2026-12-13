@@ -107,11 +107,7 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
     for method in &contract.methods {
         let position = method.declaration.source_location().unwrap();
         assert_eq!(position.file, provider);
-        if method.name == "native_read" {
-            assert!(matches!(method.default, Some(MethodDefault::Native)));
-        } else {
-            assert!(matches!(method.default, Some(MethodDefault::Script)));
-        }
+        assert!(matches!(method.default, Some(MethodDefault::Script)));
     }
     let native = snapshot.module(provider).unwrap();
     let native_facts = native.analyze(&Default::default()).unwrap().facts();
@@ -121,7 +117,7 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
         .headers
         .functions
         .iter()
-        .find(|f| f.name == "native_read")
+        .find(|f| f.name == "leaf")
         .unwrap();
     assert!(
         native_facts
@@ -139,7 +135,7 @@ fn source_trait_defaults_keep_their_owners_and_body_check_boundaries() {
             .signatures
             .functions()
             .iter()
-            .filter(|function| matches!(function.implementation, FunctionImplementation::Script))
+            .filter(|function| matches!(function.name.as_str(), "read" | "fixed" | "native_read"))
     };
     assert!(defaults().all(|function| {
         native

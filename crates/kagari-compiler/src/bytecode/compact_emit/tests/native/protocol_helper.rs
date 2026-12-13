@@ -85,10 +85,7 @@ fn compile(cancel: &CancellationToken) -> CompactProgram {
         identity: owner.clone(),
         native_declarations: vec![NativeDeclaration {
             declaration: declaration.clone(),
-            callable_requirements: vec![NativeCallableRequirement {
-                receiver: signature.generic_params[0].as_type(),
-                ..requirement()
-            }],
+            callable_requirements: vec![requirement()],
             function: FnDecl {
                 signature,
                 implementation: CallableImplementation::Native(declaration),

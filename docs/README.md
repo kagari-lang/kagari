@@ -162,11 +162,14 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
-  remains pending CI. Associated constants, native-call const evaluation, a public
-  RNG and full ray tracing are outside this delivery.
-- [Library-owned native collections](implementation-roadmap.md#native-collections-final-acceptance):
-  Core iteration and Std providers are implemented; see the roadmap for local
-  acceptance status and the [Std expansion plan](stdlib-expansion-plan.md) for new APIs.
+  remains pending CI. The [seeded RNG](spec/builtins.md#deterministic-random-streams)
+  belongs to Std rather than this numeric delivery.
+- [Script collections and concrete Native bindings](implementation-roadmap.md#script-collections-and-concrete-native-bindings):
+  **implemented; [performance regressions](performance-baseline.md#sc06-script-collections-windows-x64) remain.** The four
+  [Std collections](spec/collection-access.md) use Script over typed GC storage.
+  [NC06](implementation-roadmap.md#native-collections-final-acceptance) records
+  the earlier Native implementation. The
+  [Std expansion plan](stdlib-expansion-plan.md) owns new APIs and benchmark evidence.
 - [Interface type tests and downcast](interface-downcast-plan.md): DC01-DC04 are
   not started; recover concrete values through checked identity and lifetime
   contracts without introducing Any.

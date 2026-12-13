@@ -9,14 +9,12 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     code::aggregate::FieldTag,
-    heap::{GcError, GcHeap, GcSlot, repeat::RepeatValue, roots::Root},
+    heap::{GcError, GcHeap, GcSlot, arrays::ArrayInit, roots::Root},
 };
 
 use super::{
     Argument, CallFrame, Execution, Fault, Returned, TypedRoot, Value, Vm,
-    aggregate::{
-        ReflectionAccessError, TailAllocation, check_reflection_type, read_field, read_tail_element,
-    },
+    aggregate::{ReflectionAccessError, check_reflection_type, read_field},
     check_execution_cancel, poll_heap,
 };
 
@@ -75,8 +73,7 @@ impl Vm {
                     execution.check_reflected_store(value)?;
                     // SAFETY: checked operands stay rooted. Bounds and ordinary
                     // Host storage checks run before the store commits.
-                    unsafe { execution.store_tail_element(receiver, index, value) }
-                        .map_err(store_fault)
+                    unsafe { execution.store_array_element(receiver, index, value) }
                 })?;
                 root.root().clone()
             }
@@ -185,11 +182,35 @@ impl Execution<'_> {
         bank: SlotBank,
     ) -> Result<(), Fault> {
         let count = count as usize;
-        let (bases, counts) = match bank {
-            SlotBank::Ref => ([base, 0], [count, 0]),
-            SlotBank::Scalar => ([0, base], [0, count]),
+        let object = match bank {
+            SlotBank::Ref => {
+                // The managed layout is exactly one ordinary reference tail.
+                // Preserve allocation pressure and quota faults before Host checks.
+                self.poll_tail([count, 0])?;
+                let start = frame.ref_base as usize + base as usize;
+                let refs = &self.scratch.refs[start..start + count];
+                self.reject_host_storage(refs)?;
+                // SAFETY: the outgoing window still owns every admitted edge.
+                // No second safepoint between admission and publication.
+                unsafe {
+                    self.heap
+                        .init_array(ArrayInit::Refs(refs), |_, _| Ok::<_, Fault>(()))
+                }?
+            }
+            SlotBank::Scalar => {
+                let start = frame.scalar_base as usize + base as usize;
+                let kind = self.body(frame).array_kind(dst);
+                let init = ArrayInit::Scalars(kind, &self.scratch.scalars[start..start + count]);
+                // SAFETY: the outgoing banks retain all inputs until publication.
+                unsafe {
+                    self.heap.init_array(init, |heap, bytes| {
+                        poll_heap(heap, &self.scratch.refs, bytes)
+                    })
+                }?
+            }
         };
-        self.construct_tail(frame, dst, bases, TailAllocation::Ordinary(0), counts)
+        self.publish_tail(frame, dst, object);
+        Ok(())
     }
 
     pub(super) fn repeat_array(
@@ -208,20 +229,20 @@ impl Execution<'_> {
             SlotBank::Ref => {
                 let value = self.scratch.refs[refs + src as usize];
                 self.reject_host_storage(&[value])?;
-                RepeatValue::Ref(value)
+                ArrayInit::RepeatRef(value, count)
             }
-            SlotBank::Scalar => RepeatValue::Scalar(self.scratch.scalars[scalars + src as usize]),
+            SlotBank::Scalar => {
+                let kind = self.body(frame).array_kind(dst);
+                ArrayInit::RepeatScalar(kind, self.scratch.scalars[scalars + src as usize], count)
+            }
         };
         // SAFETY: a reference input stays in its verified frame local through
-        // all polls, even when the instruction has a zero count. Checked ingress
+        // the poll, even when the instruction has a zero count. Checked ingress
         // and the literal pool establish the edge's ownership.
         let object = unsafe {
-            self.heap.repeat_array(
-                value,
-                count,
-                |heap, upcoming_bytes| poll_heap(heap, &self.scratch.refs, upcoming_bytes),
-                || check_execution_cancel(self.cancel),
-            )
+            self.heap.init_array(value, |heap, bytes| {
+                poll_heap(heap, &self.scratch.refs, bytes)
+            })
         }
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
@@ -242,24 +263,17 @@ impl Execution<'_> {
         refs: usize,
         scalars: usize,
     ) -> bool {
-        let array = self.scratch.refs[refs + instruction.a() as usize];
-        let bits = self.scratch.scalars[scalars + instruction.b() as usize];
-        let Ok(index) = tail_index(bits) else {
-            return false;
-        };
-        // SAFETY: the verified operation determines both banks. The array
-        // stays rooted and no safepoint separates the access from the write.
-        unsafe {
-            self.try_transfer(
-                array,
-                index,
-                instruction.opcode,
-                [refs, scalars],
-                instruction.c(),
-            )
-        }
+        self.array_access(
+            [refs, scalars],
+            instruction.opcode,
+            instruction.a(),
+            instruction.b(),
+            instruction.c(),
+        )
+        .is_ok()
     }
 
+    #[inline]
     pub(super) fn array_access(
         &mut self,
         [refs, scalars]: [usize; 2],
@@ -277,34 +291,43 @@ impl Execution<'_> {
         // active bank slots are live. Nothing collects or reenters during access.
         match opcode {
             Opcode::ArrayGetRef => {
-                let Returned::Ref(edge) =
-                    (unsafe { load_array_element(self.heap, array, SlotBank::Ref, index) })?
-                else {
-                    unreachable!("reference bank load");
-                };
-                self.scratch.refs[refs + value as usize] = edge;
+                self.scratch.refs[refs + value as usize] =
+                    unsafe { self.heap.array_ref(array, index) }.map_err(array_fault)?;
             }
             Opcode::ArrayGetScalar => {
-                let Returned::Scalar(bits) =
-                    (unsafe { load_array_element(self.heap, array, SlotBank::Scalar, index) })?
-                else {
-                    unreachable!("scalar bank load");
-                };
-                self.scratch.scalars[scalars + value as usize] = bits;
+                self.scratch.scalars[scalars + value as usize] =
+                    unsafe { self.heap.array_scalar(array, index) }.map_err(array_fault)?;
             }
             Opcode::ArraySetRef => {
                 let edge = self.scratch.refs[refs + value as usize];
-                unsafe { self.store_tail_element(array, index, Returned::Ref(edge)) }
-                    .map_err(store_fault)?;
+                unsafe { self.store_array_element(array, index, Returned::Ref(edge)) }?;
             }
             Opcode::ArraySetScalar => {
                 let bits = self.scratch.scalars[scalars + value as usize];
-                unsafe { self.store_tail_element(array, index, Returned::Scalar(bits)) }
-                    .map_err(store_fault)?;
+                unsafe { self.store_array_element(array, index, Returned::Scalar(bits)) }?;
             }
             _ => unreachable!("linked array access"),
         }
         Ok(())
+    }
+
+    // Both operands are rooted, with the exact verified element type.
+    #[inline]
+    unsafe fn store_array_element(
+        &mut self,
+        array: GcSlot,
+        index: usize,
+        value: Returned,
+    ) -> Result<(), Fault> {
+        match value {
+            Returned::Ref(edge) => {
+                self.reject_host_storage(slice::from_ref(&edge))?;
+                unsafe { self.heap.array_set_ref(array, index, edge) }
+            }
+            Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
+            Returned::Unit => unreachable!("Unit occupies a zero scalar slot"),
+        }
+        .map_err(array_fault)
     }
 }
 
@@ -319,7 +342,7 @@ fn copy_tail<T: Copy>(tail: &[T], cancel: &CancellationToken) -> Result<Vec<T>, 
     Ok(copy)
 }
 
-fn tail_index(bits: u64) -> Result<usize, Fault> {
+pub(super) fn tail_index(bits: u64) -> Result<usize, Fault> {
     Ok(u32::try_from(bits).map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize)
 }
 
@@ -330,12 +353,16 @@ unsafe fn load_array_element(
     bank: SlotBank,
     index: usize,
 ) -> Result<Returned, Fault> {
-    unsafe { read_tail_element(heap, array, bank, index) }?.ok_or(Fault::ArrayIndexOutOfBounds)
+    match bank {
+        SlotBank::Ref => unsafe { heap.array_ref(array, index) }.map(Returned::Ref),
+        SlotBank::Scalar => unsafe { heap.array_scalar(array, index) }.map(Returned::Scalar),
+    }
+    .map_err(array_fault)
 }
 
-fn store_fault(error: Fault) -> Fault {
+pub(super) fn array_fault(error: GcError) -> Fault {
     match error {
-        Fault::Heap(GcError::InvalidIndex) => Fault::ArrayIndexOutOfBounds,
-        error => error,
+        GcError::InvalidIndex => Fault::ArrayIndexOutOfBounds,
+        error => Fault::Heap(error),
     }
 }

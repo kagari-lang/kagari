@@ -199,15 +199,12 @@ Use the existing owners as templates, not a new universal runner:
   They bind final records to captured sources before projection. Stronger typed
   payloads, healthy-neighbor facts, query identity and codegen rejection remain
   explicit in their semantic owners; matching a golden does not replace them.
-- SDK [syntax examples](../crates/kagari/src/runtime/tests/language/syntax_examples.rs)
-  and [reload](../crates/kagari/src/runtime/tests/embedding/generic_reload.rs)
-  load scripts from `kagari/tests/fixtures/test-fixtures`. Ordinary conversion,
-  default-method and standard-trait execution uses directory-discovered inputs in
-  `kagari/tests/fixtures/language/{conversion_traits,default_methods,standard_traits}`.
-  Each owner keeps its logical source name, GC threshold `Some(1)`, result `42`
-  and source/artifact/artifact-JIT routes. The default-method cursor case reuses
-  the canonical `iterable-default-cursor.kgr` directly;
-  admission tests reuse ordinary fixtures when they need the same program.
+- SDK [language witnesses](../crates/kagari/tests/compact_composition/language.rs)
+  select fixtures under `kagari/tests/fixtures/language`, export and decode a
+  stripped artifact, link it and check the entry result in a fresh actor.
+  [Reload cases](../crates/kagari/src/engine/tests/generic_reload.rs) keep the
+  captured-source and stripped-artifact paths explicit and assert state before
+  and after rejected and compatible updates.
   The remaining types/dispatch, collections/iteration, operators, Result/Try and
   string owners follow the same representation rule, not one universal execution
   policy. Rejection, linking, forged-contract and callback-lifecycle scenarios keep
@@ -232,13 +229,10 @@ Use the existing owners as templates, not a new universal runner:
 - Bytecode disassembly goldens under `kagari-bytecode/tests/fixtures/disassembly`
   contain stable body/descriptor fragments only. Dynamic header/fingerprint facts,
   declaration membership, independent decoding and writer-error behavior stay explicit.
-- [Numeric predicate programs](../crates/kagari/src/runtime/tests/language/numeric_checks.rs)
-  share bounded source generation and retain the expression for each failure
-  marker. Integer/float owners retain their own compilation, routes, result/root,
-  depth and quarantine checks. Named `rstest` rows expose the existing integer and
-  float width dimensions, while bounded inner predicates stay generated in Rust.
-  Typed result carriers, exact float bits, NaN rules and allowed signed-zero sets
-  remain explicit; no general expectation DSL is needed.
+- The [source-free numeric sample](../crates/kagari/tests/artifact_features/numeric.rs)
+  consumes the artifact produced by `scripts/check_features.py --numeric-only`.
+  It exercises execution and reclamation without a source frontend. Keep exact
+  width, bit-pattern and error checks at their semantic owners.
 
 Ordinary source fixtures use normal Kagari formatting: four-space indentation,
 LF layout and one final newline, without copied Rust-string outer indentation or
@@ -416,60 +410,49 @@ integration suite. CI owns the exhaustive feature/backend/platform matrix;
 ## Publication and executable-contract test owners
 
 The [live-installation and call-selection contract](spec/module-activation.md#live-installations-and-call-selection)
-distinguishes live `Program`/`Module` handles from exact `ExecutableModule` owners.
+distinguishes a shared installation and typed bindings from retained bodies.
 Ordinary calls select current bodies; closures, cold futures and admitted work
 retain selected bodies, whose ordinary inner calls still select current bodies.
 Keep both observations in one lifecycle scenario rather than asserting that every
 value created before publication calls old code. Preserve alias-binding identity,
 failed-publication atomicity, frozen declarations, static continuity and cleanup.
 
-SDK orchestration remains in the `embedding/generic_reload` and `runtime/update`
-unit modules and the existing public `async_facade` test target. Its typed_calls
-child owns typed-handle/reload/source observations, and runtime_transfer owns the
-Tokio task/Runtime migration contract. Their source inputs live
-under `crates/kagari/tests/fixtures/embedding/{reload,typed,source-updates}/`
-and `crates/kagari/tests/fixtures/embedding/runtime-transfer.kgr`.
+[SDK reload cases](../crates/kagari/src/engine/tests/generic_reload.rs) cover
+checked replacements and stripped artifacts. The [queued resume case](../crates/kagari-runtime/tests/compact_facade/reload.rs)
+checks retained work and new calls across publication. [Script history](../crates/kagari-runtime/tests/compact_facade/history.rs)
+exercises non-Std buffer storage, access recovery and retained edges across GC
+and publication. [Guard tests](../crates/kagari-runtime/src/vm/native/guard/tests.rs)
+check nested cleanup without releasing the outer scope.
 Use named `rstest` rows for shared orchestration, explicit versioned fixtures for
 substantial source changes, and guarded once-only replacements for small edits.
 Source-inspection fixtures with exact authored-definition assertions retain their
 intentional spelling; they are not ordinary formatting examples.
 
-Public Host trait/interface and concrete Native-result artifact contracts live
-in the existing artifact_features target's host_interfaces and native_results
-children. Keep their source producer, decoded consumer, registered callback and
-lifecycle assertions together; the target's feature/platform matrix remains CI.
-The generic result inputs live under tests/fixtures/embedding/native-results/.
-The decoded application-payload lifecycle case also owns Runtime shutdown with a
-retained Host lease and exactly-once payload disposal; keep that contract together
-with its ordinary collection assertions rather than duplicating a unit teardown.
-
-Runtime admission and historical specialization demands belong to
-`kagari-runtime/src/module/tests/update_admission.rs`; frozen named inventory and
-forged evidence belong to `src/module/tests/package_exports/named_contracts.rs`.
-Compiler source/export cases and contract/bytecode validators retain their own
-structured assertions, including source-free rejection. Construct complete fixture
-evidence after adding functions or modules, rather than reusing a native-only
-program's earlier evidence. Runtime/stdlib composition stays in the existing
-stdlib `runtime_boundary/installation_access` owner, not a new runtime integration
-target or a dependency change to unify two test-harness type identities.
+Public [Host interface](../crates/kagari/tests/artifact_features/host_interfaces.rs)
+and [concrete Native result](../crates/kagari/tests/artifact_features/native_results.rs)
+contracts use the `artifact_features` target. Keep the producer, decoded
+consumer, authorized callback, wrong-carrier rejection and lifecycle assertions
+together. An applied Script result does not imply an open Native declaration.
+Compiler source/export cases and executable validators keep independent
+structured assertions, including source-free rejection. Construct complete
+fixture evidence after adding functions or modules rather than reusing an
+older product's declaration inventory.
 
 Native-schema DTO/derive/Serde coverage is a separate host-conversion contract.
 It does not imply script-state snapshot/restore or migration APIs.
 
 ## Host interop contract owners
 
-For host interop changes, select the affected owner: runtime `native_schema` for
-DTO/derive/Serde, runtime `native::tests::host_registration` and stdlib
-`tests::runtime_boundary::installation_access` for exact contracts,
-stdlib [`native_boundary`](../crates/kagari-stdlib/src/tests/execution/native_boundary.rs)
-for Opaque retention and receiver loans or checked Host root/path invocation.
+For host interop changes, select the affected owner: [Compact Host tests](../crates/kagari-runtime/tests/compact_facade/host.rs)
+cover declared field access and rejection of unauthorized or mismatched slots.
+The [scoped Host example](../crates/kagari/examples/scoped_host.rs) exercises
+runtime-owned Native payload loans and shared identity, while [VM reentry](../crates/kagari-runtime/src/vm/tests/native/reentry.rs)
+checks nested trap cleanup, rooting and unwind.
 Exercise source-free verification and actual adapter calls at their respective
-owners. Production scope and callback lifetime proofs live beside their API as
-rustdoc tests. A focused lifetime selection is:
-
-```text
-cargo test -p kagari-runtime --doc -- host_scope::scoped native::typed::loans
-```
+owners. [Scoped Host admission](../crates/kagari-runtime/src/api/tests/host.rs)
+checks binding authority and isolation. The [negative lifetime fixture](../crates/kagari-runtime/src/host/tests/scope_compile_fail.rs)
+is a separate compile-fail witness: check the intended lifetime error rather
+than a setup or visibility failure.
 
 Changes to an unsafe Host or Opaque loan kernel need Miri coverage that exercises
 its actual pointer access. Use a supported runner, default Miri target/profile/
@@ -479,19 +462,15 @@ acceptance remains CI-owned.
 
 ## Prepare once, execute with fresh state
 
-Ordinary SDK tests can use
-[`test_support/execution.rs`](../crates/kagari/src/test_support/execution.rs).
-Its standard baseline initializes once in the SDK library test harness. A short mutex
-protects copying the native-only analysis baseline, which shares validated
-registration inputs, not prior HIR or checked source facts. Compilation and
-execution take place outside the lock in a fresh `KagariEngine::new_session`.
-This is not a pool of previously used engines. Registration, provider replacement,
-source-origin, analysis-settings and custom captured-state tests construct their
-own engine.
+The [Compact composition tests](../crates/kagari/tests/compact_composition/language.rs)
+reuse a `SourceSession` and a separately installed engine across compatible
+inputs. Each fixture is checked independently and runs in a fresh actor. Do
+not share provider configuration across cases that test authorization, source
+capture or mutable callback state.
 
-For a single source case, the runner performs these steps:
+For a single source case, prepare only the routes the contract requires:
 
-1. Compile the source once using its own source session.
+1. Compile the source once in the selected source profile.
 2. Prepare each selected product once: direct for the source route; one
    encode/decode and decoded preparation for artifact routes. Artifact-only cases
    do not prepare an unused direct product.
@@ -522,7 +501,7 @@ These are separate contracts, not setup differences to discard for uniformity.
 ## Expose cases to the harness
 
 Give independent scenarios descriptive `#[test]` names or named `rstest` cases,
-as in [`syntax_examples.rs`](../crates/kagari/src/runtime/tests/language/syntax_examples.rs).
+as in [the source and artifact reload cases](../crates/kagari/src/engine/tests/generic_reload.rs).
 `rstest` produces qualified names with a group, ordinal and case description or
 sanitized file path. Prefer `#[base_dir]` to keep directory prefixes from consuming
 the framework's truncated file description. File ordering can change ordinals;

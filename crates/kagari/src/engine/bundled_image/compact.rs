@@ -117,11 +117,11 @@ pub(super) fn image_root<'a>(
                 )));
             }
         };
-        write!(text, "use {alias}").unwrap();
-        for segment in owner.segments() {
-            write!(text, "::{segment}").unwrap();
+        // The bootstrap is an external client. Parents declare their children,
+        // including private ones; encode still checks the complete owner set.
+        if owner.path_len() == 1 {
+            writeln!(text, "use {alias}::{} as _;", owner.segment(0).unwrap()).unwrap();
         }
-        text.push_str(" as _;\n");
     }
     text.push_str("fn main() {}\n");
     Ok(Arc::new(SourceFile::new(

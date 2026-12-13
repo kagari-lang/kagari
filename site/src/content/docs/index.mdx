@@ -56,7 +56,7 @@ are an **excerpt**, not a complete host program, from the current
 <a href={source('crates/kagari/examples/runtime_initialization.rs')}>runtime initialization example</a>:
 
 ```rust
-use kagari::{context::ExecutionContext, engine::KagariEngine, program::PreparedProgram};
+use kagari_runtime::compact::{Engine, Program, Runtime};
 ```
 
 The <a href={source('docs/spec/embedding-api.md')}>embedding specification</a> explains

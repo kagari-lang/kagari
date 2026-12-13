@@ -10,14 +10,14 @@ pub trait Read<T> {
     fn read(self) -> i32 where T: Enabled;
 }
 
-impl<T> Read<T> for Cell<T> {
-    native fn read(self) -> i32 where T: Enabled;
+impl Read<i32> for Cell<i32> {
+    native fn read(self) -> i32 where i32: Enabled;
 }
 
 pub trait Echo {
-    fn echo<U>(self, value: U) -> U;
+    fn echo(self, value: bool) -> bool;
 }
 
 impl Echo for Cell<i32> {
-    native fn echo<U>(self, value: U) -> U;
+    native fn echo(self, value: bool) -> bool;
 }

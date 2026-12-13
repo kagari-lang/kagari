@@ -19,12 +19,9 @@ use crate::{
         FnDecl, NativeDeclaration, TraitDef,
         verify::{DeclarationValidationError, validate_native_declarations},
     },
-    exec_types::{
-        materialization,
-        proofs::{
-            implementation::Implementation,
-            resources::{IndexedRecords, ProgramProofs, ProofModule, Record, ScopedRecords},
-        },
+    exec_types::proofs::{
+        implementation::Implementation,
+        resources::{IndexedRecords, ProgramProofs, ProofModule, Record, ScopedRecords},
     },
     layout::EnumLayout,
 };
@@ -285,14 +282,8 @@ impl<'a> ProofCatalog<'a> {
             };
             for origin in &table.method_origins {
                 cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-                let Some(actual) = self.native_declaration(origin.placement.clone()) else {
-                    continue;
-                };
-                let source = self
-                    .native_declaration(origin.authored.clone())
-                    .ok_or(TypeTransformError::InvalidContract)?;
-                let expected = materialization::native(source, table, origin, cancel)?;
-                if expected != *actual {
+                // A default placement selects an inherited Script body, never a provider.
+                if self.native_declaration(origin.placement.clone()).is_some() {
                     return Err(TypeTransformError::InvalidContract);
                 }
             }

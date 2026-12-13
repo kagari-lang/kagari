@@ -12,10 +12,7 @@ use crate::{
     tests::common,
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_exec::{
-    abi::representation::ValueType, declarations::callable::CallableImplementation,
-    operations::BinaryOp,
-};
+use kagari_exec::{abi::representation::ValueType, operations::BinaryOp};
 use kagari_mir::instruction::ConstructionTarget as MirConstruction;
 use kagari_mir::{
     function::MirFunction,
@@ -26,15 +23,12 @@ use kagari_sema::{
     aggregates::implementations::ImplementationSearchError, program::CheckedProgram,
 };
 use kagari_source::diagnostic::DiagnosticKind;
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 const STANDARD_VEC_EFFECTS: &str = include_str!("../../tests/fixtures/standard-vec-effects.kgr");
 
-/// Exercise module-local admissions without debiting the provider closure's products.
-/// The planner still receives the admitted complete semantic environment.
+/// Use standalone fixtures for exact budgets: imported non-generic structs can
+/// require generic field layouts in the root even without any calls.
 fn lower_budgeted_root(
     program: &CheckedProgram,
     options: &MirLoweringOptions,
@@ -74,7 +68,7 @@ fn inherent_constant_lowers_the_selected_initializer_not_the_trait_default() {
 
 #[test]
 fn generic_interface_instances_share_the_instantiation_budget() {
-    let checked = common::program_ok(
+    let checked = common::bare_program(
         "trait Read {} struct Holder<T> { val value: T } impl<T> Read for Holder<T> {} fn main() -> i32 { val first: Read = Holder { value: 20 }; val second: Read = Holder { value: 22 }; 42 }",
     );
     let ir = lower_budgeted_root(
@@ -114,7 +108,7 @@ fn generic_interface_instances_share_the_instantiation_budget() {
 
 #[test]
 fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
-    let checked = common::program_ok(
+    let checked = common::bare_program(
         "struct Cell<T> { var value: T } enum Packet<T> { Data(T) } fn get<T>(x: Cell<T>) -> T { Cell { ..x }.value } fn main() -> (i32, bool) { val a = Cell { value: 1 }; val b = Cell { value: 2 }; val c = Cell { value: true }; val p = Packet::Data(a); (get(b), c.value) }",
     );
     let ir = lower_budgeted_root(
@@ -158,7 +152,7 @@ fn aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions() {
 
 #[test]
 fn growing_recursive_aggregate_layouts_are_bounded() {
-    let checked = common::program_ok(
+    let checked = common::bare_program(
         "struct Grow<T> { val next: [Grow<[T]>] } fn accept(x: Grow<i32>) {} fn main() {}",
     );
     let Err(MirLoweringError::Diagnostic(d)) = lower_budgeted_root(
@@ -181,7 +175,7 @@ fn growing_recursive_aggregate_layouts_are_bounded() {
 
 #[test]
 fn unreachable_aggregate_constructors_do_not_consume_instance_budget() {
-    let checked = common::program_ok(
+    let checked = common::bare_program(
         "struct Cell<T> { val value: T } fn main() { return; val c = Cell { value: 1 }; }",
     );
     let ir = lower_budgeted_root(
@@ -328,7 +322,7 @@ fn monomorphizes_reachable_arguments_and_deduplicates_instances() {
 #[test]
 fn unreachable_calls_after_return_do_not_create_instances() {
     let analyzed =
-        common::program_ok("fn grow<T>(x: T) { grow((x, x)); } fn main() { return; grow(1); }");
+        common::bare_program("fn grow<T>(x: T) { grow((x, x)); } fn main() { return; grow(1); }");
     let ir = lower_budgeted_root(
         &analyzed,
         &MirLoweringOptions {
@@ -351,7 +345,7 @@ fn irrefutable_match_arms_stop_unreachable_instantiation() {
         ("0 if { return 42; } => 0", true),
         ("_ if false => 0", true),
     ] {
-        let analyzed = common::program_ok(&format!(
+        let analyzed = common::bare_program(&format!(
             "fn grow<T>(x: T) -> i32 {{ grow((x, x)) }} fn main() -> i32 {{ match 42 {{ {first_arm}, _ => grow(1) }} }}"
         ));
 
@@ -384,7 +378,7 @@ fn irrefutable_match_arms_stop_unreachable_instantiation() {
 
 #[test]
 fn returning_call_argument_stops_later_arguments_and_instantiation() {
-    let analyzed = common::program_ok(
+    let analyzed = common::bare_program(
         "fn grow<T>(x: T) { grow((x, x)); } fn take<T>(first: (), second: T) {} fn main() -> i32 { take(if true { return 42; } else { return 7; }, grow(1)); }",
     );
     let ir = lower_budgeted_root(
@@ -410,7 +404,7 @@ fn returning_aggregate_member_stops_later_members() {
         "PairStruct { first: (), ..if true { return 42; } else { return 7; } }",
         "PairStruct { first: (), second: (), ..if true { return 42; } else { return 7; } }",
     ] {
-        let analyzed = common::program_ok(&format!(
+        let analyzed = common::bare_program(&format!(
             "enum Pair {{ Data((), ()) }} struct PairStruct {{ val first: (), val second: () }} fn grow<T>(x: T) {{ grow((x, x)); }} fn make<T>(x: T) -> PairStruct {{ grow(x); PairStruct {{ first: (), second: () }} }} fn main() -> i32 {{ val unused = {expression}; }}"
         ));
 
@@ -448,7 +442,7 @@ fn returning_aggregate_member_stops_later_members() {
 
 #[test]
 fn terminating_equality_operand_prevents_later_calls() {
-    let analyzed = common::program_ok(include_str!(
+    let analyzed = common::bare_program(include_str!(
         "../../tests/fixtures/terminating-equality-operand.kgr"
     ));
     let ir = lower_budgeted_root(
@@ -476,7 +470,7 @@ fn terminating_place_components_stop_remaining_indexes_and_rhs() {
         "grid[index(if true { return 42; } else { return 7; })][grow(1)]",
         "matrix(if true { return 42; } else { return 7; })[grow(1)][0]",
     ] {
-        let analyzed = common::program_ok(&format!(
+        let analyzed = common::bare_program(&format!(
             "fn grow<T>(x: T) -> i32 {{ grow((x, x)) }} fn index(value: ()) -> i32 {{ 0 }} fn matrix(value: ()) -> [[i32]] {{ [[0]] }} fn main() -> i32 {{ val grid = [[0]]; {target} = grow(2); 9 }}"
         ));
 
@@ -511,7 +505,7 @@ fn terminating_place_components_stop_remaining_indexes_and_rhs() {
 
 #[test]
 fn recursive_instantiation_reuses_the_current_instance() {
-    let analyzed = common::program_ok(
+    let analyzed = common::bare_program(
         "fn repeat<T>(x: T, n: i32) -> T { if n == 0 { x } else { repeat(x, n - 1) } } fn main() -> i32 { repeat(7, 3) }",
     );
     let ir = lower_budgeted_root(
@@ -528,7 +522,8 @@ fn recursive_instantiation_reuses_the_current_instance() {
 
 #[test]
 fn recursive_type_growth_is_bounded_before_execution() {
-    let analyzed = common::program_ok("fn grow<T>(x: T) { grow((x, x)); } fn main() { grow(1); }");
+    let analyzed =
+        common::bare_program("fn grow<T>(x: T) { grow((x, x)); } fn main() { grow(1); }");
     for (options, resource, limit) in [
         (
             MirLoweringOptions {
@@ -578,7 +573,7 @@ fn lowering_honors_instruction_limits_and_cancellation() {
         MirLoweringError::from(ImplementationSearchError::LimitExceeded),
         MirLoweringError::ImplementationSearchLimitExceeded
     ));
-    let analyzed = common::program_ok("fn main() -> i32 { 7 }");
+    let analyzed = common::bare_program("fn main() -> i32 { 7 }");
     assert!(matches!(
         lower_budgeted_root(
             &analyzed,
@@ -604,7 +599,7 @@ fn lowering_honors_instruction_limits_and_cancellation() {
         lower_budgeted_root(&analyzed, &options),
         Err(MirLoweringError::Cancelled)
     ));
-    let empty = common::program_ok("");
+    let empty = common::bare_program("");
     assert!(matches!(
         lower_budgeted_root(&empty, &options),
         Err(MirLoweringError::Cancelled)
@@ -902,14 +897,10 @@ fn main() -> i32 {
 }
 
 #[test]
-fn foundation_calls_lower_to_checked_native_imports() {
+fn collection_calls_select_script_bodies_with_exact_item_arguments() {
     let analyzed = common::program_ok_with_io(STANDARD_VEC_EFFECTS);
     let ir = lower_root(&analyzed, &Default::default()).unwrap();
-    let owner = ModuleIdentity::new("kagari-std", ["collections"]).unwrap();
-    let provider = super::standard::evidence()
-        .iter()
-        .find(|module| module.identity == owner)
-        .unwrap();
+    let owner = ModuleIdentity::new("kagari-std", ["collections", "sequence", "vec"]).unwrap();
     let function = ir
         .functions
         .iter()
@@ -921,44 +912,26 @@ fn foundation_calls_lower_to_checked_native_imports() {
         .flat_map(|block| &block.instructions)
         .filter_map(|instruction| match instruction {
             Instruction::Call {
-                callee: CallTarget::Native(import),
+                callee: CallTarget::SourceFunction(call),
                 ..
-            } => Some(import),
+            } => Some(call),
             _ => None,
         });
-
     let mut inherent_impl = None;
     for member in ["push", "pop", "len"] {
-        let imports: Vec<_> = calls
+        let selected = calls
             .clone()
-            .filter(|import| import.instance.declaration.name() == Some(member))
-            .collect();
-        let [import] = imports.as_slice() else {
-            panic!("expected one native Vec::{member} import, got {imports:?}");
+            .filter(|call| call.declaration.name() == Some(member))
+            .collect::<Vec<_>>();
+        let [call] = selected.as_slice() else {
+            panic!("expected one Script Vec::{member} call, got {selected:?}");
         };
-        let declaration = &import.instance.declaration;
-        assert_eq!(declaration.module(), &owner);
-        // Fluent `push` identifies the inherent impl rather than `MutableList`.
-        let parent = declaration.parent().unwrap();
+        assert_eq!(call.declaration.module(), &owner);
+        let parent = call.declaration.parent().unwrap();
         assert_eq!(*inherent_impl.get_or_insert(parent), parent);
-        let installed = provider
-            .native_declarations
-            .iter()
-            .find(|item| &item.declaration == declaration)
-            .unwrap();
-        assert_eq!(
-            installed.function.implementation,
-            CallableImplementation::Native(import.binding.clone())
-        );
-        let receiver = &import.signature.params[0];
-        let TyKind::NativeObject(vec) = receiver.kind() else {
-            panic!("Vec::{member} receiver: {receiver:?}");
-        };
-        assert_eq!(vec.declaration.name(), Some("Vec"));
-        assert_eq!(vec.declaration.module(), &owner);
-        assert_eq!(vec.arguments, [Ty::builtin(BuiltinType::I32)]);
+        assert_eq!(call.arguments, [Ty::builtin(BuiltinType::I32)]);
         if member == "push" {
-            assert_eq!(&import.signature.result, receiver, "Vec::push is fluent");
+            assert_eq!(call.return_type, call.params[0], "Vec::push is fluent");
         }
     }
 }

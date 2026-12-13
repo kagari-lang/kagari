@@ -1,3 +1,5 @@
+pub use std::collections::Vec;
+
 struct Player {
     val id: u64,
 }
@@ -237,4 +239,23 @@ pub fn option_storage_sum(values: Vec<Option<u64>>) -> u64 {
         };
     }
     total
+}
+// The SDK can call methods on a rooted Script receiver, but cannot pass it
+// to a free function. Keep both probes on the same vector across collection.
+pub struct RetainedOptions {
+    val values: Vec<Option<u64>>,
+}
+
+pub fn retained_options(n: u64) -> RetainedOptions {
+    RetainedOptions { values: option_storage(n) }
+}
+
+impl RetainedOptions {
+    pub fn len(self) -> u64 {
+        option_storage_len(self.values)
+    }
+
+    pub fn sum(self) -> u64 {
+        option_storage_sum(self.values)
+    }
 }

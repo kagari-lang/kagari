@@ -3,12 +3,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{
-        DebugPoint, DriveStatus, DtoRoot, FutureRoot, Limits, ManagedType, NativeRoot, NativeTarget,
-    },
+    compact::{DebugPoint, DriveStatus, DtoRoot, FutureRoot, Limits},
     error::RuntimeErrorKind,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
 fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
@@ -30,10 +27,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
     for (edit, expected) in [
         (None, Ok("original:41")),
         (Some(set), Ok("replacement:41")),
-        (
-            Some(push),
-            Err("Vec iterator invalidated by structural mutation"),
-        ),
+        (Some(push), Err("collection changed during iteration")),
     ] {
         let mut actor = program.runtime(Limits {
             max_heap_bytes: 8 * 1024,
@@ -85,22 +79,6 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
     }
 }
 
-struct IntVec;
-
-impl ManagedType for IntVec {
-    const TARGET: NativeTarget = NativeTarget::new("kagari-std", &["collections"], "Vec");
-
-    fn type_arguments() -> Vec<Ty> {
-        vec![Ty::builtin(BuiltinType::I32)]
-    }
-}
-
-struct SeededRng;
-
-impl ManagedType for SeededRng {
-    const TARGET: NativeTarget = NativeTarget::new("kagari-std", &["random"], "Rng");
-}
-
 #[test]
 fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     let cancel = CancellationToken::default();
@@ -109,45 +87,24 @@ fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
         include_str!("../../../../tests/fixtures/collections/shuffle-cancellation.kgr"),
         &cancel,
     );
-    let make_values = program
-        .bind::<(), NativeRoot<IntVec>>("make_values")
-        .unwrap();
-    let make_rng = program
-        .bind::<(), NativeRoot<SeededRng>>("make_rng")
-        .unwrap();
-    let shuffle = program
-        .bind_async::<(NativeRoot<SeededRng>, NativeRoot<IntVec>), i32>("shuffle_values")
-        .unwrap();
-    let order = program
-        .bind::<(NativeRoot<IntVec>,), i32>("digit_order")
-        .unwrap();
-    let next = program
-        .bind::<(NativeRoot<SeededRng>,), u64>("next_word")
-        .unwrap();
+    let shuffle = program.bind_async::<(), i32>("shuffle_values").unwrap();
+    let order = program.bind::<(), i32>("digit_order").unwrap();
+    let next = program.bind::<(), u64>("next_word").unwrap();
     let mut actor = program.runtime(Limits::default());
-    let values = actor.call(make_values, (), &cancel).unwrap();
-    let rng = actor.call(make_rng, (), &cancel).unwrap();
-    let task = actor.submit(shuffle, (&rng, &values), &cancel).unwrap();
+    let task = actor.submit(shuffle, (), &cancel).unwrap();
 
-    // Observation is pre-instruction: cancel at the point after the first
-    // Native swap returns, without adding a yield to the library algorithm.
-    let mut swapping = false;
+    // The first back edge in shuffle follows the completed swap, not a draw retry.
     let mut observed = false;
     assert_eq!(
         actor
             .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
                 assert!(point.is_for(task.debug_target()));
-                if observed {
-                    return;
-                }
-                if swapping {
+                if !observed
+                    && matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong)
+                    && point.site(0).unwrap().function.declaration.name() == Some("shuffle")
+                {
                     task.cancel();
                     observed = true;
-                } else if point.opcode() == Opcode::CallNative
-                    && point.site(0).unwrap().function.declaration.name() == Some("shuffle")
-                    && point.watch(0, "remaining").unwrap().scalar::<u64>() == Some(4)
-                {
-                    swapping = true;
                 }
             })
             .unwrap(),
@@ -167,6 +124,6 @@ fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     } else {
         (20143, 0x7eca_04eb_af4a_5eea)
     };
-    assert_eq!(actor.call(order, (&values,), &cancel).unwrap(), digits);
-    assert_eq!(actor.call(next, (&rng,), &cancel).unwrap(), word);
+    assert_eq!(actor.call(order, (), &cancel).unwrap(), digits);
+    assert_eq!(actor.call(next, (), &cancel).unwrap(), word);
 }

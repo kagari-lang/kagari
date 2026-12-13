@@ -21,7 +21,7 @@ fn snapshot(db: &mut SemanticDb, sources: &SourceDatabase) -> ProjectView {
 }
 
 #[test]
-fn native_collection_constructors_infer_items_through_source_aliases() {
+fn script_collection_constructors_infer_items_through_source_aliases() {
     let source = SourceFile::new(
         "conversion_aliases.kgr",
         include_str!("../../../tests/fixtures/analysis/conversion_aliases.kgr"),
@@ -52,11 +52,11 @@ fn native_collection_constructors_infer_items_through_source_aliases() {
     };
     assert!(matches!(
         call_type("Sequence::new"),
-        Some(TyKind::NativeObject(nominal)) if nominal.arguments == [Ty::builtin(BuiltinType::I32)]
+        Some(TyKind::Struct(nominal)) if nominal.arguments == [Ty::builtin(BuiltinType::I32)]
     ));
     assert!(matches!(
         call_type("Dictionary::new"),
-        Some(TyKind::NativeObject(nominal))
+        Some(TyKind::Struct(nominal))
             if nominal.arguments == [Ty::builtin(BuiltinType::I32), Ty::builtin(BuiltinType::Bool)]
     ));
 }

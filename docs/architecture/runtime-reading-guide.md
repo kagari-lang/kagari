@@ -161,11 +161,11 @@ are needed to understand the core execution model**. Skip them until Stages
    queues.
 3. **Tooling & conversion layers** (`vm/dto/`, `code/reflection*`,
    `vm/debug*`): Serde value bridges, reflection metadata, and debugger hooks.
-4. **Open-generic native lanes** (`vm/native/generic*`,
-   `heap/storage/native/lanes*`, `kagari-stdlib/src/collections/`): once you
-   finish Stages 1–3, coming back here will make the performance findings in
-   [runtime-architecture-review.md §3](../runtime-architecture-review.md#3-host-interop--standard-library-boundary)
-   immediately obvious.
+4. **[Arrays, buffers and guards](runtime.md#arrays-buffers-and-guards)**:
+   follow an insertion from [Vec](../../library/std/std/collections/sequence/vec.kgr)
+   through [Alloc](../../library/core/alloc/buffer.kgr) to typed GC storage in
+   `heap/storage/arrays.rs`. The Script method owns the length and revision;
+   `vm/native/guard.rs` restores synchronous access state on exit.
 
 ---
 

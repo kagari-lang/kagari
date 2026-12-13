@@ -56,7 +56,6 @@ use self::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
     native::{AdmittedNatives, NativeAdmission, NativeDispatch, NativeSlots, NativeTargets},
-    protocol::ScalarProtocol,
     reload::{ReloadFacts, ReloadPlan},
     statics::{StaticReloadEvidence, StaticSlots},
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
@@ -65,6 +64,7 @@ use super::{
     compact::jit::{JitPreparationConfig, JitPreparationError},
     heap::{
         GcError, GcSlot,
+        arrays::ArrayKind,
         strings::{Literal, StringLiteralPool},
     },
     host::{BoundHostField, HostBindings, HostFault},
@@ -82,7 +82,6 @@ mod host;
 pub(super) mod interfaces;
 mod native;
 mod numeric;
-pub(super) mod protocol;
 pub(crate) mod reflection;
 mod reload;
 mod statics;
@@ -668,7 +667,7 @@ impl StagedProgram {
         let mut natives = AdmittedNatives::link(
             &program,
             native_bindings.as_deref(),
-            previous.map(|base| (&base.reload.native_slots, base.image.native_storage())),
+            previous.map(|base| &base.reload.native_slots),
             &plan,
             &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
             cancel,
@@ -950,7 +949,6 @@ pub(super) struct PreparedFunc {
     pub(super) symbols: MethodSymbols,
     pub(super) entry_pc: u32,
     pub(super) is_async: bool,
-    pub(super) scalar_protocol: Option<ScalarProtocol>,
     /// One resolved record per word of the verified body. Every word of an
     /// instruction repeats that instruction, so a word PC indexes directly and
     /// all word-PC identities of the wire body are unchanged.
@@ -958,6 +956,8 @@ pub(super) struct PreparedFunc {
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[ScalarOperation]>,
     hash_plans: Box<[Option<HashPlan>]>,
+    /// Only scalar array constructors need more than the opcode's bank.
+    array_kinds: Box<[Option<ArrayKind>]>,
     closure_types: Box<[Option<Ty>]>,
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
@@ -982,6 +982,7 @@ impl PreparedFunc {
         let mut aggregate_sites = Vec::new();
         let mut numeric_sites = Vec::new();
         let mut hash_plans = Vec::new();
+        let mut array_kinds = Vec::new();
         let mut closure_types = Vec::new();
         let interface_calls = body
             .interface_calls
@@ -1056,6 +1057,21 @@ impl PreparedFunc {
                     // initializer body. No inherited slot can be left vacant.
                     let slot = link.statics.slot(&descriptor.contract.declaration);
                     *last = Lanes::replace_bx(*last, slot);
+                }
+                Operands::MakeArray { dst, .. } | Operands::Abc { a: dst, .. }
+                    if matches!(
+                        instruction.opcode,
+                        Opcode::MakeArrayScalar | Opcode::ArrayRepeatScalar
+                    ) =>
+                {
+                    if array_kinds.is_empty() {
+                        array_kinds.resize(body.refs.len(), None);
+                    }
+                    let ty = body.refs[dst as usize].semantic_type();
+                    let element = ty
+                        .array_element()
+                        .expect("verified scalar array destination");
+                    array_kinds[dst as usize] = Some(ArrayKind::for_element(element));
                 }
                 Operands::CallClosure { receiver, .. } => {
                     if closure_types.is_empty() {
@@ -1165,7 +1181,6 @@ impl PreparedFunc {
             instructions[candidate.call_pc].certify_self_tail();
         }
         Ok(Self {
-            scalar_protocol: ScalarProtocol::link(&body, facts.decoded),
             total_refs: body.refs.len(),
             total_scalars: body.scalars.len(),
             max_out_refs: body.max_out_refs.into(),
@@ -1190,6 +1205,7 @@ impl PreparedFunc {
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
+            array_kinds: array_kinds.into_boxed_slice(),
             closure_types: closure_types.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
@@ -1239,6 +1255,10 @@ impl PreparedFunc {
     /// Metadata for a linked aggregate construction, read, or write.
     pub(super) fn aggregate_site(&self, index: u32) -> AggregateSite {
         self.aggregate_sites[index as usize]
+    }
+
+    pub(super) fn array_kind(&self, dst: u32) -> ArrayKind {
+        self.array_kinds[dst as usize].expect("linked scalar array destination")
     }
 
     pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {

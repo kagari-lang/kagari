@@ -328,26 +328,6 @@ pub(super) enum Argument<'a> {
     Ref(&'a TypedRoot),
 }
 
-#[derive(Clone, Copy)]
-enum EntryArguments<'a> {
-    Ingress(&'a [Argument<'a>]),
-    /// Verified carriers copied by the provider, not loans into the heap or
-    /// running banks. The source values own the slots until entry copies them.
-    Selected {
-        refs: &'a [GcSlot],
-        scalars: &'a [u64],
-    },
-}
-
-impl EntryArguments<'_> {
-    fn len(self) -> usize {
-        match self {
-            Self::Ingress(arguments) => arguments.len(),
-            Self::Selected { refs, scalars } => refs.len() + scalars.len(),
-        }
-    }
-}
-
 pub(super) enum Value {
     Unit,
     Scalar(u64),
@@ -550,6 +530,10 @@ const DESTINATION_MASK: u32 = (1 << DESTINATION_BITS) - 1;
 // Caller result registers are wire u16. Static slots have their own tag and
 // use the full payload; they cannot be the destination of a reused frame.
 const TAIL_ELIDED_BIT: u32 = 1 << 29;
+// Only caller destinations have spare bits. Static returns always take the
+// general path, which also retires any outstanding synchronous scopes.
+const GUARDED_BIT: u32 = 1 << 28;
+const RESULT_SLOT_MASK: u32 = GUARDED_BIT - 1;
 
 #[derive(Clone, Copy)]
 enum ReturnTo {
@@ -589,7 +573,7 @@ impl CallFrame {
             ResultSlot::Scalar(slot) => (1, slot),
             ResultSlot::Ref(slot) => (2, slot),
         };
-        assert!(slot < TAIL_ELIDED_BIT, "linked return destination");
+        assert!(slot <= RESULT_SLOT_MASK, "linked return destination");
         (tag << DESTINATION_BITS) | slot
     }
 
@@ -601,11 +585,25 @@ impl CallFrame {
         let slot = self.destination & DESTINATION_MASK;
         match self.destination >> DESTINATION_BITS {
             0 => ReturnTo::Caller(ResultSlot::Unit),
-            1 => ReturnTo::Caller(ResultSlot::Scalar(slot & !TAIL_ELIDED_BIT)),
-            2 => ReturnTo::Caller(ResultSlot::Ref(slot & !TAIL_ELIDED_BIT)),
+            1 => ReturnTo::Caller(ResultSlot::Scalar(slot & RESULT_SLOT_MASK)),
+            2 => ReturnTo::Caller(ResultSlot::Ref(slot & RESULT_SLOT_MASK)),
             3 => ReturnTo::Static(slot),
             _ => unreachable!("packed return destination"),
         }
+    }
+
+    fn set_guarded(&mut self, guarded: bool) {
+        if matches!(self.destination(), ReturnTo::Caller(_)) {
+            if guarded {
+                self.destination |= GUARDED_BIT;
+            } else {
+                self.destination &= !GUARDED_BIT;
+            }
+        }
+    }
+
+    fn plain_caller_return(self) -> bool {
+        self.destination >> DESTINATION_BITS != 3 && self.destination & GUARDED_BIT == 0
     }
 
     fn tail_calls_elided(self) -> bool {
@@ -655,8 +653,7 @@ struct Execution<'a> {
 }
 
 impl Scratch {
-    /// Admit the logical frame before publishing its banks or evaluating a
-    /// non-reentrant scalar leaf. Both paths reserve the same stack capacity.
+    /// Check arity and reserve the entire frame before publishing either bank.
     fn reserve_entry(
         &mut self,
         limits: Limits,
@@ -701,6 +698,7 @@ impl<'a> Execution<'a> {
         });
         // There are no script handlers in this invocation: every exit releases both
         // top-level banks, after capturing the fault location or rooting the result.
+        self.release_guards_above(0);
         self.scratch.clear();
         result
     }
@@ -709,7 +707,7 @@ impl<'a> Execution<'a> {
         debug_assert!(self.scratch.frames.is_empty());
         debug_assert!(self.scratch.refs.is_empty() && self.scratch.scalars.is_empty());
         let index = self.image.body_index(function).ok_or(Fault::InvalidEntry)?;
-        self.enter_body(index, None, None, EntryArguments::Ingress(arguments))
+        self.enter_body(index, None, None, arguments)
     }
 
     fn enter_body(
@@ -717,7 +715,7 @@ impl<'a> Execution<'a> {
         index: BodyIndex,
         retained: Option<Arc<CodeLease>>,
         closure: Option<GcSlot>,
-        arguments: EntryArguments<'_>,
+        arguments: &[Argument<'_>],
     ) -> Result<(), Fault> {
         self.heap.check_quarantine()?;
         let image = self.image;
@@ -758,25 +756,9 @@ impl<'a> Execution<'a> {
     fn write_arguments(
         &mut self,
         types: &[Ty],
-        arguments: EntryArguments<'_>,
+        arguments: &[Argument<'_>],
         [mut r, mut s]: [usize; 2],
     ) -> Result<(), Fault> {
-        let arguments = match arguments {
-            EntryArguments::Ingress(arguments) => arguments,
-            EntryArguments::Selected { refs, scalars } => {
-                debug_assert_eq!(types.len(), refs.len() + scalars.len());
-                debug_assert_eq!(
-                    types
-                        .iter()
-                        .filter(|ty| SlotBank::for_value(ty) == SlotBank::Ref)
-                        .count(),
-                    refs.len()
-                );
-                self.scratch.refs[r..r + refs.len()].copy_from_slice(refs);
-                self.scratch.scalars[s..s + scalars.len()].copy_from_slice(scalars);
-                return Ok(());
-            }
-        };
         if types.len() != arguments.len() {
             return Err(Fault::InvalidEntry);
         }
@@ -896,6 +878,7 @@ impl<'a> Execution<'a> {
 
 impl Drop for Execution<'_> {
     fn drop(&mut self) {
+        self.release_guards_above(0);
         self.fail_initializers(abandoned_initializer);
         self.scratch.clear();
     }

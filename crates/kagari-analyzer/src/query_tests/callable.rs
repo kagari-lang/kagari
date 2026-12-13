@@ -15,7 +15,7 @@ use kagari_source::source_database::SourceDatabase;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[test]
-fn native_generic_scalar_calls_keep_their_exact_declared_types() {
+fn closed_native_and_generic_script_calls_keep_exact_scalar_types() {
     let text = include_str!("../../tests/fixtures/native-generic-scalars.kgr");
     let mut sources = SourceDatabase::default();
     let provider = insert_bindings(&mut sources);
@@ -63,19 +63,28 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
                 .call_resolution(expression)
                 .unwrap();
             let CallTarget::SourceFunction(id) = &call.target else {
-                panic!("checked native declaration");
+                panic!("checked imported declaration");
             };
             let imported = facts.imported_functions.target(id).unwrap();
             assert_eq!(*imported.declaration.module(), bindings_module());
-            assert_eq!(
-                imported.signature.implementation,
-                FunctionImplementation::Native
-            );
             assert_eq!(imported.site.source_location().unwrap().file, provider);
-            assert_eq!(
-                call.type_arguments.as_slice(),
-                std::slice::from_ref(&expected)
-            );
+            if imported.signature.name == "choose" {
+                assert_eq!(
+                    imported.signature.implementation,
+                    FunctionImplementation::Script
+                );
+                assert_eq!(
+                    call.type_arguments.as_slice(),
+                    std::slice::from_ref(&expected)
+                );
+            } else {
+                assert_eq!(
+                    imported.signature.implementation,
+                    FunctionImplementation::Native
+                );
+                assert!(imported.signature.generic_params.is_empty());
+                assert!(call.type_arguments.is_empty());
+            }
             let applied = call.signature.as_ref().unwrap();
             assert_eq!(applied.return_type, expected);
             assert!(applied.params.iter().all(|ty| *ty == expected));
@@ -98,7 +107,7 @@ fn native_generic_scalar_calls_keep_their_exact_declared_types() {
 }
 
 #[test]
-fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
+fn generic_inference_feeds_a_closed_native_call() {
     let text = include_str!("../../tests/fixtures/native-generic-inference.kgr");
     let mut sources = SourceDatabase::default();
     let provider = insert_bindings(&mut sources);
@@ -139,8 +148,8 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
             _ => continue,
         };
         let expected = match name {
-            "identity" => FunctionImplementation::Script,
-            "bound" | "echo" => FunctionImplementation::Native,
+            "identity" | "bound" => FunctionImplementation::Script,
+            "echo" => FunctionImplementation::Native,
             _ => continue,
         };
         let call = facts.typed.type_table().call_resolution(id).unwrap();
@@ -189,11 +198,15 @@ fn native_generic_calls_use_source_signatures_and_ordinary_inference() {
                 .iter()
                 .all(|(_, ty)| *ty == Ty::builtin(BuiltinType::I32))
         );
-        assert_eq!(
-            call.type_arguments,
-            [Ty::builtin(BuiltinType::I32)],
-            "{name}"
-        );
+        if name == "echo" {
+            assert!(call.type_arguments.is_empty());
+        } else {
+            assert_eq!(
+                call.type_arguments,
+                [Ty::builtin(BuiltinType::I32)],
+                "{name}"
+            );
+        }
         assert_eq!(
             facts.typed.type_table().expr_type(id),
             Some(Ty::builtin(BuiltinType::I32))

@@ -217,14 +217,7 @@ pub(super) fn verify_module(
             )?;
             for origin in &table.method_origins {
                 check(cancel)?;
-                interfaces::verify_method_origin(
-                    graph,
-                    table,
-                    declaration,
-                    origin,
-                    catalog,
-                    cancel,
-                )?;
+                interfaces::verify_method_origin(graph, declaration, origin, catalog)?;
             }
             let assumptions = catalog
                 .expand_bounds(&table.bounds, cancel)
@@ -768,17 +761,7 @@ fn validate_natives(
             },
             "reserved Foundation native declaration or schema",
         )?;
-        if let CallableImplementation::Native(binding) = &native.function.implementation
-            && binding != &native.declaration
-            && binding.parent().and_then(DefinitionId::kind) == Some(DefinitionKind::Trait)
-        {
-            require(
-                graph
-                    .inherited_method(&native.declaration)
-                    .is_some_and(|origin| origin.authored == binding),
-                "native trait default binding has no authenticated placement",
-            )?;
-        }
+
         if let Some(record) = graph.named(&native.declaration) {
             require(
                 matches!(&record.contract, NamedContract::Function(function) if function == &native.function),

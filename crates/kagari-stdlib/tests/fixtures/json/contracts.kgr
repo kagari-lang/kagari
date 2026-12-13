@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use std::json::{
     JsonError, JsonErrorKind, JsonValue, parse, parse_with_limits, stringify, stringify_pretty
 };
@@ -98,6 +96,12 @@ pub fn numeric_width_and_float_round_trip() -> bool {
         JsonValue::Uint(1u64).as_i64() != Some(1i64) {
         return false;
     }
+    val Ok(extremes) = stringify(JsonValue::Array(Vec::from([minimum, maximum]))) else {
+        return false;
+    };
+    if extremes != "[-9223372036854775808,18446744073709551615]" {
+        return false;
+    }
     val Ok(wide) = parse("18446744073709551616") else {
         return false;
     };
@@ -154,8 +158,10 @@ pub fn format_decoded_keys_and_escapes() -> bool {
     if marker_value.as_str() != Some("123") {
         return false;
     }
-    val Ok(object) = parse(
-        r#"{"z":true,"a":18446744073709551616,"\u0061":[null,"🙂\u0000\n"],"é":{}}"#
+    val Ok(object) = parse_with_limits(
+        r#"{"z":true,"a":18446744073709551616,"\u0061":[null,"🙂\u0000\n"],"é":[[[]]],"\u00e9":{}}"#,
+        2u64,
+        128u64
     ) else {
         return false;
     };
@@ -204,8 +210,26 @@ pub fn depth_and_shared_graph() -> bool {
     if shared != "[[1],[1]]" {
         return false;
     }
-    val members: HashMap<String, JsonValue> = HashMap::new();
-    val cycle = JsonValue::Object(members);
+    val Ok(cycle) = parse(r#"{"s2:β":"!0:\u0000o1:"}"#) else {
+        return false;
+    };
+    val Some(members) = cycle.as_object() else {
+        return false;
+    };
+    members.insert("a", JsonValue::Bool(false));
+    val Ok(ordered) = stringify_pretty(cycle, 0u64) else {
+        return false;
+    };
+    if ordered != "{{\n\"a\": false,\n\"s2:β\": \"!0:\\u0000o1:\"\n}}" {
+        return false;
+    }
+    members.insert("back", JsonValue::Object(members));
+    val Err(back_edge) = stringify(cycle) else {
+        return false;
+    };
+    if !error_is(back_edge, JsonErrorKind::Cycle) {
+        return false;
+    }
     members.insert("back", parent);
     child.push(cycle);
     val Err(cycle_error) = stringify(parent) else {
@@ -259,8 +283,8 @@ pub fn input_quota(limited: bool) -> bool {
     }
 }
 
-pub fn output_size_counts_expanded_values(width: u64, escaped: bool, pretty: bool, expected: u64) -> bool {
-    val leaf = JsonValue::Array(Vec::from([JsonValue::String("x".repeat(width))]));
+pub fn output_size_counts_expanded_values(text: String, escaped: bool, pretty: bool, expected: u64) -> bool {
+    val leaf = JsonValue::Array(Vec::from([JsonValue::String(text)]));
     val tail = JsonValue::String(
         if escaped {
             "\0"

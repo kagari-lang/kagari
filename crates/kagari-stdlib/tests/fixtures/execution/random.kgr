@@ -1,0 +1,26 @@
+use std::random::Rng;
+
+static var STREAM: Rng = Rng::from_seed(0u64);
+
+pub fn next_word() -> u64 {
+    STREAM.next_u64()
+}
+
+pub fn sample(min: i64, max: i64) -> i64 {
+    val alias = STREAM;
+    alias.range_i64(min, max)
+}
+
+pub async fn reject_prefix() -> i64 {
+    sample(-9223372036854775808i64, 1i64)
+}
+
+fn main() -> bool {
+    val rng = Rng::from_seed(0u64);
+    val first = rng.next_f64();
+    val second = rng.next_bool();
+    for i in 0..4 {
+        rng.next_u64();
+    }
+    first.to_bits() == 0x3fd4c5d7585242c8u64 && !second && rng.next_bool()
+}

@@ -31,12 +31,14 @@ fn expected_callbacks(elements: u64) -> (u64, u64) {
     (2 * elements, (elements / 4) * 16 + tail * tail)
 }
 
-fn report_backing(elements: u64, buckets: u64, rows: u64, key_width: u64, value_width: u64) {
-    // hash.rs and hash/table.rs: one u32 head per bucket, and one each of
-    // next/prev (u32), stored hash (i64), key and value per row of capacity.
-    let bytes = 4 * buckets + (4 + 4 + 8 + key_width + value_width) * rows;
+fn report_backing(elements: u64, buckets: u64, slots: u64, key_width: u64, value_width: u64) {
+    // HashTable has a position and row reference per bucket, a dense slot
+    // index per entry of capacity, and a separate HashRow per live entry.
+    let edge_width = size_of::<usize>() as u64;
+    let arrays = (4 + edge_width) * buckets + 4 * slots;
+    let bytes = arrays + (8 + key_width + value_width) * elements;
     println!(
-        "  analytic_lane_backing: widths_B=head:4,next:4,prev:4,hash:8,key:{key_width},value:{value_width} bytes={bytes} bytes/live_entry={bytes}/{elements} ({:.3})",
+        "  analytic_script_backing: widths_B=position:4,row_ref:{edge_width},slot:4,hash:8,key:{key_width},value:{value_width} bytes={bytes} bytes/live_entry={bytes}/{elements} ({:.3})",
         bytes as f64 / elements as f64,
     );
 }
@@ -73,37 +75,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     let hash_calls = program.bind::<(), u64>("hash_calls")?;
     let eq_calls = program.bind::<(), u64>("eq_calls")?;
 
-    // Fresh tables start at eight buckets and double on overflow of the
-    // 3/4 row capacity. Resize commits the requested Layouts without rounding.
+    // With no deletions, the table doubles when the dense slots fill.
     let buckets = (0..)
         .map(|shift| 8u64 << shift)
         .find(|b| elements <= b - b / 4)
         .unwrap();
-    let rows = buckets - buckets / 4;
-    // LaneKind::Ref uses size_of::<GcSlot>(), one managed word.
+    let slots = buckets - buckets / 4;
+    // Script fields use u64 scalar cells or one managed word.
     let edge_width = size_of::<usize>() as u64;
     let expected = expected_checksum(elements);
     println!(
-        "backend=compact provider=embedded_std elements={elements} samples={samples} warmup={WARMUP} buckets={buckets} row_capacity={rows} load=entries/buckets:{elements}/{buckets} ({:.2}%) debug_assertions={}",
+        "backend=compact provider=embedded_std elements={elements} samples={samples} warmup={WARMUP} buckets={buckets} slot_capacity={slots} load=entries/buckets:{elements}/{buckets} ({:.2}%) debug_assertions={}",
         100.0 * elements as f64 / buckets as f64,
         cfg!(debug_assertions),
     );
     println!(
-        "backing excludes owner/lane metadata, referents, allocator overhead and resize staging"
+        "backing counts array and row payloads only; excludes headers, padding, key/value referents and resize staging"
     );
     println!("scoped_temp_root_peak=not_measured (no public peak diagnostic)");
-    // A custom-key probe holds the map owner, a promotion slot and the query.
-    // Each equality candidate adds two argument roots and one handoff slot,
-    // released before the next candidate. The hash handoff has already dropped.
-    // This is a probe-path bound, not a VM-wide measurement or scratch capacity.
-    println!(
-        "analytic_custom_probe_scoped_slots<=6 (including empty handoff slots; recycled per candidate and native call)"
-    );
 
     for (name, key_width, value_width) in [
-        ("scalar", 4, 2),
-        ("references", 4, edge_width),
-        ("custom", edge_width, 2),
+        ("scalar", 8, 8),
+        ("references", 8, edge_width),
+        ("custom", edge_width, 8),
     ] {
         let entry = program.bind::<(u64,), u64>(name)?;
         let mut runtime = program.runtime(Default::default());
@@ -138,7 +132,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             times[0],
             times[samples - 1],
         );
-        report_backing(elements, buckets, rows, key_width, value_width);
+        report_backing(elements, buckets, slots, key_width, value_width);
         if let Some((hash, eq)) = callbacks {
             println!("  per_sample_script_body_entries: Hash::hash={hash} PartialEq::eq={eq}");
         }

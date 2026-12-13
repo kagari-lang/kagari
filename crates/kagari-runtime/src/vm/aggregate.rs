@@ -351,7 +351,7 @@ impl Execution<'_> {
     /// The caller must root the receiver, check any layout tag and supply
     /// the verified operation and local for the receiver's exact bank.
     #[inline]
-    pub(super) unsafe fn try_transfer(
+    unsafe fn try_transfer(
         &mut self,
         parent: GcSlot,
         offset: usize,
@@ -361,19 +361,19 @@ impl Execution<'_> {
     ) -> bool {
         let slot = value as usize;
         match op {
-            Opcode::ArrayGetScalar | Opcode::GetStructFieldScalar => {
+            Opcode::GetStructFieldScalar => {
                 let Ok(Some(bits)) = (unsafe { scalar_at(self.heap, parent, offset) }) else {
                     return false;
                 };
                 self.scratch.scalars[scalars + slot] = bits;
             }
-            Opcode::ArrayGetRef | Opcode::GetStructFieldRef => {
+            Opcode::GetStructFieldRef => {
                 let Ok(Some(edge)) = (unsafe { ref_at(self.heap, parent, offset) }) else {
                     return false;
                 };
                 self.scratch.refs[refs + slot] = edge;
             }
-            Opcode::ArraySetScalar | Opcode::SetStructFieldScalar => {
+            Opcode::SetStructFieldScalar => {
                 let bits = self.scratch.scalars[scalars + slot];
                 return unsafe { self.heap.set_scalar(parent, offset, bits) }.is_ok();
             }
@@ -480,7 +480,7 @@ impl Execution<'_> {
 
     // Both operands must be live in this heap or leased literals, and the
     // caller must prove the exact mutable element type and bank.
-    pub(super) unsafe fn store_tail_element(
+    unsafe fn store_tail_element(
         &mut self,
         parent: GcSlot,
         offset: usize,

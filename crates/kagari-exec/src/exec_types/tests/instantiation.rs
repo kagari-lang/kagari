@@ -10,6 +10,7 @@ use kagari_types::{
     ty::{GenericBound, GenericParam, NominalTy, Ty},
 };
 use std::collections::BTreeMap;
+
 fn owner(name: &str) -> DefinitionId {
     let root = DefinitionId::root(ModuleIdentity::single_file("substitution.kgr")).unwrap();
     root.child(DefinitionKind::Trait, name, 0).unwrap()
@@ -101,18 +102,12 @@ fn impl_instantiation_preserves_method_generics_and_substitutes_their_bounds() {
 #[test]
 fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_contract() {
     let root = DefinitionId::root(ModuleIdentity::single_file("native-inherent.kgr")).unwrap();
-    let implementation = root.child(DefinitionKind::Impl, "Array", 0).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "", 0).unwrap();
     let method = implementation
         .child(DefinitionKind::Method, "map", 0)
         .unwrap();
-    let outer = GenericParam {
-        owner: (&implementation).into(),
-        position: 0,
-    };
-    let local = GenericParam {
-        owner: (&method).into(),
-        position: 0,
-    };
+    let input = Ty::builtin(BuiltinType::I32);
+    let result = Ty::builtin(BuiltinType::U64);
     // Allocate in reverse semantic order to distinguish identities from slots.
     let omega = owner("Omega");
     let alpha = owner("Alpha");
@@ -126,35 +121,35 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
     };
     let alpha = NominalTy {
         declaration: alpha,
-        arguments: vec![local.as_type()],
-        associated_types: BTreeMap::from([(output.clone(), outer.as_type())]),
+        arguments: vec![result.clone()],
+        associated_types: BTreeMap::from([(output.clone(), input.clone())]),
     };
-    let receiver = Ty::array(Box::new(outer.as_type()));
+    let receiver = Ty::array(Box::new(input.clone()));
     let function = FnDecl {
         host_policy: None,
         method_policy: Default::default(),
         implementation: CallableImplementation::Native(method.clone()),
         signature: FnSignatureCore {
             name: "map".into(),
-            generic_params: vec![local.clone()],
+            generic_params: vec![],
             bounds: vec![GenericBound {
-                ty: outer.as_type(),
-                constraints: vec![omega.clone(), alpha.clone()],
+                ty: input.clone(),
+                constraints: vec![alpha.clone()],
             }],
             params: vec![Param {
                 name: "self".into(),
                 ty: receiver.clone(),
                 mutable: false,
             }],
-            return_type: local.as_type(),
+            return_type: result,
         },
     };
     let items = [PublicItem::InherentTable(Box::new(InherentTable {
         declaration: implementation,
         name: "Array".into(),
-        generic_params: vec![outer.clone()],
+        generic_params: vec![],
         bounds: vec![GenericBound {
-            ty: outer.as_type(),
+            ty: input,
             constraints: vec![omega.clone()],
         }],
         for_type: receiver,
@@ -166,7 +161,7 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
         callable_requirements: vec![],
         concrete_result: None,
     };
-    installed.function.signature.generic_params = vec![outer, local];
+
     installed.function.signature.bounds[0].constraints = vec![alpha, omega.clone()];
     let matches = |declaration| native_signatures_match(&items, &[declaration]);
     assert!(matches(installed.clone()));
@@ -187,7 +182,14 @@ fn native_inherent_bounds_merge_canonically_without_weakening_the_installed_cont
                 changed.function.signature.bounds[0].constraints[0].declaration =
                     omega.declaration.clone()
             }
-            5 => changed.function.signature.generic_params.reverse(),
+            5 => changed
+                .function
+                .signature
+                .generic_params
+                .push(GenericParam {
+                    owner: (&changed.declaration).into(),
+                    position: 0,
+                }),
             6 => changed.function.signature.params[0].mutable = true,
             7 => changed.function.signature.return_type = Ty::builtin(BuiltinType::Bool),
             _ => unreachable!(),

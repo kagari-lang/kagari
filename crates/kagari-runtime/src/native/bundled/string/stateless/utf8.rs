@@ -1,4 +1,4 @@
-//! Checked UTF-8 array decoding without a detached, input-sized byte buffer.
+//! Validate scalar-array bytes before exposing text, including builder snapshots.
 
 use std::str;
 
@@ -8,20 +8,19 @@ use crate::{
             ManagedOutput, NativeArray, NativeEnum, NativeFault, NativeFn, NativeNominalSchema,
             NativeRef, typed,
         },
-        bundled::{CompactBinding, ModuleOperation, string::text::WORK_BYTES},
-        generic::{GenericAdapter, GenericParam, GenericResult},
+        bundled::{CompactBinding, ModuleOperation, string::text},
     },
     vm::{
         Fault,
         native::{
             NativeCtx,
             enumeration::{NativeEnumField, NativeEnumVariant},
-            generic::GenericOutput,
         },
     },
 };
 
-use super::{STRING, build};
+// Bound staging for scalar-array reads; a split scalar is retried in full.
+const WORK_BYTES: usize = 4096;
 
 impl CompactBinding {
     pub(crate) fn string_utf8_error() -> Self {
@@ -29,7 +28,7 @@ impl CompactBinding {
     }
 
     pub(crate) fn string_copy_utf8() -> Self {
-        copy_utf8().into_binding()
+        typed::<CopyUtf8>().into_binding()
     }
 }
 
@@ -58,19 +57,9 @@ impl NativeFn for Validate {
         (bytes,): (NativeRef<'call, NativeArray<u8>>,),
     ) -> Result<Self::Output, NativeFault> {
         let total = cx.array_len(&bytes)?;
-        let mut offset = 0;
-        let mut buffer = [0; WORK_BYTES];
-        while offset < total {
-            cx.check_cancel()?;
-            match read_chunk(&mut buffer, offset, total, |index| {
-                cx.array_element(&bytes, index)?
-                    .ok_or_else(|| Fault::ArrayIndexOutOfBounds.into())
-            })? {
-                Ok(text) => offset += text.len(),
-                Err(error) => return Ok(Some(construct_error(cx, error)?)),
-            }
-        }
-        Ok(None)
+        decode(cx, &bytes, total, |_| {})?
+            .map(|error| construct_error(cx, error))
+            .transpose()
     }
 }
 
@@ -88,35 +77,50 @@ fn construct_error(
     }
 }
 
-fn copy_utf8() -> GenericAdapter {
-    // The private Script composition instantiates T = u8; check that exact
-    // scalar again while copying rather than treating a raw array as bytes.
-    GenericAdapter::plain(
-        &[GenericParam::Array(0)],
-        GenericResult::Value(STRING),
-        |cx| {
-            let bytes = cx.arg(0)?;
-            let total = cx.array_len(&bytes)?;
-            let result = build(cx, |cx| {
-                let mut offset = 0;
-                let mut buffer = [0; WORK_BYTES];
-                while offset < total {
-                    cx.check_cancel()?;
-                    let text = read_chunk(&mut buffer, offset, total, |index| {
-                        let value = cx.array_get(&bytes, index)?;
-                        cx.read_scalar::<u8>(&value)
-                    })?
-                    .map_err(|_| {
-                        NativeFault::Failed("expected UTF-8 validated by String::from_utf8")
-                    })?;
-                    cx.append_text(text)?;
-                    offset += text.len();
-                }
-                Ok(())
-            })?;
-            Ok(GenericOutput::Value(result))
-        },
-    )
+struct CopyUtf8;
+
+impl NativeFn for CopyUtf8 {
+    type Args = (NativeArray<u8>, u64);
+    type Output = text::Output;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (bytes, len): (NativeRef<'call, NativeArray<u8>>, u64),
+    ) -> Result<Self::Output, NativeFault> {
+        let len = usize::try_from(len).map_err(|_| Fault::StringTooLong)?;
+        if len > cx.array_len(&bytes)? {
+            return Err(Fault::ArrayIndexOutOfBounds.into());
+        }
+        cx.build_string(len, |cx, output| {
+            if decode(cx, &bytes, len, |part| output.push(part))?.is_some() {
+                return Err(NativeFault::Failed("expected a valid UTF-8 prefix"));
+            }
+            Ok(())
+        })
+    }
+}
+
+fn decode<'call>(
+    cx: &NativeCtx<'call, '_>,
+    bytes: &NativeRef<'call, NativeArray<u8>>,
+    total: usize,
+    mut emit: impl FnMut(&str),
+) -> Result<Option<EncodingError>, NativeFault> {
+    let mut offset = 0;
+    let mut buffer = [0; WORK_BYTES];
+    while offset < total {
+        match read_chunk(&mut buffer, offset, total, |index| {
+            cx.array_element(bytes, index)?
+                .ok_or_else(|| Fault::ArrayIndexOutOfBounds.into())
+        })? {
+            Ok(text) => {
+                emit(text);
+                offset += text.len();
+            }
+            Err(error) => return Ok(Some(error)),
+        }
+    }
+    Ok(None)
 }
 
 fn read_chunk(

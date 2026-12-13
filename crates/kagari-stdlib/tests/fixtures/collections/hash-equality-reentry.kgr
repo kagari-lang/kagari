@@ -16,16 +16,23 @@ static var RIGHT: HashMap<Key, Value> = HashMap::new();
 
 static var MODE: i32 = 0;
 
-static var TRACE: i32 = 0;
+static var MATCHED_KEYS: bool = false;
 
 static var WORK: i32 = 0;
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        if MODE != 0 {
-            TRACE = TRACE * 10 + self.side;
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        if self.side == other.side {
+            return true;
         }
-        if MODE >= 2 && self.side == 1 {
+        MATCHED_KEYS = true;
+        if MODE >= 2 && WORK == 0 {
             LEFT.clear();
             // After the clear, the current left value survives only via the comparison.
             for n in 1..=32 {
@@ -33,13 +40,6 @@ impl Hash for Key {
                 WORK += scratch[n];
             }
         }
-        7
-    }
-}
-
-impl PartialEq for Key {
-    fn eq(self, other: Self) -> bool {
-        TRACE = TRACE * 100 + self.side * 10 + other.side;
         true
     }
 }
@@ -48,7 +48,6 @@ impl Eq for Key {}
 
 impl PartialEq for Value {
     fn eq(self, other: Self) -> bool {
-        TRACE = TRACE * 10 + 3;
         RIGHT.clear();
         self.number == other.number
     }
@@ -66,6 +65,6 @@ pub fn attempt(mode: i32) -> bool {
     LEFT == RIGHT
 }
 
-pub fn effects() ->(i32, i32, u64, u64) {
-    (TRACE, WORK, LEFT.len(), RIGHT.len())
+pub fn effects() ->(bool, i32, u64, u64) {
+    (MATCHED_KEYS, WORK, LEFT.len(), RIGHT.len())
 }

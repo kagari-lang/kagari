@@ -76,11 +76,11 @@ completed in `LSP05`.)*
 
 ## 2. Diagnosed Bottlenecks in the Current Implementation
 
-Inspecting the current codebase reveals five concrete architectural bottlenecks
+The original server review identified five architectural bottlenecks
 that are harmless on tiny test fixtures but cause severe stalls on 100k–500k LOC
 workspaces:
 
-1. **Synchronous single-threaded server loop ([server.rs](../crates/kagari-analyzer/src/server.rs), [session.rs](../crates/kagari-analyzer/src/session.rs)):**
+1. **Synchronous single-threaded server loop ([server.rs](https://github.com/kagari-lang/kagari/blob/2c7e40663c8c5649461121b3f842579341f169ad/crates/kagari-analyzer/src/server.rs), [session.rs](https://github.com/kagari-lang/kagari/blob/2c7e40663c8c5649461121b3f842579341f169ad/crates/kagari-analyzer/src/session.rs)):**
    `drive()` processes each LSP message sequentially on one thread; every
    `didChange` synchronously runs `collect_diagnostics()` across all open files
    using `CancellationToken::default()`, so rapid typing queues back-to-back

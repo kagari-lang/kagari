@@ -7,13 +7,13 @@ pub native struct Counter {
 impl Counter {
     pub native fn new() -> Counter;
 
-    pub native fn echo<T>(self, value: T) -> T;
+    pub native fn echo(self, value: bool) -> bool;
 }
 
 impl support::Read for Counter {
     native fn read(self) -> i32;
 }
 
-pub native fn bounded<T: support::Read>(value: T) -> T;
+pub native fn bounded(value: support::Child) -> support::Child;
 
 pub native fn produce() -> support::Read;

@@ -1,0 +1,83 @@
+//! Shared sequence growth, formatting and list extension methods.
+
+mod deque;
+
+mod vec;
+
+pub use self::deque::{DequeIter, VecDeque};
+
+pub use self::vec::{Vec, VecIter};
+
+use super::{List, MutableList};
+
+use alloc::string::{String, StringBuilder};
+
+use core::cmp::{Ord, Ordering};
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::Some;
+
+/// Statically dispatched sorting helpers for `List` views.
+pub trait ListExt<T> {
+    /// Copies the sequence in iteration order, then stably sorts the copy by element order.
+    fn sorted(self) -> List<T> where T: Ord {
+        self.sorted_by(|left, right| left.cmp(right))
+    }
+
+    /// Stably sorts an independent copy; element objects remain shared.
+    fn sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T>;
+
+    /// Copies and stably sorts by keys computed during comparisons, without caching.
+    fn sorted_by_key<K: Ord>(self, key: fn(T) -> K) -> List<T> {
+        self.sorted_by(|left, right| key(left).cmp(key(right)))
+    }
+}
+
+impl<T> ListExt<T> for List<T> {
+    fn sorted_by(self, compare: fn(T, T) -> Ordering) -> List<T> {
+        val copy: Vec<T> = Vec::new();
+        val cursor = self.iter();
+        while val Some(item) = cursor.next() {
+            copy.push(item);
+        }
+        copy.sort_by(compare);
+        copy
+    }
+}
+
+/// Statically dispatched sorting helpers for `MutableList` views.
+pub trait MutableListExt<T> {
+    /// Stably sorts this sequence in place by element order.
+    fn sort(self) where T: Ord;
+
+    /// Sorts in place by keys computed during comparisons, without caching.
+    fn sort_by_key<K: Ord>(self, key: fn(T) -> K);
+}
+
+impl<T> MutableListExt<T> for MutableList<T> {
+    fn sort(self) where T: Ord {
+        self.sort_by(|left, right| left.cmp(right));
+    }
+
+    fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
+        self.sort_by(|left, right| key(left).cmp(key(right)));
+    }
+}
+
+fn sequence_capacity(length: u64) -> u64 {
+    if length == 0u64 {
+        1u64
+    } else {
+        length * 2u64
+    }
+}
+
+fn append_sequence_item(output: StringBuilder, index: u64, text: String) {
+    if index == 0u64 {
+        output.push_str("[");
+    } else {
+        output.push_str(", ");
+    }
+    output.push_str(text);
+}

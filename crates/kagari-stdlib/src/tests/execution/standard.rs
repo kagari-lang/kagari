@@ -116,7 +116,7 @@ fn plain_err_propagates_without_a_backtrace_provider() {
 }
 
 #[test]
-fn core_only_native_reductions_execute_selected_iter_and_next_from_bytecode() {
+fn core_only_script_reductions_execute_from_stripped_bytecode() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();
     let root = sources
@@ -128,22 +128,15 @@ fn core_only_native_reductions_execute_selected_iter_and_next_from_bytecode() {
         .unwrap();
     let source = include_foundation(sources.snapshot(), &cancel).unwrap();
     let program = cold_compact_artifact(compile_compact(source, root, false, &cancel), &cancel);
-    for name in ["sum", "product"] {
-        let imports = program
-            .program()
-            .modules
-            .iter()
-            .flat_map(|module| &module.native_imports);
-        assert!(
-            imports.into_iter().any(|import| {
-                import.binding.name() == Some(name)
-                    && matches!(import.callables.as_slice(), [iter, next]
-                    if iter.requirement.member.name() == Some("iter")
-                        && next.requirement.member.name() == Some("next")
-                        && iter.structurally_valid() && next.structurally_valid())
-            }),
-            "missing concrete Native {name} with iterator callbacks"
-        );
+    for module in &program.program().modules {
+        for import in &module.native_imports {
+            assert!(
+                !matches!(import.binding.name(), Some("sum" | "product")),
+                "unexpected Native reduction in {}: {:?}",
+                module.identity,
+                import.binding
+            );
+        }
     }
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(program, &cancel).unwrap();

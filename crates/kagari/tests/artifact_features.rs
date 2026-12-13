@@ -1,5 +1,6 @@
 //! The same portable artifact is consumed with source, native, or neither feature.
 
+use crate::try_carrier::Method;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -53,8 +54,19 @@ fn artifact(cancel: &CancellationToken) -> VerifiedCompactProgram {
 #[test]
 fn source_free_try_carriers_execute_with_selected_residual_calls() {
     let cancel = CancellationToken::default();
+    let decoded = artifact(&cancel);
+    let program = decoded.program();
+    let imports = &program.modules[program.root.index()].native_imports;
+    for expected in try_carrier::provider().native_declarations {
+        let import = imports
+            .iter()
+            .find(|import| import.instance.declaration == expected.declaration)
+            .unwrap_or_else(|| panic!("missing propagation call {:?}", expected.declaration));
+        assert_eq!(import.binding, expected.declaration);
+        assert!(import.instance.arguments.is_empty());
+    }
     let engine = try_bindings::engine(&cancel);
-    let program = engine.link(artifact(&cancel), &cancel).unwrap();
+    let program = engine.link(decoded, &cancel).unwrap();
     let entry = program
         .bind::<(), i32>("native_propagation_values")
         .unwrap();
@@ -75,11 +87,11 @@ fn decoded_carrier_rejects_an_exact_native_adapter_mismatch_before_execution() {
     let error = engine
         .link(artifact(&cancel), &cancel)
         .err()
-        .expect("a scalar specialization cannot produce the required String carrier");
+        .expect("the installed i32 carrier cannot satisfy the decoded String contract");
     assert_eq!(
         error,
         LinkError::NativeImport {
-            declaration: try_carrier::method("from_residual"),
+            declaration: Method::StringResidual.id(),
             source: NativeLinkFault::Mismatch,
         }
     );
@@ -89,7 +101,7 @@ fn decoded_carrier_rejects_an_exact_native_adapter_mismatch_before_execution() {
 fn compact_verification_rejects_a_corrupted_native_import_before_link() {
     let cancel = CancellationToken::default();
     let mut program = artifact(&cancel).into_parts().program;
-    let branch = try_carrier::method("branch");
+    let branch = Method::PayloadBranch.id();
     let import = program
         .modules
         .iter_mut()

@@ -14,6 +14,7 @@ mod hash_tables;
 mod host_containment;
 mod library_mapping;
 mod list_failures;
+mod random;
 
 fn verified_compact(name: &str, text: &str, cancel: &CancellationToken) -> VerifiedCompactProgram {
     let (source, root) = authored_standard::capture(name, text, false);

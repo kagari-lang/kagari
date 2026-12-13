@@ -1,0 +1,6 @@
+pub host struct Ticket;
+
+pub fn append(ticket: Ticket) {
+    val entries: Vec<((Ticket, i32), bool)> = Vec::new();
+    entries.push(((ticket, 42), true));
+}

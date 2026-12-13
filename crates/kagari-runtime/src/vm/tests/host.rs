@@ -31,8 +31,8 @@ use crate::{
     code::{Bindings, BodyIndex, LinkError, NamedEntry, ProgramImage, StagedProgram},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
-        Argument, CallFrame, EntryArguments, Execution, ExecutionError, Fault, FaultOrigin, Limits,
-        Location, RunOutcome, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
+        Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Limits, Location,
+        RunOutcome, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
         scratch::Scratch,
     },
 };
@@ -485,11 +485,11 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                         entry,
                         None,
                         None,
-                        EntryArguments::Ingress(&[
+                        &[
                             Argument::Ref(&durable),
                             Argument::Scalar(37),
                             Argument::Ref(&gate),
-                        ]),
+                        ],
                     )
                     .unwrap();
                 let RunOutcome::Waiting(pending) =
@@ -711,6 +711,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
     let closure = vm.heap.root_slot(swap.root()).unwrap();
 
     {
+        let during_store = CancellationToken::default();
         let mut scratch = Scratch::default();
         let execution = Execution {
             native: None,
@@ -721,7 +722,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             heap: &mut vm.heap,
             statics: &mut vm.statics,
             limits: vm.limits,
-            cancel: &cancel,
+            cancel: &during_store,
             host: Some(vm.host.as_mut().unwrap().access()),
             before_instruction: None,
         };
@@ -744,6 +745,11 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             execution.check_parkable(&[closure], false),
             Ok(true)
         ));
+        // Opaque field publication must not split a completed storage edit
+        // from the following length and revision updates, even with Host active.
+        during_store.cancel();
+        execution.reject_host_storage(&[closure]).unwrap();
+        assert_eq!(execution.check_cancel().is_err(), EXECUTION_CANCELLATION);
     }
 
     let next = vm.insert_host(&schema, 26_i32).unwrap();

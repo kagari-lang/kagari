@@ -1,6 +1,6 @@
 //! Binding identities and contracts reserved by the core Runtime, not by a product.
 use crate::{
-    declarations::{NativeDeclaration, callable::CallableImplementation},
+    declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::identity::last_segment,
     native_import::NativeImport,
 };
@@ -54,12 +54,16 @@ impl FoundationNative {
     /// Independently specify the checked ABI of the implementation. The carried
     /// declaration is evidence to compare, not a way to choose what Rust accepts.
     pub fn declaration_matches(self, declaration: &NativeDeclaration) -> bool {
-        let id = &declaration.declaration;
+        declaration.concrete_result.is_none()
+            && declaration.callable_requirements.is_empty()
+            && self.function_matches(&declaration.declaration, &declaration.function)
+    }
+
+    pub(crate) fn function_matches(self, id: &DefinitionId, function: &FnDecl) -> bool {
         if Self::for_id(id) != Some(self) {
             return false;
         }
         let signature = self.signature(id);
-        let function = &declaration.function;
         function.implementation == CallableImplementation::Native(id.clone())
             && last_segment(id).is_some_and(|part| part.name == function.signature.name)
             && function
@@ -75,7 +79,8 @@ impl FoundationNative {
                 .signature
                 .params
                 .iter()
-                .all(|parameter| !parameter.mutable)
+                .map(|parameter| (parameter.name.as_str(), parameter.mutable))
+                .eq([("range", false), ("upper", false)])
             && function
                 .signature
                 .params
@@ -83,8 +88,6 @@ impl FoundationNative {
                 .map(|parameter| &parameter.ty)
                 .eq(&signature.params)
             && function.signature.return_type == signature.result
-            && declaration.concrete_result.is_none()
-            && declaration.callable_requirements.is_empty()
     }
 
     fn signature(self, id: &DefinitionId) -> Signature {

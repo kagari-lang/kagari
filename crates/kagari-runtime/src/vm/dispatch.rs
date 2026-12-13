@@ -479,12 +479,12 @@ impl Execution<'_> {
                         // The common return stays inside the active image and
                         // addresses a caller register: pop, restore the caller's
                         // bank lengths, write the register and resume. A
-                        // retained lease or a static destination keeps the
-                        // general path.
+                        // retained lease, static destination or outstanding
+                        // guard keeps the general path.
                         let resumed = 'returned: {
                             let returning = current!();
                             let destination = returning.destination();
-                            if returning.image != 0 || !matches!(destination, ReturnTo::Caller(_)) {
+                            if returning.image != 0 || !returning.plain_caller_return() {
                                 break 'returned None;
                             }
                             let frames = &self.scratch.frames;

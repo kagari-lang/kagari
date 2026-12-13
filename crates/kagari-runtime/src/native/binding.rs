@@ -14,6 +14,7 @@ use kagari_exec::{
         NativeDeclaration,
         callable::CallableImplementation,
         host::{HostFunctionEffects, HostPassingStyle},
+        native::BufferMethod,
         reference::ReferenceAccess,
     },
     native_import::NativeImport,
@@ -33,11 +34,10 @@ use std::{
 };
 use thiserror::Error;
 
+#[cfg(test)]
+use crate::code::interfaces::InterfaceTarget;
 use crate::{
-    code::{
-        ClosureTarget,
-        aggregate::{AggregateContracts, NativeOptionLayout},
-    },
+    code::aggregate::NativeOptionLayout,
     heap::{GcError, roots::Root},
     host::HostError,
     host::HostHandle,
@@ -49,7 +49,7 @@ use crate::{
             schema::DtoSchemas,
             types::{Codec, Dto, DtoReference},
         },
-        native::NativeCtx,
+        native::{NativeCtx, guard::GuardOperation},
     },
 };
 
@@ -59,9 +59,7 @@ use self::{
     storage::{ManagedStorage, NativeStorageFault, StorageUse},
 };
 use super::{
-    array::{ArrayOperation, PreparedArray},
-    generic::{GenericAdapter, PreparedGenericCall, borrowed::PreparedBorrow},
-    reduction::{PreparedReduction, Reduction},
+    array::{ArrayOperation, PreparedArray, PreparedBuffer},
     task::{PreparedTaskOperation, TaskOperation},
 };
 
@@ -240,21 +238,21 @@ impl IntoOperation<()> for Operation {
     }
 }
 
-impl IntoOperation<()> for GenericAdapter {
+impl IntoOperation<()> for BufferMethod {
     fn into_operation(self) -> Operation {
-        Operation(Adapter::Generic(self))
+        Operation(Adapter::Buffer(self))
+    }
+}
+
+impl IntoOperation<()> for GuardOperation {
+    fn into_operation(self) -> Operation {
+        Operation(Adapter::Guard(self))
     }
 }
 
 impl IntoOperation<()> for ArrayOperation {
     fn into_operation(self) -> Operation {
         Operation(Adapter::Array(self))
-    }
-}
-
-impl IntoOperation<()> for Reduction {
-    fn into_operation(self) -> Operation {
-        Operation(Adapter::Reduction(self))
     }
 }
 
@@ -295,13 +293,12 @@ type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + 
 pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
     Bound(Arc<BoundThunk>),
-    Generic(Arc<PreparedGenericCall>),
-    Borrowed(Arc<PreparedBorrow>),
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
     Array(PreparedArray),
+    Buffer(PreparedBuffer),
+    Guard(GuardOperation),
     Scalar(fn(&NativeCtx<'_, '_>, [usize; 2]) -> Result<u64, Fault>),
-    Reduction(PreparedReduction),
     Task(PreparedTaskOperation),
 }
 
@@ -310,28 +307,23 @@ impl fmt::Debug for NativeInvoker {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
             Self::Bound(_) => "Bound",
-            Self::Generic(_) => "Generic",
-            Self::Borrowed(_) => "Borrowed",
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",
             Self::Array(_) => "Array",
+            Self::Buffer(_) => "Buffer",
+            Self::Guard(_) => "Guard",
             Self::Scalar(_) => "Scalar",
-            Self::Reduction(_) => "Reduction",
             Self::Task(_) => "Task",
         })
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum PreparedCallback {
-    Script(ClosureTarget),
-    Native(u32),
-}
-
 #[derive(Debug)]
 pub(crate) struct PreparedNativeCall {
     pub(crate) invoker: NativeInvoker,
-    pub(crate) selected: Box<[PreparedCallback]>,
+    // Only the internal contract witnesses invoke a callback by ordinal.
+    #[cfg(test)]
+    pub(crate) selected: Box<[InterfaceTarget]>,
     pub(crate) signature: Signature,
     pub(crate) argument_counts: [usize; 2],
     /// Exact managed payloads by source parameter, empty for calls without them.
@@ -491,7 +483,7 @@ pub(crate) struct NativeBindings {
 #[derive(Debug)]
 struct Provider {
     authorized: NativeDeclaration,
-    adapters: Vec<Adapter>,
+    adapter: Adapter,
 }
 
 #[derive(Debug)]
@@ -503,38 +495,18 @@ enum Adapter {
         encoding: ResultEncoding,
         storage: Box<[StorageUse]>,
     },
-    Generic(GenericAdapter),
     Array(ArrayOperation),
-    Reduction(Reduction),
+    Buffer(BufferMethod),
+    Guard(GuardOperation),
     Task(TaskOperation),
 }
 
 impl Adapter {
-    fn overlaps(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                Self::Exact {
-                    signature,
-                    receiver_access,
-                    ..
-                },
-                Self::Exact {
-                    signature: other,
-                    receiver_access: access,
-                    ..
-                },
-            ) => signature == other && receiver_access == access,
-            _ => true,
-        }
-    }
-
     fn prepare(
         &self,
         import: &NativeImport,
         has_host_policy: bool,
-        storage: &mut ManagedStorage,
-        aggregates: &AggregateContracts,
-        cancel: &CancellationToken,
+        storage: &ManagedStorage,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider_result = import
             .result_adapter
@@ -558,10 +530,6 @@ impl Adapter {
             {
                 Ok((invoker.clone(), *encoding))
             }
-            Self::Generic(adapter) if !has_host_policy => {
-                let (prepared, encoding) = adapter.prepare(import, storage, aggregates, cancel)?;
-                Ok((prepared.into_invoker(storage, adapter)?, encoding))
-            }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
                 let (prepared, encoding) = operation
                     .prepare(&import.signature.params, provider_result, &import.callables)
@@ -578,6 +546,31 @@ impl Adapter {
                 };
                 Ok((invoker, encoding))
             }
+            Self::Buffer(operation)
+                if storage.has_buffer()
+                    && !has_host_policy
+                    && import.receiver_access.is_none()
+                    && import.callables.is_empty()
+                    && import.result_adapter.is_none() =>
+            {
+                let prepared =
+                    PreparedBuffer::new(*operation, import).ok_or(NativeLinkFault::Mismatch)?;
+                let encoding = if provider_result.is_never() {
+                    ResultEncoding::Never
+                } else {
+                    ResultEncoding::Direct
+                };
+                Ok((NativeInvoker::Buffer(prepared), encoding))
+            }
+            Self::Guard(operation)
+                if !has_host_policy
+                    && import.receiver_access.is_none()
+                    && import.result_adapter.is_none()
+                    && import.callables.is_empty()
+                    && operation.matches(import) =>
+            {
+                Ok((NativeInvoker::Guard(*operation), ResultEncoding::Direct))
+            }
             Self::Task(operation)
                 if !has_host_policy
                     && import.receiver_access.is_none()
@@ -588,21 +581,6 @@ impl Adapter {
                     NativeInvoker::Task(
                         operation
                             .prepare(&import.signature)
-                            .ok_or(NativeLinkFault::Mismatch)?,
-                    ),
-                    ResultEncoding::Direct,
-                ))
-            }
-            Self::Reduction(reduction) if !has_host_policy && import.receiver_access.is_none() => {
-                Ok((
-                    NativeInvoker::Reduction(
-                        reduction
-                            .prepare(
-                                &import.signature.params,
-                                provider_result,
-                                &import.callables,
-                                &|ty| aggregates.native_option(ty),
-                            )
                             .ok_or(NativeLinkFault::Mismatch)?,
                     ),
                     ResultEncoding::Direct,
@@ -647,7 +625,6 @@ impl NativeBindings {
     ) -> Result<(), NativeLinkFault> {
         let Operation(adapter) = operation.into_operation();
         match &adapter {
-            Adapter::Generic(scoped) => scoped.validate(&authorized)?,
             // Only a typed thunk can attest to an uninhabited Rust output.
             Adapter::Exact {
                 signature,
@@ -657,18 +634,19 @@ impl NativeBindings {
             } if signature.result.is_never() || matches!(encoding, ResultEncoding::Never) => {
                 return Err(NativeLinkFault::Unsupported);
             }
+            // Only the sealed Alloc installation enables the linker's Guard
+            // layout and Buffer element checks. Its storage is installed first.
+            Adapter::Guard(_) | Adapter::Buffer(_) if !self.storage.has_buffer() => {
+                return Err(NativeStorageFault::Missing.into());
+            }
+            Adapter::Buffer(method)
+                if BufferMethod::for_id(&authorized.declaration) != Some(*method) =>
+            {
+                return Err(NativeLinkFault::Mismatch);
+            }
             _ => {}
         }
         self.insert(authorized, adapter)
-    }
-
-    pub(crate) fn has_generic_calls(&self) -> bool {
-        self.providers.values().any(|provider| {
-            provider
-                .adapters
-                .iter()
-                .any(|adapter| matches!(adapter, Adapter::Generic(_)))
-        })
     }
 
     pub(crate) fn bind_loan<N: NativeLoanFn>(
@@ -769,59 +747,59 @@ impl NativeBindings {
         ) {
             return Err(NativeLinkFault::Unsupported);
         }
-        match self.providers.entry(authorized.declaration.clone()) {
-            Entry::Occupied(mut entry) => {
-                let provider = entry.get_mut();
-                if provider.authorized != authorized {
-                    return Err(NativeLinkFault::Mismatch);
-                }
-                if provider.adapters.iter().any(|old| old.overlaps(&adapter)) {
-                    return Err(NativeLinkFault::Duplicate);
-                }
-                provider.adapters.push(adapter);
+        if let Adapter::Exact { signature, .. } = &adapter {
+            // A selector identifies a declaration, not a Rust signature. Compare
+            // the provider output before any checked interface conversion.
+            let declared = &authorized.function.signature;
+            let result = authorized
+                .concrete_result
+                .as_ref()
+                .unwrap_or(&declared.return_type);
+            if !declared.generic_params.is_empty()
+                || !declared
+                    .params
+                    .iter()
+                    .map(|param| &param.ty)
+                    .eq(&signature.params)
+                || result != &signature.result
+            {
+                return Err(NativeLinkFault::Mismatch);
             }
+        }
+        match self.providers.entry(authorized.declaration.clone()) {
+            Entry::Occupied(entry) if entry.get().authorized != authorized => {
+                Err(NativeLinkFault::Mismatch)
+            }
+            Entry::Occupied(_) => Err(NativeLinkFault::Duplicate),
             Entry::Vacant(entry) => {
                 entry.insert(Provider {
                     authorized,
-                    adapters: vec![adapter],
+                    adapter,
                 });
+                Ok(())
             }
         }
-        Ok(())
     }
 
     pub(crate) fn link(
         bindings: Option<&Self>,
         import: &NativeImport,
         authored: &NativeDeclaration,
-        storage: &mut ManagedStorage,
-        aggregates: &AggregateContracts,
-        cancel: &CancellationToken,
+        storage: &ManagedStorage,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider = bindings
             .and_then(|bindings| bindings.providers.get(&authored.declaration))
             .ok_or(NativeLinkFault::Missing)?;
-        // A verified artifact proves its own substitutions and selections, not
-        // that its declaration is the one this host installed. Compare the
-        // whole template here, including bounds and ordered callable identities.
+        // Verification proves the artifact's selections, not that the host
+        // installed the same declaration, including ordered callable identities.
         if provider.authorized != *authored
             || !matches!(&authored.function.implementation, CallableImplementation::Native(binding) if binding == &import.binding)
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        for adapter in &provider.adapters {
-            match adapter.prepare(
-                import,
-                authored.function.host_policy.is_some(),
-                storage,
-                aggregates,
-                cancel,
-            ) {
-                Err(NativeLinkFault::Mismatch) => continue,
-                outcome => return outcome,
-            }
-        }
-        Err(NativeLinkFault::Mismatch)
+        provider
+            .adapter
+            .prepare(import, authored.function.host_policy.is_some(), storage)
     }
 }
 

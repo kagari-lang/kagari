@@ -10,6 +10,12 @@ architecture review numbering. Neither series is renumbered when resolved entrie
 are removed. Current contracts live in the specifications and architecture; CI
 status and activation belong to the [roadmap](implementation-roadmap.md).
 
+**Script collections and closed Native bindings are installed.** See the
+[roadmap](implementation-roadmap.md#script-collections-and-concrete-native-bindings)
+for measured regressions. Earlier provider designs, test outcomes and timings describe
+those revisions, not the current [SDK](native-registration.md) or
+[collection implementation](architecture/runtime.md#library-owned-collections).
+
 Update direction changed after the historical reviews below: the
 [implemented publication contract](spec/module-activation.md#live-installations-and-call-selection)
 uses host-top-level serialized publication, retained computation bodies and current
@@ -670,16 +676,16 @@ FA01's recorded local acceptance or authorize FA02–FA06.
    dictionary validation, the 64/65 depth boundary, and existing wire bytes. Check
    shared storage on a representative repeated symbol rather than asserting timing.
 2. **P1 — Invocation cancellation can poison a linked signature (FA01 regression).**
-   [`TypeArgument::parameter`](../crates/kagari-runtime/src/frame/types/arguments.rs#L113)
+   [`TypeArgument::parameter`](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/frame/types/arguments.rs#L113)
    memoizes `Result`. Its derivation now reads the active execution's cancellation
-   token, while [`NativeCall::result_type_parameter`](../crates/kagari-runtime/src/native/context.rs#L408)
+   token, while [`NativeCall::result_type_parameter`](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/native/context.rs#L408)
    borrows the linked function's reusable signature. If first derivation observes
    cancellation, the same error can be returned to later uncancelled invocations.
    Preserve cancellation polling and cache only successful derivation, not
    invocation-local errors. Exercise cancellation followed by successful retry on
    the exact same prepared signature.
 3. **P1 — Preserved calls can use proofs outside the consuming closure (preexisting gap).**
-   [KBC](../crates/kagari-bytecode/src/program.rs#L388) and
+   [KBC](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-bytecode/src/program.rs#L388) and
    [MIR](../crates/kagari-mir/src/program.rs#L789) check update semantics with a
    publication-wide catalog, then check the explicit IDs against lexical scopes.
    [`SharedCall::check`](https://github.com/kagari-lang/kagari/blob/dd2ab011c/crates/kagari-contract/src/callable/shared.rs#L113) may
@@ -689,7 +695,7 @@ FA01's recorded local acceptance or authorize FA02–FA06.
    concerns retained evidence, not a demonstrated bypass of ordinary emitted-call
    verification. Check semantic proofs with the body placement's catalog. Put the
    duplicated [MIR](../crates/kagari-mir/src/verify/ownership.rs#L173) and
-   [KBC](../crates/kagari-bytecode/src/program/identity.rs#L126) field-to-scope policy
+   [KBC](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-bytecode/src/program/identity.rs#L126) field-to-scope policy
    in Contract, leaving each backend responsible for its actual inventory and
    diagnostics. Keep authored recipe references lexical and source-to-materialized
    body associations separately checked; a trait default may be placed in a module
@@ -717,24 +723,24 @@ FA01's recorded local acceptance or authorize FA02–FA06.
 6. **P2 — Runtime rebuilds declaration and dependency facts already established by the seal.**
    [Linked bytecode verification](../crates/kagari-bytecode/src/program.rs#L106)
    inventories declarations by owner and computes each module's closure.
-   [Runtime adoption](../crates/kagari-runtime/src/module.rs#L279) rebuilds those
-   declaration sets. Each fresh [`LexicalDefinitions`](../crates/kagari-runtime/src/module/inventory.rs#L109)
+   [Runtime adoption](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/module.rs#L279) rebuilds those
+   declaration sets. Each fresh [`LexicalDefinitions`](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/module/inventory.rs#L109)
    that needs an external name walks the dependency graph and searches the sets,
    even though the name identifies its logical owner. Retain reusable facts in the
    exact verified product; keep recipient-specific Host slot matching separate.
-   [Interface member lookup](../crates/kagari-runtime/src/native/interfaces/binding.rs#L146)
+   [Interface member lookup](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/native/interfaces/binding.rs#L146)
    likewise reconstructs a program-wide trait index and name nodes for each query.
    Reuse declaration facts from the supplying version, not the current publication
    or a process-wide cache.
 7. **P2 — Native drafts repeatedly build and discard complete inventories.**
-   [`define_type` and `define_trait`](../crates/kagari-runtime/src/native/assembly/draft.rs#L214)
+   [`define_type` and `define_trait`](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/native/assembly/draft.rs#L214)
    rebuild the module's declaration set after every insertion and discard it.
-   [Catalog construction](../crates/kagari-runtime/src/native/catalog/ownership.rs#L138)
+   [Catalog construction](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-runtime/src/native/catalog/ownership.rs#L138)
    repeats the collection. Before FA01 the walk populated the identity table; it
    now rescans growing prefixes of a batch without retaining anything. Check
    early record-local errors or limits before inserting, and leave full membership
    validation at sealing, where the inventory is actually consumed. In the
-   preexisting [KBC](../crates/kagari-bytecode/src/verifier/statics.rs#L32) and
+   preexisting [KBC](https://github.com/kagari-lang/kagari/blob/dd2ab011c4f67af7fc3937c7e07c28f4ca07ffaf/crates/kagari-bytecode/src/verifier/statics.rs#L32) and
    [MIR](../crates/kagari-mir/src/verify/statics.rs#L46) static checks, a local slot
    also searches its own list for the very record being iterated. Remove only that
    local self-lookup; imported slots must still match the exact supplier record.
@@ -884,7 +890,7 @@ captured files and skips refresh when effective text/module identity is unchange
 Changing one file does not itself rebuild every project's line index; input
 acquisition, text comparisons and snapshot-map costs must be measured separately.
 
-The [analyzer document adapter](../crates/kagari-analyzer/src/documents.rs) accepts
+The [analyzer document adapter](https://github.com/kagari-lang/kagari/blob/00254a0983b95e0fb7b019defeff11ad78c18d74/crates/kagari-analyzer/src/documents.rs) accepts
 full-text replacements, not ranged edits. Changing one character in a very large
 file therefore still rebuilds that file's index. Separately, UTF-16 conversions
 in `position()` and `offset()` scan the line prefix; repeated conversions near the
@@ -1014,7 +1020,7 @@ more optimization passes.
 The chapter assessment combines the book with source and test inspection at the
 reviewed baseline. R15 is resolved in the current tree: scalar constant reuse is
 block-local, with no cross-block hoisting. The focused
-[debugger test](../crates/kagari-runtime/src/interpreter_tests/execution/debugger.rs),
+[debugger test](https://github.com/kagari-lang/kagari/blob/fdb536c16c41b616e11c1c370e044c658a1d6717/crates/kagari-runtime/src/interpreter_tests/execution/debugger.rs),
 `optimized_breakpoints_preserve_branch_paths_and_binding_state`, passed for taken
 and untaken branches, binding state and overflow origins, both directly and after
 retained-debug artifact round-trip. It compares optimized and unoptimized lowering;
@@ -1061,7 +1067,7 @@ execution. Those differences constrain every proposed transformation.
   seals immutable code and analyses; [optimization](../crates/kagari-mir/src/passes.rs)
   discards the seal before editing and verifies the result. Revalidation after a
   real edit is not the same problem as avoidable scans inside that validation.
-  [Bytecode flow](../crates/kagari-bytecode/src/verifier/flow.rs) independently checks
+  [Bytecode flow](https://github.com/kagari-lang/kagari/blob/5b57c9a8642ae161d3fe8183e9c5705c8a09e9d4/crates/kagari-bytecode/src/verifier/flow.rs) independently checks
   changed slot/PC contracts, including artifacts without MIR/source. Preserve it.
 - **Naming and value flow are distinct.**
   [Conditional lowering](../crates/kagari-compiler/src/source/lower/expr.rs) writes
@@ -1075,7 +1081,7 @@ execution. Those differences constrain every proposed transformation.
   sibling signature edits invalidate the affected local facts. SA11's redundant
   self IDs are not established as a performance bottleneck.
 - **Calls and GC already have necessary boundaries.**
-  [Frame admission](../crates/kagari-runtime/src/frame/admission.rs) validates inputs,
+  [Frame admission](https://github.com/kagari-lang/kagari/blob/5b57c9a8642ae161d3fe8183e9c5705c8a09e9d4/crates/kagari-runtime/src/frame/admission.rs) validates inputs,
   prepares storage with rollback and publishes the frame only on success. Caller
   result storage must outlive callee retirement. Native conversion/reentry can
   collect or mutate; immutable linked facts are reusable, but dynamic value/borrow
@@ -1276,11 +1282,11 @@ Identity and release boundaries:
    admits a cursor, runs closed scalar operations and logical cancellation polls,
    and exits on a prepared call. Runtime admission reserves the callee's source/control suffix;
    return transfers the value without a collecting gap. Overflow remains a trap,
-   not wraparound. Evidence: [driver](../crates/kagari-runtime/src/executor/driver.rs),
-   [kernel](../crates/kagari-runtime/src/frame/cursor/kernel.rs),
-   [callee layouts](../crates/kagari-runtime/src/module/execution/frames.rs),
-   [admission](../crates/kagari-runtime/src/frame/admission.rs) and
-   [returns](../crates/kagari-runtime/src/frame/returns.rs). The current interpreter
+   not wraparound. Evidence: [driver](https://github.com/kagari-lang/kagari/blob/fdb536c16c41b616e11c1c370e044c658a1d6717/crates/kagari-runtime/src/executor/driver.rs),
+   [kernel](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/cursor/kernel.rs),
+   [callee layouts](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/module/execution/frames.rs),
+   [admission](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/admission.rs) and
+   [returns](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/returns.rs). The current interpreter
    is not a naive public-register-API loop; historical descriptions of that cost
    must not be reused as current evidence.
 2. **Objects and collections.** Construction validates/reserves, initializes,
@@ -1290,9 +1296,9 @@ Identity and release boundaries:
    kernels with native adapters; tuple replacement instead copies the value's
    elements into a new tuple and publishes its root before the next safepoint.
    These are different semantics, not automatically duplicate implementations.
-   See [fields](../crates/kagari-runtime/src/frame/cursor/objects.rs),
-   [indices](../crates/kagari-runtime/src/frame/cursor/indices.rs) and
-   [cold transitions](../crates/kagari-runtime/src/frame/cursor/transitions.rs).
+   See [fields](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/cursor/objects.rs),
+   [indices](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/cursor/indices.rs) and
+   [cold transitions](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/cursor/transitions.rs).
    String/sequence retained capacity is charged separately from logical occupancy.
 3. **Generics and interface calls.** Source checking supplies selected declarations
    and witnesses; program lowering discovers further specialization demands (R7).
@@ -1301,8 +1307,8 @@ Identity and release boundaries:
    still need concrete identity/type/access checks. Do not replace this with backend
    name resolution or consider all retained generic contracts dead artifact data.
    Owners: [program lowering](../crates/kagari-compiler/src/source/program.rs),
-   [type arguments](../crates/kagari-runtime/src/frame/types/arguments.rs) and
-   [executor interface entry](../crates/kagari-runtime/src/executor.rs).
+   [type arguments](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/types/arguments.rs) and
+   [executor interface entry](https://github.com/kagari-lang/kagari/blob/fdb536c16c41b616e11c1c370e044c658a1d6717/crates/kagari-runtime/src/executor.rs).
 4. **Script → host → script.** A linked native binding validates/narrows arguments,
    protects conversion inputs/results and invokes a callback without a live cursor
    storage borrow. Reentry adds a suffix to the same session stack, sharing depth,
@@ -1329,8 +1335,8 @@ Identity and release boundaries:
    current selections. Managed cycles die after genuine roots disappear; R13 can
    still retain immutable code through type provenance. See
    [collection](../crates/kagari-runtime/src/lib.rs),
-   [Future claims](../crates/kagari-runtime/src/native/future/claims.rs) and
-   [owned retirement](../crates/kagari-runtime/src/session/owned.rs).
+   [Future claims](https://github.com/kagari-lang/kagari/blob/85285c6f25ffa092b520cadb76a5d2965ea40e07/crates/kagari-runtime/src/native/future/claims.rs) and
+   [owned retirement](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/session/owned.rs).
 
 ### Memory model and collector suitability
 
@@ -1430,9 +1436,9 @@ oracles. This test-owner correction does not resolve the R13 type/code lifetime
 mismatch or establish zero-loss coverage.
 
 **Remaining ownership mismatch.** `StructLayoutRef` in
-[module.rs](../crates/kagari-runtime/src/module.rs) retains an `ExecutableModule`;
-[TypeArgument](../crates/kagari-runtime/src/frame/types/arguments.rs) and
-[associated bindings](../crates/kagari-runtime/src/frame/types/bindings.rs) retain
+[module.rs](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/module.rs) retains an `ExecutableModule`;
+[TypeArgument](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/types/arguments.rs) and
+[associated bindings](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/frame/types/bindings.rs) retain
 supplying provenance. For example, a host keeps only each old Record layout while
 reloading: registry collection revokes executable admission, but the descriptor
 still owns the old program's instructions and executable metadata. The
@@ -1473,7 +1479,7 @@ informs root/use ownership, not removal of diagnostics or source-free witnesses.
 **Artifact reachability:** [add_implicit](../crates/kagari-hir/src/imports/resolve.rs)
 adds registered native APIs to nonnative dependency sets;
 [checked closure](../crates/kagari-sema/src/program.rs) and lowering can carry their
-contracts into an artifact, and [native linking](../crates/kagari-runtime/src/native/registry.rs)
+contracts into an artifact, and [native linking](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/native/registry.rs)
 validates carried declarations. Availability versus actual executable dependency is
 therefore a concrete boundary to investigate. No fresh end-to-end missing-unused-
 provider probe or artifact-size measurement was run. Separate full source/coherence
@@ -1491,10 +1497,10 @@ unused-source errors or relax loading validation to make artifacts smaller.
 | Preserve an extension point | Physical PC/location maps if justified instead of registered root frames; code-unit dependency ownership for future direct calls/inlining; logical debug origins and observer fallback. |
 | Not justified now | OSR/deoptimization, tiering controller, universal new SSA IR, speculative cross-generation inlining or concurrent/generational collector solely to enable LLVM. |
 
-[Native logical maps](../crates/kagari-exec/src/native.rs) name Register/Local
-slots; [jit_poll_execution](../crates/kagari-runtime/src/jit_abi.rs) records a logical
+[Native logical maps](https://github.com/kagari-lang/kagari/blob/7e4d5f8a85a5268ea0830fe545262165860b4ea2/crates/kagari-exec/src/native.rs) name Register/Local
+slots; [jit_poll_execution](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-runtime/src/jit_abi.rs) records a logical
 point and performs ordinary registered-root collection. Neither publishes a live
-machine-register reference. [Cranelift check_subset](../crates/kagari-codegen-cranelift/src/emit.rs)
+machine-register reference. [Cranelift check_subset](https://github.com/kagari-lang/kagari/blob/88acbdb54e369bde2ca72602cc0f453604dc528d/crates/kagari-codegen-cranelift/src/emit.rs)
 rejects heap-bearing slots and emits empty maps for its accepted scalar functions,
 so this is an expansion gate rather than a demonstrated current missed root.
 Start with the existing plan's registered-root-frame approach, protecting freshly
@@ -1699,8 +1705,9 @@ This entry records a design review only and does not activate a migration.
 ## SA21 Unify Rust registration through NativeModule with scoped host access
 
 Registration, runtime-owned Opaque and checked Host root/path access are implemented.
-Common NativeModule declarations, one bind entrypoint and atomic installation
-replace the former host aggregate, standalone format and parallel registration.
+Trusted executable declarations authorize closed bindings. `HostPackage`
+installs Native operations, storage, receiver loans and Host callbacks through
+separate typed methods. Bundled selectors use `NativeModule`.
 Existing live-host consumers retain their checked root/path behavior. The completed
 HR/RF/RI plans are retired; Git history retains their phase ledgers.
 
@@ -1715,8 +1722,8 @@ records scope and pending exhaustive CI.
 
 ### Call-boundary cost follow-up
 
-The prior repeated Vec<Value>/root-pack/mapping preparation is replaced by the
-Runtime/Host/GC refactor. One prepared binding and monomorphized typed adapter
+At the RR05 checkpoint the Runtime/Host/GC refactor replaced repeated
+argument, root-pack and mapping preparation. One prepared binding and monomorphized typed adapter
 consume original protected argument locations through NativeCall. Managed results
 stage in its authoritative source; scalar results stay inline with real reserved
 source capacity. Payload/frame/GC loans end before reentry and callbacks. Current
@@ -1735,7 +1742,7 @@ Remaining dynamic conversion costs must preserve actual value/type/authority che
 custom converter effects, scoped loans and rooted result handoff. Any later
 optimization needs a concrete workload and diagnosis at those owners; it does not
 require another registration facade or reopening the completed call-model migration.
-Collection-dependent routes remain with NC, and general compiled expansion retains
+Collection-dependent routes now use Script methods, and general compiled expansion retains
 its existing review/roadmap scope.
 
 ## SA23 Builtin type specifications duplicate scalar properties
@@ -1931,9 +1938,9 @@ iteration traverses ten bytecode positions: load i/n, compare, branch, load s,
 add, store s, add, store i and jump. Constants zero/one are already outside the
 loop in that historical hoisted image, not the current block-local implementation.
 The function declares three locals and twelve temporary registers, not twelve
-simultaneously live values. [Physical allocation](../crates/kagari-runtime/src/module/execution/allocation.rs)
+simultaneously live values. [Physical allocation](https://github.com/kagari-lang/kagari/blob/a52f5bf2aece712f9441cf45c66ad19f664a05ef/crates/kagari-runtime/src/module/execution/allocation.rs)
 reuses temporaries but separates named locals; preparation converts local transport
-into moves. The [scalar execution loop](../crates/kagari-runtime/src/frame/cursor/scalars.rs)
+into moves. The [scalar execution loop](https://github.com/kagari-lang/kagari/blob/a52f5bf2aece712f9441cf45c66ad19f664a05ef/crates/kagari-runtime/src/frame/cursor/scalars.rs)
 already uses prepared scalar slots and kernels, not repeated source type inference.
 See the [existing attribution](performance-baseline.md#instruction-stream-and-scalar-execution)
 for the distinction between excess logical work and per-operation machinery.
@@ -1998,13 +2005,13 @@ benchmark-only unchecked execution.
 
 ## Hash lookup equality receiver clarification
 
-Owner: NC reconstruction. The privileged table implementation is removed by
-Runtime detachment, so there is no current lookup body to repair. Before restoring
-it, reconcile [value semantics](spec/value-semantics.md) query-receiver ordering
-with the former implementation's stored-receiver ordering. An asymmetric or
-effectful equality case must distinguish results and completed effects under
-current-call reload selection. This retains the semantic decision without treating
-retired files as a live Runtime defect or activating new collection work.
+The [key contract](spec/value-semantics.md#hash-containers-and-user-obligations)
+does not prescribe a comparison receiver, callback count or order, candidate
+selection, identity shortcut or hash cache. Equal-key updates retain the original
+key and the latest value. Nested reads are allowed; same-table writes during a
+probe trap. Callback failure leaves the pending edit unapplied without rolling
+back completed effects. Publication selects current callbacks without rehashing.
+Tests should distinguish those outcomes, not one implementation's probe trace.
 
 ## Temporary scripts referencing existing installations
 
@@ -2029,7 +2036,7 @@ TemporaryProgram, separate evaluator, privileged visibility mode or duplicate
 load/call surface. One-shot scripts and persistent administration tools differ in
 how long the host retains and invokes their handles.
 
-Current [loading](../crates/kagari-runtime/src/loading.rs) installs a complete
+Current [loading](https://github.com/kagari-lang/kagari/blob/8dfadfb0133b038f234e32992bfedbf7ac3a4087/crates/kagari-runtime/src/loading.rs) installs a complete
 verified Program; independently loading another closure containing the game does
 not establish shared game-instance state. The proposed missing capability is an
 explicit reference from new code to an existing installation:
@@ -2066,7 +2073,7 @@ current source compilation and load_program entrypoints alone.
 ### Reload boundary for independently loaded temporary scripts
 
 A temporary script references the game; it does not become part of the game's own
-module/export inventory. Current [reload validation](../crates/kagari-runtime/src/reload.rs)
+module/export inventory. Current [reload validation](https://github.com/kagari-lang/kagari/blob/8dfadfb0133b038f234e32992bfedbf7ac3a4087/crates/kagari-runtime/src/reload.rs)
 compares the selected active Program with its candidate, not all code loaded in
 the Runtime. Preserve that boundary when adding installation references:
 
@@ -2139,10 +2146,10 @@ polling semantics. These are not bugs caused merely by lacking a larger backend.
 | Code lifetime and hot reload | Installed handles retain exact versions and their dependency closure | Extend dependency assumptions to direct calls, inlining and module/SCC compilation units; reclaim code only when its owners and retained dependencies permit it |
 
 **Chapter-review attribution at `5b57c9a8`:**
-[Cranelift emission](../crates/kagari-codegen-cranelift/src/emit.rs) inserts a resource
-check before each MIR instruction and return; [the scalar helper lowering](../crates/kagari-codegen-cranelift/src/scalar.rs)
+[Cranelift emission](https://github.com/kagari-lang/kagari/blob/5b57c9a8642ae161d3fe8183e9c5705c8a09e9d4/crates/kagari-codegen-cranelift/src/emit.rs) inserts a resource
+check before each MIR instruction and return; [the scalar helper lowering](https://github.com/kagari-lang/kagari/blob/5b57c9a8642ae161d3fe8183e9c5705c8a09e9d4/crates/kagari-codegen-cranelift/src/scalar.rs)
 emits a helper call, status test and continuation/error branch. The
-[runtime helper](../crates/kagari-runtime/src/jit_abi.rs) publishes the origin and
+[runtime helper](https://github.com/kagari-lang/kagari/blob/5b57c9a8642ae161d3fe8183e9c5705c8a09e9d4/crates/kagari-runtime/src/jit_abi.rs) publishes the origin and
 services ordinary GC/cancellation. This is intentional current behavior, not a
 miscompile. Intermediate values live across these helper calls are subject to the
 machine calling convention; whether they spill or rematerialize requires generated
@@ -2269,20 +2276,24 @@ not whether an operation has a Rust native implementation:
      selector map, Runtime registrations. Both are generated from the same checked
      `library/core` source. Runtime does not consume source, HIR, the std image or
      application bytes to prepare core. Normal declaration, storage and callable
-     validation still applies. The private `FoundationNative` path is unchanged.
+     validation still applies. [Language-owned contracts](spec/standard-declarations.md#language-owned-contracts)
+     are exact exceptions, not a general exemption for Core.
      See [image regeneration](native-registration.md#regenerate-the-bundled-images).
    - **`core::num`.** Owns scalar `From`/`TryFrom`
-     (`TryFromIntError`), `Default`, `FromStr` (`ParseError`), `Sum`/`Product`,
+     (`TryFromIntError`), `Default`, `FromStr` (`ParseError`), Script `Sum`/`Product` loops,
      explicit integer arithmetic/bit policies (`checked_*`, `saturating_*`,
      `wrapping_*`, `overflowing_*`, `rotate_*`), and IEEE-754 float utilities
      (`to_bits`/`from_bits`, classification, `abs`/`floor`/`ceil`/`round`/`trunc`/
      `clamp`/`min`/`max`, correctly rounded `sqrt`).
    - **`core::char` and `core::array`.** Own `char` conversions/`Default` and
-     builtin `[T]` operations (`len`, `is_empty`, `Index<u64>`, `PartialEq`).
+     builtin `[T]` operations. Length and indexing are foundation operations;
+     `is_empty`, iteration and conditional ordered `PartialEq` are Script.
    - **`core::task`.** Owns `Task<T>`, `TaskScope`, `SpawnError`, `join` and
      `try_join`, backed by Runtime. `std::task` re-exports all five.
    - **`alloc::string`.** Owns `String`, `Default for String` and the inherent
-     methods in one module. The std facade does not define a cross-package impl.
+     methods, Script cursors and the byte-array-backed `StringBuilder`.
+   - **`alloc::buffer`.** Supplies typed fixed-capacity `Buffer<T>` and a separate
+     `Guard` for synchronous access. Libraries own logical length and revisions.
 2. **`kagari-std` (optional standard library; owned exclusively by `library/std` + `kagari-stdlib`):**
    - **Math library (`std::math`).** The `FloatMath` extension trait owns
      extended float math (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
@@ -2291,9 +2302,11 @@ not whether an operation has a Rust native implementation:
      can use that prelude or an explicit `use std::math::FloatMath;`. This
      preserves package coherence without introducing a compiler exemption for
      cross-package inherent impls on primitive types.
-   - **Collections and I/O.** Own the collection interfaces (`std::collections`)
-     and separately selected host-facing I/O (`std::io`). The split does not
-     restore deferred concrete collection providers.
+   - **Collections and I/O.** `std::collections` owns six interfaces, Script
+     `Vec`, `VecDeque`, `HashMap`, `HashSet` and their cursors. `std::io` is a
+     separately selected Host service.
+   - **JSON and random.** Script builds and traverses the DOM and owns `Rng`
+     state and sampling. Rust supplies closed codec, limit and range helpers.
    - **Prelude and re-exports.** `library/std` contributes only `kagari-std`
      modules. Its facades such as `std::num`, `std::char`, `std::array`,
      `std::task` and `std::string` re-export the canonical definitions; the
@@ -2302,7 +2315,7 @@ not whether an operation has a Rust native implementation:
 
 ### Validation status
 
-Local focused tests passed for [runtime-only execution and name isolation](../crates/kagari-runtime/tests/core_foundation.rs),
+**Historical library split, not SC acceptance.** Local focused tests passed for [runtime-only execution and name isolation](../crates/kagari-runtime/tests/core_foundation.rs),
 checked binding and storage admission, optional math through both imports, and
 Std provider loading with and without the output sink. The runtime-only client
 executes from direct verified bytecode and from a decoded source-free KBC. The
@@ -2314,7 +2327,7 @@ passes for a standalone artifact consumer without the source frontend or stdlib.
 At this checkpoint, 14 sampled `kagari-stdlib` collection/standard tests failed
 source analysis on missing concrete containers or operations. The later
 [collection restoration](implementation-roadmap.md#library-owned-native-collections)
-records the installed providers and remaining scope. The full workspace and
+records the former Native providers; the [SC migration](implementation-roadmap.md#script-collections-and-concrete-native-bindings) supersedes them. The full workspace and
 feature/platform matrices were not run locally.
 
 The follow-up separates the authoring catalog from the checked provider batch:
@@ -2359,19 +2372,22 @@ validation were not run.
 
 ### Known costs (deferred)
 
+These image sizes and registry observations belong to the original library
+split. They do not describe the current sealed engine or per-actor costs.
+
 - **Embedded image size.** [Core KBC](../crates/kagari-core-image/core.kbc)
-  is 357,178 bytes and [Std KBC](../crates/kagari-stdlib/image/standard.kbc)
-  is 407,477 bytes. An embedding that links both images carries the Core
+  was 357,178 bytes and [Std KBC](../crates/kagari-stdlib/image/standard.kbc)
+  was 407,477 bytes. An embedding that links both images carries the Core
   dependency closure twice because the Std image includes its own verified
   copy. These are artifact sizes, not measured binary-size overhead.
-- **Per-runtime setup.** `Runtime::new()` reuses the prepared installation but
-  [`NativeInstallation::runtime`](../crates/kagari-runtime/src/native/installation.rs)
-  still clones its `NativeRegistry`, including the `BTreeMap` indexes, for each
+- **Per-runtime setup.** `Runtime::new()` reused the prepared installation but
+  [`NativeInstallation::runtime`](https://github.com/kagari-lang/kagari/blob/83fede2211f9ba28b3dd3adf78efd6691475dcae/crates/kagari-runtime/src/native/installation.rs)
+  cloned its `NativeRegistry`, including the `BTreeMap` indexes, for each
   instance. A future optimization could share the immutable baseline while
   keeping per-runtime registrations isolated. No startup cost was measured.
 - **Provider preparation.** Preparing an installation with structured Native
-  modules copies the built-in registry into an owned seed and
-  [`install_batch`](../crates/kagari-runtime/src/native/module.rs) copies it again
+  modules copied the built-in registry into an owned seed and
+  [`install_batch`](https://github.com/kagari-lang/kagari/blob/83fede2211f9ba28b3dd3adf78efd6691475dcae/crates/kagari-runtime/src/native/module.rs) copied it again
   for transactional staging. This is separate from the per-runtime copy after an
   installation is prepared. No preparation cost was measured.
 

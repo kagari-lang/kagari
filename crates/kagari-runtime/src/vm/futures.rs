@@ -174,7 +174,9 @@ impl Execution<'_> {
         result: ResultSlot,
     ) -> Result<Await, Fault> {
         self.check_cancel()?;
-        if self.in_static_initializer() {
+        // A synchronous guard cannot be captured or released on behalf of
+        // a suspended frame. Reject before claiming even a cold operand.
+        if !self.scratch.guards.is_empty() || self.in_static_initializer() {
             return Err(Fault::SuspensionUnavailable);
         }
         let slot = self.scratch.refs[frame.ref_base as usize + operand as usize];

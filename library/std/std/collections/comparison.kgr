@@ -1,0 +1,187 @@
+//! Content equality across independent collection implementations.
+
+use super::{List, Map, Set, Vec, inconsistent_collection_length};
+
+use core::cmp::{Eq, PartialEq};
+
+use core::iter::{Iterable, Iterator};
+
+use core::option::{Some, None};
+
+/// Compare list contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
+pub fn list_content_equal<T>(left: List<T>, right: List<T>) -> bool where T: PartialEq {
+    val count = left.len();
+    if count != right.len() {
+        return false;
+    }
+    val left_items = left.iter();
+    val right_items = right.iter();
+    var index = 0u64;
+    while index < count {
+        val a = comparison_item(left_items);
+        val b = comparison_item(right_items);
+        if !(a == b) {
+            return false;
+        }
+        index += 1u64;
+    }
+    comparison_end(left_items);
+    comparison_end(right_items);
+    true
+}
+
+/// Compare set contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
+pub fn set_content_equal<T>(left: Set<T>, right: Set<T>) -> bool where T: Eq {
+    val count = left.len();
+    if count != right.len() {
+        return false;
+    }
+    val left_items = left.iter();
+    val right_items = right.iter();
+    unordered_content_equal(left_items, right_items, count, |a, b| a == b)
+}
+
+/// Compare map contents across compatible implementations using element protocols. Receiver object equality and lookup policies do not change this comparison. Traversal preserves completed callback effects and iterator invalidation.
+pub fn map_content_equal<K, V>(left: Map<K, V>, right: Map<K, V>) -> bool where K: Eq, V: PartialEq {
+    val count = left.len();
+    if count != right.len() {
+        return false;
+    }
+    val left_items = left.iter();
+    val right_items = right.iter();
+    unordered_content_equal(
+        left_items,
+        right_items,
+        count,
+        |a, b| {
+            val (a_key, a_value) = a;
+            val (b_key, b_value) = b;
+            a_key == b_key && a_value == b_value
+        }
+    )
+}
+
+fn comparison_item<T>(cursor: Iterator<Item = T>) -> T {
+    match cursor.next() {
+        Some(item) => item,
+        None => inconsistent_collection_length(),
+    }
+}
+
+fn comparison_end<T>(cursor: Iterator<Item = T>) {
+    if val Some(_) = cursor.next() {
+        inconsistent_collection_length();
+    }
+}
+
+fn unordered_content_equal<T>(
+    left: Iterator<Item = T>, right: Iterator<Item = T>, count: u64, same: fn(T, T) -> bool
+) -> bool {
+    // Check the entire right cursor before advancing the left one or invoking equality.
+    if count == 0u64 {
+        comparison_end(right);
+        comparison_end(left);
+        return true;
+    }
+    val right_items: Vec<T> = Vec::new();
+    var index = 0u64;
+    while index < count {
+        right_items.push(comparison_item(right));
+        index += 1u64;
+    }
+    comparison_end(right);
+    val candidates: Vec<Vec<u64>> = Vec::new();
+    var row = 0u64;
+    while row < count {
+        val item = comparison_item(left);
+        val edges: Vec<u64> = Vec::new();
+        var column = 0u64;
+        while column < count {
+            if same(item, right_items[column]) {
+                edges.push(column);
+            }
+            column += 1u64;
+        }
+        if edges.is_empty() {
+            return false;
+        }
+        candidates.push(edges);
+        row += 1u64;
+    }
+    comparison_end(left);
+    perfect_matching(candidates)
+}
+
+fn matching_state<T>(count: u64, initial: T) -> Vec<T> {
+    val state: Vec<T> = Vec::new();
+    var index = 0u64;
+    while index < count {
+        state.push(initial);
+        index += 1u64;
+    }
+    state
+}
+
+fn perfect_matching(candidates: Vec<Vec<u64>>) -> bool {
+    val count = candidates.len();
+    // All real indices are less than count; count denotes an empty slot.
+    val owners = matching_state(count, count);
+    val matches = matching_state(count, count);
+    var start = 0u64;
+    while start < count {
+        if !augment_matching(candidates, owners, matches, start, count) {
+            return false;
+        }
+        start += 1u64;
+    }
+    true
+}
+
+fn augment_matching(
+    candidates: Vec<Vec<u64>>, owners: Vec<u64>, matches: Vec<u64>, start: u64, count: u64
+) -> bool {
+    val parents = matching_state(count, count);
+    val visited = matching_state(count, false);
+    val queue: Vec<u64> = Vec::new();
+    queue.push(start);
+    visited.set(start, true);
+    var head = 0u64;
+    // Search the recorded edges only, so reassigning a match never repeats a callback.
+    while head < queue.len() {
+        val left = queue[head];
+        head += 1u64;
+        val edges = candidates[left];
+        val len = edges.len();
+        var edge = 0u64;
+        while edge < len {
+            val right = edges[edge];
+            edge += 1u64;
+            if parents[right] == count {
+                parents.set(right, left);
+                val owner = owners[right];
+                if owner == count {
+                    apply_matching_path(owners, matches, parents, right, count);
+                    return true;
+                }
+                if !visited[owner] {
+                    visited.set(owner, true);
+                    queue.push(owner);
+                }
+            }
+        }
+    }
+    false
+}
+
+fn apply_matching_path(
+    owners: Vec<u64>, matches: Vec<u64>, parents: Vec<u64>, free: u64, count: u64
+) {
+    var right = free;
+    while right != count {
+        val left = parents[right];
+        val previous = matches[left];
+        matches.set(left, right);
+        owners.set(right, left);
+        right = previous;
+    }
+}

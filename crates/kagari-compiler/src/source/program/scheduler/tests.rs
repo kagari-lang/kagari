@@ -9,15 +9,21 @@ use crate::source::{
     },
 };
 use kagari_types::{
-    language::Protocol,
+    language::{Protocol, operation::NativeCallableRequirement},
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
 
 use crate::tests::common::source_free_compact;
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId};
-use kagari_core_source::{CORE_PACKAGE_ID, add_foundation, packaged_modules};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
+};
+use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
 use kagari_exec::{
+    declarations::{
+        FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
+    },
     exec_types::{
         ConcreteFunctionIdentity, GeneratedEntry, InterfaceTableApplication, PublicItem,
         bridges::{InterfaceTableKey, ProtocolHelper},
@@ -25,10 +31,14 @@ use kagari_exec::{
     updates::{CallRequirement, DemandRequests, demands::publication_demands, limits::Budget},
 };
 use kagari_mir::instruction::{CallTarget, Instruction};
-use kagari_sema::{db::SemanticDb, program::CheckedProgram};
+use kagari_sema::{
+    compile_input::native::checked_native_signature,
+    db::{ModuleView, SemanticDb},
+    program::CheckedProgram,
+};
 use kagari_source::{
     identity::FileId,
-    source_database::{SourceDatabase, SourceLayer},
+    source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
 
 fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
@@ -39,41 +49,106 @@ fn insert(sources: &mut SourceDatabase, name: &str, text: &str) -> FileId {
     sources.set(&path, text.into(), SourceLayer::Base).unwrap()
 }
 
+fn protocol_sources(sources: &SourceDatabase) -> SourceSnapshot {
+    // Compile the real protocol declarations without unrelated foundation providers.
+    let snapshot = sources.snapshot();
+    let mut assembly = snapshot.assembly();
+    let modules = ["cmp", "default", "hash", "iter", "ops", "option"];
+    assembly.add_files(
+        packaged_modules()
+            .iter()
+            .filter(|source| {
+                modules
+                    .iter()
+                    .any(|name| source.module_identity().path_eq(&[name]))
+            })
+            .cloned(),
+    );
+    assembly.add_common_aliases(&[("core".into(), PackageId::new(CORE_PACKAGE_ID))].into());
+    assembly.finish(&Default::default()).unwrap()
+}
+
+fn comparison_provider(file: ModuleView<'_>, cancel: &CancellationToken) -> ExecutableModule {
+    let identity = file.source().module_identity().clone();
+    let owner = DefinitionId::root(identity.clone()).unwrap();
+    // The declarations are closed, but each importer supplies its own generated
+    // PartialEq helpers. An application ID alone cannot identify the witnesses.
+    let native_declarations =
+        [("same", BuiltinType::I32), ("same_wide", BuiltinType::U64)].map(|(name, scalar)| {
+            let declaration = owner.child(DefinitionKind::Function, name, 0).unwrap();
+            let signature = checked_native_signature(file, &declaration, cancel)
+                .unwrap()
+                .signature;
+            let interface = Protocol::PartialEq.definition();
+            NativeDeclaration {
+                declaration: declaration.clone(),
+                function: FnDecl {
+                    signature,
+                    implementation: CallableImplementation::Native(declaration),
+                    host_policy: None,
+                    method_policy: Default::default(),
+                },
+                callable_requirements: vec![NativeCallableRequirement {
+                    receiver: Ty::builtin(scalar),
+                    member: interface.child(DefinitionKind::Method, "eq", 0).unwrap(),
+                    interface: NominalTy {
+                        declaration: interface,
+                        arguments: vec![],
+                        associated_types: Default::default(),
+                    },
+                    arguments: vec![],
+                }],
+                concrete_result: None,
+            }
+        });
+    ExecutableModule {
+        identity,
+        native_declarations: native_declarations.into(),
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    }
+}
+
 #[test]
-fn removed_iterator_reductions_retain_native_witnesses_in_the_original_importer() {
-    const ACTIVE: &str =
-        include_str!("../../../../tests/fixtures/updates/retained-native-active.kgr");
-    const IDLE: &str = include_str!("../../../../tests/fixtures/updates/retained-native-idle.kgr");
-    let checked = |first, second| {
+fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
+    const ACTIVE: &str = "use pkg::provider; pub fn value(x: i32) -> bool {
+        provider::same(x, 0) && provider::same_wide(x as u64, 0u64)
+    }";
+    const IDLE: &str = "use pkg::provider; pub fn value(x: i32) -> bool { true }";
+    let options = MirLoweringOptions::default();
+    let cancel = &options.cancel;
+    let lower = |first, second, retained| {
         let mut sources = SourceDatabase::default();
         insert(&mut sources, "first", first);
         insert(&mut sources, "second", second);
+        let provider = insert(
+            &mut sources,
+            "provider",
+            "use core::cmp::PartialEq;
+             pub native fn same(left: i32, right: i32) -> bool;
+             pub native fn same_wide(left: u64, right: u64) -> bool;",
+        );
         let root = insert(
             &mut sources,
             "root",
             include_str!("../../../../tests/fixtures/updates/retained-native-root.kgr"),
         );
-        let snapshot = sources.snapshot();
-        let mut assembly = snapshot.assembly();
-        add_foundation(&mut assembly);
-        let snapshot = assembly.finish(&Default::default()).unwrap();
-        SemanticDb::default()
-            .snapshot(snapshot, &Default::default())
-            .unwrap()
-            .check_program(root, &Default::default())
-            .unwrap()
+        let snapshot = SemanticDb::default()
+            .snapshot(protocol_sources(&sources), cancel)
+            .unwrap();
+        let file = snapshot.module(provider).unwrap();
+        let provider = comparison_provider(file, cancel);
+        let checked = snapshot.check_program(root, cancel).unwrap();
+        let input = CheckedCompilation::from_exact_provider_evidence(
+            &checked,
+            [(&provider.identity, &provider)],
+            cancel,
+        )
+        .unwrap();
+        lower_program_with_demands(&input, &options, retained).unwrap()
     };
-    let options = MirLoweringOptions::default();
-    let cancel = &options.cancel;
-    // `from_program` uses separately verified native declarations from the
-    // bundled Core image; the importer has no Native declaration of its own.
-    let live = checked(ACTIVE, IDLE);
-    let live = lower_program_with_demands(
-        &CheckedCompilation::from_program(&live, cancel).unwrap(),
-        &options,
-        None,
-    )
-    .unwrap();
+    let live = lower(ACTIVE, IDLE, None);
     let headers = live
         .modules()
         .iter()
@@ -112,10 +187,11 @@ fn removed_iterator_reductions_retain_native_witnesses_in_the_original_importer(
     }
 
     for peer_calls in [false, true] {
-        let next = checked(IDLE, if peer_calls { ACTIVE } else { IDLE });
-        let next = CheckedCompilation::from_program(&next, cancel).unwrap();
-        let candidate =
-            lower_program_with_demands(&next, &options, Some((&retained, &headers))).unwrap();
+        let candidate = lower(
+            IDLE,
+            if peer_calls { ACTIVE } else { IDLE },
+            Some((&retained, &headers)),
+        );
         let importer = candidate
             .modules()
             .iter()
@@ -176,25 +252,8 @@ fn concrete_tuple_bridge() -> CheckedProgram {
             "../../../../tests/fixtures/language_foundation/concrete-tuple-bridge-root.kgr"
         ),
     );
-    let mut analysis = SemanticDb::default();
-    // Compile the real Hash and Eq declarations without unrelated foundation modules.
-    let snapshot = sources.snapshot();
-    let mut assembly = snapshot.assembly();
-    let modules = ["cmp", "default", "hash", "iter", "ops", "option"];
-    assembly.add_files(
-        packaged_modules()
-            .iter()
-            .filter(|source| {
-                modules
-                    .iter()
-                    .any(|name| source.module_identity().path_eq(&[name]))
-            })
-            .cloned(),
-    );
-    assembly.add_common_aliases(&[("core".into(), PackageId::new(CORE_PACKAGE_ID))].into());
-    let source = assembly.finish(&Default::default()).unwrap();
-    analysis
-        .snapshot(source, &Default::default())
+    SemanticDb::default()
+        .snapshot(protocol_sources(&sources), &Default::default())
         .unwrap()
         .check_program(root, &Default::default())
         .unwrap()

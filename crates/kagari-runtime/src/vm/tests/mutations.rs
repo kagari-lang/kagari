@@ -154,9 +154,12 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
             );
             let slot = vm.heap.root_slot(&array.root).unwrap();
             // SAFETY: the completed scalar array is live in its external root.
-            let actual = unsafe { vm.heap.scalars(slot) }.unwrap();
-            assert_eq!(actual.len(), length as usize);
-            assert!(actual.iter().all(|&bits| bits == -7_i64 as u64));
+            unsafe {
+                assert_eq!(vm.heap.array_len(slot).unwrap(), length as usize);
+                for index in 0..length as usize {
+                    assert_eq!(vm.heap.array_scalar(slot, index).unwrap(), -7_i64 as u64);
+                }
+            }
         }
 
         let image = vm.active.clone();

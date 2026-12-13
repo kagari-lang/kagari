@@ -73,9 +73,10 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         "CollectionCursor" | "MapIterator" | "FilterIterator" | "TakeIterator"
         | "FilterMapIterator" | "SkipIterator" | "EnumerateIterator" | "ZipIterator"
         | "ChainIterator" => module("core", "iter"),
-        "Vec" | "VecIter" | "HashMap" | "HashMapIter" | "HashSet" | "HashSetIter" => {
-            module("std", "collections")
-        }
+        "Vec" | "VecIter" => module("std", "collections::sequence::vec"),
+        "VecDeque" | "DequeIter" => module("std", "collections::sequence::deque"),
+        "HashMap" | "HashMapIter" => module("std", "collections::hash::map"),
+        "HashSet" | "HashSetIter" => module("std", "collections::hash::set"),
         _ => panic!("unknown bundled type {name}"),
     }
     .expect("bundled type module path fits")

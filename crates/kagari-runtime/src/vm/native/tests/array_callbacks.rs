@@ -9,18 +9,22 @@ use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::{GenericParam, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
 use std::sync::Arc;
 
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
     code::{Bindings, StagedProgram},
+    heap::arrays::ArrayInit,
     native::binding::{
         ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType, Script,
         typed,
     },
-    vm::{Argument, Fault, Limits, TypedRoot, Value, Vm, native::NativeCtx, tests::function},
+    vm::{
+        Argument, Fault, Limits, TypedRoot, Value, Vm, native::NativeCtx, poll_heap,
+        tests::function,
+    },
 };
 
 struct Row;
@@ -75,11 +79,15 @@ impl NativeFn for Fill {
         for row in &rows {
             refs.push(execution.heap.root_slot(row.root()).map_err(Fault::from)?);
         }
-        execution.poll_tail([count, 0])?;
+
         // SAFETY: the child roots remain live across allocation. The new array
         // gets its own root before the child roots are released.
         let root = unsafe {
-            let array = execution.heap.alloc(0, &refs, &[]).map_err(Fault::from)?;
+            let array = execution
+                .heap
+                .init_array(ArrayInit::Refs(&refs), |heap, bytes| {
+                    poll_heap(heap, &execution.scratch.refs, bytes)
+                })?;
             execution.heap.root(array).map_err(Fault::from)?
         };
         ManagedOutput::new(TypedRoot {
@@ -99,11 +107,6 @@ fn independently_installed_provider_retains_array_results_across_callbacks_and_c
     );
     let owner = file.module_identity().clone();
     let id = binding_id(&owner, "from_fn").unwrap();
-    let parameter = GenericParam {
-        owner: id.clone().into(),
-        position: 0,
-    };
-    let element = Ty::new(TyKind::Parameter(parameter.clone()));
     let u64_ty = Ty::builtin(BuiltinType::U64);
     let provider = NativeDeclaration {
         declaration: id.clone(),
@@ -120,14 +123,14 @@ fn independently_installed_provider_retains_array_results_across_callbacks_and_c
                         name: "callback".into(),
                         ty: Ty::new(TyKind::Function {
                             params: vec![u64_ty],
-                            result: Box::new(element.clone()),
+                            result: Box::new(Row::ty()),
                         }),
                         mutable: false,
                     },
                 ],
-                generic_params: vec![parameter],
+                generic_params: vec![],
                 bounds: vec![],
-                return_type: Ty::array(Box::new(element)),
+                return_type: Rows::ty(),
             },
             implementation: CallableImplementation::Native(id),
             host_policy: None,

@@ -215,5 +215,9 @@ fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() 
     let slot = vm.heap.root_slot(&root).unwrap();
     assert_eq!(slot, watched_slot);
     // SAFETY: the verified [i32] local is the array built by the fixture.
-    assert_eq!(unsafe { vm.heap.scalars(slot) }.unwrap(), &[11, 37]);
+    unsafe {
+        assert_eq!(vm.heap.array_len(slot), Ok(2));
+        assert_eq!(vm.heap.array_scalar(slot, 0), Ok(11));
+        assert_eq!(vm.heap.array_scalar(slot, 1), Ok(37));
+    }
 }

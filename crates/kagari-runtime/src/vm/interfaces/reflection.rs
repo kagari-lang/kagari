@@ -9,7 +9,7 @@ use crate::{
         interfaces::{InterfaceTarget, ReflectedInterfaceCall},
     },
     heap::InterfaceReceiver,
-    vm::{Argument, EntryArguments, ExecutionError, Fault, TypedRoot, Value, Vm},
+    vm::{Argument, ExecutionError, Fault, TypedRoot, Value, Vm},
 };
 
 impl Vm {
@@ -82,12 +82,12 @@ impl Vm {
             }
             InterfaceTarget::Script(ClosureTarget::Exact(index)) => {
                 self.with_execution([0, 0], cancel, |execution| {
-                    execution.reenter_exact(index, EntryArguments::Ingress(&arguments))
+                    execution.reenter_exact(index, &arguments)
                 })
             }
             InterfaceTarget::Native(slot) => {
                 Ok(self.with_execution([0, 0], cancel, |execution| {
-                    execution.call_native_selected(slot, EntryArguments::Ingress(&arguments))
+                    execution.call_native_selected(slot, &arguments)
                 })?)
             }
         }

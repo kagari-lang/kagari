@@ -62,12 +62,13 @@ Current gaps are concrete:
   `cfg` attributes as unknown; preserving `tool::` metadata is not test execution.
 - Source acquisition discovers external modules before HIR checking. Test-only
   module selection therefore cannot be implemented solely in late HIR filtering.
-- [`ProgramEntry`](../crates/kagari-runtime/src/module/entry.rs) selects verified
-  public exports or the separately verified root `main`. It cannot call arbitrary
-  private functions; tests need a verified entry mechanism, not a lookup bypass.
-- Immutable [`Program`](../crates/kagari/src/program.rs) is Send + Sync and can be
-  shared across workers. Each case still needs an independently owned Runtime and
-  host environment; product sharing grants no shared mutable heap authority.
+- [Typed binding](spec/embedding-api.md#installed-programs-and-public-paths)
+  selects verified public exports. [`Runtime::run_entry`](../crates/kagari-runtime/src/api/runtime/entry.rs)
+  uses the separately verified root `main`. Neither route grants access to
+  arbitrary private functions; tests need verified entries, not a lookup bypass.
+- A linked [`Program`](architecture/runtime.md#program-product-installation-and-publication)
+  can create independent actors. Each case still needs its own Runtime and host
+  environment; code sharing grants no shared mutable heap authority.
 
 | Owner | Responsibility |
 | --- | --- |

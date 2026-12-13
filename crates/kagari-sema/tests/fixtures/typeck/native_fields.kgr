@@ -1,5 +1,5 @@
-pub native struct Cell<T> {
-    pub var value: T,
+pub native struct Cell {
+    pub var value: i32,
     pub val child: Child,
     pub val locked: i32,
 }
@@ -12,17 +12,17 @@ struct Script {
     var value: i32,
 }
 
-fn update(cell: Cell<i32>, value: i32) -> i32 {
+fn update(cell: Cell, value: i32) -> i32 {
     cell.value = value;
     cell.child.count = 1;
     cell.value
 }
 
-fn child(cell: Cell<i32>) -> Child {
+fn child(cell: Cell) -> Child {
     cell.child
 }
 
-fn invalid(cell: Cell<i32>) {
+fn invalid(cell: Cell) {
     cell.locked = 1;
     cell.value = false;
     cell.absent;

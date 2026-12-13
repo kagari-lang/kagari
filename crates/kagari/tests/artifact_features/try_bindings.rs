@@ -1,12 +1,13 @@
 //! Sealed Compact Native adapters for the authored propagation carrier.
+use crate::try_carrier::{self, Method};
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_runtime::compact::{
     CompactProviders, Engine, HostPackage, Managed, ManagedOutput, NativeCtx, NativeEnum,
     NativeEnumVariant, NativeFault, NativeFn, NativeNominalSchema, NativeRef, NativeStruct, typed,
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{convert::Infallible, marker::PhantomData};
-
-use crate::try_carrier;
 
 struct Carrier;
 
@@ -35,8 +36,8 @@ impl NativeNominalSchema for Flow {
 struct Payload;
 
 impl NativeNominalSchema for Payload {
-    const PACKAGE: &'static str = try_carrier::APPLICATION;
-    const MODULE: &'static [&'static str] = &[];
+    const PACKAGE: &'static str = Carrier::PACKAGE;
+    const MODULE: &'static [&'static str] = Carrier::MODULE;
     const NAME: &'static str = "FeaturePayload";
 }
 
@@ -129,24 +130,38 @@ from_residual!(&'static str);
 from_residual!(Managed<PayloadRef>);
 
 pub(super) fn engine(cancel: &CancellationToken) -> Engine {
-    install::<FromResidual<&'static str>>(cancel)
+    install::<FromResidual<&'static str>>(try_carrier::provider(), cancel)
 }
 
 pub(super) fn engine_with_wrong_residual(cancel: &CancellationToken) -> Engine {
-    install::<FromResidual<i32>>(cancel)
+    // The adapter must match its own installation. Only the decoded program
+    // requires the String result for this same declaration identity.
+    let mut provider = try_carrier::provider();
+    let id = Method::StringResidual.id();
+    let residual = provider
+        .native_declarations
+        .iter_mut()
+        .find(|native| native.declaration == id)
+        .unwrap();
+    residual.function.signature.return_type = try_carrier::carrier(Ty::builtin(BuiltinType::I32));
+    install::<FromResidual<i32>>(provider, cancel)
 }
 
-fn install<R: NativeFn>(cancel: &CancellationToken) -> Engine {
-    let modules = [try_carrier::provider()];
+fn install<R: NativeFn>(provider: ExecutableModule, cancel: &CancellationToken) -> Engine {
+    let modules = [provider];
     let core = CompactProviders::core(cancel).unwrap();
     HostPackage::install_with_providers(core, &modules, cancel, |package| {
-        let branch = try_carrier::method("branch");
-        package.bind_native(&branch, typed::<Branch<i32>>())?;
-        package.bind_native(&branch, typed::<Branch<Managed<PayloadRef>>>())?;
-        let residual = try_carrier::method("from_residual");
-        package.bind_native(&residual, typed::<FromResidual<Managed<PayloadRef>>>())?;
-        package.bind_native(&residual, typed::<R>())?;
-        package.bind_native(&try_carrier::method("from_output"), typed::<FromOutput>())
+        package.bind_native(&Method::IntegerBranch.id(), typed::<Branch<i32>>())?;
+        package.bind_native(
+            &Method::PayloadBranch.id(),
+            typed::<Branch<Managed<PayloadRef>>>(),
+        )?;
+        package.bind_native(
+            &Method::PayloadResidual.id(),
+            typed::<FromResidual<Managed<PayloadRef>>>(),
+        )?;
+        package.bind_native(&Method::StringResidual.id(), typed::<R>())?;
+        package.bind_native(&Method::PayloadOutput.id(), typed::<FromOutput>())
     })
     .unwrap()
     .0

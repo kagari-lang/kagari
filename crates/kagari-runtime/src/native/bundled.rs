@@ -20,8 +20,7 @@ use kagari_core_image::{self as core_image, PAIR as CORE_PAIR};
 use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, host::HostCallPolicy};
 use kagari_types::{
     declaration::{FnSignatureCore, TraitDef},
-    language::{Protocol, operation::NativeCallableRequirement},
-    ty::{NominalTy, Ty},
+    language::operation::NativeCallableRequirement,
 };
 
 use crate::{
@@ -30,11 +29,9 @@ use crate::{
     native::{
         binding::{
             IntoOperation, NativeBindings, NativeFault, NativeFn, Operation,
-            storage::{GenericLane, NativeStorageFault},
-            typed,
+            storage::NativeStorageFault, typed,
         },
         managed::NativeTarget,
-        payload::NativeData,
         task::valid_task_storage,
     },
     vm::{Limits, driver::DriveStatus, native::NativeCtx},
@@ -42,7 +39,7 @@ use crate::{
 use crate::{error::RuntimeError, host::HostError};
 
 use self::{
-    core::{identity::trait_id, modules},
+    core::modules,
     image::{check_cancel, conflict},
     installation::compact,
 };
@@ -84,9 +81,7 @@ impl NativeModule {
         Self::default()
     }
 
-    /// Register a function with inferred scalar carriers or an explicit scoped
-    /// `GenericAdapter`. Scalar signatures accept up to four arguments and
-    /// return a scalar, an optional scalar or a fallible scalar.
+    /// Register a closed function with inferred scalar carriers or a typed adapter.
     pub fn function<A>(&mut self, name: &str, operation: impl ModuleOperation<A>) {
         self.bind(Binding::function(name, operation));
     }
@@ -184,65 +179,6 @@ impl Binding {
     }
 }
 
-/// Describe ordered calls to the canonical PartialEq member selected by the catalog.
-pub fn partial_eq_requirements(
-    catalog: &RequirementCatalog,
-    receivers: Vec<Ty>,
-) -> NativeResult<Vec<NativeCallableRequirement>> {
-    let equal = catalog.trait_reference(&trait_id("PartialEq"))?;
-    let member = equal.method("eq")?;
-    let interface = NominalTy {
-        declaration: equal.id(),
-        arguments: vec![],
-        associated_types: Default::default(),
-    };
-    Ok(receivers
-        .into_iter()
-        .map(|receiver| NativeCallableRequirement {
-            receiver,
-            interface: interface.clone(),
-            member: member.clone(),
-            arguments: vec![],
-        })
-        .collect())
-}
-
-/// Describe a call to the canonical Core `Debug::debug` member.
-pub fn debug_requirement(
-    catalog: &RequirementCatalog,
-    receiver: Ty,
-) -> NativeResult<NativeCallableRequirement> {
-    let debug = catalog.trait_reference(&Protocol::Debug.definition())?;
-    Ok(NativeCallableRequirement {
-        receiver,
-        interface: NominalTy {
-            declaration: debug.id(),
-            arguments: vec![],
-            associated_types: Default::default(),
-        },
-        member: debug.method("debug")?,
-        arguments: vec![],
-    })
-}
-
-/// Describe a call to the canonical Core `Hash::hash` member.
-pub fn hash_requirement(
-    catalog: &RequirementCatalog,
-    receiver: Ty,
-) -> NativeResult<NativeCallableRequirement> {
-    let hash = catalog.trait_reference(&Protocol::Hash.definition())?;
-    Ok(NativeCallableRequirement {
-        receiver,
-        interface: NominalTy {
-            declaration: hash.id(),
-            arguments: vec![],
-            associated_types: Default::default(),
-        },
-        member: hash.method("hash")?,
-        arguments: vec![],
-    })
-}
-
 /// Collect each authored Core module with its operation and storage registrations.
 #[doc(hidden)]
 pub fn core_modules() -> impl Iterator<Item = (ModuleIdentity, NativeModule)> {
@@ -258,64 +194,18 @@ impl RequirementCatalog {
         traits: impl IntoIterator<Item = (DefinitionId, TraitDef)>,
         cancel: &CancellationToken,
     ) -> NativeResult<Self> {
-        let mut records = BTreeMap::new();
+        let mut catalog = Self(BTreeMap::new());
         for (id, header) in traits {
             check_cancel(cancel)?;
             if id.kind() != Some(DefinitionKind::Trait)
                 || id.name() != Some(header.name.as_str())
-                || records.insert(id, header).is_some()
+                || catalog.0.insert(id, header).is_some()
             {
                 return Err(conflict("invalid or repeated trait requirement owner"));
             }
         }
         check_cancel(cancel)?;
-        Ok(Self(records))
-    }
-
-    pub(super) fn trait_reference(&self, id: &DefinitionId) -> NativeResult<TraitReference<'_>> {
-        let (id, header) = self
-            .0
-            .get_key_value(id)
-            .ok_or_else(|| conflict("missing bundled trait requirement owner"))?;
-        Ok(TraitReference { id, header })
-    }
-}
-
-pub(super) struct TraitReference<'a> {
-    id: &'a DefinitionId,
-    header: &'a TraitDef,
-}
-
-impl TraitReference<'_> {
-    pub(super) fn id(&self) -> DefinitionId {
-        self.id.clone()
-    }
-
-    pub(super) fn method(&self, name: &str) -> NativeResult<DefinitionId> {
-        if !self
-            .header
-            .methods
-            .iter()
-            .any(|method| method.signature.name == name)
-        {
-            return Err(conflict("missing bundled trait requirement method"));
-        }
-        self.id
-            .child(DefinitionKind::Method, name, 0)
-            .map_err(conflict)
-    }
-
-    pub(super) fn associated_type(&self, name: &str) -> NativeResult<DefinitionId> {
-        let member = self
-            .id
-            .child(DefinitionKind::AssociatedType, name, 0)
-            .map_err(conflict)?;
-        self.header
-            .associated_types
-            .iter()
-            .find(|candidate| candidate.declaration == member)
-            .map(|_| member)
-            .ok_or_else(|| RuntimeError::metadata_conflict("missing bundled associated type"))
+        Ok(catalog)
     }
 }
 
@@ -345,33 +235,33 @@ impl CompactBinding {
     }
 }
 
-type InstallStorage = fn(
-    &mut NativeBindings,
-    &TypeDeclaration,
-    &'static [GenericLane],
-) -> Result<(), NativeStorageFault>;
-
-/// Cold registration of a bundled opaque Native storage declaration. The
-/// descriptor selects an owner by exact ID; it does not supply the script contract.
+/// Sealed selection of the Alloc buffer declaration. Its elements live in
+/// typed GC arrays; the provider image supplies no Rust payload layout.
 pub struct StorageBinding {
     declaration: DefinitionId,
-    lanes: &'static [GenericLane],
-    bind: InstallStorage,
 }
 
 impl StorageBinding {
-    /// Associate a fixed Rust payload and lane schema with an open Native type.
-    pub fn generic<T: NativeData>(target: NativeTarget, lanes: &'static [GenericLane]) -> Self {
+    pub(crate) fn buffer() -> Self {
         Self {
-            declaration: target.declaration(),
-            lanes,
-            bind: NativeBindings::bind_generic_storage::<T>,
+            declaration: NativeTarget::new("kagari-alloc", &["buffer"], "Buffer").declaration(),
         }
     }
 
     /// Definition ID that must be present in the selected provider image.
     pub fn declaration(&self) -> &DefinitionId {
         &self.declaration
+    }
+
+    pub(crate) fn install(
+        self,
+        bindings: &mut NativeBindings,
+        declaration: &TypeDeclaration,
+    ) -> Result<(), NativeStorageFault> {
+        if self.declaration != declaration.declaration {
+            return Err(NativeStorageFault::Mismatch);
+        }
+        bindings.bind_buffer(declaration)
     }
 }
 
@@ -445,7 +335,7 @@ impl CompactProviders {
         declaration: &TypeDeclaration,
         binding: StorageBinding,
     ) -> NativeResult<()> {
-        (binding.bind)(&mut self.0, declaration, binding.lanes).map_err(|error| {
+        binding.install(&mut self.0, declaration).map_err(|error| {
             conflict(format_args!(
                 "invalid Native storage binding for {:?}: {error}",
                 declaration.declaration

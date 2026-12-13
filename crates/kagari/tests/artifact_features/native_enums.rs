@@ -3,7 +3,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
+        CompactProviders, Engine, HostPackage, InstallError, Limits, Managed, ManagedOutput,
         NativeArray, NativeCtx, NativeEnum, NativeEnumField, NativeEnumVariant, NativeFault,
         NativeFn, NativeLinkFault, NativeNominalSchema, NativeRef, NativeStruct, typed,
     },
@@ -40,8 +40,8 @@ type ScalarEvent = NativeEnum<Event, (i32,)>;
 struct Payload;
 
 impl NativeNominalSchema for Payload {
-    const PACKAGE: &'static str = "enum-client";
-    const MODULE: &'static [&'static str] = &[];
+    const PACKAGE: &'static str = "external";
+    const MODULE: &'static [&'static str] = &["enums"];
     const NAME: &'static str = "Payload";
 }
 
@@ -136,9 +136,9 @@ impl NativeFn for IsData {
     }
 }
 
-struct Roundtrip;
+struct RoundtripNested;
 
-impl NativeFn for Roundtrip {
+impl NativeFn for RoundtripNested {
     type Args = (Managed<Nested>,);
     type Output = ManagedOutput<Nested>;
 
@@ -183,15 +183,17 @@ impl NativeFn for WrongNominal {
     }
 }
 
-fn engine<R: NativeFn>(cancel: &CancellationToken) -> Engine {
+fn install<R: NativeFn>(cancel: &CancellationToken) -> Result<Engine, InstallError> {
     let modules = [fixture::provider()];
     let providers = CompactProviders::core(cancel).unwrap();
     HostPackage::install_with_providers(providers, &modules, cancel, |package| {
-        let make = function("make");
-        package.bind_native(&make, typed::<MakeReference<Values>>())?;
-        package.bind_native(&make, typed::<MakeReference<Inner>>())?;
-        package.bind_native(&make, typed::<MakeReference<PayloadRef>>())?;
-        package.bind_native(&make, typed::<MakeScalar<MAKE>>())?;
+        package.bind_native(&function("make_array"), typed::<MakeReference<Values>>())?;
+        package.bind_native(&function("make_nested"), typed::<MakeReference<Inner>>())?;
+        package.bind_native(
+            &function("make_payload"),
+            typed::<MakeReference<PayloadRef>>(),
+        )?;
+        package.bind_native(&function("make_scalar"), typed::<MakeScalar<MAKE>>())?;
         package.bind_native(
             &function("wrong_payload"),
             typed::<MakeScalar<WRONG_PAYLOAD>>(),
@@ -206,12 +208,10 @@ fn engine<R: NativeFn>(cancel: &CancellationToken) -> Engine {
         package.bind_native(&function("wrong_field"), typed::<ReadScalar<false, 2>>())?;
         package.bind_native(&function("wrong_variant"), typed::<ReadScalar<true, 0>>())?;
         package.bind_native(&function("is_data"), typed::<IsData>())?;
-        let roundtrip = function("roundtrip");
-        package.bind_native(&roundtrip, typed::<RoundtripScalar>())?;
-        package.bind_native(&roundtrip, typed::<R>())
+        package.bind_native(&function("roundtrip_scalar"), typed::<RoundtripScalar>())?;
+        package.bind_native(&function("roundtrip_nested"), typed::<R>())
     })
-    .unwrap()
-    .0
+    .map(|(engine, ())| engine)
 }
 
 fn artifact(cancel: &CancellationToken) -> VerifiedCompactProgram {
@@ -226,7 +226,7 @@ fn artifact(cancel: &CancellationToken) -> VerifiedCompactProgram {
 #[test]
 fn source_free_native_enums_retain_nested_payloads() {
     let cancel = CancellationToken::default();
-    let engine = engine::<Roundtrip>(&cancel);
+    let engine = install::<RoundtripNested>(&cancel).unwrap();
     let program = engine.link(artifact(&cancel), &cancel).unwrap();
     let values = program.bind::<(), i32>("native_enum_values").unwrap();
     let aliases = program
@@ -252,7 +252,7 @@ fn source_free_native_enums_retain_nested_payloads() {
 #[test]
 fn native_enum_operations_check_variant_owner_tag_and_fields() {
     let cancel = CancellationToken::default();
-    let engine = engine::<Roundtrip>(&cancel);
+    let engine = install::<RoundtripNested>(&cancel).unwrap();
     let program = engine.link(artifact(&cancel), &cancel).unwrap();
     let values = program.bind::<(), i32>("native_enum_values").unwrap();
     let mut actor = program.runtime(Limits {
@@ -297,18 +297,17 @@ fn native_enum_operations_check_variant_owner_tag_and_fields() {
 }
 
 #[test]
-fn wrong_closed_native_enum_result_is_rejected_before_runtime_creation() {
-    let cancel = CancellationToken::default();
-    let engine = engine::<WrongNominal>(&cancel);
-    let error = engine
-        .link(artifact(&cancel), &cancel)
+fn wrong_closed_native_enum_result_is_rejected_at_installation() {
+    let error = install::<WrongNominal>(&CancellationToken::default())
         .err()
-        .expect("an unrelated enum cannot satisfy the linked result");
-    assert_eq!(
-        error,
-        LinkError::NativeImport {
-            declaration: function("roundtrip"),
-            source: NativeLinkFault::Mismatch,
-        }
-    );
+        .expect("an unrelated enum cannot satisfy the declared result");
+    let InstallError::Native {
+        declaration,
+        source,
+    } = error
+    else {
+        panic!("unexpected installation error: {error}");
+    };
+    assert_eq!(declaration, function("roundtrip_nested"));
+    assert_eq!(source, NativeLinkFault::Mismatch);
 }

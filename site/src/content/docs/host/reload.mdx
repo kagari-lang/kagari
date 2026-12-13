@@ -14,76 +14,40 @@ Read <a href={page('host/overview')}>the first host</a> for artifact preparation
 
 ## Replace one body through the SDK
 
-The existing test
-<a href={source('crates/kagari/src/runtime/tests/embedding/embedding_api.rs')}>`compiles_loads_executes_and_reloads_through_embedding_api`</a>
-is a compact source reference, not a standalone tutorial executable. It compiles
-two prepared programs with the same source name, `game/main.kgr`: first
-`fn main() -> i32 { 1 }`, then `fn main() -> i32 { 2 }`. It loads the first as
-`game.main` and calls `ProgramEntry::Main`, observing a rooted result of 1.
+The <a href={source('crates/kagari/src/engine/tests/generic_reload.rs')}>static character reload test</a>
+links a checked program, calls `into_shared()` and binds `read` and `write`.
+The actor initially reads 97. After `write`, the same binding reads 128578.
+Changing the initializer from `'a'` to `'z'` is rejected even though the cell
+has already been written. Changing only `read` to add one is compatible.
 
-This exact **excerpt** begins after that initial load and call. `second` is the
-already compiled replacement `PreparedProgram`; `runtime` and `loaded` are the
-existing runtime and live Program handle. The test supplies imports and setup.
+For the source route, use the original `SourceSession` to
+<a href={source('crates/kagari/src/engine/source/exports.rs')}>check and stage the edit</a>:
 
-```rust
-    let previous = runtime.runtime().select_program(&loaded).unwrap();
-    runtime
-        .reload_program(
-            &loaded,
-            &second,
-            ReloadOptions {
-                program_name: Some("game.main".to_owned()),
-            },
-        )
-        .expect("compatible module should reload");
-    let reloaded = runtime.runtime().select_program(&loaded).unwrap();
-    assert_eq!(reloaded.id, previous.id);
-    assert_eq!(reloaded.epoch.0, previous.epoch.0 + 1);
-```
+1. `check_file_replacement` checks a detached file against the captured inputs.
+2. `prepare_update` lowers the candidate against the `SharedProgram`'s retained
+   demands and stages it without changing the live installation.
+3. `program.publish(update)` checks the base again and commits the candidate.
 
-Calling `execute(&loaded, ProgramEntry::Main, &[], &context)` then returns 2.
-The test inspects `report.return_value.value(runtime.runtime().gc())`; it does not
-pretend the raw result owns its own lifetime. Ordinary reload itself calls neither
-version's `main` and performs no hidden candidate initialization.
-
-The current <a href={source('crates/kagari/src/runtime.rs')}>SDK declaration</a>,
-shown as a **signature excerpt**, is:
+This **excerpt** from the test uses `Preparation::stage` to exercise both
+captured source and decoded source-free artifacts:
 
 ```rust
-    pub fn reload_program(
-        &self,
-        previous: &Program,
-        program: &PreparedProgram,
-        options: ReloadOptions,
-    ) -> ReloadResult<()>
+    let new_body = STATIC_CHAR.replace("u32::from(STATE)", "u32::from(STATE) + 1u32");
+    let update = preparation
+        .stage(&program, &session, &checked, &new_body, &cancel)
+        .unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(actor.call(read, (), &cancel).unwrap(), 128579);
 ```
-
-`ReloadOptions` contains `program_name: Option<String>` for the diagnostic label.
-Supply the intended live Program, not an unrelated runtime's handle. Successful
-reload advances that installation; it does not return a replacement handle.
-Preparation has its own `ProgramPreparationError`; SDK reload errors use
-`EmbeddingError`, including `ReloadValidation { code, message }`.
 
 ## Understand the publication boundary
 
-The SDK first acquires the runtime's exclusive publication guard, stages the exact
-prepared candidate and publishes it. Publication requires a host-top-level boundary
-with no synchronous script, driver, callback or reentry scope; parked work may remain.
-Staging checks
-the candidate's module/schema and ABI contracts, public paths and signatures,
-and required Host schemas and field bindings. It does not install an unchecked
-body just because the source file has the same name.
-
-Publication rechecks the expected base version and candidate references before
-atomically making the generation current. A rejected candidate leaves the current
-entry unchanged; dropping a staged candidate discards it. Atomicity is **per
-runtime**, not a transaction across all your actors, persistent storage or services.
-The host owns any coordination across runtimes.
-
-Treat a rejected update as a failed publication: keep serving with the existing
-generation and report the structured error code. Renaming or removing public paths,
-or changing their signatures, is incompatible; reload does not repair callers at
-runtime.
+Publication is atomic for one shared installation. It does not run `main`,
+reset actor-local state or replace the host's source baseline. Staging checks
+compatibility, including retained calls, layouts and provider requirements.
+A stale or rejected update cannot overwrite the current generation. Actors
+adopt a published image on outer entry; publication does not redirect an active
+frame. See <a href={source('docs/architecture/runtime/reload.md')}>shared program publication</a>.
 
 ## Distinguish live bindings from retained computations
 
@@ -146,8 +110,7 @@ and <a href={source('docs/spec/runtime.md#persistent-static-cells')}>cell owners
 
 Hash/Eq bodies and their ordinary helpers support normal hot updates. A retained
 HashMap/HashSet keeps its checked key relationships, but lookup, insertion and
-removal call current implementations. Host `ScriptMap`/`ScriptSet` handles select
-current callback bodies on each lookup, just like script operations. Publication
+removal use current implementations when callbacks are needed. Publication
 neither rehashes tables nor pins old protocols. If an update changes a stored key's
 hash or equality, later lookup may fail: preserving stable key semantics is the
 user's responsibility, not a guarantee of compatible publication. Engine memory,
@@ -158,7 +121,7 @@ explains membership versus caller-selected content operations.
 ## Do not confuse retention with state migration
 
 Compatible reload does **not** migrate object layouts, replace durable application
-state, extend a host scope, or make a taken opaque payload available again. Old
+state or extend a host scope. Old
 receiver and field descriptors cannot silently switch to a new Rust layout.
 A retained generation preserves code dependencies, not expired host access.
 Static persistence does not automatically include cells in a disk snapshot or
@@ -176,13 +139,7 @@ entry, not after effects. See
 <a href={source('docs/spec/module-activation.md#async-activation')}>async activation</a>
 and <a href={source('docs/spec/bytecode.md#persistent-static-descriptors-and-transitions')}>backend limits</a>.
 
-Lower-level runtime APIs also permit an explicit restricted candidate session.
-Such a session may compute and mutate candidate-owned nonstatic objects, but
-cannot perform external modifications or access any static cell, even a Ready
-cell or one introduced by the candidate. Indirect calls and host reentry do not
-bypass that restriction. Publication follows session completion and revalidation;
-ordinary `reload_program` does not opt into that session for you. Reload does not
-migrate business state or suspended executions. The
+The
 <a href={source('docs/spec/module-activation.md')}>activation contract</a> owns these
 rules. For current deployment/backend limits, continue to
 <a href={page('reference/status')}>status and limits</a>.

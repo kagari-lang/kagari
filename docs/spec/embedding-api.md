@@ -18,29 +18,21 @@ independent of source acquisition.
 
 ## Native operation adapters
 
-`HostPackage::bind_native(&id, operation)` binds an authorized declaration.
-Use a Rust function with zero through four sealed scalar arguments and a
-scalar, `Option<scalar>` or `Result<scalar, NativeFault>` return. Use
-`typed::<N>()` for a `NativeFn` with exact codecs, or `GenericAdapter::plain`
-and `GenericAdapter::configured` for explicit scoped schemas. Open schemas
-must match the declared binders even when concrete arguments coincide.
-Linking separately checks the selected application, storage and callbacks.
-Host services and receiver loans retain their own registration methods.
-Use `cx.scalar_arg::<T>(index)` for an exact scalar. A managed owner is
-bound once with `cx.bind_storage::<Metadata>(&value, lane_count)`. Pass
-the resulting `BoundStorage` and a field index to checked lane operations.
-The handle keeps no heap loan across allocation or script calls.
-For a short operation, `GenericAdapter::borrowed` gives the callback
-a `BorrowedLane` over one declared prefix of a unit-metadata receiver.
-Parameter zero is the receiver. Subsequent arguments and the result
-must be builtins or the exact projected element. The borrow can inspect
-length, read exact scalars, look up an element or replace it from an
-argument. Only the current invocation can produce its `LaneOutput`.
-The callback cannot invoke script, allocate script objects or grow storage.
-A provider receives no raw slots or unrestricted
-references. A scoped value, callback or variant may be used only in its
-invocation and live descendant scopes. See the
-[module examples](../native-registration.md#registering-operations-in-a-bundled-module).
+`HostPackage::bind_native(&id, operation)` binds an authorized, closed
+Native declaration. Use a Rust function with zero through four sealed scalar
+arguments and a scalar, `Option<scalar>` or `Result<scalar, NativeFault>`
+return. For exact typed arguments and results, pass `typed::<N>()` for a
+`NativeFn`. Its `NativeCtx` protects managed arguments and results. A
+`NativeRef` is call-local, not an owning handle or a Rust reference into the
+heap. See the [typed example](../../crates/kagari/examples/typed_native.rs).
+
+A closed signature can mention `Option<String>` or `Vec<i32>` without giving
+Rust a layout for the Script value or converting a collection to a Rust `Vec`.
+Neither an exact call nor a set of exact bindings can authorize an open
+function, enclosing impl or storage declaration. Put generic algorithms in
+Script and use [closed helpers](../native-registration.md#closed-declarations-and-typed-calls)
+for operations with supported carriers. The [language-owned contracts](standard-declarations.md#language-owned-contracts)
+are not registration hooks.
 
 ## Direct source preparation
 
@@ -150,9 +142,9 @@ Embedders that need cooperative interruption of active scripts enable the SDK's
 `cancellation` Cargo feature. It is off by default, additive across dependencies,
 and not a per-actor switch or wall-time deadline. Admission, queued/waiting
 retirement, and terminal publication can still reject cancelled work in either
-mode. `NativeCtx::check_cancel` and `GenericCtx::check_cancel` preserve an observed
-nested failure before applying the optional execution check. Explicit use of their
-`cancel()` token is independent.
+mode. `NativeCtx::check_cancel` preserves an observed nested failure before
+applying the optional execution check. Explicit use of the `cancel()` token is
+independent.
 
 Opaque roots protect values across managed allocation/backing growth. Releasing a
 root does not itself collect. Do not rely on Native finalizers for prompt cleanup

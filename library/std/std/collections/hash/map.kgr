@@ -1,0 +1,191 @@
+use super::{HashTable, table_eq};
+
+use crate::collections::{Map, MutableMap};
+
+use alloc::string::{String, StringBuilder};
+
+use core::cmp::{Eq, PartialEq};
+
+use core::hash::Hash;
+
+use core::fmt::Debug;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
+/// A shared hash table with no traversal-order guarantee.
+pub struct HashMap<K, V> where K: Eq + Hash {
+    val table: HashTable<K, V>
+}
+
+/// A live cursor over a map. Structural edits invalidate the next read.
+pub struct HashMapIter<K, V> where K: Eq + Hash {
+    val values: HashMap<K, V>,
+    var index: u64,
+    val revision: u64
+}
+
+impl<K, V> HashMap<K, V> where K: Eq + Hash {
+    /// Constructs an empty map.
+    pub fn new() -> Self {
+        val table: HashTable<K, V> = HashTable::new();
+        HashMap<K, V> { table }
+    }
+
+    /// Returns the number of entries.
+    pub fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    /// Returns whether the map contains no entries.
+    pub fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    /// Returns the value associated with `key`, if present.
+    pub fn get(self, key: K) -> Option<V> {
+        self.table.get(key)
+    }
+
+    /// Tests membership using the key's hash and equality protocols.
+    pub fn contains_key(self, key: K) -> bool {
+        self.table.contains(key)
+    }
+
+    /// Inserts or replaces a value and returns this map. An equal stored key is retained.
+    pub fn insert(self, key: K, value: V) -> Self {
+        self.table.insert(key, value);
+        self
+    }
+
+    /// Removes an entry and returns its value, if present.
+    pub fn remove(self, key: K) -> Option<V> {
+        self.table.remove(key)
+    }
+
+    /// Removes all entries, retains the backing capacity, and returns this map.
+    pub fn clear(self) -> Self {
+        self.table.clear();
+        self
+    }
+
+    /// Starts a new live cursor without taking a snapshot.
+    pub fn iter(self) -> HashMapIter<K, V> {
+        map_iter(self)
+    }
+}
+
+fn map_iter<K, V>(values: HashMap<K, V>) -> HashMapIter<K, V> where K: Eq + Hash {
+    values.table.guard.check_read();
+    HashMapIter<K, V> { values, index: 0u64, revision: values.table.revision }
+}
+
+impl<K, V> Iterator for HashMapIter<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn next(self) -> Option<(K, V)> {
+        val table = self.values.table;
+        if self.index >= table.checked_length(self.revision) {
+            return None;
+        }
+        val row = table.row(self.index);
+        val item = Some((row.key, row.value));
+        self.index += 1u64;
+        item
+    }
+}
+
+impl<K, V> Iterable for HashMapIter<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn iter(self) -> Iterator<Item = (K, V)> {
+        self
+    }
+}
+
+impl<K, V> Iterable for HashMap<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn iter(self) -> Iterator<Item = (K, V)> {
+        map_iter(self)
+    }
+}
+
+impl<K, V> Map<K, V> for HashMap<K, V> where K: Eq + Hash {
+    fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        self.table.get(key)
+    }
+
+    fn contains_key(self, key: K) -> bool {
+        self.table.contains(key)
+    }
+}
+
+impl<K, V> MutableMap<K, V> for HashMap<K, V> where K: Eq + Hash {
+    fn insert(self, key: K, value: V) {
+        self.table.insert(key, value);
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        self.table.remove(key)
+    }
+
+    fn clear(self) {
+        self.table.clear();
+    }
+}
+
+impl<K, V> FromIterator<(K, V)> for HashMap<K, V> where K: Eq + Hash {
+    fn from_iter<M: Iterable<Item = (K, V)>>(source: M) -> Self {
+        val values: HashMap<K, V> = HashMap::new();
+        for (key, value) in source {
+            values.insert(key, value);
+        }
+        values
+    }
+}
+
+impl<K, V> PartialEq for HashMap<K, V> where K: Eq + Hash, V: PartialEq {
+    fn eq(self, other: Self) -> bool {
+        table_eq(self.table, other.table)
+    }
+}
+
+impl<K, V> Debug for HashMap<K, V> where K: Eq + Hash + Debug, V: Debug {
+    fn debug(self) -> String {
+        val table = self.table;
+        if table.len() == 0u64 {
+            return "HashMap()";
+        }
+        val revision = table.revision;
+        val output = StringBuilder::new();
+        var index = 0u64;
+        while index < table.checked_length(revision) {
+            val row = table.row(index);
+            // Key formatting can overwrite this entry or remove it entirely.
+            val value = row.value;
+            val key_text = row.key.debug();
+            val value_text = value.debug();
+            if index == 0u64 {
+                output.push_str("HashMap(");
+            } else {
+                output.push_str(", ");
+            }
+            output.push_str(key_text);
+            output.push_str(": ");
+            output.push_str(value_text);
+            index += 1u64;
+        }
+        output.push_str(")");
+        output.to_string()
+    }
+}

@@ -17,10 +17,10 @@ are not a general license to retain host references.
 | Representation | Owner and observable behavior |
 | --- | --- |
 | Owned DTO conversion | Script GC data and Rust DTO data are independent converted values; editing one is not an implicit write through to the other. |
-| `Opaque<T>` | Runtime storage owns a registered Rust payload. Owning handles retain its identity; cloning a handle does not clone the payload. |
+| `NativeRoot<T>` | Runtime storage owns a registered Rust payload. Owning handles retain its identity; cloning a handle does not clone the payload. |
 | Direct Host handle | Rust keeps external storage. A declared field or method checks the live root and access capability on each operation. |
 
-`Opaque<T>` is not a pointer into external Host storage. Neither representation
+`NativeRoot<T>` is not a pointer into external Host storage. Neither representation
 makes arbitrary Rust fields or methods callable: use the explicit
 <a href={page('host/native')}>declaration/binding/installation</a> sequence.
 
@@ -35,27 +35,23 @@ cargo run -p kagari --example scoped_host
 Read <a href={source('crates/kagari/examples/scoped_host.rs')}>the complete source</a>.
 Script receives a nominal `Player` backed by runtime-owned Opaque storage. Its
 `heal(10)` method takes a short mutable Rust loan and raises hp from 60 to 70.
-The host reads 70 and uses `Opaque::edit` to add one. A subsequent script call to
-`inspect` through a cloned handle sees 71: cloning the handle did not clone `Player`.
+`actor.root_native` creates a `NativeRoot<Player>`. The host checks the
+same player's hp with `actor.read_native`, then adds one with `actor.edit_native`.
+Passing `&player` to `inspect` again observes 71. The calls share an object,
+not a copied DTO.
 
-Shared and mutable receiver loans are checked independently. A mutable loan needs
-an installed editing capability; the example uses fixed data. Conflicting loans
-fail instead of violating Rust aliasing. Release loans before reentry; an error
-cleans up access but does not undo completed writes. See the
-<a href={source('docs/spec/host-interop.md#registered-payload-loans')}>payload loan contract</a>.
+The `NativeLoanFn` implementations use `MutableReceiver<Player>` for `heal`
+and `SharedReceiver<Player>` for `inspect`. Conflicting loans fail. End the
+loan before allocation or reentry; cleanup does not undo completed writes.
+See the <a href={source('docs/architecture/runtime.md#exact-native-payload-loans')}>payload loan contract</a>.
 
 ## Scope a call with a Host adapter
 
-A rooted value holding a direct Host handle can be imported with `scope.import` inside
-`Runtime::with_host_scope`, then passed to `Runtime::execute_scoped` with an explicit
-`ExecutionContext`. These APIs protect call-local values; they do not convert
-arbitrary Rust references into script arguments. This entry uses the interpreter
-with `JitPolicy::Disabled` and rejects other policies before callback effects.
-
-The returned view is protected until scope exit. Decode owned data or explicitly
-retain an eligible result inside the scope if it must survive. Scope exit
-releases temporary protection even after a trap or cancellation; independently
-retained roots are a separate lifetime. See the
+For external state, bind a scoped function with `bind_scoped` and lend the
+Rust payload through `Runtime::scope_host` under the installed Host schema.
+The checked capability ends on return, trap, cancellation or unwind. Keeping
+a script alias cannot extend the loan. Use a registered durable Host root
+when the application needs access beyond a synchronous scope. See the
 <a href={source('docs/spec/embedding-api.md#scoped-external-host-entry')}>scoped embedding contract</a>.
 
 A readonly handle permits reads, not writes or unique borrows through that handle.
@@ -66,29 +62,20 @@ write back into the Host field. See
 
 ## Retain script values across collection and reentry
 
-An ordinary execution report holds an owning `RootedValue`. Inspect it with
-`report.return_value.value(runtime.runtime().gc())`, which validates the heap and
-root generation. Moving or cloning the root preserves retention; a raw `Value`
-copy does not. The last owning root's drop permits collection, not necessarily
-immediate destruction. Typed objects, opaque handles, collections, interfaces and
-`PinnedFunction` handles retain their required script dependencies automatically.
+An `EntryValue` from `actor.run_entry` keeps its managed result rooted on the
+originating actor. A typed call can instead return a typed root. Keep that
+root while using the object; a copied identifier is not a replacement. Dropping
+the last root permits collection, not necessarily immediate destruction.
 
-This matters during synchronous host reentry: the suspended outer call can invoke
-script again, and nested work can collect. Keep scratch script values rooted for
-that whole interval, not merely until the first native callback starts. Advanced
-raw callback adapters use `HostCallContext::retain_temporaries`; reentry returns a
-rooted result. Do not keep a Rust payload or metadata borrow live while reentering.
-Conflicting reentry must fail before execution. The
-<a href={source('docs/spec/embedding-api.md')}>embedding contract</a> describes that
-rooted reentry boundary and its cleanup rules.
+During `HostCtx::reenter`, the suspended caller's values remain protected.
+Release Rust loans first. Cleanup removes the nested call's temporaries on
+success or failure; a callback-local view cannot escape by being returned to
+the host. See the <a href={source('docs/spec/host-interop.md#function-registration')}>reentry contract</a>.
 
 ## Move a runtime, do not share its heap
 
-`Runtime` is **Send, not Sync**. Move a quiescent runtime between workers
-only after synchronous scopes and loans finish; this does not enable concurrent
-heap execution. Scope-bound values cannot transfer between threads. `PreparedProgram`
-is neither Send nor Sync: load/install before moving the runtime, or prepare on
-the receiving worker. Shared native registrations require Send + Sync, so deliberate
-shared callback captures still need host synchronization. See the
+Each actor has one mutable owner. A shared program lets other actors use the
+same code, not the same heap, roots or external Host capabilities. Finish all
+synchronous scopes and loans before transferring control. See the
 <a href={source('docs/spec/embedding-api.md#threading-and-isolates')}>threading contract</a>.
 Next, distinguish these object lifetimes from <a href={page('host/reload')}>code generations across reload</a>.

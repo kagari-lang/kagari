@@ -553,10 +553,11 @@ to externally owned state. An unmodified `struct` declares a Script-managed type
 
 The parser accepts a generic parameter clause, `:` bounds and a `where` clause,
 each optional, on either form. End the declaration with `;` or a braced field list.
-Managed native types can have type parameters. Declaration analysis rejects
-Host type parameters: `host struct Player<T>;` parses but is rejected even when
-unused. A Host declaration with bounds can pass declaration analysis and still
-fail [provider projection](standard-declarations.md#source-visible-declarations-and-executable-evidence).
+Parsing a generic header does not authorize a provider. Declaration analysis
+rejects type parameters on ordinary Native and Host types, even if unused.
+Only [canonical language contracts](standard-declarations.md#language-owned-contracts)
+can have the reserved generic Native shapes. A Host declaration with bounds
+can pass declaration analysis and still fail [provider projection](standard-declarations.md#source-visible-declarations-and-executable-evidence).
 
 ```text
 pub native struct Counter {
@@ -578,9 +579,12 @@ impl Counter {
 }
 ```
 
-Native functions and methods end in a semicolon, not a Script body. An ordinary
-trait method without a body remains Required; an ordinary function or default
-with a body remains Script.
+Native functions and methods end in a semicolon, not a Script body. Ordinary
+[provider declarations](standard-declarations.md#closed-provider-declarations)
+must be closed, including the enclosing impl. For example, a Native method in
+`impl Box<i32>` can be closed; one in `impl<T> Box<T>` is not, even if it is
+static and its signature never mentions `T`. Script functions and impls may
+still introduce type parameters.
 
 Both `native struct` and `host struct` fields reuse ordinary field syntax,
 including visibility, `val`/`var`, attributes and type references. Struct
@@ -591,9 +595,10 @@ ordinary source use the same type checks. A checked declaration alone installs
 no callback, storage or field adapter; [executable admission](standard-declarations.md#source-visible-declarations-and-executable-evidence)
 requires the Host schema from registration.
 
-In a trait, `fn f(self);` is required, `fn f(self) { ... }` supplies a Script
-default, and `native fn f(self);` declares a Native default. An impl may
-inherit either default or provide a signature-compatible member. There is no
+In a trait, `fn f(self);` is required and `fn f(self) { ... }` supplies a Script
+default. A Native trait default parses but fails declaration checking because
+even a static trait member inherits open `Self`. An impl may inherit the Script
+default or supply a compatible Script or closed Native member. There is no
 `final` modifier. Host argument passing and storage access are binding contracts,
 not part of either declaration's syntax or of its uses. See [default methods](traits.md#default-methods).
 
@@ -757,8 +762,9 @@ constraints stabilize; later arguments can supply context to earlier constructor
 and closures. A shape-unique declared implementation constrains both its receiver
 and trait arguments; its instantiated bounds propagate constraints to dependent
 implementations. An expected concrete generic return type can constrain a callback
-result, including an application or library native function. Applicability and all bounds remain checked
-after inference; ambiguous candidates cannot supply guessed types.
+result. Calls to a closed Native function use its declared types as context;
+inference does not specialize the provider. Applicability and all bounds remain
+checked after inference; ambiguous candidates cannot supply guessed types.
 This does not change source-order, exactly-once runtime evaluation. Caller-owned generic binders are valid context,
 including after trait `Self` substitution; unresolved callee binders are not.
 Binder ownership, rather than parameter spelling, controls this distinction.
@@ -1666,7 +1672,7 @@ node, including trivia and line endings; later declarations have no semantic
 facts. Previously parsed declarations remain available to tools. Cancellation
 still returns cancellation rather than a successful partial parse.
 
-`AnalysisDatabase::set_parse_limits` and `KagariEngine::set_parse_limits` apply
+`AnalysisDatabase::set_parse_limits` and `SourceSession::set_parse_limits` apply
 this policy to subsequent queries and compilation, even when source revisions
 are unchanged. Existing snapshots remain immutable. Any limit error prevents code
 generation.
@@ -1778,8 +1784,9 @@ serialization format. Parser depth, diagnostics and cancellation limits apply.
 
 Repeat arrays `[value; count]` evaluate the value once and require its type to
 contain no shared mutable objects, including recursively inside Tuple or enum
-members. Use `Vec::from_fn(count, |index| expression)` for per-element
-object initialization. See [the value contract](value-semantics.md#repeat-arrays-and-bulk-replacement).
+members. To construct distinct objects, evaluate a constructor for each element,
+for example `[Cell { value: 1 }, Cell { value: 1 }]`. See
+[the value contract](value-semantics.md#repeat-arrays-and-bulk-replacement).
 
 ## Async syntax
 

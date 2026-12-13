@@ -141,11 +141,10 @@ impl<'a> AuthoredNative<'a> {
 
 /// Projects the checked signature of a local authored Native implementation.
 ///
-/// `declaration` must name the actual function, trait default, or explicit impl
-/// method in `file`, not an inherited placement. The returned `FnDecl` includes
-/// enclosing binders and bounds for standalone callable verification. A nested
-/// trait method instead takes that scope from the owner. The signature carries
-/// neither the declaration ID nor executable evidence.
+/// `declaration` must name the actual function or explicit impl method in `file`.
+/// Ordinary providers must be closed; a trait default always inherits open `Self`.
+/// The returned `FnDecl` includes enclosing bounds and any language-owned binders
+/// for standalone verification, but no declaration ID or executable evidence.
 ///
 /// Returns an error for a foreign, non-Native or incomplete declaration, or on cancellation.
 pub fn checked_native_signature(

@@ -13,9 +13,9 @@ use kagari_base::{
 };
 use kagari_exec::declarations::{
     NativeDeclaration, TypeDeclaration, callable::CallableImplementation,
-    executable::ExecutableModule, host::HostFieldRef, verify::validate_native_declarations,
+    executable::ExecutableModule, host::HostFieldRef, native::is_foundation_provider,
+    verify::validate_native_declarations,
 };
-use kagari_exec::native_import::foundation::FoundationNative;
 use thiserror::Error;
 
 #[cfg(test)]
@@ -31,10 +31,9 @@ use crate::{
         binding::{
             IntoOperation, NativeBindings, NativeLinkFault, NativeLoanFn, ReferenceType,
             host::HostFn,
-            storage::{GenericLane, NativeStorageFault, valid_storage},
+            storage::{NativeStorageFault, valid_storage},
         },
         bundled::CompactProviders,
-        payload::NativeData,
     },
     vm::dto::{derive::DtoDefinition, named::DtoSchema},
 };
@@ -182,7 +181,7 @@ impl<'a> HostPackage<'a> {
                 poll(cancel)?;
                 let id = &declaration.declaration;
                 if !matches!(&declaration.function.implementation, CallableImplementation::Native(binding) if binding == id)
-                    || FoundationNative::for_id(id).is_some()
+                    || is_foundation_provider(id)
                 {
                     return Err(InstallError::NativeContracts(module.identity.clone()));
                 }
@@ -275,26 +274,9 @@ impl<'a> HostPackage<'a> {
             .map_err(|source| storage_error(id, source))
     }
 
-    /// Bind an authorized open-generic Native storage declaration. The one
-    /// registered lane schema determines the layout of every concrete application.
-    pub fn bind_generic_storage<T: NativeData>(
-        &mut self,
-        id: &DefinitionId,
-        lanes: &'static [GenericLane],
-    ) -> Result<(), InstallError> {
-        let declaration = self.storage.get(id).ok_or_else(|| undeclared(id))?;
-        self.native
-            .bind_generic_storage::<T>(declaration, lanes)
-            .map_err(|source| storage_error(id, source))
-    }
-
-    /// Bind an ordinary operation to a declaration in this package.
-    ///
-    /// Accepts an inferred scalar function, `typed::<N>()` for a `NativeFn`,
-    /// or a `GenericAdapter` with explicit parameter and result relationships.
-    /// Open schemas must match the declared binders. Each concrete application
-    /// is independently checked at link time. Host policies and receiver loans
-    /// require their own registration methods.
+    /// Bind a closed declaration to an inferred scalar function or `typed::<N>()`
+    /// for a `NativeFn`. Host policies and receiver loans require their own
+    /// registration methods.
     #[allow(
         private_bounds,
         reason = "only checked Native operations can be registered"

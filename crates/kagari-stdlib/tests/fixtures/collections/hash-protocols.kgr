@@ -49,12 +49,22 @@ fn map_protocols() -> bool {
         return false;
     }
     val rendered = "{map:?}";
-    if DEBUG_SUM != 43 || rendered != "HashMap(1: label:21, 2: label:22)" {
+    val rendered_ok = rendered == "HashMap(1: label:21, 2: label:22)" ||
+        rendered == "HashMap(2: label:22, 1: label:21)";
+    if DEBUG_SUM != 43 || !rendered_ok {
         return false;
     }
     write.insert(2, first);
-    if read.get(2) != Some(first) || map == copy || write.remove(2) != Some(first) ||
-        read.contains_key(2) {
+    val Some(current) = read.get(2) else {
+        return false;
+    };
+    if current !== first || map == copy {
+        return false;
+    }
+    val Some(removed) = write.remove(2) else {
+        return false;
+    };
+    if removed !== first || read.contains_key(2) {
         return false;
     }
     write.clear();
@@ -80,7 +90,15 @@ fn set_protocols() -> bool {
     val copy = HashSet<i32>::from_iter([22, 13, 7, 13]);
     val different = HashSet<i32>::from_iter([13, 22, 8]);
     val empty: HashSet<i32> = HashSet::from([]);
-    if total != 42 || set != copy || set == different || "{set:?}" != "HashSet(7, 13, 22)" ||
+    val Some(body) = "{set:?}".strip_prefix("HashSet(") else {
+        return false;
+    };
+    val Some(members) = body.strip_suffix(")") else {
+        return false;
+    };
+    val rendered: Vec<String> = members.split(", ").collect();
+    rendered.sort();
+    if total != 42 || set != copy || set == different || rendered != Vec::from(["13", "22", "7"]) ||
         "{empty:?}" != "HashSet()" {
         return false;
     }

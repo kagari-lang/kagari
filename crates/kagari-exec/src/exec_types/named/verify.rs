@@ -1,6 +1,8 @@
 //! Bounded source-independent validation of authored declaration contracts.
 
-use crate::declarations::verify::function_valid;
+use crate::declarations::{
+    callable::CallableImplementation, native::method_context_valid, verify::function_valid,
+};
 use crate::exec_types::identity::last_segment;
 use crate::{
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
@@ -198,6 +200,25 @@ pub fn validate(
     let mut locals = HashMap::new();
     for record in records {
         let parent = (record.declaration).parent();
+        if let NamedContract::Function(method) = &record.contract
+            && matches!(method.implementation, CallableImplementation::Native(_))
+            && let Some(owner) = parent.filter(|id| id.kind() == Some(DefinitionKind::Impl))
+        {
+            let Some(NamedContract::Implementation(header)) =
+                declarations.get(owner).map(|r| &r.contract)
+            else {
+                return Err(invalid);
+            };
+            if !method_context_valid(
+                method,
+                &header.receiver,
+                header.trait_type.as_ref(),
+                &header.generic_params,
+                !header.bounds.is_empty(),
+            ) {
+                return Err(invalid);
+            }
+        }
         let local = matches!(&record.contract, NamedContract::Function(_))
             && parent.is_some_and(|id| {
                 last_segment(id).is_some_and(|part| {

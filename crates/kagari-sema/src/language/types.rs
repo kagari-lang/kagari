@@ -1,14 +1,14 @@
 //! Frontend interpretation of language constructors and nominal Native interfaces.
 
 use crate::{
-    DiagnosticBuffer, analysis::error::AnalysisError, declarations::Declarations,
+    DiagnosticBuffer, analysis::error::AnalysisError, declarations::Declarations, language::native,
     resolver::resolved::ResolvedName,
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
 };
-use kagari_hir::hir::item::Module;
+use kagari_hir::hir::item::{Item, Module};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     declaration::DeclarationError,
@@ -48,6 +48,24 @@ pub(crate) fn validate_constructors(
             NativeTypeConstructor::from_definition(owner)
         };
         let Some(constructor) = constructor else {
+            if !item.is_host {
+                let arity = native::storage_arity(owner);
+                if item.generic_params.len() != arity.unwrap_or(0)
+                    || (arity.is_some()
+                        && (!item.fields.is_empty()
+                            || !item.bounds.is_empty()
+                            || !item.trait_bounds.is_empty()
+                            || item.generic_params.iter().any(|id| {
+                                !module.headers.generic_parameter(*id).bounds.is_empty()
+                            })))
+                {
+                    let span = item.generic_params.first().map_or_else(
+                        || module.item_site(Item::NativeType(item.id)).name_or_full(),
+                        |id| module.generic_parameter_site(*id).full,
+                    );
+                    diagnostics.push(native::invalid(&item.name).with_span(span));
+                }
+            }
             continue;
         };
         if item.is_host

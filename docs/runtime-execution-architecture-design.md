@@ -12,7 +12,7 @@ benchmarks and implementation checkpoints are recorded in Git and the
 Recorded measurements in
 [performance-baseline.md](performance-baseline.md#bo08-kagarilua-cost-attribution-windows-2026-10-27)
 (Windows 10, i7-10700F, `--interpreter-only` against vendored PUC Lua 5.4.9)
-show that pure Kagari interpretation currently takes **1.47x–100.84x** Lua time
+show that the pre-Compact interpreter took **1.47x–100.84x** Lua time
 across matched workloads:
 
 - Pure scalar loops: `branches` **1.47x**, `arithmetic` **1.76x**
@@ -47,17 +47,17 @@ model**:
    - The 3,000-line scalar dispatch loop checks a separate `initialized: [bool]`
      array per operand and polls cancellation/GC/observer state on **every
      instruction** rather than at loop back-edges and call entries.
-   - Field access ([fields/access.rs](../crates/kagari-runtime/src/frame/fields/access.rs))
+   - Field access ([fields/access.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-runtime/src/frame/fields/access.rs))
      repeats layout lookup, `Slots` lookup, `ObjectKind` check,
      `candidate_access`, GC `downcast::<StructObject>`, and
      `object.layout().matches(layout)` + `field.mutable` checks on every access.
-   - Even the specialized leaf-call fast path ([cursor/calls.rs](../crates/kagari-runtime/src/frame/cursor/calls.rs))
+   - Even the specialized leaf-call fast path ([cursor/calls.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-runtime/src/frame/cursor/calls.rs))
      bails out whenever a callee has `managed_count != 0` and still performs
      per-call `ModuleStore` checks, `Arc` cloning, and `FrameSlots::allocate`.
 3. **One heavy universal Native protocol serves 2 ns primitives and full
    reentrant Host callbacks alike.**
    Calling `[T]::index`, `[T]::len`, or `i8::checked_add` goes through
-   [frame/native.rs](../crates/kagari-runtime/src/frame/native.rs): candidate
+   [frame/native.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-runtime/src/frame/native.rs): candidate
    argument validation, `NativeActivation::enter` (`Arc` clone), opening and
    closing a GC scope to re-validate arguments against `callee.slot_layout`,
    `gc_safepoint`, building `NativeCall` + `ArgumentValues`, re-opening GC

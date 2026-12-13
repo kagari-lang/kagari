@@ -52,7 +52,7 @@ pub const LIBRARY: LibrarySource = LibrarySource {
         PackageSource {
             id: ALLOC_PACKAGE_ID,
             alias: Some("alloc"),
-            ordinary_modules: &[module!("alloc", "string")],
+            ordinary_modules: &[module!("alloc", "string"), module!("alloc", "buffer")],
             offered_prelude: None,
         },
     ],

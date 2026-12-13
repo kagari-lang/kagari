@@ -22,8 +22,7 @@ use kagari_exec::{
         host::requires_host_policy,
     },
     exec_types::{
-        InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, materialization,
-        named::FunctionOrigin,
+        InterfaceTable, ModuleContract, PublicItem, inherent::InherentTable, named::FunctionOrigin,
     },
 };
 use kagari_hir::hir::item::{
@@ -283,6 +282,11 @@ fn implementation_methods_abi(
         })
         .collect::<Vec<_>>();
     for (target, implementation, method) in defaults {
+        assert_eq!(
+            method.default,
+            Some(MethodDefault::Script),
+            "admitted default"
+        );
         let contract = catalog
             .trait_(&method.owner)
             .expect("default trait contract");
@@ -338,14 +342,9 @@ fn implementation_methods_abi(
             })
             .collect();
         result.push(FnDecl {
-            host_policy: module
-                .admitted_native_declaration(&method.id)
-                .and_then(|native| native.function.host_policy.clone()),
+            host_policy: None,
             method_policy: MethodPolicy::default(),
-            implementation: match method.default.expect("selected default method") {
-                MethodDefault::Script => CallableImplementation::Script,
-                MethodDefault::Native => CallableImplementation::Native(method.id.clone()),
-            },
+            implementation: CallableImplementation::Script,
             signature: FnSignatureCore {
                 name: method.name.clone(),
                 generic_params: method_params
@@ -385,7 +384,7 @@ fn function_abi(
         return Some(native.function.clone());
     }
     if let Some(method) = catalog.trait_method(declaration) {
-        return Some(traits::declared_method(module, catalog, method));
+        return Some(traits::declared_method(catalog, method));
     }
     Some(FnDecl {
         host_policy: None,
@@ -413,11 +412,11 @@ fn function_abi(
     })
 }
 
-/// Keep independently admitted templates and the bundled Core's intrinsic declarations.
-fn declared_native_functions<'a>(
-    module: &'a CheckedModule<'_>,
-    catalog: &'a CatalogView<'_>,
-) -> impl Iterator<Item = NativeDeclaration> + 'a {
+/// Only authored declarations and bundled intrinsics can provide Native calls.
+pub(super) fn native_declarations(
+    module: &CheckedModule<'_>,
+    catalog: &CatalogView<'_>,
+) -> Vec<NativeDeclaration> {
     module
         .headers()
         .functions
@@ -441,43 +440,7 @@ fn declared_native_functions<'a>(
                 callable_requirements: Vec::new(),
             })
         })
-}
-
-/// Retain ordinary applied Native declarations beside inherited Script materializations.
-pub(super) fn native_declarations(
-    module: &CheckedModule<'_>,
-    catalog: &CatalogView<'_>,
-) -> Vec<NativeDeclaration> {
-    let mut result = declared_native_functions(module, catalog).collect::<Vec<_>>();
-    for header in &module.headers().impls {
-        let implementation = module.implementation(header.id).expect("checked impl");
-        let Some(_) = implementation.interface else {
-            continue;
-        };
-        let table = implementation_table(module, catalog, header);
-        for origin in &table.method_origins {
-            let method = catalog
-                .trait_method(&origin.authored)
-                .expect("checked method");
-            let Some(MethodDefault::Native) = &method.default else {
-                continue;
-            };
-            let source = module
-                .admitted_native_declaration(&method.id)
-                .cloned()
-                .unwrap_or_else(|| NativeDeclaration {
-                    declaration: method.id.clone(),
-                    function: traits::declared_method(module, catalog, method),
-                    concrete_result: None,
-                    callable_requirements: Vec::new(),
-                });
-            result.push(
-                materialization::native(&source, &table, origin, &Default::default())
-                    .expect("checked Native materialization"),
-            );
-        }
-    }
-    result
+        .collect()
 }
 
 fn implementation_origins(

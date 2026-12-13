@@ -1,7 +1,7 @@
 use core::cell::Cell;
 use std::{mem, sync::Arc};
 
-use super::{CallFrame, ExecutionError, Fault, Limits};
+use super::{CallFrame, ExecutionError, Fault, Limits, native::guard::GuardScope};
 use crate::{code::CodeLease, heap::GcSlot};
 
 #[derive(Default)]
@@ -16,6 +16,10 @@ pub(super) struct Scratch {
     /// pooling. It carries its byte limit and is compared with the storage
     /// again on every use, so another execution's limit decides each time.
     pub(super) admission: Admission,
+    pub(super) guards: Vec<GuardScope>,
+    /// A selected Native callback has no Script frame of its own. It must
+    /// not acquire or release guards in the suspended caller's name.
+    pub(super) reentry_floor: usize,
     pub(super) reentry_depth: u8,
     pub(super) reentry_failure: Option<Arc<ExecutionError>>,
     #[cfg(test)]
@@ -46,6 +50,7 @@ impl Scratch {
             self.scalars.capacity(),
             self.frames.capacity(),
             self.images.capacity(),
+            self.guards.capacity(),
         )
         .is_ok_and(|bytes| bytes <= REUSE_BYTES)
     }
@@ -66,6 +71,7 @@ impl Scratch {
             self.scalars.capacity().max(scalars),
             self.frames.capacity().max(frames),
             self.images.capacity().max(images),
+            self.guards.capacity(),
         )
         .is_ok_and(|committed| committed <= bytes)
     }
@@ -202,8 +208,13 @@ impl Scratch {
             && frames <= capacities[2]
             && images <= capacities[3]
         {
-            let committed =
-                stack_bytes(capacities[0], capacities[1], capacities[2], capacities[3])?;
+            let committed = stack_bytes(
+                capacities[0],
+                capacities[1],
+                capacities[2],
+                capacities[3],
+                self.guards.capacity(),
+            )?;
             if committed > limits.bytes {
                 return Err(Fault::StackOverflow);
             }
@@ -229,6 +240,7 @@ impl Scratch {
             scalars.max(self.scalars.capacity()),
             frames.max(self.frames.capacity()),
             images.max(self.images.capacity()),
+            self.guards.capacity(),
         )?;
         let mut headroom = bytes.checked_sub(required).ok_or(Fault::StackOverflow)?;
         grow(&mut self.refs, refs, &mut headroom)?;
@@ -241,11 +253,37 @@ impl Scratch {
         grow(&mut self.images, images, &mut headroom)
     }
 
+    pub(super) fn reserve_guard(&mut self, bytes: usize) -> Result<(), Fault> {
+        if self.guards.len() < self.guards.capacity() {
+            return Ok(());
+        }
+        let needed = self
+            .guards
+            .len()
+            .checked_add(1)
+            .ok_or(Fault::StackOverflow)?;
+        let required = stack_bytes(
+            self.refs.capacity(),
+            self.scalars.capacity(),
+            self.frames.capacity(),
+            self.images.capacity(),
+            needed,
+        )?;
+        let mut headroom = bytes.checked_sub(required).ok_or(Fault::StackOverflow)?;
+        grow(&mut self.guards, needed, &mut headroom)?;
+        // This is the only growth site. Refresh here instead of testing
+        // cleanup capacity in every ordinary frame admission.
+        self.record_admission(bytes);
+        Ok(())
+    }
+
     pub(super) fn clear(&mut self) {
+        debug_assert!(self.guards.is_empty());
         self.refs.clear();
         self.scalars.clear();
         self.frames.clear();
         self.images.clear();
+        self.reentry_floor = 0;
         self.reentry_depth = 0;
         self.reentry_failure = None;
         #[cfg(test)]
@@ -255,14 +293,22 @@ impl Scratch {
     }
 }
 
-fn stack_bytes(refs: usize, scalars: usize, frames: usize, images: usize) -> Result<usize, Fault> {
+fn stack_bytes(
+    refs: usize,
+    scalars: usize,
+    frames: usize,
+    images: usize,
+    guards: usize,
+) -> Result<usize, Fault> {
     let refs = footprint(refs, size_of::<GcSlot>())?;
     let scalars = footprint(scalars, size_of::<u64>())?;
     let frames = footprint(frames, size_of::<CallFrame>())?;
     let images = footprint(images, size_of::<Arc<CodeLease>>())?;
+    let guards = footprint(guards, size_of::<GuardScope>())?;
     refs.checked_add(scalars)
         .and_then(|bytes| bytes.checked_add(frames))
         .and_then(|bytes| bytes.checked_add(images))
+        .and_then(|bytes| bytes.checked_add(guards))
         .ok_or(Fault::StackOverflow)
 }
 
@@ -409,6 +455,7 @@ mod tests {
             scratch.scalars.capacity(),
             scratch.frames.capacity(),
             scratch.images.capacity(),
+            scratch.guards.capacity(),
         )
         .unwrap();
         let limits = Limits {
@@ -453,6 +500,7 @@ mod tests {
                 scratch.scalars.capacity(),
                 scratch.frames.capacity(),
                 scratch.images.capacity(),
+                scratch.guards.capacity(),
             )
             .unwrap()
         }
@@ -533,7 +581,7 @@ mod tests {
         let banks = [3, 7];
         let limits = Limits {
             frames: 3,
-            bytes: stack_bytes(3, 7, 3, 2).unwrap(),
+            bytes: stack_bytes(3, 7, 3, 2, 0).unwrap(),
             ..Limits::default()
         };
         let mut loan = Loan::take_chain(limits.bytes, banks, 3, 2);

@@ -281,10 +281,6 @@ fn compile(source: &str, cancel: &CancellationToken) -> CompactProgram {
 }
 
 fn bindings(with_score: bool) -> Bindings {
-    bindings_with_halt::<Halt>(with_score)
-}
-
-fn bindings_with_halt<H: NativeFn>(with_score: bool) -> Bindings {
     let file = SourceFile::new(URI, "");
     let provider = provider(file.module_identity());
     let mut bindings = NativeBindings::default();
@@ -302,7 +298,9 @@ fn bindings_with_halt<H: NativeFn>(with_score: bool) -> Bindings {
             "alternate" => bindings
                 .bind_operation(declaration, typed::<Score<1000>>())
                 .unwrap(),
-            "halt" | "stop" => bindings.bind_operation(declaration, typed::<H>()).unwrap(),
+            "halt" | "stop" => bindings
+                .bind_operation(declaration, typed::<Halt>())
+                .unwrap(),
             "score" if with_score => bindings
                 .bind_operation(declaration, typed::<Score<0>>())
                 .unwrap(),
@@ -379,20 +377,21 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
             .targets
             .contains(&CompactTarget::Native(halt))
     );
-    let declarations = [stop, halt].map(|index| {
+    let mut rejected = NativeBindings::default();
+    for index in [stop, halt] {
         let import = &module.native_imports[usize::from(index)];
         assert!(import.signature.result.is_never());
-        &import.instance.declaration
-    });
-    assert!(matches!(
-        StagedProgram::link_with_bindings(
-            VerifiedCompactProgram::new(draft.clone(), &cancel).unwrap(),
-            bindings_with_halt::<UnitHalt>(true),
-            &cancel,
-        ),
-        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch })
-            if declarations.contains(&&declaration)
-    ));
+        let declaration = module
+            .contract
+            .native_declarations
+            .iter()
+            .find(|decl| decl.declaration == import.instance.declaration)
+            .unwrap();
+        assert_eq!(
+            rejected.bind_operation(declaration.clone(), typed::<UnitHalt>()),
+            Err(NativeLinkFault::Mismatch),
+        );
+    }
 
     let mut forged = draft.clone();
     forged.modules[draft.root.index()].native_imports[usize::from(stop)]

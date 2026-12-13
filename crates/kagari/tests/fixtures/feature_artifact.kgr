@@ -2,18 +2,14 @@ use alloc::string::String;
 
 use core::ops::Try;
 
-use external::try_carrier::Carrier;
-
-struct FeaturePayload {
-    val values: [i32]
-}
+use external::try_carrier::{Carrier, FeaturePayload};
 
 fn main() -> i32 {
     native_propagation_values()
 }
 
-fn carry<T>(value: Carrier<T>) -> Carrier<T> {
-    <Carrier<T> as Try>::from_output(value?)
+fn carry<T: Try>(value: T) -> T {
+    <T as Try>::from_output(value?)
 }
 
 fn stop_carrier(value: Carrier<i32>) -> Carrier<String> {
@@ -24,11 +20,9 @@ fn stop_carrier(value: Carrier<i32>) -> Carrier<String> {
 pub fn native_propagation_values() -> i32 {
     val value = FeaturePayload { values: [42] };
     val passed = carry(Carrier::Data(value));
-    match stop_carrier(Carrier::Stop) {
-        Carrier::Stop => match passed {
-            Carrier::Data(item) => item.values[0u64],
-            Carrier::Stop => 0
-        },
-        Carrier::Data(_) => 0
+    val stopped: Carrier<FeaturePayload> = Carrier::Stop;
+    match (carry(stopped), stop_carrier(Carrier::Stop), passed) {
+        (Carrier::Stop, Carrier::Stop, Carrier::Data(item)) => item.values[0u64],
+        _ => 0
     }
 }

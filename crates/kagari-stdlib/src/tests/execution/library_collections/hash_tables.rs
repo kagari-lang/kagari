@@ -2,7 +2,7 @@ use super::{linked_compact, verified_compact};
 use crate::{authored_standard, portable, tests::execution::common::compile_compact};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, ExecutionError, Limits, Runtime},
+    compact::{DtoRoot, ExecutionError, Limits, Runtime, TypedFunc},
     error::RuntimeErrorKind,
 };
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
@@ -34,6 +34,24 @@ const ENTRY_NAME: &str = "map-entry-cursor.kgr";
 const ENTRY_SOURCE: &str =
     include_str!("../../../../tests/fixtures/collections/map-entry-cursor.kgr");
 
+type Entry = Option<(i32, String)>;
+
+fn assert_entries(
+    actor: &mut Runtime,
+    read: TypedFunc<(), DtoRoot<Entry>>,
+    cancel: &CancellationToken,
+) {
+    let mut next = || {
+        let item = actor.call(read, (), cancel).unwrap();
+        actor.decode_dto(&item, Default::default(), cancel).unwrap()
+    };
+    let mut entries = [next().unwrap(), next().unwrap()];
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    assert_eq!(entries, [(-7, "current".into()), (19, "second".into())]);
+    assert_eq!(next(), None);
+    assert_eq!(next(), None);
+}
+
 #[test]
 fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode() {
     let cancel = CancellationToken::default();
@@ -47,28 +65,13 @@ fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode
     ] {
         let program = engine.link(product, &cancel).unwrap();
         let start = program.bind::<(), ()>("start").unwrap();
-        let read = program
-            .bind::<(), DtoRoot<Option<(i32, String)>>>("read")
-            .unwrap();
+        let read = program.bind::<(), DtoRoot<Entry>>("read").unwrap();
         let ref_key = program
             .bind::<(), DtoRoot<Option<(String, u8)>>>("ref_key")
             .unwrap();
         let mut actor = program.runtime(Default::default());
         actor.call(start, (), &cancel).unwrap();
-        for expected in [
-            Some((-7, "current".into())),
-            Some((19, "second".into())),
-            None,
-            None,
-        ] {
-            let item = actor.call(read, (), &cancel).unwrap();
-            assert_eq!(
-                actor
-                    .decode_dto(&item, Default::default(), &cancel)
-                    .unwrap(),
-                expected
-            );
-        }
+        assert_entries(&mut actor, read, &cancel);
         let item = actor.call(ref_key, (), &cancel).unwrap();
         assert_eq!(
             actor
@@ -84,9 +87,7 @@ fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
     let cancel = CancellationToken::default();
     let program = linked_compact(ENTRY_NAME, ENTRY_SOURCE, &cancel);
     let start = program.bind::<(), ()>("start").unwrap();
-    let read = program
-        .bind::<(), DtoRoot<Option<(i32, String)>>>("read")
-        .unwrap();
+    let read = program.bind::<(), DtoRoot<Entry>>("read").unwrap();
     let plain_pair = program
         .bind::<(), DtoRoot<(i32, String)>>("plain_pair")
         .unwrap();
@@ -139,19 +140,7 @@ fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.to_string(), "actor managed heap limit exceeded");
     drop(keep);
-    for expected in [
-        Some((-7, "current".into())),
-        Some((19, "second".into())),
-        None,
-    ] {
-        let item = actor.call(read, (), &cancel).unwrap();
-        assert_eq!(
-            actor
-                .decode_dto(&item, Default::default(), &cancel)
-                .unwrap(),
-            expected
-        );
-    }
+    assert_entries(&mut actor, read, &cancel);
 }
 
 #[test]
@@ -189,7 +178,7 @@ fn hash_nc03_readonly_interfaces_and_key_bounds_are_checked() {
 }
 
 #[test]
-fn hash_nc03_collisions_preserve_order_without_replaying_callbacks() {
+fn hash_nc03_collisions_preserve_entries_and_original_keys_across_edits_and_growth() {
     let cancel = CancellationToken::default();
     let program = linked_compact(
         "hash-collision-order.kgr",
@@ -203,7 +192,7 @@ fn hash_nc03_collisions_preserve_order_without_replaying_callbacks() {
     assert_eq!(
         value.scalar::<i32>(),
         Some(42),
-        "1 = initial probes, 2 = remove, 3 = insert after remove, 4 = growth replay, \
+        "1 = initial entries, 2 = remove, 3 = insert after remove, 4 = hits after growth, \
          5 = miss after growth, 6 = overwrite/alias probe, 7–9 = retained entries, 10 = set no-op"
     );
 }
@@ -218,7 +207,9 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
     );
     let start = program.bind::<(), ()>("start").unwrap();
     let attempt = program.bind::<(bool,), ()>("attempt").unwrap();
-    let effects = program.bind::<(), DtoRoot<(i32, bool)>>("effects").unwrap();
+    let effects = program
+        .bind::<(), DtoRoot<(bool, bool)>>("effects")
+        .unwrap();
     let original = program.bind::<(), bool>("original_value_is_live").unwrap();
     let overwrite = program
         .bind::<(), DtoRoot<Option<i32>>>("overwrite_and_read")
@@ -228,14 +219,12 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
         let mut actor = program.runtime(Default::default());
         actor.call(start, (), &cancel).unwrap();
         let error = actor.call(attempt, (guarded_write,), &cancel).unwrap_err();
-        let expected = if guarded_write {
+        if guarded_write {
             assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure, "{error}");
             assert_eq!(
                 error.to_string(),
-                "native call failed: generic Native owner is guarded against this access"
+                "native call failed: collection access conflict"
             );
-            // Outer Hash, nested read Hash/Eq, outer Eq; no nested write Hash.
-            (2145, true)
         } else {
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
             assert_eq!(error.to_string(), "integer division by zero");
@@ -243,14 +232,13 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
                 error.location().unwrap().function().declaration.name(),
                 Some("fail_eq")
             );
-            (47, false)
-        };
+        }
         let snapshot = actor.call(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
                 .unwrap(),
-            expected
+            (true, guarded_write)
         );
         assert!(actor.call(original, (), &cancel).unwrap());
         let value = actor.call(overwrite, (), &cancel).unwrap();
@@ -263,7 +251,7 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
     }
 }
 
-fn assert_invalidated_cursor(error: ExecutionError, collection: &str, operation: &str) {
+fn assert_invalidated_cursor(error: ExecutionError, operation: &str) {
     assert_eq!(
         error.kind(),
         RuntimeErrorKind::HostCallFailure,
@@ -271,7 +259,7 @@ fn assert_invalidated_cursor(error: ExecutionError, collection: &str, operation:
     );
     assert_eq!(
         error.to_string(),
-        format!("native call failed: {collection} iterator invalidated by structural mutation"),
+        "native call failed: collection changed during iteration",
         "{operation}"
     );
 }
@@ -286,12 +274,12 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
     );
     let attempt = program.bind::<(i32,), bool>("attempt").unwrap();
     let effects = program
-        .bind::<(), DtoRoot<(i32, i32, u64, u64)>>("effects")
+        .bind::<(), DtoRoot<(bool, i32, u64, u64)>>("effects")
         .unwrap();
     for (mode, expected) in [
-        (1, (1123, 0, 1, 0)),
-        (2, (1123, 528, 0, 0)),
-        (3, (1123, 528, 0, 0)),
+        (1, (true, 0, 1, 0)),
+        (2, (true, 528, 0, 0)),
+        (3, (true, 528, 0, 0)),
     ] {
         let mut actor = program.runtime(Limits {
             max_heap_bytes: 8192,
@@ -301,9 +289,9 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
         match mode {
             // Value equality cleared the right table after the probe released it.
             1 => assert!(result.unwrap()),
-            // Left was cleared during Hash, but the saved value still compares unequal.
+            // Key equality cleared the left table, but the saved value still compares unequal.
             2 => assert!(!result.unwrap()),
-            _ => assert_invalidated_cursor(result.unwrap_err(), "HashMap", "comparison"),
+            _ => assert_invalidated_cursor(result.unwrap_err(), "comparison"),
         }
         let snapshot = actor.call(effects, (), &cancel).unwrap();
         assert_eq!(
@@ -332,22 +320,14 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
             actor.call(edit_map, (edit,), &cancel).unwrap(),
             "{operation}"
         );
-        assert_invalidated_cursor(
-            actor.call(read_map, (), &cancel).unwrap_err(),
-            "HashMap",
-            operation,
-        );
+        assert_invalidated_cursor(actor.call(read_map, (), &cancel).unwrap_err(), operation);
     }
 
     let remove_set = program.bind::<(), bool>("remove_set").unwrap();
     let read_set = program.bind::<(), ()>("read_set_cursor").unwrap();
     let mut actor = program.runtime(Default::default());
     assert!(actor.call(remove_set, (), &cancel).unwrap());
-    assert_invalidated_cursor(
-        actor.call(read_set, (), &cancel).unwrap_err(),
-        "HashSet",
-        "set remove",
-    );
+    assert_invalidated_cursor(actor.call(read_set, (), &cancel).unwrap_err(), "set remove");
 }
 
 #[test]
@@ -360,32 +340,30 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
     );
     let start = program.bind::<(), u64>("start").unwrap();
     let grow = program.bind::<(), ()>("grow").unwrap();
-    let hash_calls = program.bind::<(), i32>("hash_calls").unwrap();
     let entries_match = program.bind::<(bool,), bool>("entries_match").unwrap();
     let read_old_cursor = program.bind::<(), bool>("read_old_cursor").unwrap();
 
     // The live 48 rows fit; adding row 49 needs 128 rather than 64 buckets.
-    // The quota leaves room for subsequent reads, but not both lane sets at once.
+    // Reads must still fit while the old index survives a failed staged rebuild.
     let mut limited = program.runtime(Limits {
         max_heap_bytes: 5 * 1024,
         ..Limits::default()
     });
     assert_eq!(limited.call(start, (), &cancel).unwrap(), 48);
-    let error = limited.call(grow, (), &cancel).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.to_string(), "actor managed heap limit exceeded");
-    assert_eq!(limited.call(hash_calls, (), &cancel).unwrap(), 1);
-    assert!(limited.call(entries_match, (false,), &cancel).unwrap());
+    for _ in 0..2 {
+        let error = limited.call(grow, (), &cancel).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(error.to_string(), "actor managed heap limit exceeded");
+        assert!(limited.call(entries_match, (false,), &cancel).unwrap());
+    }
     assert!(limited.call(read_old_cursor, (), &cancel).unwrap());
 
     let mut unbounded = program.runtime(Limits::default());
     assert_eq!(unbounded.call(start, (), &cancel).unwrap(), 48);
     unbounded.call(grow, (), &cancel).unwrap();
-    assert_eq!(unbounded.call(hash_calls, (), &cancel).unwrap(), 1);
     assert!(unbounded.call(entries_match, (true,), &cancel).unwrap());
     assert_invalidated_cursor(
         unbounded.call(read_old_cursor, (), &cancel).unwrap_err(),
-        "HashMap",
         "growing insert",
     );
 }
@@ -400,6 +378,7 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     let start = shared.bind::<(), ()>("start").unwrap();
     let lookup = shared.bind::<(), DtoRoot<Option<i32>>>("lookup").unwrap();
     let effects = shared.bind::<(), DtoRoot<(i32, i32)>>("effects").unwrap();
+    let reset = shared.bind::<(), ()>("reset_effects").unwrap();
     let pressure = shared.bind::<(), i32>("heap_pressure").unwrap();
     let stored = shared
         .bind::<(), DtoRoot<Option<String>>>("stored_literal")
@@ -421,17 +400,18 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
             .unwrap()
     };
     actor.call(start, (), &cancel).unwrap();
-    assert_eq!(read_effects(&mut actor), (2, 1));
+    actor.call(reset, (), &cancel).unwrap();
     assert_eq!(read_entry(&mut actor), Some(42));
-    assert_eq!(read_effects(&mut actor), (3, 3));
+    assert_eq!(read_effects(&mut actor), (1, 1));
+    actor.call(reset, (), &cancel).unwrap();
 
     // Change the selected Hash/Eq bodies, not the key relation or a helper they call.
-    for old in ["HASH_EFFECT += 1;", "EQ_EFFECT += 1;", OLD_LITERAL] {
+    for old in ["HASH_EFFECT |= 1;", "EQ_EFFECT |= 1;", OLD_LITERAL] {
         assert_eq!(SOURCE.matches(old).count(), 1, "{old}");
     }
     let replacement = SOURCE
-        .replace("HASH_EFFECT += 1;", "HASH_EFFECT += 10;")
-        .replace("EQ_EFFECT += 1;", "EQ_EFFECT += 20;")
+        .replace("HASH_EFFECT |= 1;", "HASH_EFFECT |= 2;")
+        .replace("EQ_EFFECT |= 1;", "EQ_EFFECT |= 2;")
         .replace(OLD_LITERAL, "replacement literal");
     let replacement = verified_compact(NAME, &replacement, &cancel);
     let update = shared
@@ -452,9 +432,9 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     );
     assert_eq!(
         read_effects(&mut actor),
-        (3, 3),
+        (0, 0),
         "publication replayed callbacks"
     );
     assert_eq!(read_entry(&mut actor), Some(42));
-    assert_eq!(read_effects(&mut actor), (13, 43));
+    assert_eq!(read_effects(&mut actor), (2, 2));
 }

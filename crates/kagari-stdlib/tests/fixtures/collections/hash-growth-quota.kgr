@@ -12,8 +12,6 @@ static var INCOMING: Key = Key { number: 48 };
 
 static var CURSOR: Option<Iterator<Item = (Key, i32)>> = None;
 
-static var HASH_CALLS: i32 = 0;
-
 impl PartialEq for Key {
     fn eq(self, other: Self) -> bool {
         self.number == other.number
@@ -24,7 +22,6 @@ impl Eq for Key {}
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        HASH_CALLS += 1;
         self.number as i64
     }
 }
@@ -36,16 +33,11 @@ pub fn start() -> u64 {
     CURSOR = Some(TABLE.iter());
     // Initialize the incoming key before the quota-sensitive call.
     TABLE.contains_key(INCOMING);
-    HASH_CALLS = 0;
     TABLE.len()
 }
 
 pub fn grow() {
     TABLE.insert(INCOMING, 481);
-}
-
-pub fn hash_calls() -> i32 {
-    HASH_CALLS
 }
 
 pub fn entries_match(grown: bool) -> bool {

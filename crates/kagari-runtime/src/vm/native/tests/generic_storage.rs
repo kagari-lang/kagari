@@ -1,4 +1,4 @@
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -10,19 +10,20 @@ use kagari_exec::{
 use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
-    ty::{GenericParam, NominalTy, Ty},
+    scalar::BuiltinType,
+    ty::Ty,
 };
 use std::slice;
 
 use crate::{
     api::{
         compact_fixture::{compile_fixture, stripped_product},
-        engine::registration::HostPackage,
+        engine::registration::{HostPackage, InstallError},
     },
-    code::LinkError,
     heap::storage::native::{NativeEdges, NativePayload},
     native::binding::{
-        Managed, ManagedOutput, NativeFault, NativeFn, NativeLinkFault, NativeRef, typed,
+        Managed, ManagedOutput, NativeFault, NativeFn, NativeRef, ReferenceType,
+        storage::NativeStorageFault, typed,
     },
     native::managed::{ManagedType, NativeTarget},
     scalar::Scalar,
@@ -30,28 +31,16 @@ use crate::{
 };
 
 const URI: &str = "generic-storage.kgr";
-const TARGET: NativeTarget = NativeTarget::new("generic-storage", &[], "Counter");
-
-fn counter_id() -> DefinitionId {
-    TARGET.declaration()
-}
-
-fn counter(element: Ty) -> Ty {
-    Ty::native_object(NominalTy {
-        declaration: counter_id(),
-        arguments: vec![element],
-        associated_types: Default::default(),
-    })
-}
+const PACKAGE: &str = "generic-storage";
 
 struct Counter<T>(T);
 
-impl<T: Scalar> ManagedType for Counter<T> {
-    const TARGET: NativeTarget = TARGET;
+impl ManagedType for Counter<i32> {
+    const TARGET: NativeTarget = NativeTarget::new(PACKAGE, &[], "Counter");
+}
 
-    fn type_arguments() -> Vec<Ty> {
-        vec![Ty::builtin(T::TYPE)]
-    }
+impl ManagedType for Counter<u64> {
+    const TARGET: NativeTarget = NativeTarget::new(PACKAGE, &[], "WideCounter");
 }
 
 // SAFETY: a Compact Scalar has no managed edges.
@@ -61,7 +50,10 @@ unsafe impl<T: Scalar + Send> NativePayload for Counter<T> {
 
 struct Put<T>(T);
 
-impl<T: Scalar + Send> NativeFn for Put<T> {
+impl<T: Scalar + Send> NativeFn for Put<T>
+where
+    Counter<T>: ManagedType,
+{
     type Args = (T,);
     type Output = ManagedOutput<Counter<T>>;
 
@@ -72,7 +64,10 @@ impl<T: Scalar + Send> NativeFn for Put<T> {
 
 struct Get<T>(T);
 
-impl<T: Scalar + Copy + Send> NativeFn for Get<T> {
+impl<T: Scalar + Copy + Send> NativeFn for Get<T>
+where
+    Counter<T>: ManagedType,
+{
     type Args = (Managed<Counter<T>>,);
     type Output = T;
 
@@ -85,21 +80,9 @@ impl<T: Scalar + Copy + Send> NativeFn for Get<T> {
 }
 
 fn declarations() -> ExecutableModule {
-    let owner = counter_id().module().clone();
-    let storage = counter_id();
-    let bind = |name, value_to_native| {
+    let owner = ModuleIdentity::root(PACKAGE);
+    let bind = |name, param: &str, input, output| {
         let id = binding_id(&owner, name).unwrap();
-        let parameter = GenericParam {
-            owner: id.clone().into(),
-            position: 0,
-        };
-        let element = parameter.as_type();
-        let application = counter(element.clone());
-        let (input, output, param) = if value_to_native {
-            (element, application, "value")
-        } else {
-            (application, element, "counter")
-        };
         NativeDeclaration {
             declaration: id.clone(),
             function: FnDecl {
@@ -110,7 +93,7 @@ fn declarations() -> ExecutableModule {
                         ty: input,
                         mutable: false,
                     }],
-                    generic_params: vec![parameter],
+                    generic_params: vec![],
                     bounds: vec![],
                     return_type: output,
                 },
@@ -122,30 +105,41 @@ fn declarations() -> ExecutableModule {
             concrete_result: None,
         }
     };
-    ExecutableModule {
-        identity: owner.clone(),
-        native_declarations: vec![bind("put", true), bind("get", false)],
-        native_storage: vec![TypeDeclaration {
-            declaration: storage.clone(),
+    let storage = |target: NativeTarget| {
+        let declaration = target.declaration();
+        TypeDeclaration {
             definition: TypeDef {
-                name: "Counter".into(),
+                name: declaration.name().unwrap().into(),
                 kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-                generic_params: vec![GenericParam {
-                    owner: storage.into(),
-                    position: 0,
-                }],
+                generic_params: vec![],
                 bounds: vec![],
                 fields: vec![],
                 variants: vec![],
             },
-        }],
+            declaration,
+        }
+    };
+    let signed = Ty::builtin(BuiltinType::I32);
+    let wide = Ty::builtin(BuiltinType::U64);
+    ExecutableModule {
+        native_declarations: vec![
+            bind("put", "value", signed.clone(), Counter::<i32>::ty()),
+            bind("get", "counter", Counter::<i32>::ty(), signed),
+            bind("put_wide", "value", wide.clone(), Counter::<u64>::ty()),
+            bind("get_wide", "counter", Counter::<u64>::ty(), wide),
+        ],
+        identity: owner,
+        native_storage: vec![
+            storage(Counter::<i32>::TARGET),
+            storage(Counter::<u64>::TARGET),
+        ],
         host_schemas: vec![],
         host_fields: vec![],
     }
 }
 
 #[test]
-fn source_free_generic_native_storage_requires_each_exact_application() {
+fn source_free_native_storage_requires_each_concrete_payload() {
     let cancel = CancellationToken::default();
     let provider = declarations();
     let file = SourceFile::new_in_module(
@@ -155,32 +149,31 @@ fn source_free_generic_native_storage_requires_each_exact_application() {
     )
     .unwrap();
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
-    let code = || stripped_product(draft.clone(), &cancel);
+    let code = stripped_product(draft, &cancel);
     let put = binding_id(&provider.identity, "put").unwrap();
     let get = binding_id(&provider.identity, "get").unwrap();
-    let storage = counter_id();
+    let put_wide = binding_id(&provider.identity, "put_wide").unwrap();
+    let get_wide = binding_id(&provider.identity, "get_wide").unwrap();
     let engine = |wide| {
         HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
-            package.bind_native_storage::<Counter<i32>>(&storage)?;
+            package.bind_native_storage::<Counter<i32>>(&Counter::<i32>::TARGET.declaration())?;
             if wide {
-                package.bind_native_storage::<Counter<u64>>(&storage)?;
+                package
+                    .bind_native_storage::<Counter<u64>>(&Counter::<u64>::TARGET.declaration())?;
             }
             package.bind_native(&put, typed::<Put<i32>>())?;
-            package.bind_native(&put, typed::<Put<u64>>())?;
+            package.bind_native(&put_wide, typed::<Put<u64>>())?;
             package.bind_native(&get, typed::<Get<i32>>())?;
-            package.bind_native(&get, typed::<Get<u64>>())
+            package.bind_native(&get_wide, typed::<Get<u64>>())
         })
-        .unwrap()
-        .0
     };
-    let Err(error) = engine(false).link(code(), &cancel) else {
-        panic!("installed Counter<i32> must not link as Counter<u64>");
-    };
-    assert!(
-        matches!(&error, LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch } if declaration == &put || declaration == &get),
-        "{error:?}"
-    );
-    let program = engine(true).link(code(), &cancel).unwrap();
+    assert!(matches!(
+        engine(false),
+        Err(InstallError::NativeStorage { declaration, source: NativeStorageFault::Missing })
+            if declaration == Counter::<u64>::TARGET.declaration()
+    ));
+    let (engine, ()) = engine(true).unwrap();
+    let program = engine.link(code, &cancel).unwrap();
     assert_eq!(
         program
             .runtime(Default::default())

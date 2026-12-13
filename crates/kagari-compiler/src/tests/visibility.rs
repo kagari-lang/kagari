@@ -2,7 +2,7 @@ use crate::tests::common;
 use kagari_base::identity::DefinitionKind;
 use kagari_base::identity::definition::DefinitionId;
 use kagari_bytecode::{
-    program::CompactProgram,
+    program::{CompactModule, CompactProgram},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
 };
@@ -28,17 +28,25 @@ pub struct Player {
 pub fn make() -> Player { Player { secret: 1, internal: 2, package_value: 3, hp: 100 } }
 "#;
 
+fn player_layout(module: &CompactModule) -> usize {
+    let player = DefinitionId::root(module.identity.clone())
+        .unwrap()
+        .child(DefinitionKind::Struct, "Player", 0)
+        .unwrap();
+    module
+        .structures
+        .iter()
+        .position(|layout| layout.declaration == player)
+        .expect("root Player layout")
+}
+
 #[test]
 fn field_visibility_survives_source_free_artifacts() {
     let mir = common::mir_ok(SOURCE);
     let decoded = common::source_free_compact(&mir, &Default::default());
     let program = decoded.program();
     let module = &program.modules[program.root.index()];
-    let layout = module
-        .structures
-        .iter()
-        .find(|s| s.fields.len() == 4)
-        .unwrap();
+    let layout = &module.structures[player_layout(module)];
     let expected = [
         Visibility::Private,
         Visibility::PublicSuper,
@@ -90,12 +98,8 @@ fn executable_and_declared_field_access_must_agree() {
                 .unwrap();
             declaration.fields[0].visibility = Visibility::Public;
         } else {
-            let layout = module
-                .structures
-                .iter_mut()
-                .find(|s| s.fields.len() == 4)
-                .unwrap();
-            layout.fields[0].visibility = Visibility::Public;
+            let player = player_layout(module);
+            module.structures[player].fields[0].visibility = Visibility::Public;
         }
         assert!(VerifiedCompactProgram::new(forged.clone(), &Default::default()).is_err());
         assert!(rejects_after_wire(forged));

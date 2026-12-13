@@ -4,6 +4,7 @@ use crate::declarations::{
     callable::CallableImplementation,
     host::{HostFieldRef, validate_fields},
     names::ExportName,
+    native::method_context_valid,
     script::ScriptExpr,
     verify::{function_valid, trait_valid, type_definition_valid, validate_native_declarations},
 };
@@ -32,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplDecl {
     pub generic_params: Vec<GenericParam>,
-    /// Obligations inherited by every method's registered callable template.
+    /// Obligations inherited by every method in this implementation.
     pub bounds: Vec<GenericBound>,
     pub trait_type: Option<NominalTy>,
     pub for_type: Ty,
@@ -133,7 +134,7 @@ impl ModuleDecl {
         owns_inherent_methods(&self.identity, owner(receiver))
     }
 
-    /// Resolve registered native templates in this module's declaration records.
+    /// Collect standalone Native contracts, including inherited implementation bounds.
     pub fn native_declarations(&self) -> Result<Vec<NativeDeclaration>, DeclarationError> {
         let mut result = Vec::new();
         for function in &self.functions {
@@ -143,33 +144,15 @@ impl ModuleDecl {
             let id = self.definition(DefinitionKind::Function, &function.signature.name)?;
             result.push(self.native_declaration(id, function.clone()));
         }
-        for contract in &self.traits {
-            let owner = self.definition(DefinitionKind::Trait, &contract.name)?;
-            for function in &contract.methods {
-                if !matches!(function.implementation, CallableImplementation::Native(_)) {
-                    continue;
-                }
-                let id = Self::method_id(&owner, &function.signature.name)?;
-                let mut function = function.clone();
-                function.signature.generic_params = contract
-                    .generic_params
-                    .iter()
-                    .cloned()
-                    .chain(function.signature.generic_params)
-                    .collect();
-                function.signature.bounds = GenericBound::normalize(
-                    contract
-                        .bounds
-                        .iter()
-                        .chain(&function.signature.bounds)
-                        .cloned(),
-                    &CancellationToken::default(),
-                )
-                .map_err(|error| {
-                    DeclarationError(format!("invalid Native trait bounds: {error:?}"))
-                })?;
-                result.push(self.native_declaration(id, function));
-            }
+        if self
+            .traits
+            .iter()
+            .flat_map(|contract| &contract.methods)
+            .any(|method| matches!(method.implementation, CallableImplementation::Native(_)))
+        {
+            return Err(DeclarationError(
+                "Native trait defaults inherit open Self".into(),
+            ));
         }
         for (index, implementation) in self.implementations.iter().enumerate() {
             let owner = self.implementation_id(index)?;
@@ -498,6 +481,13 @@ impl ModuleDecl {
                     CallableImplementation::Native(_) | CallableImplementation::Script
                 ) || (method.implementation == CallableImplementation::Script
                     && method.host_policy.is_some())
+                    || !method_context_valid(
+                        method,
+                        &implementation.for_type,
+                        interface.as_ref(),
+                        &implementation.generic_params,
+                        !implementation.bounds.is_empty(),
+                    )
                     || !method_names.insert(&method.signature.name)
                     || !method
                         .signature

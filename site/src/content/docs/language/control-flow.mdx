@@ -17,7 +17,7 @@ when a condition controls repetition, `for` when a value supplies iteration, and
 <SourceExample
   path="examples/syntax/control-flow.kgr"
   command="cargo run -p kagari-cli -- check --syntax-only examples/syntax/control-flow.kgr"
-  result="Parses the example. Its Vec-dependent sections illustrate the deferred collection contract."
+  result="Parses the example without executing the loops."
 />
 
 Start with `index = 0` and `total = 0`. The `while` body increments the index
@@ -74,8 +74,8 @@ interface and core adapters explicitly implement `Iterable`, so looping over one
 of those cursors continues at its current position. Each iteration introduces a
 fresh binding for closure capture.
 
-Builtin arrays and ranges are not iterable. A range such as `0..5` describes
-bounds; it does not supply a cursor. See
+Arrays and bounded integer ranges implement `Iterable` in Core. For example,
+`0..5` supplies 0 through 4; an unbounded range supplies no cursor. See
 <a href={page('library/strings-iteration')}>strings and iteration</a> for cursors,
 adapters and mutation limits.
 

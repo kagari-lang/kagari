@@ -4,6 +4,8 @@ use kagari_bytecode::program::{ConstantOperand, TypedConstant};
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
+use crate::{heap::arrays::ArrayInit, vm::poll_heap};
+
 use super::{
     Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Limits, Opcode,
     Operands, SharedProgram, SlotType, StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram,
@@ -398,9 +400,14 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     // representation without allocating a multi-GiB test input or output.
     let large = root_string(&mut vm, &"x".repeat(1 << 20));
     let edge = vm.heap.root_slot(&large.root).unwrap();
-    let parts = vec![edge; 4096];
-    // SAFETY: the same-heap String remains rooted while the array is allocated.
-    let slot = unsafe { vm.heap.alloc(0, &parts, &[]) }.unwrap();
+    // SAFETY: the idle VM has no running banks; the String has an external root.
+    let slot = unsafe {
+        vm.heap
+            .init_array(ArrayInit::RepeatRef(edge, 4096), |heap, bytes| {
+                poll_heap(heap, &[], bytes)
+            })
+    }
+    .unwrap();
     // SAFETY: no collection has happened since this allocation.
     let root = unsafe { vm.heap.root(slot) }.unwrap();
     let parts = TypedRoot {

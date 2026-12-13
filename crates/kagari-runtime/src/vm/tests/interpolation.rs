@@ -33,6 +33,7 @@ fn render(level: OptLevel) -> (Arc<ProgramImage>, FunctionRef) {
                             module.segment(0),
                             Some(
                                 "fmt"
+                                    | "array"
                                     | "option"
                                     | "default"
                                     | "ops"

@@ -1264,11 +1264,13 @@ tags: `Required`, `Script` and `Native`. A written `native fn` lowers without
 executable evidence; a required trait member is not a Native stub. Native free
 functions, receiver methods and associated functions use ordinary function
 records: parameters, binders, bounds and result syntax stay on
-the declaration. Checking a client call needs no binding. Additional Rust callable
+the declaration. Sema checks that [ordinary Native declarations](../spec/standard-declarations.md#closed-provider-declarations)
+are closed, including enclosing impls and obligations. Checking a client call
+needs no binding. Additional Rust callable
 facts such as ordered operation requirements, receiver access and a concrete result
 are independently checked against the authored signature at executable admission.
-A hidden concrete result does not change the declared interface result. Failure
-origin belongs to the checked canonical `Result::Err` signature, not raw syntax.
+A hidden concrete result does not change the declared interface result.
+Constructing `Result::Err` creates an ordinary enum value, not a failure trace.
 
 Unchecked HIR represents written paths and type syntax. Checking resolves them to
 canonical declaration and associated member names, preserving the selected access route.
@@ -1430,8 +1432,8 @@ Omitting an impl method inherits its default; a matching explicit implementation
 wins, and a signature mismatch is rejected. The implementing type
 receives no synthetic HIR function for an inherited default. Compiler materialization
 applies trait, receiver, method and associated-output arguments to the selected
-trait-owned body. Required members remain required; genuine Native defaults remain
-Native declarations with separate implementation requirements. Signature queries
+trait-owned body. Required members remain required. A trait default has
+implicit `Self` and must be Script; an explicit closed impl member can be Native. Signature queries
 expose contracts without claiming body validation. The SDK checks authored provider
 signatures before preparing Rust bindings. Retained snapshots keep checked facts
 and node tables together.
@@ -1445,21 +1447,11 @@ These establish internal consistency and materialization provenance, not install
 library semantics: an artifact can change a body and its carried evidence together.
 The records require neither a physical source file nor a complete authored-source manifest.
 
-[Runtime Script authentication](../../crates/kagari-runtime/src/native/registry/scripts.rs)
-uses the independently installed canonical ScriptExpr and function contract as its
-authority. It compares actual bytecode callee identities, ordered calls, argument/value
-flow, applied types/signatures and returned value with that expression. Trait, receiver
-and method binders are applied, and associated projections/families normalize through
-the checked applied impl's outputs; unrelated projections remain symbolic and invalid/
-cyclic transforms reject. A claim to inherit an installed Script body must match
-the installed canonical expression; a same-signature substitute with fresh
-instruction evidence fails. An authored trait with no installed owner needs no registration. Authentication is limited to the current ScriptExpr
-grammar; unsupported trace instructions/effects reject. For qualified trait calls,
-Runtime checks the selected member and applied signature against the installed
-expression, proving closed impl bounds within the executable dependency closure
-without HIR or Sema. Native materializations instead apply ordinary Native declaration
-contracts and match installed implementations at linking. Neither path restores a
-dedicated default recipe or forwarding-call table.
+Script defaults follow ordinary checked body selection and materialization.
+A private closed Native helper used in a default is an independent executable
+import. [Native linking](../../crates/kagari-runtime/src/code/native.rs) checks
+its declaration and selected implementation against the installed provider;
+it does not reconstruct the Script expression or rerun trait selection.
 
 Source lowering records the checked source manifest. Retaining the source text
 in an artifact is optional; portable execution itself needs no source package.

@@ -2,8 +2,6 @@
 
 pub(super) mod array;
 pub(crate) mod binding;
-pub(crate) mod generic;
-pub(super) mod reduction;
 pub(super) mod task;
 
 pub mod bundled;

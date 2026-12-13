@@ -1,5 +1,17 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **After SC06:** [§13](#13-string-and-bulk-byte-operations-after-sc06) separates
+> the cost of building text from JSON traversal and encoding. The proposed
+> bulk operations have not been benchmarked or added to the API.
+
+> **Script collections and closed Native bindings are installed.** The
+> [SC06 comparison](performance-baseline.md#sc06-script-collections-windows-x64)
+> measured regressions, not a speedup. The Native findings in §3 and §8–11 describe
+> earlier revisions. Their API sketches, profiles and measurements are historical,
+> not current authoring guidance or evidence of a speedup after migration.
+> See [Script storage](architecture/runtime.md#library-owned-collections) and
+> [closed registration](native-registration.md#closed-declarations-and-typed-calls).
+
 > **P1 update.** The eager `Err` traces, four weak tables and `result_chain`
 > timings below describe earlier revisions. P1 removes `ErrorOrigins`, the
 > `reports_failure` bit and Result-specific opcodes and Native helpers. Both
@@ -210,7 +222,7 @@ From [performance-baseline.md](performance-baseline.md):
 1. **No JIT-to-JIT direct calling convention**
    ([`lower/call.rs`](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L92-L164),
    [`vm/jit.rs`](../crates/kagari-runtime/src/vm/jit.rs#L123-L218),
-   [`vm/jit/call.rs`](../crates/kagari-runtime/src/vm/jit/call.rs#L25-L219)):
+   [`vm/jit/call.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/vm/jit/call.rs#L25-L219)):
    Calls enter the indirect `extern "C"` `native_call` helper and its panic
    boundary. An ordinary nested script call then selects and admits its target,
    pushes a `Scratch` frame and recursively drives it; a native callee adds
@@ -359,7 +371,7 @@ From [performance-baseline.md](performance-baseline.md):
 3. **Most dynamic `String`s bypass pages and double-copy**
    ([`heap/strings.rs`](../crates/kagari-runtime/src/heap/strings.rs#L15-L58),
    [`vm/strings.rs`](../crates/kagari-runtime/src/vm/strings.rs#L45-L70),
-   [`bundled/string.rs`](../crates/kagari-runtime/src/native/bundled/string.rs#L216-L270)):
+   [`bundled/string.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/native/bundled/string.rs#L216-L270)):
    `format_builtin`, `native_string`, `StringBuilder::to_string`, and
    `trim`/`slice`/`replace` allocate individual `malloc` blocks into
    `heap.individual` even for tiny strings; `trim`/`slice`/`replace` copy first
@@ -405,17 +417,17 @@ reenter, panic or observe mutable Host borrowing (§6.2):
 ### 3.2 Concrete Hot-Call Cost Traces
 
 1. **Steady-state fluent `vec.push(x)` (no growth)**
-   ([`vec.rs`](../crates/kagari-stdlib/src/collections/vec.rs#L214-L221),
-   [`generic.rs`](../crates/kagari-runtime/src/vm/native/generic.rs#L465-L468),
-   [`generic/lanes.rs`](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L102-L194)):
+   ([`vec.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-stdlib/src/collections/vec.rs#L214-L221),
+   [`generic.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/vm/native/generic.rs#L465-L468),
+   [`generic/lanes.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/vm/native/generic/lanes.rs#L102-L194)):
    - Performs **3 separate full `checked_native_slot`** trips (`len`,
      `capacity`, `push_row`) on the same `Vec` (quarantine + `ObjKind` +
      `layout_tag` + `TypeId` + access guard each time), **3** `valid_scalar`
      checks, **1 global `AtomicU64` CAS** (`Scope::new`,
-     [`generic.rs`](../crates/kagari-runtime/src/vm/native/generic.rs#L115-L118)),
+     [`generic.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/vm/native/generic.rs#L115-L118)),
      and 2–4 `Arc` refcount ops.
    - **Critical `O(N^2)` trap when a Host schema is installed**:
-     [`generic.rs:465-468`](../crates/kagari-runtime/src/vm/native/generic.rs#L465-L468)
+     [`generic.rs:465-468`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/vm/native/generic.rs#L465-L468)
      runs `check_parkable` on every `Ref` returned by a generic native function.
      Because fluent `Vec::push` returns `Self`, whenever `self.host.is_some()`,
      [`check_parkable`](../crates/kagari-runtime/src/vm/host.rs#L266-L310)
@@ -423,7 +435,7 @@ reenter, panic or observe mutable Host borrowing (§6.2):
      from the `Vec`** on every single `push`, turning $N$ pushes on `Vec<Ref>`
      into `O(N^2)`.
 2. **Zero-collision `map.get(k)` hit**
-   ([`hash/table.rs`](../crates/kagari-stdlib/src/collections/hash/table.rs#L30-L152)):
+   ([`hash/table.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-stdlib/src/collections/hash/table.rs#L30-L152)):
    - Pays **3 global `AtomicU64` CAS**, **6 `checked_native_slot` trips**,
      **4–6 runtime `HashMap<Ty, _>` lookups** (to fetch static builtin
      `TypeToken`s like `u32`/`i64`/`bool` and lane storage metadata!), **2 full
@@ -433,7 +445,7 @@ reenter, panic or observe mutable Host borrowing (§6.2):
    - Physically, one populated `HashMap` is fragmented across **8 separate heap
      allocations** (1 GC `LanePayload` + 1 528 B `Lanes` directory malloc + 6
      lane backing blocks) and registered in `heap.finalizers`
-     ([`lanes.rs`](../crates/kagari-runtime/src/heap/storage/native/lanes.rs#L143-L152)).
+     ([`lanes.rs`](https://github.com/kagari-lang/kagari/blob/6eb7c931dbf5859ce892c98bc16f0243be6fc0cf/crates/kagari-runtime/src/heap/storage/native/lanes.rs#L143-L152)).
 3. **`str.cmp()` returning a fieldless `Ordering` enum**
    ([`bundled/string.rs`](../crates/kagari-runtime/src/native/bundled/string.rs#L94-L116),
    [`enumeration.rs`](../crates/kagari-runtime/src/vm/native/enumeration.rs#L84-L196)):
@@ -481,7 +493,7 @@ fall into clear cost tiers:
 | Static typing & monomorphization | **Negative (big win)** | Medium | **Keep**, and actually trust the verifier by removing redundant runtime re-checks. |
 | Checked `i32`/`i64` arithmetic | **Low** (1–2 instrs) | Low | **Keep**; cheap in both interpreter and optimized Cranelift. |
 | Runtime graph-BFS Host isolation (`check_parkable` / `reject_host_storage`) | **Extreme** (`O(N)`–`O(N^2)`) | High | **Redesign:** use a maintained static HostFree proof or explicitly prohibit persistent Host capture/storage. A header bit alone does not replace transitive alias and dynamic borrow checks (§6.2). |
-| Always-boxed `Option`/`Result` + eager 128-frame `Err` trace (pre-P1) | **Extreme** (7×–19.5× Lua) | Medium | P1 removed automatic capture. Remeasure plain enums before evaluating multi-value/register returns in MIR and the calling convention. |
+| Always-boxed `Option`/`Result` + eager 128-frame `Err` trace (pre-P1) | **Historical** (7×–19.5× Lua, not current) | Medium | P1 removed automatic capture, P2 lowered standard `?` directly and P4/P5 inlined eligible enums in managed slots. [§12](#12-scalar-enum-transport-after-managed-slot-inlining) separates those gains from the unmeasured scalar ABI. |
 | 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` when enabled (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
 | Per-call/loop `poll_pending()` (`CancellationToken` + non-alloc GC check + `Opcode::Poll`) | **High** (3 polls per call: `CallDirect`, entry `Opcode::Poll`, `Return*`, plus every loop back-edge; touches both `Arc<Cancellation>` and `GcHeap`; C-ABI FFI in current JIT) | Moderate | **Decided — Allocation-only GC checks + `#[cfg(feature = "cancellation")]`:** (1) Since each actor heap is single-threaded, remove `heap.collection_due_for(0)` from all non-allocating paths and check GC **only at heap allocation sites**; (2) retire `Opcode::Poll` and `Return*` polling; (3) gate execution-time `CancellationToken` polling behind an opt-in Cargo `#[cfg(feature = "cancellation")]` feature so normal trusted scripts pay **zero** cancellation instructions on loops/calls, while sandbox/timeout hosts and `kagari-web` opt in (checking only loop back-edges and calls via a standalone flag, never mixed with GC checks). |
 | Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | [Cumulative concrete coverage](simplified-hot-reload-design.md#concrete-obligations). Preserve allocation generation for bound fields, exact code leases and the actor-retirement and ABI constraints in §6.2. |
@@ -1095,18 +1107,19 @@ one object per page. Count scanned entries, retained pages and collection phases
 
 #### N7 — UTF-8 success validation is duplicated across two adapter regimes
 
-**Static inference; local, concrete opportunity.**
-[`String::from_utf8`](../library/core/alloc/string.kgr#L122-L126) first calls
+**Historical finding at `c22ba3a6a`.** See [§13](#13-string-and-bulk-byte-operations-after-sc06)
+for the packed array path and current cancellation boundary.
+[`String::from_utf8`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/library/core/alloc/string.kgr#L122-L126) first calls
 `utf8_error`, then `copy_utf8`. Both scan through `read_chunk` and UTF-8 validation:
-[`Validate`](../crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L60-L74),
-[`CopyUtf8` / `read_chunk`](../crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L99-L147).
+[`Validate`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L60-L74),
+[`CopyUtf8` / `read_chunk`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L99-L147).
 The second pass also uses element-wise generic array/scalar access.
 
 Combine validation and final String construction through a short-lived bulk byte
 view. Preserve first-error offset, incomplete-sequence behavior and cancellation.
 
 A smaller JSON candidate is the in-memory text routed through
-[`BufReader<CancellableRead>`](../crates/kagari-stdlib/src/json/parse.rs#L80-L104).
+[`BufReader<CancellableRead>`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-stdlib/src/json/parse.rs#L80-L104).
 [Serde JSON 1.0.154](https://docs.rs/serde_json/1.0.154/serde_json/fn.from_reader.html)
 notes that reader decoding is usually slower than slice/string decoding. That is
 an experiment rationale, not a Kagari speedup measurement: the current reader
@@ -1161,7 +1174,7 @@ containment mechanically.
 
 The §5.3 inventory mixes different obligations:
 
-- [`aggregate verification`](../crates/kagari-bytecode/src/verify/structure/aggregates.rs#L286-L307)
+- [`aggregate verification`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-bytecode/src/verify/structure/aggregates.rs#L286-L307)
   proves nominal type/layout; it does not prove the current enum variant checked
   in [`read_field`](../crates/kagari-runtime/src/vm/aggregate.rs#L492-L510).
 - [`array_access`](../crates/kagari-runtime/src/vm/arrays.rs#L265-L297) reads a
@@ -1191,10 +1204,10 @@ unknown implementations, or a semantic prohibition on persistent Host storage an
 capture. The latter is a substantial but potentially useful simplification.
 
 Likewise, the current scope brand is not a complete dynamic owner proof.
-[`reborrow`](../crates/kagari-runtime/src/vm/native/generic.rs#L213-L218) accepts
-an independently branded value; [`carrier`](../crates/kagari-runtime/src/vm/native/generic.rs#L351-L358)
+[`reborrow`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/vm/native/generic.rs#L213-L218) accepts
+an independently branded value; [`carrier`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/vm/native/generic.rs#L351-L358)
 rejects unrelated scopes before reading it. Same-lifetime lanes can name different
-objects; [`checked_lane_kind`](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L512-L523)
+objects; [`checked_lane_kind`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/vm/native/generic/lanes.rs#L512-L523)
 also checks the concrete owner. Replace global atomic traffic with a stable heap
 nonce plus nonwrapping local sequence if useful, but preserve these distinctions
 across actor moves, reentry and pooled Scratch reuse.
@@ -1421,10 +1434,10 @@ measurement of the bounds check. Keep arbitrary external PC lookups checked.
 
 #### P1 — Separate static Native argument facts from live value checks
 
-Start with generic collection calls. [`GenericCtx::arg`](../crates/kagari-runtime/src/vm/native/generic.rs#L158-L180)
+Start with generic collection calls. [`GenericCtx::arg`](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/vm/native/generic.rs#L158-L180)
 recomputes the bank and counts preceding same-bank parameters for each lookup.
 Prepare `(bank, offset)` once per linked signature. Separately audit which
-[argument checks](../crates/kagari-runtime/src/vm/native/generic.rs#L542-L564)
+[argument checks](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/vm/native/generic.rs#L542-L564)
 are already guaranteed by **every** producer. A known parameter type alone does
 not establish a non-null reference or valid scalar bits. Compare mixed-bank
 argument access and `Vec`/`HashMap` workloads with and without the descriptor;
@@ -1433,7 +1446,7 @@ separate lookup, growth, callback and result costs before attributing a gain.
 #### Retain — Dynamic array bounds, object liveness and Host borrows
 
 A verified array element type does not bound today's index. A matching type or
-lane layout cannot prove a live object, the [current scope and owner](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L519-L545),
+lane layout cannot prove a live object, the [current scope and owner](https://github.com/kagari-lang/kagari/blob/c22ba3a6a8a8bb75b67698eb8110bd5bf0d03833/crates/kagari-runtime/src/vm/native/generic/lanes.rs#L519-L545),
 or a valid Host borrow after reentry. Keep these checks. Study range proofs,
 root lifetimes and scoped borrowing independently, with out-of-bounds, forced
 GC, wrong-owner and conflicting-borrow witnesses as described in §6.2.
@@ -1497,9 +1510,9 @@ enters the cold branch.
 Paired time ratio **1.2911**, slower 7/7. `RemI32Imm; AddI32; ForLoopI32`
 becomes moves, constant loads, `NumericBinary` remainder, two adds, comparison
 and separate branches. This is not the intrinsic cost of a diverging call.
-[Erasure](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs#L74-L116)
+[Erasure](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs#L74-L116)
 clones the function even without an enum projection cut. It can merely [drop a
-phantom call destination](../crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs#L157-L185),
+phantom call destination](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-compiler/src/bytecode/compact_emit/function/result.rs#L157-L185),
 yet [emission](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs#L96-L117)
 selects `Optimization::None` for every rewritten body, losing fusion and
 [interval-based reuse](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs#L73-L130).
@@ -1532,9 +1545,9 @@ checks that even a zero-input constructor retires extra staged roots.
 
 #### P1 — Temporary scratch can repeatedly trigger unproductive full collections
 
-**Static inference.** A [long pattern](../crates/kagari-runtime/src/native/bundled/string/text.rs#L81-L87)
-uses [one index per byte](../crates/kagari-runtime/src/native/bundled/string/stateless/search.rs#L61-L78).
-[`with_index_scratch`](../crates/kagari-runtime/src/vm/native/generic/scratch.rs#L22-L35)
+**Static inference.** A [long pattern](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/native/bundled/string/text.rs#L81-L87)
+uses [one index per byte](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/native/bundled/string/stateless/search.rs#L61-L78).
+[`with_index_scratch`](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/vm/native/generic/scratch.rs#L22-L35)
 polls with the full temporary size. [Collection pressure](../crates/kagari-runtime/src/heap.rs#L726-L735)
 combines soft pacing and hard quota; [sweep](../crates/kagari-runtime/src/heap.rs#L802-L813)
 resets the threshold and [scope exit](../crates/kagari-runtime/src/heap.rs#L487-L494)
@@ -1566,7 +1579,7 @@ frame metadata, cancellation, later effects and fault observability.
 
 **Static inference, Host store present.** [`drive_scoped`](../crates/kagari-runtime/src/vm/reentry.rs#L143-L159)
 uses an [external return boundary](../crates/kagari-runtime/src/vm/dispatch.rs#L577-L585).
-After scoped handoff, [Generic callback capture](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs#L102-L119)
+After scoped handoff, [Generic callback capture](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/vm/native/generic/callbacks.rs#L102-L119)
 checks the reference again. Each [retention walk](../crates/kagari-runtime/src/vm/host.rs#L279-L322)
 builds a fresh worklist and set, enqueuing entire edge slices before deduplication.
 Count walks, edges and peak queue length for repeated aliases vs. distinct nodes.
@@ -1586,11 +1599,11 @@ call. Check length, first and last values. No claim about isolated resize time.
 | 16,000 | 239.07 ms | 260.11 ms | 1.0770 |
 | 32,000 | 243.56 ms | 293.06 ms | 1.2114 (7/7 slower) |
 
-[Push doubles capacity](../crates/kagari-stdlib/src/collections/vec.rs#L101-L114);
-[reserve requests exactly `len + additional`](../crates/kagari-stdlib/src/collections/vec.rs#L338-L353).
-[Exact resize](../crates/kagari-runtime/src/vm/native/generic/lanes.rs#L302-L342)
-[replaces and copies the live prefix](../crates/kagari-runtime/src/heap/storage/native/lanes/resize.rs#L127-L155).
-At 32,000 elements, `N(N−1)/2` [four-byte elements](../crates/kagari-runtime/src/heap/storage/native/lanes.rs#L50-L58)
+[Push doubles capacity](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-stdlib/src/collections/vec.rs#L101-L114);
+[reserve requests exactly `len + additional`](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-stdlib/src/collections/vec.rs#L338-L353).
+[Exact resize](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/vm/native/generic/lanes.rs#L302-L342)
+[replaces and copies the live prefix](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/heap/storage/native/lanes/resize.rs#L127-L155).
+At 32,000 elements, `N(N−1)/2` [four-byte elements](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/heap/storage/native/lanes.rs#L50-L58)
 mean about 2.048 GB of logical copying for 128 KB of final data. Share growth
 policy in Std, not in the exact Runtime primitive. As with [Rust Vec reserve](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.reserve),
 spare capacity need not equal the minimum request. Preserve cursor revision,
@@ -1623,9 +1636,9 @@ loops and irreducible CFGs, accounting for graph changes during rotation.
 #### P1 — JSON object encoding throws away values and looks them up again
 
 **Static inference.** [`object_keys`](../library/std/std/json.kgr#L350-L359)
-discards the value from each cursor pair and builds a key Vec. The [writer](../crates/kagari-stdlib/src/json/write.rs#L250-L269)
+discards the value from each cursor pair and builds a key Vec. The [writer](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-stdlib/src/json/write.rs#L250-L269)
 calls `key_at` and [script lookup](../library/std/std/json.kgr#L287-L313) per
-member, redoing [Hash/Eq dispatch](../crates/kagari-stdlib/src/collections/hash/table.rs#L101-L144).
+member, redoing [Hash/Eq dispatch](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-stdlib/src/collections/hash/table.rs#L101-L144).
 Try one traversal delivering complete entries before changing Serde. Count
 callbacks, options, pairs and peak bytes on wide objects; preserve ordering,
 cycle detection, error precedence and limits. [Historical codec timings](performance-baseline.md#sl03-default-serde-codec-replacement-windows-x64)
@@ -1645,11 +1658,11 @@ keep unwind, shutdown, join retirement and cancellation arbitration intact.
 
 #### P2 — Slice and trim copy through a temporary Rust String
 
-**Static inference.** [Typed providers](../crates/kagari-runtime/src/native/bundled/string.rs#L217-L245)
-copy into Rust `String`; [return conversion](../crates/kagari-runtime/src/vm/native.rs#L840-L844)
-[copies into a GC builder](../crates/kagari-runtime/src/vm/native.rs#L923-L940).
+**Static inference.** [Typed providers](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/native/bundled/string.rs#L217-L245)
+copy into Rust `String`; [return conversion](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/vm/native.rs#L840-L844)
+[copies into a GC builder](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/vm/native.rs#L923-L940).
 Compare unchanged 1 MiB text and short slices against the existing [direct range
-construction](../crates/kagari-runtime/src/vm/native/generic/strings.rs#L97-L132).
+construction](https://github.com/kagari-lang/kagari/blob/0ec9a0e3d9605776d649a11881ee854eecf8c4ca/crates/kagari-runtime/src/vm/native/generic/strings.rs#L97-L132).
 Measure copied bytes and peak allocations; preserve UTF-8 boundaries, cancellation
 and reborrowing after allocation. Returning the same object is a separate decision.
 
@@ -2027,12 +2040,12 @@ providers with the original problem.
 
 ### 8.4 Recommended simplifications in order
 
-**1. Finish argument preparation at link time.** [Prepared signatures](../crates/kagari-runtime/src/native/generic.rs)
-already describe concrete types. [Argument access](../crates/kagari-runtime/src/vm/native/generic.rs)
+**1. Finish argument preparation at link time.** [Prepared signatures](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/native/generic.rs)
+already describe concrete types. [Argument access](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic.rs)
 still classifies the bank and counts preceding arguments in the same bank.
 Scalar encode and decode use `Ty::builtin` and a type hash lookup. Callback
 staging recounts references. A reference value can carry its own cloned
-`Arc<PreparedStorage>` and [reading a reference lane](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+`Arc<PreparedStorage>` and [reading a reference lane](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic/lanes.rs)
 looks up storage again by type.
 
 Give each parameter a bank and offset and each callback its bank counts
@@ -2045,23 +2058,23 @@ difference between Unit and scalar zero, and exact scalar validation even
 for unused arguments. An image token expires with its image. Only the
 concrete storage tag persists across the installation lineage.
 
-[Vec](../crates/kagari-stdlib/src/collections/vec.rs),
-[deque](../crates/kagari-stdlib/src/collections/deque.rs),
-[hash](../crates/kagari-stdlib/src/collections/hash.rs) and
+[Vec](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/vec.rs),
+[deque](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/deque.rs),
+[hash](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/hash.rs) and
 [random](../crates/kagari-stdlib/src/random.rs) each define the
 same two-step scalar argument helper. One exact scalar read against the
 prepared parameter can remove all four wrappers and the intermediate
 generic value. Keep opaque values for forwarding arbitrary element types.
 
 Do not replace scoped roots with addresses into scratch. Reentry may move
-scratch and [handoff restoration](../crates/kagari-runtime/src/vm/native/generic.rs)
+scratch and [handoff restoration](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic.rs)
 retires argument references before result materialization. Reuse a receiver
-already held by the provider. For instance, [fluent map insert](../crates/kagari-stdlib/src/collections/hash.rs)
+already held by the provider. For instance, [fluent map insert](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/hash.rs)
 takes argument zero again after `Table::new` has rooted it. Returning the
 existing owner removes 2,000 duplicate captures per maps invocation. Keep
 fallible Unit preparation before the non-fluent mutation.
 
-**2. Bind the owner once and borrow storage briefly.** Today each [lane operation](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+**2. Bind the owner once and borrow storage briefly.** Today each [lane operation](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic/lanes.rs)
 receives an owner and a separate credential already tied to that owner. It
 reconstructs the association and resolves the layout again. Replace this
 pair with access through one checked, scoped owner and lane selection within
@@ -2070,7 +2083,7 @@ element token there. Check scope, current guard, live storage, bounds,
 capacity and incoming values where each operation actually uses them.
 Never hold a Rust loan across an allocation, callback or VM entry.
 
-* [Vec](../crates/kagari-stdlib/src/collections/vec.rs) currently needs at
+* [Vec](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/vec.rs) currently needs at
   least **18,000** storage accesses for the 8,000 operations after construction,
   excluding growth. Each push reads length and capacity then appends. Each
   of 4,000 reads and 2,000 writes checks length then accesses the element.
@@ -2079,11 +2092,11 @@ Never hold a Rust loan across an allocation, callback or VM entry.
   Attempt an in-capacity row append under a short loan. On full capacity,
   release it, let Std choose growth, admit the peak, then commit once.
   Preserve failure order and advance the structural revision only on success.
-* [HashMap](../crates/kagari-stdlib/src/collections/hash/table.rs)
+* [HashMap](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/hash/table.rs)
   builds six lane IDs per operation, 24,000 per invocation. After binding the
-  owner, keep the algorithm in Std. Have [probe](../crates/kagari-stdlib/src/collections/hash/table.rs)
+  owner, keep the algorithm in Std. Have [probe](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/hash/table.rs)
   return a hit or a vacancy with the hash, bucket count, bucket and head when
-  present. [Append](../crates/kagari-stdlib/src/collections/hash/table.rs)
+  present. [Append](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/hash/table.rs)
   can reuse those facts until growth or another mutation. Discard them on
   rebuild. Prepare scalar link edits together and commit them with the row
   without a fallible or interruptible gap. Retain the initial write check
@@ -2095,18 +2108,18 @@ short-lived facts inside one operation. Aliases and callbacks rule out
 holding the equivalent mutable Rust borrow or publishing a durable entry.
 
 **3. Separate access guards from escaping values.** The two production
-[probe](../crates/kagari-stdlib/src/collections/hash/table.rs) and
-[sort](../crates/kagari-stdlib/src/collections/vec/sort.rs) guards
+[probe](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/hash/table.rs) and
+[sort](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/vec/sort.rs) guards
 both return `Ok(None)`. A probe writes its actual result through an outer
-variable. [Guard entry](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
-forces [promotion](../crates/kagari-runtime/src/vm/native/generic.rs)
+variable. [Guard entry](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+forces [promotion](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic.rs)
 and reserves a parent root even for this empty result. Let the child scope
 return ordinary `R` independent of the child's lifetime. Keep explicit
-`with_temp_value` for [real escaping values](../crates/kagari-runtime/tests/compact_facade/generic_native.rs).
+`with_temp_value` for [real escaping values](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/tests/compact_facade/generic_native.rs).
 Preserve shared probe reads, exclusive sort access and unwind cleanup.
 
 Maps performs 4,000 hashes and at least 3,000 equality checks, with scalar
-results. [Selected Script callbacks](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+results. [Selected Script callbacks](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
 also reserve a result root regardless of bank. Pass the optional destination
 already supported by [scoped return](../crates/kagari-runtime/src/vm/reentry.rs).
 This removes 4,000 empty probe reservations plus one per scalar Script callback.
@@ -2122,12 +2135,12 @@ closed invocation. Share execution after argument admission, with explicit
 destinations for frame, scoped callback and external root. Keep the distinct
 provider decoders. Share the final Option allocation for already protected
 payloads between [closed](../crates/kagari-runtime/src/vm/native.rs)
-and [generic](../crates/kagari-runtime/src/vm/native/generic.rs)
+and [generic](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic.rs)
 results. Preserve string rooting, the intermediate tuple root, quota and
 cancellation order, `Err` payload rooting and cursor commit after publication.
 Maps materializes 2,000 successful gets. Sharing code alone saves no boxes.
 
-Script and closure returns already write a parent root. [Callback capture](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+Script and closure returns already write a parent root. [Callback capture](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
 reads it back and writes it again. Use the existing scoped return for all
 three callback routes. Populate the parent slot before child roots retire
 and let the caller claim that existing slot.
@@ -2144,7 +2157,7 @@ can avoid constructing a temporary closure lease for the very same image.
 still collects [only keys](../library/std/std/json.kgr) and looks
 up each value again. A single ordered traversal could remove a temporary
 vector and those lookups. Preserve cycle detection, byte limits and error
-order. Core [slice and trim](../crates/kagari-runtime/src/native/bundled/string.rs#L217-L245)
+order. Core [slice and trim](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/native/bundled/string.rs#L217-L245)
 still copy through a Rust String. A rooted source and checked range could
 enable one final copy without borrowing text across GC. Measure both
 separately from the collection workloads.
@@ -2163,8 +2176,8 @@ First restore the member witness and cover both entry routes and retained
 layouts. Then compare each shared change against the same parent with paired
 Release runs. Separate mixed-bank access, in-capacity reads and writes,
 growth, hit, miss, collision, callback and result allocation. Track link time
-and image size alongside execution. Use the [generic provider](../crates/kagari-runtime/tests/compact_facade/generic_native.rs),
-[scope and cursor](../crates/kagari-runtime/src/vm/native/generic/tests.rs),
+and image size alongside execution. Use the [generic provider](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/tests/compact_facade/generic_native.rs),
+[scope and cursor](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/vm/native/generic/tests.rs),
 [reentry](../crates/kagari-runtime/src/vm/tests/native/reentry.rs) and
 [hash table](../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
 witnesses for wrong owners, invalid scalars, GC, quotas, callback mutation,
@@ -2326,7 +2339,7 @@ For 1,000 elements that is 1,999 Native entries on the successful source
 path. The proposed direct entry makes one Native call and still performs
 999 samples and swaps. These are structural counts, with no measured speedup.
 Reuse the [sampler](../crates/kagari-stdlib/src/random.rs) and the checked
-[structural swap](../crates/kagari-stdlib/src/collections/vec.rs)
+[structural swap](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/collections/vec.rs)
 as Rust helpers. Never borrow two payloads across VM entry. Fixed state
 alone should not require registering an empty Unit lane.
 
@@ -2334,7 +2347,7 @@ Keep [draw and swap commits](spec/builtins.md#deterministic-random-streams)
 separate. Poll inside rejection sampling and before draw commit, and allow
 cancellation after a committed draw. Preserve the unsigned bound, revision
 changes and the zero-draw case. Moving the loop removes script stepping
-inside `shuffle`. The [existing cancellation witness](../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs#L105-L166)
+inside `shuffle`. The [existing cancellation witness](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs#L105-L166)
 observes the local `remaining`. Before moving it, decide whether this
 debugger visibility is required. If it is, retain the script loop. Otherwise
 exercise the same precise cancellation point at the Rust operation boundary
@@ -2379,7 +2392,7 @@ the user's original callable. The checked Ordering projection consumes
 its result in that scope. It makes no assumption about the ordinal of Less.
 The host-language closure is a local Rust argument to the algorithm and
 requires no script closure object. This shape needs a nominal result
-descriptor beyond the [current generic vocabulary](../crates/kagari-runtime/src/native/generic.rs).
+descriptor beyond the [current generic vocabulary](https://github.com/kagari-lang/kagari/blob/97353144a59eff5afef9236afb6d521098399277/crates/kagari-runtime/src/native/generic.rs).
 
 JSON is the larger boundary change. [Parsing](../library/std/std/json.kgr)
 takes eight arguments including three callbacks.
@@ -2435,13 +2448,13 @@ owner for offline sealing and portable installation.
 At the pilot revision, `echo<T, U>(x: T) -> T` accepted a provider declaring
 `TypeParam(1)` for its parameter. Preparation accepted `echo<i32, i32>` and
 rejected `echo<i32, u32>`. The equal substitution hid the wrong relationship.
-The [validator](../crates/kagari-runtime/src/native/generic.rs) now compares
+The [validator](https://github.com/kagari-lang/kagari/blob/e9c2e80c9b3a802ec0280922eb85e3ca80ab9c8c/crates/kagari-runtime/src/native/generic.rs) now compares
 all authored binders before concrete import selection. Typed specializations
 still use exact application selection.
 
 A second issue came from treating discovery as permission. A private field
 could prevent the creation of a requested plan after its request was consumed.
-The [layout linker](../crates/kagari-runtime/src/native/generic/nominal.rs)
+The [layout linker](https://github.com/kagari-lang/kagari/blob/e9c2e80c9b3a802ec0280922eb85e3ca80ab9c8c/crates/kagari-runtime/src/native/generic/nominal.rs)
 requires all explicit requests to produce admitted plans. Array and callback
 access includes reachable payloads. Opaque transport conveys no authority
 to construct the underlying nominal type.
@@ -2450,7 +2463,7 @@ to construct the underlying nominal type.
 
 For `values[i]`, the provider previously counted earlier same-bank arguments,
 captured the receiver with a cloned descriptor, then created a temporary
-scalar carrier to decode the index. The [linked call](../crates/kagari-runtime/src/vm/native/generic.rs)
+scalar carrier to decode the index. The [linked call](https://github.com/kagari-lang/kagari/blob/e9c2e80c9b3a802ec0280922eb85e3ca80ab9c8c/crates/kagari-runtime/src/vm/native/generic.rs)
 now supplies the bank and offset. Runtime validates the entire window at
 entry. It reads the scalar by coordinate and fetches the owner's layout
 by image-local token. Reload keeps the selected body's layout lease separate
@@ -2461,9 +2474,9 @@ from current implementation selection. See [scoped values](architecture/runtime.
 The two control workloads exposed different costs. Vec used separate length
 and capacity checks before append. HashMap recreated six lane credentials per
 call and captured each fluent receiver twice. A scoped handle now keeps the
-rooted owner and layout available across short loans. The [dense row kernel](../crates/kagari-runtime/src/heap/storage/native/lanes/dense.rs)
+rooted owner and layout available across short loans. The [dense row kernel](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-runtime/src/heap/storage/native/lanes/dense.rs)
 prevalidates field and index updates together. The
-[table](../crates/kagari-stdlib/src/collections/hash/table.rs) owns probe order,
+[table](https://github.com/kagari-lang/kagari/blob/e9c2e80c9b3a802ec0280922eb85e3ca80ab9c8c/crates/kagari-stdlib/src/collections/hash/table.rs) owns probe order,
 hashes and relocation policy. Guards, callbacks and checked optional results
 remain observable costs. The controls without Host values cannot justify
 skipping [Host containment](../crates/kagari-runtime/src/vm/host.rs).
@@ -2546,8 +2559,8 @@ Vec already performs almost one storage visit per access (8,012 including
 12 retries). Reserving capacity up front made little difference.
 
 Consider just `sum + values[i as u64]`. For Vec the script converts the
-index, stages the receiver and index, and calls the [Index provider](../crates/kagari-stdlib/src/collections/vec.rs).
-The [generic entry](../crates/kagari-runtime/src/vm/native/generic.rs)
+index, stages the receiver and index, and calls the [Index provider](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-stdlib/src/collections/vec.rs).
+The [generic entry](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-runtime/src/vm/native/generic.rs)
 checks arguments, creates a scope, roots the receiver, binds storage,
 reads through a short checked loan, validates the result and unwinds the
 scope. The full program performs 18,000 outgoing argument moves for
@@ -2570,9 +2583,9 @@ The cast controls separate the two costs.
 ### 10.3 Hash table access
 
 A hit with a matching head needs the bucket count, head entry, stored
-hash, key and value. The [Std probe](../crates/kagari-stdlib/src/collections/hash/table.rs)
+hash, key and value. The [Std probe](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-stdlib/src/collections/hash/table.rs)
 acquires five separate read loans for these fields. A miss may follow
-additional links. Each [loan](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+additional links. Each [loan](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-runtime/src/vm/native/generic/lanes.rs)
 resolves the rooted owner and guard and enters checked heap access.
 The probe guard permits reads and rejects aliased writes across callbacks.
 A guard is distinct from a heap loan.
@@ -2586,7 +2599,7 @@ A guard is distinct from a heap loan.
 
 The phase split is an independent model checked against aggregate counters.
 Use [the runtime hash](../crates/kagari-runtime/src/vm/hashing.rs) on a
-single i32 part and [Std bucket selection](../crates/kagari-stdlib/src/collections/hash/index.rs).
+single i32 part and [Std bucket selection](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-stdlib/src/collections/hash/index.rs).
 Grow from 8 to 2048 buckets at three-quarter occupancy, reusing stored
 hashes. Nine rebuilds relocate 1,530 old rows under staging loans. There
 are no full-hash collisions. First insertion scans 575 occupied candidates.
@@ -2608,7 +2621,7 @@ chain steps, 1,841 occur at 256 hash nodes where the integer hash modulus
 is 255 and the stride is 17. These are workload-specific probe counts.
 Lua handles integer keys within the table implementation.
 
-Kagari stages 10,000 callback arguments for 7,000 [selected calls](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs).
+Kagari stages 10,000 callback arguments for 7,000 [selected calls](https://github.com/kagari-lang/kagari/blob/15d8fb28ce44a8b44f99f0342036ab5f0e20a2db/crates/kagari-runtime/src/vm/native/generic/callbacks.rs).
 Each enters a nested execution, checks stack and depth, runs either
 `HashValue` or `EqI32` followed by `ReturnScalar`, and restores the frame
 and banks. Staging fits inline. Both get passes produce 2,000 boxed
@@ -2672,10 +2685,10 @@ for the current API.
 | Boundary | Mechanism | Decision |
 | --- | --- | --- |
 | Registration | [Scalar functions](../crates/kagari-runtime/src/native/binding/scalar.rs), [typed and scoped adapters](../crates/kagari-runtime/src/native/binding.rs) already produce one operation. | Preserve plain Rust functions for math, exact codecs for DTOs and open schemas for collections. Do not add a competing registration table. |
-| Installation and link | [Authored binders](../crates/kagari-runtime/src/native/generic.rs), [installed authority](../crates/kagari-runtime/src/native/binding.rs) and [verified applications](../crates/kagari-runtime/src/code/native.rs) answer different questions. | Retain all three. Two binders can substitute the same type. A valid artifact can still request a declaration the host never installed. |
+| Installation and link | [Authored binders](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/native/generic.rs), [installed authority](../crates/kagari-runtime/src/native/binding.rs) and [verified applications](../crates/kagari-runtime/src/code/native.rs) answer different questions. | Retain all three. Two binders can substitute the same type. A valid artifact can still request a declaration the host never installed. |
 | Call | [Direct entry](../crates/kagari-runtime/src/vm/native.rs) hands off outgoing banks. [Selected entry](../crates/kagari-runtime/src/vm/native.rs) owns a temporary suffix. Both reach `invoke_native`. | Keep one dispatch and the two different storage lifetimes. The current image supplies the authorized operation. Never cache a process-wide body pointer by name or scalar width. |
-| Heap | [Live loans](../crates/kagari-runtime/src/heap/storage/native/lanes.rs) check the actual object and guard. [Lane reads](../crates/kagari-runtime/src/vm/native/generic/lanes.rs) protect references as a group. | Runtime owns the heap, root handoff, Host retention, quota and revision commits. Std owns positions, growth policy, probing and comparison. |
-| Return | [Exit](../crates/kagari-runtime/src/vm/native.rs) retires outgoing references and gives callback failure and cancellation precedence. [Scoped publication](../crates/kagari-runtime/src/vm/native/generic.rs) precedes cursor commit. | A provider returns a typed result to Runtime. Giving it a final destination slot would bypass ordering and cleanup. |
+| Heap | [Live loans](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/heap/storage/native/lanes.rs) check the actual object and guard. [Lane reads](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic/lanes.rs) protect references as a group. | Runtime owns the heap, root handoff, Host retention, quota and revision commits. Std owns positions, growth policy, probing and comparison. |
+| Return | [Exit](../crates/kagari-runtime/src/vm/native.rs) retires outgoing references and gives callback failure and cancellation precedence. [Scoped publication](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic.rs) precedes cursor commit. | A provider returns a typed result to Runtime. Giving it a final destination slot would bypass ordering and cleanup. |
 
 At `d93f69a0f`, `v.len()` used a scoped receiver. Runtime validated the
 arguments, created a scope, copied a live receiver into a temporary root,
@@ -2692,7 +2705,7 @@ At `d93f69a0f`, count `invoke_generic`, `run_temp_scope`,
 `scoped_set`, `carrier` and `checked_value` on the unobserved maps entry.
 There are 4,001 generic entries and 8,000 child scopes (4,000 probe guards
 and 4,000 candidate scopes). This implies 12,001 successful increments
-of the [global atomic scope counter](../crates/kagari-runtime/src/vm/native/generic.rs)
+of the [global atomic scope counter](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic.rs)
 for 4,001 scoped root writes. There are 46,001 carrier checks, including
 14,001 checked-value calls. They overlap. These are counts, not a cycle
 profile or an explanation of the earlier length regression. No contention
@@ -2717,8 +2730,8 @@ for another scan. Probe count, candidate count and scope count differ.
 | --- | --- | --- |
 | math | Inferred scalar adapter | Already has a typed Rust signature and no generic scope. |
 | Vec or Map length, scalar Vec index and set | Borrow the live window, check actual access, return a scalar or unit | No collection, callback, stored reference or deferred commit. A checked numeric conversion or bounds trap still belongs to the operation. |
-| Vec push, reference replacement | Scoped access with short internal edit loans | Capacity admission can collect. Host retention may traverse a graph. [Growth](../crates/kagari-runtime/src/vm/native/generic/lanes.rs) precedes retention on a full buffer and [bounds](../crates/kagari-runtime/src/vm/native/generic/lanes.rs) precede it on replacement. |
-| HashMap get, Vec sort_by | Scoped orchestration, short reads or edits between calls | The key or comparator can reenter. An unequal candidate may resume probing. Option construction may collect. Preserve the existing verified [protocol proof](../crates/kagari-runtime/src/code/protocol.rs). |
+| Vec push, reference replacement | Scoped access with short internal edit loans | Capacity admission can collect. Host retention may traverse a graph. [Growth](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic/lanes.rs) precedes retention on a full buffer and [bounds](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic/lanes.rs) precede it on replacement. |
+| HashMap get, Vec sort_by | Scoped orchestration, short reads or edits between calls | The key or comparator can reenter. An unequal candidate may resume probing. Option construction may collect. Preserve the existing verified [protocol proof](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/code/protocol.rs). |
 | JSON | Configured scoped provider | Nested roots, restricted nominal layouts, quota and cursor progress need their existing lifetimes. |
 
 A shared call lifecycle does not require building one unrestricted context
@@ -2739,11 +2752,11 @@ suspended. [NativeRef](../crates/kagari-runtime/src/native/binding.rs)
 holds coordinates. A retained pointer into either bank would be stale.
 [Window retirement](../crates/kagari-runtime/src/vm/call.rs)
 clears outgoing references. Promote an alias before that point if it must
-survive publication. [Callback failure](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
-remains sticky even if Rust discards it. [Scoped tests](../crates/kagari-runtime/src/vm/native/generic/tests.rs)
+survive publication. [Callback failure](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+remains sticky even if Rust discards it. [Scoped tests](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/vm/native/generic/tests.rs)
 also reject foreign scopes and noncanonical scalars, and require the tuple
-to survive Option allocation. Preserve [atomic edits](../crates/kagari-runtime/src/heap/storage/native/lanes/dense.rs)
-and staged growth. The [external tree](../crates/kagari-runtime/tests/compact_facade/generic_publication/tree.rs)
+to survive Option allocation. Preserve [atomic edits](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/heap/storage/native/lanes/dense.rs)
+and staged growth. The [external tree](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/tests/compact_facade/generic_publication/tree.rs)
 also depends on these operations. Do not turn the heap into a collection
 of unchecked setters.
 
@@ -2800,3 +2813,91 @@ checks. This does not establish which instruction caused the earlier
 regression, that a public unsafe API is necessary, or a speedup for
 `maps` or `arrays`. Neither main workload calls these length methods in its
 hot loops. The probe adds no production entry or benchmark fixture.
+
+## 12. Scalar enum transport after managed-slot inlining
+
+**Measured — Stage 2, not Stage 3.** The [interpreter measurements](interpreter-performance-plan.md#plain-result-and-standard-propagation)
+compare P2/P3 with P4/P5 after direct standard `?` lowering was already in place.
+Windows Release, precompiled scripts, CPU 2, seven alternating pairs. Times are
+independent VM medians; ratios are medians of paired after/before times.
+
+| Workload | Boxed (ms) | Managed immediate (ms) | Paired ratio |
+| --- | ---: | ---: | ---: |
+| Option chain | 5.4237 | 4.4125 | 0.8187 |
+| Result chain | 5.8802 | 4.8048 | 0.8267 |
+| Short-lived user enum | 3.4975 | 2.8475 | 0.8056 |
+
+**Static finding.** Returning `Some(42_i32)` no longer requires a wrapper on
+64-bit targets. [Prepared layout selection](../crates/kagari-runtime/src/code/aggregate.rs)
+permits [immediate construction](../crates/kagari-runtime/src/vm/dispatch/effects.rs),
+but [bank selection](../crates/kagari-bytecode/src/program.rs) still sends it
+through [the Ref return path](../crates/kagari-runtime/src/vm/call.rs). A live
+managed slot can still be visited during [root scanning](../crates/kagari-runtime/src/heap.rs);
+the collector skips the immediate rather than tracing an object. This is not a
+second allocation, nor evidence that GC dominates the chains.
+
+**Hypothesis — Stage 3.** For that same call, pack the tag and payload into a
+scalar, use `ReturnScalar` and test the tag in the caller. This removes the
+value from the root set. It may not reduce frame bytes or execution time: both
+carriers are already one word and the interpreter still dispatches operations.
+Test [the scalar ABI candidate](enum-layout-design.md#stage-3-candidate-compiler-owned-scalar-enum-abi)
+before adding a wider carrier or general niche machinery.
+
+1. **P0:** freeze Stage 2 as the baseline. Pair identical sources and call graphs
+   under the same pinned procedure. Separate local construct/match from a real
+   call/return and the two chains. Check emitted banks and return instructions;
+   count wrapper allocations and scanned root slots separately under forced GC.
+2. **P1:** measure collection hit/miss and inspect actual JIT/AOT output for
+   effect calls and spills. Compare code size, frame footprint and preparation
+   cost separately from execution. Keep ordinary scalar loops, reference fields
+   and arrays, and mixed boxed enums as controls.
+3. Require repeatable gains without control regressions and verify source-free
+   admission, reload, GC and parked-task behavior before retiring managed tags.
+   Do not credit Stage 3 with Stage 2's allocation savings.
+
+## 13. String and bulk byte operations after SC06
+
+**Recommended boundary.** Keep [String](../library/core/alloc/string.kgr#L26)
+as an immutable Runtime value. Its [flat UTF-8 layout](../crates/kagari-runtime/src/heap/storage.rs#L554-L565)
+lets Runtime borrow contiguous text without following another object or
+revalidating it. A Script wrapper around a mutable `[u8]` would need an extra
+edge and a way to exclude writes through aliases. Keep literal handling,
+[equality and concatenation](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L84-L103)
+and bulk text kernels below Script. Keep builder state, growth policy, cursor
+progress and method composition in Kagari. This does not require a Rust
+container provider, new VM opcodes, JIT support or a public raw byte view.
+
+**Measured, not attributed.** The [SC06 paired comparison](performance-baseline.md#sc06-script-collections-windows-x64)
+measured JSON stringify at 73.5 → 1,189.7 µs (16.146× paired median). Separate
+probes found 1 → 9,196 frames per invocation and 2 → 69 natural collections
+over 128 calls. Ordinary String concatenation did not show a comparable
+regression. The [JSON writer](../library/std/std/json.kgr#L183-L300) traverses
+the DOM, checks cycles, builds a text tape and snapshots it before the
+[Rust codec](../crates/kagari-stdlib/src/json/write.rs#L46-L110) reconstructs
+values and encodes them. No measurement isolates the builder's share yet.
+
+**Source-confirmed work; proposed experiments, not measured gains:**
+
+| Path | Current work | Smallest alternative to measure |
+| --- | --- | --- |
+| [Builder append](../library/core/alloc/string.kgr#L588-L622) | `push_range` calls [Native `byte_at`](../library/core/alloc/string.kgr#L65) once per byte. Appending `"aé🙂"` executes seven reads even with spare capacity. `push_char` calls `char_byte` for each encoded byte. | One checked range copy or scalar encoding into the destination; publish length only after success. |
+| [Builder growth](../library/core/alloc/string.kgr#L573-L586) | Script copies the live prefix byte by byte into a fresh `[u8]`. | Compare a bulk byte-array copy with [Buffer.copy](../library/core/alloc/buffer.kgr#L17-L21). Both use packed storage; changing the builder's backing type is optional. |
+| [Builder snapshot](../library/core/alloc/string.kgr#L639-L642) and [from_utf8](../library/core/alloc/string.kgr#L151-L157) | [Decode](../crates/kagari-runtime/src/native/bundled/string/stateless/utf8.rs#L85-L145) fills scratch via `array_element` for each byte. Valid `from_utf8` inputs also pass a separate validation call; snapshots use only the copy path. | Borrow a checked contiguous prefix internally, validate once and copy into the final allocation. Preserve the first invalid offset and incomplete-sequence result. |
+| [repeat](../library/core/alloc/string.kgr#L184-L205) | The nontrivial path fills an intermediate `[u8]` in Script, then validates and copies it. | Check total size and quota, then fill one unpublished flat String from whole, already-valid Strings. |
+
+**Minimum attribution experiment.** First replay the same append sequence
+without DOM traversal. Separate reserved append, forced growth and `to_string`;
+compare short headers and long ASCII/multibyte payloads. Measure `from_utf8`
+and `repeat` separately. Then time traversal/tape construction and formatting
+of a prebuilt tape independently, and rerun the original JSON case with the
+same byte oracle. Count calls, copied bytes, allocations and GC outside timing.
+This refines the [existing JSON investigation](implementation-roadmap.md#script-collections-and-concrete-native-bindings),
+not a separate migration.
+
+**Constraints.** Root inputs across allocation and reacquire byte views after
+any safepoint. No borrowed slice crosses allocation, reentry or suspension.
+A mutable array cannot become an immutable String by retaining its storage.
+Check alias mutation after snapshot, invalid and truncated UTF-8, quota failure
+and retry. Preserve [builder semantics](spec/builtins.md#stringbuilder) and
+[execution cancellation](spec/execution.md#opt-in-execution-cancellation):
+finite copies need no per-byte polling or rollback.

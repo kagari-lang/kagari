@@ -27,15 +27,12 @@ use kagari_types::{
 
 use crate::{
     code::{
-        Bindings, BodyIndex, ClosureTarget, CodeLease, StagedProgram,
+        Bindings, BodyIndex, CodeLease, StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
     heap::GcSlot,
-    vm::{
-        Argument, CallFrame, EntryArguments, Fault, FaultOrigin, Limits, SharedProgram, Value, Vm,
-        reentry::ScopedReturn,
-    },
+    vm::{Argument, CallFrame, Fault, FaultOrigin, Limits, SharedProgram, Value, Vm},
 };
 
 use super::{SHIM_STACK_BYTES, StaticCode, assert_vm_idle, parameter};
@@ -308,32 +305,29 @@ fn add_exact_helper(draft: &mut CompactProgram) {
 #[test]
 fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operands() {
     let cancel = CancellationToken::default();
-    let exact = ClosureTarget::Exact(BodyIndex::new(EXACT_HELPER as u32));
-    let args = EntryArguments::Selected {
-        refs: &[],
-        scalars: &[7, 8],
-    };
+    let exact = BodyIndex::new(EXACT_HELPER as u32);
+    let args = &[Argument::Scalar(7), Argument::Scalar(8)];
     let linked = StagedProgram::link(verify(fixture(true)), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
-        let entry = execution.scalar_entry(exact).expect("verified exact equality");
+
         // The unused reference slot in the helper still consumes stack budget.
         let limits = execution.limits;
         execution.limits.bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
         assert!(matches!(
-            entry.call(execution.scratch, execution.limits, execution.heap.check_quarantine(), &[7, 8]),
+            execution.reenter_exact(exact, args),
             Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
         ));
         execution.limits = limits;
         execution.scratch.reentry_depth = u8::MAX;
         assert!(matches!(
-            entry.call(execution.scratch, execution.limits, execution.heap.check_quarantine(), &[7, 8]),
+            execution.reenter_exact(exact, args),
             Err(error) if matches!(error.fault, Fault::NativeStackOverflow) && error.location.is_none()
         ));
         execution.scratch.reentry_depth = 0;
         assert!(matches!(
-            entry.call(execution.scratch, execution.limits, execution.heap.check_quarantine(), &[7, 8]),
-            Ok(0)
+            execution.reenter_exact(exact, args),
+            Ok(Value::Scalar(0))
         ));
         assert_eq!(execution.scratch.reentry_depth, 0);
     });
@@ -348,10 +342,9 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     let linked = StagedProgram::link(verify(draft), &cancel).unwrap();
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
-        assert!(execution.scalar_entry(exact).is_none());
         assert!(matches!(
-            execution.reenter_scoped(exact, args, None),
-            Ok(ScopedReturn::Scalar(1))
+            execution.reenter_exact(exact, args),
+            Ok(Value::Scalar(1))
         ));
     });
 }
@@ -419,7 +412,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
                     old_body,
                     Some(old_lease),
                     None,
-                    EntryArguments::Ingress(&[Argument::Scalar(MATCH_INPUT as u64)]),
+                    &[Argument::Scalar(MATCH_INPUT as u64)],
                 )
                 .unwrap();
             let mut origin = FaultOrigin::Instruction;

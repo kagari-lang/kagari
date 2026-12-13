@@ -41,7 +41,7 @@ use kagari_types::{
 use crate::{
     native::{
         binding::{
-            NativeBindings, NativeInvoker, NativeLinkFault, PreparedCallback, PreparedNativeCall,
+            NativeBindings, NativeInvoker, NativeLinkFault, PreparedNativeCall,
             PreparedNativeResult, PreparedRefResult, ResultEncoding, storage::ManagedStorage,
         },
         task::valid_task_storage,
@@ -52,7 +52,7 @@ use crate::{
 use super::{
     BodyIndex, ClosureTarget, LinkError, NativeMemberEntry, ProgramImage, SlotPlan,
     aggregate::AggregateContracts,
-    interfaces::InterfaceLink,
+    interfaces::{InterfaceLink, InterfaceTarget},
     poll,
     reload::{Projection, ReloadPlan},
 };
@@ -166,32 +166,19 @@ impl AdmittedNatives {
     pub(super) fn link(
         program: &CompactProgram,
         bindings: Option<&NativeBindings>,
-        previous: Option<(&NativeSlots, &ManagedStorage)>,
+        previous: Option<&NativeSlots>,
         plan: &ReloadPlan,
         targets: &NativeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut storage = storage::link(
-            program,
-            bindings.map(NativeBindings::storage),
-            previous.map(|(_, storage)| storage),
-            bindings.is_some_and(NativeBindings::has_generic_calls),
-            cancel,
-        )?;
+        let storage = storage::link(program, bindings.map(NativeBindings::storage), cancel)?;
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
-            pending.push(targets.prepare(bindings, &mut storage, import, cancel)?);
+            pending.push(targets.prepare(bindings, &storage, import, cancel)?);
         }
         reject_unavailable(&mut pending, cancel)?;
-        Self::relocate(
-            program,
-            pending,
-            storage,
-            previous.map(|(slots, _)| slots),
-            plan,
-            cancel,
-        )
+        Self::relocate(program, pending, storage, previous, plan, cancel)
     }
 
     fn relocate(
@@ -420,7 +407,7 @@ impl<'a> NativeTargets<'a> {
     fn prepare(
         &self,
         bindings: Option<&NativeBindings>,
-        storage: &mut ManagedStorage,
+        storage: &ManagedStorage,
         import: &NativeImport,
         cancel: &CancellationToken,
     ) -> Result<PendingImport, LinkError> {
@@ -434,19 +421,9 @@ impl<'a> NativeTargets<'a> {
         let Some(&authored) = self.declarations.get(&import.instance.declaration) else {
             return Ok(PendingImport::unavailable(NativeLinkFault::Unsupported));
         };
-        let (invoker, encoding) = match NativeBindings::link(
-            bindings,
-            import,
-            authored,
-            storage,
-            self.aggregates,
-            cancel,
-        ) {
+        let (invoker, encoding) = match NativeBindings::link(bindings, import, authored, storage) {
             Ok(linked) => linked,
-            Err(error) => {
-                poll(cancel)?;
-                return Ok(PendingImport::unavailable(error));
-            }
+            Err(error) => return Ok(PendingImport::unavailable(error)),
         };
         if matches!(invoker, NativeInvoker::Task(_)) && !self.task_storage {
             return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
@@ -611,18 +588,22 @@ impl PendingCall {
         admissions: &[NativeAdmission],
         cancel: &CancellationToken,
     ) -> Result<PreparedNativeCall, LinkError> {
+        // Verify every dependency, even when no adapter retains an ordinal table.
+        #[cfg(test)]
         let mut selected = Vec::with_capacity(self.selected.len());
         for target in self.selected {
             poll(cancel)?;
-            selected.push(match target {
-                PendingCallback::Script(target) => PreparedCallback::Script(target),
+            let _target = match target {
+                PendingCallback::Script(target) => InterfaceTarget::Script(target),
                 PendingCallback::Native(index) => {
                     let NativeAdmission::Ordinary(slot) = admissions[index] else {
                         return Err(DefinitionReferenceError::InvalidContract.into());
                     };
-                    PreparedCallback::Native(slot)
+                    InterfaceTarget::Native(slot)
                 }
-            });
+            };
+            #[cfg(test)]
+            selected.push(_target);
         }
         let mut argument_counts = [0, 0];
         for ty in &import.signature.params {
@@ -635,6 +616,7 @@ impl PendingCall {
         Ok(PreparedNativeCall {
             payload_tags: self.payload_tags,
             invoker: self.invoker,
+            #[cfg(test)]
             selected: selected.into_boxed_slice(),
             signature: import.signature.clone(),
             argument_counts,
@@ -706,14 +688,13 @@ fn normalize(
 #[cfg(test)]
 mod tests {
     use super::{
-        NativeAdmission, NativeTargets, PendingCall, PendingCallback, PendingImport, owner_imports,
-        reject_unavailable,
+        InterfaceTarget, NativeAdmission, NativeTargets, PendingCall, PendingCallback,
+        PendingImport, owner_imports, reject_unavailable,
     };
     use crate::{
         code::{SlotPlan, aggregate::AggregateContracts},
         native::binding::{
-            NativeFault, NativeInvoker, NativeLinkFault, NativeOutput, PreparedCallback,
-            PreparedNativeResult,
+            NativeFault, NativeInvoker, NativeLinkFault, NativeOutput, PreparedNativeResult,
         },
         vm::native::NativeCtx,
     };
@@ -794,7 +775,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             call.selected.as_ref(),
-            [PreparedCallback::Native(4), PreparedCallback::Native(19)]
+            [InterfaceTarget::Native(4), InterfaceTarget::Native(19)]
         ));
         assert_eq!(call.argument_counts, [2, 1]);
         assert_eq!(call.signature, import.signature);

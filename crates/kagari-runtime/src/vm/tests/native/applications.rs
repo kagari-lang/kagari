@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, slice, sync::Arc};
+use std::{marker::PhantomData, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -16,7 +16,7 @@ use kagari_source::source::SourceFile;
 use kagari_types::{
     language::operation::NativeCallableRequirement,
     scalar::BuiltinType,
-    ty::{GenericBound, GenericParam, NominalTy, Ty},
+    ty::{NominalTy, Ty},
 };
 
 use crate::{
@@ -154,52 +154,35 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
         .declaration
         .child(DefinitionKind::Method, "step", 0)
         .unwrap();
-    let apply = native_import(&owner, "apply", vec![], vec![], int.clone());
-    let t = GenericParam {
-        owner: (&apply.instance.declaration).into(),
-        position: 0,
+    let callback = |name, receiver: Ty| {
+        let mut apply = declaration(
+            native_import(&owner, name, vec![], int.clone()),
+            vec![param("value", receiver.clone())],
+        );
+        apply.callable_requirements = vec![NativeCallableRequirement {
+            receiver,
+            interface: transform.clone(),
+            member: step.clone(),
+            arguments: vec![],
+        }];
+        apply
     };
-    let mut apply = declaration(apply, vec![param("value", t.as_type())], vec![t.clone()]);
-    apply.function.signature.bounds = GenericBound::normalize(
-        vec![GenericBound {
-            ty: t.as_type(),
-            constraints: vec![
-                transform.clone(),
-                nominal(&owner, DefinitionKind::Trait, "TransformAgain"),
-            ],
-        }],
-        &CancellationToken::default(),
-    )
-    .unwrap();
-    apply.callable_requirements = vec![NativeCallableRequirement {
-        receiver: t.as_type(),
-        interface: transform.clone(),
-        member: step,
-        arguments: vec![],
-    }];
+    let apply = callback("apply", input.clone());
+    let apply_meter = callback("apply_meter", meter.clone());
     let mut upcast = declaration(
-        native_import(&owner, "upcast", vec![], vec![], Ty::interface(transform)),
+        native_import(&owner, "upcast", vec![], Ty::interface(transform)),
         vec![param("value", input.clone())],
-        vec![],
     );
     upcast.concrete_result = Some(input);
     let create = declaration(
-        native_import(&owner, "meter", vec![], vec![], meter.clone()),
+        native_import(&owner, "meter", vec![], meter.clone()),
         vec![param("value", int.clone())],
-        vec![],
     );
     let add = declaration(
-        native_import(&owner, "add", vec![], vec![], int.clone()),
+        native_import(&owner, "add", vec![], int.clone()),
         vec![param("meter", meter), param("value", int)],
-        vec![],
     );
-    let mut step = native_import(
-        &owner,
-        "step",
-        vec![],
-        vec![],
-        Ty::builtin(BuiltinType::I32),
-    );
+    let mut step = native_import(&owner, "step", vec![], Ty::builtin(BuiltinType::I32));
     step.instance.declaration = DefinitionId::root(owner.clone())
         .unwrap()
         .child(DefinitionKind::Impl, "", 1)
@@ -207,7 +190,7 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
         .child(DefinitionKind::Method, "step", 0)
         .unwrap();
     step.binding = step.instance.declaration.clone();
-    let step = declaration(step, vec![param("self", Meter::ty())], vec![]);
+    let step = declaration(step, vec![param("self", Meter::ty())]);
     let storage = TypeDeclaration {
         declaration: nominal(&owner, DefinitionKind::NativeType, "Meter").declaration,
         definition: TypeDef {
@@ -221,7 +204,7 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
     };
     ExecutableModule {
         identity: owner,
-        native_declarations: vec![apply, upcast, create, add, step],
+        native_declarations: vec![apply, apply_meter, upcast, create, add, step],
         native_storage: vec![storage],
         host_schemas: vec![],
         host_fields: vec![],
@@ -241,12 +224,11 @@ fn bindings(provider: &ExecutableModule, with_step: bool) -> Bindings {
     bindings
         .bind_storage::<Meter>(&provider.native_storage[0])
         .unwrap();
-    let apply = authorized("apply");
     bindings
-        .bind_operation(apply.clone(), typed::<Apply<Input>>())
+        .bind_operation(authorized("apply"), typed::<Apply<Input>>())
         .unwrap();
     bindings
-        .bind_operation(apply, typed::<Apply<Meter>>())
+        .bind_operation(authorized("apply_meter"), typed::<Apply<Meter>>())
         .unwrap();
     bindings
         .bind_operation(authorized("upcast"), typed::<AsReadout>())
@@ -279,7 +261,7 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
     assert!(matches!(
         StagedProgram::link_with_bindings(verifier(), missing, &cancel),
         Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Missing })
-            if declaration.name() == Some("apply")
+            if declaration.name() == Some("apply_meter")
     ));
     let verified = verifier();
     let [run, update, select] =
@@ -301,14 +283,11 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
     ));
 }
 
-fn apply_import<'a>(program: &'a CompactProgram, argument: &Ty) -> &'a NativeImport {
+fn apply_import<'a>(program: &'a CompactProgram, name: &str) -> &'a NativeImport {
     program.modules[program.root.index()]
         .native_imports
         .iter()
-        .find(|import| {
-            import.instance.declaration.name() == Some("apply")
-                && import.instance.arguments == slice::from_ref(argument)
-        })
+        .find(|import| import.instance.declaration.name() == Some(name))
         .unwrap()
 }
 
@@ -321,50 +300,53 @@ fn linking_rejects_a_different_verified_callable_requirement_for_apply() {
         DefinitionKind::Trait,
         "TransformAgain",
     );
-    let apply_id = authorized.native_declarations[0].declaration.clone();
-    let mut candidate_provider = authorized.clone();
-    let required = &mut candidate_provider.native_declarations[0].callable_requirements[0];
-    required.member = alternate
+    let next = alternate
         .declaration
         .child(DefinitionKind::Method, "next", 0)
         .unwrap();
-    required.interface = alternate;
-
+    let installation = bindings(&authorized, true);
     let original = compile_with(URI, SOURCE, |_| authorized.clone(), &cancel);
-    let candidate = compile_with(URI, SOURCE, |_| candidate_provider, &cancel);
-    for argument in [Input::ty(), Meter::ty()] {
-        let original = apply_import(&original, &argument);
-        let candidate = apply_import(&candidate, &argument);
+    let original = VerifiedCompactProgram::new(original, &cancel).unwrap();
+    for name in ["apply", "apply_meter"] {
+        let original = apply_import(original.program(), name);
+        let mut provider = authorized.clone();
+        let declaration = provider
+            .native_declarations
+            .iter_mut()
+            .find(|decl| decl.declaration == original.binding)
+            .unwrap();
+        let [required] = declaration.callable_requirements.as_mut_slice() else {
+            panic!("expected one declared callback");
+        };
+        required.member = next.clone();
+        required.interface = alternate.clone();
+
+        let draft = compile_with(URI, SOURCE, |_| provider, &cancel);
+        let verified = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+        let candidate = apply_import(verified.program(), name);
         assert_eq!(candidate.instance, original.instance);
         assert_eq!(candidate.binding, original.binding);
         assert_eq!(candidate.signature, original.signature);
-        let [original] = original.callables.as_slice() else {
-            panic!("expected one original callable slot");
+        let ([before], [after]) = (
+            original.callables.as_slice(),
+            candidate.callables.as_slice(),
+        ) else {
+            panic!("expected one selected callback per import");
         };
-        let [candidate] = candidate.callables.as_slice() else {
-            panic!("expected one candidate callable slot");
-        };
-        assert_eq!(candidate.signature, original.signature);
-        assert_ne!(candidate.requirement.member, original.requirement.member);
-    }
-
-    let installation = bindings(&authorized, true);
-    let original = VerifiedCompactProgram::new(original, &cancel).unwrap();
-    StagedProgram::link_with_bindings(
-        original,
-        Bindings {
+        assert_eq!(after.signature, before.signature);
+        assert_eq!(after.requirement.receiver, before.requirement.receiver);
+        assert_ne!(after.requirement.member, before.requirement.member);
+        let bindings = Bindings {
             native: installation.native.clone(),
             ..Bindings::default()
-        },
-        &cancel,
-    )
-    .unwrap();
-    let candidate = VerifiedCompactProgram::new(candidate, &cancel).unwrap();
-    assert_eq!(
-        StagedProgram::link_with_bindings(candidate, installation, &cancel).unwrap_err(),
-        LinkError::NativeImport {
-            declaration: apply_id,
-            source: NativeLinkFault::Mismatch,
-        },
-    );
+        };
+        assert_eq!(
+            StagedProgram::link_with_bindings(verified, bindings, &cancel).unwrap_err(),
+            LinkError::NativeImport {
+                declaration: original.binding.clone(),
+                source: NativeLinkFault::Mismatch,
+            },
+        );
+    }
+    StagedProgram::link_with_bindings(original, installation, &cancel).unwrap();
 }

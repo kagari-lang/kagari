@@ -1,0 +1,417 @@
+use core::hash::Hash;
+
+use std::collections::HashMap;
+// Positive i32 keys only. Zero marks an empty slot. No deletion.
+const N: i32 = 1000;
+
+const FULL: i32 = 0;
+
+const FILL: i32 = 1;
+
+const MISS: i32 = 3;
+
+const REPLACE: i32 = 4;
+
+const GROW: i32 = 5;
+
+const REUSE: i32 = 6;
+
+struct Open {
+    var keys: [i32],
+    var values: [i32],
+    var mask: i32
+}
+
+fn open_table(capacity: i32) -> Open {
+    Open { keys: [0; capacity as u64], values: [0; capacity as u64], mask: capacity - 1 }
+}
+
+impl Open {
+    fn insert(self, key: i32, value: i32) {
+        var p = key & self.mask;
+        while self.keys[p] != 0 && self.keys[p] != key {
+            p = (p + 1) & self.mask;
+        }
+        self.keys[p] = key;
+        self.values[p] = value;
+    }
+
+    fn get(self, key: i32) -> Option<i32> {
+        var p = key & self.mask;
+        while self.keys[p] != 0 {
+            if self.keys[p] == key {
+                return Some(self.values[p]);
+            }
+            p = (p + 1) & self.mask;
+        }
+        None
+    }
+
+    // Keep the original key for equality. Only the initial bucket changes.
+    fn insert_hashed(self, key: i32, value: i32) {
+        var p = (key.hash() & (self.mask as i64)) as i32;
+        while self.keys[p] != 0 && self.keys[p] != key {
+            p = (p + 1) & self.mask;
+        }
+        self.keys[p] = key;
+        self.values[p] = value;
+    }
+
+    fn get_hashed(self, key: i32) -> Option<i32> {
+        var p = (key.hash() & (self.mask as i64)) as i32;
+        while self.keys[p] != 0 {
+            if self.keys[p] == key {
+                return Some(self.values[p]);
+            }
+            p = (p + 1) & self.mask;
+        }
+        None
+    }
+
+    fn grow(self, hashed: bool) {
+        val next = open_table((self.mask + 1) * 2);
+        var i = 0;
+        while i <= self.mask {
+            val key = self.keys[i];
+            if key != 0 {
+                // Only builtin i32 keys: rehashing would not be valid for user callbacks.
+                if hashed {
+                    next.insert_hashed(key, self.values[i]);
+                } else {
+                    next.insert(key, self.values[i]);
+                }
+            }
+            i += 1;
+        }
+        self.keys = next.keys;
+        self.values = next.values;
+        self.mask = next.mask;
+    }
+}
+// Dense rows and one-based links, prepended rather than insertion ordered.
+struct Chain {
+    val heads: [i32],
+    val links: [i32],
+    val keys: [i32],
+    val values: [i32],
+    var size: i32
+}
+
+fn chain_table() -> Chain {
+    Chain { heads: [0; 2048], links: [0; 1000], keys: [0; 1000], values: [0; 1000], size: 0 }
+}
+
+impl Chain {
+    fn insert(self, key: i32, value: i32) {
+        val bucket = key & 2047;
+        var p = self.heads[bucket] - 1;
+        while p >= 0 {
+            if self.keys[p] == key {
+                self.values[p] = value;
+                return;
+            }
+            p = self.links[p] - 1;
+        }
+        val row = self.size;
+        self.keys[row] = key;
+        self.values[row] = value;
+        self.links[row] = self.heads[bucket];
+        self.heads[bucket] = row + 1;
+        self.size += 1;
+    }
+
+    fn get(self, key: i32) -> Option<i32> {
+        var p = self.heads[key & 2047] - 1;
+        while p >= 0 {
+            if self.keys[p] == key {
+                return Some(self.values[p]);
+            }
+            p = self.links[p] - 1;
+        }
+        None
+    }
+}
+// Each isolated phase has a fresh actor. REUSE clears the prefilled Std
+// table in the timed loop; full workloads construct fresh tables.
+static val STD: HashMap<i32, i32> = HashMap::new();
+
+static val LINEAR: Open = open_table(2048);
+
+static val CHAIN: Chain = chain_table();
+
+pub fn map_std(mode: i32, step: i32) -> i32 {
+    val m: HashMap<i32, i32> = if mode == FULL {
+        HashMap::new()
+    } else {
+        STD
+    };
+    if mode == REUSE {
+        m.clear();
+    }
+    var i = 0;
+    if mode == FULL || mode == FILL || mode == REUSE {
+        while i < N {
+            m.insert(i * step + 1, i % 97);
+            i += 1;
+        }
+        if mode == FILL {
+            return m.len() as i32;
+        }
+        i = 0;
+        while i < N {
+            val key = i * step + 1;
+            val value = match m.get(key) {
+                Some(v) => v,
+                None => -1,
+            };
+            m.insert(key, value + 1);
+            i += 1;
+        }
+    }
+    i = 0;
+    if mode == REPLACE {
+        while i < N {
+            m.insert(i * step + 1, i + 1);
+            i += 1;
+        }
+        return i;
+    }
+    val offset = if mode == MISS {
+        2
+    } else {
+        1
+    };
+    var sum = 0;
+    while i < N {
+        sum += match m.get(i * step + offset) {
+            Some(v) => v,
+            None => -1,
+        };
+        i += 1;
+    }
+    sum
+}
+
+pub fn map_open(mode: i32, step: i32) -> i32 {
+    val m = if mode == FULL {
+        open_table(2048)
+    } else if mode == GROW {
+        open_table(16)
+    } else {
+        LINEAR
+    };
+    var i = 0;
+    if mode == FULL || mode == FILL || mode == GROW {
+        // The fill stream has unique keys, so i is the exact live row count.
+        while i < N {
+            if i * 2 > m.mask {
+                m.grow(false);
+            }
+            m.insert(i * step + 1, i % 97);
+            i += 1;
+        }
+        if mode == FILL {
+            return i;
+        }
+        i = 0;
+        while i < N {
+            val key = i * step + 1;
+            val value = match m.get(key) {
+                Some(v) => v,
+                None => -1,
+            };
+            m.insert(key, value + 1);
+            i += 1;
+        }
+    }
+    i = 0;
+    if mode == REPLACE {
+        while i < N {
+            m.insert(i * step + 1, i + 1);
+            i += 1;
+        }
+        return i;
+    }
+    val offset = if mode == MISS {
+        2
+    } else {
+        1
+    };
+    var sum = 0;
+    while i < N {
+        sum += match m.get(i * step + offset) {
+            Some(v) => v,
+            None => -1,
+        };
+        i += 1;
+    }
+    sum
+}
+
+pub fn map_hashed(mode: i32, step: i32) -> i32 {
+    val m = if mode == GROW {
+        open_table(16)
+    } else {
+        open_table(2048)
+    };
+    var i = 0;
+    while i < N {
+        if i * 2 > m.mask {
+            m.grow(true);
+        }
+        m.insert_hashed(i * step + 1, i % 97);
+        i += 1;
+    }
+    i = 0;
+    while i < N {
+        val key = i * step + 1;
+        val value = match m.get_hashed(key) {
+            Some(v) => v,
+            None => -1,
+        };
+        m.insert_hashed(key, value + 1);
+        i += 1;
+    }
+    i = 0;
+    var sum = 0;
+    while i < N {
+        sum += match m.get_hashed(i * step + 1) {
+            Some(v) => v,
+            None => -1,
+        };
+        i += 1;
+    }
+    sum
+}
+
+pub fn map_chain(mode: i32, step: i32) -> i32 {
+    val m = if mode == FULL {
+        chain_table()
+    } else {
+        CHAIN
+    };
+    var i = 0;
+    if mode == FULL || mode == FILL {
+        while i < N {
+            m.insert(i * step + 1, i % 97);
+            i += 1;
+        }
+        if mode == FILL {
+            return m.size;
+        }
+        i = 0;
+        while i < N {
+            val key = i * step + 1;
+            val value = match m.get(key) {
+                Some(v) => v,
+                None => -1,
+            };
+            m.insert(key, value + 1);
+            i += 1;
+        }
+    }
+    i = 0;
+    if mode == REPLACE {
+        while i < N {
+            m.insert(i * step + 1, i + 1);
+            i += 1;
+        }
+        return i;
+    }
+    val offset = if mode == MISS {
+        2
+    } else {
+        1
+    };
+    var sum = 0;
+    while i < N {
+        sum += match m.get(i * step + offset) {
+            Some(v) => v,
+            None => -1,
+        };
+        i += 1;
+    }
+    sum
+}
+// Direct consumption: still search twice for get followed by insert.
+pub fn map_expanded(mode: i32, step: i32) -> i32 {
+    val m = if mode == FULL {
+        open_table(2048)
+    } else {
+        LINEAR
+    };
+    var i = 0;
+    if mode == FULL || mode == FILL {
+        while i < N {
+            if i * 2 > m.mask {
+                m.grow(false);
+            }
+            val key = i * step + 1;
+            var p = key & m.mask;
+            while m.keys[p] != 0 && m.keys[p] != key {
+                p = (p + 1) & m.mask;
+            }
+            m.keys[p] = key;
+            m.values[p] = i % 97;
+            i += 1;
+        }
+        if mode == FILL {
+            return i;
+        }
+        i = 0;
+        while i < N {
+            val key = i * step + 1;
+            var p = key & m.mask;
+            var value = -1;
+            while m.keys[p] != 0 {
+                if m.keys[p] == key {
+                    value = m.values[p];
+                    break;
+                }
+                p = (p + 1) & m.mask;
+            }
+            p = key & m.mask;
+            while m.keys[p] != 0 && m.keys[p] != key {
+                p = (p + 1) & m.mask;
+            }
+            m.keys[p] = key;
+            m.values[p] = value + 1;
+            i += 1;
+        }
+    }
+    i = 0;
+    if mode == REPLACE {
+        while i < N {
+            val key = i * step + 1;
+            var p = key & m.mask;
+            while m.keys[p] != 0 && m.keys[p] != key {
+                p = (p + 1) & m.mask;
+            }
+            m.keys[p] = key;
+            m.values[p] = i + 1;
+            i += 1;
+        }
+        return i;
+    }
+    val offset = if mode == MISS {
+        2
+    } else {
+        1
+    };
+    var sum = 0;
+    while i < N {
+        val key = i * step + offset;
+        var p = key & m.mask;
+        var value = -1;
+        while m.keys[p] != 0 {
+            if m.keys[p] == key {
+                value = m.values[p];
+                break;
+            }
+            p = (p + 1) & m.mask;
+        }
+        sum += value;
+        i += 1;
+    }
+    sum
+}

@@ -1,4 +1,4 @@
-//! Plan selected Native methods and defaults using their checked declaration contracts.
+//! Plan explicit Native methods using their checked declaration contracts.
 use crate::source::lower::{
     MirLoweringError,
     instances::{
@@ -7,32 +7,11 @@ use crate::source::lower::{
     },
 };
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_exec::{exec_types::ConcreteFunctionIdentity, native_import::NativeImport};
 use kagari_mir::instruction::CallTarget;
-use kagari_sema::{
-    aggregates::traits::MethodDefault,
-    callable::AppliedCallSignature,
-    types::{TyExt, TypeSubstitution as HirSubstitution},
-};
-use kagari_types::{
-    callable::Signature,
-    ty::{NominalTy, Ty},
-};
+use kagari_sema::callable::AppliedCallSignature;
+use kagari_types::ty::Ty;
 
 impl InstancePlanner<'_> {
-    fn native_method_call(
-        &mut self,
-        mut import: NativeImport,
-        result: &Ty,
-        span: Span,
-    ) -> Result<MethodPlan, MirLoweringError> {
-        self.complete_native_import(&mut import, span)?;
-        Ok(MethodPlan {
-            result: result.clone(),
-            operation: MethodOperation::Call(CallTarget::Native(Box::new(import))),
-        })
-    }
-
     pub(super) fn native_implementation_plan(
         &mut self,
         declaration: &DefinitionId,
@@ -41,7 +20,7 @@ impl InstancePlanner<'_> {
         signature: &AppliedCallSignature,
         span: Span,
     ) -> Result<MethodPlan, MirLoweringError> {
-        let import = self.native_target_import(declaration, arguments, span)?;
+        let mut import = self.native_target_import(declaration, arguments, span)?;
         let has_receiver = self
             .native_declaration(declaration)
             .and_then(|declaration| declaration.function.signature.params.first())
@@ -64,73 +43,10 @@ impl InstancePlanner<'_> {
                 "applied Native method signature",
             ));
         }
-        self.native_method_call(import, &signature.return_type, span)
-    }
-
-    pub(super) fn native_default_plan(
-        &mut self,
-        receiver: &Ty,
-        interface: &NominalTy,
-        method: &DefinitionId,
-        arguments: &[Ty],
-        span: Span,
-    ) -> Result<MethodPlan, MirLoweringError> {
-        let signature = self
-            .catalog
-            .trait_method(method)
-            .ok_or(MirLoweringError::MissingBinding(
-                "selected native entry default",
-            ))?
-            .clone();
-        let Some(MethodDefault::Native) = &signature.default else {
-            return Err(MirLoweringError::MissingBinding(
-                "native entry default implementation",
-            ));
-        };
-        let arguments = interface
-            .arguments
-            .iter()
-            .chain(arguments)
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut substitution: HirSubstitution = signature
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(arguments.iter().cloned())
-            .collect();
-        substitution.insert_receiver(signature.owner, receiver.clone());
-        let instantiate = |ty: &Ty| {
-            self.catalog.normalize_type(
-                &ty.substitute(&substitution)
-                    .with_associated_types(interface, receiver),
-            )
-        };
-        let params = signature
-            .params
-            .iter()
-            .map(|p| instantiate(&p.ty))
-            .collect::<Vec<_>>();
-        let result = instantiate(&signature.return_type);
-        self.native_method_call(
-            NativeImport {
-                receiver_access: None,
-                result_adapter: None,
-                callables: vec![],
-                instance: ConcreteFunctionIdentity {
-                    generated: None,
-                    declaration: method.clone(),
-                    arguments: arguments.iter().map(|ty| self.encode_type(ty)).collect(),
-                },
-                binding: method.clone(),
-                signature: Signature {
-                    params: params.iter().map(|ty| self.encode_type(ty)).collect(),
-                    result: self.encode_type(&result),
-                },
-                requirements: vec![],
-            },
-            &result,
-            span,
-        )
+        self.complete_native_import(&mut import, span)?;
+        Ok(MethodPlan {
+            result: signature.return_type.clone(),
+            operation: MethodOperation::Call(CallTarget::Native(Box::new(import))),
+        })
     }
 }

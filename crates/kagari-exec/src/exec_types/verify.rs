@@ -30,7 +30,8 @@ use kagari_base::{
 
 use crate::{
     declarations::{
-        FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation, ownership::ReceiverOwners,
+        FnDecl, TraitDef, TypeDefKind, callable::CallableImplementation,
+        native::method_context_valid, ownership::ReceiverOwners,
     },
     decode_limits,
 };
@@ -126,6 +127,13 @@ pub fn validate(
                                     .ok()
                                     .is_some_and(|id| {
                                         function_valid(method, &id, &params, None, cancel)
+                                            && method_context_valid(
+                                                method,
+                                                &table.for_type,
+                                                None,
+                                                &table.generic_params,
+                                                !table.bounds.is_empty(),
+                                            )
                                     })
                         })
                 })
@@ -250,6 +258,13 @@ fn authored_interface_valid(
         && type_valid(&table.for_type, &params, None, cancel)
         && table.methods.iter().all(|method| {
             methods.insert(&method.signature.name)
+                && method_context_valid(
+                    method,
+                    &table.for_type,
+                    Some(&table.trait_type),
+                    &table.generic_params,
+                    !table.bounds.is_empty(),
+                )
                 && owner
                     .child(DefinitionKind::Method, &method.signature.name, 0)
                     .ok()
@@ -526,7 +541,7 @@ fn method_origins_valid(table: &InterfaceTable, interface: &TraitDef) -> bool {
                 == Some(origin.authored.clone())
             && interface.methods.iter().any(|declared| {
                 declared.signature.name == name.name
-                    && declared.implementation != CallableImplementation::Required
+                    && declared.implementation == CallableImplementation::Script
                     && table.methods.iter().any(|implemented| {
                         implemented.signature.name == name.name
                             && implemented.implementation == declared.implementation

@@ -18,98 +18,86 @@ use kagari_source::{
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty},
 };
 
 fn owner() -> ModuleIdentity {
     ModuleIdentity::new("external", ["enums"]).unwrap()
 }
 
-fn enumeration(name: &str) -> DefinitionId {
-    DefinitionId::root(owner())
-        .and_then(|root| root.child(DefinitionKind::Enum, name, 0))
-        .unwrap()
+fn nominal(kind: DefinitionKind, name: &str, arguments: Vec<Ty>) -> NominalTy {
+    NominalTy {
+        declaration: DefinitionId::root(owner())
+            .and_then(|root| root.child(kind, name, 0))
+            .unwrap(),
+        arguments,
+        associated_types: Default::default(),
+    }
 }
 
 pub(super) fn function(name: &str) -> DefinitionId {
     binding_id(&owner(), name).unwrap()
 }
 
-pub(super) fn provider() -> ExecutableModule {
-    let i32_ty = Ty::builtin(BuiltinType::I32);
-    let bool_ty = Ty::builtin(BuiltinType::Bool);
-    let constructors = [
-        "make",
-        "wrong_payload",
-        "wrong_count",
-        "foreign_variant",
-        "closed",
-    ];
-    let readers = [
-        "sequence",
-        "wrong_field",
-        "wrong_variant",
-        "is_data",
-        "roundtrip",
-    ];
-    let native_declarations = constructors
-        .into_iter()
-        .chain(readers)
-        .map(|name| {
-            let declaration = function(name);
-            let parameter = GenericParam {
-                owner: declaration.clone().into(),
-                position: 0,
-            };
-            let element = Ty::new(TyKind::Parameter(parameter.clone()));
-            let event = Ty::enumeration(NominalTy {
-                declaration: enumeration("Event"),
-                arguments: vec![element.clone()],
-                associated_types: Default::default(),
-            });
-            let (params, return_type) = if constructors.contains(&name) {
-                (
-                    vec![("value", element), ("sequence", i32_ty.clone())],
-                    event,
-                )
-            } else {
-                let result = match name {
-                    "roundtrip" => event.clone(),
-                    "is_data" => bool_ty.clone(),
-                    _ => i32_ty.clone(),
-                };
-                (vec![("event", event)], result)
-            };
-            let params = params
-                .into_iter()
-                .map(|(name, ty)| Param {
-                    name: name.into(),
-                    ty,
-                    mutable: false,
-                })
-                .collect();
-            NativeDeclaration {
-                function: FnDecl {
-                    signature: FnSignatureCore {
-                        name: name.into(),
-                        params,
-                        generic_params: vec![parameter],
-                        bounds: vec![],
-                        return_type,
-                    },
-                    implementation: CallableImplementation::Native(declaration.clone()),
-                    method_policy: Default::default(),
-                    host_policy: None,
-                },
-                declaration,
-                concrete_result: None,
-                callable_requirements: vec![],
-            }
+fn native(name: &str, params: &[(&str, &Ty)], result: Ty) -> NativeDeclaration {
+    let declaration = function(name);
+    let params = params
+        .iter()
+        .map(|&(name, ty)| Param {
+            name: name.into(),
+            ty: ty.clone(),
+            mutable: false,
         })
         .collect();
+    NativeDeclaration {
+        function: FnDecl {
+            signature: FnSignatureCore {
+                name: name.into(),
+                params,
+                generic_params: vec![],
+                bounds: vec![],
+                return_type: result,
+            },
+            implementation: CallableImplementation::Native(declaration.clone()),
+            method_policy: Default::default(),
+            host_policy: None,
+        },
+        declaration,
+        concrete_result: None,
+        callable_requirements: vec![],
+    }
+}
+
+pub(super) fn provider() -> ExecutableModule {
+    let int = Ty::builtin(BuiltinType::I32);
+    let array = Ty::array(Box::new(int.clone()));
+    let payload = Ty::structure(nominal(DefinitionKind::Struct, "Payload", vec![]));
+    let event =
+        |value: &Ty| Ty::enumeration(nominal(DefinitionKind::Enum, "Event", vec![value.clone()]));
+    let scalar = event(&int);
+    let inner = event(&array);
+    let nested = event(&inner);
+    let make =
+        |name, value: &Ty| native(name, &[("value", value), ("sequence", &int)], event(value));
+    let read = |name, result| native(name, &[("event", &scalar)], result);
     ExecutableModule {
         identity: owner(),
-        native_declarations,
+        native_declarations: vec![
+            make("make_array", &array),
+            make("make_nested", &inner),
+            make("make_payload", &payload),
+            make("make_scalar", &int),
+            make("wrong_payload", &int),
+            make("wrong_count", &int),
+            make("foreign_variant", &int),
+            make("closed", &int),
+            read("sequence", int.clone()),
+            read("wrong_field", int.clone()),
+            read("wrong_variant", int.clone()),
+            read("is_data", Ty::builtin(BuiltinType::Bool)),
+            read("roundtrip_scalar", scalar.clone()),
+            native("roundtrip_nested", &[("event", &nested)], nested.clone()),
+        ],
         native_storage: vec![],
         host_schemas: vec![],
         host_fields: vec![],

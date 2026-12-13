@@ -25,8 +25,17 @@ pub fn unchanged() -> bool {
     VALUES.len() == 3 && VALUES[0] == 3 && VALUES[1] == 1 && VALUES[2] == 2 && read() == Some(3)
 }
 
+pub fn invalid_alias_write() {
+    val alias: std::collections::MutableList<i32> = VALUES;
+    alias.set(4294967296u64, 9);
+}
+
 pub fn after_set_and_reserve() -> bool {
-    VALUES.set(0, 30);
+    if VALUES.len() != 3 || VALUES[0] != 3 || VALUES[1] != 1 || VALUES[2] != 2 {
+        return false;
+    }
+    val alias: std::collections::MutableList<i32> = VALUES;
+    alias.set(0, 30);
     if read() != Some(30) {
         return false;
     }

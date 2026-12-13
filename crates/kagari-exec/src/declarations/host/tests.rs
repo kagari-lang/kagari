@@ -343,12 +343,22 @@ fn registered_host_fields_require_local_checked_schema_access() {
 }
 
 #[test]
-fn host_policy_checks_unused_inherited_binders_on_the_executable_template() {
+fn host_policy_cannot_authorize_native_defaults_even_without_written_binders() {
     let mut module = fixture();
     let owner = module.definition(DefinitionKind::Trait, "Service").unwrap();
     let id = owner.child(DefinitionKind::Method, "heal", 0).unwrap();
     let mut method = module.functions.remove(0);
-    method.implementation = CallableImplementation::Native(id);
+    method.implementation = CallableImplementation::Native(id.clone());
+    let declaration = NativeDeclaration {
+        declaration: id,
+        function: method.clone(),
+        concrete_result: None,
+        callable_requirements: vec![],
+    };
+    assert_eq!(
+        validate_native_declarations(&[declaration], &module.identity, &Default::default()),
+        Err(DeclarationValidationError::Invalid)
+    );
     module.traits.push(TraitDef {
         name: "Service".into(),
         methods: vec![method],
@@ -359,19 +369,13 @@ fn host_policy_checks_unused_inherited_binders_on_the_executable_template() {
         associated_consts: vec![],
         conversion_adapter: None,
     });
-    let check = |module: &ModuleDecl| {
-        validate_native_declarations(
-            &module.native_declarations().unwrap(),
-            &module.identity,
-            &Default::default(),
-        )
-    };
-    check(&module).unwrap();
+    assert!(module.native_declarations().is_err());
+    assert!(module.validate(&|_| None).is_err());
     module.traits[0].generic_params.push(GenericParam {
         owner: owner.into(),
         position: 0,
     });
-    assert_eq!(check(&module), Err(DeclarationValidationError::Invalid));
+    assert!(module.native_declarations().is_err());
 }
 
 #[test]

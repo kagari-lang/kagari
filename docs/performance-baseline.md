@@ -45,6 +45,134 @@ holds the preceding bytecode steps and arithmetic machine-code attribution.
 improvement before it. Earlier i7 measurements below remain revision-specific
 evidence.
 
+## SC06 Script collections, Windows x64
+
+**Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`
+versus the Script migration with triangular probing and immutable row replacement
+(timed Core/Std KBC SHA-256 prefixes `e12de8b646d8` / `d0df3c5a3188`). After
+normalizing the new Buffer source to LF the regenerated images have prefixes
+`2f6b71a899c2` / `e8639e468246` and unchanged sizes. Standalone consumers were
+rechecked, not retimed. Windows 11 Pro
+26300, i9-12900K (16 cores, 24 threads), 64 GiB, Rust/Cargo 1.100.0 MSVC x64,
+LLVM 23.1.5. Locked offline workspace Release, default jobs and benchmark features,
+cancellation off. Warm dependency and OS caches, no flush. Timings exclude build,
+preparation and verification. No AOT measurements or claims about compiled speed.
+
+Build the same `kagari-lua-benchmark` binary and `script_collections` and
+`native_pilot` examples against each image. Supply the same [collection example](../benchmarks/lua-comparison/examples/script_collections/main.rs)
+to the earlier checkout. Use original `arrays`/`maps`, the examples' VM rows and
+interpreter micro-ops; do not count mixed JIT rows. Pin sequential processes to
+logical CPU 2 (mask 4); alternate first revision across seven pairs, reversing
+supported case order in pairs 3, 4 and 7. Three warmups, eleven samples each,
+checks outside timing. Times are medians of process medians in **µs per whole
+invocation**. Ratios are medians of within-pair ratios with min–max, not ratios
+of the two displayed medians. Above 1 is slower.
+
+| Interpreter workload | Native baseline | Script | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| Original arrays (growing Vec, 2,000) | 327.9 | 1,194.9 | 3.637 [3.598–4.382] |
+| Original maps (fresh, 1,000) | 775.6 | 3,001.1 | 3.859 [3.719–3.899] |
+| Fixed `[i32]`, 1,000 | 47.9 | 56.8 | 1.166 [1.153–1.204] |
+| Vec reserved, 1,000 | 157.3 | 565.9 | 3.593 [3.424–3.640] |
+| Vec growing | 159.7 | 566.4 | 3.551 [3.467–3.674] |
+| Vec optional reads | 210.8 | 621.0 | 2.942 [2.871–4.140] |
+| Map hit, 1,000 | 152.4 | 567.8 | 3.759 [3.644–5.429] |
+| Map miss | 132.3 | 497.4 | 3.752 [3.729–3.805] |
+| Map overwrite | 161.1 | 581.1 | 3.629 [3.593–3.807] |
+| Map fresh | 763.8 | 2,864.5 | 3.781 [3.678–3.856] |
+| Map reuse | 705.7 | 2,467.9 | 3.537 [3.432–3.671] |
+| Vec `sort_by`, 256 | 295.6 | 310.4 | 1.064 [1.032–1.102] |
+| JSON parse, 64-key nested UTF-8 document | 228.5 | 1,123.7 | 4.905 [4.693–5.032] |
+| JSON stringify, same document | 73.5 | 1,189.7 | 16.146 [16.044–16.311] |
+| Scalar call, 50,003 | 1,008.4 | 1,069.1 | 1.058 [1.034–1.097] |
+| Fixed scalar array R/W, 50,003 | 1,072.6 | 1,373.5 | 1.281 [1.209–1.476] |
+| Fixed reference array R/W | 1,138.6 | 1,284.8 | 1.121 [0.876–1.346] |
+| Equal distinct Strings | 1,153.8 | 1,185.7 | 1.017 [0.995–1.481] |
+| String concatenation | 6,147.1 | 5,977.3 | 0.981 [0.938–1.781] |
+
+**Distribution controls.** With 256 prebuilt keys, equality on `id` and a
+separate integer hash field, perform 1,024 lookups cycling through equal but
+distinct keys or missing IDs offset by 256. Fresh runs insert 256, overwrite
+through distinct equal keys, then read all. Check membership, retained key
+identity and alias effects outside timing; instrument callbacks separately.
+Use distinct equal text keys for `HashMap<String, Cell>` and push 256 cells,
+mutate through Vec and read through the original array for the reference case.
+
+| Workload | Baseline µs | Script µs | Paired ratio [range] |
+| --- | ---: | ---: | ---: |
+| User-key hit | 364.3 | 596.3 | 1.630 [1.569–1.691] |
+| Eight equal hashes per group, hit | 927.5 | 1,040.6 | 1.119 [1.081–1.144] |
+| Same groups, miss | 1,475.6 | 2,053.2 | 1.404 [1.204–1.473] |
+| User-key fresh/overwrite | 258.5 | 546.7 | 2.097 [2.056–2.194] |
+| Collision fresh/overwrite | 679.3 | 923.8 | 1.364 [1.314–1.388] |
+| String to Cell hit | 415.9 | 665.6 | 1.599 [1.581–1.683] |
+| Vec of Cell | 40.3 | 89.3 | 2.210 [2.162–3.841] |
+
+The intermediate linear probe made adjacent groups (`hash = 8 * group`) one
+long run: miss ratio 7.846, versus 0.965 for separated groups (`16 * group`).
+The final [triangular probe](../library/std/std/collections/hash.kgr) measured 1.404
+and 0.984 [0.835–1.383] respectively; separated repeat 0.958 [0.943–0.976].
+Both distributions performed 1,024 hashes and 8,192 equality calls per miss
+workload on both revisions. This supports the clustering explanation, not a
+single-change speedup or a language guarantee about callback counts.
+
+**Allocation and GC.** Separate instrumented Release builds, three warmups
+then 128 invocations, two reproductions per revision. Count completed natural
+sweeps, sample charged live bytes after each call (includes unswept garbage),
+then collect once at idle for retained bytes. No pause-time attribution.
+
+| Workload | Sweeps before → after | Median charged B | Retained B |
+| --- | ---: | ---: | ---: |
+| Original arrays | 4 → 8 | 120,988 → 131,368 | 0 → 0 |
+| Original maps | 26 → 64 | 136,944 → 187,300 | 0 → 0 |
+| Fixed array | 4 → 2 | 132,132 → 134,268 | 0 → 0 |
+| Vec reserved | 2 → 2 | 130,788 → 129,276 | 0 → 0 |
+| Vec growing | 2 → 4 | 125,316 → 122,688 | 0 → 0 |
+| Map hit | 0 → 0 | 45,648 → 94,760 | 45,648 → 62,904 |
+| Map overwrite | 0 → 21 | 45,648 → 161,032 | 45,648 → 62,904 |
+| Map reuse | 0 → 40 | 45,648 → 148,008 | 45,648 → 62,904 |
+| JSON parse | 64 → 102 | 199,632 → 158,708 | 81,636 → 55,620 |
+| JSON stringify | 2 → 69 | 164,262 → 163,172 | 81,636 → 55,620 |
+
+Standalone diagnostics on the fourth invocation counted Rust allocator requests
+and requested bytes: arrays 25/16,660 → 6/16,680, maps 64/91,328 → 34/137,592.
+These are not managed allocations or RSS. Each 1,000 overwrites now allocates
+32,000 temporary managed bytes versus zero before; after GC the live table is
+the same size as the hit control. Do not bypass managed retention on replacement.
+
+**Preparation.** Combined Core/Std KBC grew from 586,958 + 896,151 to 717,612 +
+1,552,273 bytes (+53.05%). Original arrays/maps preparation medians were
+440.79 → 593.18 / 444.68 → 636.73 ms. Collection SDK through VM link was
+510.65 → 698.14 ms; pilot compile 371.17 → 513.48 ms, verify/link 59.00 →
+75.35 ms. Exported arrays/maps artifacts grew from 839,108 / 845,093 to
+1,316,572 / 1,346,456 bytes. These are not hot invocation costs.
+
+**Storage controls.** Same platform, Release, logical CPU 10, warm caches,
+two process orders, two warmup and eleven measured rounds each, pooled medians.
+Matched sequential preallocated `i32` loops (12 × 16,384, verified checksums and
+write readback) took 18.90 ns/iteration empty, 22.08/24.07 for fixed reads/writes
+and 39.87/49.36 for Buffer. Array bytecode uses one element operation; Buffer
+uses two or three outgoing moves and `CallNative`. Ordinary call/return took
+50.64 ns versus 99.06 with probe/leave. Complete heap allocations of 16,384
+`i32` took 8.447/9.113 µs for array/Buffer; pre-touched zero fills 3.179/2.775 µs
+with overlapping spreads. Release IR and x64 assembly showed one `memmove`
+per nonempty copy or shift, independently with cancellation on and off.
+
+In isolated heap controls, keep 64 distinct 16-byte Strings rooted only via
+the first 64 slots. Capacities 64 / 4,096 / 65,536 / 1,048,576 retained 2,056 /
+34,312 / 525,832 / 8,390,152 B and took 0.160 / 2.664 / 41.719 / 743.763 µs
+per forced collection. Release of one String reduced retained storage by 24 B
+at each size. This is a capacity scan, not a historical live-range measurement.
+
+**Disposition.** Separate frame probes rose from 1 to 10,006 for reserved Vec,
+2,001 to 6,001 for Map hit and 1 to 9,196 for stringify. Growth cannot explain
+reserved Vec, and GC cannot explain the hit-only regression. The [Script JSON
+writer](../library/std/std/json.kgr) walks the DOM, checks the path and builds a
+tape before the [Rust codec](../crates/kagari-stdlib/src/json/write.rs) reconstructs
+and serializes values. Separate those costs before changing representation.
+Frame counts are not CPU shares. The [roadmap](implementation-roadmap.md#script-collections-and-concrete-native-bindings)
+keeps the unresolved performance work separate from functional migration.
+
 ## CP-F1 shared actor publication, Windows x64
 
 The [publication probe](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
@@ -284,9 +412,9 @@ The runner validates later paired comparisons against the frozen executable and
 report from the corresponding run; a rebuild need not reproduce the binary hash.
 
 `maps` performs 2,000 inserts/overwrites and 2,000 successful reads. The
-[probe](../crates/kagari-stdlib/src/collections/hash/table.rs#L101-L152)
+[probe](https://github.com/kagari-lang/kagari/blob/5a492b0c7286eb2d273f13174fd2bf40a6731f48/crates/kagari-stdlib/src/collections/hash/table.rs#L101-L152)
 invokes checked Hash once per operation and equality at least 3,000 times across
-overwrites and reads. Reads [materialize `Some`](../crates/kagari-stdlib/src/collections/hash.rs#L212-L225)
+overwrites and reads. Reads [materialize `Some`](https://github.com/kagari-lang/kagari/blob/5a492b0c7286eb2d273f13174fd2bf40a6731f48/crates/kagari-stdlib/src/collections/hash.rs#L212-L225)
 2,000 times. At 2,048 buckets and capacity for 1,536 rows the six lanes use
 45,056 B of backing (about 45 B per live entry): 4 B per bucket head plus 24 B
 per capacity row for two links, stored hash, `i32` key and `i32` value. This
@@ -5328,7 +5456,7 @@ PC/initialization/state checks, and indirect calls to shared numeric payload ker
 returning Result. Checked overflow, source width, trap position and cancellation
 are real contracts; source code alone does not prove which checks survive LLVM or
 their elapsed shares. The current token check is inline, unlike the old Windows
-assembly finding. See [scalar execution](../crates/kagari-runtime/src/frame/cursor/scalars.rs)
+assembly finding. See [scalar execution](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/frame/cursor/scalars.rs)
 and [payload kernels](https://github.com/kagari-lang/kagari/blob/03246d94/crates/kagari-types/src/payload.rs).
 
 **Small script calls (calls, fibonacci, helper, concrete_generic, string_calls).**
@@ -5338,9 +5466,9 @@ versus Lua's 110,007; no script objects or GC occur. Fibonacci admits 21,892 scr
 frames including main. Each invocation selects the current route, admits its
 publication and arguments, reserves/initializes banks, copies parameters, publishes
 dependencies, leaves/reenters the driver, retires the window and publishes return
-values. [Route selection](../crates/kagari-runtime/src/module/dispatch.rs)
-captures current code through a Mutex; [installation validation](../crates/kagari-runtime/src/module/installation.rs)
-also locks current metadata, and [frame admission](../crates/kagari-runtime/src/frame/admission.rs)
+values. [Route selection](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/module/dispatch/mod.rs)
+captures current code through a Mutex; [installation validation](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/module/installation.rs)
+also locks current metadata, and [frame admission](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/frame/admission.rs)
 validates executable metadata again. Repeated registry/liveness admission inside
 one callback-free transition and initializing parameter storage before overwriting
 it are concrete ownership-review candidates, not permission to remove checks.
@@ -5349,14 +5477,14 @@ scalar calls already avoid temporary argument Vecs. Ordinary nested windows reti
 at the tail; independent-session compaction does not explain these rows.
 
 **Native/library routing (arrays, byte_state, string_constants, native,
-host_callback, maps).** [prepare_calls](../crates/kagari-runtime/src/module/execution/calls.rs)
+host_callback, maps).** [prepare_calls](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/module/execution/calls.rs)
 rewrites native imports into the common current-selection Call operation and sets
 native_calls to zero. Thus the earlier region-native descriptors for String length
 and Vec index/set are not selected by these ordinary prepared functions. This
 source change is present in `4d9f2afa`; it prevents a pinned old native callback
 from bypassing current publication selection. It also means every such operation
 now pays explicit native frame admission, entry, result publication and return
-through [native frames](../crates/kagari-runtime/src/frame/native.rs). Arrays has
+through [native frames](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/frame/native.rs). Arrays has
 8,001 native invocations (construction, 2,000 push, 4,000 get, 2,000 set), plus its
 call to run. Byte_state has 15,000 index/set calls and one Vec construction.
 String constants has 5,000 native len calls. A length load or scalar element read
@@ -5366,7 +5494,7 @@ cursor-native handler would not optimize these selected execution paths.
 **Vec-specific repeated admission (arrays, byte_state).** Storage is already
 Vec<i32>/Vec<u8>, not a boxed object per scalar. Sequence argument checking,
 sequence-family admission and buffer access repeatedly resolve the same handle
-and storage contract. [VecSet](../crates/kagari-runtime/src/native/primitive.rs)
+and storage contract. [VecSet](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/native/primitive.rs)
 checks its value signature and runs replacement preflight, then
 [buffer_set](https://github.com/kagari-lang/kagari/blob/a1eb6919bad6b3b9386508a201670303a403f9fe/crates/kagari-runtime/src/gc/buffers.rs) repeats mutable/type/bounds
 admission; multiple polls surround those stages. General SDK conversion may
@@ -5394,10 +5522,10 @@ after it missed its timing target, so that experiment is not a promised solution
 **Interfaces and shared_generic.** Interface has 55,010 Kagari instructions versus
 65,009 Lua; shared_generic has 60,010 versus 60,009. Slowdown therefore cannot be
 explained by a large opcode-count multiplier. Each fresh
-[MethodInvocation](../crates/kagari-runtime/src/objects/invocation.rs) repeatedly
+[MethodInvocation](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/objects/invocation.rs) repeatedly
 constructs/views current selection during application, compatibility and admission;
 admit then inserts a MethodComputation in the
-[application store](../crates/kagari-runtime/src/execution_metadata/applications.rs).
+[application store](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-runtime/src/execution_metadata/applications.rs).
 The 5,000 calls therefore create 5,000 admitted metadata records, independently of
 whether semantic application/environment caches hit. Retirement drops the frame
 edge; records are reclaimed by metadata GC, not immediately on return. Both runs
@@ -5461,7 +5589,7 @@ The hot redundancy candidate is 08-10: the final remainder can commit directly t
 state, with the following sum reading state, eliminating the 5,000 executions of
 09. Multiplication/addition must keep their intermediate results separate from
 state: if either traps, the assignment must not partially commit. The current
-[placement rule](../crates/kagari-compiler/src/bytecode/placement.rs) only redirects
+[placement rule](https://github.com/kagari-lang/kagari/blob/03246d94a1a153b18746f0c245ec2c07cb015421/crates/kagari-compiler/src/bytecode/placement.rs) only redirects
 an adjacent producer/Move when the temporary's sole use is that Move. The displayed
 result also supplies the sum, so this multi-use form requires a more general proof
 and rewriting of later uses. Full types, origin selection, debugger availability
@@ -5760,7 +5888,7 @@ remain distinct. Native/AOT production consumers and executable leases are uncha
 | A loaded handle/runtime | 1 | 0 | 0 / 0 |
 | B native handle/loaded handle/runtime | 0 | 0 | 0 / 0 |
 
-The maintained [normalization test](../crates/kagari-runtime/src/native/tests/native_execution/lifecycle.rs)
+The maintained [normalization test](https://github.com/kagari-lang/kagari/blob/96980a7f8155ecc81cbbeeb06e3ba9658a01376b/crates/kagari-runtime/src/native/tests/native_execution/lifecycle.rs)
 uses the existing two-instruction `Jump(1); Return(None)` native fixture and adds
 one empty nominal `Record` layout. It observes every module Arc (one module in
 this fixture), checks A/B-local IDs and portable paths, rejects a later ID through
@@ -5769,7 +5897,7 @@ source and A release. The baseline used the same release schedule with source-li
 assertions at the first two checkpoints; the current test requires source-dead.
 No baseline flag or obsolete production implementation remains.
 
-The [private token test](../crates/kagari-runtime/src/module/tests.rs) retains only
+The [private token test](https://github.com/kagari-lang/kagari/blob/96980a7f8155ecc81cbbeeb06e3ba9658a01376b/crates/kagari-runtime/src/module/tests.rs) retains only
 the token after old descriptor drop: original/current bytecode, descriptor and
 execution-preparation Weaks expire. Before dropping that descriptor, its registry
 entry is retired and executable admission/lease registration are rejected. A
@@ -5789,8 +5917,8 @@ thread, and a single allocation observation per matrix cell. Existing build cach
 were reused; the changed runtime/test targets were rebuilt. Cargo invocations were
 serialized. There are **no elapsed-time, speedup, peak-memory or RSS claims**.
 
-The maintained [private probe source](../crates/kagari-runtime/src/native/tests/native_execution/lifecycle/probes.rs)
-reuses the [existing allocator counter](../crates/kagari-runtime/src/diagnostics/allocations.rs),
+The maintained [private probe source](https://github.com/kagari-lang/kagari/blob/96980a7f8155ecc81cbbeeb06e3ba9658a01376b/crates/kagari-runtime/src/native/tests/native_execution/lifecycle/probes.rs)
+reuses the [existing allocator counter](https://github.com/kagari-lang/kagari/blob/96980a7f8155ecc81cbbeeb06e3ba9658a01376b/crates/kagari-runtime/src/diagnostics/allocations.rs),
 not a public instrumentation extension. It counts successful allocation/reallocation
 requests, gross requested bytes and signed net requested bytes on the test thread.
 It includes fixture holder/observer containers; it does not count allocator overhead,
@@ -6028,7 +6156,7 @@ and the parking fixture added, **before any production edit**. After: the RL02
 working-tree changes on that revision. Allocation/layout, version identity,
 scheduler policy and RL03 are unchanged. No ABI/schema identifier changes.
 
-[`ExecutionStack::try_park_ready`](../crates/kagari-runtime/src/frame/owned.rs)
+[`ExecutionStack::try_park_ready`](https://github.com/kagari-lang/kagari/blob/fd661985027dc2fe71b6d094f5e4ae670bd96bd1/crates/kagari-runtime/src/frame/owned.rs)
 now accepts `&mut Option<ExecutionStack>` and consumes it only after a successful
 runtime-owned proof. Decline retains the runnable activation; errors retain it
 for admission, trace capture and cleanup. The VM attempts this at slice exhaustion
@@ -6071,7 +6199,7 @@ process inspection before the baseline build found no running cargo/rustc proces
 No CPU pinning or machine-wide idle guarantee was established.
 
 The durable fixture is
-[`frame/owned/tests.rs`](../crates/kagari-runtime/src/frame/owned/tests.rs),
+[`frame/owned/tests.rs`](https://github.com/kagari-lang/kagari/blob/fd661985027dc2fe71b6d094f5e4ae670bd96bd1/crates/kagari-runtime/src/frame/owned/tests.rs),
 `parking_transition_probe`. It builds a checked `hold` function with no parameters,
 one Return instruction and A managed HeapObject slots or A scalar I32 slots. It
 creates D real owned frames and installs roots directly in their managed windows
@@ -6352,8 +6480,8 @@ no complete acceptance or BO/IP performance claim follows from these local resul
 
 Before: `289bee0b82325d85449db30bbd0bb41f9f964dd6`, clean tree before adding
 only the temporary test probe. After: RL01 changes to
-[`allocation.rs`](../crates/kagari-runtime/src/module/execution/allocation.rs) and
-[`layout.rs`](../crates/kagari-runtime/src/module/execution/layout.rs) on that base.
+[`allocation.rs`](https://github.com/kagari-lang/kagari/blob/b47f79edef87bc976cb9d2743748297c0f9732b7/crates/kagari-runtime/src/module/execution/allocation.rs) and
+[`layout.rs`](https://github.com/kagari-lang/kagari/blob/b47f79edef87bc976cb9d2743748297c0f9732b7/crates/kagari-runtime/src/module/execution/layout.rs) on that base.
 The frozen probe ran successfully before changing production code, then ran with
 unchanged workloads after implementation. No parking, version-token, solver,
 managed coalescing or BO/IP tuning is included.
@@ -7425,7 +7553,7 @@ The diagnostic feature was `kagari-runtime/execution-diagnostics`; ordinary timi
 images were restored afterward. The later completion-owner repair changes neither
 fields/types nor capacity policy, so these retained-layout results still apply.
 
-The existing [counting allocator](../crates/kagari-runtime/src/diagnostics/allocations.rs)
+The existing [counting allocator](https://github.com/kagari-lang/kagari/blob/9e739cd757af427e189aaee53ccf6f9fa1f73c2c/crates/kagari-runtime/src/diagnostics/allocations.rs)
 measured net live allocation bytes and actual deallocation, not cumulative requests.
 Temporary private-owner instrumentation consumed uniquely owned snapshots and
 measured disjoint drop deltas; it was removed after measurement. To repeat the method:
@@ -8017,14 +8145,14 @@ so those constants were not loaded every loop iteration. Current
 constant reuse block-local; this old instruction stream is not current validation.
 At the measured revision, loop-header forwarding declined an unprocessed backedge,
 and local stores retained debugger availability.
-[Physical preparation](../crates/kagari-runtime/src/module/execution.rs) turned
+[Physical preparation](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/module/execution.rs) turned
 local reads/writes into moves while
-[register allocation](../crates/kagari-runtime/src/module/execution/allocation.rs)
+[register allocation](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/module/execution/allocation.rs)
 reused temporary slots but kept named locals separate. Thus better slot allocation
 alone did not eliminate that baseline's local traffic or comparison-result/branch pair.
 
 The ordinary, unbounded
-[scalar loop](../crates/kagari-runtime/src/frame/cursor/scalars.rs) was disassembled
+[scalar loop](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/frame/cursor/scalars.rs) was disassembled
 from its release runtime object using llvm-objdump. It confirms that:
 
 - Rust match already lowers to a jump table; dispatch is not a linear opcode chain.
@@ -8078,11 +8206,11 @@ exclude cheap availability/ownership checks. Zero preparation does not imply zer
 application-key lookup, argument validation or program/environment admission.
 
 The current concrete path is: end cursor borrow ->
-[`push_prepared_call`](../crates/kagari-runtime/src/frame/calls.rs) ->
-[frame admission](../crates/kagari-runtime/src/frame.rs) ->
-[transactional window allocation/transfer](../crates/kagari-runtime/src/frame/values.rs)
+[`push_prepared_call`](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/frame/calls.rs) ->
+[frame admission](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/frame.rs) ->
+[transactional window allocation/transfer](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/frame/values.rs)
 -> driver and new admitted region ->
-[return/window retirement](../crates/kagari-runtime/src/frame/returns.rs) -> caller
+[return/window retirement](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/frame/returns.rs) -> caller
 region. Arguments still participate in candidate-value admission, heap-value
 admission, physical admission and transfer. Scalar arguments avoid heap graph walks,
 but source-window/initialization work remains. Reserve and zero-initialization can
@@ -8092,7 +8220,7 @@ windows; independent-session compaction is not their bottleneck explanation.
 Interface calls additionally select the current receiver/method and validate typed
 arguments/results. The shared_generic fixture is a generic method through an
 interface, not the separate statically selected Shared-call branch.
-[Application processing](../crates/kagari-runtime/src/objects/application.rs) checks
+[Application processing](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/objects/application.rs) checks
 arguments and builds/looks up a key even on a warm hit. Generic values use tagged
 Value transport rather than the concrete all-scalar route; an i32 Value is not a
 heap box. Shared_generic has fewer logical instructions than helper but about 2.67
@@ -8113,7 +8241,7 @@ native callback for every access. Push remains an allocating callback transition
 The 2,001 slow-boundary count corresponds to construction and 2,000 pushes; calls
 and returns through the prepared script path are not counted as slow boundaries.
 
-The [sealed Vec setter](../crates/kagari-runtime/src/native/primitive.rs) still uses
+The [sealed Vec setter](https://github.com/kagari-lang/kagari/blob/88e87fd468319a3601e10561465dd3ca88d82448/crates/kagari-runtime/src/native/primitive.rs) still uses
 preflight followed by a separately checked commit through
 [buffer operations](https://github.com/kagari-lang/kagari/blob/a1eb6919bad6b3b9386508a201670303a403f9fe/crates/kagari-runtime/src/gc/buffers.rs): mutation exclusion,
 bounds and element admission overlap. The general SDK separation permits conversion
@@ -8743,26 +8871,26 @@ bytecode's 32 library tests 0.12 s. Test counts alone do not explain elapsed tim
 
 ### Concrete follow-up candidates
 
-1. [SDK language contract](../crates/kagari/src/runtime/language_contract.rs):
+1. [SDK language contract](https://github.com/kagari-lang/kagari/blob/35de18181480b0cd0e0813a3ad81ab3c2f45cde5/crates/kagari-embed/src/runtime/language_contract.rs):
    one test contains a large serial collection of scenarios (146 Case::new source
    sites, not a claimed executed-case count). Successful scenarios traverse Source,
    Artifact, Jit and ArtifactJit routes. It already shares compilation/prepared
    inputs across routes; do not propose removing that duplication as if it still
    existed. Review distinct route coverage, prepared declaration reuse and
    individually filterable cases while retaining fresh mutable runtime state.
-2. [Syntax examples](../crates/kagari/src/runtime/tests/language/syntax_examples.rs): 45 examples
+2. [Syntax examples](https://github.com/kagari-lang/kagari/blob/35de18181480b0cd0e0813a3ad81ab3c2f45cde5/crates/kagari-embed/tests/syntax_examples.rs): 45 examples
    inside one test each create an engine and compile a program, then execute
    direct/serialized artifacts. Default test parallelism cannot parallelize this
    inner loop. Preserve example validity and artifact coverage while reviewing
    repeated immutable setup and selective execution.
-3. [Old ABI rejection](../crates/kagari-compiler/src/tests/bytecode/artifacts.rs):
+3. [Old ABI rejection](https://github.com/kagari-lang/kagari/blob/35de18181480b0cd0e0813a3ad81ab3c2f45cde5/crates/kagari-compiler/src/tests/bytecode/artifacts.rs):
    rejects_previous_runtime_abis_even_when_loader_requests_them loops over 28 old
    versions and recompiles the same `fn main() -> i32 { 1 }` in each iteration.
    The full-run log reports this individual case exceeding 60 s. Prepare the
    invariant program once when fixing this path; independently preserve each
    metadata mutation/rejection assertion. No exact standalone case time was
    measured during this parallel run.
-4. [Provider cancellation](../crates/kagari/src/runtime/tests/embedding/native_provider_reset.rs):
+4. [Provider cancellation](https://github.com/kagari-lang/kagari/blob/35de18181480b0cd0e0813a3ad81ab3c2f45cde5/crates/kagari-embed/tests/native_provider_reset/main.rs):
    cancellation_boundaries_unwind_nested_provider_callbacks constructs an engine
    and runtime for each cancellation point, stopping after normal completion or
    the 200-point bound. The program is already prepared outside the loop. Audit
@@ -8838,7 +8966,7 @@ distributed; the method and measured results are recorded here.
 The largest measured case was
 `standalone_language_examples_execute_from_source_and_artifact` at 141.36 s,
 approximately 88% of its target's serial time. The
-[example loop](../crates/kagari/src/runtime/tests/language/syntax_examples.rs) runs 45 sources
+[example loop](https://github.com/kagari-lang/kagari/blob/35de18181480b0cd0e0813a3ad81ab3c2f45cde5/crates/kagari-embed/tests/syntax_examples.rs) runs 45 sources
 inside one test, constructing a fresh engine for each and executing both direct
 and serialized artifacts. This inner loop stays serial even when libtest runs
 different tests concurrently. Other measured examples:
@@ -8883,7 +9011,7 @@ remove the remaining compilation/preparation cost.
 Source inspection explains repeated work, but does not yet attribute the time
 inside those stages. At the measured revision, structured engine declaration
 preparation rendered, prepared and checked installed declarations on each fresh
-engine. The authored-only frontend no longer has that path. [Collection interface tests](../crates/kagari/src/runtime/tests/language/collection_interfaces.rs)
+engine. The authored-only frontend no longer has that path. [Collection interface tests](https://github.com/kagari-lang/kagari/blob/35de18181480b0cd0e0813a3ad81ab3c2f45cde5/crates/kagari-embed/tests/collection_interfaces.rs)
 exercise direct, serialized and JIT-enabled routes with GC threshold 1. Similar
 helpers exist in default_methods, type_inference and trait_inheritance; these
 other targets were not timed and are candidates, not measured hotspots.
@@ -9551,7 +9679,7 @@ The source paths and these measurements identify the following review order:
    recurrence. Range-verified samples include select_call_route, installation
    validation/current capture, DefaultHasher/HostFrameId hashing, termination
    checks, type comparison, bank allocation and memmove. Source
-   [call selection](../crates/kagari-runtime/src/module/dispatch.rs) captures
+   [call selection](https://github.com/kagari-lang/kagari/blob/eaefa543d3099e94337698ccf60a99f95ad105e9/crates/kagari-runtime/src/module/dispatch/mod.rs) captures
    the current installation and validates it; subsequent admission/metadata and
    host paths perform more checks/lookups. Review which facts can be owned across
    an exact internal transition while preserving publication selection, reentry,
@@ -9559,7 +9687,7 @@ The source paths and these measurements identify the following review order:
    evidence that all generation, argument or cancellation checks are redundant.
    Calls/Fibonacci and concrete/shared/captured variants inherit this boundary.
 2. **Interface invocation allocation.**
-   [MethodInvocation::admit](../crates/kagari-runtime/src/objects/invocation.rs)
+   [MethodInvocation::admit](https://github.com/kagari-lang/kagari/blob/eaefa543d3099e94337698ccf60a99f95ad105e9/crates/kagari-runtime/src/objects/invocation.rs)
    allocates a MethodComputation for each newly live invocation to pin its selected
    body/environment. Reusable semantic application caches do not remove this
    allocation. The interface profile observes about 4.91 collections per 5,000
@@ -9569,7 +9697,7 @@ The source paths and these measurements identify the following review order:
    exact-method pinning require review before considering a cache or alternate
    allocation owner; shared generic witness/environment work is additional.
 3. **Native boundaries for Vec/String.**
-   [prepare_calls](../crates/kagari-runtime/src/module/execution/calls.rs) replaces
+   [prepare_calls](https://github.com/kagari-lang/kagari/blob/eaefa543d3099e94337698ccf60a99f95ad105e9/crates/kagari-runtime/src/module/execution/calls.rs) replaces
    all native-import sites with common prepared Calls and sets native_calls to
    zero. Existing in-region Vec/String primitive handlers are consequently not
    selected for these sites. Index/len/get/set operations still enter generic
@@ -9702,7 +9830,7 @@ dispatch, and a range's percentage is not a promised optimization gain.
 
 For `i += 1`, bytecode placement already emits one constant-operand operation.
 Physical preparation still represents it as `OperandSite { index }`. The
-[scalar loop](../crates/kagari-runtime/src/frame/cursor/scalars.rs) checks that
+[scalar loop](https://github.com/kagari-lang/kagari/blob/eaefa543d3099e94337698ccf60a99f95ad105e9/crates/kagari-runtime/src/frame/cursor/scalars.rs) checks that
 index, loads a 48-byte site's operand variant, checks the scalar bank and
 initialization state, selects constant-left/right, calls a function pointer,
 unpacks a stack-returned Result, selects Store versus Branch, and finally checks
@@ -10605,8 +10733,8 @@ b7e97eeadc9e6d58b129b207206e0f1e1d984984802804a56b7cf742fdfa98cd.
 
 Restored production source SHA-256:
 
-- [module.rs](../crates/kagari-runtime/src/module.rs): 6b0c35feabc4747af91cbc500e2d8ed4cad126bb77939eb70a9367a30b805242
-- [module/installation.rs](../crates/kagari-runtime/src/module/installation.rs): 359ac7217325eb1f33cd6f60668b09db37c68e2bc01919c377d0e07bc4cbcd27
+- [module.rs](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/module.rs): 6b0c35feabc4747af91cbc500e2d8ed4cad126bb77939eb70a9367a30b805242
+- [module/installation.rs](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/module/installation.rs): 359ac7217325eb1f33cd6f60668b09db37c68e2bc01919c377d0e07bc4cbcd27
 
 After each temporary experiment, restore module.rs and module/installation.rs
 byte-for-byte and rebuild the normal release benchmark. The final production
@@ -10836,8 +10964,8 @@ mapping therefore traverses the generic scoped-type construction path on every
 call. NativeTypeArgument is included in CheckRustType. EncodeResult includes the
 second CheckRustType; adding all three rows would double count it.
 
-The [owned invocation](../crates/kagari-runtime/src/native/typed.rs) creates one
-RootSet for its values pack, then [FromKagariArguments](../crates/kagari-runtime/src/native/conversion/arguments.rs)
+The [owned invocation](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/native/typed.rs) creates one
+RootSet for its values pack, then [FromKagariArguments](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/native/conversion/arguments.rs)
 creates another RootSet for decoding. Both packs are empty here. Root creation
 allocates an Arc RootLease and later sends a release ID through the
 [root table's queue](https://github.com/kagari-lang/kagari/blob/a1eb6919bad6b3b9386508a201670303a403f9fe/crates/kagari-runtime/src/gc/roots.rs). No argument values
@@ -10929,16 +11057,16 @@ Guard construction is before a scoped function's locals so it drops after their
 cleanup. For DriverPreparation, start at each drive loop and drop before
 finish_native_return, start_native_entry or execute_region. RegionCore covers
 execute_admitted_region and excludes complete_transition. Scope owners are
-[frame calls/admission](../crates/kagari-runtime/src/frame/admission.rs),
-[selection](../crates/kagari-runtime/src/module/dispatch.rs),
-[frame storage](../crates/kagari-runtime/src/frame/values.rs),
-[returns](../crates/kagari-runtime/src/frame/returns.rs),
-[Native entry](../crates/kagari-runtime/src/frame/native.rs),
+[frame calls/admission](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/frame/admission.rs),
+[selection](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/module/dispatch.rs),
+[frame storage](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/frame/values.rs),
+[returns](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/frame/returns.rs),
+[Native entry](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/frame/native.rs),
 [Native binding](../crates/kagari-runtime/src/native/binding.rs),
-[conversion](../crates/kagari-runtime/src/native/conversion/context.rs),
-[type preparation](../crates/kagari-runtime/src/native/context/enums.rs),
-[driver](../crates/kagari-runtime/src/executor/driver.rs) and
-[cursor](../crates/kagari-runtime/src/frame/cursor.rs).
+[conversion](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/native/conversion/context.rs),
+[type preparation](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/native/context/enums.rs),
+[driver](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-vm/src/executor/driver.rs) and
+[cursor](https://github.com/kagari-lang/kagari/blob/48d79b2a20a304f087aab375e79258684b17f0b4/crates/kagari-runtime/src/frame/cursor.rs).
 
 | Image | SHA-256 |
 | --- | --- |
@@ -11413,7 +11541,7 @@ record retains method, results and limits.
 ## RR04 scalar self-tail execution (macOS, 2026-11-14)
 
 The owning [execution fixture](../crates/kagari-runtime/tests/fixtures/execution/self-tail.kgr)
-and [ordinary timing control](../crates/kagari-runtime/src/interpreter_tests/execution/tail/timings.rs)
+and [ordinary timing control](https://github.com/kagari-lang/kagari/blob/4c18a99a7bdefe8bf3e013e69feb5a9a60700566/crates/kagari-runtime/src/interpreter_tests/execution/tail/timings.rs)
 compare positive triangular sums by verified self-tail replacement, an explicit
 loop and ordinary non-tail recursion. Arguments/results are checked independently;
 the fixture's checked-trap and lifecycle tests own preservation outside these
@@ -11487,7 +11615,7 @@ does not replace it.
 These retained measurements characterize the standalone library on their recorded
 images. Current Runtime integration is described in the architecture; remaining
 collector work belongs to the roadmap. Commands and comparative acceptance belong
-to the [benchmark owner](../crates/kagari-gc/BENCHMARKS.md).
+to the [benchmark owner](https://github.com/kagari-lang/kagari/blob/1d8bbce27e67dca015280d7d5e8e109560d62112/crates/kagari-gc/BENCHMARKS.md).
 
 ### Method and interpretation
 
@@ -11506,7 +11634,7 @@ perform 50,000 operations; cases and comparison orders rotate. Brackets are the
 range of process medians, not confidence intervals. All measured batches check
 results and reclamation. Keep all samples; tiny loop throughput depends on
 compiler layout and execution conditions and is not individual access latency.
-The [crate guide](../crates/kagari-gc/README.md) provides tracked fixture commands.
+The [crate guide](https://github.com/kagari-lang/kagari/blob/1d8bbce27e67dca015280d7d5e8e109560d62112/crates/kagari-gc/README.md) provides tracked fixture commands.
 Source baseline is main `00254a09` plus the standalone GC implementation; the
 field comparison identifies the successive check/handle variants below. These
 are characterizations, not frozen regression gates or Runtime measurements.

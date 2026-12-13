@@ -142,19 +142,34 @@ mod tests {
         CORE_PAIR, PAIR, StandardImage, compact, compact_installation, core_image, installation,
         source, verified,
     };
-    use kagari_base::cancellation::CancellationToken;
-    use kagari_runtime::error::RuntimeErrorKind;
+    use crate::identity::trait_id;
+    use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+    use kagari_runtime::{error::RuntimeErrorKind, native::bundled::Target};
+    use kagari_types::{language::operation::NativeCallableRequirement, ty::NominalTy};
 
     #[test]
     fn portable_image_rejects_stale_adapter_callable_requirements() {
         let cancel = Default::default();
         let mut inventory = source::inventory(Default::default());
-        let comparison = inventory
+        let gcd = inventory
             .iter_mut()
             .flat_map(|(_, module)| &mut module.bindings)
-            .find(|binding| binding.requirements.is_some())
-            .expect("collection comparison");
-        comparison.requirements = None;
+            .find(|binding| matches!(&binding.target, Target::Function(name) if name == "gcd"))
+            .expect("std::math::gcd");
+        // The closed adapter claims a real callback absent from the checked declaration.
+        gcd.requirements = Some(Box::new(|signature, _| {
+            let hash = trait_id("Hash");
+            Ok(vec![NativeCallableRequirement {
+                receiver: signature.params[0].ty.clone(),
+                member: hash.child(DefinitionKind::Method, "hash", 0).unwrap(),
+                interface: NominalTy {
+                    declaration: hash,
+                    arguments: vec![],
+                    associated_types: Default::default(),
+                },
+                arguments: vec![],
+            }])
+        }));
         let standard = StandardImage {
             pair: (verified(&cancel).unwrap(), PAIR.1),
             modules: inventory,

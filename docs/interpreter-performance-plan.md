@@ -209,20 +209,23 @@ listed mechanism must be implemented.
 
 #### Proof boundary: establish once, consume only while valid
 
+**Historical IP08–IP10 diagnosis.** The cited verifier, frame and debug paths
+predate Compact. Recheck their invariants against the current executable.
+
 JVMS verification proves instruction types, valid local access and assignment before
 use. OpenJDK's local-load handler therefore need not rediscover those facts. This
 is a useful target for Kagari, but current verification is not yet equivalent:
 
 - [MIR flow verification](../crates/kagari-mir/src/verify/flow.rs) checks definite
   initialization along reachable control flow.
-- [Bytecode flow verification](../crates/kagari-bytecode/src/verifier/flow.rs)
+- [Bytecode flow verification](https://github.com/kagari-lang/kagari/blob/ec3996a25d376d26dfb7ca2757c2669e6bc0c6bf/crates/kagari-bytecode/src/verifier/flow.rs)
   currently returns early for ordinary functions that neither suspend nor contain
   MakeFuture. Its full initialization analysis is therefore not a general seal for
   ordinary source-free bytecode. A declared slot representation is not that proof.
-- [Physical layout](../crates/kagari-runtime/src/module/execution/layout.rs) assigns
+- [Physical layout](https://github.com/kagari-lang/kagari/blob/ec3996a25d376d26dfb7ca2757c2669e6bc0c6bf/crates/kagari-runtime/src/module/execution/layout.rs) assigns
   bank/slot locations. Slot coloring must preserve any initialization/type evidence;
   a ScalarSlot alone does not prove initialized contents or live-window authority.
-- [Frame APIs](../crates/kagari-runtime/src/frame.rs), including jump_to and writes,
+- [Frame APIs](https://github.com/kagari-lang/kagari/blob/ec3996a25d376d26dfb7ca2757c2669e6bc0c6bf/crates/kagari-runtime/src/frame.rs), including jump_to and writes,
   and resume/native-result publication must be included in the proof inventory.
   An in-range arbitrary PC is not automatically a verified CFG successor.
 
@@ -261,9 +264,9 @@ Do not require `load local -> calculate temporary -> store local` solely to keep
 second permanent copy for inspection. Rust's VarDebugInfo is the reference separation,
 not a proposal to import Rust's ownership model or an SSA rewrite.
 
-Kagari's [debug emission](../crates/kagari-compiler/src/bytecode/debug.rs) currently
+Kagari's [debug emission](https://github.com/kagari-lang/kagari/blob/ec3996a25d376d26dfb7ca2757c2669e6bc0c6bf/crates/kagari-compiler/src/bytecode/debug.rs) currently
 records live ranges of fixed local slots, and
-[frame preparation](../crates/kagari-runtime/src/module/execution/layout.rs) allocates
+[frame preparation](https://github.com/kagari-lang/kagari/blob/ec3996a25d376d26dfb7ca2757c2669e6bc0c6bf/crates/kagari-runtime/src/module/execution/layout.rs) allocates
 those slots separately from temporary colors. If transport is removed, MIR/debug
 facts must map into valid execution locations at every existing observation point,
 including branches, captures, calls and resume. Rust may report optimized-out values;
@@ -312,10 +315,10 @@ because Java has one.
 
 Any reduced PC/state traffic must retain complete effects, live operands/results,
 program/environment roots and released transient borrows before runtime observation.
-Java safepoint coordination is not Kagari's per-execution cancellation or sliced
-resumption. Copying a polling interval or unifying unrelated signals without proving
-ordering/wakeup/visibility semantics is not approved. Optimize the cost of honoring
-existing points, not the meaning or frequency of those points.
+Java safepoint coordination is not Kagari's per-execution cancellation.
+Preserve the [specified execution boundaries](spec/execution.md#opt-in-execution-cancellation)
+when optimizing PC publication. Do not copy a polling interval or combine
+unrelated signals without proving ordering, wakeup and visibility semantics.
 
 ### Adoption rule
 
@@ -641,6 +644,35 @@ policies by committed swaps/RNG state, not by whether success is published.
 
 Full workspace tests and exhaustive feature, browser and platform coverage remain
 CI-only.
+
+#### IP15 finite Native operations
+
+**Policy decided; implementation cleanup pending.** [Execution cancellation](spec/execution.md#opt-in-execution-cancellation)
+targets runaway execution. Keep call and taken-back-edge coverage, not a
+per-byte or per-element latency guarantee. The earlier IP15 measurements and
+tests above predate this decision. A disabled token check can still leave a
+chunk loop, buffering adapter or undo path in the default build.
+
+As each owner migrates, remove only machinery needed solely for internal polls:
+
+- [Buffer shifts and growth](architecture/runtime.md#arrays-buffers-and-guards)
+  use bounded moves in both builds. See the [machine-code check](performance-baseline.md#sc06-script-collections-windows-x64).
+- [JSON decoding](../crates/kagari-stdlib/src/json/parse.rs) and [text kernels](../crates/kagari-runtime/src/native/bundled/string/stateless.rs)
+  are finite. DOM traversal and collection algorithms use Script polling.
+  Retain chunking needed for encoding, bounded scratch, output limits or actual
+  I/O. Verify diagnostics and byte limits before changing codec entry points.
+- Runtime owns remaining [DTO field polls](../crates/kagari-runtime/src/vm/dto.rs#L251-L268)
+  and finite conversion loops. Do not remove size/depth checks or confuse a
+  fixed input with an open-ended iterator, callback or external wait.
+
+Check that enabled execution cancellation reaches runaway Script loops and
+independently that unbounded Native retries cooperate. The [RNG rejection loop](../library/std/std/random.kgr)
+is now Script; the [closed range helper](../crates/kagari-stdlib/src/random.rs)
+is not a Native retry witness. Preserve nested termination, wait retirement,
+roots and committed effects. Replace poll-count assertions with checks at
+real boundaries. Compare both feature modes on affected finite operations;
+inspect generated code before claiming a removed loop or a performance win.
+No new scheduling budget, JIT redesign or maximum latency target.
 
 #### IP15 paired interpreter timing — 2026-12-12
 
@@ -2953,6 +2985,99 @@ Full workspace tests and exhaustive backend and platform matrices
 remain CI-only. This closes the bounded P0–P5 trials, with the remaining
 costs above, independently of the larger interpreter plan.
 
+### P0 propagation experiments after P5 (2026-12-13)
+
+**Measured prototypes, not a production cutover.** On `3aeabfefb`, removing
+intermediate protocol calls and objects nearly halved both chain times without
+changing enum layout or dropping the original Result trace. The third experiment
+removed diagnostics only to isolate their cost. All prototypes were restored
+before the independent P1 implementation below.
+
+- **A** (`a7727d63b4`): unchanged compiler and Runtime. Freeze before editing.
+- **B** (`0c96851d45`): in [propagation lowering](../crates/kagari-compiler/src/source/lower/expr/propagation.rs#L15-L82),
+  after evaluating the operand once, require the same complete operand and
+  enclosing return type and the exact Core Option or Result declaration. Use
+  [their ordered variants](../crates/kagari-types/src/language/schema.rs#L81-L93):
+  test variant zero, project field zero on success, return the original value
+  on failure. Leave all other cases, including converting Result, on the
+  protocol path. These are separate workloads in the same build. Both still
+  allocate the producer and successful return objects. No register ABI change.
+- **C** (`0fc87a3283`): B plus fresh Err construction (`vm/result.rs:18–32`
+  at `3aeabfefb`) with `TailAllocation::Ordinary(tag)` instead of capturing and
+  attaching a trace. Preserve allocation, polling, tag, payload and publication.
+  This removes stack walking, metadata ownership and weak-table registration
+  together, including their downstream cleanup; it does not isolate stack
+  walking alone. The two chain artifacts were byte-identical between B and C.
+
+**Method.** Windows 11 build 26300, i9-12900K, Rust 1.100.0, workspace Release,
+default Cargo parallelism, cached dependencies, `kagari-lua-benchmark` default
+features, interpreter only, vendored PUC Lua 5.4.9. Builds excluded (A/B/C:
+32.38/23.00/23.59 s). Use `uv run python scripts/benchmark_lua.py --micro-ops
+--interpreter-only --freeze-baseline <image>` and `--baseline-executable <image>`
+instead of freeze for each comparison. A temporary launcher passed prebuilt
+SHA-256-checked images at equal-length paths in one directory to the same
+runner and pinned measurements to logical CPU 2, not builds. Seven alternating
+process pairs per comparison, three warmups and eleven samples per route.
+Check all 29 micro rows, target ratio <=0.95 with at least five faster pairs,
+other rows <=1.05. Report separate process medians and median of paired ratios;
+do not divide medians or chain separate comparisons. Setup excluded: median
+source-to-artifact times across these chain rows were 271–283 ms, not an
+execution cost. This is not the preceding M1 comparison.
+
+| Experiment, 50,003 iterations | Before → after (ms) | Paired ratio [range] | Faster | VM/Lua before → after |
+| --- | ---: | ---: | ---: | ---: |
+| B/A, Option | 10.546 → 5.425 | 0.514 [0.483, 0.540] | 7/7 | 4.87 → 2.51 |
+| B/A, Result | 19.819 → 10.824 | 0.539 [0.528, 0.622] | 7/7 | 8.79 → 4.89 |
+| C/B, Result | 11.019 → 5.758 | 0.523 [0.513, 0.530] | 7/7 | 4.90 → 2.29 |
+| C/B, Option control | 5.543 → 5.535 | 1.005 [0.969, 1.012] | 3/7 | 2.52 → 2.26 |
+
+Both comparisons passed the micro timing gates. Worst other ratios were
+1.008 and 1.044 respectively. Lua also moved, so use paired VM times for
+attribution. Outside timing, run the frozen executables with `--interpreter-only
+--micro-ops --micro-counts=DIR`. The [original inputs](../benchmarks/lua-comparison/workloads/micro_ops/data.kgr#L120-L176)
+returned 75,006 and −100,001. Option events fell from 2,125,135 to 1,250,088;
+Result from 2,425,147 to 1,375,093. Each went from 175,011 to 100,007 direct
+calls and 175,010 to 75,005 enum constructions. B kept all 25,001 original
+`MakeResultErr` operations and removed both sets of 25,001 propagation
+constructors. B/C opcode counts matched. These are not byte or GC counts.
+
+**Failure-rate sensitivity, separate diagnostic.** In a temporary two-chain
+runner replace `(i & 1) == 0` in both fixture strings with `(i & 1) < 2` or
+`(i & 1) < 0` before compilation. Check both engines against 150,009 on all
+success, 0 (Option) or −350,021 (Result) on all failure. Same environment and
+sampling, seven alternating ABC/CBA triplets per condition. Separate cached
+builds excluded (22.37/22.76/22.18 s). Do not pool with the original fixtures.
+
+| Input | A / B / C (ms) | B/A [range] | C/B [range] |
+| --- | ---: | ---: | ---: |
+| All Some | 9.729 / 6.493 / 6.499 | 0.667 [0.649, 0.674] | 1.005 [0.987, 1.023] |
+| All Ok | 9.784 / 6.671 / 6.538 | 0.683 [0.659, 0.691] | 0.992 [0.968, 1.019] |
+| All None | 10.995 / 4.375 / 4.366 | 0.398 [0.392, 0.407] | 0.998 [0.975, 1.098] |
+| All Err | 28.677 / 17.729 / 5.020 | 0.616 [0.595, 0.681] | 0.282 [0.267, 0.296] |
+
+**Decision.** Prioritize direct propagation before changing value transport.
+The benefit persists without failures. Do not infer a reason to discard
+original diagnostics on rare errors from the alternating case. B alone is
+not a valid general optimization: nominal identity does not make selected
+[protocol calls](spec/builtins.md#propagation-protocols) non-replaceable.
+Decide whether exact Core propagation is a language intrinsic or requires a
+[reload proof](spec/module-activation.md#live-installations-and-call-selection).
+Define depth, cancellation, stepping and allocation-failure observability at
+eliminated calls. Preserve explicit Try and custom conversions, including
+once-only effects, traps, and the original error location.
+
+At `3aeabfefb` the prototype failed two Runtime assertions
+(`cargo test -p kagari-runtime --lib -- vm::tests::result::`): no residual
+transfers, hence no site for the wrong-ordinal injection.
+The [required-JIT test](../crates/kagari/tests/compact_jit/reference_calls.rs)
+(`cargo test -p kagari --features jit,stdlib --test compact_jit -- native_result_propagation`)
+observed two entries instead of four before its trace assertions. Keep those
+protocol checks on an explicit protocol witness if adopting direct lowering,
+and separately verify direct returns with retained traces. No checks were
+weakened. After restoring all sources, the five selected Runtime cases and
+source-free composition and required-JIT cases passed. No backend timings,
+full CI, register-return trial or change to the diagnostic contract.
+
 ### Plain Result and standard propagation
 
 **2026-12-13, P0–P5 implemented within the small-enum scope; performance gate open.**
@@ -3565,8 +3690,8 @@ counts to HEAD, not the historical evidence itself.
 
 Review must first distinguish current selection/admission and computation lifetime
 from useful native/body work, preserving reload, candidate, trace/depth, root,
-reentry and cancellation contracts. Existing joint GC/native collection plans own
-storage changes; no parallel implementation queue is added. Rejected IP11 candidates
+reentry and cancellation contracts. The [SC06 comparison](performance-baseline.md#sc06-script-collections-windows-x64)
+supersedes the earlier collection measurements. Rejected IP11 candidates
 remain rejected. Scalar polling/initialization/kernel costs lack current assembly
 attribution, and high unresolved PDB sample rates prohibit invented CPU shares.
 No runtime source or tests changed in this refresh.

@@ -19,8 +19,10 @@ pub fn make() -> Sample {
     Sample { count: 2 }
 }
 
+native fn capture(value: Sample) -> Payload;
+
 pub fn snapshot(value: Sample) -> Payload {
-    value.snapshot()
+    capture(value)
 }
 
 pub fn read(value: Payload) -> i32 {

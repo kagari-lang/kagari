@@ -1,13 +1,16 @@
 # Standard Library & Core `String` Expansion Plan (`SL01`–`SL04`)
 
-**Status:** `SL01`–`SL03` implemented and locally verified. `SL04a`–`SL04c`
-are queued; full workspace and platform CI are pending. The preceding
-[Native collections acceptance](implementation-roadmap.md#native-collections-final-acceptance)
-is independent.
-**Implementation prerequisites:** The installed [Std collections](spec/collection-access.md#concrete-std-surface)
-and the [public open-generic Native boundary](architecture/runtime.md#open-generic-native-storage)
-are already in place. This queue neither expands collection acceptance nor
-requires deferred collection APIs.
+**Status:** `SL01`–`SL03` implemented; `SL04a`–`SL04c` queued. Full workspace
+and platform CI remain separate. **Script collections and closed Native
+bindings are installed.** See the [SC06 measurements](performance-baseline.md#sc06-script-collections-windows-x64).
+[Std collections](spec/collection-access.md#concrete-std-surface) use
+[typed GC buffers](architecture/runtime.md#arrays-buffers-and-guards), not
+open Native providers. SL04 must use [closed bindings](native-registration.md#closed-declarations-and-typed-calls)
+and must not require deferred collection APIs.
+
+The [NC checkpoint](implementation-roadmap.md#native-collections-final-acceptance),
+original SL acceptance samples and Native experiments below describe earlier
+revisions. Their measurements and test outcomes do not establish SC acceptance.
 
 ---
 
@@ -22,9 +25,9 @@ All additions preserve Kagari's core architectural invariants:
    `core::iter::Iterator`—avoiding intermediate allocations and letting callers
    `.collect()` into `Vec` (or any custom `FromIterator`) without reversing the
    `core <- std` dependency direction.
-2. **Zero-privilege Stdlib:** Every Std container, math, JSON, path, and IO
-   provider uses the public registration and checked Native APIs, with **no**
-   private `kagari-runtime` backdoors or direct raw GC slot access.
+2. **Zero-privilege Stdlib:** Script code uses the same safe storage operations
+   as user libraries. Rust providers use public registration and checked APIs,
+   with **no** private `kagari-runtime` backdoors or direct raw GC slot access.
 3. **Explicit host capability authorization (no implicit OS authority):**
    - Pure computation (`core`, `std::collections`, `std::math`, `std::random`
      with explicit seed, `std::json`, `std::path`) requires zero host system
@@ -38,9 +41,10 @@ All additions preserve Kagari's core architectural invariants:
    provider return values at the Native boundary. Engine cancellation is
    **never** promised as a catchable script `Result::Err` variant (such as
    `JsonError::Cancelled`).
-5. **Bounded resources:** Variable-length text, JSON, container, and IO
-   operations enforce `CancellationToken` polling, depth/size limits, and
-   `GcHeap` byte caps prior to committing allocations.
+5. **Bounded resources:** Enforce applicable depth, size and managed heap limits
+   independently of [execution cancellation](spec/execution.md#opt-in-execution-cancellation).
+   Keep cancellation paths for unbounded retries and Host waits. Do not split
+   finite text, JSON or storage operations just to poll a token.
 
 ---
 
@@ -48,16 +52,14 @@ All additions preserve Kagari's core architectural invariants:
 
 ### 2.1 Core Built-In `String` (`library/core/alloc/string.kgr`) — `SL01`
 
-**Complete locally.** The [text and traversal contracts](spec/builtins.md#explicit-string-traversal)
+**Implemented.** The [text and traversal contracts](spec/builtins.md#explicit-string-traversal)
 and [authored API](../library/core/alloc/string.kgr) own String behavior.
-Runtime stages each cursor pull's result and finishes cancellation and quota
-checks before committing the rooted cursor's position. StringBuilder uses the
-existing packed U8 lane and charges peak old/new capacity and buffer/output
-storage. Long patterns in `find`, `rfind`, `replacen` and `split` use charged
-KMP scratch; the older `contains` and `replace` host scratch paths were not
-migrated. No generic deferred-effects framework or Std dependency was added.
+Script cursors retain their source and advance their position after preparing
+the next result. `StringBuilder` owns a private `[u8]` and logical length.
+Closed helpers handle text and UTF-8 operations without exposing a generic
+storage layout. No Std dependency is required.
 
-The [Core-only fixture](../crates/kagari/tests/fixtures/language/string_methods/ordinary/core-string-expansion.kgr)
+**Original SL01 evidence (before SC).** The [Core-only fixture](../crates/kagari/tests/fixtures/language/string_methods/ordinary/core-string-expansion.kgr)
 retains the prior split assertions without reviving `List` or `distinct`, and
 exercises the new text/UTF-8 and builder APIs. Existing source fixture consumers
 that retain public Core Script bodies now link the verified Core providers;
@@ -84,10 +86,10 @@ file size.
 
 ---
 
-### 2.2 Containers (`library/std/std/collections.kgr`) — `SL02`
+### 2.2 Containers (`std::collections`) — `SL02`
 
 The [collection spec](spec/collection-access.md#concrete-std-surface) and
-[authored declarations](../library/std/std/collections.kgr) define the installed
+[public exports](../library/std/std/collections.kgr) define the installed
 surface. Additional capacity methods, set algebra and `get_or_insert_with`
 need an explicit scope decision; they are not implied by the `SL02` deque.
 
@@ -104,14 +106,12 @@ need an explicit scope decision; they are not implied by the `SL02` deque.
   from the implemented static sorting extensions.
 
 **Implemented:** [`Vec::swap` and `VecDeque<T>`](spec/collection-access.md#concrete-std-surface).
-`Vec::swap` uses `GenericCtx::swap_structural` to validate and commit the exchange
-with its revision update; the nonstructural swap used by sort is unchanged.
-The [Runtime ring lane](../crates/kagari-runtime/src/heap/storage/native/lanes/ring.rs)
-owns the physical head and length, traces the two live intervals and stages
-old-plus-new storage before growing. This avoids giving Std a second layout
-model while a prefix lane still traces `[0..len)`. Std owns the deque API,
-revision-checked cursor and trait implementations. Removal commits before
-publication of the `Option`, like `Vec::pop`.
+Script checks both indices before `Vec::swap` exchanges different slots and
+updates the revision. Equal valid indices do nothing. `VecDeque` owns its
+head, length, circular addressing and cursor revision. Growth copies live
+runs in logical order into a new `Buffer<T>`. Removal releases the vacated
+slot and commits before constructing `Some(item)`. The Runtime supplies
+checked storage operations, not a deque layout.
 
 ---
 
@@ -125,26 +125,25 @@ modules. `gcd`/`lcm` magnitude and multiplication failures surface as
 `HostCallFailure`. `log` and `lerp` follow the
 [width-specific value contract](spec/value-semantics.md#other-extended-math).
 
-The RNG keeps four words in an edge-free fixed payload. Its checked storage
-schema requires at least one lane, so it registers a Unit lane and leaves it
-empty. Both signed ranges and the authored Kagari shuffle use the same
-unsigned rejection sampler; shuffle never narrows a `Vec` index to `i64`.
-Draws commit independently of swaps and no ambient entropy is installed.
+[`Rng`](../library/std/std/random.kgr) stores four private `u64` words in a
+shared Script struct. Signed ranges and shuffle use the same Script rejection
+sampler. Only accepted draws publish state; a later swap failure does not undo
+a draw. The [closed Rust helper](../crates/kagari-stdlib/src/random.rs) computes
+`range_span`. No ambient entropy is installed.
 
 ---
 
 ### 2.4 JSON — `SL03`
 
 **Implemented:** [JSON with optional host byte ceilings and explicit conversion traits](spec/json.md).
-The [authored module](../library/std/std/json.kgr) retains the ordinary Kagari
-DOM and conversion traits. The [Std Native adapters](../crates/kagari-stdlib/src/json.rs)
-use default `serde_json` parsing and formatting; Kagari does not define a second
-set of JSON numeric, duplicate-key, escape or location rules. Std imposes no
-JSON byte limits by default; hosts can set independent ceilings per Std
-installation through `portable::InstallationOptions::json` (see the [host
-example](spec/json.md#limits-and-errors)). The adapters poll cancellation,
-distinguish ancestor cycles from shared children, and publish results through
-checked roots. The temporary Rust `Value` does not survive the call.
+The [authored module](../library/std/std/json.kgr) builds and traverses the DOM
+through ordinary collections, checks active-path cycles and owns conversion
+traits. [Closed Rust helpers](../crates/kagari-stdlib/src/json.rs) exchange a
+private text tape with Script and use `serde_json` for syntax and formatting.
+A temporary Rust `Value` does not survive the call. Std imposes no byte ceilings
+by default; hosts can configure independent limits through
+`portable::InstallationOptions::json` (see [limits and errors](spec/json.md#limits-and-errors)).
+Finite codecs have no per-chunk cancellation guarantee.
 
 No Runtime JSON hook, unsafe storage or Host capability is needed. Direct typed
 streaming via raw GC slots and compiler-derived mappings are outside this phase. `SerdeDto` requires host-installed exact schemas; public
@@ -212,9 +211,9 @@ or one checkpoint:
 
 | Phase | Scope | Primary Owners | Key Verification Gates |
 | :---: | :--- | :--- | :--- |
-| **SL01** | **Core `String` expansion and `StringBuilder` — locally complete** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, Core and Std image owners | Verified Core and Std pairs, independent source-free String execution, cursor failure and retry, and builder quota peaks. |
-| **SL02** | **Ring-lane `VecDeque<T>`, `Vec::swap`, integer powers, `std::math` and `std::random` — locally complete** | Runtime owns ring storage; Core owns integer powers; Std owns collections, math and random policies | See the focused acceptance evidence below. |
-| **SL03** | **`std::json`: DOM, host-configurable byte ceilings and explicit conversion traits — locally complete** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | See the focused acceptance evidence below. |
+| **SL01** | **Core `String` expansion and `StringBuilder` — implemented** | `library/core/alloc/string.kgr`, `crates/kagari-runtime/src/native/bundled/string/`, Core and Std image owners | Verified Core and Std pairs, independent source-free String execution, cursor failure and retry, and builder quota peaks. |
+| **SL02** | **Script `VecDeque<T>`, `Vec::swap`, integer powers, `std::math` and `std::random` — implemented** | Runtime backs typed buffers; Core owns integer powers; Std owns collections, math and random policies | See the focused acceptance evidence below. |
+| **SL03** | **`std::json`: DOM, host-configurable byte ceilings and explicit conversion traits — implemented** | `library/std/std/json.kgr`, `crates/kagari-stdlib` | See the focused acceptance evidence below. |
 | **SL04a** | **Pure Lexical `std::path`** | `library/std/std/path.kgr`, `crates/kagari-stdlib` | Unix/Windows/Wasm lexical syntax tests; zero host permissions; Wasm build check. |
 | **SL04b** | **Per-Capability `std::io` Streams** | `library/std/std/io.kgr`, `crates/kagari-stdlib`, `crates/kagari-runtime` (`installation/compact.rs`, public `bind_host_text`) | Independent `stdout`/`stderr`/`stdin` installation units; enabling `stdout` does not grant `stdin`; missing-capability source vs. source-free parity. |
 | **SL04c** | **Host-Mounted Confined `std::fs` (Read-Only Wave 1 → Write Wave 2)** | `library/std/std/fs.kgr`, `crates/kagari-stdlib`, `crates/kagari-cli` | Handle-anchored confinement tests (`..`, absolute paths, symlinks), byte caps, partial-write & between-chunk cancellation behavior, default-deny verification across default `Engine`, CLI, and Wasm; regenerate `standard.kbc`/`standard.map`. |
@@ -222,6 +221,8 @@ or one checkpoint:
 ---
 
 ### SL02 local acceptance
+
+**Historical SL02 samples, before the Script migration.**
 
 - Runtime: 16 selected native-lane tests, plus five strict-provenance Miri
   cases. The wrapped-reference witness checks growth across both live runs,
@@ -313,6 +314,12 @@ remain CI scope.
 
 ## Native provider pilot
 
+**Historical experiments.** This pilot and the subsequent Native API, storage
+and performance studies document the former open-provider implementation.
+Their examples are not registration instructions. Use the [current SDK guide](native-registration.md)
+for new providers. Keep the original comparisons separate from the Script
+prototypes and from acceptance of the implemented migration.
+
 **Scope on 2026-12-12.** This is the bounded follow-up to the
 [post-IP19 review](runtime-architecture-review.md#8-native-runtime-and-std-after-ip19).
 It covers math, the Vec comparator and JSON. SL04 sequencing is unchanged.
@@ -328,7 +335,7 @@ It covers math, the Vec comparator and JSON. SL04 sequencing is unchanged.
   once at registration. There is no per-call argument boxing. Scoped
   providers use a plain function pointer or installation-owned configuration.
   The [provider guide](native-registration.md#registering-operations-in-a-bundled-module)
-  shows each route.
+  describes the closed routes that remain.
 - `v.sort_by(cmp)` and its trait entry share a stable Rust merge sort.
   The original comparator returns `Ordering` directly. The scoped callback
   holds the linked signature and rooted callable. Named calls still select
@@ -470,7 +477,7 @@ workspace tests and platform/backend matrix remain CI scope.
 
 ## Native API and storage follow-up
 
-**Implementation complete.** The [joint review](runtime-architecture-review.md#9-native-api-and-collection-storage-after-the-pilot)
+**Historical Native checkpoint, superseded by SC.** The [joint review](runtime-architecture-review.md#9-native-api-and-collection-storage-after-the-pilot)
 uses `e9c2e80c9` as the comparison point. The SL04 feature queue is independent.
 
 1. **Registration and admission.** Bundled selectors and external
@@ -798,7 +805,7 @@ source-free code and retain earlier bodies across reload.
    the owner once, selects one candidate and ends the loan before equality.
    The candidate remains rooted and the guard stays active. Unequal keys
    with identical hashes resume at the next link under a new loan.
-4. The [closed protocol proof](../crates/kagari-runtime/src/code/protocol.rs)
+4. The [closed protocol proof](https://github.com/kagari-lang/kagari/blob/d93f69a0fbf0f711ded54f3a5c08ec40fc13f097/crates/kagari-runtime/src/code/protocol.rs)
    checks the generated identity, receiver, signature, operands and exact
    return of a scalar HashValue or EqI32. The proof lives on that immutable
    linked body. Only exact selected calls in an unobserved interpreter use it.
@@ -943,7 +950,7 @@ lend a scoped read view without promising pinning or copying. V8 12.4.254.21
 requires care to avoid duplicate effects. Kagari selects at link or before
 effects and never repeats a callback after a partial commit.
 
-**1. Short operations.** `GenericAdapter::borrowed` replaces both indexed
+**1. Short operations.** The former `GenericAdapter::borrowed` replaced both indexed
 constructors. A callback can read or replace an element, inspect length
 and decode or return exact scalars. For `v[i] = x` the provider decides
 what an absent index means and which argument supplies the value. Link
@@ -1112,7 +1119,7 @@ CI work.
 
 **Question.** Can the scoped read explain part of the Vec get and JSON
 writer regressions above? The two paths share a closure in
-[`GenericCtx::lookup_fields`](../crates/kagari-runtime/src/vm/native/generic/lanes.rs).
+[`GenericCtx::lookup_fields`](https://github.com/kagari-lang/kagari/blob/bc5f7592868884d15355cb61aac2ffc9cbb4fc23/crates/kagari-runtime/src/vm/native/generic/lanes.rs).
 Vec subscript and Map contains do not use that closure. They serve as
 controls. The comparison uses `d93f69a0f` and the borrowed implementation
 measured above, before any production change to address this finding.
@@ -1335,21 +1342,21 @@ for the leaf and `luaV_execute` after excluding relocations using the
 and [table lookup](https://github.com/LuaJIT/LuaJIT/blob/c6ffc14/src/lj_tab.c#L378-L422).
 
 Kagari enters generic Native, admits the receiver and invokes Hash.
-[Std](../crates/kagari-stdlib/src/collections/hash/table.rs) scans cached
+[Std](https://github.com/kagari-lang/kagari/blob/bc5f7592868884d15355cb61aac2ffc9cbb4fc23/crates/kagari-stdlib/src/collections/hash/table.rs) scans cached
 hashes and copies out the matching candidate. Equality runs after the
 loan ends. A hit reads the value and builds `Some` for the caller.
 Two costs survive even for compiler-proven i32 operations.
 
-1. The [verifier](../crates/kagari-runtime/src/code/protocol.rs) recognizes
+1. The [verifier](https://github.com/kagari-lang/kagari/blob/bc5f7592868884d15355cb61aac2ffc9cbb4fc23/crates/kagari-runtime/src/code/protocol.rs) recognizes
    an exact closed scalar operation followed by return. Today
-   [callback preparation](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
+   [callback preparation](https://github.com/kagari-lang/kagari/blob/bc5f7592868884d15355cb61aac2ffc9cbb4fc23/crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
    checks carriers, stages both banks and sets up return handling before
    [reentry](../crates/kagari-runtime/src/vm/reentry.rs) consumes the proof.
    These small banks fit inline. The 7,000 entries below cause zero nested
    interpreter drives. The cost is still paid to enter and leave each one.
 2. In the Release scan, typed u32/i64 loads call `check_prefix`, then
    calculate the field descriptor again (stride 0x58) and check shape,
-   bounds and kind in [lane access](../crates/kagari-runtime/src/vm/native/generic/lanes.rs).
+   bounds and kind in [lane access](https://github.com/kagari-lang/kagari/blob/bc5f7592868884d15355cb61aac2ffc9cbb4fc23/crates/kagari-runtime/src/vm/native/generic/lanes.rs).
    One logical lookup crosses multiple scopes and loans. A cached bucket
    hash alone cannot eliminate this work.
 
@@ -1592,7 +1599,7 @@ Numbers are rounded and describe Kagari time, not the difference from
 Lua. Inlining and code layout limit attribution. The 81.5% under
 `Execution::call_native` includes the provider and its callees. Only
 9.8% remains there after separating provider work and result handling.
-The 40.1% under [search](../crates/kagari-runtime/src/vm/native/generic/lanes/search.rs)
+The 40.1% under [search](https://github.com/kagari-lang/kagari/blob/aa4dc83cde5951029b5d55e141168e7f349d8f4a/crates/kagari-runtime/src/vm/native/generic/lanes/search.rs)
 splits into preparation and selection (19.2%), scalar protocols (11.3%)
 and scan (9.6%). Within those regions, `scalar_search` took 2.8% of
 all samples, `hashing::single` 4.6% and typed scalar reads under scan
@@ -1623,7 +1630,7 @@ intact loop. This driver has its own Lua baseline.
 
 The middle loop accounts for about 46% of the sum of the three phase
 differences. One key calculation feeds two independent searches. Each
-enters [generic Native](../crates/kagari-runtime/src/vm/native/generic.rs),
+enters [generic Native](https://github.com/kagari-lang/kagari/blob/aa4dc83cde5951029b5d55e141168e7f349d8f4a/crates/kagari-runtime/src/vm/native/generic.rs),
 binds storage, selects eligible operations, hashes and compares. The
 first returns a real Option to the interpreter. The second checks write
 access before probing and commits after the successful comparison.
@@ -1727,7 +1734,7 @@ or the i32 field of an existing Point. Values fit in i32 throughout.
   summing `i`, `i + 7` or an already loaded 7. The Kagari field control
   reads the field once before the loop. Lua captures the value in advance.
 - For Kagari use inferred function bindings, explicit `typed::<N>()`
-  and [GenericAdapter](../crates/kagari-runtime/tests/compact_facade/generic_native.rs)
+  and [GenericAdapter](https://github.com/kagari-lang/kagari/blob/16cdfc100933d1943aa35e614ed289f7e947dad5/crates/kagari-runtime/tests/compact_facade/generic_native.rs)
   with type parameter T instantiated as i32. The generic scalar callbacks
   use `scalar_arg` and `scalar`. Compare a shared `NativeLoanFn` method on
   Point with `get<T>(Holder<T>)` using the same Point payload, one unused
@@ -1782,7 +1789,7 @@ It constructs a typed root with a fresh [Arc lease](../crates/kagari-runtime/src
 looks up the [registration](../crates/kagari-runtime/src/native/binding/storage.rs)
 by declaration, then drops the root. The lease queues a release under
 a mutex. The next insertion drains releases. The
-[generic read](../crates/kagari-runtime/src/vm/native/generic/lanes.rs)
+[generic read](https://github.com/kagari-lang/kagari/blob/16cdfc100933d1943aa35e614ed289f7e947dad5/crates/kagari-runtime/src/vm/native/generic/lanes.rs)
 uses a scoped slot and prepared storage.
 
 #### Scoped exact payload loans
@@ -1854,7 +1861,7 @@ exhaustive matrices remain CI work.
 already classifies each type when interning its token. Preserve that
 kind instead of discarding it and inferring the scalar domain from
 `Ty` during each admission, capture and return. The
-[prepared value](../crates/kagari-runtime/src/native/generic.rs) derives
+[prepared value](https://github.com/kagari-lang/kagari/blob/a36acfd2dbdfc59d83fe88c1bb88dc7208894f41/crates/kagari-runtime/src/native/generic.rs) derives
 its bank from the kind. Nominal fields no longer carry another bank
 and the borrowed adapter no longer reclassifies scalar types.
 Keep the exact token, callback signature and linked aggregate layout.
@@ -1871,7 +1878,7 @@ generic callback can request a different scalar or return a different
 token at run time, so signature evidence alone cannot authorize those
 operations. Rust's [scoped threads](https://doc.rust-lang.org/stable/src/std/thread/scoped.rs.html#16-33)
 use lifetime invariance to prevent shortening a scope. Here an
-[invocation and its children](architecture/runtime.md#open-generic-native-storage)
+[invocation and its children](https://github.com/kagari-lang/kagari/blob/3aeabfefb56fb88b61d80f6aa8f4ce03f5d7f543/docs/architecture/runtime.md#open-generic-native-storage)
 also need a dynamic membership test for foreign, simultaneously live
 values. Use the address of an exclusively supplied, borrowed byte per
 scope and keep the invariant brand. Comparing references takes no
@@ -1947,6 +1954,651 @@ The remaining Map comparison still mixes script protocol callbacks,
 storage, result construction and VM work. Evaluate built-in collection
 operations separately with those guarantees explicit. No new bytecode
 or Std-specific dispatch was introduced.
+
+#### P2 collection builtins review
+
+**Historical scope.** Measure the pre-SC Native paths and estimate the instruction cost
+of using direct registers. The [eight-container experiment](#eight-collection-prototypes-and-the-lua-target)
+and [storage design](#collection-storage-and-execution-boundaries)
+determine priorities. Production dispatch and the
+[collection contract](spec/collection-access.md) are unchanged.
+
+**Why the distinction matters.** For `sum += v[i]`, a concrete array
+with a builtin integer index already has direct storage semantics. For
+a nominal Vec, the checker selects `Index<u64>`. Both `v[i]` and
+`v.index(i)` reach the installed provider. For `v.get(i)`, an invalid
+index returns None and a valid index produces Some. The caller can keep
+that value. Replacing all three cases by a raw load loses provider
+selection, call cancellation points, bounds behavior or result ownership.
+
+[Lua 5.4.9 GETTABLE](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute)
+uses VM-owned storage, an integer test and a slow path for unresolved
+access. A [C function call](https://www.lua.org/source/5.4/ldo.c.html#precallC)
+has separate stack and call setup. See the [matched Lua controls](#lua-table-instructions-and-native-calls).
+[CPython 3.13.0](https://github.com/python/cpython/blob/v3.13.0/Python/bytecodes.c#L583-L635)
+guards exact list and integer types and index range before direct access,
+and delegates exact dictionary lookup to the dictionary implementation.
+Kagari already has checked types but also has replaceable providers.
+Only the actual installed operation can authorize specialization. A
+module path, method spelling, signature or storage shape alone cannot.
+
+**Same-binary controls.** Build with
+`cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark --message-format=json`.
+Use the resulting warm libraries with a typed driver built by `rustc -C opt-level=3`
+and MSVC `/MAP`, default benchmark features and Cargo parallelism,
+Rust/Cargo 1.100.0, Windows 11 Pro 26300, i9-12900K. JIT and AOT build
+support are linked on this host but unused. Run one thread on
+logical CPU 2, interpreter only, automatic cancellation off. Compile,
+export, decode, link and bind before timing. In each fresh VM fill a
+1,000-element i32 array, Vec and Map once with `i % 97` and Map keys
+`17 * i + 1`. Load the collection once per call. Sum 1,000 reads with
+`i as u64` for lists or recompute the Map key per iteration. Check
+46,995 for values, 1,000 for hit counts and 1,000,000 for length sums
+outside timing. Use three warmups and eleven timed calls per case,
+rotate cases across five blocks and alternate direction across twelve
+fresh processes. Take successive medians. One µs per 1,000 reads is
+one ns per iteration. Times include loop, arithmetic and consumption.
+
+| Operation on hits | ns/iteration | Observed compact instructions/iteration |
+| --- | ---: | ---: |
+| Array subscript | 18.40 | 4 |
+| Array explicit Index method | 29.45 | 6 |
+| Vec subscript | 35.90 | 6 |
+| Vec explicit Index method | 36.00 | 6 |
+| Vec subscript wrapped in Some, match and sum | 46.45 | 13 |
+| Vec get, match and sum | 94.75 | 13 |
+| Map contains_key, count hits | 135.95 | 13 |
+| Map get, count Some without payload extraction | 160.60 | 14 |
+| Map get, match and sum | 176.75 | 15 |
+
+Count separately with `drive_observed`. Prefill six rows and subtract
+the three-iteration counts from the six-iteration counts, dividing by
+three. Observation disables scalar protocol frame elision. These are
+compact instructions reported by the observer, excluding Rust work.
+All timings above are unobserved. The intact [Map workload](#matched-inputs-and-timings)
+returned 47,995 in 799.8 µs. This driver has no new Lua arm. Compare
+within this binary only.
+
+- The array method replaces `ArrayGetScalar` with `MoveToOutRef`,
+  `MoveToOutScalar` and `CallNative`. The paired median difference is
+  10.90 ns including the changed access path. Vec subscript costs another
+  6.60 ns over the array method. Vec method minus Vec subscript ranges
+  from −1.10 to +0.80 ns across process medians. Array, Vec and Map
+  length loops cost 29.50, 29.90 and 30.65 ns. This single build gives
+  no historical attribution for length changes.
+- The compiler keeps the local `Some(v[i])` control in scalar form.
+  `get` instead uses `TestEnumVariant` and `GetEnumPayloadScalar`.
+  The paired gap is 48.30 ns (47.10 to 50.50). It includes different
+  adapter, publication and consumption work. The control cannot stand
+  in for a real Option crossing a call or a miss.
+- Map hit counting through `get` costs 24.95 ns more than `contains_key`,
+  then extracting and summing adds 16.70 ns in a separate paired
+  comparison. Even the boolean lookup costs 135.95 ns, including a key
+  calculation whose separate sum loop takes 15.70 ns. The
+  [earlier profile](#where-the-remaining-map-time-goes) attributed 9.8%
+  to Native entry and exit and 40.1% to search including protocols and
+  traversal. The inclusive Native time includes the table implementation.
+  Neither these differences nor the earlier samples predict builtin gains.
+
+**Release code check.** Resolve symbols with the linker map and inspect
+`llvm-objdump -d`. In the [Vec](https://github.com/kagari-lang/kagari/blob/a36acfd2dbdfc59d83fe88c1bb88dc7208894f41/crates/kagari-stdlib/src/collections/vec.rs)
+get closure, calls to `arg`, `storage`, `parameter` and `lookup_fields`
+remain at offsets `+0x27`, `+0x63`, `+0x197` and `+0x210`.
+The index closure contains a direct `read_lane_native` call at `+0xf7`
+on its window path and a separate scoped lookup. `GenericCtx::materialize`
+calls `materialize_option` at `+0x3a1`. The zero-field and one-field
+[search](https://github.com/kagari-lang/kagari/blob/a36acfd2dbdfc59d83fe88c1bb88dc7208894f41/crates/kagari-runtime/src/vm/native/generic/lanes/search.rs)
+specializations call `scalar_search` at `+0x10b` and `+0x101`. Each has
+both guarded reentry and a short heap read. Offsets identify call sites
+in this build. Mutually exclusive branches cannot be summed as executed
+work.
+
+**Direct operand candidate.** Keep the checked call in MIR and model
+a different execution path in Compact. For `sum += v[i]` with an existing
+u64 index and i32 element, the relevant part becomes the following
+(schematic registers, excluding conversion and addition).
+
+```text
+# Current
+MoveToOutRef     out.r0, r2
+MoveToOutScalar  out.s0, s3
+CallNative       out.r0, out.s0, s4, import#7
+
+# Proposed
+SeqIndex         r2, s3, s4, import#7
+```
+
+The instruction reads the caller's live registers, checks the receiver,
+reads the initialized prefix with bounds checking and writes `s4`.
+The import identifies the checked operation. It does not cause a call
+to the provider on the builtin path. Keeping `CallNative` and changing
+its invoker would leave both moves and the window handoff in place.
+
+**Instruction budget.** At `a36acfd2d` use the same Release libraries,
+observer and inputs as above. Run a zero-argument entry calling only
+the intact workload with an integer count. For arrays and Vec, fill
+2,000 values with `i % 97`, update each by `3 * v[i] + 1` and sum
+286,670. For Map run the three loops returning 47,995. The entry itself
+stages one scalar and calls the workload directly. Each Vec and Map
+constructor accounts for one further Native call.
+
+| Observed workload | Total | Collection argument moves (ref + scalar) | Native calls in loops | Projected total |
+| --- | ---: | ---: | ---: | ---: |
+| Array | 36,016 | 0 + 0 | 0 | 36,016 |
+| Vec | 54,015 | 8,000 + 10,000 | 8,000 | 36,015 |
+| Map | 52,016 | 4,000 + 6,000 | 4,000 | 42,016 |
+
+The projection replaces each eligible move sequence and call with one
+instruction and changes nothing else. Vec needs push, set and index to
+cover these loops. Map needs get and insert. Constructors stay ordinary.
+For Vec the instruction counts approach array counts, even though
+growth and edits still cost more. Map still performs 4,000 independent
+searches and 2,000 Option tests and extractions. A reduction of 33.3%
+or 19.2% in observed instructions is not a wall-time estimate.
+[Lua 5.4.9](https://www.lua.org/source/5.4/lopcodes.h.html#OP_GETTABLE)
+also encodes table reads and writes with register operands, but has no
+fluent insertion result, Kagari witnesses or typed Option allocation.
+
+#### Eight collection prototypes and the Lua target
+
+**Decision.** First measure a production checked storage operation
+behind the existing call, then measure direct operands on that same
+operation. The direct path is worth testing. It cannot account for most
+of the Map gap. Defer assigning wire opcodes and moving the whole hash
+implementation until the checked operation earns its cost. Use one
+semantic implementation per operation for VM registers, existing Native
+windows and compiled helpers. Avoid a separate VM instruction family for
+each of the eight public types.
+
+**Native control at `a36acfd2d`.** Repeat the [20,000-call comparison](#native-calls-without-container-work)
+on unmodified Release libraries. Values are ns per iteration as whole
+loop / increment over that engine's matching inline loop. Use paired
+block differences and successive medians. The field is an already
+constructed Point. The C binding checks a userdata metatable and the
+typed Kagari binding uses an admitted receiver.
+
+| Route | Identity | Add | Shared field |
+| --- | ---: | ---: | ---: |
+| Kagari typed | 33.67 / 16.54 | 36.17 / 16.16 | 35.40 / 18.25 |
+| Kagari generic | 38.41 / 21.22 | 43.17 / 23.12 | 50.89 / 33.78 |
+| Lua checked C API | 19.36 / 15.03 | 25.73 / 18.79 | 43.97 / 37.03 |
+| Lua safe mlua | 30.05 / 25.61 | 36.92 / 29.98 | 74.91 / 67.96 |
+
+Typed scalar call increments are competitive on these inputs. Even
+identity takes 33.67 versus 19.36 ns including the loop. Generic storage
+and Lua's builtin table instructions require their own comparisons.
+
+**Interpreter experiment.** Build the same benchmark in an isolated
+source copy with `indexmap 2.14.2` and `hashbrown 0.17.1` available to
+Runtime. Use the [Release configuration and process protocol](#p2-collection-builtins-review)
+above for each executable, with vendored Lua 5.4.9 via mlua 0.12.2.
+Rust 1.100.0, Windows MSVC, i9-12900K, default Cargo parallelism,
+one CPU 2 timing thread, warm code, no JIT, automatic cancellation off.
+Compile and link once per process. Each call includes construction,
+operations and consumption. Rotate 33 cases across five blocks in 12
+processes, reversing on alternate processes. Take medians over 11 timed
+calls after three warmups, blocks and processes. Normalize only within
+the same executable.
+
+- Use the Vec and Map loops above with [Lua arrays](../benchmarks/lua-comparison/workloads/arrays.lua)
+  and [Lua maps](../benchmarks/lua-comparison/workloads/maps.lua). For
+  Set insert 1,000 Map keys, then for each count a hit, add 2,000 on
+  an unexpected adjacent hit and reinsert the original key. Expect
+  1,000. For the queue push 1,000 values `i % 97`, then pop from the
+  front and sum `value * (i % 31)`. Expect 704,866. Lua uses true-valued
+  keys and an advancing head with nil stores respectively. It has no
+  corresponding ordered-tree or stable insertion-order guarantee.
+- Exercise the standard implementation and two experimental entrances
+  inside the same Compact interpreter. Use only these verified scalar
+  functions with one fresh container per call. The ordinary constructor
+  supplies a receiver. In the experiment assert the same receiver and
+  keep the i32 contents in separate Rust storage for the call. One
+  entrance consumes the outgoing moves and restores the window at the
+  call. The other reads sources from the move sequence directly, executes
+  once and resumes after the call. Both use the same storage operation,
+  linked result form, exit checks, VM Option allocation and script match.
+  The direct entrance models a register instruction and still decodes
+  the sequence. No new wire format was measured.
+- This removes ordinary generic preparation and changes storage,
+  ownership and protocol execution together. Rust scalar values need
+  no tracing. The model omits managed capacity accounting, general
+  guard and retention checks, user callbacks, depth admission and reload.
+  Like the checksum, the single-receiver assertion is a benchmark check.
+  It cannot authorize a production specialization. Rust backing storage
+  is dropped on return. The ordinary controls use managed storage.
+
+| Full loop, µs | Existing Std | Experimental window | Direct operands | Lua table |
+| --- | ---: | ---: | ---: | ---: |
+| Vec | 365.95 | 206.90 | 160.05 | 63.85 |
+| VecDeque | 187.95 | 74.30 | 62.85 | 31.95 |
+| HashMap, grouped index | 802.60 | 237.20 | 206.70 | 63.00 |
+| HashSet, grouped index | 625.25 | 171.55 | 141.65 | 59.80 |
+
+The grouped index uses `hashbrown::HashTable` keyed by the complete
+Kagari scalar hash. A group holds that hash and first and last row.
+A dense row holds key, value and a next link. The Set model uses a
+dummy i32 value. Check the group hash before walking its collision chain
+in insertion order. Rebuilding the index needs only stored hashes.
+Independently force 128 distinct keys into one group, grow with 3,968
+other hashes, check lookup, overwrite in reverse, miss and verify the
+original chain order and 4,096 rows. Removal was not prototyped.
+
+The paired window minus direct differences were 48.10, 11.30, 30.50
+and 29.85 µs respectively. For Map the range across process medians
+was 26.40–31.60 µs. This covers dispatch, operand access and window
+retirement together. The much larger 565.85 µs paired difference from
+Std to the window model combines several changes and omitted checks.
+The direct Vec approached the built-in array (149.45 µs). Both still
+exceeded Lua. In the Release linker map and `llvm-objdump -d`,
+`drive_until_boundary` calls the same access routine at +0x1994 and
++0x211d, with `CallHandoff::restore` at +0x1947 on the window route.
+The access routine calls the grouped search and `alloc_native_option`.
+
+**Library controls.** In the same executable substitute actual Rust
+containers for storage behind the direct operations. Rust hash
+containers use `BuildHasherDefault<DefaultHasher>` with raw i32 keys.
+The grouped path hashes the tagged Kagari value. Neither comparison
+establishes compatibility with custom protocols.
+
+| Direct i32 operations, µs | Map workload | Set workload |
+| --- | ---: | ---: |
+| Rust HashMap / HashSet | 185.35 | 121.70 |
+| indexmap IndexMap / IndexSet | 188.70 | 123.60 |
+| Rust BTreeMap / BTreeSet | 249.10 | 190.30 |
+
+These are experiments using existing script loops. The four proposed
+types have no new public API. Separately insert 30, 10, 20, 10, remove
+10 and reinsert it. Both ordered hash containers yielded 30, 20, 10.
+Both trees yielded 10, 20, 30. The timed keys ascend and do not
+exercise ranges, arbitrary deletion or all ordering costs.
+
+The [indexmap 2.14.2 implementation](https://github.com/indexmap-rs/indexmap/blob/2.14.2/src/inner.rs#L19-L35)
+combines a hash index over positions with dense entries. Iteration order
+does not establish [candidate comparison order](spec/value-semantics.md#hash-containers-and-user-obligations).
+With a constant-zero hasher insert 1, 2, 3, shift-remove 1 and insert 4.
+Iteration yielded 2, 3, 4. Lookup of 4 visited only 4 in both a logged
+`Equivalent` comparison and [raw lookup](https://github.com/indexmap-rs/indexmap/blob/2.14.2/src/map/raw_entry_v1.rs#L206-L232).
+Script equality could have failed on 2. A direct substitution would
+change the result. Borrow the layout idea and use
+[hashbrown 0.17.1](https://github.com/rust-lang/hashbrown/blob/v0.17.1/src/table.rs#L10-L40)
+to find groups without invoking script inside a library borrow.
+
+**Can storage alone close the gap?** In the 33-case build, replacing
+the tagged hash with a multiplicative integer mix took 170.30 µs.
+Representing the immediate Option as tag and scalar in the interpreter
+while retaining both consuming instructions took 171.30 µs with the
+original hash. Combining them took 134.45 µs. Even an input-specific
+dense vector indexed by `key / 17` with this unboxed result took
+121.50 µs versus 63.00 µs for Lua. These substitutions isolate costs
+imperfectly. They change distribution, observable allocation failure or
+the accepted key domain and are not proposed semantics. The remaining
+cost includes arithmetic, conversions, branches, handling results, the
+experimental dispatcher and repeated instruction decoding.
+
+In a separate ten-case link run the same 1,000-key Map loops through
+Rust functions compiled at opt-level 3 with checked key and sum
+arithmetic. Use fresh storage, black-box the length and the overwrite
+key, check 47,995 and inspect four hash calls in the compiled grouped
+loop. With the same tagged hash Rust took 57.40 µs grouped and 52.25 µs
+with inline hash/key/value entries. Lua took 63.80 µs, the interpreted
+grouped model 212.10 µs and Std 833.25 µs in that link. The Rust loop
+has no VM, GC, dynamic callback contract or materialized Option. It is
+a feasibility control for storage. Neither Kagari JIT parity nor an
+interpreter lower bound follows from these numbers.
+
+**aHash control.** Repeat the compiled Map controls with
+[aHash 0.8.15](https://github.com/tkaitchuck/aHash/blob/d5a83abaff2ec885d09fa6879f3ff55f123161e3/build.rs#L27-L41)
+using default features and the same machine, Rust 1.100.0 MSVC, Release
+profile, default build parallelism and CPU 2 pinning. Use the same
+`hashbrown 0.17.1` tables with four independent hash calls per key,
+including a separate overwrite hash. In one arm feed the single
+`Part::I32` slice to `RandomState::build_hasher` exactly as in the
+[current scalar hash](../crates/kagari-runtime/src/vm/hashing.rs).
+In another use `RandomState::hash_one` on i32. Construct the state once
+outside timing with four reproducible seed words varying by process.
+Compare against both input shapes with DefaultHasher and the prior
+integer multiplier. Check 47,995 on each complete invocation.
+
+Run 12 paired processes alternating the default x64 target and
+`-C target-feature=+aes`, rotating and reversing 16 cases across five
+blocks. The initial 3 warmups and 11 samples produced variable table
+timings (default tagged flat baseline 54.3–72.5 µs across processes).
+Use 64 warmups and 41 timed invocations per block for steady state.
+Take medians over invocations, blocks and processes. Hash-only batches
+sum 32 passes over the 1,000 keys through non-inlined hash functions.
+The figures are amortized throughput including loop work. Table timings
+include fresh construction and drop. Compilation is outside timing.
+
+| Default x64 build | Hash only, ns/key | Compact Map, µs | Grouped Map, µs |
+| --- | ---: | ---: | ---: |
+| DefaultHasher, tagged | 9.65 | 53.80 | 58.95 |
+| aHash, tagged | 1.29 | 23.70 | 27.55 |
+| DefaultHasher, i32 | 4.32 | 35.70 | 40.10 |
+| aHash, i32 | 0.83 | 20.40 | 24.20 |
+| Integer multiplier | 0.41 | 17.50 | 21.30 |
+
+The tagged swap alone improved the compiled compact and grouped loops
+by paired factors of 2.27 and 2.14. Changes in bucket distribution are
+included. The Lua table took 69.80 µs in the default link. With AES,
+tagged aHash took 1.86 ns/key and 25.85 µs compact, raw i32 took
+1.13 ns/key and 22.35 µs compact. The linker map and `llvm-objdump -d`
+show multiply and rotate instructions in the default hash functions and
+`aesenc` and `aesdec` in the AES functions. Prefer testing the tagged
+swap first. Keep the selected hash and seed stable for live tables
+across reload, including comparisons with user protocols. Do not infer
+string performance or a Kagari speedup from these Rust integer loops.
+
+#### aHash in the managed Runtime
+
+**Recommendation.** Prefer aHash with the existing tagged inputs for
+a production trial. Measure the managed search path next. Changing the
+hasher alone saved 3.47–6.23% on complete scripts here, substantially
+less than the [compiled storage control](#eight-collection-prototypes-and-the-lua-target).
+No public API, hash contract or production dependency changed.
+
+**Method.** In an isolated copy of `a36acfd2d`, route both `single`
+and structural tuple hashing in [Runtime](../crates/kagari-runtime/src/vm/hashing.rs)
+through the same process choice. Compare DefaultHasher with aHash 0.8.15
+(default features) in one binary. Initialize one `RandomState::new()`
+per aHash process and build a fresh hasher from it for each operation.
+Keep the slice count, type tags, flattened tuple order, strings and
+scalar protocol calls. Leave the GC, guards, Std table, Option allocation,
+checked callbacks and interpreter intact. The experimental selector and
+one-time initialization are outside the proposed public interface.
+The MSVC linker map and `llvm-objdump -d` confirm multiply and rotate
+instructions on the aHash arm of `single` in the default x64 build.
+
+Build `kagari-lua-benchmark` with
+`cargo build --release --offline -p kagari-lua-benchmark --bin kagari-lua-benchmark --message-format=json`
+and link a typed opt-level 3 driver to the reported libraries. Use Rust
+and Cargo 1.100.0 MSVC, Windows 11 Pro 26300, i9-12900K, default features
+and build parallelism. Pin the single timing thread to CPU 2. Use the
+interpreter with automatic cancellation off. Export, decode, link and
+bind the source-free program before timing. Alternate process order
+across 12 pairs. Rotate 13 cases over five blocks and reverse the order
+on alternate pairs. After three warmups per case take medians over 11
+calls, blocks and processes. Compute paired percentage time reductions
+within blocks first. Use fresh tables for each full call and prefilled
+tables for lookup. Check every return outside timing.
+
+Use the [Map loop](../benchmarks/lua-comparison/workloads/maps.kgr)
+with 1,000 keys and also check final length. Keep `17 * i + 1` for i32.
+Prepare separate insertion and query arrays before timing for the
+other keys. Use `item-{i}` with decimal i, sixteen repetitions of
+`abcdefgh` followed by decimal i, and `(17 * i + 1, "item-{i}")`.
+Insert using the first array and update and read using the second.
+Expect 47,995 from the full loop and 46,995 for 1,000 prefilled hits.
+
+| Key | Full, default → aHash (µs) | Paired reduction | Prefilled reads (µs) | Paired reduction |
+| --- | ---: | ---: | ---: | ---: |
+| i32 | 843.15 → 787.65 | 6.23% | 188.05 → 172.80 | 7.98% |
+| String, 6–8 bytes | 1,502.40 → 1,453.00 | 3.47% | 380.65 → 370.30 | 3.05% |
+| String, 129–131 bytes | 1,590.05 → 1,496.05 | 5.49% | 403.50 → 382.80 | 5.25% |
+| (i32, String) | 2,187.65 → 2,081.70 | 4.66% | 571.30 → 545.90 | 3.79% |
+
+Each full case improved in all 12 process pairs. The arithmetic control
+moved 0.31%. A script comparing two hashes for each of the 1,000 pairs
+returned 1,000 in all cases. Those loops took 22.72–29.73% less time.
+They include loads, comparison and loop work. Key distribution and
+initial seed also affect table timings. No new Lua ratio follows from
+this experiment.
+
+**Correctness and limits.** Seven cancellation-enabled Std `hash_nc03`
+tests passed with aHash, covering source-free calls, collisions, guards,
+failure cleanup, growth quotas, cursors and reload. With the actor and
+the prefilled tables retained, publish a revision function changing
+11 to 12, then repeat the equal-key and value checks using existing
+handles. Both algorithms passed same-route updates. Mixed source and
+decoded updates initially rejected the unchanged tuple array initializer
+`KPAIR` with `InitializerChange`, also on unmodified Runtime. The source
+[lowering default](../crates/kagari-compiler/src/source/lower/instances.rs)
+is None while [artifact export](../crates/kagari/src/engine/source/exports.rs)
+uses the [Release pass default](../crates/kagari-mir/src/passes.rs).
+Both directions passed on stock and aHash when using the same Release
+settings. Keep this configuration sensitivity separate from key
+stability. No initializer check was relaxed.
+
+Before adoption, bind seed lifetime to all live tables and hash entry
+points across publication, and verify supported targets including
+Wasm, JIT and AOT. Do not switch hash policy for already populated
+tables. The experiment covers ordinary Windows interpreter execution
+and the focused tests above. It does not establish cross-platform or
+multi-actor performance.
+
+#### Collection storage and execution boundaries
+
+**Superseded Native-first proposal.** The [SC migration](implementation-roadmap.md#script-collections-and-concrete-native-bindings)
+replaces the ownership and implementation order below. Keep the operation
+comparisons and failure cases as controls, not as an active provider roadmap.
+Ordered hash and tree collections are outside the migration.
+
+**Former proposal.** Std declares the types, public contracts,
+protocol requirements and high-level algorithms. Runtime owns managed
+storage, tracing, quotas, loans, safe reentry and the selected low-level
+operations. Keep the dependency from Std to Runtime. Core, Sema and
+the type system need no catalogue of container names. The eight types
+are the target scope. The [ordered hash](standard-library-inventory.md#7-indexmap-and-indexset)
+and [tree](standard-library-inventory.md#8-btreemap-and-btreeset)
+surfaces remain drafts.
+
+| Public types | Storage owner and order | Operation to prove first |
+| --- | --- | --- |
+| Vec | Existing contiguous prefix | Checked index and replace, then append and optional read |
+| VecDeque | Existing ring with logical front | Push back and pop front across wrap and growth |
+| HashMap, HashSet | Shared hash index and dense rows | Probe, overwrite and append with stable collision order |
+| IndexMap, IndexSet | Same index with ordered rows | Replacement preserves position, ordinary removal shifts, reinsertion appends |
+| BTreeMap, BTreeSet | Shared ordered nodes and live cursor | Fallible Ord search, then split and bounded traversal |
+
+A Set omits the value lane. Do not duplicate lookup and mutation logic
+for Map and Set. Keep sequence position, key lookup and ordered traversal
+distinct. For example, `get_index(2)` and `get(2)` on an integer-keyed
+IndexMap select by position and key respectively. Do not infer List
+support from a ring's ability to load an offset.
+
+**Storage choices.** Keep the existing [ring](https://github.com/kagari-lang/kagari/blob/a36acfd2dbdfc59d83fe88c1bb88dc7208894f41/crates/kagari-runtime/src/heap/storage/native/lanes/ring.rs)
+and prefix tracing. For hash collections compare the current dense
+[chain implementation](https://github.com/kagari-lang/kagari/blob/a36acfd2dbdfc59d83fe88c1bb88dc7208894f41/crates/kagari-stdlib/src/collections/hash/index.rs)
+with a full-hash group index under identical managed accounting.
+Keep key and value references in traced storage. Index metadata contains
+only hashes and row positions. Reserve storage for both old and new
+allocations before growth and keep long rebuilds cancellable. Check
+these requirements against the allocation and resize hooks of the
+chosen library before adopting it. Preserve cursor revisions and repair
+all affected links on deletion, including moved rows. Retain just one
+implementation after the comparison. Share it with equality, traversal,
+[JSON insertion](../crates/kagari-stdlib/src/json/parse.rs) and
+[dense serialization](../crates/kagari-stdlib/src/json/write.rs).
+
+Rust's [BTreeMap](https://doc.rust-lang.org/std/collections/struct.BTreeMap.html)
+uses Rust Ord. Its fixed scalar control does not solve script comparison.
+For generic trees, store stable node and slot coordinates, root the
+candidate, drop the loan and invoke the current comparator. Reacquire
+through the guard and continue at the saved position. Stage fallible
+comparison and allocation before committing node changes. Use one
+descent and a revision-checked traversal path for ranges. Evaluate
+existing libraries against these constraints before owning tree code.
+Do not introduce a parallel scalar collection implementation solely
+because of the i32 benchmark.
+
+**One checked operation, multiple entrances.** A provider opts in
+through its existing binding. Validate the exact import, types, access,
+storage layout, result and protocol requirements at installation.
+Specialization depends on that installed operation. A compatible custom
+implementation or dynamic interface call must still invoke the selected
+provider. Keep the ordinary SDK for unrelated Native code.
+
+- First consume the live argument window directly, with common admission,
+  cleanup and publication. Remove repeated scoped preparation for proven
+  scalar operations. Use one checked lookup for index and optional get,
+  preserving distinct bounds and result behavior. Retire the
+  [borrowed callback API](https://github.com/kagari-lang/kagari/blob/a36acfd2dbdfc59d83fe88c1bb88dc7208894f41/crates/kagari-runtime/src/vm/native/generic/borrowed.rs)
+  only once all its uses, including the external ordered provider and
+  length projections, have replacements.
+- When justified, emit direct register operands for a checked operation
+  before [argument staging](../crates/kagari-compiler/src/bytecode/compact_emit/function/native.rs).
+  Select by operation and result shape, such as sequence read or key
+  probe. Bind physical storage once per admitted image. Do not scan
+  instruction sequences at runtime as the experiment did. Keep the
+  original import and [canonical evidence](../crates/kagari-bytecode/src/evidence/canonical.rs).
+  Check slot banks, initialization, result including fluent receiver,
+  liveness and fallback window size. Preserve evaluation order, debug
+  spans, retained witnesses, compatible replacement and source-free
+  rejection of malformed operands. No branch may replay effects.
+- Share operation semantics with JIT/AOT through the existing Runtime
+  boundary. Test generated loops carrying scalar operands in registers
+  across iterations with checked arithmetic and explicit safepoints.
+  Verify actual native entry and inspect generated code for spills,
+  repeated setup and helper transitions. Record compile cost separately.
+  Compare interpreted and compiled results independently with Lua.
+  Decline unsupported native bodies before entry.
+
+**Probe and commit.** For `m.get(k)` followed by `m.insert(k, v + 1)`
+perform two searches. Validate the live receiver, guard and operand.
+Hash once per search. Compare full hashes and use query-first equality
+in insertion order. A read miss needs no append plan. Use a short loan
+only for selected operations with the active exact scalar proof, still
+respecting admission, observation, depth and cancellation. For general
+callbacks root live inputs, permit nested reads, exclude same-table
+edits and release all storage borrows before reentry. Preserve
+[current key selection](spec/collection-access.md#stored-key-protocols-across-reload)
+even for an older table. Never cache a heap pointer or callback body
+across ordinary calls.
+
+Check edit access before hashing. On overwrite preserve the original
+key and cursor revision. On insertion use stored hashes for growth and
+commit once. Keep completed effects on later failure, sticky callback
+errors and exit cancellation precedence. Protect returned references
+before allocating Some or None. Any scalar result optimization must
+first account for allocation observability, quota errors and escape.
+Neither weaker Hash/Eq semantics nor an unchecked host API is required
+by this proposal.
+
+**Former implementation order (superseded).**
+
+1. Prove a checked Map search on existing storage and incoming windows.
+   Sample hit, miss, collision, overwrite and growth separately. Use
+   Vec indexing and ring access as controls. Compare the managed group
+   index separately so a representation change cannot mask a call cost.
+2. Compare direct operands against the same checked window operation.
+   Test a narrow compiled loop and profile residual interpreter costs
+   before expanding bytecode. Require repeatable intact-loop gains
+   beyond run variation. Track memory, compilation and existing backend
+   eligibility. A Lua parity claim requires equivalent complete scripts
+   with real managed storage and unchanged guarantees.
+3. Extend accepted mechanics to sets and ordered hash collections.
+   Validate comparison order, removal, cursor invalidation and JSON.
+   Develop ordered trees independently against Ord, mutation and range
+   contracts. Benchmark comparable operations and workloads including
+   random keys, strings, references, failures and user callbacks.
+   Lua table timing alone cannot validate ordered containers.
+
+At implementation checkpoints sample GC during callbacks, aliasing,
+failed allocation, cleanup, observation, depth, cancellation, reload,
+an alternate provider, source-free loading and actual native execution.
+Run focused Miri on changed loans and the repository implementation
+gates. The present work is experimental and documentation only.
+Production code, deployed formats and public APIs are unchanged.
+Full workspace tests and exhaustive backend matrices remain CI work.
+
+#### Script collections on existing arrays
+
+**P0/P1 experiment, 2026-12-13, not a storage cutover.** Can ordinary Kagari
+methods over `[i32]` replace the Std Native path without an inliner, new
+opcodes or a new allocator? [Reproduce](../benchmarks/lua-comparison/README.md)
+with the [script_collections example](../benchmarks/lua-comparison/examples/script_collections/main.rs)
+on `88e7a6dff` plus this example. Windows 11 build 26300, i9-12900K, Rust/Cargo
+1.100.0 x64 MSVC, workspace Release, locked default benchmark features including
+JIT, default parallelism, warm dependency cache. Final incremental build 2.90 s,
+executable SHA-256 prefix `83ce1cee1bee`. Pin the parent process to logical CPU 2
+(affinity mask 4), launch ten sequential fresh processes alternating normal and
+`--reverse` Kagari case and backend order. Lua and Rust controls run last.
+SDK initialization through VM link took 483–529 ms per process, additional JIT
+setup, verification and link 90–117 ms, native text 100,520 bytes for the combined
+image. Exclude setup and binding from execution. Each case/backend uses a fresh
+actor, one untimed frame probe, three warmups and eleven unobserved calls.
+All 77 rows in each process passed their checksums. Report medians of process
+medians in µs. Ratios below use within-process pairs, not ratios of columns.
+
+**P0 — [Vec](../benchmarks/lua-comparison/examples/script_collections/vectors.kgr).**
+Build 1,000 entries `i % 97`, update each to `3*x + 1` and sum (141,985).
+Reserved includes allocation and Std `reserve`; growth starts with empty Std or
+eight script slots doubled by a scalar copy loop. Optional changes only the last
+read loop to `get` and match. Expanded keeps the struct, logical bounds checks,
+capacity test and cold grow call. The plain array has no logical length or grow.
+
+| Complete loop | VM | JIT | Script frames in JIT probe |
+| --- | ---: | ---: | ---: |
+| Std reserved / grow / optional | 158.00 / 160.30 / 213.25 | 351.35 / 356.00 / 443.90 | 1 / 1 / 1 |
+| Array | 47.65 | 99.85 | 1 |
+| Script methods reserved / grow / optional | 225.50 / 259.65 / 253.20 | 1062.20 / 1173.90 / 1140.70 | 4001 / 4008 / 4001 |
+| Expanded reserved / grow | 136.80 / 170.85 | 469.30 / 593.55 | 1 / 8 |
+
+Lua 5.4.9 [array loop](../benchmarks/lua-comparison/workloads/arrays.lua):
+37.05 µs. Reserved script methods took 1.4201× Std in the VM. Expansion took
+0.6080× methods (10/10 faster) and 0.8684× Std (9/10; range 0.8531–1.0954).
+With growth even expanded took 1.0628× Std (10/10 slower). The JIT ran every
+script frame natively but expanded reserved still took 1.3417× Std JIT.
+Hand expansion changes code and register allocation, not just call count.
+
+**P1 — [Map](../benchmarks/lua-comparison/examples/script_collections/maps.kgr).**
+Insert 1,000 distinct `17*i+1` keys, read then separately overwrite with the
+incremented value, and read again (47,995). Std starts empty; reuse times
+`clear` on the prefilled table and retains capacity. Script uses 2,048 buckets
+or doubles from 16 at half occupancy. Only the distinct fill stream uses `i`
+as its row count. Linear probing reserves key zero. Chaining prepends dense
+rows. Both use the low key bits unless marked `hash()`. Stride 17 has **no**
+initial bucket collisions with the mask. Stride 8 forces up to four keys per
+initial bucket for these script tables, not for Std. Expanded linear probing
+also consumes results directly instead of transporting Option. It still searches
+twice per update. The `hash()` control uses Kagari's actual i32 hash, compares
+original keys and recomputes hashes on growth. This changes distribution and
+execution eligibility as well as computation; it is not a hash-only timing.
+
+| Complete loop | VM | JIT enabled | Interpreted / JIT frames |
+| --- | ---: | ---: | ---: |
+| Std fresh | 761.05 | 1684.15 | 4000 / 3001 |
+| Std reuse | 703.80 | 1630.15 | 4000 / 3001 |
+| Linear, masked | 381.70 | 1688.35 | 0 / 4002 |
+| Linear, masked, grow | 533.85 | 2283.60 | 0 / 5032 |
+| Chain, masked | 415.60 | 1699.95 | 0 / 4002 |
+| Expanded, masked | 231.35 | 901.60 | 0 / 2 |
+| Linear, `hash()` | 599.80 | 1062.50 | 4000 / 2 |
+| Linear, `hash()`, grow | 815.20 | 1564.40 | 5016 / 16 |
+
+Lua [table loop](../benchmarks/lua-comparison/workloads/maps.lua): 69.95 µs.
+Rust `HashMap` with `DefaultHasher` and raw i32 keys: 32.50 µs. The latter
+compiles the entire loop outside Kagari, unlike the historical experimental
+VM storage entrance above. It includes no VM, managed storage or script Hash.
+The hashed preallocated VM control took 0.8505× Std reuse (0.8399–0.8676), but
+hashed growth took 1.0704× fresh Std (1.0500–1.0911). Neither is an isolated
+resize comparison: Std stores hashes, and reuse includes clearing. The cheaper
+masked result cannot justify replacing Std. The script controls lack general
+keys, deletion, user protocols, ordered comparisons and cursor guarantees.
+
+| VM, µs | Full stride 8 | 1,000 hits | Hits stride 8 | 1,000 misses | 1,000 overwrites |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Std | 757.25 | 154.35 | 154.40 | 132.95 | 161.35 |
+| Linear | 629.10 | 97.30 | 149.90 | 131.80 | 91.90 |
+| Chain | 608.25 | 99.60 | 143.50 | 97.50 | 86.70 |
+| Expanded | 460.40 | 54.85 | 106.10 | 92.00 | 65.35 |
+
+Isolated loops prefill outside timing. Check initial sum 46,995; each adjacent
+miss contributes −1. Overwrite repeats `i+1` and checks final sum 500,500 outside
+timing. The masked hit advantage narrows sharply under clustering. Linear misses
+were noisy (131.0–199.7 µs); do not claim parity from their median.
+
+**Interpretation.** The measurements alone do not establish a speedup from
+replacing Native storage. The [ownership decision](architecture/runtime.md#library-owned-collections)
+prioritizes Script implementations and a smaller provider API independently of
+JIT or call elimination. Even the array-only JIT took 2.0694× VM; expanded Map took
+3.9216× VM. [Array and field projection](../crates/kagari-bytecode/src/native/jit.rs)
+still uses the [Runtime effect callback](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs).
+`HashValue` lacks native projection; the mixed counts above are consistent with
+fallback, not proof that compiled hashing is faster. Native eligibility and
+helper costs are separate, deferred questions. Keep the checked Native results
+as a pre-migration control. This experiment made no production changes.
+Local fixture checks, structure, formatting, workspace all-target
+Clippy and diff checks passed. No AOT, full workspace tests or platform matrix.
 
 ## 4. Local Quality Gate (Every Phase)
 

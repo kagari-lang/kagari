@@ -125,7 +125,16 @@ impl ReferenceFields {
                 module.package().as_str() == "kagari-core"
                     && matches!(
                         module.segment(0),
-                        Some("option" | "default" | "ops" | "iter" | "cmp" | "result" | "convert")
+                        Some(
+                            "array"
+                                | "option"
+                                | "default"
+                                | "ops"
+                                | "iter"
+                                | "cmp"
+                                | "result"
+                                | "convert"
+                        )
                     )
                     || module.package().as_str() == "kagari-alloc" && module.path_eq(&["string"])
             }),

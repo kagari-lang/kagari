@@ -959,8 +959,8 @@ shared program (about 723 B/actor, not the footprint of a running actor).
 The [Compact sharing/reload probes](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
 measure different ownership boundaries. None of these are Lua performance data;
 this campaign does not compare growing heaps, Std `Vec`/`Map`, Host capabilities,
-reload or Cranelift JIT/AOT with Lua. The archived collection fixtures still
-require the withdrawn providers.
+reload or Cranelift JIT/AOT with Lua. The collection fixtures were unavailable in that campaign.
+See the [subsequent collection work](implementation-roadmap.md#library-owned-native-collections).
 
 The same RE04 macOS report provides historical architecture context: versus the
 older `2faa82413` interpreter, warm calls and Fibonacci took 0.259× and 0.117×

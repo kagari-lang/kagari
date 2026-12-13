@@ -59,17 +59,25 @@ character strings cross only through checked conversions.
 
 ## Function registration
 
-Typed `NativeFn` and `NativeLoanFn` bindings describe exact carriers and link
-under their declared Native signature and selected application. The loan route
-exposes precisely the declared receiver access. `HostFn` bindings use the
-explicit `HostCallPolicy` and typed `HostCtx`. `HostCtx::read` and `write` validate
+The provider declaration must be [closed](standard-declarations.md#closed-provider-declarations),
+including its impl, receiver, arguments, result and obligations. This applies to
+Host methods too. A typed binding cannot specialize an open declaration. An exact
+`Option<Player>` is closed, but still requires an admitted carrier and the
+appropriate authority over `Player`.
+
+`HostPackage::bind_native` takes a scalar operation or `typed::<N>()` for a
+`NativeFn`. `bind_native_loan::<N>` instead requires a `NativeLoanFn` with the
+declared shared or mutable receiver access. No Script call or allocation may
+overlap that payload loan. `bind_host_native::<N>` binds a `HostFn` under the
+explicit `HostCallPolicy` with a typed `HostCtx`. `HostCtx::read` and `write` validate
 the actor, schema, generation and borrow conflicts before lending a Rust value.
 `HostCtx::reenter` calls an exact typed script target synchronously. Tokens and
 intermediate views remain in their callback scope. A reentrant trap unwinds the
 inner suffix and restores outer access before the callback continues.
 
-An inherent Native method, a Native trait override/default and an associated
-Native function resolve through checked declaration and application identities.
+Inherent methods, explicit Native trait implementations and associated functions
+resolve through checked declaration and application identities. A trait default
+has implicit `Self`; use a Script body, optionally calling a closed Native helper.
 Retained typed member bindings require verified call witnesses and do not infer
 arbitrary instantiations from runtime types. A surviving binding remains usable
 after compatible publication when its demand is covered. See
@@ -85,8 +93,14 @@ registration and link admission.
 
 ### Native payload accounting
 
-A Native payload allocated in the actor's heap declares its storage separately
-from external Host roots. Traceable payloads expose declared typed edges. Native
+`bind_native_storage::<T>` associates one authorized opaque declaration with
+its exact managed payload, separately from external Host roots. An edge-free
+`NativeData` payload cannot hide managed references. Script collections and
+[Alloc buffers](../architecture/runtime.md#arrays-buffers-and-guards) are not
+Rust payload registrations. An exact struct carrier can preserve identity but
+cannot expose private storage or imply a Rust collection conversion.
+
+Traceable payloads expose declared typed edges. Native
 callbacks use protected values and a bounded dynamic loan while accessing the
 payload. A displaced edge remains temporarily rooted through a collecting
 safepoint. Cleanup releases loans, scratch and roots when a call returns, traps,
@@ -105,6 +119,7 @@ can mutate a shared object through its own valid access.
 ## Kagari-side semantics
 
 Compile-time resolution chooses the checked field/method and receiver carrier.
+
 ### Interaction with traits
 
 Whole object-safe trait values preserve their exact applied associated types.

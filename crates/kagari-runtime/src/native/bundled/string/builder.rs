@@ -1,133 +1,97 @@
-//! Bundled providers for the UTF-8 StringBuilder backed by one U8 lane.
-
-use kagari_types::scalar::BuiltinType;
+//! Checked flat String sizes and UTF-8 scalar encoding for Script byte buffers.
 
 use crate::{
     native::{
-        binding::storage::GenericLane,
-        bundled::StorageBinding,
-        generic::{GenericAdapter, GenericParam, GenericResult},
-        managed::NativeTarget,
-        payload::NativeData,
+        binding::{NativeFault, NativeFn, typed},
+        bundled::{CompactBinding, ModuleOperation},
     },
-    vm::native::generic::GenericOutput,
+    vm::{Fault, native::NativeCtx},
 };
 
-#[derive(Clone, Copy, Debug)]
-struct BuilderData;
+impl CompactBinding {
+    pub(crate) fn string_capacity() -> Self {
+        typed::<Capacity>().into_binding()
+    }
 
-// SAFETY: the zero-sized marker owns no Rust allocations or traced edges.
-unsafe impl NativeData for BuilderData {}
+    pub(crate) fn string_repeat_len() -> Self {
+        typed::<RepeatLen>().into_binding()
+    }
 
-const TARGET: NativeTarget = NativeTarget::new("kagari-alloc", &["string"], "StringBuilder");
+    pub(crate) fn string_char_byte() -> Self {
+        typed::<CharByte>().into_binding()
+    }
+}
 
-const BUILDER: GenericParam = GenericParam::Managed {
-    target: TARGET,
-    arguments: &[],
+const MAX_BYTES: u64 = if usize::BITS > 32 {
+    u32::MAX as u64
+} else {
+    isize::MAX as u64
 };
 
-const U64: GenericParam = GenericParam::Builtin(BuiltinType::U64);
-const STR: GenericParam = GenericParam::Builtin(BuiltinType::String);
-const UNIT: GenericResult = GenericResult::Value(GenericParam::Builtin(BuiltinType::Unit));
-
-pub(crate) fn storage() -> StorageBinding {
-    StorageBinding::generic::<BuilderData>(TARGET, &[GenericLane::Scalar(BuiltinType::U8)])
+fn checked_len(len: u64) -> Result<u64, Fault> {
+    (len <= MAX_BYTES)
+        .then_some(len)
+        .ok_or(Fault::StringTooLong)
 }
 
-pub(crate) fn methods() -> [(&'static str, GenericAdapter); 8] {
-    [
-        ("new", new::<false>()),
-        ("with_capacity", new::<true>()),
-        ("push_str", push_str()),
-        ("push_char", push_char()),
-        ("len", len()),
-        ("is_empty", is_empty()),
-        ("clear", clear()),
-        ("to_string", snapshot()),
-    ]
+struct Capacity;
+
+impl NativeFn for Capacity {
+    type Args = (u64, u64);
+    type Output = u64;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (needed, current): Self::Args) -> Result<u64, NativeFault> {
+        Ok(checked_len(needed)?.max(current.saturating_mul(2).min(MAX_BYTES)))
+    }
 }
 
-fn new<const RESERVED: bool>() -> GenericAdapter {
-    GenericAdapter::plain(
-        if RESERVED { &[U64] } else { &[] },
-        GenericResult::Value(BUILDER),
-        |cx| {
-            let capacity = if RESERVED {
-                cx.scalar_arg::<u64>(0)?
-            } else {
-                0
-            };
-            let owner = cx.builder_with_capacity(BuilderData, capacity)?;
-            Ok(GenericOutput::Value(owner))
-        },
-    )
+struct RepeatLen;
+
+impl NativeFn for RepeatLen {
+    type Args = (u64, u64);
+    type Output = u64;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (len, count): Self::Args) -> Result<u64, NativeFault> {
+        Ok(checked_repeat_len(len, count)?)
+    }
 }
 
-fn push_str() -> GenericAdapter {
-    GenericAdapter::plain(&[BUILDER, STR], UNIT, |cx| {
-        let owner = cx.arg(0)?;
-        let source = cx.arg(1)?;
-        let output = cx.scalar(())?;
-        cx.builder_append_string::<BuilderData>(&owner, &source)?;
-        Ok(GenericOutput::Value(output))
-    })
+fn checked_repeat_len(len: u64, count: u64) -> Result<u64, Fault> {
+    checked_len(len.checked_mul(count).ok_or(Fault::StringTooLong)?)
 }
 
-fn push_char() -> GenericAdapter {
-    GenericAdapter::plain(
-        &[BUILDER, GenericParam::Builtin(BuiltinType::Char)],
-        UNIT,
-        |cx| {
-            let owner = cx.arg(0)?;
-            let ch = cx.scalar_arg::<char>(1)?;
-            let output = cx.scalar(())?;
-            cx.builder_append_char::<BuilderData>(&owner, ch)?;
-            Ok(GenericOutput::Value(output))
-        },
-    )
+struct CharByte;
+
+impl NativeFn for CharByte {
+    type Args = (char, u64);
+    type Output = u8;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (ch, index): Self::Args) -> Result<u8, NativeFault> {
+        let mut bytes = [0; char::MAX_LEN_UTF8];
+        let encoded = ch.encode_utf8(&mut bytes);
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| encoded.as_bytes().get(i))
+            .copied()
+            .ok_or(NativeFault::Failed("invalid UTF-8 scalar byte offset"))
+    }
 }
 
-fn len() -> GenericAdapter {
-    GenericAdapter::plain(&[BUILDER], GenericResult::Value(U64), |cx| {
-        let owner = cx.arg(0)?;
-        let owner = cx.bind_storage::<BuilderData>(&owner, 1)?;
-        let len = cx.len(&owner, 0)?;
-        Ok(GenericOutput::Value(cx.scalar(len as u64)?))
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::{Fault, checked_repeat_len};
 
-fn is_empty() -> GenericAdapter {
-    GenericAdapter::plain(
-        &[BUILDER],
-        GenericResult::Value(GenericParam::Builtin(BuiltinType::Bool)),
-        |cx| {
-            let owner = cx.arg(0)?;
-            let owner = cx.bind_storage::<BuilderData>(&owner, 1)?;
-            let empty = cx.len(&owner, 0)? == 0;
-            Ok(GenericOutput::Value(cx.scalar(empty)?))
-        },
-    )
-}
-
-fn clear() -> GenericAdapter {
-    GenericAdapter::plain(&[BUILDER], UNIT, |cx| {
-        let owner = cx.arg(0)?;
-        let owner = cx.bind_storage::<BuilderData>(&owner, 1)?;
-        let output = cx.scalar(())?;
-        let len = cx.len(&owner, 0)?;
-        cx.check_cancel()?;
-        if len != 0 {
-            cx.clear_rows(&owner)?;
-        }
-        Ok(GenericOutput::Value(output))
-    })
-}
-
-fn snapshot() -> GenericAdapter {
-    GenericAdapter::plain(&[BUILDER], GenericResult::Value(STR), |cx| {
-        let owner = cx.arg(0)?;
-        Ok(GenericOutput::Value(
-            cx.builder_snapshot::<BuilderData>(&owner)?,
-        ))
-    })
+    #[test]
+    fn repeat_checks_product_and_string_layout_before_building() {
+        assert_eq!(checked_repeat_len(0, u64::MAX).unwrap(), 0);
+        assert!(checked_repeat_len(1, (isize::MAX as u64).min(u64::from(u32::MAX))).is_ok());
+        assert!(matches!(
+            checked_repeat_len(2, u64::MAX),
+            Err(Fault::StringTooLong)
+        ));
+        assert!(matches!(
+            checked_repeat_len(2, u64::from(u32::MAX)),
+            Err(Fault::StringTooLong)
+        ));
+    }
 }

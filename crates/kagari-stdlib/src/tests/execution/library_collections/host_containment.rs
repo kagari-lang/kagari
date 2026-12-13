@@ -10,16 +10,31 @@ use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     executable::ExecutableModule,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+    native::is_foundation_provider,
 };
 use kagari_runtime::compact::{HostPackage, LinkError, NativeLinkFault, NativeStorageFault};
 use std::{iter, slice};
 
-const NAME: &str = "hash-host-containment.kgr";
+#[test]
+fn vec_rejects_tuple_wrapped_host_buffer_elements_at_link_time() {
+    assert_host_rejected(
+        "vec-host-containment.kgr",
+        include_str!("../../../../tests/fixtures/collections/vec-host-containment.kgr"),
+    );
+}
 
 #[test]
-fn hash_map_rejects_tuple_wrapped_host_lanes_at_link_time() {
+fn hash_map_rejects_tuple_wrapped_host_values_in_rows_at_link_time() {
+    // Link separately: a direct Buffer<tuple> rejection must not mask HashRow<K, V>.
+    assert_host_rejected(
+        "hash-host-containment.kgr",
+        include_str!("../../../../tests/fixtures/collections/hash-host-containment.kgr"),
+    );
+}
+
+fn assert_host_rejected(name: &str, text: &str) {
     let cancel = CancellationToken::default();
-    let declaration = DefinitionId::root(ModuleIdentity::single_file(NAME))
+    let declaration = DefinitionId::root(ModuleIdentity::single_file(name))
         .unwrap()
         .child(DefinitionKind::HostType, "Ticket", 0)
         .unwrap();
@@ -43,11 +58,7 @@ fn hash_map_rejects_tuple_wrapped_host_lanes_at_link_time() {
         }],
         host_fields: vec![],
     };
-    let (source, root) = authored_standard::capture(
-        NAME,
-        include_str!("../../../../tests/fixtures/collections/hash-host-containment.kgr"),
-        false,
-    );
+    let (source, root) = authored_standard::capture(name, text, false);
     let evidence = portable::evidence(&cancel)
         .unwrap()
         .iter()
@@ -62,14 +73,14 @@ fn hash_map_rejects_tuple_wrapped_host_lanes_at_link_time() {
     )
     .unwrap();
     let Err(error) = engine.link(product, &cancel) else {
-        panic!("a tuple-wrapped Host capability was admitted as a HashMap value");
+        panic!("{name}: a tuple-wrapped Host capability was admitted into collection storage");
     };
     assert!(
         matches!(&error, LinkError::NativeImport {
             declaration,
-            source: NativeLinkFault::Storage(NativeStorageFault::UnsupportedLaneType),
-        } if declaration.module() == &ModuleIdentity::new("kagari-std", ["collections"]).unwrap()
-            && declaration.name() == Some("new")),
+            source: NativeLinkFault::Storage(NativeStorageFault::UnsupportedBufferElement),
+        } if declaration.module() == &ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap()
+            && is_foundation_provider(declaration)),
         "{error:?}"
     );
 }

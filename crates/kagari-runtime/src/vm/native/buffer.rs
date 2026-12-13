@@ -1,0 +1,284 @@
+//! Sealed Alloc Buffer primitives. The caller supplies a verified live argument
+//! window and must publish the returned carrier before another safepoint.
+
+use kagari_exec::declarations::native::BufferMethod as BufferOperation;
+
+use crate::{
+    heap::{
+        GcError,
+        arrays::{ArrayKind, ArrayValue},
+    },
+    native::array::PreparedBuffer,
+    vm::{
+        Execution, Fault, Returned,
+        arrays::{array_fault, tail_index},
+        poll_heap,
+    },
+};
+
+impl Execution<'_> {
+    pub(super) fn buffer_operation(
+        &mut self,
+        prepared: PreparedBuffer,
+        [refs, scalars]: [usize; 2],
+    ) -> Result<Returned, Fault> {
+        let kind = prepared.kind;
+        // New has no receiver; Capacity has no scalar arguments. Only access
+        // the bank coordinates established by the selected signature.
+        let receiver = || self.scratch.refs[refs];
+        let index = |offset: usize| tail_index(self.scratch.scalars[scalars + offset]);
+        match prepared.operation {
+            BufferOperation::New => {
+                let count = u32::try_from(self.scratch.scalars[scalars])
+                    .map_err(|_| Fault::ArrayTooLong)?;
+                if kind == ArrayKind::Never && count != 0 {
+                    return Err(Fault::Trap);
+                }
+                let slot = self
+                    .heap
+                    .alloc_array(kind, count, |heap, bytes| {
+                        // SAFETY: the complete outgoing window is live until publication.
+                        unsafe { poll_heap(heap, &self.scratch.refs, bytes) }
+                    })
+                    .map_err(|error| match error {
+                        Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
+                        error => error,
+                    })?;
+                return Ok(Returned::Ref(slot));
+            }
+            BufferOperation::Capacity => {
+                // SAFETY: the linked receiver is a rooted Buffer in this actor.
+                let len = unsafe { self.heap.array_len(receiver()) }?;
+                return Ok(Returned::Scalar(len as u64));
+            }
+            BufferOperation::Read => {
+                let at = index(0)?;
+                // SAFETY: linking fixes the element bank. The receiver retains
+                // the edge until the caller publishes it without a safepoint.
+                return match kind {
+                    ArrayKind::Ref => unsafe { self.heap.array_ref(receiver(), at) }
+                        .map(Returned::Ref)
+                        .map_err(buffer_fault),
+                    _ => {
+                        let bits = unsafe { self.heap.array_scalar(receiver(), at) }
+                            .map_err(buffer_fault)?;
+                        Ok(if kind == ArrayKind::Unit {
+                            Returned::Unit
+                        } else {
+                            Returned::Scalar(bits)
+                        })
+                    }
+                };
+            }
+            op @ (BufferOperation::Write | BufferOperation::ShiftRight) => {
+                let start = index(0)?;
+                let (count, value_offset) = match op {
+                    BufferOperation::Write => (0, 1),
+                    _ => (index(1)?, 2),
+                };
+                let value = if kind == ArrayKind::Ref {
+                    let child = self.scratch.refs[refs + 1];
+                    // Transparent Host fields are forbidden, and opaque owners
+                    // may hide scoped capabilities. Inspect only the incoming graph.
+                    self.reject_host_storage(&[child])?;
+                    self.check_parkable(&[child], false)?;
+                    ArrayValue::Ref(child)
+                } else {
+                    ArrayValue::Scalar(self.scratch.scalars[scalars + value_offset])
+                };
+                // SAFETY: both operands remain rooted. The heap checks the
+                // whole span and the incoming encoding before moving any slot.
+                unsafe { self.heap.array_shift_right(receiver(), start, count, value) }
+            }
+            BufferOperation::Copy => {
+                let dest = self.scratch.refs[refs + 1];
+                // SAFETY: both rooted Buffers have the same verified T. Existing
+                // slots were admitted on ingress; copying may also transfer holes.
+                unsafe {
+                    self.heap
+                        .array_copy(receiver(), index(0)?, dest, index(1)?, index(2)?)
+                }
+            }
+            BufferOperation::Release => {
+                // SAFETY: only the linked writable Buffer can lose these edges.
+                unsafe { self.heap.array_release(receiver(), index(0)?, index(1)?) }
+            }
+            BufferOperation::Swap => {
+                // SAFETY: the same rooted Buffer owns both physical slots.
+                unsafe { self.heap.array_swap(receiver(), index(0)?, index(1)?) }
+            }
+            BufferOperation::ShiftLeft => {
+                // SAFETY: the live receiver owns the shift and retirement range.
+                unsafe { self.heap.array_shift_left(receiver(), index(0)?, index(1)?) }
+            }
+        }
+        .map_err(buffer_fault)?;
+        Ok(Returned::Unit)
+    }
+}
+
+fn buffer_fault(error: GcError) -> Fault {
+    match error {
+        // Under the sealed contract a vacant managed slot is not a stale
+        // actor handle. It is a Script error to read one as an element.
+        GcError::InvalidSlot => Fault::Trap,
+        error => array_fault(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_base::cancellation::CancellationToken;
+
+    use crate::{
+        code::{
+            StagedProgram,
+            tests::{empty_product, verify},
+        },
+        heap::GcSlot,
+        vm::{Limits, Vm},
+    };
+
+    use super::{
+        ArrayKind,
+        BufferOperation::{self, Copy, New, Read, Release, ShiftLeft, ShiftRight, Swap, Write},
+        Execution, Fault, PreparedBuffer, Returned,
+    };
+
+    fn with_buffer(kind: ArrayKind, capacity: u64, run: impl FnOnce(&mut Execution<'_>)) {
+        let cancel = CancellationToken::default();
+        let program = StagedProgram::link(verify(empty_product("buffer")), &cancel).unwrap();
+        let mut vm = Vm::dedicated(program.image, Limits::default());
+        vm.with_execution([0, 0], &cancel, |exec| {
+            exec.scratch.refs.push(GcSlot::NULL);
+            exec.scratch.scalars.push(u64::MAX);
+            let Returned::Ref(slot) = call(exec, kind, BufferOperation::New, &[capacity]).unwrap() else {
+                panic!("expected a managed Buffer");
+            };
+            exec.scratch.refs.push(slot);
+            assert!(matches!(call(exec, kind, BufferOperation::Capacity, &[]), Ok(Returned::Scalar(n)) if n == capacity));
+            run(exec);
+        });
+    }
+
+    fn call(
+        exec: &mut Execution<'_>,
+        kind: ArrayKind,
+        operation: BufferOperation,
+        args: &[u64],
+    ) -> Result<Returned, Fault> {
+        exec.scratch.scalars.truncate(1);
+        exec.scratch.scalars.extend_from_slice(args);
+        exec.buffer_operation(PreparedBuffer { operation, kind }, [1, 1])
+    }
+
+    #[test]
+    fn packed_shift_validates_the_entire_edit_before_mutation() {
+        with_buffer(ArrayKind::I8, 3, |exec| {
+            let mut op = |operation, args: &[u64]| call(exec, ArrayKind::I8, operation, args);
+            op(Write, &[0, 7]).unwrap();
+            op(Write, &[1, 9]).unwrap();
+            assert!(matches!(op(ShiftRight, &[0, 2, 255]), Err(Fault::Trap)));
+            assert!(matches!(
+                op(ShiftRight, &[1, 2, 4]),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+            assert!(matches!(
+                op(ShiftLeft, &[1, u32::MAX as u64]),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+            assert!(matches!(
+                op(Swap, &[0, 1 << 32]),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+            assert!(matches!(op(New, &[u64::MAX]), Err(Fault::ArrayTooLong)));
+            for (index, expected) in [7, 9, 0].into_iter().enumerate() {
+                assert!(
+                    matches!(op(Read, &[index as u64]), Ok(Returned::Scalar(bits)) if bits == expected)
+                );
+            }
+            let negative = -5_i64 as u64;
+            op(ShiftRight, &[0, 2, negative]).unwrap();
+            op(Swap, &[1, 2]).unwrap();
+            for (index, expected) in [negative, 9, 7].into_iter().enumerate() {
+                assert!(
+                    matches!(op(Read, &[index as u64]), Ok(Returned::Scalar(bits)) if bits == expected)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn managed_shift_and_swap_move_holes_and_retire_only_vacated_edges() {
+        with_buffer(ArrayKind::Ref, 4, |exec| {
+            let kind = ArrayKind::Ref;
+            let first = exec.heap.alloc_leaf(0, &[17]).unwrap();
+            let second = exec.heap.alloc_leaf(0, &[23]).unwrap();
+            exec.scratch.refs.push(first);
+            call(exec, kind, Write, &[0]).unwrap();
+            exec.scratch.refs[2] = second;
+            call(exec, kind, ShiftRight, &[0, 1]).unwrap();
+            exec.scratch.refs[2] = exec.scratch.refs[1];
+            call(exec, kind, Copy, &[1, 2, 1]).unwrap();
+            exec.scratch.refs.truncate(2);
+            call(exec, kind, Swap, &[2, 3]).unwrap();
+            call(exec, kind, Swap, &[3, 3]).unwrap();
+            assert!(matches!(call(exec, kind, Read, &[2]), Err(Fault::Trap)));
+            assert!(
+                matches!(call(exec, kind, Read, &[3]), Ok(Returned::Ref(edge)) if edge == first)
+            );
+            call(exec, kind, Release, &[3, 1]).unwrap();
+            call(exec, kind, ShiftLeft, &[0, 1]).unwrap();
+            // SAFETY: only the receiver remains rooted. Inspect both objects
+            // before the collector reclaims the displaced one.
+            unsafe {
+                exec.heap
+                    .collect_with_weak(&exec.scratch.refs, |marked| {
+                        assert!(marked.is_marked(first));
+                        assert!(!marked.is_marked(second));
+                    })
+                    .unwrap();
+            }
+            assert!(
+                matches!(call(exec, kind, Read, &[0]), Ok(Returned::Ref(edge)) if edge == first)
+            );
+            assert!(matches!(call(exec, kind, Read, &[1]), Err(Fault::Trap)));
+            call(exec, kind, ShiftLeft, &[0, 0]).unwrap();
+            // SAFETY: the now-empty buffer is still rooted and must retain no edges.
+            unsafe {
+                exec.heap
+                    .collect_with_weak(&exec.scratch.refs, |marked| {
+                        assert!(!marked.is_marked(first));
+                    })
+                    .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn unit_reads_check_bounds_without_returning_a_scalar_register() {
+        with_buffer(ArrayKind::Unit, u32::MAX as u64, |exec| {
+            let last = u32::MAX as u64 - 1;
+            call(
+                exec,
+                ArrayKind::Unit,
+                BufferOperation::ShiftRight,
+                &[last, 0, 0],
+            )
+            .unwrap();
+            assert!(matches!(
+                call(exec, ArrayKind::Unit, BufferOperation::Read, &[last]),
+                Ok(Returned::Unit)
+            ));
+            assert!(matches!(
+                call(
+                    exec,
+                    ArrayKind::Unit,
+                    BufferOperation::ShiftLeft,
+                    &[last, 1]
+                ),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+        });
+    }
+}

@@ -13,30 +13,24 @@ static var SOURCE: [Key] = [];
 
 static var LIVE: bool = false;
 
-static var TRACE: i32 = 0;
-
 static var WORK: i32 = 0;
-
-static var CALLS: i32 = 0;
 
 static var STOP_AT: i32 = 0;
 
 impl Hash for Key {
     fn hash(self) -> i64 {
-        CALLS += 1;
-        if CALLS == STOP_AT {
+        if self.id == STOP_AT {
+            STOP_AT = 0;
             print("cancel set from array");
         }
-        if LIVE {
-            TRACE = TRACE * 10 + self.id;
-            if CALLS == 1 {
-                SOURCE[0] = Key { id: 9, payload: 90 };
-                SOURCE[1] = Key { id: 3, payload: 31 };
-                // The current key is no longer in the source. Collect before it is inserted.
-                for n in 1..=32 {
-                    val scratch = [n; 256];
-                    WORK += scratch[n];
-                }
+        if LIVE && self.id == 2 {
+            LIVE = false;
+            SOURCE[1] = Key { id: 9, payload: 90 };
+            SOURCE[2] = Key { id: 4, payload: 41 };
+            // The current key is no longer in the source. Collect before it is inserted.
+            for n in 1..=32 {
+                val scratch = [n; 256];
+                WORK += scratch[n];
             }
         }
         7
@@ -74,7 +68,7 @@ pub fn routes() -> bool {
         units.len() == 2u64
 }
 
-pub fn live() ->(i32, i32, i32, i32, i32) {
+pub fn live() ->(bool, i32, i32) {
     SOURCE = [
         Key { id: 1, payload: 10 },
         Key { id: 2, payload: 20 },
@@ -82,16 +76,15 @@ pub fn live() ->(i32, i32, i32, i32, i32) {
         Key { id: 4, payload: 40 }
     ];
     LIVE = true;
-    TRACE = 0;
     WORK = 0;
-    CALLS = 0;
     val set = HashSet::from(SOURCE);
     LIVE = false;
-    var order = 0;
+    val payloads = [0; 10];
     for key in set {
-        order = order * 100 + key.payload;
+        payloads[key.id] = key.payload;
     }
-    (order, TRACE, WORK, SOURCE[0].id, CALLS)
+    val retained = set.len() == 3 && payloads[1] == 10 && payloads[2] == 20 && payloads[4] == 41;
+    (retained, WORK, SOURCE[1].id)
 }
 
 pub fn build_set(count: u64, distinct: bool) -> u64 {
@@ -109,7 +102,6 @@ pub fn build_vec(count: u64) -> u64 {
 }
 
 pub fn build_keys(stop_at: i32) -> u64 {
-    CALLS = 0;
     STOP_AT = stop_at;
     val source = [
         Key { id: 1, payload: 10 },
@@ -122,8 +114,4 @@ pub fn build_keys(stop_at: i32) -> u64 {
         Key { id: 2, payload: 21 },
     ];
     HashSet::from(source).len()
-}
-
-pub fn calls() -> i32 {
-    CALLS
 }

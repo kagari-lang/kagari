@@ -816,10 +816,11 @@ State replacement remains outside this contract.
 
 ## Contract coverage
 
-The [SDK async tests](../crates/kagari/tests/async_execution.rs) cover source,
-artifact and host-driven execution. [Session tests](../crates/kagari-stdlib/src/tests/execution/sessions.rs)
-and [native boundaries](../crates/kagari-stdlib/src/tests/execution/native_boundary.rs) own cleanup,
-reentry and runtime safety. Use deterministic host completion/dispatch fixtures;
+The [SDK async tests](../crates/kagari/tests/async_execution.rs) cover source-free
+Native completion, cancellation of shared waiters and actor reuse after failure.
+[Parked cursors](../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs)
+exercise retention across collection. [Runtime reentry tests](../crates/kagari-runtime/src/vm/tests/native/reentry.rs)
+cover rooted results and cleanup after traps and unwinds. Use deterministic host completion/dispatch fixtures;
 preserve cold-effect timing, single Future drive, shared Task results, cancellation,
 GC, exact admitted-body retention/current ordinary-call selection across reload
 and source-free rejection. CI owns the full feature/backend matrix.

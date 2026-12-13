@@ -9,63 +9,37 @@ One runtime executes exclusively and can move between host threads; it does not
 permit concurrent access to a script heap. The collector is nonmoving mark-sweep.
 Static typing, checked identities, GC roots, scoped access and exact computation
 ownership remain enforced; ordinary calls select current implementations.
-This reference describes ownership and API contracts;
-[architecture](architecture.md) owns their implementation boundaries.
-The [Runtime execution map](architecture/runtime.md) separately shows current
-physical containment, concrete data structures and full call/reload paths,
-including Mutex/RefCell boundaries and differences from the requested exclusive
-Runtime model. It is an implementation inventory, not a replacement API contract.
+This design records the ownership constraints behind the Compact actor API.
+The earlier SDK sketches are superseded. [Runtime architecture](architecture/runtime.md)
+owns the physical stores and [embedding](spec/embedding-api.md) owns the public
+API. The logical stores and proposed lease representation below describe design
+constraints, not Rust types a provider can access.
 
 ## Relationship to existing proposals
 
-This document owns the runtime stores, automatic script-object retention,
-thread-transfer contract, typed native adapters, managed object access, scoped
-payload editing and object/function/trait invocation described below.
+The [registration guide](native-registration.md) covers closed providers and
+[Host interop](spec/host-interop.md) distinguishes runtime-owned payloads from
+external state. A root keeps an actor-local object alive. A loan grants access
+only for its checked duration. Neither authorizes a different Rust layout or
+extends an external capability. Shared resources inside a payload still need
+their own Rust access guarantees.
 
-The [embedding guide](spec/embedding-api.md#typed-native-registration) owns ordinary
-Rust DTO derives and schema-backed Serde; [host interop](spec/host-interop.md) owns
-borrowed method adapters. Runtime-owned `Opaque<T>`
-uses the selected storage and roots described here. RR03 is moving checked read,
-fixed-data edit and managed fields to concrete GC providers; the complete Runtime
-consumer cutover is not yet runnable. Payload extraction is removed. Registered
-Host roots and paths retain separate host ownership and checked access contracts.
-Shared resources inside a payload need their own Rust access guarantees.
-
-The SDK exposes typed `Function` bindings, current ordinary-call selection and
-shared async scheduling. `Program`/`Module` are live installation handles;
-`ExecutableModule` owns an exact version. Created closures/Futures and admitted
-frames/queues retain exact bodies, but their ordinary inner calls use current code.
-The [embedding contract](spec/embedding-api.md#installed-programs-and-public-paths)
-owns installed Program/live Module navigation and relative typed binding;
-[architecture](architecture.md#live-installations-and-publication) owns the metadata
-cell, exact executable leases and installation-qualified layout/trait admission.
-Dropping live handles does not unload/reset the Runtime-owned installation; shutdown
-ends authority even if handles survive. R13's type-only/code-retention split remains
-separate. The outer-tuple argument rule applies here.
-
-The [async](async-execution-design.md) and
-[task-scope](host-task-scope-design.md) contracts own implemented suspension and
-scheduling on this ownership model. Exclusive runtime transfer does not introduce
+The [async](async-execution-design.md) and [task-scope](host-task-scope-design.md)
+contracts own suspension and scheduling. Moving an actor does not provide
 concurrent script execution or require a particular host executor.
 
 ## SDK facade and core API ownership
 
-The ordinary host facade is `kagari::runtime::Runtime`, created with
-`KagariEngine::runtime(ExecutionContext)`. Bind through `function`/`async_function`,
-`object_type`, `field`, `method` and their associated/interface forms. Use `call`,
-`get`, `set` and `call_method` for synchronous work. Async forms return either a
-borrowed driving `Call` or a nonborrowing, result-only `PendingCall`; Runtime polling
-drives submitted work and managed Task scopes. Context overrides are explicit
-`_with_context` methods with a final `&ExecutionContext` argument. The
-[embedding specification](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)
-owns exact names, bounds and scheduling/shutdown contracts.
+`Engine::link` produces a verified, linked `Program`. Use `into_shared()` when
+an installation needs [atomic publication](architecture/runtime/reload.md).
+`program.runtime(limits)` creates an independent actor. Bind typed functions
+and members on the program, then call them on an actor of that installation.
+Sibling actors can share a binding but cannot share heap roots or Host values.
 
-The `bind_*` and `cx` examples below describe advanced `kagari_runtime::Runtime`
-binding and `NativeContext` access, unless explicitly labelled SDK. These are the
-shared mechanisms beneath the facade, not additional SDK aliases. The SDK retains
-`runtime()`/`runtime_mut()` core access, `backend()` VM access and scoped `with_context`
-for integrations that need them. Native callbacks continue to use their supplied
-context; they cannot start an independent driver or hold borrows across suspension.
+Source checking through `SourceSession` does not install implementations.
+The SDK composes Runtime's providers, bindings and actors; it does not maintain
+a second VM or execution context. A `NativeCtx` or `HostCtx` is scoped to one
+callback and cannot be held over suspension.
 
 ## Central ownership and checked identities
 
@@ -90,11 +64,9 @@ Reused slots advance their generation; generation exhaustion retires a slot.
 Deleting entries must not renumber live identities. Runtime-local IDs are never
 serialized into portable executable artifacts.
 
-Replace frame/session ownership of the heap with access through ExecutionContext
-or NativeContext. Replace operation-to-group Weak back-references with group IDs
-and validated member indices. Program/environment references retain exact lexical
-type owners and dependency versions, including associated outputs from the already
-selected implementation. An ID lookup must not become runtime trait inference.
+A frame or callback uses the actor's heap, not a separate owner. Program and
+environment references retain the selected type and implementation evidence,
+including associated outputs. An ID lookup must not become runtime trait inference.
 
 Immutable, runtime-independent code and verified descriptors may use Arc when
 they are proven Send + Sync. Mutable caches and installed callbacks do not become
@@ -211,9 +183,9 @@ retention tests rather than relying only on script-object counts.
 ## Public retention and internal references
 
 The public API must never return a safe, long-lived unrooted script object.
-Object, collection, interface and function handles carry automatic retention.
-Clone retains the same identity, and dropping the last handle removes its root
-eligibility. Host code does not call root_value for ordinary results or fields.
+Managed results use actor-local roots. A named function binding retains its
+declaration, not the heap or a frozen body. A retained closure also keeps its
+captured values and exact body alive.
 
 The concrete target is a runtime-owned RootTable plus small Arc-backed root leases:
 
@@ -256,7 +228,7 @@ arbitrary references hidden inside a Rust closure.
 
 The ordinary Runtime is Send and not Sync. A host can move it and operate it on
 another thread; all heap operations and execution require exclusive runtime access.
-NativeContext borrows that exclusive execution context for one synchronous call
+`NativeCtx` borrows that exclusive execution context for one synchronous call
 and cannot escape or survive an await. Public object leases can cross threads,
 but accessing the object still requires its owning runtime.
 
@@ -283,404 +255,64 @@ execution or a promise of cooperative Tokio scheduling.
 
 ## Registration and conversion API
 
-Engine/module registration owns declarations and callback bindings. Invocation
-receives NativeContext for the current runtime, never an unvalidated global engine
-lookup. The existing declaration catalog is the sole semantic owner. Concrete
-functions and members declare their parameter/result types, generic bounds and
-associated outputs explicitly. One `bind` entrypoint checks the Rust adapter
-against that declaration and also accepts preauthored raw/primitive bindings.
+Authorize exact `ExecutableModule` records independently of the program that
+requests them. `HostPackage::install` or `install_with_providers` validates the
+bindings as a batch. A Native function, its enclosing impl, all nested types
+and obligations must be [closed at declaration](spec/standard-declarations.md#closed-provider-declarations).
+A provider cannot register a template or override one concrete application.
 
-Use the common KagariType, IntoKagari and FromKagari conversion traits.
-Conversions are fallible and receive a scoped context for type identity, allocation
-and temporary roots. NativeResult carries conversion/call failures; a business
-Result remains script data.
-One adapter handles parameters, results, fields and collection elements. Separate
-input/output capabilities allow return-only types.
-
-| Rust boundary form | Meaning |
+| Need | Checked boundary |
 | --- | --- |
-| Scalars and owned String | Checked values; String conversion may copy |
-| Vec<T>, supported tuples, Option<T> and Result<T, E> | Owned data conversion using installed ordinary declarations |
-| Object<S>, ScriptVec<T>, ScriptMap<K, V>, ScriptSet<T> | Retained reference to an existing script object, preserving aliases |
-| Function<A, R> and Interface<S> | Retained callable/interface with a verified signature |
-| Opaque<T> | Checked handle to a registered runtime-owned Rust payload |
-| ScriptValue | Retained value with the exact declared type and access view of a generic parameter or result |
+| Scalar operation | `bind_native` with a supported Rust function |
+| Exact argument and result codecs | `bind_native` with `typed::<N>()` for a `NativeFn` |
+| Runtime-owned opaque payload | `bind_native_storage` and `bind_native_loan` with a `NativeLoanFn` |
+| External Rust state | Registered Host schema and fields, or `bind_host_native` with a `HostFn` |
+| Owned data conversion | Explicit DTO encoding and decoding under a compatible schema |
 
-S is a registered schema/declaration marker, not a claim that a KGR object has
-Rust T's memory layout. Dynamic Object handles can bind typed members without a
-generated marker. Owned collection conversion creates a snapshot; a ScriptVec
-operates on the original collection. Recursive owned conversion has depth/work
-bounds and rejects cycles it cannot represent. Handle conversion preserves them.
-Conversion of standard nominal types uses the installed declaration identities;
-absence of the required provider is an error, not implicit library installation.
+For example, [split_once](../crates/kagari/examples/typed_native.rs) reads two
+managed strings from call-local `NativeRef` arguments. The callback copies the
+selected text before encoding the optional pair. The borrowed text cannot live
+across a collecting allocation. The managed result must remain protected until
+publication. `NativeFault` signals execution failure; returning an ordinary Script
+`Err` does not signal a trap or capture a trace.
 
-`ScriptValue` lets a generic Rust callback forward scalars, objects, collections,
-interfaces and closures through one adapter. It does not introduce an `Any` type
-into Kagari. Conversion keeps the installed type and access view; a different
-destination type or a readonly-to-mutable upgrade fails. `value.decode::<T>(cx)`
-checks that retained declaration before producing owned Rust data or a more
-specific retained handle. It never exposes a raw object identity or borrowed
-payload reference.
-
-The outer tuple is always the argument list, including native callback arguments.
-Receiver is passed separately for methods. () is zero arguments; ((a, b),) is one
-tuple argument. Returns are one value. Support and test tuple arities 0 through 12
-in the first adapter implementation, with no runtime argument-count limit implied
-by that Rust convenience bound.
-
-In these adapter sketches, `NativeResult<R>` is the outer runtime-failure
-channel. A business `Result<T, E>` is ordinary data: `NativeResult<Result<T, E>>`
-preserves `Err` without converting it into a trap. Return mismatches known from
-the declared signature fail before execution; data-dependent conversion failures
-preserve already completed effects.
-
-In Compact, a Native callback can explicitly request a
-[script backtrace](architecture/runtime.md#constructor-diagnostics) with
-`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`. The Rust
-caller owns the snapshot independently of any returned value. Constructing or
-decoding `Err` neither requests a snapshot nor attaches one to the payload.
-
-Illustrative documented String registration:
-
-```rust
-string_methods.add_method(
-    MethodSpec::new("split")
-        .parameter_names(["separator"])
-        .returns(list_of_string.clone())
-        .documentation("Split this string around each occurrence of separator."),
-    |cx, text: String, (separator,): (String,)| -> NativeResult<Vec<String>> {
-        cx.collect(text.split(&separator).map(str::to_owned))
-    },
-)?;
-```
-
-list_of_string is the installed List<String> declaration handle. The existing
-script signature returns that interface, while the Rust callback produces Vec<String>.
-The adapter retains this distinction: validate the concrete result against the
-declared interface and use the already checked result adapter to wrap it. It must
-not silently change the standard method's return type or search for an implementation
-after the callback runs. The same mechanism serves user-defined interface results.
-
-The callback does not inspect slots, construct Value::Str, find a result type
-parameter or allocate a physical sequence. The adapter performs that work after
-any scoped argument borrow ends. cx.collect polls cancellation and handles Vec
-capacity-growth errors; it does not promise recovery from every Rust allocator
-failure or preemption inside an arbitrary iterator's next method. Handwritten
-long-running native loops still need cooperative polling.
-
-The baseline uses owned strings. A scoped read adapter can avoid copies while
-preventing collection/reentry during a storage borrow; adding an unrestricted
-&str tied to mutable argument slots is not acceptable. Zero-copy optimization
-requires evidence and the same callable semantics.
-
-Module, type, trait, method, parameter and return documentation continue through
-the existing declaration model into full generated KGR. Parameter names are
-explicit because Rust closure reflection does not supply them. Source-enabled
-analysis parses that KGR normally; materialized content-addressed files support
-LSP navigation. Source-free installation consumes checked declarations directly.
-This introduces neither declaration binaries nor a second language type catalog.
+A closed `Vec<String>` still denotes a shared Script object. It does not grant
+Rust access to the backing storage or convert to an owned Rust vector. Use
+Script methods for generic collection operations. [Buffer and Guard](architecture/runtime.md#arrays-buffers-and-guards)
+are language-owned contracts, not generic Native registration facilities.
 
 ## Object access and mutation
 
-Construction also belongs to the public API. A checked object builder takes an
-applied type and typed field handles, converts/root-protects each initializer,
-and publishes only after required fields and access rules validate. Failed builders
-release their temporaries and expose no partially initialized object. Enum creation
-takes an applied variant handle and its payload tuple, preserving ordinary nominal
-identity and empty/unit variant rules. Collection factories take the declared
-element/key/value types; native factories take a registered Rust payload and its
-validated storage descriptor. Constructors never require raw object IDs or Value
-assembly. Existing constructor visibility and initialization rules remain enforced.
+**Script objects.** In [host_objects](../crates/kagari/examples/host_objects.rs),
+`program.bind_struct_field::<i32>` prepares the public `hp` field against the
+exact `Player` type. `actor.call_struct` supplies a rooted receiver. Writing 90
+through one alias changes what the other alias sees. Calling the bound `damage`
+method with 10 returns 80. A field handle is not an offset: reflection still
+checks the receiver, actor, declared access and type. A failed conversion cannot
+publish an unchecked value or reverse earlier writes.
 
-Enum preparation uses `bind_enum_type` (or `bind_enum_type_declaration` with a
-registration's `TypeRef::id`) followed by `bind_enum_variant::<PayloadTuple>`:
+**Runtime-owned Rust data.** In [scoped_host](../crates/kagari/examples/scoped_host.rs),
+`actor.root_native` creates a `NativeRoot<Player>` for an edge-free payload.
+`heal` borrows a `MutableReceiver<Player>` and `inspect` a `SharedReceiver<Player>`.
+`actor.read_native` observes the Script call's change from 60 to 70;
+`actor.edit_native` adds one, and `inspect` observes 71 on the same root.
+The [exact loan](architecture/runtime.md#exact-native-payload-loans) checks the
+storage tag, Rust type and access. It cannot overlap collection or reentry, and
+it never grants arbitrary access to traced fields. A conflicting loan fails
+rather than exposing an aliased mutable reference.
 
-```rust
-let packet = runtime.bind_enum_type(
-    &loaded, "Packet", &[item_type.type_argument().clone()],
-)?;
-let data = runtime.bind_enum_variant::<(Object, String)>(&packet, "Data")?;
-let value = data.create(cx, (item.clone(), "payload".to_owned()))?;
-```
-
-The result is a retained `ScriptValue` with the exact applied enum type. It can be
-passed to a typed script call or decoded to a matching Rust mapping, including
-ordinary Option/Result mappings. It does not erase the enum's nominal identity.
-An empty variant takes `()`; a variant containing one unit value takes `((),)`.
-Binding checks the complete Rust payload tuple before any converter runs. Creation
-roots every converted field, then validates and publishes one ordinary enum using
-the shared allocator. Conversion failure releases temporaries and publishes no
-partially initialized enum.
-
-For a registered `VariantRef`, `packet.variant_declaration(runtime, variant.id())`
-produces an `EnumMember` for `bind_enum_variant_declaration`; the full identity must
-belong to that applied enum. Public access, arity, payload scopes, runtime ownership
-and program retention are checked. Reusing or cloning `EnumVariant` reuses its
-prepared payload descriptor; creation performs no variant-name lookup. Registered
-unconstrained enum templates may be applied without script constructor roots.
-Declared bounds require a compatible concrete layout in the installed product;
-an open representation template alone does not establish a new bounded application.
-Concrete layouts admit supplied scopes only when their complete layouts agree.
-
-For maps and sets, `NativeContext::create_map::<K, V>()` and `create_set::<T>()`
-use the installed public zero-argument `new` application. Dynamic object mappings
-use `create_map_with_types(&key, &value)` or `create_set_with_type(&element)` with
-explicit scoped `TypeArgument` values. Repeated construction can prepare once:
-
-```rust
-let factory = runtime.bind_map_constructor::<Object, i32>(
-    &loaded, key_type.type_argument(), &i32_type,
-)?;
-let map = factory.call(cx, ())?;
-map.insert(cx, key.clone(), 42)?;
-```
-
-`bind_set_constructor` follows the same model. These return ordinary cached
-`Function` handles, with their usual owner, generation and execution checks.
-The installed program must contain a concrete constructor entry or a closed shared
-call for that application. Merely having a generic declaration does not supply its
-Hash/Eq evidence. Missing evidence, ambiguous constructors, incompatible supplying
-scopes and incorrect Rust mappings fail before allocation. Construction executes
-the registered `new`, preserving its selected operations, storage validation and
-failure behavior; the host adapter does not assemble raw hash storage. Each
-successful call returns a fresh, automatically retained collection. Stored key
-operations remain executable metadata edges, so releasing the host handles can
-reclaim an otherwise unreachable old program and collection graph.
-
-Member lookup produces a checked field or method handle from a registration or
-loaded program. Names are accepted at the explicit lookup boundary, not searched
-on every access. A handle records declaration identity, applied type, access,
-owning program generation and any required generic scope. It does not become valid
-for a foreign runtime or a same-shaped unrelated type.
-
-```rust
-// Once after loading/binding this applied type and program version.
-let bindings = PlayerBindings {
-    hp: runtime.bind_field::<i32>(&player_type, "hp")?,
-    on_damage: runtime.bind_method::<(i32,), ()>(&player_type, "on_damage")?,
-};
-
-// Repeated calls reuse this application-owned binding bundle.
-let previous = player.get(cx, &bindings.hp)?;
-let remaining = previous.saturating_sub(damage);
-player.set(cx, &bindings.hp, remaining)?;
-player.call(cx, &bindings.on_damage, (damage,))?;
-```
-
-For direct declaration binding, `player_type.method("on_damage")` returns an
-`InherentMember`; `runtime.bind_method_declaration::<(i32,), ()>(&member)` prepares
-the same checked call without repeating the member-name lookup. The method tuple
-excludes `self`. Static members use `bind_associated_function` or its declaration
-form and return a `Function<A, R>`; a public `Player::create(hp)` can therefore
-be bound as `(i32,) -> Object` and called through the ordinary VM/SDK call API.
-Both forms consume public inherent-member metadata from the installed product,
-including the declaring impl and receiver scope. A function body's presence alone
-does not grant host member access.
-
-Script `ObjectType` and registered `NativeType<T>` implement the same `InherentType`
-binding boundary. `Opaque<T>::call` uses the same checked method descriptor,
-receiver conversion, execution stack and cache as `Object::call`. Calling while a
-payload borrow is active fails before execution. `method_declaration` accepts a
-full declaration identity, including the `FunctionRef::id()` returned by native
-registration, without a name lookup. Same Rust payload types do not make different
-nominal applications or program generations interchangeable.
-
-Native inherent registration uses `InherentMethodsBuilder::bind` for
-`Fn(&mut NativeContext, receiver, arguments)` callbacks and `bind` for static
-members or complete argument tuples. `method(&reference, configure)` supplies the
-ordinary `FunctionBuilder` for method-local parameters, bounds, concrete interface
-results and selected callable requirements. Impl parameters precede method-local
-parameters in the executable signature; moving a declaration into a later impl
-group substitutes all receiver-dependent facts together. Callback code uses retained
-handles and selected calls without decoding raw slots or managing roots manually.
-
-`bind_method_application` and `bind_associated_function_application` (and their
-`_declaration` forms) take method-local `TypeArgument` values. Impl parameters are
-inferred from the retained receiver, including nested receiver patterns. Each
-inferred argument preserves its supplying layout scope; repeated parameters must
-agree in that scope as well as nominal identity. Preparation requires an existing
-concrete entry or closed shared-call witness for the combined impl/method
-arguments. Bounds and selected operations come from that validated evidence.
-Missing applications and incorrect Rust mappings fail before execution. Public
-script inherent templates can be emitted by source analysis, while ordinary public
-generic script free functions remain unsupported. A compiled concrete struct
-layout cannot be rebound to incompatible type-argument layouts from another
-program with the same nominal IDs.
-
-This callback explicitly chooses saturating damage arithmetic; ordinary Kagari
-numeric operators retain their specified checked behavior. Object-valued reads
-return automatically retained handles. Writes check
-declared writeability, the receiver's access view, nominal type, incoming object
-ownership and active leases before committing. Readonly views remain shallow.
-Value conversion and any fallible preparation happen before the individual field
-commit. A later callback failure does not roll back an earlier successful write.
-Compound source operations retain their specified once-only evaluation and commit
-rules; this API does not add general transactions.
-
-Collection handles expose get/set/push/insert/remove and bounded iteration through
-their existing checked storage operations. Scalar items can return owned copies;
-object items return protected handles. Iteration and key lookup preserve existing
-structural-mutation restrictions, callback ordering and hash/equality contracts.
-Mutable-buffer leases are advanced operations with scoped access, not raw pointers.
-
-The public ScriptVec `retain` and `dedup_by` adapters use that same exclusive buffer
-lease with typed callbacks. They protect compared values during GC, reject alias
-access while storage is detached, and restore completed edits on errors and unwind.
-The standard Vec callbacks use these adapters. String methods use typed String
-receivers and owned returns; split collects Vec<String> through NativeContext.
-
-SDK host access uses `runtime.with_context(&loaded, &execution, |cx| ...)` so object
-operations and nested calls inherit the chosen execution policy. The runtime-only
-NativeContext constructor remains useful for access without a script backend.
-Host-retained callbacks use `Function`. Advanced providers allocate StoredCallable
-inside NativeInit and keep its returned scoped Gc in an ordinary traced edge.
-NativeCall::callable_payload publishes the stored callback into its call source
-before invoking it, with no payload loan across reentry. The managed provider is
-not a clonable unrooted descriptor or an independently owning Host handle.
-Concrete providers admit generic script values through NativeInit::value, store
-fields with unsafe StoredValue::initialize and scan every initialized field.
-NativeCall::value_payload publishes a selected managed field into its Native
-suffix; scalars stay inline. Field and callback projection share exact source and
-physical provider admission, with no source/payload loan across execution.
-Providers still own the unsafe GcObject contract; generic public access does not
-expose source-bank operations or unchecked managed tags.
-
-Managed Rust payload editing uses Opaque<T> and a short borrow. In this
-example PlayerState is registered as containing no script references:
-
-```rust
-native_data! {
-    pub struct PlayerState {
-        pub hp: i32,
-        pub position: [f32; 3],
-    }
-}
-
-let mut declaration = module.define_type("Player");
-declaration.native_storage(NativeStorage::data::<PlayerState>())?;
-let player_declaration = declaration.finish()?;
-// Prepare once for the installed program. Clones reuse this descriptor.
-let player_type = runtime.bind_native_type::<PlayerState>(&loaded, &player_declaration, &[])?;
-let player = player_type.create(cx, PlayerState { hp: 100, position: [0.0; 3] })?;
-player.edit(cx, |state: &mut PlayerState| {
-    state.hp = state.hp.saturating_sub(damage);
-    Ok(())
-})?;
-player.call(cx, &bindings.on_damage, (damage,))?;
-```
-
-Direct edit with &mut T requires a registered storage capability establishing that
-T contains no script references; an arbitrary user assertion is not a safe proof.
-Safe registration uses supported field descriptions, while a manually supplied
-storage contract belongs to the trusted low-level boundary. edit checks the
-registered Rust type and this capability and obtains an exclusive payload lease.
-Its closure cannot return a borrowed reference or keep a runtime context for reentry.
-The lease ends before the following call. A simple add_method_mut registration can
-automatically apply this pattern; it receives a restricted non-reentrant context.
-Complex methods receive the object handle and explicitly alternate edits and calls.
-Nested conflicting access produces a structured borrow error, not a RefCell panic.
-
-The implemented `native_data!` form defines the complete Rust struct and checks
-every field against `NativeData`. Supported scalars, fixed arrays and tuples compose
-recursively. Its blanket payload implementation supplies empty tracing and fixed
-heap accounting. `NativeStorage::data` explicitly enables direct editing;
-`NativeStorage::payload` alone does not. Direct edits do not permit variable-size
-owned containers or script handles. This keeps allocation accounting invariant,
-including when an edit fails or unwinds after completing writes. Manual unsafe
-`NativeData` implementations are part of the trusted storage boundary and must
-uphold the documented recursive field contract; ordinary users need no unsafe code.
-
-`Opaque<T>::read` lends a shared payload reference only for its closure.
-`NativeType<T>::create` validates the registered Rust representation and traced
-edges before allocation, roots the result before a safepoint and retains its exact
-applied scope. `bind_native_type_declaration` accepts the portable registration
-identity directly. Typed constructor callbacks can use `cx.create_opaque(payload)`
-to inherit their checked result application, including generic arguments, without
-capturing a handle from a particular runtime installation. Contextual conversion
-checks both the Rust payload mapping and the Kagari nominal scope; registering the
-same Rust representation under two type names does not make them interchangeable.
-Handwritten `NativePayload` remains an advanced tracing interface and receives no
-unrestricted mutable access through these handles.
-
-These loans apply to a payload exclusively owned by runtime storage. Arbitrary
-KGR fields do not become Rust &mut T. Externally shared host state continues to use
-its declared host interface, typed paths or host-managed synchronization. Ordinary
-object setters cannot bypass host-path preparation/commit or borrow validation.
-Payloads with script references instead expose a restricted edit view with
-registered setters/edge wrappers. It provides no unrestricted &mut T or mutable
-access to traced slots. Writing a script handle validates ownership/type and
-produces a traceable internal edge through the common mutation boundary rather
-than embedding a host root lease. Replacing an entire payload must use that same
-checked path. Scanning after an unrestricted edit is not a substitute for this
-contract: an eventual barrier may need an old edge before it is overwritten.
-
-The checked representation is `Managed<T>`, where T is fixed `NativeData` and
-script-valued fields are private storage. Author the field schema before installing
-the native type. A registration token identifies its schema and slot; binding the
-token checks the Rust mapping against the installed field type and pins its scope:
-
-```rust
-let mut storage = ManagedStorage::<PlayerState>::new();
-let name = storage.field::<String>("name", String::kagari_type(&catalog)?)?;
-let on_damage = storage.field::<Function<(i32,), ()>>(
-    "on_damage", Type::function([Type::i32()], Type::unit()),
-)?;
-let mut declaration = module.define_type("Player");
-declaration.native_storage(storage.finish())?;
-let player_declaration = declaration.finish()?;
-
-// After installation, retain these bindings for repeated access.
-let player_type = runtime.bind_native_type::<Managed<PlayerState>>(
-    &loaded, &player_declaration, &[],
-)?;
-let name = player_type.bind_field(&runtime, &name)?;
-let on_damage = player_type.bind_field(&runtime, &on_damage)?;
-let mut builder = player_type.build(PlayerState { hp: 100, position: [0.0; 3] })?;
-builder.set(cx, &name, "Player".to_owned())?;
-builder.set(cx, &on_damage, callback)?;
-let player = builder.finish(cx)?;
-
-player.edit_data(cx, |state| { state.hp = state.hp.saturating_sub(1); Ok(()) })?;
-player.set(cx, &name, "Renamed".to_owned())?;
-let callback = player.get(cx, &on_damage)?;
-callback.call(cx, (1,))?;
-```
-
-These are private Rust payload fields, not dynamically added Kagari members.
-They may use the registered native type's generic parameters. Applied field types
-retain the supplying argument scopes even when the caller uses another program
-version. Field bindings can be cloned and reused; shared schema records have an
-identity fast path, while independently prepared applications require compatibility
-validation. No binding cache or performance claim depends on names alone.
-
-`ManagedBuilder` roots each converted initializer. Missing fields or conversion
-failures cannot publish a partial object; an unsuccessful initializer replacement
-preserves the previous initializer. `builder.replace(cx, &player)` replaces the
-complete data/field set only after all values pass checks. Ordinary setters perform
-conversion and rooting before the individual commit. Both write paths see old and
-new edges before overwriting; they store Values traced through the existing payload
-descriptor, never public Object/Function root leases. Reading a function field
-returns a retained `Function`, and its invocation occurs after the storage
-borrow ends. A payload/closure cycle is therefore retained by an external handle
-and reclaimed when no external roots remain.
-
-`edit_data` exposes only T. The complete Managed payload and its traced slots cannot
-be lent mutably, and the short data borrow cannot escape. Fixed data and field count
-keep heap accounting stable during edits and whole-payload replacement. Dynamic
-strings, collections, ordinary objects, interfaces and callbacks use checked field
-conversion instead of unrestricted Rust mutation. Typed native constructors can
-obtain this builder's applied type from `cx.result_native_type::<Managed<T>>()`.
-As with other source-free bindings, field types must have their required checked
-layouts in the installed product; binding does not compile missing declarations.
+**External Host state.** A registered durable root and a `scope_host` loan both
+validate the installed schema and access. Only the latter borrows external state
+for a synchronous scope. A returned object, closure or parked computation cannot
+extend that scope. Ending it releases loans on success, trap, cancellation or
+unwind, not the effects already committed by the Rust operation. See the
+[external Host contract](spec/host-interop.md#external-host-access-and-scope).
 
 ## Binding preparation and reuse
 
-Core `bind_field`, `bind_method` and `bind_function` (SDK `field`, `method` and
-`function`) are preparation operations. Perform them
-when installing a program, initializing a host service or first using an applied
-type, then retain their handles. Binding does not generate machine code. The example
-above uses an ordinary application-owned PlayerBindings struct to make this lifetime
-explicit. Neither object access nor a native callback implicitly repeats binding.
+Prepare `bind`, `bind_struct_field` and `bind_method` on the linked program.
+Retain their handles for repeated calls on compatible actors. Binding does not
+generate machine code. It does not replace invocation-time capability checks.
 
 Binding resolves the declaration once, checks visibility and the Rust-facing type
 mapping, and prepares a descriptor containing a field slot or checked callable
@@ -696,46 +328,18 @@ ordinary invocation selects the current implementation of that declaration.
 Argument conversion, temporary retention, frame setup, cancellation/depth checks
 and execution still have costs; trait implementation search is not among them.
 Scalar get/set needs no new owning object handle. Object-valued reads/results may
-need a host lease, and owned String/Vec conversion can allocate and copy. An ID
+need a host lease, and owned DTO conversion can allocate and copy. An ID
 lookup is not a claim that these operations cost the same as a direct Rust field
 access. Measure first binding separately from repeated scalar access, object
 access, ordinary calls and trait calls before making performance claims.
 
-Runtime may deduplicate binding records. A cache key includes the runtime/install
-identity, pinned program/provider generation, applied receiver type and lexical
-scope, member declaration, access view and Rust argument/result mapping. Selected
-generic operations also include their verified selection identity. Names or a Rust
-TypeId alone are insufficient. Repeated binding can reuse a record, but retaining
-the returned handle still avoids even the cache lookup on the normal hot path.
-
-Cache entries hold runtime-local descriptor IDs and do not introduce permanent
-roots or keep an otherwise unreachable old executable alive. A named `Function`
-retains an installation-scoped declaration/application route without an old code
-lease; exact closures and admitted computations retain their required body owners.
-After reload, ordinary calls through an existing binding select current code, but
-never repeat alias lookup or change the selected declaration. Existing lexical
-scope, schema, receiver and storage-generation checks still decide whether an
-object can use a member. Publication does not replace a Rust layout or revoke
-borrow checks. Weak cache records remain non-owning.
-
-Registration already produces declaration/member handles. Provide a binding path
-that consumes those handles directly, so native-authored members need no string
-lookup at all. Generated Rust binding bundles can use the same path:
-
-```rust
-// Optional generated view: preparation still checks the installed program.
-let player_api = PlayerApi::bind(&mut runtime, &loaded)?;
-let hp = player_api.hp(cx, &player)?;
-player_api.set_hp(cx, &player, hp.saturating_sub(damage))?;
-player_api.on_damage(cx, &player, (damage,))?;
-```
-
-A generator emits schemas, member references and thin wrappers, not unchecked
-physical offsets or permanent method-table ordinals. Loading still validates the
-actual program and resolves generation-specific slots. Generated calls and manual
-binding bundles share descriptors and execution paths. The public API supports cached binding
-and direct declaration-handle binding; an optional whole-program Rust code generator
-is a later tooling consumer, not another prerequisite or semantic implementation.
+If a host caches bindings, the key must distinguish installation, declaration,
+applied types, access and Rust carriers. A name or Rust `TypeId` alone cannot
+establish compatibility. An existing binding keeps its declaration if an export
+alias is retargeted. A fresh lookup follows the new alias. Both select current
+bodies on ordinary calls. Publication cannot replace a Rust layout or revoke
+borrow checks. Generated views, if introduced, must reuse the same validation
+rather than caching raw offsets or permanent table ordinals.
 
 ## Functions and trait methods
 
@@ -750,110 +354,19 @@ case, `EntryFailure` contains a typed `payload`, not a diagnostic preview or
 trace. A reference payload receives an independent root before the enclosing
 result can be dropped.
 
-For the canonical Runtime and an installed `Program`:
+The outer tuple passed to `program.bind::<Args, Return>` is the argument list.
+An ordinary public function with no arguments uses `()`; a method's tuple
+excludes the receiver. The host passes the checked receiver separately to
+`actor.call_method`. A public associated function uses `bind_associated_function`.
+The presence of a body does not grant access to a private declaration.
 
-```rust
-let make = runtime.bind_function::<(), Object>(&program.root(), "make_player")?;
-let player = runtime.call(&make, ())?;
-```
-
-Canonical `bind_function` returns `Function<A, R>` directly.
-Sync/async binding follows the supplied Module's current public namespace under the
-[relative path rules](spec/embedding-api.md#installed-programs-and-public-paths).
-For `pub use internal::calculate as damage`, binding `damage` in that namespace
-uses the verified target without exposing `internal`. Binding checks the complete
-Rust signature and retains a declaration/application route; invocation selects its
-current implementation. Source-free artifacts carry the same authority.
-
-Public generic declarations remain discoverable without executable applications,
-notably for source updates, but binding needs checked executable evidence. Concrete
-public script wrappers can provide ordinary typed entries. Explicit declaration APIs
-(`bind_function_declaration` and `bind_function_application_declaration`) separately
-bind public installed declarations, including native entries and checked generic
-applications. They require existing executable evidence, preserve visibility and do
-not ask HIR to specialize missing applications. There is no local-name generic binding
-shortcut. Unsupported paths, declarations and Rust signatures fail before script
-effects; binding never synthesizes implementations or picks similarly named methods.
-
-A `Function` for an installed native entry converts to a script function value
-through the ordinary closure heap representation. It stores the checked native
-import, scoped signature and applied environment; it does not require a generated
-script wrapper. Script invocation enters the existing native frame, sharing argument
-checks, synchronous reentry, result adaptation, cancellation and call-depth cleanup.
-Named callable values retain their checked live route and required environment
-metadata, without an obsolete executable lease or internal host RootSet. It can be returned, captured by another
-closure or stored in a managed field, and obsolete module-state cycles remain
-collectable. Both concrete imports and installed closed shared-native applications
-are supported. An open template without application evidence still cannot be bound
-or boxed. Diagnostic closure snapshots distinguish script and native targets;
-copying a snapshot does not authorize execution or republish collected metadata.
-
-Trait calls support two existing forms:
-
-| Form | Selection and target API |
-| --- | --- |
-| Interface<S> value | Parameter/binding validation establishes the applied interface; call uses its checked dispatch table, including supported inherited/default members |
-| Generic native parameter with a trait bound | Registration names the required member; the compiler/provider supplies the selected operation witness for the actual type |
-
-```rust
-let method = damageable.method::<(i32,), ()>("take_damage")?;
-target.call(cx, &method, (damage,))?;
-```
-
-damageable is an installed trait declaration handle, and target is already a
-checked Interface for its applied type. A generic SelectedMethod handle exposes the
-same call conversion surface without making the author select an integer witness
-slot. Associated outputs retain their supplying scope. Static trait functions use
-their actual argument list and a selected operation, without inventing a receiver.
-Trait implementation selection occurs during source checking or validated binding;
-execution does not perform open-ended trait search.
-
-For a native generic function, `FunctionBuilder::requires` returns an opaque
-`SelectedCall` token tied to the authoring declaration. Bind the callback with
-`ModuleBuilder::bind`; its tuple mappings are checked against the concrete
-invocation before converters or callback effects. Within that callback:
-
-```rust
-let read = cx.selected_method::<(ScriptValue,), ScriptValue>(&required_read)?;
-let result = read.call(cx, (receiver,))?;
-```
-
-The returned `SelectedMethod<A, R>` retains the checked selection, generic
-environment and lexical signature; ordinary invocation selects its current body. Retain or clone it for repeated calls, even
-after the native callback returns. Its tuple is the actual selected function
-signature: instance operations include the receiver first; static operations have
-only their declared arguments. Prepared primitive operations use the same typed
-conversion and execution policy. Source checking supplies all selection evidence.
-A token from another declaration is rejected even if its internal ordinal matches.
-Typed native trait defaults use `TraitBuilder::bind`, whose Rust
-callback receives `(cx, receiver, argument_tuple)` separately; its tokens keep the
-authored method identity when the body lowers to a private native function.
-
-The concrete interface binding API resolves an `InterfaceMember` and prepares
-`InterfaceMethod<A, R>`. A returned view can supply its applied type directly:
-
-```rust
-let member = target.member(runtime, "take_damage")?;
-let method = runtime.bind_interface_method::<(i32,), ()>(&member)?;
-target.call(cx, &method, (damage,))?;
-```
-
-For preparation before a value exists, use
-`runtime.interface_member(&loaded, &applied_interface, "take_damage")`, where
-`applied_interface` is a checked `TypeArgument`. The corresponding
-`interface_member_declaration` accepts a registered `MethodRef::id()` or another
-verified declaration identity. It resolves inherited members in the applied view
-and checks public access. Retain the resulting method for repeated calls on values
-of that view and program generation. Name lookup occurs during member preparation;
-calls use the existing checked dispatch ordinal and result adapters.
-
-Method-local type arguments use
-`runtime.bind_interface_method_application::<A, R>(&member, &type_arguments)`.
-The installed program must contain a checked closed call for that applied member
-and argument list. Binding retains its lexical type scopes and prepares the
-selected bound operations once; execution combines them with the receiver's
-dispatch selection. Missing executable evidence fails at preparation. This API
-does not request source specialization or infer an implementation at call time.
+For a dynamic interface, the [same example](../crates/kagari/examples/host_objects.rs)
+uses `bind_interface_func` and `call_interface_func` to obtain a boxed view.
+`program.bind_interface_method::<(), i32>(&view, "read")` checks the applied
+interface and prepares the method. `actor.call_interface_method` uses that view
+and the checked method table. A second async method returns the original Player;
+editing the returned object is visible through the original alias. Neither call
+asks Runtime to infer an impl or specialize a missing generic method.
 
 Applied interface signatures retain the compiler's associated-type normalization
 facts when substitution alone leaves a projection. Artifact validation proves each
@@ -869,34 +382,28 @@ release temporaries on every exit. Synchronous native-to-script-to-native reentr
 shares cancellation, call depth and installation authority. Object and method
 checks prevent applying an incompatible layout to an old object. Existing closures
 retain their exact bodies, while interface calls and ordinary inner calls select
-current implementations. Publication is forbidden during active synchronous
-callbacks/reentry, including cleanup; parked work may remain. Failed publication
-leaves existing handles and the source baseline usable.
+current implementations. A compatible publication does not redirect an active frame.
+Failed publication leaves existing handles and the source baseline usable.
 
-`AsyncFunction<A, R>` retains the same checked target and the lexical output scope
-of exactly one installed `Future<R>` layer. Admission converts and roots arguments
-without running the factory; completion conversion uses that original session and
-output scope. A Call exclusively borrows the canonical Runtime and drives the shared
-scheduler; a PendingCall retains only synchronized result/cancellation state, not a
-runtime borrow. Invocation and structured-child cleanup precede result publication.
-Dropping an unfinished Call before its first poll never runs its factory; dropping
-a PendingCall requests cancellation without driving. Completed host values survive
-runtime teardown, but retained Objects still need their live owning runtime for
-access. Admitted queues retain exact factories even before first poll; new admissions
-through named function/member handles select current implementations. Retained
-objects keep identity and state, not an immutable old ordinary-call dependency set.
+`bind_async` checks the output type. `actor.submit` retains the selected
+factory and its arguments before the first drive. The actor's ready queue is
+driven with `drive_ready`; a task outcome is not an independent driver.
+In `host_objects`, the host can drop its argument root and allocate temporary
+strings before publication because the pending task keeps the argument alive.
+Admitted tasks retain their bodies and environments. New submissions through
+named bindings select current implementations. See [async execution](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits).
 
 ## Crate responsibilities
 
 | Owner | Responsibility |
 | --- | --- |
 | kagari-runtime | Stores, identities, tracing, leases, object access, conversion context, native binding validation and call services |
-| kagari-runtime execution/executor | Drive checked executable calls using the same Runtime frames; preserve return/unwind ordering |
+| kagari-runtime VM | Drive checked executable calls using the same Runtime frames; preserve return/unwind ordering |
 | kagari | Ergonomic registration and typed call/binding entrypoints composed from runtime mechanisms |
 | kagari-types | Existing source-independent declarations, nominal schemas, bounds, member access and documentation |
 | contract, MIR and bytecode | Checked member/call evidence, scoped signatures and bounded executable validation |
 | compiler/HIR | Existing analysis, trait selection and production of required executable evidence |
-| kagari-stdlib | Ordinary registrations and implementations using the same host API |
+| kagari-stdlib | Closed Rust operations for the Script standard library |
 | ABI and backends | Physical execution, code ownership and supported safepoints; no Rust authoring policy |
 
 Do not create separate GC, registry or adapter crates without a concrete dependency

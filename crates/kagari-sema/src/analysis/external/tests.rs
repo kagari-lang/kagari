@@ -187,7 +187,7 @@ fn ordinary_native_syntax_is_checked_without_installed_bindings() {
             .iter()
             .filter(|function| function.implementation == CheckedImplementation::Native)
             .count(),
-        5
+        4
     );
     assert!(
         snapshot
@@ -415,11 +415,7 @@ fn former_reference_owner_admits_ordinary_natives_from_authored_source() {
         );
     };
     assert_ne!(outer.declaration, inner.declaration);
-    assert_eq!(
-        outer.arguments,
-        [Ty::builtin(BuiltinType::Bool), store.return_type.clone()]
-    );
-    assert_eq!(inner.arguments, [Ty::builtin(BuiltinType::I32)]);
+    assert!(outer.arguments.is_empty() && inner.arguments.is_empty());
 }
 
 #[test]

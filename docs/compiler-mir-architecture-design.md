@@ -22,6 +22,9 @@ faults, including traps in `From`; they are not metadata on the returned value.
 
 ## 1. Current-State Diagnosis: Why the Middle/Backend Costs ~126k Lines
 
+This diagnosis describes the pre-Compact pipeline. The former Native callable
+examples are historical: array equality and numeric reductions are now Script.
+
 Measured raw line counts across the middle-end and backend crates (including
 in-crate unit tests) on branch `design/hir-native-model`:
 
@@ -54,7 +57,7 @@ compile/execution paths:
 2. **1:1 MIR ↔ Bytecode mirroring, transitional `PortableMir` wire codec, and
    redundant candidate/pass verification:**
    [kagari-mir/src/instruction.rs](../crates/kagari-mir/src/instruction.rs) and
-   [kagari-bytecode/src/instruction.rs](../crates/kagari-bytecode/src/instruction.rs)
+   [kagari-bytecode/src/instruction.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-bytecode/src/instruction.rs)
    mirror nearly identical enum variants, two full wire codecs
    (`kagari-mir/src/codec/wire` is 1.7k lines serving `NativeInputExport::PortableMir`
    so source-free `.kbc` artifacts can re-decode MIR, re-lower to bytecode, and
@@ -72,12 +75,12 @@ compile/execution paths:
    `MirFunction` stores flat `locals` and `temps` where every local access emits
    `LoadLocal` / `StoreLocal`. Every optimization pass must reconstruct
    `definitions` / `uses` maps from scratch
-   ([transfers.rs](../crates/kagari-compiler/src/bytecode/placement/transfers.rs#L18-L32)
+   ([transfers.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-compiler/src/bytecode/placement/transfers.rs#L18-L32)
    runs `collect_roles` **four times** per function) and stays trapped inside
    single basic blocks. Because `MirValue` carries only coarse physical
    `ValueType` (`I32`/`I64`/`HeapObject`), functions attach a separate
    `SemanticSlots` `HashMap<usize, Ty>` and run a dedicated
-   [`project_scalar_facts`](../crates/kagari-compiler/src/bytecode/placement.rs#L27-L74)
+   [`project_scalar_facts`](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-compiler/src/bytecode/placement.rs#L27-L74)
    workaround to recover narrow widths (`i8`/`i16`/`u32`). Meanwhile,
    [constants.rs](../crates/kagari-mir/src/passes/constants.rs#L35-L40) wipes
    the entire basic block's constant map on every `Call`, even for immutable
@@ -86,9 +89,9 @@ compile/execution paths:
    bytecode placement:**
    [`MirLoweringOptions::default()`](../crates/kagari-compiler/src/source/lower/instances.rs#L94)
    sets `optimization: None`. Historical `BO01–BO19` passes in
-   [placement.rs](../crates/kagari-compiler/src/bytecode/placement.rs),
-   [selection.rs](../crates/kagari-compiler/src/bytecode/placement/selection.rs),
-   and [tail.rs](../crates/kagari-compiler/src/bytecode/tail.rs) are gated to
+   [placement.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-compiler/src/bytecode/placement.rs),
+   [selection.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-compiler/src/bytecode/placement/selection.rs),
+   and [tail.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-compiler/src/bytecode/tail.rs) are gated to
    `scalar(ty)` only: any function containing even a single reference local or
    temp disables self-tail-call optimization and retains uncoalesced
    `LoadLocal`/`Move` transfers. Slot counts grow linearly (`locals + temps`)
@@ -99,7 +102,7 @@ compile/execution paths:
    `PredicateBranch`) into legacy `.kbc` — overlapping directly with runtime
    `PreparedFunc`.
 5. **Fixed-point candidate rebuild loop obstructing parallel compilation:**
-   [program.rs](../crates/kagari-compiler/src/source/program.rs#L142-L160) runs
+   [program.rs](https://github.com/kagari-lang/kagari/blob/47ed22a89deee1805a8d93953e9605c6578612f9/crates/kagari-compiler/src/source/program.rs#L142-L160) runs
    `loop { scheduler.close(); candidate::build(); candidate::expand(); }` —
    building, optimizing, and verifying an entire `VerifiedMirProgram` only to
    discover missing retained update demands and rebuild from scratch. This

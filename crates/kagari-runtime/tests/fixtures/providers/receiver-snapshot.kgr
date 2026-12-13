@@ -6,8 +6,6 @@ pub trait Payload {
 
 pub trait Snapshot {
     fn copy(self) -> Payload;
-
-    native fn snapshot(self) -> Payload where Self: Snapshot;
 }
 
 impl<T: Payload> Snapshot for T {

@@ -150,7 +150,7 @@ impl Execution<'_> {
         }
         if caller.image != 0
             || self.image.body_index(slot) != Some(caller.body)
-            || !matches!(caller.destination(), ReturnTo::Caller(_))
+            || !caller.plain_caller_return()
         {
             return None;
         }
@@ -181,6 +181,9 @@ impl Execution<'_> {
         returned: Returned,
     ) -> Result<CallFrame, Fault> {
         let destination = frame.destination();
+        if !frame.plain_caller_return() {
+            self.release_guards_above(self.scratch.frames.len() - 1);
+        }
         if let ReturnTo::Static(slot) = destination {
             self.finish_static(slot, returned)?;
         }

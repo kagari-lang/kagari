@@ -33,8 +33,8 @@ fn json_artifact(cancel: &CancellationToken) -> Vec<u8> {
 
 fn json_program(bytes: &[u8], json: JsonLimits, cancel: &CancellationToken) -> Program {
     let artifact = verify_stripped_compact(bytes, cancel);
-    // An installed Host schema exercises retention checks during Native reentry
-    // even though neither the input nor the resulting JSON DOM contains Host values.
+    // Keep Host retention checks enabled even though the JSON bridge carries
+    // only text and scalars and the resulting DOM contains no Host values.
     let identity = ModuleIdentity::single_file("json-test-host.kgr");
     let declaration = DefinitionId::root(identity.clone())
         .unwrap()
@@ -117,17 +117,37 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
         let input = program.bind::<(bool,), bool>("input_quota").unwrap();
         assert!(actor.call(input, (input_limited,), &cancel).unwrap());
         let output = program
-            .bind::<(u64, bool, bool, u64), bool>("output_size_counts_expanded_values")
+            .bind::<(StringRoot, bool, bool, u64), bool>("output_size_counts_expanded_values")
             .unwrap();
-        assert!(actor.call(output, (3, false, false, 20), &cancel).unwrap());
+        let leaf = actor.root_string("xxx", &cancel).unwrap();
+        assert!(
+            actor
+                .call(output, (&leaf, false, false, 20), &cancel)
+                .unwrap()
+        );
         let escaped_len = if output_limited { 0 } else { 26 };
         assert!(
             actor
-                .call(output, (3, true, false, escaped_len), &cancel)
+                .call(output, (&leaf, true, false, escaped_len), &cancel)
                 .unwrap()
         );
         if output_limited {
-            assert!(actor.call(output, (3, false, true, 0), &cancel).unwrap());
+            assert!(
+                actor
+                    .call(output, (&leaf, false, true, 0), &cancel)
+                    .unwrap()
+            );
+            // The source fits, but staging even one extra copy would exhaust the heap.
+            let mut small = program.runtime(Limits {
+                max_heap_bytes: 48 * 1024,
+                ..Limits::default()
+            });
+            let large = small.root_string(&"x".repeat(32 * 1024), &cancel).unwrap();
+            assert!(
+                small
+                    .call(output, (&large, false, false, 0), &cancel)
+                    .unwrap()
+            );
         } else if !input_limited {
             let parse = program
                 .bind::<(StringRoot,), bool>("parse_request")
@@ -136,9 +156,10 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
                 .root_string(&(" ".repeat(1 << 20) + "null"), &cancel)
                 .unwrap();
             assert!(actor.call(parse, (&text,), &cancel).unwrap());
+            let large = actor.root_string(&"x".repeat(524_281), &cancel).unwrap();
             assert!(
                 actor
-                    .call(output, (524_281, true, false, (1 << 20) + 6), &cancel)
+                    .call(output, (&large, true, false, (1 << 20) + 6), &cancel)
                     .unwrap()
             );
         }

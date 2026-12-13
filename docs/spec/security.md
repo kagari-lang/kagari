@@ -55,9 +55,10 @@ stack exhaustion or allocation failure and resume that root. Cleanup releases
 frame roots, borrow leases and generation retention. A fresh root can execute
 after cleanup; explicit admission checks reject reused cancelled tokens.
 
-The default-off `cancellation` Cargo feature enables cooperative checks during
-VM execution. Long Native work can use `NativeCtx::check_cancel` or
-`GenericCtx::check_cancel` at chunk boundaries. Prepared Host field writes check
+The default-off `cancellation` Cargo feature lets hosts stop runaway Script
+execution cooperatively. Native loops that can run indefinitely outside VM
+checks must cooperate; finite primitives need no polling interval. Hosts must
+bound input and resource use independently of cancellation. Prepared Host field writes check
 between preparation and guarded commit when enabled; commit itself neither
 checks cancellation nor reenters. Explicit provider token checks and task
 lifecycle cancellation remain independent. Neither mode can forcibly preempt a

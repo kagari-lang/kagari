@@ -6,21 +6,25 @@ use crate::{
     api::{
         compact_fixture::{compile_fixture, stripped_product},
         program::Program,
-        value::{DtoRoot, NativeRoot, StringRoot},
+        value::{DtoRoot, StringRoot},
     },
     heap::GcError,
     native::{
-        bundled::CompactProviders,
-        managed::{ManagedType, NativeTarget},
+        binding::NativeNominalSchema,
+        bundled::{CompactProviders, string::tests::TextObject},
     },
     vm::{Fault, Limits},
 };
 
-use super::{Cursor, Split};
+struct Split;
 
-impl ManagedType for Split {
-    const TARGET: NativeTarget = <Self as Cursor>::TARGET;
+impl NativeNominalSchema for Split {
+    const PACKAGE: &'static str = "kagari-alloc";
+    const MODULE: &'static [&'static str] = &["string"];
+    const NAME: &'static str = "Split";
 }
+
+type SplitRoot = DtoRoot<TextObject<Split>>;
 
 fn program(cancel: &CancellationToken) -> Program {
     let fixture = SourceFile::new(
@@ -55,16 +59,14 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
         ..Limits::default()
     });
     let make = program
-        .bind::<(StringRoot, StringRoot), NativeRoot<Split>>("make_split")
+        .bind::<(StringRoot, StringRoot), SplitRoot>("make_split")
         .unwrap();
     let make_view = program
-        .bind_interface_func::<(NativeRoot<Split>,)>("split_view")
+        .bind_interface_func::<(SplitRoot,)>("split_view")
         .unwrap();
-    let pull = program
-        .bind::<(NativeRoot<Split>,), StringRoot>("pull")
-        .unwrap();
+    let pull = program.bind::<(SplitRoot,), StringRoot>("pull").unwrap();
     let trap = program
-        .bind::<(NativeRoot<Split>, i32), i32>("pull_then_trap")
+        .bind::<(SplitRoot, i32), i32>("pull_then_trap")
         .unwrap();
 
     let field = "🙂".repeat(10 * 1024);

@@ -7,9 +7,9 @@ BTreeMap/BTreeSet are requested expansion targets, not installed APIs.
 
 The [roadmap](implementation-roadmap.md) owns activation and sequencing. The
 [collection contract](spec/collection-access.md) describes the installed Std
-providers; the [Std expansion plan](stdlib-expansion-plan.md) owns queued String
-traversal/split and other additions. The external `BTreeMap<i32, T>` fixture is
-not a production generic BTreeMap. This inventory does not enlarge acceptance
+Script collections; the [Std expansion plan](stdlib-expansion-plan.md) owns
+queued additions. The fixed-key B-tree was a historical Native provider
+experiment, not a production generic BTreeMap. This inventory does not enlarge acceptance
 or reopen cancellation policy.
 
 ## How to read the signatures
@@ -65,11 +65,11 @@ including the [official prelude](../library/std/std/prelude.kgr).
 [value semantics](spec/value-semantics.md) own their detailed contracts. An internal
 Rust container or an old prospective name is not evidence of an installed API.
 
-Source frontends include bundled core and alloc, with 26 language traits, nine
-ordinary traits and no implicit prelude. SDK and Runtime constructors install no
-Native providers. Explicit SDK stdlib installation adds the six collection
-interfaces, identity-preserving `std` facades, the official prelude and native
-operations. The editor instead reads the [published declarations](spec/packages.md#editor-declaration-exports)
+`SourceSession::core` selects Core and Alloc without the Std prelude.
+`SourceSession::standard` adds Std, including six collection interfaces, four
+Script containers, identity-preserving facades and the prelude. Source checking
+is independent of [Runtime provider installation](native-registration.md).
+The editor instead reads the [published declarations](spec/packages.md#editor-declaration-exports)
 without those bindings. Source-free execution uses verified programs and any
 demanded bindings, not the `.kgr` files or a global stdlib catalog. Additional pure
 modules may be optional. Clocks, entropy,
@@ -606,7 +606,7 @@ no installed `new`/`from`/`default`/`from_iter`/`get`/`set` methods or `Eq`/`Has
 
 ### Vec: growable sequence and stack
 
-**Implemented** in [Std collections](../library/std/std/collections.kgr):
+**Implemented** in [Vec](../library/std/std/collections/sequence/vec.kgr):
 implements `MutableList`, `Iterable` and the concrete Vec algorithms in section 10.
 
 ```text
@@ -658,7 +658,9 @@ shares that object; resize_with invokes a generator for each new element.
 
 ### HashMap and HashSet: unordered membership
 
-**Implemented** in [Std collections](../library/std/std/collections.kgr).
+**Implemented** in [HashMap](../library/std/std/collections/hash/map.kgr) and
+[HashSet](../library/std/std/collections/hash/set.kgr) over a
+[shared table](../library/std/std/collections/hash.kgr).
 Other methods include the shared read, membership, removal and iteration surface:
 
 ```text
@@ -825,8 +827,8 @@ For the Index example, BTree traversal remains 10,20,30 after replacement/reinse
 Keys' ordering-relevant state must remain stable through aliases and reload; no
 automatic rebuild is promised when an Ord body changes.
 
-Generic script Ord may fail, allocate and reenter. The fixed-i32 NC fixture can
-use Rust Ord, but does not prove this general case. Use a callback-compatible tree
+Generic script Ord may fail, allocate and reenter. The historical fixed-i32 NC fixture
+used Rust Ord and did not prove this general case. Use a callback-compatible tree
 algorithm or audited adaptation, never a hidden global context or panic as the
 ordinary comparison error channel. Content equality/hash are separate conditional
 contracts. **Deferred:** split_off/append/merge, editable entries and rank/select.
@@ -835,7 +837,7 @@ contracts. **Deferred:** split_off/append/merge, editable entries and rank/selec
 
 ### VecDeque: double-ended sequence
 
-**Implemented** in [Std collections](../library/std/std/collections.kgr):
+**Implemented** in [VecDeque](../library/std/std/collections/sequence/deque.kgr):
 
 ```text
 VecDeque<T> {
@@ -947,7 +949,9 @@ not make an extra read merely to detect invalidation.
 
 ### Sorting, filtering and content comparison
 
-**Implemented** in [Std collections](../library/std/std/collections.kgr):
+**Implemented** in [list extensions](../library/std/std/collections/sequence.kgr),
+[Vec](../library/std/std/collections/sequence/vec.kgr) and
+[content comparison](../library/std/std/collections/comparison.kgr):
 
 ```text
 ListExt<T> for List<T> {
@@ -1274,10 +1278,10 @@ This is one catalog, not a second implementation queue. Before implementing a dr
 3. Specify shared identity, readonly aliases, self-operations, cursor invalidation,
    key stability and reload behavior. Ordinary calls select current implementations;
    compatible reload does not promise automatic rehash/rebuild.
-4. Use public general Native capabilities: the engine owns identities, roots,
-   checked access, publication, scanning and accounting; libraries own payload
-   storage/algorithms. All containers must be implementable outside Runtime through
-   ordinary Opaque payloads, without new Value tags, compiler families or GC branches.
+4. Implement generic containers as Script types over [typed GC storage](architecture/runtime.md#arrays-buffers-and-guards).
+   Libraries own layout policy and algorithms. Runtime owns roots, checked access,
+   scanning and accounting. Ordinary opaque Native storage must be closed; it
+   cannot supply an open container layout or hide traced edges.
 5. Retain extracted objects and trace internal edges/temporary work state; use short
    loans and complete publication barriers. No Rust borrow may survive script
    callbacks, allocation or an escaping iterator.
@@ -1292,8 +1296,8 @@ This is one catalog, not a second implementation queue. Before implementing a dr
 
 Index/BTree are useful generality checks for reordered buffers, node scans,
 fallible comparisons and retained range cursors. They are **not** prerequisites
-for completing the existing Vec/HashMap/HashSet GC migration and its bounded
-external proof. No deadlines, new PG/NC gates or expansion phases are added here.
+for [Script collections](implementation-roadmap.md#script-collections-and-concrete-native-bindings).
+No deadlines, new PG/NC gates or expansion phases are added here.
 
 ### Comparative references and limits
 

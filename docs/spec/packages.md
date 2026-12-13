@@ -54,31 +54,23 @@ runtime implementations remain separate, explicitly installed contracts.
 
 ## Authored Native provider captures
 
-For manifest-based embedding, acquire complete
-[`ProgramInputs`](../../crates/kagari-package/src/snapshot.rs) via
-`ProjectInputs::load` and pass them to `KagariEngineBuilder::install_package_providers`.
-Each `NativeBindings` borrows a `ModuleDecl` whose canonical owner and exact text
-match a physical document in that closure. Use the selected package family's
-`PackageId`, not its importer alias, host catalog key or manifest display name.
-A same-signature declaration with different bytes (even trivia) does not match.
+For a manifest-based application, acquire [ProgramInputs](../../crates/kagari-package/src/snapshot.rs)
+and use `SourceSession::compile_package`. The selected graph supplies the
+physical documents, package identities and direct dependency aliases. A name in
+an importer is not the provider's declaration identity.
 
-Later strict `compile_package` requests select providers through their own declared
-package graph. For the selected provider closure, importer scopes (including exact
-selection fingerprints and direct dependency aliases), physical module membership
-and source bytes must match the installation capture. For example, choosing a new
-`HostPackage` revision with identical `.kgr` still changes the selection. An
-unselected installed provider supplies no ambient import name. The SDK does not
-add or replace a strict capture's sources, read `declarations_dir`, or use
-`declaration_imports` to resolve strict inputs. A valid capture can compile with
-no export at all. See the [strict capture test](../../crates/kagari/src/engine/tests/authored_providers.rs).
+For separately supplied providers, extend the session with
+[`SourceSession::with_providers`](../../crates/kagari/src/engine/source/exports.rs).
+Pass a `SourceSnapshot` with package scopes and the matching trusted
+`ExecutableModule` records. The checked capture pins that source profile.
+A caller snapshot must resolve the provider through its own package environment;
+installing a Rust callback cannot add an import to the caller.
 
-The manifest-free alternative, `install_source_providers`, takes authored
-`&[ModuleDecl]` and an explicit [`PackageEnvironment`](../../crates/kagari-source/src/package.rs).
-Supply scopes for every document's package and every alias target, including leaf
-packages. A caller snapshot supplies its own alias edges and the same provider
-scopes; only this manifest-free route can fill missing selected provider documents
-from the prepared batch for non-strict snapshots. See the
-[embedding API](embedding-api.md#authored-source-providers).
+Independently authorize and bind the closed declarations through `HostPackage`
+and link the verified program with the resulting engine. Neither an editor export
+nor a matching source signature grants execution authority. See the
+[embedding API](embedding-api.md#authored-source-providers) and the
+[provider and caller snapshots](../../crates/kagari/examples/typed_native.rs).
 
 ## Editor declaration exports
 
@@ -379,12 +371,11 @@ instantiation is introduced.
 For example, one Program can expose `on_login`, `tick` and `damage` without three
 build targets. `pub use private_impl::calculate as damage` exposes a public declaration
 through a private implementation module; ordinary host lookup cannot access the
-private path. Whole-Program VM/SDK entry execution selects paths from the root;
-ordinary sync/async function and object-type binding instead starts at the supplied
-live Module, without root fallback. See [host paths](embedding-api.md#installed-programs-and-public-paths).
-`ProgramEntry::Main` separately selects
-the root's non-generic zero-argument `main`; the convention grants no other private
-lookup. Libraries need no `main` to check, build or serve public host calls.
+private path. `Program::bind` and `bind_async` resolve
+[public paths](embedding-api.md#installed-programs-and-public-paths) relative to
+the program root. `Runtime::run_entry` and `start_entry` select the separately
+verified zero-argument `main`. That convention grants no other private lookup.
+Libraries need no `main` to check, build or serve public host calls.
 
 Executable reachability retains all these exports. MIR and bytecode carry canonical
 target identities, concrete slots and signatures; bounded source-free verification
@@ -397,8 +388,8 @@ result, runtime ownership and generation contracts.
 `ProgramInputs` captures one complete authored source/selection/alias closure.
 The frontend receives its documents and one `PackageEnvironment`, not a Runtime
 registration catalog or per-module import overrides. SDK
-`KagariEngine::compile_package` atomically supplies that capture to its source
-session and uses the normal checked-program/artifact pipeline. Unchanged sources
+`SourceSession::compile_package` checks that capture through the normal source
+pipeline. Unchanged sources
 can retain file IDs/revisions and query products under their ordinary validity
 contracts. Retained checked results and snapshots keep their original inputs;
 separate sessions can retain independent query state for different roots.

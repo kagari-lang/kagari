@@ -143,15 +143,15 @@ impl InstancePlanner<'_> {
         let declared =
             self.native_declaration(declaration)
                 .ok_or(MirLoweringError::MissingBinding(
-                    "registered native template",
+                    "registered Native declaration",
                 ))?;
         let signature = &declared.function.signature;
         if signature.generic_params.len() != arguments.len() {
             return Err(MirLoweringError::MissingBinding(
-                "native template arguments",
+                "Native declaration arguments",
             ));
         }
-        let invalid = || MirLoweringError::MissingBinding("checked native template application");
+        let invalid = || MirLoweringError::MissingBinding("checked Native application");
         let CallableImplementation::Native(binding) = &declared.function.implementation else {
             return Err(invalid());
         };

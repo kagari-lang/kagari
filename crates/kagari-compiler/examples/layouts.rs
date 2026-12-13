@@ -121,7 +121,7 @@ fn main() {
             "storage",
             Ty::native_object(NominalTy {
                 declaration: samples,
-                arguments: vec![i32_ty()],
+                arguments: vec![],
                 associated_types: Default::default(),
             }),
             false,

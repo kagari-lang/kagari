@@ -42,7 +42,23 @@ not pure lookup costs or matched comparisons with native Rust GC field APIs.
 The [GC characterization](../../docs/performance-baseline.md#lua-context)
 records the measurement and environment. No existing Runtime/Lua gate is replaced.
 
-Run from the repository root:
+For the [script collection experiment](../../docs/stdlib-expansion-plan.md#script-collections-on-existing-arrays), run from the repository root:
+
+```text
+cargo build --release --locked -p kagari-lua-benchmark --example script_collections
+target/release/examples/script_collections
+target/release/examples/script_collections --reverse
+```
+
+Use `.exe` on Windows. Alternate the two orders in sequential processes. Each
+CSV row reports the median of eleven calls after three warmups, in ns per
+complete invocation, not per lookup. Frame counts come from a separate probe;
+`mixed` and `fallback` are not all-JIT timings. Setup goes to stderr. These
+[i32 Vec](examples/script_collections/vectors.kgr) and
+[positive-key Map](examples/script_collections/maps.kgr) controls neither
+implement the general collection contract nor change the regular benchmark gates.
+
+Run the regular suite from the repository root:
 
 ```text
 uv run python scripts/benchmark_lua.py
@@ -996,7 +1012,7 @@ The shared bottleneck is the per-instruction runtime protocol. The loop in
 [`executor.rs`](https://github.com/kagari-lang/kagari/blob/9b3c9e94774fd36e43c66e8c55750a7b06b2f558/crates/kagari-vm/src/executor.rs) accesses the current
 frame repeatedly, and operand handlers access it again. Each access validates
 execution state, active-session identity and the top frame scope in
-[`frame.rs`](../../crates/kagari-runtime/src/frame.rs). Register writes also
+[`frame.rs`](https://github.com/kagari-lang/kagari/blob/9b3c9e94774fd36e43c66e8c55750a7b06b2f558/crates/kagari-runtime/src/frame.rs). Register writes also
 validate the value's heap ownership through root slots. `next_instruction`
 clones a bytecode enum on every dispatch; the measured x64 sizes are 264 bytes
 per `BytecodeInstruction` and 104 bytes per `Value`. Even scalar slot operations

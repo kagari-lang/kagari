@@ -1,7 +1,7 @@
 use demo::storage::Samples;
 
 pub struct External {
-    val storage: Samples<i32>,
+    val storage: Samples,
 }
 
 pub struct Deferred<T> {

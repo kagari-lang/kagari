@@ -13,7 +13,7 @@ use kagari_exec::{
     effects::EffectSet,
     exec_types::PublicItem,
     ids::FunctionRef,
-    layout::{enum_abi_matches, struct_abi_matches},
+    layout::{StructLayout, enum_abi_matches, struct_abi_matches},
     operations::BinaryOp,
     type_wire::identity::PortableTypes,
 };
@@ -36,6 +36,17 @@ fn raw(source: &str) -> MirModule {
     lower_root(&common::program_ok(source), &Default::default())
         .unwrap()
         .into_unverified()
+}
+
+fn local_struct<'a>(module: &'a mut MirModule, name: &str) -> &'a mut StructLayout {
+    module
+        .structures
+        .iter_mut()
+        .find(|layout| {
+            layout.declaration.module() == &module.identity
+                && layout.declaration.name() == Some(name)
+        })
+        .expect("fixture struct layout")
 }
 
 #[test]
@@ -113,7 +124,11 @@ fn layout_templates_require_scoped_instruction_arguments() {
     ] {
         let mut product = common::compact_ok(source);
         let module = &mut product.modules[product.root.index()];
-        let (declaration, arguments) = if let Some(layout) = module.structures.first_mut() {
+        let (declaration, arguments) = if let Some(layout) = module
+            .structures
+            .iter_mut()
+            .find(|layout| layout.declaration.module() == &module.identity)
+        {
             (&layout.declaration, &mut layout.arguments)
         } else {
             let layout = module
@@ -146,7 +161,7 @@ fn applied_nominal_abi_preserves_arguments_and_cannot_bind_to_a_bare_layout() {
         .iter()
         .position(|layout| *layout.declaration.module() == module.identity)
         .unwrap();
-    let declaration = module.structures[0].declaration.clone();
+    let declaration = local_struct(&mut module, "Point").declaration.clone();
     let nominal = NominalTy {
         associated_types: Default::default(),
         declaration: declaration.clone(),
@@ -356,18 +371,20 @@ fn reject(module: MirModule) -> Error {
 #[test]
 fn layouts_reject_duplicate_owners_and_foreign_declarations() {
     let source = "pub struct P { var value: i32 } fn main() -> i32 { P { value: 42 }.value }";
-    let mut module = raw(source);
-    module.structures.push(module.structures[0].clone());
+    let original = raw(source);
+    let mut module = original.clone();
+    let duplicate = local_struct(&mut module, "P").clone();
+    module.structures.push(duplicate);
     assert_eq!(reject(module), Error::InvalidStructLayout);
-    let mut module = raw(source);
+    let mut module = original.clone();
     common::edit_definition(
-        &mut module.structures[0].fields[0].declaration,
+        &mut local_struct(&mut module, "P").fields[0].declaration,
         |module, _| *module = module.child("other").unwrap(),
     );
     assert_eq!(reject(module), Error::InvalidStructLayout);
-    let mut module = raw(source);
-    let duplicate = module.structures[0].fields[0].clone();
-    module.structures[0].fields.push(duplicate);
+    let mut module = original;
+    let layout = local_struct(&mut module, "P");
+    layout.fields.push(layout.fields[0].clone());
     assert_eq!(reject(module), Error::InvalidStructLayout);
 }
 
@@ -420,8 +437,16 @@ fn struct_initializers_require_every_slot_once_and_the_declared_representation()
 fn field_operands_require_an_existing_owner_slot_type_and_write_permission() {
     let source = "struct P { var number: i32, val flag: bool } fn main() -> i32 { val p = P { number: 1, flag: true }; p.number = 42; p.number }";
     let mut module = raw(source);
-    module.structures[0].fields[0].mutable = false;
-    module.abi.private_types[0].definition.fields[0].mutable = false;
+    let layout = local_struct(&mut module, "P");
+    layout.fields[0].mutable = false;
+    let declaration = layout.declaration.clone();
+    let private = module
+        .abi
+        .private_types
+        .iter_mut()
+        .find(|ty| ty.declaration == declaration)
+        .unwrap();
+    private.definition.fields[0].mutable = false;
     assert_eq!(reject(module), Error::ReadOnlyField);
     let mut module = raw(source);
     for instruction in module
@@ -654,7 +679,7 @@ fn mir_checks_numeric_operation_contracts() {
 
 #[test]
 fn native_contracts_apply_before_bytecode_emission() {
-    let mut module = raw("fn main(value: Vec<i32>) { value.push(1); }");
+    let mut module = raw("fn main(value: String) -> bool { value.contains(\"x\") }");
     let args = module.functions[0]
         .blocks
         .iter_mut()
@@ -664,10 +689,10 @@ fn native_contracts_apply_before_bytecode_emission() {
                 callee: CallTarget::Native(import),
                 args,
                 ..
-            } if import.instance.declaration.name() == Some("push") => Some(args),
+            } if import.instance.declaration.name() == Some("contains") => Some(args),
             _ => None,
         })
-        .expect("checked Vec::push call");
+        .expect("checked String::contains call");
     assert_eq!(args.len(), 2);
     args.pop();
     assert!(matches!(

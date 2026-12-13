@@ -17,7 +17,6 @@ use kagari_exec::{
 use kagari_hir::hir::expr::ops::BinaryOp as HirBinaryOp;
 use kagari_mir::instruction::CallTarget;
 use kagari_sema::{
-    aggregates::traits::MethodDefault,
     callable::AppliedCallSignature,
     resolver::resolved::ResolvedName,
     typeck::GenericBounds,
@@ -342,9 +341,7 @@ impl InstancePlanner<'_> {
                 operation: MethodOperation::Protocol { protocol, receiver },
             });
         }
-        if signature.default == Some(MethodDefault::Native) && implementation.is_none() {
-            return self.native_default_plan(&receiver, &interface, method, arguments, span);
-        }
+
         if protocol == Some(Protocol::From) {
             if interface.arguments.as_slice() == [receiver.clone()] {
                 return Ok(MethodPlan {

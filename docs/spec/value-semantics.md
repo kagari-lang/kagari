@@ -10,7 +10,8 @@ semantics. Tuple and enum copies preserve the semantics of each member; copying
 a member that refers to a mutable object does not copy that object. Enum payloads
 cannot be reassigned in place.
 
-Structs, arrays, Vec objects, maps, and sets are mutable identity-bearing objects. Assignment,
+Structs and arrays have object identity. This includes the Script structs
+`Vec`, `VecDeque`, `HashMap`, `HashSet`, `StringBuilder` and `Rng`. Assignment,
 argument passing, and returns share their identity. `val` prevents rebinding a
 slot, not mutation of the referenced object. Container copy operations are
 shallow. There is no generic deep-copy or deep-freeze operation in v1.
@@ -23,8 +24,9 @@ identity. Destructuring neither moves members out nor implicitly clones/freezes 
 object; rebinding an extracted `var` leaf does not write back to its source field.
 
 [Collection access](collection-access.md) distinguishes read-only `List<T>`, `Map<K, V>` and `Set<T>` from writable `MutableList<T>`,
-`MutableMap<K, V>` and `MutableSet<T>`. Concrete storage is `Vec`,
-`HashMap` and `HashSet`. Array literals infer `[T]`. Access
+`MutableMap<K, V>` and `MutableSet<T>`. Std implements these interfaces with
+`Vec`, `HashMap` and `HashSet`. `VecDeque` is a separate double-ended sequence.
+Array literals infer `[T]`. Access
 conversion preserves the underlying object. Copy/factory algorithms are not
 part of the current foundational collection interface.
 Read-only views do not freeze referenced objects or other writable aliases.
@@ -43,11 +45,12 @@ Core enum comparison uses declaration identity, applied type arguments and
 variant identity; adding or reordering private variants in a later execution
 version does not change comparison of an existing variant with the same members.
 Floating-point equality follows IEEE comparisons (`NaN != NaN`, `-0 == +0`).
-Map and Set keys require `Eq + Hash` and trace retained keys as well as values.
+HashMap keys and HashSet members require `Eq + Hash`; the Map and Set
+interfaces do not. The GC traces retained keys as well as values.
 Authors must preserve equality-relevant state while keys are stored.
 See [standard protocols](builtins.md#collection-types).
 
-Structural edits through an alias commit and invalidate existing native collection
+Structural edits through an alias commit and invalidate existing Std collection
 cursors. A stale cursor traps on its next source read; retaining a cursor never
 blocks writes. Replacing an element or mutating its referenced object remains
 allowed. See [iteration protocols](builtins.md#iteration-protocols) for the exact
@@ -63,9 +66,9 @@ integer String indexing.
 
 String cursor copies share progress, not independent traversal state; a new
 chars, char_indices or bytes call creates a fresh cursor. The cursor retains and
-traces its immutable source through GC and async suspension. A native next
-commits progress only after successful item/result publication, so a publication
-failure leaves that cursor unadvanced. A later adapter callback failure does not
+traces its immutable source through GC and async suspension. The Script `next`
+method constructs the result before advancing, so a failure preparing the item
+leaves that cursor unadvanced. A later adapter callback failure does not
 undo an already completed source pull. See the
 [String traversal contract](builtins.md#explicit-string-traversal).
 
@@ -107,7 +110,7 @@ explicitly implement PartialEq using `self === other` for an object type.
 | Tuple | Conditional member comparison when every member supports PartialEq. |
 | User Struct or enum | Explicit implementation; neither object identity nor enum member comparison is automatically supplied. |
 | Core Option / Result / Ordering / Bound / ControlFlow | Standard-library conditional variant/member comparison; all payload types must satisfy the required bounds, not only the active variant. |
-| Array / `Vec<T>` | Conditional content comparison when `T: PartialEq`; compare length and then corresponding elements in order. |
+| Array / `Vec<T>` / `VecDeque<T>` | Conditional content comparison when `T: PartialEq`; compare length and then corresponding elements in order. |
 | `HashSet<T>` | Conditional content comparison under `T: Eq + Hash`. |
 | `HashMap<K,V>` | Conditional content comparison under `K: Eq + Hash` and `V: PartialEq`. |
 | Opaque native object (`native struct Token;`) | Applicable `PartialEq` impl; no identity fallback. |
@@ -150,7 +153,7 @@ unresolved `other: Self` dynamically compatible.
 ### Identity requires statically known object operands
 
 `===` and `!==` require both operands to have statically known identity-bearing
-object types: Struct, native script objects, Array, Vec, HashMap or HashSet.
+object types: Struct (including Std collections), managed Native object or Array.
 Different concrete object types may be compared without a common interface,
 boxing or PartialEq selection. The result tests the same underlying object;
 distinct objects compare unequal. `!==` negates that result. Neither operator
@@ -227,8 +230,9 @@ PartialEq and remains stable through mutation and GC relocation.
 | User Struct / enum | None | None | Explicit implementation under package orphan rules |
 | Tuple | Conditional corresponding members | Conditional member hashes | Builtin |
 | Core Option / Result / Ordering / Bound / ControlFlow | Conditional variant/member comparison | Conditional variant/member hashes | Core library |
-| Array | Conditional ordered contents, PartialEq only | None | Standard library |
-| Vec / HashMap / HashSet | Conditional contents | Conditional contents | Standard library |
+| Array | Conditional ordered contents, PartialEq only | None | Core Script |
+| Vec / HashMap / HashSet | Conditional contents, PartialEq only | None | Std Script |
+| VecDeque | Ordered contents, conditional PartialEq and Eq | None | Std Script |
 | Unit / bool / char / integers / String | Value | Value | Builtin |
 | Float | IEEE comparison, PartialEq only | None | Builtin |
 
@@ -339,20 +343,29 @@ uses builtin content operations. Composites use their members' selected paths,
 calling user implementations only where required. Compilation/linking can select
 these paths for concrete instances, including monomorphized generic code. These
 are execution choices, not different observable equality contracts. A fast path
-must not bypass a selected user implementation or change comparison order and
-failure behavior. `===` never invokes a user callback.
+for an explicit comparison or hash must respect the selected implementation,
+specified member order and failure behavior. `===` never invokes a user callback.
 
 ### Hash containers and user obligations
 
 `HashMap` keys and `HashSet` elements require `Eq + Hash`; map values do not.
 The `Map` and `Set` interfaces do not impose those bounds on other implementations.
-Hash lookup hashes the key, then uses the selected key equality to distinguish
-candidates. The [stored protocols](collection-access.md#stored-key-protocols-across-reload)
-retain their checked selection relationships, but each callback call uses the
-current implementation. Hash/Eq bodies and helpers may change; compatible
-publication does not prove stable key behavior, rehash tables or pin old
-callbacks. Explicit interface content comparison is a separate caller-selected
-protocol.
+Membership uses the selected `Hash` and `PartialEq` implementations under `Eq`.
+A hash collision does not prove equality, and distinct objects may be equal.
+Inserting an equal map key replaces the value but keeps the original key.
+An equal set element leaves the original member in place.
+The [stored protocols](collection-access.md#stored-key-protocols-across-reload)
+retain their checked selection relationships. Each call selects the current
+implementation. Publication neither reindexes tables nor pins old callbacks.
+
+The number and order of `hash` and `eq` calls during a probe are unspecified.
+So are the choice of candidates, which operand receives `eq`, and whether
+identical objects skip comparison. Tables may cache hashes or recompute them,
+including when rebuilding an index. For example, if unequal keys `a` and `b`
+collide, a lookup with a distinct key equal to `b` finds `b` if it completes
+normally. It need not compare against `a` first, even if `a` was inserted first.
+These choices do not change explicit comparisons or the separate rules for
+[interface content helpers](collection-access.md#content-protocols-and-helpers).
 
 Users implementing these protocols must ensure:
 
@@ -390,24 +403,20 @@ violates the container contract. In either case `===` distinguishes the objects.
 
 ### Callback failure boundary
 
-Custom equality/hash calls execute before the container commits its modification.
-A failed callback does not commit the pending insertion, update or removal.
-Earlier callback effects elsewhere are not rolled back. Execution must preserve
-GC roots and release guards on failure; no mutable storage borrow may span
-arbitrary script callbacks. These are implementation requirements, separate from
-the user's responsibility for valid equality and stable keys.
+The receiver and argument expressions of a table operation still evaluate once,
+left to right. Key callbacks run before the pending insertion, update or removal
+commits. The effects and traps of callbacks that run remain observable. A trap
+propagates without committing the edit, and completed effects elsewhere are not
+rolled back.
 
-Container operations hash the query once, then compare it with stored candidates
-in the matching hash bucket, in insertion order. The query is the comparison
-receiver. Comparisons stop at the first match; updates retain the original key.
-There is no identity shortcut around an explicit comparison, even for aliases.
-Reentrant reads are allowed; mutation of the active container traps, including
-updates which would not change its length. Traps and cancellation release
-the lookup guard and temporary roots.
+During key callbacks, nested reads are allowed. An attempted write to the active
+table traps, even an overwrite through an alias. The table and participating
+values stay rooted across callbacks; no storage borrow may span arbitrary script
+execution. Each probe releases its guard and temporary roots on every exit,
+including traps, cancellation and depth exhaustion, without releasing an outer
+probe's guard.
 
-Builtin-only keys retain native hashing and lookup. Composite values containing
-custom members use reusable compiled comparison/hash helpers. These helpers and
-user callbacks run through ordinary linked calls, cooperative cancellation and GC
+User callbacks follow ordinary linked calls, cooperative cancellation and GC
 safepoints; JIT-ineligible paths use the interpreter.
 
 
@@ -496,15 +505,9 @@ not its move/partial-invalidation ownership model.
   destination after RHS; direct static compound assignment captures its value
   before RHS. Neither writes after a failed RHS, invalidated location, or overflow.
 
-The shared language and collection suites check identity through arguments and
-returns, independent storage from explicit constructors, and shared referenced
-elements. Source, artifact and JIT-enabled paths retain these contracts; native
-preparation may use interpreter fallback.
-
-Iterator terminals and host collection traversals retain source values without
-blocking structural writes. Native cursors check structural revisions before
-reading again, including a read that would report exhaustion. Optimized Vec and
-host traversal paths perform equivalent checks around callback-driven traversal.
+Iterator terminals retain source values without blocking structural writes.
+Std cursors check structural revisions before reading again, including a read
+that would report exhaustion.
 See [the iteration contract](builtins.md#iteration-protocols) for invalidation,
 short circuit, replacements and custom iterator policy.
 
@@ -513,12 +516,12 @@ registered as execution roots. Completed callback side effects survive later
 failure. Short-circuit operations consume the decisive item and leave subsequent
 items available through the same iterator and its aliases.
 
-Heap pop/remove/clear APIs return `Result` for operational failure. `Ok(None)`
-from Vec pop/remove or Map remove, and `Ok(false)` from Set remove, indicate
-normal absence only. Invalid keys/handles, callback protection and execution
-rejection are errors. Clear returns `Result<(), RuntimeError>`. Standard helpers
-preserve this distinction and check callback protection before allocating their
-script-level Option result; rejected operations do not change contents or live occupancy.
+`None` from Vec pop/remove or Map remove, and `false` from Set remove,
+indicate normal absence. Guard conflicts and execution failures trap instead.
+A failure after an edit commits does not undo it. For example, Vec removal
+retains the removed value, shifts the suffix and updates length and revision
+before constructing `Some(value)`. A result allocation failure at that point
+is not a missed removal.
 
 Array element and Struct field-slot replacement return `Result<(), RuntimeError>`.
 Invalid payloads, slots, layouts and write permissions fail before assignment.
@@ -800,5 +803,5 @@ explicitly as `[cell, cell]`. Optional factory/fill/copy algorithms are deferred
 Range expressions are immutable bounds values rather than arrays. See
 [range syntax and iteration](syntax.md). Iterators own their cursor; assigning a
 range copies its bounds, and iterating it twice creates independent cursors.
-RangeBounds belongs to the language. Optional interval-copy algorithms remain
+`RangeBounds` is an authored Core trait. Optional interval-copy algorithms remain
 deferred and do not add methods to the foundational collection interfaces.

@@ -12,7 +12,7 @@ use kagari_exec::{
 use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
-    ty::{GenericParam, NominalTy, Ty, TyKind},
+    ty::{Ty, TyKind},
 };
 
 use crate::{
@@ -48,10 +48,6 @@ struct Handler {
 
 impl ManagedType for Handler {
     const TARGET: NativeTarget = TARGET;
-
-    fn type_arguments() -> Vec<Ty> {
-        vec![Values::ty()]
-    }
 }
 
 // SAFETY: both indexed edges belong to this payload and the trace visits both.
@@ -138,16 +134,8 @@ fn provider() -> ExecutableModule {
     let owner = definition.module();
     let declarations = ["hold", "apply"].map(|name| {
         let id = binding_id(owner, name).unwrap();
-        let parameter = GenericParam {
-            owner: id.clone().into(),
-            position: 0,
-        };
-        let item = parameter.as_type();
-        let handler = Ty::native_object(NominalTy {
-            declaration: definition.clone(),
-            arguments: vec![item.clone()],
-            associated_types: Default::default(),
-        });
+        let item = Values::ty();
+        let handler = Handler::ty();
         let (params, result) = if name == "hold" {
             let function = Ty::new(TyKind::Function {
                 params: vec![item.clone()],
@@ -170,7 +158,7 @@ fn provider() -> ExecutableModule {
                             mutable: false,
                         })
                         .collect(),
-                    generic_params: vec![parameter],
+                    generic_params: vec![],
                     bounds: vec![],
                     return_type: result,
                 },
@@ -186,14 +174,11 @@ fn provider() -> ExecutableModule {
         identity: owner.clone(),
         native_declarations: declarations.into(),
         native_storage: vec![TypeDeclaration {
-            declaration: definition.clone(),
+            declaration: definition,
             definition: TypeDef {
                 name: "Handler".into(),
                 kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-                generic_params: vec![GenericParam {
-                    owner: definition.into(),
-                    position: 0,
-                }],
+                generic_params: vec![],
                 bounds: vec![],
                 fields: vec![],
                 variants: vec![],

@@ -283,10 +283,6 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     let mut candidate = f.evidence();
     let identity = f.identity("native");
     let binding = f.identity("native_binding").declaration;
-    let parameter = GenericParam {
-        owner: (&identity.declaration).into(),
-        position: 0,
-    };
     let signature = Signature {
         params: vec![],
         result: Ty::builtin(BuiltinType::I32),
@@ -297,7 +293,7 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
         instance: ConcreteFunctionIdentity {
             generated: None,
             declaration: identity.declaration.clone(),
-            arguments: vec![Ty::builtin(BuiltinType::I32)],
+            arguments: vec![],
         },
         binding: binding.clone(),
         signature: signature.clone(),
@@ -313,7 +309,7 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
             implementation: CallableImplementation::Native(binding.clone()),
             signature: FnSignatureCore {
                 name: "native".into(),
-                generic_params: vec![parameter],
+                generic_params: vec![],
                 bounds: vec![],
                 params: vec![],
                 return_type: signature.result.clone(),
@@ -329,7 +325,19 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
             f.root.module(),
             native.clone(),
         ))));
-    let catalog = ProofCatalog::new(vec![], [], [], [&declaration], &f.cancel).unwrap();
+    let mut retained_declaration = declaration.clone();
+    retained_declaration.declaration = f.identity("retained").declaration;
+    retained_declaration.function.signature.name = "retained".into();
+    retained_declaration.function.implementation =
+        CallableImplementation::Native(retained_declaration.declaration.clone());
+    let catalog = ProofCatalog::new(
+        vec![],
+        [],
+        [],
+        [&declaration, &retained_declaration],
+        &f.cancel,
+    )
+    .unwrap();
     let direct_declarations = f.direct_declarations();
     validate_semantics(
         &candidate,
@@ -390,9 +398,10 @@ fn checked_concrete_native_registration_and_unknown_callbacks_are_supported() {
     );
 
     // A retained concrete import must be requested even when current source only
-    // calls a different application. Supplying the request never proves coverage.
+    // calls a different declaration. Supplying the request never proves coverage.
     let mut concrete = native.clone();
-    concrete.instance.arguments = vec![Ty::builtin(BuiltinType::Bool)];
+    concrete.instance.declaration = retained_declaration.declaration.clone();
+    concrete.binding = concrete.instance.declaration.clone();
     let mut retained = publication_demands(&candidate, &mut f.budget()).unwrap();
     retained
         .requirements

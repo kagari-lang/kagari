@@ -133,7 +133,7 @@ impl Execution<'_> {
         self.check_cancel()?;
         // SAFETY: callers keep the parts and any separator in live verified
         // locals throughout both phases. No borrowed tail escapes across a poll.
-        let count = unsafe { self.heap.refs(parts) }?.len();
+        let count = unsafe { self.heap.array_len(parts) }?;
         let mut len = match separator {
             Some(slot) => string_len(self.string_input(slot)?)?
                 .checked_mul(count.saturating_sub(1) as u32)
@@ -180,7 +180,7 @@ impl Execution<'_> {
     fn join_part(&self, parts: GcSlot, index: usize) -> Result<GcSlot, Fault> {
         // SAFETY: the parts array stays rooted throughout this non-reentrant
         // operation, so no poll can invalidate it or its elements.
-        Ok(unsafe { self.heap.refs(parts) }?[index])
+        Ok(unsafe { self.heap.array_ref(parts, index) }?)
     }
 
     fn string_input(&self, slot: GcSlot) -> Result<&str, Fault> {
@@ -216,7 +216,7 @@ impl StringJoin<'_> {
                 }
             }
             // SAFETY: the live root bank keeps the parts array and its edges.
-            let part = unsafe { heap.refs(self.parts) }?[index];
+            let part = unsafe { heap.array_ref(self.parts, index) }?;
             self.copy(heap, part, &mut push)?;
         }
         check_execution_cancel(self.cancel)
@@ -293,7 +293,9 @@ mod tests {
             StagedProgram,
             tests::{empty_product, verify},
         },
-        heap::{GcHeap, GcSlot, storage::StringBuilder, strings::StringLiteralPool},
+        heap::{
+            GcHeap, GcSlot, arrays::ArrayInit, storage::StringBuilder, strings::StringLiteralPool,
+        },
         vm::{Execution, Fault, GcError, Limits, Scratch, Vm},
     };
 
@@ -323,7 +325,13 @@ mod tests {
         let literal = StringLiteralPool::default().intern(&text).unwrap();
         let separator = StringLiteralPool::default().intern("|").unwrap();
         // SAFETY: all parts are protected by the retained literal lease.
-        let parts = unsafe { heap.alloc(0, &vec![literal.slot(); count], &[]) }.unwrap();
+        let parts = unsafe {
+            heap.init_array(
+                ArrayInit::RepeatRef(literal.slot(), count as u32),
+                |_, _| Ok::<_, GcError>(()),
+            )
+        }
+        .unwrap();
         let roots = [parts];
         let input = super::StringJoin {
             parts,
@@ -360,7 +368,13 @@ mod tests {
         let literal = StringLiteralPool::default().intern(&text).unwrap();
         // SAFETY: the literal is leased throughout, and the VM bank will root
         // the array at every safepoint.
-        let parts = unsafe { vm.heap.alloc(0, &[literal.slot()], &[]) }.unwrap();
+        let parts = unsafe {
+            vm.heap
+                .init_array(ArrayInit::Refs(&[literal.slot()]), |_, _| {
+                    Ok::<_, GcError>(())
+                })
+        }
+        .unwrap();
         let mut scratch = Scratch::default();
         scratch.refs.push(parts);
         vm.heap.set_min_gc_threshold(64);

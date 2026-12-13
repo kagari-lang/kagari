@@ -13,7 +13,7 @@ use kagari_source::{
 pub fn emit(text: &str, cancel: &CancellationToken) -> Vec<u8> {
     let evidence = try_carrier::provider();
     let external = evidence.identity.package().clone();
-    let app = PackageId::new(try_carrier::APPLICATION);
+    let app = PackageId::new("feature-artifact");
     let root = ModuleIdentity::root(app.clone());
     let packages = PackageEnvironment::new(
         [

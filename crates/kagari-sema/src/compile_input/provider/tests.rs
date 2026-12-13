@@ -8,6 +8,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_source::{
+    diagnostic::DiagnosticKind,
     identity::FileId,
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceLayer},
@@ -47,6 +48,61 @@ fn single(text: &str) -> (ProjectView, FileId) {
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
     (signatures, id)
+}
+
+#[test]
+fn native_eligibility_is_checked_before_provider_projection_or_specialization() {
+    let cancel = CancellationToken::default();
+    let text = include_str!("../../../tests/fixtures/native/open_providers.kgr");
+    let (snapshot, file) = single(text);
+    let diagnostics = snapshot
+        .module(file)
+        .unwrap()
+        .signature_diagnostics(&cancel)
+        .unwrap();
+    let mut rejected = diagnostics
+        .iter()
+        .map(|error| {
+            let DiagnosticKind::InvalidNativeSignature { function, .. } = &error.kind else {
+                panic!("unexpected diagnostic: {error:?}");
+            };
+            let span = error.span.unwrap();
+            (function.as_str(), &text[span.start..span.end])
+        })
+        .collect::<Vec<_>>();
+    rejected.sort_unstable();
+    assert_eq!(
+        rejected,
+        [
+            ("defaulted", "defaulted"),
+            ("implicit", "implicit"),
+            ("inherited", "T"),
+            ("specialized", "T"),
+            ("unused", "T")
+        ]
+    );
+    assert!(snapshot.check_program(file, &cancel).is_err());
+    assert_eq!(
+        project_provider_modules(&snapshot, [file], &cancel).unwrap_err(),
+        SourceInputError::InvalidModule("provider source has signature diagnostics")
+    );
+
+    let (snapshot, file) = single(include_str!(
+        "../../../tests/fixtures/native/closed_providers.kgr"
+    ));
+    snapshot.check_program(file, &cancel).unwrap();
+    let modules = project_provider_modules(&snapshot, [file], &cancel).unwrap();
+    assert_eq!(modules[0].native_signatures.len(), 2);
+    for (_, function) in &modules[0].native_signatures {
+        assert!(function.signature.generic_params.is_empty());
+        assert!(
+            function
+                .signature
+                .params
+                .iter()
+                .all(|param| param.ty.is_concrete())
+        );
+    }
 }
 
 #[test]
@@ -149,8 +205,9 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
         .find(|(id, _)| id == &bounded_id)
         .unwrap();
     let bounded = &bounded.signature;
-    assert_eq!(bounded.bounds[0].constraints[0].declaration, read);
-    assert_eq!(bounded.params[0].ty, bounded.generic_params[0].as_type());
+    assert!(bounded.generic_params.is_empty() && bounded.bounds.is_empty());
+    assert!(matches!(bounded.params[0].ty.kind(), TyKind::Struct(ty) if ty.declaration == child));
+    assert_eq!(bounded.params[0].ty, bounded.return_type);
     assert!(support.native_signatures.is_empty());
 
     let contract = support
@@ -195,7 +252,7 @@ fn projects_dependency_types_and_explicit_methods_at_their_owners() {
 }
 
 #[test]
-fn native_defaults_are_local_templates_not_inherited_placements() {
+fn script_binders_are_not_projected_as_native_templates() {
     let (snapshot, id) = single(include_str!(
         "../../../tests/fixtures/native/provider_scope.kgr"
     ));
@@ -234,7 +291,7 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
 
     let default = read.child(DefinitionKind::Method, "read", 0).unwrap();
     let method = &contract.methods[0];
-    assert_eq!(method.kind, CallableKind::Native);
+    assert_eq!(method.kind, CallableKind::Script);
     let method = &method.signature;
     assert_eq!(method.name, "read");
     assert_eq!(method.params[0].ty, Ty::self_type(read.clone()));
@@ -266,7 +323,7 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
     let echo_id = inherent_id
         .child(DefinitionKind::Method, "echo", 0)
         .unwrap();
-    assert_eq!(echo.kind, CallableKind::Native);
+    assert_eq!(echo.kind, CallableKind::Script);
     assert_eq!(
         echo.signature.generic_params[0].owner.authored(),
         Some(inherent_id)
@@ -280,32 +337,7 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         echo.signature.return_type,
         echo.signature.generic_params[1].as_type()
     );
-    assert_eq!(module.native_signatures.len(), 3);
-    let (_, native) = module
-        .native_signatures
-        .iter()
-        .find(|(id, _)| id == &default)
-        .unwrap();
-    assert_eq!(
-        *native,
-        checked_native_signature(snapshot.module(id).unwrap(), &default, &cancel).unwrap()
-    );
-    assert_eq!(
-        native.signature.generic_params,
-        [
-            contract.generic_params[0].clone(),
-            method.generic_params[0].clone()
-        ]
-    );
-    assert_eq!(native.signature.bounds.len(), 2);
-    assert!(native.signature.bounds.contains(&contract.bounds[0]));
-    assert!(native.signature.bounds.contains(&method.bounds[0]));
-    assert!(
-        module
-            .native_signatures
-            .iter()
-            .any(|(id, signature)| id == &echo_id && signature == echo)
-    );
+    assert_eq!(module.native_signatures.len(), 1);
 
     let host = module
         .types
@@ -324,6 +356,10 @@ fn native_defaults_are_local_templates_not_inherited_placements() {
         .find(|(id, _)| id == &hp)
         .unwrap();
     assert_eq!(read_hp.kind, CallableKind::Native);
+    assert_eq!(
+        *read_hp,
+        checked_native_signature(snapshot.module(id).unwrap(), &hp, &cancel).unwrap()
+    );
     assert_eq!(read_hp.signature.params[0].ty, Ty::host(player));
     assert_eq!(read_hp.signature.return_type, i32_ty());
 

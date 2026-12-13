@@ -1,0 +1,297 @@
+use super::{append_sequence_item, sequence_capacity};
+
+use alloc::buffer::{Buffer, Guard};
+
+use alloc::string::{String, StringBuilder};
+
+use core::cmp::{Eq, PartialEq};
+
+use core::fmt::Debug;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
+/// A shared, growable double-ended queue. Elements are traversed front to back.
+pub struct VecDeque<T> {
+    var buffer: Buffer<T>,
+    var head: u64,
+    var length: u64,
+    var revision: u64,
+    val guard: Guard
+}
+
+/// A live cursor. Structural edits through any alias invalidate subsequent reads.
+pub struct DequeIter<T> {
+    val values: VecDeque<T>,
+    var index: u64,
+    val revision: u64
+}
+
+impl<T> VecDeque<T> {
+    /// Constructs an empty deque.
+    pub fn new() -> Self {
+        VecDeque::with_capacity(0u64)
+    }
+
+    /// Constructs an empty deque with room for at least `capacity` elements.
+    pub fn with_capacity(capacity: u64) -> Self {
+        val buffer: Buffer<T> = Buffer::new(capacity);
+        VecDeque<T> { buffer, head: 0u64, length: 0u64, revision: 0u64, guard: Guard::new() }
+    }
+
+    pub fn len(self) -> u64 {
+        self.guard.check_read();
+        self.length
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0u64
+    }
+
+    /// Returns the element at the given offset from the front, or `None`.
+    pub fn get(self, index: u64) -> Option<T> {
+        self.guard.check_read();
+        if index >= self.length {
+            return None;
+        }
+        Some(self.item_at(index))
+    }
+
+    pub fn front(self) -> Option<T> {
+        self.get(0u64)
+    }
+
+    pub fn back(self) -> Option<T> {
+        val len = self.len();
+        if len == 0u64 {
+            return None;
+        }
+        Some(self.item_at(len - 1u64))
+    }
+
+    /// Prepends an element and returns the same deque.
+    pub fn push_front(self, value: T) -> Self {
+        self.push_end(value, true)
+    }
+
+    /// Appends an element and returns the same deque.
+    pub fn push_back(self, value: T) -> Self {
+        self.push_end(value, false)
+    }
+
+    /// Removes the first element, or returns `None` when empty.
+    pub fn pop_front(self) -> Option<T> {
+        self.pop_end(true)
+    }
+
+    /// Removes the last element, or returns `None` when empty.
+    pub fn pop_back(self) -> Option<T> {
+        self.pop_end(false)
+    }
+
+    /// Removes all elements without releasing capacity. Invalidates cursors.
+    pub fn clear(self) {
+        self.guard.check_write();
+        val revision = self.revision + 1u64;
+        val capacity = self.buffer.capacity();
+        // Release a wrapped range in one call: the gap contains only spare slots.
+        if self.length > capacity - self.head {
+            self.buffer.release(0u64, capacity);
+        } else {
+            self.buffer.release(self.head, self.length);
+        }
+        self.head = 0u64;
+        self.length = 0u64;
+        self.revision = revision;
+    }
+
+    pub fn iter(self) -> DequeIter<T> {
+        deque_iter(self)
+    }
+
+    fn check_revision(self, revision: u64) {
+        self.guard.check_read();
+        if self.revision != revision {
+            alloc::buffer::fail_revision();
+        }
+    }
+
+    fn item_at(self, index: u64) -> T {
+        self.buffer.read(deque_slot(self.head, index, self.buffer.capacity()))
+    }
+
+    // Growth only occurs at full capacity, so the second run ends at head.
+    fn grow_full(self, capacity: u64) -> Buffer<T> {
+        val buffer: Buffer<T> = Buffer::new(capacity);
+        val first = self.length - self.head;
+        if first > 0u64 {
+            self.buffer.copy(self.head, buffer, 0u64, first);
+        }
+        if self.head > 0u64 {
+            self.buffer.copy(0u64, buffer, first, self.head);
+        }
+        buffer
+    }
+
+    fn push_end(self, value: T, front: bool) -> Self {
+        self.guard.check_write();
+        val length = self.length + 1u64;
+        val revision = self.revision + 1u64;
+        var buffer = self.buffer;
+        var capacity = buffer.capacity();
+        var head = self.head;
+        if self.length == capacity {
+            capacity = sequence_capacity(self.length);
+            buffer = self.grow_full(capacity);
+            head = 0u64;
+        }
+        if front {
+            head = if head == 0u64 {
+                capacity - 1u64
+            } else {
+                head - 1u64
+            };
+            buffer.write(head, value);
+        } else {
+            buffer.write(deque_slot(head, self.length, capacity), value);
+        }
+        self.buffer = buffer;
+        self.head = head;
+        self.length = length;
+        self.revision = revision;
+        self
+    }
+
+    fn pop_end(self, front: bool) -> Option<T> {
+        self.guard.check_write();
+        if self.length == 0u64 {
+            return None;
+        }
+        val length = self.length - 1u64;
+        val revision = self.revision + 1u64;
+        val capacity = self.buffer.capacity();
+        val slot = if front {
+            self.head
+        } else {
+            deque_slot(self.head, length, capacity)
+        };
+        val head = if length == 0u64 {
+            0u64
+        } else if front {
+            deque_slot(self.head, 1u64, capacity)
+        } else {
+            self.head
+        };
+        val item = self.buffer.read(slot);
+        self.buffer.release(slot, 1u64);
+        self.head = head;
+        self.length = length;
+        self.revision = revision;
+        Some(item)
+    }
+}
+
+fn deque_slot(head: u64, index: u64, capacity: u64) -> u64 {
+    val first = capacity - head;
+    if index < first {
+        head + index
+    } else {
+        index - first
+    }
+}
+
+fn deque_iter<T>(values: VecDeque<T>) -> DequeIter<T> {
+    values.guard.check_read();
+    DequeIter<T> { values, index: 0u64, revision: values.revision }
+}
+
+impl<T> Iterator for DequeIter<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val values = self.values;
+        values.check_revision(self.revision);
+        if self.index >= values.length {
+            return None;
+        }
+        val item = Some(values.item_at(self.index));
+        self.index += 1u64;
+        item
+    }
+}
+
+impl<T> Iterable for DequeIter<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
+impl<T> Iterable for VecDeque<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        deque_iter(self)
+    }
+}
+
+impl<T> FromIterator<T> for VecDeque<T> {
+    fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
+        val values: VecDeque<T> = VecDeque::new();
+        for item in source {
+            values.push_back(item);
+        }
+        values
+    }
+}
+
+impl<T> PartialEq for VecDeque<T> where T: PartialEq {
+    fn eq(self, other: Self) -> bool {
+        val length = self.len();
+        if length != other.len() {
+            return false;
+        }
+        val left = self.revision;
+        val right = other.revision;
+        var index = 0u64;
+        while index < length {
+            if self.item_at(index) != other.item_at(index) {
+                return false;
+            }
+            self.check_revision(left);
+            other.check_revision(right);
+            index += 1u64;
+        }
+        true
+    }
+}
+
+impl<T> Eq for VecDeque<T> where T: Eq {}
+
+impl<T> Debug for VecDeque<T> where T: Debug {
+    fn debug(self) -> String {
+        val length = self.len();
+        if length == 0u64 {
+            return "[]";
+        }
+        val revision = self.revision;
+        val output = StringBuilder::new();
+        var index = 0u64;
+        while index < length {
+            val text = self.item_at(index).debug();
+            append_sequence_item(output, index, text);
+            self.check_revision(revision);
+            index += 1u64;
+        }
+        output.push_str("]");
+        output.to_string()
+    }
+}
+
+impl<T> core::default::Default for VecDeque<T> {
+    fn default() -> Self {
+        VecDeque::new()
+    }
+}

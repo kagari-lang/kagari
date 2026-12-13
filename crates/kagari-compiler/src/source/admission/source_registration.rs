@@ -37,8 +37,6 @@ use kagari_types::{
     visibility::Visibility,
 };
 
-use std::slice;
-
 #[derive(Default)]
 pub(super) struct ProviderEvidence {
     pub(super) host_schemas: Vec<TypeDeclaration>,
@@ -118,25 +116,51 @@ fn project_records(
             cancel,
         )
         .map_err(AdmissionError::invalid_evidence)?;
-    validate_native_records(module, &records.native_declarations, cancel)?;
     cancel.check().map_err(|_| AdmissionError::Cancelled)?;
     Ok(records.clone())
 }
 
-fn validate_native_records(
+fn match_callables(
     module: &CheckedAnalysis,
-    records: &[NativeDeclaration],
+    mut callables: Vec<NativeDeclaration>,
     cancel: &CancellationToken,
-) -> Result<(), AdmissionError> {
-    validate_native_declarations(records, module.lowered.source.module_identity(), cancel).map_err(
-        |error| {
+) -> Result<HashMap<DefinitionId, NativeDeclaration>, AdmissionError> {
+    // Match written projections before admitting only their checked, closed results.
+    let mut sources = Vec::with_capacity(callables.len());
+    for native in &mut callables {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        let id = &native.declaration;
+        if FoundationNative::for_id(id).is_some() {
+            return Err(AdmissionError::InvalidModule(
+                "reserved Native binding cannot take provider evidence",
+            ));
+        }
+        let authored = module.authored_native(id, cancel)?;
+        if native.function.implementation != CallableImplementation::Native(id.clone())
+            || native.function.signature != authored.declared_signature(cancel)?.signature
+        {
+            return Err(AdmissionError::InvalidModule(
+                "Native declaration and provider signature disagree",
+            ));
+        }
+        native.function.signature = authored.normalized_signature(cancel)?.signature;
+        sources.push(authored);
+    }
+    validate_native_declarations(&callables, module.lowered.source.module_identity(), cancel)
+        .map_err(|error| {
             if cancel.check().is_err() || error == DeclarationValidationError::Cancelled {
                 AdmissionError::Cancelled
             } else {
                 AdmissionError::InvalidModule("invalid executable Native declaration")
             }
-        },
-    )
+        })?;
+    let mut result = HashMap::default();
+    for (native, authored) in callables.into_iter().zip(sources) {
+        validate_callable_proofs(&authored, &native, cancel)?;
+        result.insert(native.declaration.clone(), native);
+    }
+    check_native_coverage(module, &result, cancel)?;
+    Ok(result)
 }
 
 fn match_storage(
@@ -337,37 +361,11 @@ fn match_schemas(
     Ok(result)
 }
 
-fn match_callables(
+fn check_native_coverage(
     module: &CheckedAnalysis,
-    callables: Vec<NativeDeclaration>,
+    natives: &HashMap<DefinitionId, NativeDeclaration>,
     cancel: &CancellationToken,
-) -> Result<HashMap<DefinitionId, NativeDeclaration>, AdmissionError> {
-    let mut result = HashMap::default();
-    for mut native in callables {
-        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-        let id = &native.declaration;
-        if FoundationNative::for_id(id).is_some() {
-            return Err(AdmissionError::InvalidModule(
-                "reserved Native binding cannot take provider evidence",
-            ));
-        }
-        let authored = module.authored_native(id, cancel)?;
-        let declared = authored.declared_signature(cancel)?.signature;
-        if native.function.implementation != CallableImplementation::Native(id.clone())
-            || native.function.signature != declared
-        {
-            return Err(AdmissionError::InvalidModule(
-                "Native declaration and provider signature disagree",
-            ));
-        }
-        validate_callable_proofs(&authored, &native, cancel)?;
-        let normalized = authored.normalized_signature(cancel)?.signature;
-        if normalized != native.function.signature {
-            native.function.signature = normalized;
-            validate_native_records(module, slice::from_ref(&native), cancel)?;
-        }
-        result.insert(id.clone(), native);
-    }
+) -> Result<(), AdmissionError> {
     for function in &module.lowered.module.headers.functions {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         if !matches!(function.implementation, FunctionImplementation::Native) {
@@ -381,11 +379,11 @@ fn match_callables(
             ))?;
         if let Some(reserved) = FoundationNative::for_id(id) {
             validate_foundation_native(module, id, reserved, cancel)?;
-        } else if !result.contains_key(id) {
+        } else if !natives.contains_key(id) {
             return Err(AdmissionError::MissingNativeEvidence(id.clone()));
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 fn validate_callable_proofs(

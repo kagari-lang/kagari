@@ -6,9 +6,8 @@ description: Build the source CLI and follow a complete Kagari control-flow exam
 import SourceExample from '@components/SourceExample.astro';
 import { page, source } from '@site/links.mjs';
 
-Run a small expression program first. The loop walkthrough below also uses
-`Vec`, whose provider is currently withdrawn; it illustrates the intended behavior
-rather than a second runnable example. You need Git and a Rust toolchain compatible with the
+Run a small expression program first. The second example uses Std's `Vec`
+to show how `for` reads a collection. You need Git and a Rust toolchain compatible with the
 repository's <a href={source('Cargo.toml')}>Cargo workspace</a>. The CLI is a source
 build: do **not** use `cargo install kagari-cli`; the published reservation is not
 a functional toolchain distribution.
@@ -51,7 +50,7 @@ fails; those compact assertion expressions are not required loop syntax.
 <SourceExample
   path="examples/syntax/control-flow.kgr"
   command="cargo run -p kagari-cli -- check --syntax-only examples/syntax/control-flow.kgr"
-  result="Parses the complete example. Checking or running it requires the deferred Vec provider."
+  result="Parses all three loops. The syntax-only check does not execute their assertions."
 />
 
 ## Follow the values

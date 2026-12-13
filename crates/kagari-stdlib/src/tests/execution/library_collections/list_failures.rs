@@ -25,7 +25,7 @@ fn assert_vec_fault(error: ExecutionError, message: &str) {
 }
 
 fn assert_invalidated(error: ExecutionError) {
-    assert_vec_fault(error, "Vec iterator invalidated by structural mutation");
+    assert_vec_fault(error, "collection changed during iteration");
 }
 
 #[test]
@@ -84,6 +84,7 @@ fn vec_nc02_exclusive_edit_rejects_aliases_and_cursor_reads() {
         &cancel,
     );
     let unchanged = program.bind::<(), bool>("unchanged").unwrap();
+    let push = program.bind::<(), bool>("push").unwrap();
     for member in [
         "guard_cursor",
         "guard_nested",
@@ -96,8 +97,9 @@ fn vec_nc02_exclusive_edit_rejects_aliases_and_cursor_reads() {
         let attempt = program.bind::<(), ()>(member).unwrap();
         let mut actor = program.runtime(Default::default());
         let error = actor.call(attempt, (), &cancel).expect_err(member);
-        assert_vec_fault(error, "generic Native owner is guarded against this access");
+        assert_vec_fault(error, "collection access conflict");
         assert!(actor.call(unchanged, (), &cancel).unwrap(), "{member}");
+        assert!(actor.call(push, (), &cancel).unwrap(), "{member}");
     }
 }
 
@@ -106,11 +108,16 @@ fn vec_nc02_cursor_survives_set_and_reserve_but_not_push() {
     let cancel = CancellationToken::default();
     let program = linked_compact("sort-cursor-read.kgr", CURSOR_SOURCE, &cancel);
     let start = program.bind::<(), ()>("start").unwrap();
+    let invalid = program.bind::<(), ()>("invalid_alias_write").unwrap();
     let nonstructural = program.bind::<(), bool>("after_set_and_reserve").unwrap();
     let push = program.bind::<(), bool>("push").unwrap();
     let read = program.bind::<(), DtoRoot<Option<i32>>>("read").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.call(start, (), &cancel).unwrap();
+    assert_vec_fault(
+        actor.call(invalid, (), &cancel).unwrap_err(),
+        "collection index out of bounds",
+    );
     assert!(actor.call(nonstructural, (), &cancel).unwrap());
     assert!(actor.call(push, (), &cancel).unwrap());
     assert_invalidated(

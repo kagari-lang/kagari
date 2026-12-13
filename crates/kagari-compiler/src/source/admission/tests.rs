@@ -1,8 +1,7 @@
 use super::{AdmissionError, CheckedCompilation};
 use crate::{
     source::{
-        lower::MirLoweringError,
-        program::{SourceProgramError, lower_program_with_demands},
+        program::lower_program_with_demands,
         provenance::update::{FactKind, SourceBodyKind, TokenRange},
     },
     tests::{
@@ -15,6 +14,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_core_image as core_image;
 use kagari_core_source::include_foundation;
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -23,8 +23,10 @@ use kagari_exec::declarations::{
     host::{
         HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
+    native::{NativeStorageLayout, is_buffer_declaration, is_foundation_provider},
     verify::validate_native_declarations,
 };
+use kagari_exec::exec_types::named::{NamedContract, verify as named_verify};
 use kagari_hir::hir::item::function::FunctionImplementation;
 use kagari_mir::{
     instruction::{CallTarget, ConstructionTarget, Instruction},
@@ -289,181 +291,275 @@ fn host_evidence_matches_the_checked_schema_and_field_scope() {
 }
 
 #[test]
-fn foreign_native_slots_require_closed_bounds_but_static_calls_use_their_arguments() {
+fn foreign_native_slots_keep_closed_applied_receivers_and_trait_arguments() {
     let cancel = CancellationToken::default();
     let supplier = ModuleIdentity::new("pkg", ["provider"]).unwrap();
     let root = ModuleIdentity::new("pkg", ["root"]).unwrap();
-    let fixtures = [
-        (
-            true,
-            include_str!("../../../tests/fixtures/admission/conditional-native-valid.kgr"),
-        ),
-        (
-            false,
-            include_str!("../../../tests/fixtures/admission/conditional-native-invalid.kgr"),
-        ),
-    ];
-    for (valid, root_source) in fixtures {
-        let mut sources = SourceDatabase::default();
-        let provider_file = document(
-            &mut sources,
-            "provider.kgr",
-            &supplier,
-            include_str!("../../../tests/fixtures/admission/conditional-native-provider.kgr"),
-        );
-        let root_file = document(&mut sources, "root.kgr", &root, root_source);
-        let snapshot = SemanticDb::default()
-            .snapshot(sources.snapshot(), &cancel)
-            .unwrap();
-        let checked = snapshot.check_program(root_file, &cancel).unwrap();
-        let provider = checked
-            .modules()
-            .iter()
-            .find(|module| module.lowered.source.id() == provider_file)
-            .unwrap();
-        let native_declarations = provider
-            .lowered
-            .module
-            .headers
-            .functions
-            .iter()
-            .filter(|function| {
-                matches!(function.name.as_str(), "read" | "echo")
-                    && function.implementation == FunctionImplementation::Native
-            })
-            .map(|function| {
-                let id = provider
-                    .declarations
-                    .definition(ResolvedName::Function(function.id))
-                    .unwrap();
-                NativeDeclaration {
-                    declaration: id.clone(),
-                    function: FnDecl {
-                        signature: provider
-                            .authored_native(id, &cancel)
-                            .unwrap()
-                            .declared_signature(&cancel)
-                            .unwrap()
-                            .signature,
-                        implementation: CallableImplementation::Native(id.clone()),
-                        host_policy: None,
-                        method_policy: Default::default(),
-                    },
-                    concrete_result: None,
-                    callable_requirements: vec![],
-                }
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(native_declarations.len(), 2);
-        let evidence = ExecutableModule {
-            identity: supplier.clone(),
-            native_declarations,
-            native_storage: vec![],
-            host_schemas: vec![],
-            host_fields: vec![],
-        };
-        let input = CheckedCompilation::from_exact_provider_evidence(
-            &checked,
-            [(&supplier, &evidence)],
-            &cancel,
-        )
+    let root_source =
+        include_str!("../../../tests/fixtures/admission/conditional-native-valid.kgr");
+    let mut sources = SourceDatabase::default();
+    let provider_file = document(
+        &mut sources,
+        "provider.kgr",
+        &supplier,
+        include_str!("../../../tests/fixtures/admission/conditional-native-provider.kgr"),
+    );
+    let root_file = document(&mut sources, "root.kgr", &root, root_source);
+    let snapshot = SemanticDb::default()
+        .snapshot(sources.snapshot(), &cancel)
         .unwrap();
-        let mir = lower_program_with_demands(&input, &Default::default(), None);
-        if !valid {
-            let error = mir.unwrap_err();
-            assert!(
-                matches!(&error, SourceProgramError::Lowering {
-                module,
-                error: MirLoweringError::MissingBinding("conditional Native interface slot requires a closed bound proof"),
-            } if module.as_ref() == &supplier),
-                "{error:?}"
-            );
-            continue;
-        }
-
-        let mir = mir.unwrap();
-        let modules = mir
-            .modules()
-            .iter()
-            .map(|module| ConstructionModule::from(&**module))
-            .collect::<Vec<_>>();
-        let methods = construction_methods(&modules, &cancel).unwrap();
-        let supplier_code = mir
-            .modules()
-            .iter()
-            .find(|module| module.identity == supplier)
-            .unwrap();
-        let caller = mir
-            .modules()
-            .iter()
-            .find(|module| module.identity == root)
-            .unwrap();
-        let main = caller
-            .functions
-            .iter()
-            .find(|body| body.instance.declaration.name() == Some("main"))
-            .unwrap();
-        let instructions = || main.blocks.iter().flat_map(|block| &block.instructions);
-        let (implementation, arguments) = instructions()
-            .find_map(|op| match op {
-                Instruction::MakeInterface {
-                    target:
-                        ConstructionTarget::Declared {
-                            implementation,
-                            arguments,
-                            ..
-                        },
-                    ..
-                } => Some((implementation, arguments)),
-                _ => None,
-            })
-            .unwrap();
-        let owner = implementation.authored().unwrap();
-        assert_eq!(owner.module(), &supplier);
-        let integer = Ty::builtin(BuiltinType::I32);
-        let boolean = Ty::builtin(BuiltinType::Bool);
-        assert_eq!(arguments, slice::from_ref(&integer));
-        let read = owner.child(DefinitionKind::Method, "read", 0).unwrap();
-        let target = supplier_code
-            .native_targets
-            .iter()
-            .find(|target| target.instance.declaration == read)
-            .unwrap();
-        assert_eq!(target.instance.arguments, slice::from_ref(&integer));
-        assert_eq!(target.signature.result, integer);
-        let [bound] = target.requirements.as_slice() else {
-            panic!("Read's selected Native body requires one closed bound");
-        };
-        assert_eq!(bound.ty, integer);
-        let [constraint] = bound.constraints.as_slice() else {
-            panic!("Read's selected Native body requires Enabled");
-        };
-        assert_eq!(constraint.declaration.module(), &supplier);
-        assert_eq!(constraint.declaration.name(), Some("Enabled"));
-        let [method] = methods.as_slice() else {
-            panic!("only Read selects a dynamic slot");
-        };
-        assert_eq!(method.body, target.instance);
-        assert_eq!(method.interface.declaration.name(), Some("Read"));
-        assert_eq!(method.interface.arguments, slice::from_ref(&integer));
-        assert_eq!(method.slot, 0);
-        assert!(method.parameters.is_empty() && method.arguments.is_empty());
-        let calls = instructions()
-            .filter_map(|op| match op {
-                Instruction::Call {
-                    callee: CallTarget::Native(import),
-                    ..
-                } => Some(import),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let [target] = calls.as_slice() else {
-            panic!("the static Echo call has one direct Native import");
-        };
-        assert_eq!(target.instance.declaration.name(), Some("echo"));
-        assert_eq!(target.instance.arguments, slice::from_ref(&boolean));
-        assert_eq!(target.signature.result, boolean);
+    let checked = snapshot.check_program(root_file, &cancel).unwrap();
+    let provider = checked
+        .modules()
+        .iter()
+        .find(|module| module.lowered.source.id() == provider_file)
+        .unwrap();
+    let native_declarations = provider
+        .lowered
+        .module
+        .headers
+        .functions
+        .iter()
+        .filter(|function| {
+            matches!(function.name.as_str(), "read" | "echo")
+                && function.implementation == FunctionImplementation::Native
+        })
+        .map(|function| {
+            let id = provider
+                .declarations
+                .definition(ResolvedName::Function(function.id))
+                .unwrap();
+            NativeDeclaration {
+                declaration: id.clone(),
+                function: FnDecl {
+                    signature: provider
+                        .authored_native(id, &cancel)
+                        .unwrap()
+                        .declared_signature(&cancel)
+                        .unwrap()
+                        .signature,
+                    implementation: CallableImplementation::Native(id.clone()),
+                    host_policy: None,
+                    method_policy: Default::default(),
+                },
+                concrete_result: None,
+                callable_requirements: vec![],
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(native_declarations.len(), 2);
+    let evidence = ExecutableModule {
+        identity: supplier.clone(),
+        native_declarations,
+        native_storage: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let input = CheckedCompilation::from_exact_provider_evidence(
+        &checked,
+        [(&supplier, &evidence)],
+        &cancel,
+    )
+    .unwrap();
+    for native in &evidence.native_declarations {
+        assert_eq!(
+            input
+                .module(&supplier)
+                .unwrap()
+                .admitted_native_declaration(&native.declaration),
+            Some(native)
+        );
+        assert!(
+            input
+                .module(&root)
+                .unwrap()
+                .admitted_native_declaration(&native.declaration)
+                .is_none()
+        );
     }
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let modules = mir
+        .modules()
+        .iter()
+        .map(|module| ConstructionModule::from(&**module))
+        .collect::<Vec<_>>();
+    let methods = construction_methods(&modules, &cancel).unwrap();
+    let supplier_code = mir
+        .modules()
+        .iter()
+        .find(|module| module.identity == supplier)
+        .unwrap();
+    let caller = mir
+        .modules()
+        .iter()
+        .find(|module| module.identity == root)
+        .unwrap();
+    let main = caller
+        .functions
+        .iter()
+        .find(|body| body.instance.declaration.name() == Some("main"))
+        .unwrap();
+    let instructions = || main.blocks.iter().flat_map(|block| &block.instructions);
+    let (implementation, arguments) = instructions()
+        .find_map(|op| match op {
+            Instruction::MakeInterface {
+                target:
+                    ConstructionTarget::Declared {
+                        implementation,
+                        arguments,
+                        ..
+                    },
+                ..
+            } => Some((implementation, arguments)),
+            _ => None,
+        })
+        .unwrap();
+    let owner = implementation.authored().unwrap();
+    assert_eq!(owner.module(), &supplier);
+    let integer = Ty::builtin(BuiltinType::I32);
+    let boolean = Ty::builtin(BuiltinType::Bool);
+    assert!(arguments.is_empty());
+    let read = owner.child(DefinitionKind::Method, "read", 0).unwrap();
+    let target = supplier_code
+        .native_targets
+        .iter()
+        .find(|target| target.instance.declaration == read)
+        .unwrap();
+    assert!(target.instance.arguments.is_empty());
+    assert!(
+        matches!(target.signature.params[0].kind(), TyKind::Struct(receiver) if receiver.arguments == [integer.clone()])
+    );
+    assert_eq!(target.signature.result, integer);
+    let [bound] = target.requirements.as_slice() else {
+        panic!("Read's selected Native body requires one closed bound");
+    };
+    assert_eq!(bound.ty, integer);
+    let [constraint] = bound.constraints.as_slice() else {
+        panic!("Read's selected Native body requires Enabled");
+    };
+    assert_eq!(constraint.declaration.module(), &supplier);
+    assert_eq!(constraint.declaration.name(), Some("Enabled"));
+    assert_eq!(methods.len(), 2);
+    let method = methods
+        .iter()
+        .find(|method| method.body.declaration == read)
+        .unwrap();
+    assert_eq!(method.body, target.instance);
+    assert_eq!(method.interface.declaration.name(), Some("Read"));
+    assert_eq!(method.interface.arguments, slice::from_ref(&integer));
+    assert_eq!(method.slot, 0);
+    assert!(method.parameters.is_empty() && method.arguments.is_empty());
+    let calls = instructions()
+        .filter_map(|op| match op {
+            Instruction::Call {
+                callee: CallTarget::Native(import),
+                ..
+            } => Some(import),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [target] = calls.as_slice() else {
+        panic!("the static Echo call has one direct Native import");
+    };
+    assert_eq!(target.instance.declaration.name(), Some("echo"));
+    assert!(methods.iter().any(|method| method.body == target.instance
+        && method.interface.declaration.name() == Some("Echo")));
+    assert!(target.instance.arguments.is_empty());
+    assert_eq!(target.signature.result, boolean);
+}
+
+#[test]
+fn buffer_contract_survives_source_admission_and_portable_verification() {
+    let cancel = CancellationToken::default();
+    let owner = ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap();
+    let source = include_foundation(Default::default(), &cancel).unwrap();
+    let file = source.module(&owner).unwrap().id();
+    let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(file, &cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
+    let mir = lower_program_with_demands(&input, &Default::default(), None).unwrap();
+    let abi = &mir
+        .modules()
+        .iter()
+        .find(|module| module.identity == owner)
+        .unwrap()
+        .abi;
+    let mut evidence = core_image::evidence()
+        .unwrap()
+        .iter()
+        .filter(|record| checked.dependencies(&record.identity).is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    let module = evidence
+        .iter_mut()
+        .find(|record| record.identity == owner)
+        .unwrap();
+    let [storage] = module.native_storage.as_slice() else {
+        panic!("only Buffer has Native storage");
+    };
+    assert!(is_buffer_declaration(&storage.declaration));
+    assert_eq!(
+        storage.definition.kind,
+        TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)
+    );
+    let mut foundation = 0;
+    let mut guard_methods = Vec::new();
+    for native in &abi.native_declarations {
+        let id = &native.declaration;
+        if is_foundation_provider(id) {
+            assert_eq!(id.parent().unwrap().occurrence(), Some(0));
+            foundation += 1;
+        } else {
+            assert!(native.function.signature.generic_params.is_empty());
+            if id.kind() == Some(DefinitionKind::Method) {
+                assert!(
+                    matches!(native.function.signature.params[0].ty.kind(), TyKind::Struct(guard) if guard.declaration.name() == Some("Guard"))
+                );
+                guard_methods.push(id.name().unwrap());
+            }
+        }
+    }
+    assert_eq!(foundation, 9);
+    guard_methods.sort_unstable();
+    assert_eq!(guard_methods, ["exclusive", "leave", "probe"]);
+    let mut named = abi.named_declarations.clone();
+    // A concealed binder must be detected even without a public table.
+    named_verify::validate(&named, &[], &owner, &cancel).unwrap();
+    let guard = named
+        .iter_mut()
+        .find(|record| {
+            record.declaration.kind() == Some(DefinitionKind::Impl)
+                && record.declaration.occurrence() == Some(1)
+        })
+        .unwrap();
+    let NamedContract::Implementation(header) = &mut guard.contract else {
+        panic!("Guard impl");
+    };
+    header.generic_params.push(GenericParam {
+        owner: (&guard.declaration).into(),
+        position: 0,
+    });
+    assert!(named_verify::validate(&named, &[], &owner, &cancel).is_err());
+
+    let constructor = &mut module
+        .native_declarations
+        .iter_mut()
+        .find(|entry| entry.declaration.name() == Some("new"))
+        .unwrap()
+        .function
+        .signature;
+    let TyKind::NativeObject(mut applied) = constructor.return_type.clone().into_kind() else {
+        panic!("Buffer::new must return Buffer<T>");
+    };
+    applied.arguments = vec![Ty::builtin(BuiltinType::I32)];
+    constructor.return_type = Ty::native_object(applied);
+    constructor.generic_params.clear();
+    assert_eq!(
+        CheckedCompilation::from_core_image_source(&checked, &evidence, &cancel).err(),
+        Some(AdmissionError::InvalidModule(
+            "Native declaration and provider signature disagree"
+        ))
+    );
 }
 
 #[test]
@@ -508,10 +604,12 @@ fn source_native_revalidates_the_normalized_result_type() {
             concrete_result: None,
             callable_requirements: vec![],
         });
-        validate_native_declarations(&provider.native_declarations, &owner, &cancel).unwrap();
-        let result = CheckedCompilation::from_program_with_provider_evidence(
+        assert!(
+            validate_native_declarations(&provider.native_declarations, &owner, &cancel).is_err()
+        );
+        let result = CheckedCompilation::from_exact_provider_evidence(
             &checked,
-            &[(&owner, &provider)],
+            [(&owner, &provider)],
             &cancel,
         );
         if !result_is_host {

@@ -1,0 +1,521 @@
+use super::{append_sequence_item, sequence_capacity};
+
+use crate::collections::{List, MutableList};
+
+use alloc::buffer::{Buffer, Guard};
+
+use alloc::string::{String, StringBuilder};
+
+use core::cmp::{Eq, Less, Ord, Ordering, PartialEq};
+
+use core::fmt::Debug;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::ops::Index;
+
+use core::option::{Option, Some, None};
+
+/// A shared, growable sequence. Constructing from an array copies its structure,
+/// not the objects referenced by its elements.
+pub struct Vec<T> {
+    var buffer: Buffer<T>,
+    var length: u64,
+    var revision: u64,
+    val guard: Guard
+}
+
+/// A shared cursor over a Vec. Structural edits invalidate the next read;
+/// element replacement and capacity changes do not.
+pub struct VecIter<T> {
+    val values: Vec<T>,
+    var index: u64,
+    val revision: u64
+}
+
+impl<T> Vec<T> {
+    /// Constructs an empty vector.
+    pub fn new() -> Self {
+        val buffer: Buffer<T> = Buffer::new(0u64);
+        Vec<T> { buffer, length: 0u64, revision: 0u64, guard: Guard::new() }
+    }
+
+    /// Copies the array's elements in order into independent vector storage.
+    pub fn from(source: [T]) -> Self {
+        val length = source.len();
+        val buffer: Buffer<T> = Buffer::new(length);
+        var index = 0u64;
+        while index < length {
+            buffer.write(index, source[index]);
+            index += 1u64;
+        }
+        Vec<T> { buffer, length, revision: 0u64, guard: Guard::new() }
+    }
+
+    /// Returns the number of elements.
+    pub fn len(self) -> u64 {
+        self.size()
+    }
+
+    /// Returns whether the vector contains no elements.
+    pub fn is_empty(self) -> bool {
+        self.size() == 0u64
+    }
+
+    /// Returns the element at `index`, or `None` if it is absent.
+    pub fn get(self, index: u64) -> Option<T> {
+        self.lookup(index)
+    }
+
+    /// Appends one element and returns the same vector.
+    pub fn push(self, value: T) -> Self {
+        self.guard.check_write();
+        self.add_at(self.length, value);
+        self
+    }
+
+    /// Removes the last element, or returns `None` when empty.
+    pub fn pop(self) -> Option<T> {
+        self.take_last()
+    }
+
+    /// Replaces an existing element without invalidating cursors.
+    pub fn set(self, index: u64, value: T) {
+        self.replace_at(index, value);
+    }
+
+    /// Inserts at `index`, or appends at the length. Returns the same vector.
+    pub fn insert(self, index: u64, value: T) -> Self {
+        self.guard.check_write();
+        self.add_at(index, value);
+        self
+    }
+
+    /// Exchanges two existing elements. Different indices invalidate existing cursors.
+    /// Equal valid indices do nothing. An out-of-bounds index traps before mutation.
+    pub fn swap(self, left: u64, right: u64) {
+        self.guard.check_write();
+        if left >= self.length || right >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        if left != right {
+            val revision = self.revision + 1u64;
+            self.buffer.swap(left, right);
+            self.revision = revision;
+        }
+    }
+
+    /// Removes an element at `index`, or returns `None` if it is absent.
+    pub fn remove(self, index: u64) -> Option<T> {
+        self.take_at(index)
+    }
+
+    /// Removes every element without releasing the reserved capacity.
+    pub fn clear(self) {
+        self.clear_items();
+    }
+
+    /// Reserves capacity for `additional` elements beyond the current length.
+    pub fn reserve(self, additional: u64) {
+        self.guard.check_write();
+        val Some(needed) = self.length.checked_add(additional) else {
+            alloc::buffer::fail_bounds();
+        };
+        if needed > self.buffer.capacity() {
+            self.buffer = self.grown_buffer(needed);
+        }
+    }
+
+    /// Starts a new cursor at the first element, without taking a snapshot.
+    pub fn iter(self) -> VecIter<T> {
+        vec_iter(self)
+    }
+
+    /// Sorts in place by the element order, stably.
+    pub fn sort(self) where T: Ord {
+        self.order_by(|left, right| left.cmp(right));
+    }
+
+    /// Sorts in place with `compare`, preserving the order of equal elements.
+    pub fn sort_by(self, compare: fn(T, T) -> Ordering) {
+        self.order_by(compare);
+    }
+
+    /// Sorts in place by keys computed during each comparison, without caching.
+    pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
+        self.order_by(|left, right| key(left).cmp(key(right)));
+    }
+
+    /// Keeps the elements accepted by `keep`, in their original order.
+    pub fn retain(self, keep: fn(T) -> bool) {
+        self.guard.exclusive();
+        self.compact(0u64, |kept, item| keep(item));
+        self.guard.leave();
+    }
+
+    /// Keeps the first element of each run of adjacent equal elements.
+    pub fn dedup(self) where T: Eq {
+        self.guard.exclusive();
+        val buffer = self.buffer;
+        self.compact(1u64, |kept, item| buffer.read(kept - 1u64) != item);
+        self.guard.leave();
+    }
+
+    fn size(self) -> u64 {
+        self.guard.check_read();
+        self.length
+    }
+
+    fn lookup(self, index: u64) -> Option<T> {
+        self.guard.check_read();
+        if index >= self.length {
+            return None;
+        }
+        Some(self.buffer.read(index))
+    }
+
+    fn replace_at(self, index: u64, value: T) {
+        self.guard.check_write();
+        if index >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        self.buffer.write(index, value);
+    }
+
+    fn grown_buffer(self, capacity: u64) -> Buffer<T> {
+        val buffer: Buffer<T> = Buffer::new(capacity);
+        self.buffer.copy(0u64, buffer, 0u64, self.length);
+        buffer
+    }
+
+    fn add_at(self, index: u64, value: T) {
+        val length = self.length;
+        if index > length {
+            alloc::buffer::fail_bounds();
+        }
+        val next = length + 1u64;
+        val revision = self.revision + 1u64;
+        var buffer = self.buffer;
+        if length == buffer.capacity() {
+            buffer = self.grown_buffer(sequence_capacity(length));
+        }
+        if index == length {
+            buffer.write(index, value);
+        } else {
+            buffer.shift_right(index, length - index, value);
+        }
+        self.buffer = buffer;
+        self.length = next;
+        self.revision = revision;
+    }
+
+    fn take_last(self) -> Option<T> {
+        self.guard.check_write();
+        if self.length == 0u64 {
+            return None;
+        }
+        self.remove_item(self.length - 1u64)
+    }
+
+    fn take_at(self, index: u64) -> Option<T> {
+        self.guard.check_write();
+        if index >= self.length {
+            return None;
+        }
+        self.remove_item(index)
+    }
+
+    fn remove_item(self, index: u64) -> Option<T> {
+        val length = self.length - 1u64;
+        val revision = self.revision + 1u64;
+        val item = self.buffer.read(index);
+        self.buffer.shift_left(index, length - index);
+        self.length = length;
+        self.revision = revision;
+        Some(item)
+    }
+
+    fn clear_items(self) {
+        self.guard.check_write();
+        val revision = self.revision + 1u64;
+        self.buffer.release(0u64, self.length);
+        self.length = 0u64;
+        self.revision = revision;
+    }
+
+    fn check_revision(self, revision: u64) {
+        self.guard.check_read();
+        if self.revision != revision {
+            alloc::buffer::fail_revision();
+        }
+    }
+
+    fn order_by(self, compare: fn(T, T) -> Ordering) {
+        self.guard.exclusive();
+        if self.length > 1u64 {
+            self.merge_sort(compare);
+        }
+        self.guard.leave();
+    }
+
+    fn merge_sort(self, compare: fn(T, T) -> Ordering) {
+        val length = self.length;
+        val scratch: Buffer<T> = Buffer::new(length);
+        val original = self.revision;
+        var width = 1u64;
+        while width < length {
+            var start = 0u64;
+            while width < length - start {
+                val middle = start + width;
+                val end = if width < length - middle {
+                    middle + width
+                } else {
+                    length
+                };
+                self.merge_runs(start, middle, end, scratch, original, compare);
+                start = end;
+            }
+            width *= 2u64;
+        }
+    }
+
+    fn merge_runs(
+        self,
+        start: u64,
+        middle: u64,
+        end: u64,
+        scratch: Buffer<T>,
+        original: u64,
+        compare: fn(T, T) -> Ordering
+    ) {
+        var left = start;
+        var right = middle;
+        var target = start;
+        var first = start;
+        while left < middle && right < end {
+            val a = self.buffer.read(right);
+            val b = self.buffer.read(left);
+            // Only a strictly smaller right element can precede the left run.
+            if val Less = compare(a, b) {
+                scratch.write(target, a);
+                right += 1u64;
+            } else {
+                if right == middle {
+                    first += 1u64;
+                } else {
+                    scratch.write(target, b);
+                }
+                left += 1u64;
+            }
+            target += 1u64;
+        }
+        if right == middle {
+            return;
+        }
+        // The untouched right suffix is already in place. Publish only the
+        // complete permutation, never a partial run across a cancellation point.
+        if left < middle {
+            self.buffer.copy(left, scratch, target, middle - left);
+        }
+        val revision = original + 1u64;
+        scratch.copy(first, self.buffer, first, right - first);
+        self.revision = revision;
+    }
+
+    fn compact(self, start: u64, accept: fn(u64, T) -> bool) {
+        val length = self.length;
+        if start >= length {
+            return;
+        }
+        // Only the unvisited suffix can be permuted. Track displaced slots in
+        // both directions so callbacks still see encounter order in linear time.
+        val positions = [0u64; length];
+        val originals = [0u64; length];
+        var kept = start;
+        var original = start;
+        var revision = self.revision;
+        while original < length {
+            val current = mapped_slot(positions, original);
+            val keep = accept(kept, self.buffer.read(current));
+            val target = if keep {
+                kept
+            } else {
+                self.length - 1u64
+            };
+            if !keep && self.length == length {
+                revision += 1u64;
+            }
+            if current != target {
+                val displaced = mapped_slot(originals, target);
+                positions[displaced] = current + 1u64;
+                originals[current] = displaced + 1u64;
+                // A swap is itself a valid reorder if cancellation precedes release.
+                self.buffer.swap(current, target);
+                self.revision = revision;
+            }
+            if keep {
+                kept += 1u64;
+            } else {
+                self.buffer.release(target, 1u64);
+                self.length = target;
+                self.revision = revision;
+            }
+            original += 1u64;
+        }
+    }
+}
+
+fn mapped_slot(mapping: [u64], index: u64) -> u64 {
+    val encoded = mapping[index];
+    if encoded == 0u64 {
+        index
+    } else {
+        encoded - 1u64
+    }
+}
+
+fn vec_iter<T>(values: Vec<T>) -> VecIter<T> {
+    values.guard.check_read();
+    VecIter<T> { values, index: 0u64, revision: values.revision }
+}
+
+impl<T> Iterator for VecIter<T> {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        val values = self.values;
+        values.check_revision(self.revision);
+        if self.index >= values.length {
+            return None;
+        }
+        val item = Some(values.buffer.read(self.index));
+        self.index += 1u64;
+        item
+    }
+}
+
+impl<T> Iterable for VecIter<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        self
+    }
+}
+
+impl<T> Iterable for Vec<T> {
+    type Item = T;
+
+    fn iter(self) -> Iterator<Item = T> {
+        vec_iter(self)
+    }
+}
+
+impl<T> Index<u64> for Vec<T> {
+    type Output = T;
+
+    fn index(self, key: u64) -> T {
+        self.guard.check_read();
+        if key >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        self.buffer.read(key)
+    }
+}
+
+impl<T> List<T> for Vec<T> {
+    fn len(self) -> u64 {
+        self.size()
+    }
+
+    fn is_empty(self) -> bool {
+        self.size() == 0u64
+    }
+
+    fn get(self, index: u64) -> Option<T> {
+        self.lookup(index)
+    }
+}
+
+impl<T> MutableList<T> for Vec<T> {
+    fn push(self, value: T) {
+        self.guard.check_write();
+        self.add_at(self.length, value);
+    }
+
+    fn pop(self) -> Option<T> {
+        self.take_last()
+    }
+
+    fn insert(self, index: u64, value: T) {
+        self.guard.check_write();
+        self.add_at(index, value);
+    }
+
+    fn remove(self, index: u64) -> Option<T> {
+        self.take_at(index)
+    }
+
+    fn clear(self) {
+        self.clear_items();
+    }
+
+    fn set(self, index: u64, value: T) {
+        self.replace_at(index, value);
+    }
+
+    fn sort_by(self, compare: fn(T, T) -> Ordering) {
+        self.order_by(compare);
+    }
+}
+
+impl<T> FromIterator<T> for Vec<T> {
+    fn from_iter<M: Iterable<Item = T>>(source: M) -> Self {
+        val values: Vec<T> = Vec::new();
+        for item in source {
+            values.push(item);
+        }
+        values
+    }
+}
+
+impl<T> PartialEq for Vec<T> where T: PartialEq {
+    fn eq(self, other: Self) -> bool {
+        val length = self.size();
+        if length != other.size() {
+            return false;
+        }
+        val left = self.revision;
+        val right = other.revision;
+        var index = 0u64;
+        while index < length {
+            if self.buffer.read(index) != other.buffer.read(index) {
+                return false;
+            }
+            // A mismatch short-circuits; a match requires another read, even at EOF.
+            self.check_revision(left);
+            other.check_revision(right);
+            index += 1u64;
+        }
+        true
+    }
+}
+
+impl<T> Debug for Vec<T> where T: Debug {
+    fn debug(self) -> String {
+        val length = self.size();
+        if length == 0u64 {
+            return "[]";
+        }
+        val revision = self.revision;
+        val output = StringBuilder::new();
+        var index = 0u64;
+        while index < length {
+            val text = self.buffer.read(index).debug();
+            append_sequence_item(output, index, text);
+            self.check_revision(revision);
+            index += 1u64;
+        }
+        output.push_str("]");
+        output.to_string()
+    }
+}

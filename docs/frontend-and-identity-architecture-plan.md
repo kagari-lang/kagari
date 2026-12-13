@@ -450,7 +450,7 @@ renaming crates:
 | Callable target | `CallableKind::{Required, Script, Native}` (no binding ID) | `CallableImplementation::{Required, Script, Native(DefinitionId)}` |
 | Function header | Policy-free semantic `FnDecl` (`FnSignatureCore` + `kind: CallableKind`, no policies or binding ID) | Executable function record (`FnSignatureCore` + `implementation`, `host_policy: Option<HostCallPolicy>`, `method_policy: MethodPolicy`); **derive `kind(&self) -> CallableKind` from `implementation`** instead of storing two tags that can disagree |
 | Type header | Policy-free semantic `TypeDef` / `FieldDef` with `TypeKind::{Struct, Enum, Native(NativeTypeConstructor), NativeStorage, Host}` (no `HostTypePolicy` or `NativeStorageLayout`) | Executable type contract attaching `HostTypePolicy`, `HostFieldPolicy`, and `NativeStorageLayout` |
-| Trait & provider records | Policy-free `TraitDef` (semantic method headers + `ConversionAdapter`) | `NativeDeclaration`, `TypeDeclaration`, `ExecutableModule`, `HostPathDeclaration`, `ScriptExpr` |
+| Trait & provider records | Policy-free `TraitDef` (semantic method headers + `ConversionAdapter`) | `NativeDeclaration`, `TypeDeclaration`, `ExecutableModule`, `HostPathDeclaration` |
 
 Invariants that MUST NOT be weakened when removing placeholders:
 
@@ -461,7 +461,7 @@ Invariants that MUST NOT be weakened when removing placeholders:
    binding IDs, both
    [source_registration.rs](../crates/kagari-compiler/src/source/admission/source_registration.rs)
    (`match_callables`) and
-   [installation/source.rs](../crates/kagari-runtime/src/native/installation/source.rs)
+   [installation/source.rs](https://github.com/kagari-lang/kagari/blob/3ec22ca256bcc0a7aab795bc7755d873eb7f3923/crates/kagari-runtime/src/native/installation/source.rs)
    (`seal_bindings`) MUST explicitly check
    `native.function.implementation == CallableImplementation::Native(id.clone())`
    for authored local Native declarations so another function with an identical
@@ -509,7 +509,7 @@ Placeholders and workarounds removed by this split:
   compare HIR's semantic signature directly against the semantic slice of each
   provider's `NativeDeclaration` alongside the explicit exact-binding-target
   check, instead of copying `host_policy` / `method_policy` onto HIR output.
-- [crates/kagari-runtime/src/native/catalog/source.rs](../crates/kagari-runtime/src/native/catalog/source.rs):
+- [crates/kagari-runtime/src/native/catalog/source.rs](https://github.com/kagari-lang/kagari/blob/3ec22ca256bcc0a7aab795bc7755d873eb7f3923/crates/kagari-runtime/src/native/catalog/source.rs):
   validate policy-free semantic records directly and delete
   `allow_unconfigured_host` plus temporary placeholder `HostFieldPolicy` /
   `HostCallPolicy` synthesis.
@@ -711,7 +711,7 @@ limits; `kagari-common` supplies only the parameterized bounded collections.
   that source and a separate output path in each checkout. The KBCs matched
   byte-for-byte (SHA-256 `3a918c68bd4278c2b3296a15a5d132b38004c43795ab8dbae83585f7ed2ccf67`).
   For Host/Native, temporarily call `fixtures::readable_program` from the
-  [Compiler Host tests](../crates/kagari-compiler/src/tests/bytecode/host_contracts.rs)
+  [Compiler Host tests](https://github.com/kagari-lang/kagari/blob/3ec22ca256bcc0a7aab795bc7755d873eb7f3923/crates/kagari-compiler/src/tests/bytecode/host_contracts.rs)
   with `pub trait Readable<T> { fn get(self) -> T; } pub fn invoke(counter: Counter) -> i32 { counter.get() } fn main() {}`.
   Use `mem://counter.kgr` for the provider document in both checkouts so debug
   metadata does not encode different checkout paths. Build with
@@ -805,7 +805,7 @@ AOT bundles when required by the existing source-derived build fingerprint.
   `declared_native_enum_signatures_reject_missing_provider_contracts`. The same
   failure reproduces before FA03 at `d435be4a6` with `cargo test -p kagari-runtime --lib
   declared_native_enum_signatures_reject_missing_provider_contracts`: the
-  [Runtime declaration test](../crates/kagari-runtime/src/module/tests/enum_declarations.rs)
+  [Runtime declaration test](https://github.com/kagari-lang/kagari/blob/7e4d5f8a85a5268ea0830fe545262165860b4ea2/crates/kagari-runtime/src/module/tests/enum_declarations.rs)
   expects the type-application diagnostic, but the missing nominal ID is rejected
   by native identity validation first. The fixture and assertion were not
   changed; this remains follow-up work at the Runtime declaration boundary.

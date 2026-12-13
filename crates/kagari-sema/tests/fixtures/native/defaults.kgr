@@ -1,6 +1,12 @@
-native fn default_read<T: NativeRead>(value: T) -> i32;
+fn default_read<T: NativeRead>(value: T) -> i32 {
+    1
+}
 
-native fn default_fixed<T: NativeRead>(value: T) -> i32;
+fn default_fixed<T: NativeRead>(value: T) -> i32 {
+    1
+}
+
+native fn leaf() -> i32;
 
 pub trait NativeRead {
     fn read(self) -> i32 {
@@ -11,5 +17,7 @@ pub trait NativeRead {
         default_fixed::<Self>(self)
     }
 
-    native fn native_read(self) -> i32;
+    fn native_read(self) -> i32 {
+        leaf()
+    }
 }

@@ -12,6 +12,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     artifact::CompactArtifact,
+    program::CompactTarget,
     verify::{VerifiedCompactProgram, VerifyError},
 };
 use kagari_exec::declarations::{
@@ -20,8 +21,8 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
-        ManagedType, NativeArray, NativeCtx, NativeFault, NativeFn, NativeLinkFault,
+        CompactProviders, Engine, HostPackage, InstallError, Limits, LinkError, Managed,
+        ManagedOutput, ManagedType, NativeArray, NativeCtx, NativeFault, NativeFn, NativeLinkFault,
         NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, TracedNative, typed,
     },
     native_data,
@@ -33,7 +34,7 @@ use kagari_source::{
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{NominalTy, Ty},
 };
 use rstest::rstest;
 use std::slice;
@@ -54,19 +55,15 @@ const WRONG: &str = include_str!("../fixtures/embedding/native-results/wrong-res
 native_data! { struct ScalarBox { value: i32 } }
 
 impl ManagedType for ScalarBox {
-    const TARGET: NativeTarget = NativeTarget::new("example", &["results"], "Box");
-
-    fn type_arguments() -> Vec<Ty> {
-        vec![Ty::builtin(BuiltinType::I32)]
-    }
+    const TARGET: NativeTarget = NativeTarget::new("example", &["results"], "ScalarBox");
 }
 
 struct FactorySchema;
 
 impl NativeNominalSchema for FactorySchema {
-    const PACKAGE: &'static str = CLIENT;
-    const MODULE: &'static [&'static str] = &[];
-    const NAME: &'static str = "F";
+    const PACKAGE: &'static str = "example";
+    const MODULE: &'static [&'static str] = &["results"];
+    const NAME: &'static str = "Maker";
 }
 
 type FactoryValue = NativeStruct<FactorySchema>;
@@ -113,34 +110,21 @@ impl NativeFn for FactoryOne {
 struct ArrayBoxType;
 
 impl ManagedType for ArrayBoxType {
-    const TARGET: NativeTarget = ScalarBox::TARGET;
-
-    fn type_arguments() -> Vec<Ty> {
-        vec![Ty::array(Box::new(Ty::builtin(BuiltinType::I32)))]
-    }
+    const TARGET: NativeTarget = NativeTarget::new("example", &["results"], "ArrayBox");
 }
 
 struct PayloadSchema;
 
 impl NativeNominalSchema for PayloadSchema {
-    const PACKAGE: &'static str = CLIENT;
-    const MODULE: &'static [&'static str] = &[];
+    const PACKAGE: &'static str = "example";
+    const MODULE: &'static [&'static str] = &["results"];
     const NAME: &'static str = "Payload";
 }
 
 struct RecordBoxType;
 
 impl ManagedType for RecordBoxType {
-    const TARGET: NativeTarget = ScalarBox::TARGET;
-
-    fn type_arguments() -> Vec<Ty> {
-        let root = DefinitionId::root(ModuleIdentity::root(CLIENT)).unwrap();
-        vec![Ty::structure(NominalTy {
-            declaration: child(&root, DefinitionKind::Struct, "Payload"),
-            arguments: vec![],
-            associated_types: Default::default(),
-        })]
-    }
+    const TARGET: NativeTarget = NativeTarget::new("example", &["results"], "RecordBox");
 }
 
 type Array = NativeArray<i32>;
@@ -200,6 +184,17 @@ impl NativeFn for ArraySingleton {
     }
 }
 
+struct Answer;
+
+impl NativeFn for Answer {
+    type Args = ();
+    type Output = ManagedOutput<ScalarBox>;
+
+    fn call(cx: &mut NativeCtx<'_, '_>, (): ()) -> Result<Self::Output, NativeFault> {
+        cx.alloc_payload(ScalarBox { value: 42 })
+    }
+}
+
 struct Wrong;
 
 impl NativeFn for Wrong {
@@ -207,7 +202,7 @@ impl NativeFn for Wrong {
     type Output = i32;
 
     fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
-        panic!("a wrong Rust return carrier must be rejected at link time")
+        panic!("an incompatible result must be rejected before execution")
     }
 }
 
@@ -215,24 +210,30 @@ fn child(owner: &DefinitionId, kind: DefinitionKind, name: &str) -> DefinitionId
     owner.child(kind, name, 0).unwrap()
 }
 
-fn generic(owner: &DefinitionId) -> GenericParam {
-    GenericParam {
-        owner: owner.clone().into(),
-        position: 0,
+fn storage(root: &DefinitionId, name: &str) -> TypeDeclaration {
+    TypeDeclaration {
+        declaration: child(root, DefinitionKind::NativeType, name),
+        definition: TypeDef {
+            name: name.into(),
+            kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
+        },
     }
 }
 
-fn applied(declaration: &DefinitionId, argument: Ty) -> NominalTy {
+fn nominal(declaration: DefinitionId, arguments: Vec<Ty>) -> NominalTy {
     NominalTy {
-        declaration: declaration.clone(),
-        arguments: vec![argument],
+        declaration,
+        arguments,
         associated_types: Default::default(),
     }
 }
 
 fn native(
     id: DefinitionId,
-    generic_params: Vec<GenericParam>,
     params: Vec<(&str, Ty)>,
     result: Ty,
     concrete_result: Option<Ty>,
@@ -250,7 +251,7 @@ fn native(
                     })
                     .collect(),
                 return_type: result,
-                generic_params,
+                generic_params: vec![],
                 bounds: vec![],
             },
             implementation: CallableImplementation::Native(id.clone()),
@@ -266,95 +267,115 @@ fn native(
 fn evidence() -> ExecutableModule {
     let identity = ModuleIdentity::new("example", ["results"]).unwrap();
     let root = DefinitionId::root(identity.clone()).unwrap();
-    let boxed = child(&root, DefinitionKind::NativeType, "Box");
     let item = child(&root, DefinitionKind::Trait, "Item");
-    let implementation = child(&root, DefinitionKind::Impl, "");
-    let factory = child(&root, DefinitionKind::Trait, "Factory");
-    let value = child(&implementation, DefinitionKind::Method, "value");
-    let singleton = child(&root, DefinitionKind::Function, "singleton");
-    let wrong = child(&root, DefinitionKind::Function, "wrong");
-    let one = child(&factory, DefinitionKind::Method, "one");
-
-    let payload = Ty::parameter(generic(&implementation));
-    let boxed_payload = |payload| Ty::native_object(applied(&boxed, payload));
-    let item_interface = |payload| Ty::interface(applied(&item, payload));
-    let singleton_generic = generic(&singleton);
-    let singleton_payload = Ty::parameter(singleton_generic.clone());
-    let one_generic = generic(&one);
-    let one_payload = Ty::parameter(one_generic.clone());
+    let structure =
+        |name| Ty::structure(nominal(child(&root, DefinitionKind::Struct, name), vec![]));
     let scalar = Ty::builtin(BuiltinType::I32);
+    let array = Ty::array(Box::new(scalar.clone()));
+    let record = structure("Payload");
+    let boxes = ["ScalarBox", "ArrayBox", "RecordBox"].map(|name| storage(&root, name));
+    let [scalar_box, array_box, record_box] = boxes
+        .each_ref()
+        .map(|decl| Ty::native_object(nominal(decl.declaration.clone(), vec![])));
+    let method = |index, name| {
+        let owner = root.child(DefinitionKind::Impl, "", index).unwrap();
+        child(&owner, DefinitionKind::Method, name)
+    };
+    let value = |index, receiver: &Ty, result: &Ty| {
+        native(
+            method(index, "value"),
+            vec![("self", receiver.clone())],
+            result.clone(),
+            None,
+        )
+    };
+    let interface = |ty: &Ty| Ty::interface(nominal(item.clone(), vec![ty.clone()]));
+    let singleton = |name, ty: &Ty, boxed: &Ty| {
+        native(
+            child(&root, DefinitionKind::Function, name),
+            vec![("value", ty.clone())],
+            interface(ty),
+            Some(boxed.clone()),
+        )
+    };
+    let maker = |name, ty: &Ty, boxed: &Ty| {
+        native(
+            method(3, name),
+            vec![("self", structure("Maker")), ("value", ty.clone())],
+            interface(ty),
+            Some(boxed.clone()),
+        )
+    };
     ExecutableModule {
         identity,
         native_declarations: vec![
+            value(0, &scalar_box, &scalar),
+            value(1, &array_box, &array),
+            value(2, &record_box, &record),
+            singleton("singleton", &scalar, &scalar_box),
+            singleton("singleton_array", &array, &array_box),
+            maker("scalar", &scalar, &scalar_box),
+            maker("array", &array, &array_box),
+            maker("record", &record, &record_box),
             native(
-                value,
-                vec![generic(&implementation)],
-                vec![("self", boxed_payload(payload.clone()))],
-                payload,
-                None,
-            ),
-            native(
-                singleton,
-                vec![singleton_generic],
-                vec![("value", singleton_payload.clone())],
-                item_interface(singleton_payload.clone()),
-                Some(boxed_payload(singleton_payload)),
-            ),
-            native(
-                wrong,
+                child(&root, DefinitionKind::Function, "answer"),
                 vec![],
-                vec![],
-                item_interface(scalar.clone()),
-                Some(boxed_payload(scalar)),
-            ),
-            native(
-                one,
-                vec![one_generic],
-                vec![
-                    ("self", Ty::self_type(factory)),
-                    ("value", one_payload.clone()),
-                ],
-                item_interface(one_payload.clone()),
-                Some(boxed_payload(one_payload)),
+                interface(&scalar),
+                Some(scalar_box),
             ),
         ],
-        native_storage: vec![TypeDeclaration {
-            definition: TypeDef {
-                name: "Box".into(),
-                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-                generic_params: vec![generic(&boxed)],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
-            declaration: boxed,
-        }],
+        native_storage: boxes.into(),
         host_schemas: vec![],
         host_fields: vec![],
     }
 }
 
 fn engine(provider: &ExecutableModule, cancel: &CancellationToken) -> Engine {
+    install::<Answer>(provider, cancel).unwrap()
+}
+
+fn install<A: NativeFn>(
+    provider: &ExecutableModule,
+    cancel: &CancellationToken,
+) -> Result<Engine, InstallError> {
     let providers = CompactProviders::core(cancel).unwrap();
-    let (engine, ()) =
-        HostPackage::install_with_providers(providers, slice::from_ref(provider), cancel, |host| {
-            let declarations = &provider.native_declarations;
-            let storage = &provider.native_storage[0].declaration;
-            host.bind_native_storage::<ScalarBox>(storage)?;
-            host.bind_native_storage::<ArrayBox>(storage)?;
-            host.bind_native_storage::<RecordBox>(storage)?;
-            host.bind_native(&declarations[0].declaration, typed::<Value>())?;
-            host.bind_native(&declarations[0].declaration, typed::<ArrayValue>())?;
-            host.bind_native(&declarations[0].declaration, typed::<RecordValue>())?;
-            host.bind_native(&declarations[1].declaration, typed::<Singleton>())?;
-            host.bind_native(&declarations[1].declaration, typed::<ArraySingleton>())?;
-            host.bind_native(&declarations[2].declaration, typed::<Wrong>())?;
-            host.bind_native(&declarations[3].declaration, typed::<FactoryOne>())?;
-            host.bind_native(&declarations[3].declaration, typed::<FactoryArray>())?;
-            host.bind_native(&declarations[3].declaration, typed::<FactoryRecord>())
-        })
-        .unwrap();
-    engine
+    let (engine, ()) = HostPackage::install_with_providers(
+        providers,
+        slice::from_ref(provider),
+        cancel,
+        |host| {
+            let [scalar, array, record] = provider.native_storage.as_slice() else {
+                panic!("expected three closed storage declarations");
+            };
+            host.bind_native_storage::<ScalarBox>(&scalar.declaration)?;
+            host.bind_native_storage::<ArrayBox>(&array.declaration)?;
+            host.bind_native_storage::<RecordBox>(&record.declaration)?;
+            let [
+                value,
+                array_value,
+                record_value,
+                singleton,
+                singleton_array,
+                make_scalar,
+                make_array,
+                make_record,
+                answer,
+            ] = provider.native_declarations.as_slice()
+            else {
+                panic!("unexpected result provider declarations");
+            };
+            host.bind_native(&value.declaration, typed::<Value>())?;
+            host.bind_native(&array_value.declaration, typed::<ArrayValue>())?;
+            host.bind_native(&record_value.declaration, typed::<RecordValue>())?;
+            host.bind_native(&singleton.declaration, typed::<Singleton>())?;
+            host.bind_native(&singleton_array.declaration, typed::<ArraySingleton>())?;
+            host.bind_native(&make_scalar.declaration, typed::<FactoryOne>())?;
+            host.bind_native(&make_array.declaration, typed::<FactoryArray>())?;
+            host.bind_native(&make_record.declaration, typed::<FactoryRecord>())?;
+            host.bind_native(&answer.declaration, typed::<A>())
+        },
+    )?;
+    Ok(engine)
 }
 
 fn artifact(
@@ -429,32 +450,84 @@ fn product(
     decoded.into_parts().0
 }
 
+fn assert_result_adapter(
+    product: &VerifiedCompactProgram,
+    provider: &ExecutableModule,
+    callable: &str,
+    storage: &str,
+) {
+    let declared = provider
+        .native_declarations
+        .iter()
+        .find(|decl| decl.declaration.name() == Some(callable))
+        .unwrap();
+    let program = product.program();
+    let import = program
+        .modules
+        .iter()
+        .flat_map(|module| &module.native_imports)
+        .find(|import| import.instance.declaration == declared.declaration)
+        .unwrap_or_else(|| panic!("missing Native result import for {callable}"));
+    assert!(import.instance.arguments.is_empty());
+    assert_eq!(import.binding, declared.declaration);
+    assert_eq!(
+        import.signature.result,
+        declared.function.signature.return_type
+    );
+    let adapter = import.result_adapter.as_ref().unwrap();
+    let root = DefinitionId::root(provider.identity.clone()).unwrap();
+    let receiver = Ty::native_object(nominal(
+        child(&root, DefinitionKind::NativeType, storage),
+        vec![],
+    ));
+    assert_eq!(adapter.receiver, receiver);
+    assert!(adapter.implementation.arguments.is_empty());
+    let owner = program
+        .modules
+        .iter()
+        .find(|module| module.identity == provider.identity)
+        .unwrap();
+    let table = owner
+        .vtables
+        .iter()
+        .find(|table| table.application == adapter.implementation)
+        .unwrap();
+    let [CompactTarget::Native(slot)] = table.targets.as_slice() else {
+        panic!("expected the Native Item::value slot for {storage}");
+    };
+    let value = &owner.native_imports[usize::from(*slot)];
+    assert_eq!(
+        value.instance.declaration,
+        child(
+            adapter.implementation.key.authored().unwrap(),
+            DefinitionKind::Method,
+            "value"
+        )
+    );
+    assert_eq!(value.signature.params, [receiver]);
+    assert_eq!(
+        value.signature.result,
+        *import.signature.params.last().unwrap()
+    );
+}
+
 #[rstest]
-#[case::function(SCALAR, "singleton")]
-#[case::inherited_default(INHERITED, "one")]
-#[case::array_function(ARRAY_FUNCTION, "singleton")]
-#[case::array_method(ARRAY_METHOD, "one")]
-#[case::distinct_nominal_results(DISTINCT_NOMINAL, "one")]
+#[case::function(SCALAR, &[("singleton", "ScalarBox")])]
+#[case::inherited_default(INHERITED, &[("scalar", "ScalarBox")])]
+#[case::array_function(ARRAY_FUNCTION, &[("singleton_array", "ArrayBox")])]
+#[case::array_method(ARRAY_METHOD, &[("array", "ArrayBox")])]
+#[case::distinct_nominal_results(DISTINCT_NOMINAL, &[("scalar", "ScalarBox"), ("record", "RecordBox")])]
 fn concrete_native_results_construct_declared_interfaces(
     #[case] source: &str,
-    #[case] callable: &str,
+    #[case] adapters: &[(&str, &str)],
 ) {
     let cancel = CancellationToken::default();
     let provider = evidence();
     let product = product(source, &provider, &cancel);
     let successor = product.program().clone();
-    assert!(
-        product
-            .program()
-            .modules
-            .iter()
-            .any(|module| module.native_imports.iter().any(|import| import
-                .instance
-                .declaration
-                .name()
-                == Some(callable)
-                && import.result_adapter.is_some()))
-    );
+    for &(callable, storage) in adapters {
+        assert_result_adapter(&product, &provider, callable, storage);
+    }
     let engine = engine(&provider, &cancel);
     let program = engine.link(product, &cancel).unwrap().into_shared();
     let run = program.bind::<(), i32>("run").unwrap();
@@ -496,24 +569,33 @@ fn reflected_interface_uses_the_installed_native_member() {
 }
 
 #[test]
-fn typed_link_rejects_the_wrong_rust_result_carrier() {
+fn installation_and_link_reject_incompatible_native_results() {
     let cancel = CancellationToken::default();
     let provider = evidence();
-    let wrong = &provider.native_declarations[2].declaration;
-    let engine = engine(&provider, &cancel);
-    let error = engine.link(product(WRONG, &provider, &cancel), &cancel);
-    let Err(LinkError::NativeImport {
-        declaration,
-        source,
-    }) = error
-    else {
-        panic!(
-            "expected wrong Rust result carrier to fail linking: {:?}",
-            error.err()
-        );
-    };
-    assert_eq!(declaration, *wrong);
-    assert_eq!(source, NativeLinkFault::Mismatch);
+    let decoded = product(WRONG, &provider, &cancel);
+    let answer = child(
+        &DefinitionId::root(provider.identity.clone()).unwrap(),
+        DefinitionKind::Function,
+        "answer",
+    );
+    assert!(matches!(
+        install::<Wrong>(&provider, &cancel),
+        Err(InstallError::Native { declaration, source: NativeLinkFault::Mismatch }) if declaration == answer
+    ));
+
+    // The scalar adapter is valid for this installation, but not for the
+    // independently decoded client expecting an Item<i32> backed by ScalarBox.
+    let mut incompatible = provider.clone();
+    let result = incompatible
+        .native_declarations
+        .iter_mut()
+        .find(|decl| decl.declaration == answer)
+        .unwrap();
+    result.function.signature.return_type = Ty::builtin(BuiltinType::I32);
+    result.concrete_result = None;
+    let engine = install::<Wrong>(&incompatible, &cancel).unwrap();
+    assert!(matches!(engine.link(decoded, &cancel),
+        Err(LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch }) if declaration == answer));
     let valid = engine
         .link(product(SCALAR, &provider, &cancel), &cancel)
         .unwrap();
@@ -531,7 +613,12 @@ fn typed_link_rejects_the_wrong_rust_result_carrier() {
 fn native_registration_rejects_an_unimplemented_result_interface() {
     let cancel = CancellationToken::default();
     let mut provider = evidence();
-    provider.native_declarations[2].concrete_result = Some(Ty::builtin(BuiltinType::I32));
+    let wrong = provider
+        .native_declarations
+        .iter_mut()
+        .find(|decl| decl.declaration.name() == Some("answer"))
+        .unwrap();
+    wrong.concrete_result = Some(Ty::builtin(BuiltinType::I32));
     let error = artifact(WRONG, provider, &cancel).err().unwrap();
     assert!(
         error
@@ -551,7 +638,13 @@ fn stripped_native_result_adapter_requires_its_exact_physical_table() {
         .modules
         .iter()
         .flat_map(|module| &module.native_imports)
-        .find_map(|import| import.result_adapter.as_ref())
+        .find(|import| {
+            import.instance.declaration.name() == Some("singleton")
+                && import.instance.module() == &provider.identity
+        })
+        .unwrap()
+        .result_adapter
+        .as_ref()
         .unwrap()
         .implementation
         .clone();

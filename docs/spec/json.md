@@ -2,11 +2,14 @@
 
 The optional Std bundle provides a JSON DOM and explicit conversion protocols.
 Import them from `std::json`; they are not in the prelude. The
-[authored module](../../library/std/std/json.kgr) exposes ordinary Kagari values
-and collections. The [Std Native adapters](../../crates/kagari-stdlib/src/json.rs)
-use [`serde_json`](https://docs.rs/serde_json/) for JSON syntax and serialization.
-They need no Host capability, reflection, user schema registration or Runtime
-JSON support.
+[authored module](../../library/std/std/json.kgr) builds and traverses the DOM in Script
+using ordinary `Vec` and `HashMap` operations. Formatting tracks identity on
+the active path: revisiting an ancestor is a cycle, but sharing a child across
+siblings is allowed. The [closed Native operations](../../crates/kagari-stdlib/src/json.rs)
+use [`serde_json`](https://docs.rs/serde_json/) for parsing and formatting.
+They exchange a private managed text tape with Script, not a Rust view of
+collection storage. No Host capability, reflection, user schema registration
+or Runtime JSON support is required.
 
 ## Values and access
 
@@ -97,10 +100,12 @@ Kagari's `SizeLimit`, `DepthLimit`, `InvalidIndent`, `Cycle`, and explicit
 conversion errors have no source location unless a caller supplies one.
 `JsonError::new(kind)` constructs an unlocated error.
 
-The Native calls are synchronous: they check cancellation during bounded input
-reads, output writes and DOM projection, but do not yield to other tasks midway
-through a codec call. Actor heap and stack quotas can fail independently of the
-JSON limits. Temporary Rust Serde values and buffered bytes are not charged to
+Native codec calls are synchronous and do not yield to other tasks midway
+through a call. A finite parse or serialization may complete before a request
+is observed; [execution cancellation](execution.md#opt-in-execution-cancellation)
+guarantees no polling interval inside the codec. Use byte ceilings and depth
+limits to constrain inputs and outputs. Actor heap and stack quotas can fail
+independently of the JSON limits. Temporary Rust Serde values and buffered bytes are not charged to
 the Actor's managed heap. An input ceiling limits the source bytes; an output
 ceiling limits the serialized bytes and bounds staging by a lower bound on the
 output size. Neither is an exact Rust memory quota. All managed outputs use Runtime's checked quota and root interfaces.

@@ -180,11 +180,14 @@ impl ImageMap {
                 if host_policy != declaration.function.host_policy {
                     return Err(conflict(format!("Host policy mismatch for {path:?}")));
                 }
-                let expected = match requirements {
-                    Some(configure) => configure(&declaration.function.signature, catalog)?,
-                    None => Vec::new(),
+                let matches_requirements = match requirements {
+                    Some(configure) => {
+                        configure(&declaration.function.signature, catalog)?
+                            == declaration.callable_requirements
+                    }
+                    None => declaration.callable_requirements.is_empty(),
                 };
-                if expected != declaration.callable_requirements {
+                if !matches_requirements {
                     return Err(conflict(format!(
                         "callable requirements mismatch for {path:?}"
                     )));

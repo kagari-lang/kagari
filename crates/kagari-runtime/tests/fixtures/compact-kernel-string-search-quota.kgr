@@ -1,8 +1,19 @@
-use alloc::string::String;
+use alloc::string::{String, StringBuilder};
 
 use core::iter::Iterator;
 
 use core::option::Some;
+
+pub fn uppercase(text: String) -> String {
+    text.to_uppercase()
+}
+
+pub fn checked_prefix(text: String, len: u64) -> String {
+    match text.get_slice(0u64, len) {
+        Some(prefix) => prefix,
+        _ => "",
+    }
+}
 
 pub fn reverse(text: String, pattern: String) -> u64 {
     match text.rfind(pattern) {
@@ -27,4 +38,19 @@ pub fn split_first(text: String, sep: String) -> String {
 
 pub fn replace_first(text: String, pattern: String, replacement: String) -> String {
     text.replacen(pattern, replacement, 1u64)
+}
+
+pub fn filled(text: String) -> StringBuilder {
+    val builder = StringBuilder::with_capacity(text.len());
+    builder.push_str(text);
+    builder
+}
+
+pub fn append(builder: StringBuilder) -> u64 {
+    builder.push_char('🙂');
+    builder.len()
+}
+
+pub fn snapshot(builder: StringBuilder) -> String {
+    builder.to_string()
 }

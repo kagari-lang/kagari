@@ -495,7 +495,7 @@ impl<'a> InstancePlanner<'a> {
                 ))?;
         if method.default != Some(MethodDefault::Script) {
             return Err(MirLoweringError::MissingBinding(
-                "native default requires template selection",
+                "inherited method requires a Script default",
             ));
         }
         let contract = self

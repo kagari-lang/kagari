@@ -5,7 +5,7 @@ fn main() -> i32 {
 }
 
 pub fn native_enum_values() -> i32 {
-    match enums::roundtrip(enums::make(enums::make([38], 2), 2)) {
+    match enums::roundtrip_nested(enums::make_nested(enums::make_array([38], 2), 2)) {
         enums::Event::Data(inner, outer) => match inner {
             enums::Event::Data(value, sequence) => value[0u64] + sequence + outer,
             enums::Event::Closed => 0
@@ -16,7 +16,7 @@ pub fn native_enum_values() -> i32 {
 
 pub fn native_enum_preserves_array_identity() -> i32 {
     val array = [0];
-    val nested = enums::roundtrip(enums::make(enums::make(array, 2), 2));
+    val nested = enums::roundtrip_nested(enums::make_nested(enums::make_array(array, 2), 2));
     array[0] = 38;
     match nested {
         enums::Event::Data(inner, outer) => match inner {
@@ -28,13 +28,13 @@ pub fn native_enum_preserves_array_identity() -> i32 {
 }
 
 pub fn scalar_variants() -> i32 {
-    val original = enums::make(40, 2);
+    val original = enums::make_scalar(40, 2);
     val closed = enums::closed(0, 0);
     val data = enums::Event::Data(40, 2);
     if enums::is_data(data) && !enums::is_data(closed) {
         match original {
             enums::Event::Data(value, sequence) => if value + sequence == 42 {
-                enums::sequence(enums::roundtrip(data)) + 40
+                enums::sequence(enums::roundtrip_scalar(data)) + 40
             } else {
                 0
             },
@@ -45,16 +45,8 @@ pub fn scalar_variants() -> i32 {
     }
 }
 
-struct Payload {
-    val value: i32
-}
-
-fn wrap<T>(value: T) -> enums::Event<T> {
-    enums::make(value, 2)
-}
-
 pub fn native_enum_preserves_struct_payload() -> i32 {
-    match wrap(Payload { value: 40 }) {
+    match enums::make_payload(enums::Payload { value: 40 }, 2) {
         enums::Event::Data(payload, sequence) => payload.value + sequence,
         enums::Event::Closed => 0
     }
@@ -73,9 +65,9 @@ pub fn reject_foreign_variant() {
 }
 
 pub fn reject_wrong_field() {
-    enums::wrong_field(enums::make(40, 2));
+    enums::wrong_field(enums::make_scalar(40, 2));
 }
 
 pub fn reject_wrong_variant() {
-    enums::wrong_variant(enums::make(40, 2));
+    enums::wrong_variant(enums::make_scalar(40, 2));
 }

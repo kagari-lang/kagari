@@ -1,178 +1,108 @@
-//! Lazy, alias-sharing UTF-8 cursors for `kagari-alloc::string`.
-
-mod scan;
+//! Stateless byte and scalar lookups. Script owns the source and commits progress.
 
 #[cfg(test)]
 mod tests;
 
-use kagari_types::scalar::BuiltinType;
-
 use crate::{
     native::{
-        binding::storage::GenericLane,
-        bundled::{CompactBinding, ModuleOperation, StorageBinding},
-        generic::{GenericAdapter, GenericParam, GenericResult},
-        managed::NativeTarget,
+        binding::{NativeFault, NativeFn, NativeRef, typed},
+        bundled::{CompactBinding, ModuleOperation},
     },
-    vm::native::generic::{GenericOutput, cursor::CursorPosition},
+    vm::native::NativeCtx,
 };
 
-use self::scan::{Kind, Preview};
+impl CompactBinding {
+    pub(crate) fn string_byte_at() -> Self {
+        typed::<ByteAt>().into_binding()
+    }
 
-const STRING: GenericParam = GenericParam::Builtin(BuiltinType::String);
-const CHAR: GenericParam = GenericParam::Builtin(BuiltinType::Char);
-const BYTE: GenericParam = GenericParam::Builtin(BuiltinType::U8);
-const SOURCE: usize = 0;
-const SEPARATOR: usize = 1;
+    pub(crate) fn string_char_at() -> Self {
+        typed::<CharAt>().into_binding()
+    }
 
-trait Cursor: 'static {
-    const NAME: &'static str;
-    const KIND: Kind;
-    const RESULT: GenericResult;
-    const TARGET: NativeTarget = NativeTarget::new("kagari-alloc", &["string"], Self::NAME);
-    const OWNER: GenericParam = GenericParam::Managed {
-        target: Self::TARGET,
-        arguments: &[],
-    };
+    pub(crate) fn string_char_width() -> Self {
+        typed::<CharWidth>().into_binding()
+    }
 
-    const LANES: &'static [GenericLane] = match Self::KIND {
-        Kind::Split => &[GenericLane::String, GenericLane::String],
-        _ => &[GenericLane::String],
-    };
+    pub(crate) fn string_word_start() -> Self {
+        typed::<WordBoundary<true>>().into_binding()
+    }
 
-    fn storage() -> StorageBinding {
-        StorageBinding::generic::<CursorPosition>(Self::TARGET, Self::LANES)
+    pub(crate) fn string_word_end() -> Self {
+        typed::<WordBoundary<false>>().into_binding()
     }
 }
 
-macro_rules! cursor_types {
-    ($(($kind:ident, $new:ident, $next:ident, $result:expr)),+ $(,)?) => {
-        $(
-            struct $kind;
+const INVALID_OFFSET: NativeFault = NativeFault::Failed("invalid String cursor offset");
 
-            impl Cursor for $kind {
-                const NAME: &'static str = stringify!($kind);
-                const KIND: Kind = Kind::$kind;
-                const RESULT: GenericResult = $result;
-            }
-        )+
+struct ByteAt;
 
-        impl CompactBinding {
-            $(
-                pub(crate) fn $new() -> Self {
-                    new::<$kind>().into_binding()
-                }
+impl NativeFn for ByteAt {
+    type Args = (&'static str, u64);
+    type Output = u8;
 
-                pub(crate) fn $next() -> Self {
-                    next::<$kind>().into_binding()
-                }
-            )+
-        }
-
-        impl StorageBinding {
-            pub(crate) fn string_cursors() -> [Self; 6] {
-                [$($kind::storage()),+]
-            }
-        }
-    };
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (source, offset): (NativeRef<'call, str>, u64),
+    ) -> Result<u8, NativeFault> {
+        let offset = usize::try_from(offset).map_err(|_| INVALID_OFFSET)?;
+        cx.string(&source)?
+            .as_bytes()
+            .get(offset)
+            .copied()
+            .ok_or(INVALID_OFFSET)
+    }
 }
 
-cursor_types!(
-    (
-        Chars,
-        string_chars,
-        string_chars_next,
-        GenericResult::Option(CHAR)
-    ),
-    (
-        CharIndices,
-        string_char_indices,
-        string_char_indices_next,
-        GenericResult::OptionPair(&[GenericParam::Builtin(BuiltinType::U64), CHAR])
-    ),
-    (
-        Bytes,
-        string_bytes,
-        string_bytes_next,
-        GenericResult::Option(BYTE)
-    ),
-    (
-        Lines,
-        string_lines,
-        string_lines_next,
-        GenericResult::Option(STRING)
-    ),
-    (
-        Split,
-        string_split,
-        string_split_next,
-        GenericResult::Option(STRING)
-    ),
-    (
-        SplitWhitespace,
-        string_split_whitespace,
-        string_split_whitespace_next,
-        GenericResult::Option(STRING)
-    ),
-);
-
-fn new<C: Cursor>() -> GenericAdapter {
-    GenericAdapter::plain(
-        const {
-            match C::KIND {
-                Kind::Split => &[STRING, STRING],
-                _ => &[STRING],
-            }
-        },
-        GenericResult::Value(C::OWNER),
-        |cx| {
-            let source = cx.arg(SOURCE)?;
-            let owner = cx.alloc(CursorPosition::Start)?;
-            let owner = cx.bind_storage::<CursorPosition>(&owner, C::LANES.len())?;
-            if matches!(C::KIND, Kind::Split) {
-                let separator = cx.arg(SEPARATOR)?;
-                cx.resize(&owner, &[(SOURCE, 1), (SEPARATOR, 1)])?;
-                cx.push(&owner, SEPARATOR, &separator)?;
-            } else {
-                cx.resize(&owner, &[(SOURCE, 1)])?;
-            }
-            cx.push(&owner, SOURCE, &source)?;
-            Ok(GenericOutput::Value(owner.value()))
-        },
-    )
+fn tail(source: &str, offset: u64) -> Result<&str, NativeFault> {
+    let offset = usize::try_from(offset).map_err(|_| INVALID_OFFSET)?;
+    source.get(offset..).ok_or(INVALID_OFFSET)
 }
 
-fn next<C: Cursor>() -> GenericAdapter {
-    GenericAdapter::plain(const { &[C::OWNER] }, C::RESULT, |cx| {
-        let owner = cx.arg(0)?;
-        let owner = cx.bind_storage::<CursorPosition>(&owner, C::LANES.len())?;
-        let before = cx.read(&owner, |position: &CursorPosition| *position)?;
-        if before == CursorPosition::Done {
-            return Ok(match C::KIND {
-                Kind::CharIndices => GenericOutput::OptionPair(None),
-                _ => GenericOutput::Option(None),
-            });
-        }
-        let source = cx.get(&owner, SOURCE, 0)?;
-        let (item, after) = if matches!(C::KIND, Kind::Split) {
-            let separator = cx.get(&owner, SEPARATOR, 0)?;
-            scan::split(cx, &source, &separator, before)?
+struct CharAt;
+
+impl NativeFn for CharAt {
+    type Args = (&'static str, u64);
+    type Output = char;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (source, offset): (NativeRef<'call, str>, u64),
+    ) -> Result<char, NativeFault> {
+        tail(cx.string(&source)?, offset)?
+            .chars()
+            .next()
+            .ok_or(INVALID_OFFSET)
+    }
+}
+
+struct CharWidth;
+
+impl NativeFn for CharWidth {
+    type Args = (char,);
+    type Output = u64;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (ch,): (char,)) -> Result<u64, NativeFault> {
+        Ok(ch.len_utf8() as u64)
+    }
+}
+
+struct WordBoundary<const START: bool>;
+
+impl<const START: bool> NativeFn for WordBoundary<START> {
+    type Args = (&'static str, u64);
+    type Output = u64;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (source, offset): (NativeRef<'call, str>, u64),
+    ) -> Result<u64, NativeFault> {
+        let rest = tail(cx.string(&source)?, offset)?;
+        let skip = if START {
+            rest.len() - rest.trim_start().len()
         } else {
-            let poll = &mut || cx.check_cancel();
-            cx.with_string(&source, |text| scan::pull(C::KIND, text, before, poll))??
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
         };
-        let output = match item {
-            Some(Preview::Char(ch)) => GenericOutput::Option(Some(cx.scalar(ch)?)),
-            Some(Preview::CharIndex(offset, ch)) => {
-                GenericOutput::OptionPair(Some([cx.scalar(offset as u64)?, cx.scalar(ch)?]))
-            }
-            Some(Preview::Byte(byte)) => GenericOutput::Option(Some(cx.scalar(byte)?)),
-            Some(Preview::Text(range)) => {
-                GenericOutput::Option(Some(cx.string_range(&source, range)?))
-            }
-            None if matches!(C::KIND, Kind::CharIndices) => GenericOutput::OptionPair(None),
-            None => GenericOutput::Option(None),
-        };
-        cx.finish_string_cursor(owner, before, after, output)
-    })
+        Ok(offset + skip as u64)
+    }
 }

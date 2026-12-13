@@ -1,4 +1,4 @@
-native struct Future<T>;
+native struct Future;
 
 async fn drive() -> i32 {
     async {
@@ -10,6 +10,6 @@ fn pending() -> core::future::Future<i32> {
     drive()
 }
 
-fn keep_local(value: Future<i32>) -> Future<i32> {
+fn keep_local(value: Future) -> Future {
     value
 }

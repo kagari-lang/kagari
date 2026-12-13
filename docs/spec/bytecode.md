@@ -1131,9 +1131,9 @@ does not enable storing host handles in default script-owned heap payloads.
 There is no dedicated `Iter` ABI type or adapter instruction. `for` calls the
 selected `Iterable::iter`, roots the returned ordinary `Iterator<Item = T>`
 interface, and calls its checked `next` slot.
-A core adapter such as `MapIterator` compiles to an ordinary Script struct
-and methods. A Native cursor, if installed, uses its checked bindings; its
-invalidation policy is not a bytecode rule. The existing JIT
+Core adapters such as `MapIterator` and bundled array, bounded integer range,
+String and Std collection cursors compile to ordinary Script structs and
+methods. Cursor invalidation is library policy, not a bytecode rule. The existing JIT
 uses its normal interpreter fallback for unsupported iterator/control-flow bodies.
 The semantic contract is in [builtins](builtins.md#iteration-protocols).
 

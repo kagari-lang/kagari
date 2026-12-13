@@ -16,11 +16,7 @@ use crate::{
 
 use super::{CallFrame, Execution, Fault, check_execution_cancel};
 
-pub(super) fn hash_scalar(
-    cancel: &CancellationToken,
-    ty: BuiltinType,
-    bits: u64,
-) -> Result<u64, Fault> {
+fn hash_scalar(cancel: &CancellationToken, ty: BuiltinType, bits: u64) -> Result<u64, Fault> {
     checked_hash(cancel, || {
         let part =
             Part::scalar(builtin_representation(ty), bits).ok_or(Fault::InvalidAggregateLayout)?;

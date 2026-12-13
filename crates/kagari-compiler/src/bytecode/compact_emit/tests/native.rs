@@ -32,7 +32,7 @@ use kagari_types::{
 use std::sync::Arc;
 
 #[test]
-fn native_callback_specialization_survives_compact_wire() {
+fn closed_native_callback_survives_compact_wire() {
     let cancel = CancellationToken::default();
     let file = Arc::new(SourceFile::new(
         "compact-native-callback.kgr",
@@ -54,7 +54,7 @@ fn native_callback_specialization_survives_compact_wire() {
             .unwrap()
             .signature;
     let requirement = NativeCallableRequirement {
-        receiver: signature.generic_params[0].as_type(),
+        receiver: signature.params[0].ty.clone(),
         interface: NominalTy {
             declaration: interface,
             arguments: vec![],
@@ -128,7 +128,8 @@ fn native_callback_specialization_survives_compact_wire() {
         effects: EffectSet::native_call(),
     };
     assert_eq!(native.instance.declaration, declaration);
-    assert_eq!(native.instance.arguments, [input_ty]);
+    assert!(native.instance.arguments.is_empty());
+    assert_eq!(native.signature.params, [input_ty]);
     assert_eq!(native.binding, declaration);
     assert_eq!(native.callables.as_slice(), std::slice::from_ref(&callback));
     assert!(

@@ -25,19 +25,12 @@ use kagari_types::{
 
 /// A trait header retains its own associated projections. Body normalization may
 /// select a blanket output; that describes an application, not the declared ABI.
-pub(super) fn declared_method(
-    module: &CheckedModule<'_>,
-    catalog: &CatalogView<'_>,
-    method: &MethodSignature,
-) -> FnDecl {
-    if let Some(native) = module.admitted_native_declaration(&method.id) {
-        return native.function.clone();
-    }
+pub(super) fn declared_method(catalog: &CatalogView<'_>, method: &MethodSignature) -> FnDecl {
     let value_type = |ty| catalog.canonical_value_type(ty);
     let implementation = match &method.default {
         None => CallableImplementation::Required,
         Some(MethodDefault::Script) => CallableImplementation::Script,
-        Some(MethodDefault::Native) => CallableImplementation::Native(method.id.clone()),
+        Some(MethodDefault::Native) => unreachable!("Native defaults cannot pass source admission"),
     };
     FnDecl {
         implementation,

@@ -385,6 +385,10 @@ original review; the input replacement does not close them.
    each side separately, leaving the predicate on the trait side only. Check that this impl is
    accepted while a genuinely stronger method requirement is rejected. The CLI probe timed out
    during build; it did not produce a diagnostic.
+The next three findings describe the original registration and loader paths.
+Recheck applicability against [closed provider registration](native-registration.md)
+before treating them as defects in Compact.
+
 6. **P2 — Rust trait implementations must copy positional parameter names.** For trait method
    `get(self, amount: i32)`, naming the argument `delta` in the registered impl changes no call.
    [Source checking](../crates/kagari-sema/src/typeck/check.rs) does not require ordinary
@@ -392,13 +396,13 @@ original review; the input replacement does not close them.
    The [Runtime-only registration path](../crates/kagari-exec/src/declarations/module/implementation.rs)
    still compares the entire `FnDecl`, including the name; that part remains open.
 7. **P2 — A pinned public trait can disappear from its owner unnoticed.** Install a provider
-   that pins `Marker`, then load the defining module without the importer. The [existing test](../crates/kagari-runtime/src/native/registry/tests.rs)
+   that pins `Marker`, then load the defining module without the importer. The [existing test](https://github.com/kagari-lang/kagari/blob/9acc3b9c53863aa7f026a4e12cea0a3429a50978/crates/kagari-runtime/src/native/registry/tests.rs)
    covers making `Marker` private. Deleting or renaming it instead leaves no matching entry for
-   the [loader](../crates/kagari-runtime/src/native/registry/dependencies.rs) to inspect. Both
+   the [loader](https://github.com/kagari-lang/kagari/blob/9acc3b9c53863aa7f026a4e12cea0a3429a50978/crates/kagari-runtime/src/native/registry/dependencies.rs) to inspect. Both
    changes should be rejected before the module is published.
 8. **P2 — A Host-valued path setter has no usable argument.** For writable `Player.partner: Player`,
-   the [declaration check](../crates/kagari-exec/src/declarations/path/operation.rs) accepts
-   `set_partner(self: Player, rhs: Player)`. The [runtime setter](../crates/kagari-runtime/src/host/path_calls.rs)
+   the [declaration check](https://github.com/kagari-lang/kagari/blob/7e4d5f8a85a5268ea0830fe545262165860b4ea2/crates/kagari-exec/src/declarations/path/operation.rs) accepts
+   `set_partner(self: Player, rhs: Player)`. The [runtime setter](https://github.com/kagari-lang/kagari/blob/9acc3b9c53863aa7f026a4e12cea0a3429a50978/crates/kagari-runtime/src/host/path_calls.rs)
    requires a heap-storable RHS before calling the adapter, which excludes even a live Host root.
    Decide whether this operation is supported: accept a valid handle under the Host contract or
    reject the declaration before publishing the callable.

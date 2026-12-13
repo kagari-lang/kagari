@@ -49,17 +49,36 @@ not provide one either.
 
 ### Opt-in execution cancellation
 
+**Execution cancellation lets a host stop runaway execution.** It does not
+identify infinite loops, preempt individual operations or guarantee a maximum
+response time. A host or watchdog requests cancellation; execution observes it
+cooperatively. Without the feature, a running script need not observe the request.
+
 The sole effective Cargo execution policy is `kagari-exec`'s
 [`abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs).
 The `cancellation` feature is off by default and is forwarded through the SDK,
-Runtime, compiler, Std and codegen crates to that shared policy. With it enabled,
-VM calls, taken backward bytecode transfers and bounded chunks of long Native
-operations check cancellation cooperatively, independently of GC and allocation
-checks. The fused loop instruction checks only on a taken edge. A separate
-`JumpBack` to a lower word PC is still a check, even if compiler block layout
-makes it part of a source-level loop exit. Without the feature, a running script
-is not guaranteed to observe cancellation or an armed watchdog. Neither mode supplies a
-hard deadline or forced preemption of a Native callback.
+Runtime, compiler, Std and codegen crates to that shared policy.
+
+- **Script:** when enabled, calls and taken backward transfers check the token
+  in the interpreter, JIT and AOT. This covers recursion and loops without
+  proving which terminate. A fused loop checks only on a taken edge. A separate
+  `JumpBack` to a lower word PC still checks, even on a source-level loop exit.
+- **Native:** a loop that can run indefinitely without reaching a Script check
+  must provide its own cooperative check on the repeating path. A provider
+  must arrange cancellation or a timeout for potentially indefinite waits;
+  the VM cannot interrupt a blocked Rust callback.
+- **Finite work:** operations that make progress over a fixed input without
+  callbacks or indefinite waits may finish before cancellation is observed.
+  A large copy, UTF-8 validation or finite JSON parse needs no poll per byte,
+  element or chunk. Script callbacks still follow the ordinary call rules.
+  No additional checkpoint is required just because the input is large.
+
+For example, a request during an in-place shift may be observed after the edit
+publishes its new length. Do not interrupt a [commit](failure-semantics.md#modification-guarantees)
+or roll it back to service the request. A request is not an observed failure:
+the next applicable checkpoint or terminal arbitration may report cancellation
+with completed effects intact. Allocation and GC are not cancellation points
+merely because they manage memory.
 
 This policy does not disable `kagari-base::CancellationToken`. Compilation and
 explicit provider token checks remain active, as do Host ingress/lifecycle checks,

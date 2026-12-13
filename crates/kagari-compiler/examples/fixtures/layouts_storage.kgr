@@ -1,1 +1,1 @@
-pub native struct Samples<T>;
+pub native struct Samples;

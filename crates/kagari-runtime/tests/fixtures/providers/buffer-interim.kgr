@@ -1,0 +1,19 @@
+use alloc::buffer::Buffer;
+
+use alloc::string::String;
+
+use core::option::{None, Option, Some};
+
+static var SAVED: Option<Buffer<String>> = None;
+
+pub fn step() -> String {
+    match SAVED {
+        Some(_) => {
+            val items: Buffer<i32> = Buffer::new(1u64);
+            items.write(0u64, 90);
+            val value = items.read(0u64);
+            "B: {value}"
+        },
+        None => "B: unstaged",
+    }
+}

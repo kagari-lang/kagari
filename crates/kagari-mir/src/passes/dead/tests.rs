@@ -38,6 +38,7 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     declaration::FnSignatureCore,
+    language::binding,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty, TyKind},
     visibility::Visibility,
@@ -346,9 +347,9 @@ fn generated(owner: &ConcreteFunctionIdentity, index: usize, kind: ClosureKind) 
 
 #[test]
 fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
-    let identity = ModuleIdentity::single_file("dce");
+    let future_id = binding::future_declaration();
+    let identity = future_id.module().clone();
     let root = DefinitionId::root(identity.clone()).unwrap();
-    let future_id = root.child(DefinitionKind::NativeType, "Future", 0).unwrap();
     let native = root.child(DefinitionKind::Function, "touch", 0).unwrap();
     let unit = Ty::builtin(BuiltinType::Unit);
     let import = NativeImport {
@@ -419,6 +420,7 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
         }),
     );
     owner.semantic.registers.insert(3, future);
+    owner.instance.declaration = root.child(DefinitionKind::Function, "main", 0).unwrap();
     let main = owner.instance.clone();
     let closure = generated(&main, 1, ClosureKind::Sync);
     let resume = generated(&main, 2, ClosureKind::AsyncBlock);
@@ -437,6 +439,7 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
         ),
     ];
     let mut raw = module(vec![owner, closure, resume]);
+    raw.identity = identity.clone();
     raw.abi.public_items.push(PublicItem::Type(TypeDef {
         name: "Future".into(),
         kind: TypeDefKind::NativeStorage(NativeStorageLayout::Future),

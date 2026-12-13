@@ -1,0 +1,19 @@
+native fn unused<T>() -> i32;
+
+native fn specialized<T>(value: T) -> T;
+
+fn call() -> i32 {
+    specialized::<i32>(1)
+}
+
+struct Box<T> {}
+
+impl<T> Box<T> {
+    native fn inherited() -> i32;
+}
+
+trait Read {
+    native fn defaulted(self) -> i32;
+
+    native fn implicit() -> i32;
+}

@@ -9,10 +9,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::{
-    declarations::{
-        TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
-        native::NativeStorageLayout, reference::ReferenceAccess,
-    },
+    declarations::{executable::ExecutableModule, reference::ReferenceAccess},
     updates::limits::UpdateError,
 };
 use kagari_runtime::{
@@ -28,13 +25,11 @@ use kagari_runtime::{
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use super::{authored_client, child, generic, native};
+use super::{authored_client, child, native, storage};
 
 const CLIENT: &str = "native-methods-client";
-const PROVIDER: &str =
-    include_str!("../../../../kagari-stdlib/tests/fixtures/native/payload-methods-provider.kgr");
-const SOURCE: &str =
-    include_str!("../../../../kagari-stdlib/tests/fixtures/native/payload-registered-methods.kgr");
+const PROVIDER: &str = include_str!("../../fixtures/embedding/native-results/members-provider.kgr");
+const SOURCE: &str = include_str!("../../fixtures/embedding/native-results/members-client.kgr");
 
 native_data! { struct Player { hp: i32 } }
 
@@ -157,7 +152,6 @@ fn provider() -> Provider {
         let receiver = ("self", player_type.clone());
         let mut member = native(
             id,
-            vec![],
             std::iter::once(receiver).chain(arguments).collect(),
             result,
             None,
@@ -165,46 +159,27 @@ fn provider() -> Provider {
         member.function.method_policy.receiver_access = Some(access);
         member
     };
-    let echo_param = generic(&echo);
-    let echo_type = Ty::parameter(echo_param.clone());
-    let storage = |name: &str| TypeDeclaration {
-        declaration: child(&root, DefinitionKind::NativeType, name),
-        definition: TypeDef {
-            name: name.into(),
-            kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-            generic_params: Vec::new(),
-            bounds: Vec::new(),
-            fields: Vec::new(),
-            variants: Vec::new(),
-        },
-    };
+
     let evidence = ExecutableModule {
         identity,
         native_declarations: vec![
-            native(
-                new,
-                vec![],
-                vec![("hp", scalar.clone())],
-                player_type.clone(),
-                None,
-            ),
+            native(new, vec![("hp", scalar.clone())], player_type.clone(), None),
             loan(
                 damage.clone(),
                 ReferenceAccess::Mutable,
                 vec![("amount", scalar.clone())],
-                scalar,
+                scalar.clone(),
             ),
             native(
                 echo,
-                vec![echo_param],
-                vec![("self", player_type.clone()), ("value", echo_type.clone())],
-                echo_type,
+                vec![("self", player_type.clone()), ("value", scalar.clone())],
+                scalar,
                 None,
             ),
             loan(inspect, ReferenceAccess::Shared, vec![], string.clone()),
             loan(describe, ReferenceAccess::Shared, vec![], string),
         ],
-        native_storage: vec![storage("Player"), storage("Other")],
+        native_storage: vec![storage(&root, "Player"), storage(&root, "Other")],
         host_schemas: vec![],
         host_fields: vec![],
     };
@@ -251,7 +226,7 @@ fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
 }
 
 #[test]
-fn native_inherent_members_support_prepared_calls_and_method_parameters() {
+fn closed_native_members_retain_prepared_calls_across_publication() {
     let cancel = CancellationToken::default();
     let Provider { evidence, damage } = provider();
     let client = ModuleIdentity::root(CLIENT);
@@ -278,9 +253,9 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
     let by_name = program
         .bind_native_method::<Player, (i32,), i32>(&client, Name("damage"), &[])
         .unwrap();
-    let echo_arguments = [Ty::builtin(BuiltinType::I32)];
+    assert!(echo_import.instance.arguments.is_empty());
     let echo = program
-        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &echo_arguments)
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[])
         .unwrap();
     let inspect = program
         .bind_native_method::<Player, (), StringRoot>(&client, Name("inspect"), &[])
@@ -314,10 +289,10 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
         Err(NativeMemberBindError::Missing)
     ));
     assert!(matches!(
-        program.bind_native_method::<Player, (bool,), bool>(
+        program.bind_native_method::<Player, (i32,), i32>(
             &client,
             Name("echo"),
-            &[Ty::builtin(BuiltinType::Bool)]
+            &[Ty::builtin(BuiltinType::I32)]
         ),
         Err(NativeMemberBindError::Missing)
     ));
@@ -363,13 +338,13 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
 
     // The same checked import is metadata-only in this candidate, since its
     // explicit calling body has changed. A new installation cannot expose it.
-    let replacement = SOURCE.replace("player.echo::<i32>(7)", "7");
+    let replacement = SOURCE.replace("player.echo(7)", "7");
     assert_ne!(replacement, SOURCE);
     let candidate = artifact(&replacement, &evidence, &cancel);
     assert!(matches!(
         program.prepare_update(candidate.program().clone(), &cancel),
         Err(LinkError::RetainedDemand(UpdateError::MissingNative(instance)))
-            if instance.declaration.name() == Some("echo")
+            if instance == echo_import.instance
     ));
     let mut candidate = candidate.program().clone();
     let candidate_root = candidate.root.index();
@@ -385,11 +360,7 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
     let candidate = successor.program().clone();
     let new_lineage = engine.link(successor, &cancel).unwrap();
     assert!(matches!(
-        new_lineage.bind_native_method::<Player, (i32,), i32>(
-            &client,
-            Name("echo"),
-            &echo_arguments
-        ),
+        new_lineage.bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[]),
         Err(NativeMemberBindError::Missing)
     ));
 
@@ -417,7 +388,7 @@ fn native_inherent_members_support_prepared_calls_and_method_parameters() {
         42
     );
     let held_echo = program
-        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &echo_arguments)
+        .bind_native_method::<Player, (i32,), i32>(&client, Name("echo"), &[])
         .unwrap();
     assert_eq!(
         actor
