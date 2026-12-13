@@ -1426,3 +1426,52 @@ Workspace tests and exhaustive backend, feature and platform checks stay in
 CI. Next compare the sequential cursor and typed numeric selection on this
 implementation, then measure field projections, call setup and remaining
 representation costs before integrated acceptance.
+
+#### IE10 sequential execution and call controls
+
+Keep a borrowed record suffix and one direct numeric key list, including
+u64 less-than. See the [cursor invariant](architecture/runtime/scalar-execution.md)
+and [paired runs](performance-baseline.md#ie10-sequential-execution-on-m1-max).
+Link establishes types, direct keys and branch ordinals once per body.
+The suffix consumes no additional per-body or per-frame storage. Dynamic
+indices, widths, integer errors and taken-edge polls retain their owners.
+Direct floating arms propagate faults before joining on the scalar result.
+The generic operation remains available for indexed cases.
+
+**Controls on the Native checkpoint.** Same dev method as the first screens,
+ABCDEEDCBA. Relative to indexed fetch, splitting after the observer saved
+7.09% over 14 cases. Splitting before it saved 3.37% but lost 7.58% on
+Bounce. Recovering the ordinal by byte address difference divided by 12
+saved 1.98%. Adding flat numeric keys to early splitting saved 5.16%, still
+losing 6.55% on Bounce. Choose the later split. It keeps the reentry rule
+and avoids an address dependency for PC recovery.
+
+**Placement.** Compare the suffix alone with inline assembly emitting
+0, 5 or 13 nops once before entry. ABCDDCBADCBAABCD, Sieve, Mandelbrot,
+NBody, Permute, List, Bounce and Richards. Inserting assembly itself changes
+the dispatch table from u16 scaled offsets to signed byte displacements
+stored in i32. Compare the three assembly variants to isolate placement.
+After removing the prefix and normalizing addresses and internal targets,
+all 3,522 instructions match for 0 and 5. The 13 case also shifts 36
+data offsets by 64 bytes. The frame, register choices and branch graph
+agree. Elapsed geometric means relative to no assembly are −0.17%, +0.14%
+and +0.01%. List moves from 30.099 to 30.925 and 30.884 ms. Small individual
+effects need caution. This shift alone cannot reproduce the aggregate win.
+
+**Call storage.** Against the suffix, bound scalar logical length separately
+from initialized high water, reuse previous initialized cells on reentry to
+an admitted frame and retain reference clearing. Dev ABCDDCBA gave +1.42%
+overall, −1.45% Permute and +13.01% Mandelbrot. Extra slice length checks
+also reach scalar-only loops. A second probe expired storage admission on
+growth instead of comparing all capacities at each call. +0.11% overall,
+−1.93% Permute and +6.80% Havlak. Combined +0.25%. Reject both. The latter
+probe assumes all capacity changes use the growth owner. That assumption
+does not cover independent storage changes checked by the Scratch tests.
+
+Runtime with cancellation passed 14 focused cases covering control flow,
+wide return PCs, checked numeric carriers, back-edge and JIT origin handling,
+retained async bodies, observation, Native reentry and interface GC. Structure,
+format, workspace all-target Clippy, diff and documentation links passed.
+No carried failures. Continue with register windows spanning straight-line
+steps, projected transfers and enum representation. Full workspace and
+platform matrices remain in CI.

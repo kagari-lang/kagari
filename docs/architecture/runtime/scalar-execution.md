@@ -12,6 +12,13 @@ starting at words 0, 2 and 5 occupy records 0, 1 and 2. A `JumpBack -5` at word
 5 targets record 0. Switch offsets are relative to each use, so each site gets
 its own resolved destinations. The wire format is unchanged.
 
+Within a frame, [dispatch](../../../crates/kagari-runtime/src/vm/dispatch.rs)
+borrows the remaining records of that immutable body. Fallthrough consumes
+one record. A taken transfer selects a new suffix from the target body.
+Subtracting the remaining length from the record count recovers the current
+ordinal, including before an observer or a fault. No register borrow spans
+observation or reentry. A frame saves the ordinal, never a borrowed slice.
+
 The selected body owns the mapping back to word PCs for debugger locations,
 faults, retained frames and native boundaries. A mixed-width body stores the
 rank and start bits for each 32-word group; a single-word-only body needs no
@@ -60,9 +67,9 @@ type. Its contract supplies the same [scalar operation](../../../crates/kagari-e
 to the linker and to compiled projection. The [linker](../../../crates/kagari-runtime/src/code/numeric.rs)
 encodes floating multiply/add, `f64` subtract, divide and greater-than, and
 selected integer operations in the prepared extension. Float keys specify
-operation and precision. Direct
-integer keys select u32/u64 addition, i32 division and xor, and i32
-shifts with a u32 count. A high-bit index selects any other operation
+operation and precision in the same table as integer keys. These select
+u32/u64 addition, u64 less-than, i32 division and xor, and i32 shifts
+with a u32 count. A high-bit index selects any other operation
 from the body's immutable dense table. Verified function size bounds
 the indices. Direct and indexed forms use Exec's checked evaluator.
 The keys are private to the linked body. Its table and operation

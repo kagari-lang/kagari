@@ -229,6 +229,41 @@ partial_cmp and slice loops each allocated 100,000 objects and get_slice
 allocated 200,000 in both builds. These contrasts include different
 operation sequences. They do not isolate the price of one lock or malloc.
 
+## IE10 sequential execution on M1 Max
+
+[IE06 machine and inputs](#ie06-arm64-interpreter-baseline-2026-12-14).
+Control [Native result worker](#ie11-native-result-lifetime-on-m1-max).
+With the record suffix and flat numeric selection the executable is
+25,567,952 bytes, SHA-256
+`eaa452508ecd24155e83d27599a8a8b06412d6ba44a0df19b61ab4d2be73c8fa`.
+Incremental Cargo 8.93 s. Dispatch grows from 13,856 to 14,284 bytes.
+Same KBC, frame, records and dispatch count. At 0x100603ca4 advance x25
+by 12 instead of recomputing a record from the ordinal at each step.
+Two counters advance. The length load and subtraction for PC recovery
+can proceed independently of the opcode load. A taken jump still rebuilds
+the slice. At 0x100603ff0 and 0x100604974 direct f64 add and multiply
+only compute one precision, passing x9 to the store at 0x100604ac0.
+The indexed fallback still contains both precisions.
+
+All 14 dev inputs, ABCCBA with one warmup and three calibrated samples.
+Suffix alone saved 7.44% geometric mean elapsed time. Combined saved 8.39%.
+The incremental numeric effect varies. Mandelbrot 27.699 → 27.010 → 25.767 ms,
+CD 47.297 → 44.530 → 45.578 ms. Retain one list in place of the separate
+multiply/add selector. Full-size ABBA, two warmups and three unbatched
+samples per fresh process. Both process medians in ms, elapsed change
+from the pair medians.
+
+| Case | Native checkpoint | Combined | Change |
+| --- | ---: | ---: | ---: |
+| Sieve | 885.37 / 889.73 | 764.00 / 761.79 | −14.04% |
+| Mandelbrot | 415.01 / 417.91 | 382.33 / 381.29 | −8.32% |
+| NBody | 835.97 / 858.69 | 743.64 / 747.86 | −11.99% |
+| List | 1275.90 / 1276.13 | 1129.79 / 1129.52 | −11.47% |
+| CD | 1784.09 / 1779.49 | 1695.42 / 1691.41 | −4.96% |
+
+These five cases saved 10.21% in aggregate. This sample excludes allocation
+heavy cases and cannot establish an overall score.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

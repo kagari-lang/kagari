@@ -146,6 +146,20 @@ impl Projection {
 }
 
 impl PreparedFunc {
+    /// Start or redirect sequential execution within this body.
+    #[inline]
+    pub(crate) fn suffix(&self, pc: ExecPc) -> &[PreparedInstruction] {
+        &self.projection.records[pc.0 as usize..]
+    }
+
+    /// Recover the ordinal from a suffix of this same leased record array.
+    #[inline]
+    pub(crate) fn position(&self, suffix: &[PreparedInstruction]) -> ExecPc {
+        let index = self.projection.records.len() - suffix.len();
+        debug_assert_eq!(self.projection.records[index..].as_ptr(), suffix.as_ptr());
+        ExecPc(index as u32)
+    }
+
     /// Only the selected lease can translate a frame PC back to source words.
     pub(crate) fn word_pc(&self, pc: ExecPc) -> usize {
         self.projection.starts.word(pc)

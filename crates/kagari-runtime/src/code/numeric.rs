@@ -16,41 +16,17 @@ use kagari_types::{
 const INDEXED: u32 = 1 << 31;
 const _: () = assert!(MAX_FUNCTION_WORDS < INDEXED as usize);
 
-// Floating multiply/add recurrences alternate between two operations. Keep
-// these four keys as two independent bits, outside the general jump table.
-const MULTIPLY: u32 = 2;
-const SINGLE: u32 = 1;
-const FLOAT_KEYS: u32 = 4;
-
-#[inline]
-fn evaluate_float(key: u32, lhs: u64, rhs: u64) -> Result<u64, ScalarError> {
-    let width = if key & SINGLE == 0 {
-        FloatType::F64
-    } else {
-        FloatType::F32
-    };
-    if key & MULTIPLY == 0 {
-        ScalarOperation::FloatAdd(width).evaluate(lhs, rhs)
-    } else {
-        ScalarOperation::FloatMul(width).evaluate(lhs, rhs)
-    }
-}
-
 // Keep selection and execution in one list. Each direct arm passes a constant
 // operation to the same checked evaluator as the general path.
 macro_rules! direct_keys {
     ($($tag:literal => $name:ident = $operation:expr),+ $(,)?) => {
         $(
             const $name: ScalarOperation = $operation;
-            const _: () = assert!($tag >= FLOAT_KEYS && $tag < INDEXED);
+            const _: () = assert!($tag < INDEXED);
         )+
 
         pub(super) fn prepare(op: ScalarOperation, sites: &mut Vec<ScalarOperation>) -> CompactOp {
             match op {
-                ScalarOperation::FloatAdd(width) => CompactOp(u32::from(width == FloatType::F32)),
-                ScalarOperation::FloatMul(width) => {
-                    CompactOp(MULTIPLY | u32::from(width == FloatType::F32))
-                }
                 $($name => CompactOp($tag),)+
                 _ => {
                     let index = u32::try_from(sites.len()).expect("numeric sites bounded by word count");
@@ -68,19 +44,20 @@ macro_rules! direct_keys {
                 lhs: u64,
                 rhs: u64,
             ) -> Result<u64, ScalarError> {
-                if payload < FLOAT_KEYS {
-                    return evaluate_float(payload, lhs, rhs);
-                }
-                match payload {
-                    $($tag => $name.evaluate(lhs, rhs),)+
-                    _ => self.numeric_sites[(payload & !INDEXED) as usize].evaluate(lhs, rhs),
-                }
+                Ok(match payload {
+                    $($tag => $name.evaluate(lhs, rhs)?,)+
+                    _ => self.numeric_sites[(payload & !INDEXED) as usize].evaluate(lhs, rhs)?,
+                })
             }
         }
     };
 }
 
 direct_keys! {
+    0 => ADD_F64 = ScalarOperation::FloatAdd(FloatType::F64),
+    1 => ADD_F32 = ScalarOperation::FloatAdd(FloatType::F32),
+    2 => MUL_F64 = ScalarOperation::FloatMul(FloatType::F64),
+    3 => MUL_F32 = ScalarOperation::FloatMul(FloatType::F32),
     4 => ADD_U32 = ScalarOperation::Integer { domain: IntegerType::U32, op: IntegerBinaryOp::Add },
     5 => ADD_U64 = ScalarOperation::Integer { domain: IntegerType::U64, op: IntegerBinaryOp::Add },
     6 => DIV_I32 = ScalarOperation::Integer { domain: IntegerType::I32, op: IntegerBinaryOp::Div },
@@ -98,5 +75,9 @@ direct_keys! {
     12 => GT_F64 = ScalarOperation::Compare {
         domain: ComparisonDomain::F64,
         condition: Comparison::Gt,
+    },
+    13 => LT_U64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::U64,
+        condition: Comparison::Lt,
     },
 }

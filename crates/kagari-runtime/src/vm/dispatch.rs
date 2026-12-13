@@ -99,7 +99,7 @@ impl Execution<'_> {
             let mut body = lease.body(frame.body).expect("linked body slot");
             let mut scalar_base = frame.scalar_base as usize;
             let mut ref_base = frame.ref_base as usize;
-            let mut pc = frame.pc;
+            let mut suffix = body.suffix(frame.pc);
             // Absolute bank positions of a register in the frame the loop is
             // running. They follow a frame switch inside the loop.
             macro_rules! s {
@@ -128,7 +128,7 @@ impl Execution<'_> {
                     body = $body;
                     ref_base = $next.ref_base as usize;
                     scalar_base = $next.scalar_base as usize;
-                    pc = $at;
+                    suffix = body.suffix($at);
                     continue;
                 }};
             }
@@ -138,11 +138,12 @@ impl Execution<'_> {
                 };
             }
             loop {
-                // Scalar operations and branches keep the cursor in `pc`. It is
-                // published for observation, frame transfer, parking, and
-                // faults; optional back-edge cancellation needs no heap scan.
+                // Only the immutable record suffix persists between steps.
+                // Publish its ordinal for observation, transfer, parking or
+                // faults. A taken branch selects a new suffix in this body.
                 // An observer may reenter, so the record is fetched after it
                 // and no operand is live across its call.
+                let pc = body.position(suffix);
                 if let Some(debug) = &mut debug {
                     self.publish_pc(pc);
                     debug.observe(self, body.record(pc).opcode);
@@ -155,7 +156,7 @@ impl Execution<'_> {
                         observe(self.heap, self.scratch, frame, body.record(pc).opcode);
                     }
                 }
-                let instruction = body.record(pc);
+                let (instruction, remaining) = suffix.split_first().expect("verified cursor");
                 let op = instruction.opcode;
                 // The scalar bank as the straight-line arms reach it.
                 macro_rules! scalars {
@@ -270,25 +271,25 @@ impl Execution<'_> {
                         }
                     }
                     Jump | JumpLong => {
-                        pc = ExecPc::branch(instruction);
+                        suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
                     JumpBack | JumpBackLong => {
                         poll!({ self.publish_pc(pc) });
-                        pc = ExecPc::branch(instruction);
+                        suffix = body.suffix(ExecPc::branch(instruction));
                         continue;
                     }
                     JumpIfTrue | JumpIfTrueLong | JumpIfFalse | JumpIfFalseLong => {
                         let when = matches!(op, JumpIfTrue | JumpIfTrueLong);
                         if (scalars!(instruction.a()) != 0) == when {
-                            pc = ExecPc::branch(instruction);
+                            suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
                     Opcode::JumpIfEqI32 => {
                         let equal = scalars!(instruction.a()) == scalars!(instruction.b());
                         if equal != (instruction.flags_c() != 0) {
-                            pc = ExecPc::branch(instruction);
+                            suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
@@ -300,7 +301,7 @@ impl Execution<'_> {
                         };
                         let invert = instruction.flags_c() != 0;
                         if ((scalars!(instruction.a()) as i32) < rhs) != invert {
-                            pc = ExecPc::branch(instruction);
+                            suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
@@ -336,12 +337,12 @@ impl Execution<'_> {
                                 self.publish_pc(pc);
                                 *fault_origin = FaultOrigin::ForLoopBackEdge;
                             });
-                            pc = ExecPc::branch(instruction);
+                            suffix = body.suffix(ExecPc::branch(instruction));
                             continue;
                         }
                     }
                     Opcode::Switch => {
-                        pc = body.switch_target(pc, scalars!(instruction.a()));
+                        suffix = body.suffix(body.switch_target(pc, scalars!(instruction.a())));
                         continue;
                     }
                     CallDirect => {
@@ -355,7 +356,7 @@ impl Execution<'_> {
                             && let Some(entry) =
                                 self.restart_self_tail(current!(), body, slot, bases[1])
                         {
-                            pc = entry;
+                            suffix = body.suffix(entry);
                             continue;
                         }
                         let result = instruction.direct_result().expect("verified direct result");
@@ -525,7 +526,7 @@ impl Execution<'_> {
                         }
                     }
                 }
-                pc = pc.next();
+                suffix = remaining;
             }
         }
     }
