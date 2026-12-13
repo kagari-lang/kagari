@@ -199,7 +199,7 @@ impl Execution<'_> {
                 return Ok(FrameEffect::EnteredFrame);
             }
             Opcode::CallNative => {
-                self.call_native(frame, *instruction)?;
+                self.call_native(frame, body, instruction)?;
             }
             Opcode::MakeRange => {
                 self.make_range(

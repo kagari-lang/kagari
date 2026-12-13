@@ -87,6 +87,10 @@ pub fn cast_hot_signed(value: i32) -> u64 {
     (value as u32) as u64 + ((value as u8) as i32) as u64
 }
 
+pub fn next_index(value: i32) -> u64 {
+    (value as u64) + 1u64
+}
+
 pub fn cast_hot_unsigned(value: u32) -> u32 {
     (value as u8) as u32
 }

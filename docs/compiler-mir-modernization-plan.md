@@ -2611,3 +2611,111 @@ three cancellation-enabled Runtime comparisons passed. Structure,
 formatting, workspace all-target Clippy, links and diff passed. No carried
 build errors. Leave exhaustive feature and platform combinations to CI.
 Check remaining Native reads and secondary operations against this worker.
+
+#### IE12 residual exits and selected callers
+
+[Polarity control](#ie12-consume-branch-polarity), identical inputs,
+same grouped dev setup. Separate instrumented Release build also counts
+each segment fetch including the final failed lookup. Subtract one per
+visit. For each of 14 full inputs that count plus the number of Rust steps
+equals the previous ungrouped count. Number of visits equals the number
+of Rust steps including returns. Count the original operations at link
+by body and word. Read only the Rust exits to measure remaining work.
+
+**Native reads.** The three scalar invokers are string length, array length
+and scalar array index. Replace the function pointer with one enum of these
+three operations, or leave it and retire just outgoing references on a
+read-only scalar call, or reuse the selected caller for frame coordinates.
+ABCDEFFEDCBA in that order followed by enum plus retirement and all three.
+Elapsed GM −0.18%, +0.28%, −0.90%, −0.96%, −0.98%. NBody −1.20%,
+−3.46%, −2.94%, −3.92% and −6.28%. Even Sieve with no Native traffic
+changes −1.71% to −3.25% (first control pair 16.82 / 15.60 ms).
+Discard the extra selection and separate cleanup rules.
+
+On a current frame, call_native reloads the body at 0x10060c3e8,
+checks the image at c3f0–f8 and follows two more pointers at c4a0–b4
+before scaling the body number by 376 at c428–30. Both the interpreter
+and the JIT effect projection already hold that exact body. Lending it
+directly preserves both the caller's **selected layout** and the
+**current adapter**, looked up independently. The function shrinks
+440 → 312 B. In the probe c408 and c41c use two paired loads from a
+single borrowed pointer. Check also borrowing the record itself.
+
+**Numerics.** Across full workloads the Rust exits include 25,010,357
+u64 less-than operations, 23,068,244 u64 additions (including register
+forms), 23,113,842 i32 to u64 conversions, 1,865,447 u32 to u64, and
+13,046,462 / 8,002,451 / 7,498,949 / 6,389,798 f64 greater, equal,
+less and less-or-equal tests. Index operations split up ordinary field
+and arithmetic sequences. NBody has 22,750,134 exits. Of those 6,750,027
+are unsigned comparisons and 6,250,025 are immediate unsigned additions.
+By contrast 8,195,047 f64 greater-than comparisons interrupt Mandelbrot,
+but little time is saved on that workload by removing them alone.
+
+Dev ABCDEFGHHGFEDCBA against the same control. Test direct secondary
+handling, including fallbacks on unsupported operations. Rust loop
+and ARM segment sizes in bytes, including table. The widening primary
+experiment recognizes a conversion whose target canonical bits are
+identical for the entire admitted source domain. The secondary one
+selects just the two counted conversion pairs. This changes neither
+the typed slot identities nor the number of instructions.
+
+| Change | Rust | ARM | GM | NBody | CD | Havlak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| u64 less and immediate add | 15428 | 3040 | −1.00% | −4.25% | +0.63% | −1.76% |
+| f64 greater alone | 15428 | 2980 | +0.36% | +0.41% | −0.57% | +1.51% |
+| u64 and four f64 tests | 15500 | 3280 | −1.61% | −4.83% | −8.61% | −1.78% |
+| u64 and secondary conversions | 15476 | 3056 | −1.60% | −5.31% | +0.20% | −4.51% |
+| Primary conversions | 15528 | 2916 | −0.62% | −0.27% | −0.90% | −3.71% |
+| Primary conversions plus u64 | 15528 | 3040 | −1.37% | −5.49% | +1.18% | −4.40% |
+| Primary conversions plus u64 and f64 | 15584 | 3280 | −2.19% | −5.31% | −8.96% | −4.91% |
+
+**Combine with the Native caller loan.** ABCDEFGGFEDCBA. Borrow caller
+−1.19%, borrow caller and instruction −1.32%, add five Rust direct keys
+for three more floating tests and both conversions −1.45%, also handle
+the selected comparisons and unsigned addition in ARM −3.15%, also
+the two conversions −3.57%, instead use primary widening with ARM
+comparisons and unsigned addition −3.28%. NBody −3.94 / −3.86 / −3.48 /
+−9.78 / −10.15 / −9.20%. CD −0.06 / +0.13 / −2.72 / −8.71 / −8.73 /
+−8.77%. Favor secondary selection. It keeps a single meaning for
+the four primary keys and does not add an operation to observer recovery.
+A production trial must get the numeric discriminants from the existing
+linker list, preserve source-domain validation on casts, reject unordered
+comparisons correctly and return the overflowing u64 operation before
+its write. Use the same selected body for Native calls in both projections.
+
+**Decision.** Revisit the earlier decision to omit three secondary keys.
+The stronger set now removes repeated handoffs on both index and floating
+workloads. Generate discriminants from the one Rust list. No new opcode
+or prepared field. Against the Native loan control, dev ABCDEFGHHGFEDCBA
+including the independent string controls below. Trust already admitted
+cast operands −2.03%, check both domains −2.19%. Keep the checks. NBody
+−6.24%, Json −4.73%, CD −8.35%, Havlak −3.45%, Sieve +1.58%. The latter
+has no exposure to the selected keys. No claim at that scale.
+
+Release SHA-256 `dd6d7b61db2733826a02bf8eadb3cfcfb9ca1a7a8c74a22ffaf01e0e2a99c3d0`,
+25,590,368 B (incremental 9.25 s). The integrated worker is byte-identical
+to the checked probe. Same 14 products. Rust 15,512 B, segment 3,356 B.
+Read the ADR at 0x1006e8f00 for the table at 981c. The next symbol
+includes a further 60 B gap. All 256 offsets target aligned code, 215
+select the return at 8f18. At 8f5c / 8f70 check sign or zero extension.
+At 923c / 9270 / 92a4 / 92d8 FCMP pairs with LS / MI / EQ / GT.
+All produce false on unordered inputs. At 930c–10 compare the full
+unsigned lanes. The 15-instruction immediate addition at 932c–64
+uses adds and b.hs before the write. The extended numeric fixture
+checks conversion of −2 and −1 followed by adding one, including the
+original failing source span and clean stack in the overflow case.
+
+**Local acceptance.** The default Runtime selection first passed 18 and
+failed `installed_native_host_loans_admit_before_callback_and_release_without_rollback`.
+Reproduce with `cargo test -p kagari-runtime --lib -- installed_native_host_loans`.
+The test expected an automatic cancellation fault even with execution
+cancellation off. As in the [Native ingress case](../crates/kagari-runtime/src/vm/tests/native.rs)
+and [execution policy](spec/execution.md#opt-in-execution-cancellation),
+assert the exact provider failure when off and Cancelled when on. Verify
+the token in both cases, retain the mutation and verify the released
+loans. No runtime policy change. The failed case passed after correction
+and all seven cancellation-enabled cases passed. Other cases sampled
+active and retained reentry, caller cleanup, Host access, snapshots,
+GC, suspended execution, stepping and traps. Structure, format, fixture
+format, workspace all-target Clippy, links and diff passed. CI matrices
+remain outstanding.

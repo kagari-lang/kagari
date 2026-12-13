@@ -38,6 +38,24 @@ Lkg_ref:
     str x12, [x3, x9, lsl #3]
     kg_next
 
+// Both conversions keep the full word, including the sign extension
+// of a negative i32. Validate its source before committing either form.
+Lkg_cast:
+    ldr w12, [x1]
+    kg_ab
+    ldr x10, [x2, x10, lsl #3]
+    cmp w12, #{i32_u64}
+    b.ne 2f
+    cmp x10, w10, sxtw
+    b.ne Lkg_stop
+    b 3f
+2:  cmp w12, #{u32_u64}
+    b.ne Lkg_stop
+    cmp x10, w10, uxtw
+    b.ne Lkg_stop
+3:  str x10, [x2, x9, lsl #3]
+    kg_next
+
 Lkg_scalar:
     kg_ab
     ldr x12, [x2, x10, lsl #3]
@@ -83,20 +101,24 @@ Lkg_sub:
 Lkg_sub_imm:
     kg_int subs, 1
 
-.macro kg_compare cond
+.macro kg_compare width, cond
     kg_abc
     ldr x10, [x2, x10, lsl #3]
     ldr x11, [x2, x11, lsl #3]
+.if \width == 32
     cmp w10, w11
+.else
+    cmp x10, x11
+.endif
     cset x12, \cond
     str x12, [x2, x9, lsl #3]
     kg_next
 .endm
 
 Lkg_lt:
-    kg_compare lt
+    kg_compare 32, lt
 Lkg_eq:
-    kg_compare eq
+    kg_compare 32, eq
 
 .macro kg_double op
     kg_abc
@@ -115,6 +137,55 @@ Lkg_fsub:
     kg_double fsub
 Lkg_fdiv:
     kg_double fdiv
+
+// Unordered FCMP sets C and V, clears N and Z. The selected conditions
+// (ls, mi, eq, gt) all produce false in that case.
+.macro kg_float_test cc
+    kg_abc
+    ldr d0, [x2, x10, lsl #3]
+    ldr d1, [x2, x11, lsl #3]
+    fcmp d0, d1
+    cset x12, \cc
+    str x12, [x2, x9, lsl #3]
+    kg_next
+.endm
+
+Lkg_binary:
+    ldr w9, [x1]
+    cmp w9, #{lt_u64}
+    b.eq Lkg_lt_u64
+    cmp w9, #{gt_f64}
+    b.eq Lkg_gt_f64
+    cmp w9, #{eq_f64}
+    b.eq Lkg_eq_f64
+    cmp w9, #{lt_f64}
+    b.eq Lkg_lt_f64
+    cmp w9, #{le_f64}
+    b.ne Lkg_stop
+    kg_float_test ls
+Lkg_lt_f64:
+    kg_float_test mi
+Lkg_eq_f64:
+    kg_float_test eq
+Lkg_gt_f64:
+    kg_float_test gt
+
+Lkg_lt_u64:
+    kg_compare 64, lo
+
+// A signed C byte is expanded exactly as in the portable arm. Carry
+// denotes unsigned overflow. Rust reports the fault at this record.
+Lkg_binary_imm:
+    ldr w9, [x1]
+    cmp w9, #{add_u64}
+    b.ne Lkg_stop
+    kg_ab
+    ldrsb x11, [x1, #8]
+    ldr x10, [x2, x10, lsl #3]
+    adds x12, x10, x11
+    b.cs Lkg_stop
+    str x12, [x2, x9, lsl #3]
+    kg_next
 
 // Branch to the taken path. A conditional select would serialize the
 // next fetch behind the data load and comparison even for a fallthrough.
@@ -306,6 +377,7 @@ Lkg_test:
 .purgem kg_array
 .purgem kg_header
 .purgem kg_branch
+.purgem kg_float_test
 .purgem kg_double
 .purgem kg_compare
 .purgem kg_int

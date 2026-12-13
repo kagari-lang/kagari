@@ -52,9 +52,15 @@ macro_rules! direct_keys {
             const _: () = assert!($tag < INDEXED);
         )+
 
+        // Use the same discriminants for Rust dispatch and the ARM64 leaf.
+        // The linker selects the keys from verified operation contracts.
+        pub(crate) mod keys {
+            $(pub(crate) const $name: u32 = $tag;)+
+        }
+
         fn key(op: ScalarOperation, sites: &mut Vec<ScalarOperation>) -> CompactOp {
             match op {
-                $($name => CompactOp($tag),)+
+                $($name => CompactOp(keys::$name),)+
                 _ => {
                     let index = u32::try_from(sites.len()).expect("numeric sites bounded by word count");
                     sites.push(op);
@@ -72,7 +78,7 @@ macro_rules! direct_keys {
                 rhs: u64,
             ) -> Result<u64, ScalarError> {
                 Ok(match payload {
-                    $($tag => $name.evaluate(lhs, rhs)?,)+
+                    $(keys::$name => $name.evaluate(lhs, rhs)?,)+
                     _ => self.numeric_sites[(payload & !INDEXED) as usize].evaluate(lhs, rhs)?,
                 })
             }
@@ -102,5 +108,25 @@ direct_keys! {
     9 => LT_U64 = ScalarOperation::Compare {
         domain: ComparisonDomain::U64,
         condition: Comparison::Lt,
+    },
+    10 => EQ_F64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::F64,
+        condition: Comparison::Eq,
+    },
+    11 => LT_F64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::F64,
+        condition: Comparison::Lt,
+    },
+    12 => LE_F64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::F64,
+        condition: Comparison::Le,
+    },
+    13 => I32_U64 = ScalarOperation::IntegerConvert {
+        source: IntegerType::I32,
+        target: IntegerType::U64,
+    },
+    14 => U32_U64 = ScalarOperation::IntegerConvert {
+        source: IntegerType::U32,
+        target: IntegerType::U64,
     },
 }

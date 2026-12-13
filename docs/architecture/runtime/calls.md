@@ -29,8 +29,10 @@ exact executable body.
 ## Native call, prepared slots and mutable services
 
 A Native call uses an installed adapter and checked import layout and callable
-requirements. If a Host
-callback reenters script, the nested frames occupy a distinct suffix. Returning or
+requirements. The [call site](../../../crates/kagari-runtime/src/vm/native.rs)
+borrows the executing body and record from its lease. These determine
+the outgoing window even after reload. The current installation supplies
+the admitted adapter for the target slot. If a Host callback reenters script, the nested frames occupy a distinct suffix. Returning or
 trapping releases the inner suffix without invalidating rooted outer values.
 
 For `state = step(state)`, the checked receiver and RHS are evaluated once in

@@ -10,6 +10,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,
@@ -363,10 +364,19 @@ fn installed_native_host_loans_admit_before_callback_and_release_without_rollbac
     assert!(matches!(vm.run_named(&adjust, &args(3), &cancel),
         Err(error) if matches!(error.fault, Fault::Host(HostFault::BorrowConflict))));
     hp(&mut vm, 19);
-    assert!(
-        matches!(vm.run_named(&adjust, &args(4), &CancellationToken::default()),
-        Err(error) if matches!(error.fault, Fault::Cancelled))
-    );
+    let requested = CancellationToken::default();
+    let Err(error) = vm.run_named(&adjust, &args(4), &requested) else {
+        panic!("the edit must fail after its mutation");
+    };
+    assert!(requested.check().is_err());
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(error.fault, Fault::Cancelled));
+    } else {
+        assert!(matches!(
+            error.fault,
+            Fault::Native(NativeFault::Failed("edit cancelled after mutation"))
+        ));
+    }
     hp(&mut vm, 22);
 
     let mut scoped_hp = 5_i32;

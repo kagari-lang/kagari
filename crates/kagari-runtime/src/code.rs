@@ -80,7 +80,7 @@ pub(super) mod hashing;
 mod host;
 pub(super) mod interfaces;
 mod native;
-mod numeric;
+pub(super) mod numeric;
 pub(crate) mod reflection;
 mod reload;
 mod statics;

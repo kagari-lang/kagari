@@ -522,7 +522,7 @@ impl Execution<'_> {
                     // construction needs the executing lease's epoch.
                     Word(Opcode::CallNative) => {
                         let caller = self.publish_pc(pc);
-                        self.call_native(caller, *instruction)?;
+                        self.call_native(caller, body, instruction)?;
                         registers = self.scratch.registers(frame);
                     }
                     Word(Trap) => {

@@ -17,7 +17,7 @@ use kagari_bytecode::word::{
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use crate::{
-    code::PreparedFunc,
+    code::{PreparedFunc, numeric::keys},
     heap::{GcHeap, arrays::ArrayKind, storage::arm64 as layout},
     vm::scratch::Registers,
 };
@@ -78,6 +78,14 @@ macro_rules! segment {
             $(concat!("kg_entry {", stringify!($float), "}, Lkg_", stringify!($math)),)+
             "kg_entry 255, Lkg_stop",
             ".purgem kg_entry",
+            add_u64 = const keys::ADD_U64,
+            gt_f64 = const keys::GT_F64,
+            lt_u64 = const keys::LT_U64,
+            eq_f64 = const keys::EQ_F64,
+            lt_f64 = const keys::LT_F64,
+            le_f64 = const keys::LE_F64,
+            i32_u64 = const keys::I32_U64,
+            u32_u64 = const keys::U32_U64,
             array = const layout::ARRAY,
             fields = const layout::FIELDS,
             readonly = const layout::READONLY,
@@ -138,6 +146,9 @@ unsafe extern "C" fn run(
         ArraySetRef => array_set_ref,
         SetStructFieldScalar => set_scalar,
         SetStructFieldRef => set_ref,
+        NumericConvert => cast,
+        NumericBinary => binary,
+        NumericBinaryImm => binary_imm,
         JumpIfEqI32 => branch_eq,
         ;
         AddF64 => fadd,

@@ -30,7 +30,7 @@ use crate::{
         runtime::{ScalarCompletion, StringCompletion},
         value::{NativeRoot, StringRoot},
     },
-    code::{CodeLease, NativeMemberEntry, aggregate::NativeOptionLayout},
+    code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
         GcError, GcSlot,
         roots::Root,
@@ -482,11 +482,12 @@ impl Execution<'_> {
     pub(super) fn call_native(
         &mut self,
         frame: CallFrame,
-        instruction: PreparedInstruction,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
         let result = instruction.direct_result().expect("verified Native result");
-        let handoff = self.call_handoff(frame, [instruction.a(), instruction.b()]);
+        let handoff = CallHandoff::new(body, frame, [instruction.a(), instruction.b()]);
         // The exact body supplies the bank coordinates. The current image
         // supplies an adapter admitted for that exact witness.
         let image = self.image;
