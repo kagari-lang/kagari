@@ -59,10 +59,8 @@ const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/j05-host-pro
 const CLOSURE_V1: &str = include_str!("../fixtures/embedding/jit/j05-closure-v1.kgr");
 const CLOSURE_V2: &str = include_str!("../fixtures/embedding/jit/j05-closure-v2.kgr");
 const STATICS: &str = include_str!("../fixtures/embedding/jit/j05-statics.kgr");
-const DYNAMIC: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/dynamic.kgr");
-const VALUES: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/values.kgr");
+const DYNAMIC: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/dynamic.kgr");
+const VALUES: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/values.kgr");
 
 fn native_declaration(
     owner: &ModuleIdentity,
@@ -673,10 +671,9 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
 #[cfg(feature = "stdlib")]
 #[test]
 fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
-    const FORMS: &str =
-        include_str!("../../../../benchmarks/lua-comparison/workloads/source_forms.kgr");
+    const FORMS: &str = include_str!("../../../../benchmarks/suites/matched/source_forms.kgr");
     const NUMERIC: &str =
-        include_str!("../../../../benchmarks/lua-comparison/workloads/source_forms_numeric.kgr");
+        include_str!("../../../../benchmarks/suites/matched/source_forms_numeric.kgr");
     const N: usize = 5000;
 
     struct NativeStep;

@@ -1,0 +1,129 @@
+// Port of AWFY Java/src/som/{Dictionary,IdentityDictionary}.java (SOM class
+// library, copyright 2001-2016). See benchmarks/upstream/awfy for the original
+// sources, authors and MIT license.
+pub trait SomCustomHash {
+    fn custom_hash(self) -> u32;
+}
+
+struct SomEntry<K, V> {
+    val hash: u32,
+    val key: K,
+    var value: V,
+    var next: Option<SomEntry<K, V>>
+}
+// A vacant managed buffer slot is not a readable None.
+fn som_buckets<K, V>(capacity: u64) -> Buffer<Option<SomEntry<K, V>>> {
+    val buckets: Buffer<Option<SomEntry<K, V>>> = Buffer::new(capacity);
+    var i = 0u64;
+    while i < capacity {
+        buckets.write(i, None);
+        i += 1u64;
+    }
+    buckets
+}
+// Keys supply their own equality, including identity for Havlak's basic blocks.
+pub struct SomDictionary<K, V> {
+    var buckets: Buffer<Option<SomEntry<K, V>>>,
+    var count: i32
+}
+
+impl<K: SomCustomHash + PartialEq, V> SomDictionary<K, V> {
+    pub fn new() -> Self {
+        SomDictionary<K, V> { buckets: som_buckets(16u64), count: 0 }
+    }
+
+    pub fn size(self) -> i32 {
+        self.count
+    }
+
+    fn hash(self, key: K) -> u32 {
+        val bits = key.custom_hash();
+        bits ^ (bits >> 16u32)
+    }
+
+    fn bucket_index(self, hash: u32) -> u64 {
+        (hash as u64) & (self.buckets.capacity() - 1u64)
+    }
+
+    pub fn at(self, key: K) -> Option<V> {
+        val hash = self.hash(key);
+        var current = self.buckets.read(self.bucket_index(hash));
+        while val Some(entry) = current {
+            if entry.hash == hash && key == entry.key {
+                return Some(entry.value);
+            }
+            current = entry.next;
+        }
+        None
+    }
+
+    pub fn at_put(self, key: K, value: V) {
+        val hash = self.hash(key);
+        val index = self.bucket_index(hash);
+        var current = self.buckets.read(index);
+        var tail: Option<SomEntry<K, V>> = None;
+        while val Some(entry) = current {
+            if entry.hash == hash && key == entry.key {
+                entry.value = value;
+                return;
+            }
+            tail = current;
+            current = entry.next;
+        }
+        val fresh = SomEntry<K, V> { hash, key, value, next: None };
+        match tail {
+            Some(entry) => {
+                entry.next = Some(fresh);
+            },
+            None => self.buckets.write(index, Some(fresh))
+        };
+        self.count += 1;
+        if self.count as u64 > self.buckets.capacity() {
+            self.resize();
+        }
+    }
+
+    fn resize(self) {
+        val old = self.buckets;
+        val split_bit = old.capacity();
+        self.buckets = som_buckets(split_bit * 2u64);
+        var i = 0u64;
+        while i < split_bit {
+            if val Some(head) = old.read(i) {
+                match head.next {
+                    None => self.buckets.write(self.bucket_index(head.hash), Some(head)),
+                    Some(_) => self.split_bucket(i, split_bit, head)
+                }
+            }
+            i += 1u64;
+        }
+    }
+
+    // Doubling exposes one more hash bit. Preserve order within both chains.
+    fn split_bucket(self, index: u64, split_bit: u64, head: SomEntry<K, V>) {
+        var low: Option<SomEntry<K, V>> = None;
+        var high: Option<SomEntry<K, V>> = None;
+        var current = Some(head);
+        while val Some(entry) = current {
+            current = entry.next;
+            entry.next = None;
+            if (entry.hash as u64 & split_bit) == 0u64 {
+                match low {
+                    Some(tail) => {
+                        tail.next = Some(entry);
+                    },
+                    None => self.buckets.write(index, Some(entry))
+                };
+                low = Some(entry);
+            } else {
+                match high {
+                    Some(tail) => {
+                        tail.next = Some(entry);
+                    },
+                    None => self.buckets.write(index + split_bit, Some(entry))
+                };
+                high = Some(entry);
+            }
+        }
+    }
+}

@@ -369,8 +369,8 @@ was adopted.
 
 ### Pilot measurements
 
-The [harness](../benchmarks/lua-comparison/examples/native_pilot/main.rs)
-compiles and exports the [same source](../benchmarks/lua-comparison/workloads/native_pilot.kgr)
+The [harness](../benchmarks/examples/native_pilot/main.rs)
+compiles and exports the [same source](../benchmarks/suites/matched/native_pilot.kgr)
 on both builds. It verifies a source-free artifact, links it, binds handles
 and checks sums, stable element order and exact round-trip text outside the
 timed calls. The sort input is 256 ascending i32 values keyed modulo 17.
@@ -384,17 +384,19 @@ x86_64 MSVC, default Cargo parallelism and reused build caches. Both drivers
 link the same Rust source at `-C opt-level=3` against their own Cargo Release
 libraries. The benchmark enables SDK source, stdlib, jit, aot-build and
 aot-load. Execution is single-threaded in the interpreter, with JIT and
-automatic cancellation off. Build and run the equivalent targets with
+automatic cancellation off. For the paired protocol, build once per image and
+run the saved workers directly so the caller controls process order and `--reverse`:
 
 ```text
-cargo build --release --locked -p kagari-lua-benchmark --example native_pilot --bin kagari-lua-benchmark
+cargo build --release --locked -p kagari-bench --example native_pilot --bin kagari-bench
 target/release/examples/native_pilot
-target/release/kagari-lua-benchmark --interpreter-only --source-forms
-target/release/kagari-lua-benchmark --interpreter-only --workload=arrays
-target/release/kagari-lua-benchmark --interpreter-only --workload=maps
+target/release/kagari-bench --interpreter-only --source-forms
+target/release/kagari-bench --interpreter-only --workload=arrays
+target/release/kagari-bench --interpreter-only --workload=maps
 ```
 
-Run seven fresh process pairs per command, alternating baseline-first and
+For a single pilot run use `uv run python scripts/bench.py run stdlib --group native_pilot`.
+For the comparison, run seven fresh process pairs per command, alternating baseline-first and
 candidate-first. For the Lua controls use `--reverse` on pairs 3, 4 and 7.
 Each execution time is a median of seven process medians, with three warmups
 and eleven samples per process. Speed ratios are the median and range of the
@@ -556,7 +558,7 @@ regression. The collection controls and Host reference follow below.
 
 Instrument temporary source copies of `e9c2e80c9` and the migrated tree.
 Use the [pilot build](#pilot-measurements) and run
-`kagari-lua-benchmark --check --interpreter-only --workload=arrays` and
+`kagari-bench --check --interpreter-only --workload=arrays` and
 `--workload=maps` separately. Count entries only around one `run_entry`.
 Sum `GcHeap::read_lane_native` and `edit_lane_native` as visits.
 Count argument zero captures by scope ID, treating captures after the first
@@ -687,7 +689,7 @@ The [execution review](runtime-architecture-review.md#10-collection-execution-co
 examines the completed migration at `15d8fb28c`. These controls predate the
 [implementation](#collection-execution-work). Use the [pilot machine and build](#pilot-measurements)
 with the same Release libraries, cache, Cargo parallelism and features.
-A temporary driver followed the [pilot](../benchmarks/lua-comparison/examples/native_pilot/main.rs)
+A temporary driver followed the [pilot](../benchmarks/examples/native_pilot/main.rs)
 using a single verified and linked module, typed `(i32,) -> i32` handles
 and mlua closures. Time only single-threaded interpreter calls. Use nine
 fresh processes, three warmups and eleven samples per case, reversing
@@ -703,7 +705,7 @@ variant with `reserve(n as u64)` after construction. For fixed arrays use
 current index. Use the same subscript expression for all four accesses
 in each variant. Pass 2000 for sequences and 1000 for maps. Lua uses the
 original closures. Count instructions separately through a main wrapper
-as in the [profiler](../benchmarks/lua-comparison/src/profile.rs).
+as in the [profiler](../benchmarks/src/profile.rs).
 
 | Sequence or table | Dispatches | Median µs | Time / Lua [min, max] |
 | --- | ---: | ---: | ---: |
@@ -1132,7 +1134,7 @@ before sampling. Select a single workload per process. Use the same
 1,000-element controls, the full Map loop, or the pilot's already parsed
 2,979-byte JSON document. Warm ten calls. Repeat in batches of eight
 for 3.2 seconds, checking each result including the JSON bytes. Adapt
-the [Windows sampler](../scripts/profile_lua_comparison.py) to the
+the [Windows sampler](../benchmarks/tools/windows.py) to the
 driver's ready/done window, with a requested 0.28–0.62 ms jittered sleep.
 Collect main-thread instruction pointers without timing claims. Across
 two builds and nine cases there were 66,429 samples and zero sampling
@@ -1266,8 +1268,8 @@ builds and none changes the production contract.
 
 #### Matched inputs and timings
 
-Use [maps.kgr](../benchmarks/lua-comparison/workloads/maps.kgr) and
-[maps.lua](../benchmarks/lua-comparison/workloads/maps.lua) with n = 1,000.
+Use [maps.kgr](../benchmarks/suites/matched/maps.kgr) and
+[maps.lua](../benchmarks/suites/matched/maps.lua) with n = 1,000.
 Insert `i * 17 + 1` with value `i % 97`, then get and replace with value
 plus one, then read and sum. Each language returns 47,995. Split out
 independent loops on a prefilled table for reads (46,995), contains
@@ -1276,7 +1278,7 @@ original values. Build publishes a fresh table. Recheck the sum after
 build and overwrite. The arithmetic control sums the keys. These loops
 have different result and setup work and cannot be added together.
 
-Use `cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark`
+Use `cargo build --release --locked -p kagari-bench --bin kagari-bench`
 and the [pilot configuration](#pilot-measurements) on Windows 11 Pro
 26300, i9-12900K, 24 logical CPUs, Rust/Cargo 1.100.0 x64 MSVC, warm
 build caches and default Cargo parallelism. Link a typed opt-level 3
@@ -1565,9 +1567,9 @@ exhaustive feature and platform matrices remain CI work.
 
 **Attribution.** Use the same unmodified Release executable, machine,
 features, single CPU and warm cache as the [stock comparison](#p0-and-p1-implementation).
-Run `kagari-lua-benchmark --interpreter-only --profile=maps`. The profile
+Run the saved worker with `kagari-bench --interpreter-only --profile=maps`. The profile
 window excludes compilation, linking and opcode observation. Adapt the
-[Windows sampler](../scripts/profile_lua_comparison.py) to unwind the
+[Windows sampler](../benchmarks/tools/windows.py) to unwind the
 benchmark thread with DbgHelp `StackWalk64` at each sample. Use the same
 0.28–0.62 ms jitter, independent seeds and three 10-second windows after
 three warmups. Match the current PC and caller return addresses minus
@@ -1657,7 +1659,7 @@ ordinary calls or skipping a user protocol.
 
 #### Lua table instructions and Native calls
 
-The [stock Lua workload](../benchmarks/lua-comparison/workloads/maps.lua)
+The [stock Lua workload](../benchmarks/suites/matched/maps.lua)
 uses an ordinary Lua 5.4.9 table without a metatable. The opcode trace
 has 2,000 [GETTABLE and 2,000 SETTABLE](https://www.lua.org/source/5.4/lopcodes.h.html#OP_GETTABLE)
 and no per-operation CALL. The [integer fast path](https://www.lua.org/source/5.4/lvm.h.html#luaV_fastgeti)
@@ -1720,7 +1722,7 @@ idiomatic and callback comparisons independently.
 
 Use the same post-P1 [interpreter configuration](#matched-inputs-and-timings),
 warm Release dependencies, CPU 2 and one opt-level 3 Rust driver. Use
-the provider installation from [forms](../benchmarks/lua-comparison/src/forms.rs)
+the provider installation from [forms](../benchmarks/src/forms.rs)
 and the [internal calls fixture](../crates/kagari-runtime/tests/internal_calls.rs)
 for a checked, source-free program. Compare it with Lua 5.4.9 and mlua
 0.12.2 in the same process. Compile, verify, bind and initialize once.
@@ -1983,7 +1985,7 @@ Only the actual installed operation can authorize specialization. A
 module path, method spelling, signature or storage shape alone cannot.
 
 **Same-binary controls.** Build with
-`cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark --message-format=json`.
+`cargo build --release --locked -p kagari-bench --bin kagari-bench --message-format=json`.
 Use the resulting warm libraries with a typed driver built by `rustc -C opt-level=3`
 and MSVC `/MAP`, default benchmark features and Cargo parallelism,
 Rust/Cargo 1.100.0, Windows 11 Pro 26300, i9-12900K. JIT and AOT build
@@ -2140,8 +2142,8 @@ processes, reversing on alternate processes. Take medians over 11 timed
 calls after three warmups, blocks and processes. Normalize only within
 the same executable.
 
-- Use the Vec and Map loops above with [Lua arrays](../benchmarks/lua-comparison/workloads/arrays.lua)
-  and [Lua maps](../benchmarks/lua-comparison/workloads/maps.lua). For
+- Use the Vec and Map loops above with [Lua arrays](../benchmarks/suites/matched/arrays.lua)
+  and [Lua maps](../benchmarks/suites/matched/maps.lua). For
   Set insert 1,000 Map keys, then for each count a hit, add 2,000 on
   an unexpected adjacent hit and reinsert the original key. Expect
   1,000. For the queue push 1,000 values `i % 97`, then pop from the
@@ -2308,8 +2310,8 @@ one-time initialization are outside the proposed public interface.
 The MSVC linker map and `llvm-objdump -d` confirm multiply and rotate
 instructions on the aHash arm of `single` in the default x64 build.
 
-Build `kagari-lua-benchmark` with
-`cargo build --release --offline -p kagari-lua-benchmark --bin kagari-lua-benchmark --message-format=json`
+Build `kagari-bench` with
+`cargo build --release --offline -p kagari-bench --bin kagari-bench --message-format=json`
 and link a typed opt-level 3 driver to the reported libraries. Use Rust
 and Cargo 1.100.0 MSVC, Windows 11 Pro 26300, i9-12900K, default features
 and build parallelism. Pin the single timing thread to CPU 2. Use the
@@ -2321,7 +2323,7 @@ calls, blocks and processes. Compute paired percentage time reductions
 within blocks first. Use fresh tables for each full call and prefilled
 tables for lookup. Check every return outside timing.
 
-Use the [Map loop](../benchmarks/lua-comparison/workloads/maps.kgr)
+Use the [Map loop](../benchmarks/suites/matched/maps.kgr)
 with 1,000 keys and also check final length. Keep `17 * i + 1` for i32.
 Prepare separate insertion and query arrays before timing for the
 other keys. Use `item-{i}` with decimal i, sixteen repetitions of
@@ -2504,8 +2506,8 @@ Full workspace tests and exhaustive backend matrices remain CI work.
 
 **P0/P1 experiment, 2026-12-13, not a storage cutover.** Can ordinary Kagari
 methods over `[i32]` replace the Std Native path without an inliner, new
-opcodes or a new allocator? [Reproduce](../benchmarks/lua-comparison/README.md)
-with the [script_collections example](../benchmarks/lua-comparison/examples/script_collections/main.rs)
+opcodes or a new allocator? [Reproduce](../benchmarks/README.md)
+with the [script_collections example](../benchmarks/examples/script_collections/main.rs)
 on `88e7a6dff` plus this example. Windows 11 build 26300, i9-12900K, Rust/Cargo
 1.100.0 x64 MSVC, workspace Release, locked default benchmark features including
 JIT, default parallelism, warm dependency cache. Final incremental build 2.90 s,
@@ -2519,7 +2521,7 @@ actor, one untimed frame probe, three warmups and eleven unobserved calls.
 All 77 rows in each process passed their checksums. Report medians of process
 medians in µs. Ratios below use within-process pairs, not ratios of columns.
 
-**P0 — [Vec](../benchmarks/lua-comparison/examples/script_collections/vectors.kgr).**
+**P0 — [Vec](../benchmarks/examples/script_collections/vectors.kgr).**
 Build 1,000 entries `i % 97`, update each to `3*x + 1` and sum (141,985).
 Reserved includes allocation and Std `reserve`; growth starts with empty Std or
 eight script slots doubled by a scalar copy loop. Optional changes only the last
@@ -2533,14 +2535,14 @@ capacity test and cold grow call. The plain array has no logical length or grow.
 | Script methods reserved / grow / optional | 225.50 / 259.65 / 253.20 | 1062.20 / 1173.90 / 1140.70 | 4001 / 4008 / 4001 |
 | Expanded reserved / grow | 136.80 / 170.85 | 469.30 / 593.55 | 1 / 8 |
 
-Lua 5.4.9 [array loop](../benchmarks/lua-comparison/workloads/arrays.lua):
+Lua 5.4.9 [array loop](../benchmarks/suites/matched/arrays.lua):
 37.05 µs. Reserved script methods took 1.4201× Std in the VM. Expansion took
 0.6080× methods (10/10 faster) and 0.8684× Std (9/10; range 0.8531–1.0954).
 With growth even expanded took 1.0628× Std (10/10 slower). The JIT ran every
 script frame natively but expanded reserved still took 1.3417× Std JIT.
 Hand expansion changes code and register allocation, not just call count.
 
-**P1 — [Map](../benchmarks/lua-comparison/examples/script_collections/maps.kgr).**
+**P1 — [Map](../benchmarks/examples/script_collections/maps.kgr).**
 Insert 1,000 distinct `17*i+1` keys, read then separately overwrite with the
 incremented value, and read again (47,995). Std starts empty; reuse times
 `clear` on the prefilled table and retains capacity. Script uses 2,048 buckets
@@ -2565,7 +2567,7 @@ execution eligibility as well as computation; it is not a hash-only timing.
 | Linear, `hash()` | 599.80 | 1062.50 | 4000 / 2 |
 | Linear, `hash()`, grow | 815.20 | 1564.40 | 5016 / 16 |
 
-Lua [table loop](../benchmarks/lua-comparison/workloads/maps.lua): 69.95 µs.
+Lua [table loop](../benchmarks/suites/matched/maps.lua): 69.95 µs.
 Rust `HashMap` with `DefaultHasher` and raw i32 keys: 32.50 µs. The latter
 compiles the entire loop outside Kagari, unlike the historical experimental
 VM storage entrance above. It includes no VM, managed storage or script Hash.

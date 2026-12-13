@@ -1,0 +1,91 @@
+// AWFY Towers (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/Towers.java and benchmarks/Lua/towers.lua.
+use core::option::{Option, None, Some};
+
+struct TowersDisk {
+    val size: i32,
+    var next: Option<TowersDisk>
+}
+
+struct Towers {
+    var piles: [Option<TowersDisk>],
+    var moves_done: i32
+}
+
+impl Towers {
+    fn push_disk(self, disk: TowersDisk, pile: i32) -> bool {
+        val top = self.piles[pile];
+        if val Some(upper) = top {
+            if disk.size >= upper.size {
+                return false;
+            }
+        }
+        disk.next = top;
+        self.piles[pile] = Some(disk);
+        true
+    }
+
+    fn pop_disk_from(self, pile: i32) -> Option<TowersDisk> {
+        val top = self.piles[pile]?;
+        self.piles[pile] = top.next;
+        top.next = None;
+        Some(top)
+    }
+
+    fn move_top_disk(self, from_pile: i32, to_pile: i32) {
+        if val Some(disk) = self.pop_disk_from(from_pile) {
+            if self.push_disk(disk, to_pile) {
+                self.moves_done += 1;
+            }
+        }
+    }
+
+    fn build_tower_at(self, pile: i32, disks: i32) -> bool {
+        // Java builds sizes 13 through 0, leaving the largest disk in place.
+        var i = disks;
+        while i >= 0 {
+            if !self.push_disk(TowersDisk { size: i, next: None }, pile) {
+                return false;
+            }
+            i -= 1;
+        }
+        true
+    }
+
+    fn move_disks(self, disks: i32, from_pile: i32, to_pile: i32) {
+        if disks == 1 {
+            self.move_top_disk(from_pile, to_pile);
+        } else {
+            val other_pile = 3 - from_pile - to_pile;
+            self.move_disks(disks - 1, from_pile, other_pile);
+            self.move_top_disk(from_pile, to_pile);
+            self.move_disks(disks - 1, other_pile, to_pile);
+        }
+    }
+
+    fn benchmark(self) -> i32 {
+        self.piles = [None, None, None];
+        if !self.build_tower_at(0, 13) {
+            return 0;
+        }
+        self.moves_done = 0;
+        self.move_disks(13, 0, 1);
+        self.moves_done
+    }
+
+    fn verify_result(self, result: i32) -> bool {
+        result == 8191
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    val towers = Towers { piles: [], moves_done: 0 };
+    var i = 0;
+    while i < n {
+        if !towers.verify_result(towers.benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

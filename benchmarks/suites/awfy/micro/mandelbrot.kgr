@@ -1,0 +1,75 @@
+// AWFY Mandelbrot, The Computer Language Benchmarks Game (c) 2004-2013 Brent Fulgham.
+// See benchmarks/upstream/awfy/ for the license, credits and original benchmarks/Java/src/Mandelbrot.java,
+// benchmarks/Lua/mandelbrot.lua and benchmarks/Lua/mandelbrot-fn-53.lua.
+fn mandelbrot(size: i32) -> i32 {
+    var sum = 0;
+    var byte_acc = 0;
+    var bit_num = 0;
+    var y = 0;
+    while y < size {
+        val ci = 2.0 * (y as f64) / (size as f64) - 1.0;
+        var x = 0;
+        while x < size {
+            var zrzr = 0.0;
+            var zi = 0.0;
+            var zizi = 0.0;
+            val cr = 2.0 * (x as f64) / (size as f64) - 1.5;
+            var z = 0;
+            var not_done = true;
+            var escape = 0;
+            while not_done && z < 50 {
+                val zr = zrzr - zizi + cr;
+                zi = 2.0 * zr * zi + ci;
+                zrzr = zr * zr;
+                zizi = zi * zi;
+                if zrzr + zizi > 4.0 {
+                    not_done = false;
+                    escape = 1;
+                }
+                z += 1;
+            }
+            byte_acc = (byte_acc << 1) + escape;
+            bit_num += 1;
+            if bit_num == 8 {
+                sum += byte_acc;
+                byte_acc = 0;
+                bit_num = 0;
+            } else if x == size - 1 {
+                byte_acc <<= 8 - bit_num;
+                sum += byte_acc;
+                byte_acc = 0;
+                bit_num = 0;
+            }
+            x += 1;
+        }
+        y += 1;
+    }
+    sum
+}
+
+fn verify_result(result: i32, size: i32) -> bool {
+    match size {
+        1 => result == 128,
+        30 => result == 13243,
+        50 => result == 37233,
+        80 => result == 84972,
+        130 => result == 232154,
+        220 => result == 639352,
+        370 => result == 1785368,
+        500 => result == 3233055,
+        600 => result == 4605659,
+        750 => result == 7201862,
+        1000 => result == 12761391,
+        1700 => result == 36933170,
+        2800 => result == 99817673,
+        _ => false
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    if verify_result(mandelbrot(n), n) {
+        1
+    } else {
+        0
+    }
+}

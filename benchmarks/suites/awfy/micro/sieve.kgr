@@ -1,0 +1,38 @@
+// AWFY Sieve (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/Sieve.java and benchmarks/Lua/sieve.lua.
+fn sieve(flags: [bool], size: i32) -> i32 {
+    var prime_count = 0;
+    var i = 2;
+    while i <= size {
+        if flags[i - 1] {
+            prime_count += 1;
+            var k = i + i;
+            while k <= size {
+                flags[k - 1] = false;
+                k += i;
+            }
+        }
+        i += 1;
+    }
+    prime_count
+}
+
+fn benchmark() -> i32 {
+    val flags = [true; 5000];
+    sieve(flags, 5000)
+}
+
+fn verify_result(result: i32) -> bool {
+    result == 669
+}
+
+pub fn run(n: i32) -> i32 {
+    var i = 0;
+    while i < n {
+        if !verify_result(benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

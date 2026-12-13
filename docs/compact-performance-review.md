@@ -26,7 +26,7 @@ controlled experiments.
 
 ## 1. Measured Baseline (`1465b8773`, Apple M1 Max, Release, No JIT)
 
-Benchmark methodology: [benchmarks/lua-comparison/README.md](../benchmarks/lua-comparison/README.md)
+Benchmark methodology: [benchmarks/README.md](../benchmarks/README.md)
 comparing Kagari (`1465b8773`, release profile, JIT off) against repository-pinned
 [PUC Lua 5.4.9](https://www.lua.org/source/5.4/lua.h.html). All 26 hot-execution
 workloads passed checksum verification (7 independent processes × 3 warmups ×
@@ -85,7 +85,7 @@ optimization must preserve Kagari's observable semantics:
 **Evidence & Caveat:**
 - `11.82×` is the **whole-workload** ratio between Kagari's fixed-width `u8`
   array implementation and Lua's table implementation in
-  [source_forms.kgr](../benchmarks/lua-comparison/workloads/source_forms.kgr#L164-L176)
+  [source_forms.kgr](../benchmarks/suites/matched/source_forms.kgr#L164-L176)
   (5,000 iterations mixing array reads/writes, `u8`/`u32`/`u64`/`i32` casts,
   and bitwise ops). Representation and bounds/overflow checks differ between
   the two runtimes, so `11.82×` cannot be attributed to array dispatch or
@@ -121,15 +121,15 @@ optimization must preserve Kagari's observable semantics:
    `byte_state` (and inspect release assembly for `drive_from` spill impact).
 2. **CP-A1 (Scalar array load/store fast path first):** Start the first patch
    strictly with scalar array access (`ArrayGetScalar` / `ArraySetScalar`)
-   hoisted out of `dispatch_effect`; measure paired `--source-forms` on
+   hoisted out of `dispatch_effect`; measure paired `--group forms` on
    `byte_state` (watching `field` and `capture_cell` for regressions), and only
    extend to struct fields and cells after confirming a win.
 3. **CP-A2 (Narrow/bitwise numeric specialization):** Separately specialize hot
    bitwise ops and zero-trap integer width conversions (`u8`/`u32`/`u64`/`i32`);
-   use paired `--source-forms` on `byte_state` for acceptance, and run
-   `--numeric-matrix` unpaired for diagnostics and correctness verification
-   only ([scripts/benchmark_lua.py:125-130](../scripts/benchmark_lua.py#L125-L130)
-   forbids pairing or freezing `--numeric-matrix`).
+   use paired `--group forms` on `byte_state` for acceptance, and run
+   `--group numeric` unpaired for diagnostics and correctness verification
+   only ([the matched runner](../benchmarks/tools/matched.py)
+   forbids pairing or freezing `--group numeric`).
 
 ---
 
@@ -236,7 +236,7 @@ In [vm/dispatch.rs](../crates/kagari-runtime/src/vm/dispatch.rs#L53-L168) and
 ### 3.4 Minimal Host Entry (`88 ns` vs. `30 ns` = `2.90×`)
 
 **Evidence & Attribution Correction:**
-- In [benchmarks/lua-comparison/src/main.rs](../benchmarks/lua-comparison/src/main.rs#L347-L349),
+- In [the entry helper](../benchmarks/src/artifact.rs#L37-L40),
   the `88 ns` `entry` benchmark measures **`Runtime::run_entry`**
   ([api/runtime/entry.rs:41](../crates/kagari-runtime/src/api/runtime/entry.rs#L41) →
   [vm.rs:427](../crates/kagari-runtime/src/vm.rs#L427)), **not** `TypedFunc` →
@@ -578,12 +578,12 @@ committing to implementation complexity.
 Each checkpoint below isolates **one mechanism** with its **own matching
 measurement harness** so gains and regressions are cleanly attributed:
 
-### Track A — Measured Interpreter & Entry Workloads (`scripts/benchmark_lua.py` against `1465b8773`)
+### Track A — Measured Interpreter & Entry Workloads (matched suite against `1465b8773`)
 
 | Priority | Checkpoint | Scope (Single Mechanism) | Measurement Harness & Watched Metrics | Mandatory Safety / Correctness Gates |
 | :---: | :--- | :--- | :--- | :--- |
-| **P0** | **CP-A1: Scalar array load/store fast path** | Count `byte_state` instructions first; hoist `ArrayGetScalar`/`ArraySetScalar` out of `dispatch_effect` first (expand to struct fields/cells only after confirming a win) | Paired `--source-forms` (`byte_state`; watch `field` / `capture_cell` for regressions) | Exact trap origins (`Location::frame`), array OOB, Host storage checks untouched on ref writes, Miri on direct tail helpers |
-| **P0** | **CP-A2: Narrow/bitwise numeric specialization** | Specialize hot bitwise & zero-trap `u8`/`u32`/`u64`/`i32` casts in `drive_from` | Paired `--source-forms` (`byte_state`); unpaired `--numeric-matrix` for diagnostics/validation only | Exact checked overflow/shift/conversion traps matching interpreter oracle |
+| **P0** | **CP-A1: Scalar array load/store fast path** | Count `byte_state` instructions first; hoist `ArrayGetScalar`/`ArraySetScalar` out of `dispatch_effect` first (expand to struct fields/cells only after confirming a win) | Paired `--group forms` (`byte_state`; watch `field` / `capture_cell` for regressions) | Exact trap origins (`Location::frame`), array OOB, Host storage checks untouched on ref writes, Miri on direct tail helpers |
+| **P0** | **CP-A2: Narrow/bitwise numeric specialization** | Specialize hot bitwise & zero-trap `u8`/`u32`/`u64`/`i32` casts in `drive_from` | Paired `--group forms` (`byte_state`); unpaired `--group numeric` for diagnostics/validation only | Exact checked overflow/shift/conversion traps matching interpreter oracle |
 | **P1** | **CP-C1: Full-invariant call capacity fast path** | Single capacity guard covering `refs`/`scalars`/`frames`/`images` capacities, `limits.frames`, `u32::MAX` bounds & committed `limits.bytes` (no `poll` changes) | Paired original suite: `calls`, `fibonacci(20)` | Stack overflow (`limits.bytes`/`limits.frames`), exact `images` retention overflow, Miri on `vm::scratch` |
 | **P1** | **CP-C2a: Pre-resolved continuation PC on return** | Keep `caller.pc` at call site; resolve continuation on `ReturnTo::Caller` without full `InstructionWords::at` | Paired original suite: `calls`, `fibonacci(20)` | `ReturnTo::Static(_)` retry on original PC, debugger step/watch location, async parking |
 | **P1** | **CP-C2b: Link-time self-tail bit** | Fold `is_self_tail_call` into a link-time bit on `CallDirect`, keeping runtime epoch/self-target/observer guards in `can_reuse_tail` | Paired original suite: `fibonacci(20)` | Reload `CodeLease` boundary, debugger observer attached, self-tail elision equivalence |
@@ -592,7 +592,7 @@ measurement harness** so gains and regressions are cleanly attributed:
 | **P2** | **CP-E1 / E2: Entry slimming (`run_entry` & `TypedFunc::call` separately)** | Slim `Runtime::run_entry` first; add separate `TypedFunc::call` benchmark before touching `run_named` | Paired original suite (`entry` = `run_entry`) + new `TypedFunc::call` bench | Watchdog expiry, pre-entry cancellation, reload lineage checks, `Execution::drop` cleanup |
 | **Deferred** | **CP-C3 / CP-D3: Bank zero-fill & assembly-gated pointer hoisting** | Separate design after `CP-C1..D2` disassembly: caller ref-window + `ParkedFrame` scalar invariants; raw pointers only if release asm proves missed hoisting | Paired original/forms suites + release disassembly | Strict-provenance Miri, GC root scanning (zero stale ref slots), `ParkedFrame::snapshot` initialized-memory contract |
 
-### Track B — CLI Process Startup (Dedicated CLI Stage-Timing Harness — NOT `benchmark_lua.py`)
+### Track B — CLI Process Startup (Dedicated CLI Stage-Timing Harness — NOT the matched suite)
 
 | Priority | Checkpoint | Scope | Measurement Harness | Mandatory Safety / Correctness Gates |
 | :---: | :--- | :--- | :--- | :--- |
@@ -623,9 +623,9 @@ the checkpoint's designated benchmark harness.
 Measured `1465b8773` on Windows 11 (build 26300), Core i9-12900K (24 logical CPUs),
 Rust 1.100.0/MSVC, LLVM 23.1.5, and vendored PUC Lua 5.4.9. Workspace Release
 (`opt-level=3`), default Cargo target/parallelism, no build-flag overrides, no
-JIT execution. Run these suites sequentially with `uv run python
-scripts/benchmark_lua.py`: `--interpreter-only --runs 7`, `--source-forms --runs
-7`, and `--numeric-matrix --runs 7`. Each uses three warmups and eleven timed
+JIT execution. For equivalent runs today, use `uv run python scripts/bench.py run matched`
+sequentially with `--interpreter-only --runs 7`, `--group forms --interpreter-only
+--runs 7`, and `--group numeric --runs 7`. Each uses three warmups and eleven timed
 samples per process; every workload checksum passed. Build and setup time are
 excluded. The numeric matrix uses different loop shapes and remains diagnostic.
 
@@ -642,8 +642,8 @@ excluded. The numeric matrix uses different loop shapes and remains diagnostic.
 | `string_calls` | 728.5 µs | 137.3 µs | 5.31× |
 | `host_callback` | 218.2 µs | 180.7 µs | 1.21× |
 
-Sampled using `scripts/profile_lua_comparison.py` after timing, counting opcodes
-in a separate checked run. The Windows sampler could not validate most symbols
+Sampling followed timing, with opcode counts in a separate checked run.
+The current Windows command is `uv run python scripts/bench.py profile matched <workload>`. The Windows sampler could not validate most symbols
 online. Offline attribution accepted a PDB candidate only when its start and
 sample address matched the same unwind extent from `llvm-objdump --unwind-info`
 on the **sampled executable**. These are leaf samples, not inclusive CPU costs;
@@ -796,9 +796,9 @@ paired before/after acceptance run for P0.
 | `string_constants` | 310.7 µs | 81.6 µs | 3.81× |
 | `string_calls` | 674.3 µs | 138.2 µs | 4.88× |
 
-Reproduce the original and source-form tables with `uv run python
-scripts/benchmark_lua.py --interpreter-only --runs 7` and `uv run python
-scripts/benchmark_lua.py --source-forms --runs 7`, respectively. The separate
+For current original and source-form measurements, run `uv run python
+scripts/bench.py run matched --interpreter-only --runs 7` first without and then
+with `--group forms`. The separate historical
 `--shared-generic-migration fixed --runs 7` lane measured 434.9 µs versus 114.2 µs
 (3.81×). It uses a fixed-signature interface, not the retired shared-generic
 mechanism, and is not a strict before/after comparison.
@@ -817,9 +817,9 @@ no Lua process startup or post-P0 CLI phase breakdown is claimed.
 
 ### Differential Costs: Numeric, Arrays, and the Call Ladder
 
-Added the [matched cost suite](../benchmarks/lua-comparison/README.md#differential-cost-breakdown).
-Measured with `uv run python scripts/benchmark_lua.py --cost-breakdown
---cost-counts --runs 7` on the §6 Windows machine/toolchain, same Release profile,
+Added the [matched cost suite](../benchmarks/suites/matched/cost_breakdown.kgr).
+Current command: `uv run python scripts/bench.py run matched --group cost
+--cost-counts --runs 7`. Measurements used the §6 Windows machine/toolchain, same Release profile,
 default parallelism and warm execution protocol. JIT off, external setup and
 opcode observation excluded from samples. All workloads passed the independent
 checks. Each delta is the median of seven within-process differences per 5,000
@@ -900,7 +900,7 @@ Neither a source-form ratio nor a leaf stack sample is an isolated cost share.
 **Allocation check (untimed):** The separate Release `diagnostics` build on the
 same machine reports successful current-thread allocation/reallocation requests
 through the benchmark's Rust allocator using
-`cargo run --release --locked -p kagari-lua-benchmark --features diagnostics --
+`cargo run --release --locked -p kagari-bench --features diagnostics --
 --diagnostics` (append `--source-forms` for that suite). One checked diagnostic
 process per suite, first execution and fourth execution after two intervening
 warmups. `entry`, `arithmetic`, `branches`, `calls`, and `fibonacci` reported
@@ -914,7 +914,7 @@ do not imply zero managed allocations, zero bank writes, or no GC service.
 
 ### Numeric breadth and task lifecycle
 
-`uv run python scripts/benchmark_lua.py --numeric-matrix --runs 7` checks the
+`uv run python scripts/bench.py run matched --group numeric --runs 7` checks the
 20,000-iteration matrix on this candidate. Integer rows include shifts/bitwise
 work; float rows do not. Kagari uses `while`, Lua uses numeric `for`, and Lua's
 numeric domains do not reproduce Kagari's exact checked types. This is a
@@ -937,7 +937,7 @@ breadth control, not a strict parity or specialization acceptance suite.
 Neither the float/int comparison nor the i32 gap identifies how many cycles
 are spent on dispatch, division, shifts, conversion or loop control.
 
-`uv run python scripts/benchmark_lua.py --execution-controls --runs 7` is
+`uv run python scripts/bench.py run runtime --group controls --runs 7` is
 **Kagari-only**. It admits tasks, drives them to park, then separately completes
 or cancels and retires them serially. Times in the table are whole-population
 medians including harness-side result/status assertions inside the measured
@@ -956,7 +956,7 @@ cost. The [RE04 heap, idle-actor and package measurements](performance-baseline.
 are separate macOS observations: about 3.63 ms allocation and 1.04 ms collection
 for the chain stress test; 36,126,720 B RSS increase for 50,000 idle actors on one
 shared program (about 723 B/actor, not the footprint of a running actor).
-The [Compact sharing/reload probes](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
+The [Compact sharing/reload probes](../benchmarks/examples/runtime_storage/main.rs)
 measure different ownership boundaries. None of these are Lua performance data;
 this campaign does not compare growing heaps, Std `Vec`/`Map`, Host capabilities,
 reload or Cranelift JIT/AOT with Lua. The collection fixtures were unavailable in that campaign.
@@ -1030,7 +1030,7 @@ calls substantially and still have gaps to Lua; these are different comparisons.
    the provider/publication decision separate from runtime dispatch work.
 
 The durable evidence is in the tables and commands above. Local report IDs
-(optional raw-data lookup under `target/lua-comparison/`): `20261209T022303Z`
+(historical raw-data location `target/lua-comparison/`): `20261209T022303Z`
 (original), `20261209T022331Z-forms`, `20261209T023120Z-cost`,
 `20261209T023754Z-numeric`, `20261209T023828Z-controls`, and
 `20261209T023905Z-forms-migration-fixed`. Do not treat the one-process check or
@@ -1127,7 +1127,7 @@ standalone verification):**
 design is signed off.** Before running any checkpoint, record its **primary metric**,
 **minimum retention gain**, and **guard workloads** upfront (the default `1.05`
 regression gate only checks that nothing regressed past threshold—it does not
-prove a speedup). When using `--cost-breakdown` net increments over control to
+prove a speedup). When using `--group cost` net increments over control to
 decide retention, compute per-pair
 `(candidate case − candidate control) − (baseline case − baseline control)`
 first and then aggregate—never subtract two global medians.
@@ -1139,16 +1139,16 @@ first and then aggregate—never subtract two global medians.
 | **0a** | **Freeze Post-P0 Baseline (3 Suite Reports)** | Before the first production edit, freeze the current post-P0 binary (`1465b8773` + P0.1–P0.3) and save **all three** per-suite reports (`original`, `forms`, and `cost`) so paired runner suite/input validation passes across every Phase 1 step. | Read-only baseline freeze (`original`, `forms`, `cost`). |
 | **0b** | **CLI Stage Breakdown Probe (Parallel — Does Not Block A4a)** | Separate diagnostic task: add a reproducible probe splitting frontend check / MIR lowering / bytecode emit / decode / verify / canonical encode / install / link (replacing §6's combined `source_prepare`) alongside uninstrumented total CLI times for both scalar and Std `.kgr`/`.kbc`. | Read-only diagnostic baseline; runs in parallel without blocking A4a/A2a. |
 | **1** | **A4a: Full-invariant call capacity fast path** | Single capacity guard in [vm/scratch.rs](../crates/kagari-runtime/src/vm/scratch.rs#L66-L122) covering `refs`/`scalars`/`frames`/`images` capacities, `limits.frames`, `u32::MAX` bounds & committed `limits.bytes` (no `poll` or bank-clear changes). | **Primary:** paired `calls`, `fibonacci` (`original`). **Guards:** `entry`, `arithmetic`, `branches`; stack/frame/lease overflow tests & Miri on `vm::scratch`. |
-| **2** | **A2a: Hot integer conversion pairs (narrowed)** | Specialize the exact hot integer cast pairs (`i32`→`u8`, `u8`→`i32`, `u8`↔`u32`, `i32`→`u32`, `u32`→`u64`) with explicit sign-extension, truncation, and bit-representation semantics matching [cost_breakdown.kgr:25-36](../benchmarks/lua-comparison/workloads/cost_breakdown.kgr#L25-L36) (`i32`→`u8`→`i32`) and `byte_state`. | **Primary:** paired `--source-forms` (`byte_state`) & paired `--cost-breakdown` per-pair net delta (`Narrow/widen` over `Numeric control`). **Guards:** other `--source-forms` rows, unpaired `--numeric-matrix` oracle checks, exact trap origins. |
+| **2** | **A2a: Hot integer conversion pairs (narrowed)** | Specialize the exact hot integer cast pairs (`i32`→`u8`, `u8`→`i32`, `u8`↔`u32`, `i32`→`u32`, `u32`→`u64`) with explicit sign-extension, truncation, and bit-representation semantics matching [cost_breakdown.kgr:25-36](../benchmarks/suites/matched/cost_breakdown.kgr#L25-L36) (`i32`→`u8`→`i32`) and `byte_state`. | **Primary:** paired `--group forms` (`byte_state`) & paired `--group cost` per-pair net delta (`Narrow/widen` over `Numeric control`). **Guards:** other `--group forms` rows, unpaired `--group numeric` oracle checks, exact trap origins. |
 | **3** | **A4b: Successful-return continuation PC (24-byte `CallFrame`)** | **Keep 24-byte `CallFrame` unchanged** and keep `caller.pc` at the call site. Skip only unnecessary full-operand decoding inside `return_to_caller`, reusing existing framing (handling `Wide` / extension words and both `CallDirect` and script `Future` `Await` returns; self-tail bit stays separate). | **Primary:** paired `calls`, `fibonacci` (`original`). **Guards:** `Wide` calls, script `Future` `Await` returns, `ReturnTo::Static(_)` retry on original PC, debugger step/watch location, async parking. |
-| **4** | **A2b: Shift / XOR specialization (narrowed & type-matched)** | Specialize shift/XOR operations only—do **not** bundle general `u32`/`u64`/`f64` ALU expansion. Align primary vs. guard metrics strictly to the types actually modified: e.g., if optimizing `u8` shift/XOR + `u32` `&` for `byte_state`, treat [cost_breakdown.kgr:38-48](../benchmarks/lua-comparison/workloads/cost_breakdown.kgr#L38-L48) (`i32` shift/XOR) as a **guard** metric (not expected to speed up); if specializing `i32` shift/XOR, measure its per-pair net delta over `Numeric control` as primary. | **Primary:** paired `--source-forms` (`byte_state`) or `--cost-breakdown` per-pair net delta matching exact specialized types. **Guards:** non-targeted type controls, shift-overflow traps, unpaired `--numeric-matrix` oracle checks. |
+| **4** | **A2b: Shift / XOR specialization (narrowed & type-matched)** | Specialize shift/XOR operations only—do **not** bundle general `u32`/`u64`/`f64` ALU expansion. Align primary vs. guard metrics strictly to the types actually modified: e.g., if optimizing `u8` shift/XOR + `u32` `&` for `byte_state`, treat [cost_breakdown.kgr:38-48](../benchmarks/suites/matched/cost_breakdown.kgr#L38-L48) (`i32` shift/XOR) as a **guard** metric (not expected to speed up); if specializing `i32` shift/XOR, measure its per-pair net delta over `Numeric control` as primary. | **Primary:** paired `--group forms` (`byte_state`) or `--group cost` per-pair net delta matching exact specialized types. **Guards:** non-targeted type controls, shift-overflow traps, unpaired `--group numeric` oracle checks. |
 
 #### Phase 2 — Next Isolated Steps (After Phase 1 Data)
 
 | Checkpoint | Isolated Scope | Contract Constraints & Verification |
 | :--- | :--- | :--- |
-| **A3a: Zero-clone current-epoch closure lookup** | `Callable::Named` is already inline ([callables.rs:28-39](../crates/kagari-runtime/src/heap/callables.rs#L28-L39)). First borrow from `CallableTable` in [call_closure](../crates/kagari-runtime/src/vm/closures.rs#L74-L119) and clone `Arc<CodeLease>` **only** when a retained historical frame genuinely needs to own it—no GC `LeasePool` yet. | Paired `--cost-breakdown` (`Closure call`) and `--source-forms` (`capture_cell`); retained-epoch closure & reload tests. |
-| **A3b: Lineage-wide `SignatureId(u32)`** | Separately measure replacing recursive `Ty` equality in `call_closure` with a **cross-epoch lineage-interned `SignatureId`** (explicitly enforcing cross-epoch identity so two images can never assign the same ID to different signatures). Only consider a GC-swept `LeasePool` later if remaining `CallableTable` lookup cost is still significant after A3a + A3b. | Cross-epoch closure call & mismatch rejection tests; paired `--cost-breakdown` (`Closure call`) & `capture_cell`. |
+| **A3a: Zero-clone current-epoch closure lookup** | `Callable::Named` is already inline ([callables.rs:28-39](../crates/kagari-runtime/src/heap/callables.rs#L28-L39)). First borrow from `CallableTable` in [call_closure](../crates/kagari-runtime/src/vm/closures.rs#L74-L119) and clone `Arc<CodeLease>` **only** when a retained historical frame genuinely needs to own it—no GC `LeasePool` yet. | Paired `--group cost` (`Closure call`) and `--group forms` (`capture_cell`); retained-epoch closure & reload tests. |
+| **A3b: Lineage-wide `SignatureId(u32)`** | Separately measure replacing recursive `Ty` equality in `call_closure` with a **cross-epoch lineage-interned `SignatureId`** (explicitly enforcing cross-epoch identity so two images can never assign the same ID to different signatures). Only consider a GC-swept `LeasePool` later if remaining `CallableTable` lookup cost is still significant after A3a + A3b. | Cross-epoch closure call & mismatch rejection tests; paired `--group cost` (`Closure call`) & `capture_cell`. |
 | **A5a: `drive_loop<const OBSERVED: bool>`** | Compile out `if let Some(debug)` and test hooks from the non-observed hot loop without changing opcode fetch or arithmetic arms. | Paired `arithmetic`, `branches`; debugger step/watch parity. |
 | **A5b: Short 1-word fetch (unbundled)** | Measure fast 1-word `u32` fetch first (keeping **one** opcode-framing source of truth with `Opcode::Wide` as a cold arm)—do **not** bundle splitting `arithmetic()` arms into the same patch. Inspect release assembly rather than treating `drive_from` leaf samples as CPI proof. | Paired `arithmetic`, `branches`; `Wide` (>255 registers) regressions, exact fault `pc` & `ForLoopBackEdge` origins. |
 | **A5c: Equivalent GC/quarantine fast predicate** | Combine pending-GC pressure and `self.quarantined` into one equivalent fast check alongside the `Relaxed` cancel load, hoisting only the cold `poll_heap` slow path. | Paired `arithmetic`, `branches`, `calls`; pre-existing GC pressure & `quarantined` trap inside non-allocating loops; exact async budget. |
@@ -1208,9 +1208,10 @@ step's pre-declared primary metric and guard workloads.
 ### 9.4 Phase 1 Experiment Ledger
 
 Before testing candidates, freeze separate `original`, `forms`, and `cost`
-reports with `scripts/benchmark_lua.py --freeze-baseline`, using the corresponding
-suite flags and separate executable paths (`phase1-p0.exe`, `phase1-p0-forms.exe`,
-`phase1-p0-cost.exe` under `target/perf`). The first attempt to share one filename
+reports with `uv run python scripts/bench.py freeze --name NAME --group GROUP`.
+Use a distinct name for each group. The historical executable paths were
+`phase1-p0.exe`, `phase1-p0-forms.exe` and `phase1-p0-cost.exe` under `target/perf`.
+The first attempt to share one filename
 was rejected: separate Windows builds on this worktree did not have identical
 binary hashes. The three validated snapshots precede all Phase 1 production edits.
 
@@ -1243,10 +1244,10 @@ of the displayed aggregate medians.
 
 #### Final combined snapshot
 
-Run `uv run python scripts/benchmark_lua.py --baseline-executable <frozen>` and
-repeat with `--source-forms` and `--cost-breakdown --cost-counts` using the
-corresponding frozen post-P0 report and executable. Validate each paired JSON
-with `scripts/check_benchmark.py`; for A2a's net delta, match `processes` rows
+Run `uv run python scripts/bench.py run matched --baseline NAME` and repeat
+with `--group forms` and `--group cost --cost-counts`, using the corresponding
+frozen post-P0 name each time. Validate each paired JSON with
+`uv run python scripts/bench.py gates <results.json>`. For A2a's net delta, match `processes` rows
 by `pair`/`variant` and use the difference of each pair's control-subtracted
 `median_ns` values divided by 5,000. The three final paired suites passed
 all 28 VM median guard rows and every output check. `--cost-counts` runs after
@@ -1413,7 +1414,8 @@ provider installation change, wire/ABI change, or image refresh was attempted.
 
 Compared local `main` (`43d55706a7091a5057b386de1a33aaffa089c31c`) with
 `be1b772cb` on the §6 Windows machine/toolchain. This is a cumulative comparison
-of runtime routes, not attribution to one checkpoint. Build each revision
+of runtime routes, not attribution to one checkpoint. For this historical comparison,
+build each revision
 with `cargo build --release --locked -p kagari-lua-benchmark --bin
 kagari-lua-benchmark` from its own source tree, using the workspace Release
 profile, default parallelism and target, and warm execution after setup. The

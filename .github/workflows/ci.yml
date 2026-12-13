@@ -85,10 +85,15 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Check benchmark tooling
-        run: uv run python -m unittest discover -s scripts/tests -p 'test_*benchmark*.py'
+        run: |
+          uv run --locked python -m unittest discover -s scripts/tests -p 'test_*benchmark*.py'
+          uv run --locked python -m unittest discover -s benchmarks/tests
+
+      - name: Check AWFY on the interpreter and Lua
+        run: uv run --locked python scripts/bench.py check awfy --engines vm,lua
 
       - name: Check HIR benchmark evidence
-        run: uv run python scripts/benchmark_hir.py --check
+        run: uv run python scripts/bench.py check frontend --group hir
 
       - name: Emit SDK mixed-provider artifact
         run: uv run python scripts/check_features.py --emit-mixed
@@ -335,6 +340,9 @@ jobs:
       - name: Prove independent compiler-free deployment
         run: uv run --locked python scripts/check_aot.py
 
+      - name: Test Windows benchmark profiling
+        run: uv run --locked python -m unittest discover -s benchmarks/tests -p 'test_benchmark_profile.py'
+
       - name: Check all 47 interpreter, JIT, AOT and Lua benchmark routes
         timeout-minutes: 20
-        run: uv run --locked python scripts/benchmark_lua.py --all-native --check --runs 1
+        run: uv run --locked python scripts/bench.py check matched --all-native --runs 1

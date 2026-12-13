@@ -776,7 +776,8 @@ sweet spot so `run_loop` stays within ~16–24 KB of machine code:
    Compare+branch (`JumpIf*`), immediate arithmetic (`Add*Imm`/`MulI32Imm`),
    counted loop tails (`ForLoop*`), and Tier-0 stdlib intrinsics
    (`Array*`/`Str*`/`Cell*`). Any further fusion requires measured
-   `benchmark_lua.py` histogram evidence (>5% dynamic instruction share).
+   histogram evidence from `uv run python scripts/bench.py count micro`
+   (>5% dynamic instruction share).
 3. **Aggressive general superinstructions (300–500+ opcodes) — NO:** Stable Rust
    dispatches via a `match` jump table (no C computed `goto`). Bloating the
    opcode table overflows the 32 KB L1 I-cache, degrades indirect-branch BTB
@@ -1861,8 +1862,8 @@ irreducible semantic work set indicates a design leak.
 
 > Note: Expected relative ranges against PUC Lua 5.4 below are **architectural
 > design targets** derived from operation counts, not measured claims. Every
-> target must be validated empirically via `scripts/benchmark_lua.py` as stages
-> `RE01`–`RE04` land.
+> target must be validated empirically via `uv run python scripts/bench.py run matched
+> --interpreter-only` as stages `RE01`–`RE04` land.
 
 #### 1. Tight Scalar Loop (`arithmetic` / `branches`: `while i < n { s = s + i; i = i + 1; }`)
 - **Operations per iteration:** `LtI32` + `JumpIfFalse` (2 slot reads, compare,
@@ -1990,7 +1991,7 @@ enforces five automated verification gates:
    `CallDirect`, and `CallNativeLeafRead`/`CallNativeLeafMut` to confirm zero
    hot-loop register spills of `(ip, s_base_ptr, r_base_ptr)`, and no unexpected
    atomics, locks, formatting/panic bloat, or uninlined helper calls in hot arms.
-4. **Staged paired benchmarks (`scripts/benchmark_lua.py`):**
+4. **Staged paired benchmarks (`uv run python scripts/bench.py run matched`):**
    Measure before/after pairs after each stage (`RE01`–`RE04`) and verify each
    workload family moves toward its operation-count budget without regressing
    semantic tests.

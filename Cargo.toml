@@ -3,7 +3,7 @@ members = [
     "fuzz",
     "library/core",
     "library/std",
-    "benchmarks/lua-comparison",
+    "benchmarks",
     "crates/kagari-codegen",
     "crates/kagari-exec",
     "crates/kagari-types",

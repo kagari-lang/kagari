@@ -37,12 +37,9 @@ const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host
 const RESULT_ORIGIN: &str = include_str!("../fixtures/embedding/jit/reference-result-origin.kgr");
 const RESULT_PROTOCOL: &str =
     include_str!("../fixtures/embedding/jit/reference-result-protocol.kgr");
-const CONTROL: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/control.kgr");
-const DATA: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/data.kgr");
-const VALUES: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/values.kgr");
+const CONTROL: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/control.kgr");
+const DATA: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/data.kgr");
+const VALUES: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/values.kgr");
 const MICRO_N: u64 = 259; // Wrap the 256-slot array and exercise both propagation branches.
 
 fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a str {

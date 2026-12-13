@@ -1,0 +1,205 @@
+// AWFY NBody, The Computer Language Benchmarks Game, adapted from SOM.
+// See benchmarks/upstream/awfy/ for the license and original benchmarks/Java/src/NBody.java
+// and benchmarks/Lua/nbody.lua.
+const PI: f64 = 3.141592653589793;
+
+const SOLAR_MASS: f64 = 4.0 * PI * PI;
+
+const DAYS_PER_YEAR: f64 = 365.24;
+
+struct Body {
+    var x: f64,
+    var y: f64,
+    var z: f64,
+    var vx: f64,
+    var vy: f64,
+    var vz: f64,
+    val mass: f64
+}
+
+impl Body {
+    fn new(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, mass: f64) -> Body {
+        Body {
+            x,
+            y,
+            z,
+            vx: vx * DAYS_PER_YEAR,
+            vy: vy * DAYS_PER_YEAR,
+            vz: vz * DAYS_PER_YEAR,
+            mass: mass * SOLAR_MASS
+        }
+    }
+
+    fn offset_momentum(self, px: f64, py: f64, pz: f64) {
+        self.vx = -(px / SOLAR_MASS);
+        self.vy = -(py / SOLAR_MASS);
+        self.vz = -(pz / SOLAR_MASS);
+    }
+
+    fn jupiter() -> Body {
+        Body::new(
+            4.8414314424647209,
+            -1.16032004402742839,
+            -0.103622044471123109,
+            0.00166007664274403694,
+            0.00769901118419740425,
+            -0.0000690460016972063023,
+            0.000954791938424326609
+        )
+    }
+
+    fn saturn() -> Body {
+        Body::new(
+            8.34336671824457987,
+            4.12479856412430479,
+            -0.403523417114321381,
+            -0.00276742510726862411,
+            0.00499852801234917238,
+            0.0000230417297573763929,
+            0.000285885980666130812
+        )
+    }
+
+    fn uranus() -> Body {
+        Body::new(
+            12.894369562139131,
+            -15.1111514016986312,
+            -0.223307578892655734,
+            0.00296460137564761618,
+            0.0023784717395948095,
+            -0.0000296589568540237556,
+            0.0000436624404335156298
+        )
+    }
+
+    fn neptune() -> Body {
+        Body::new(
+            15.3796971148509165,
+            -25.9193146099879641,
+            0.179258772950371181,
+            0.00268067772490389322,
+            0.00162824170038242295,
+            -0.000095159225451971587,
+            0.0000515138902046611451
+        )
+    }
+
+    fn sun() -> Body {
+        Body::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    }
+}
+
+struct NBodySystem {
+    val bodies: [Body]
+}
+
+impl NBodySystem {
+    fn new() -> NBodySystem {
+        NBodySystem { bodies: NBodySystem::create_bodies() }
+    }
+
+    fn create_bodies() -> [Body] {
+        val bodies = [Body::sun(), Body::jupiter(), Body::saturn(), Body::uranus(), Body::neptune()];
+        var px = 0.0;
+        var py = 0.0;
+        var pz = 0.0;
+        var i = 0u64;
+        while i < bodies.len() {
+            val b = bodies[i];
+            px += b.vx * b.mass;
+            py += b.vy * b.mass;
+            pz += b.vz * b.mass;
+            i += 1u64;
+        }
+        bodies[0].offset_momentum(px, py, pz);
+        bodies
+    }
+
+    fn advance(self, dt: f64) {
+        var i = 0u64;
+        while i < self.bodies.len() {
+            val i_body = self.bodies[i];
+            var j = i + 1u64;
+            while j < self.bodies.len() {
+                val j_body = self.bodies[j];
+                val dx = i_body.x - j_body.x;
+                val dy = i_body.y - j_body.y;
+                val dz = i_body.z - j_body.z;
+                val d_squared = dx * dx + dy * dy + dz * dz;
+                val distance = d_squared.sqrt();
+                val mag = dt / (d_squared * distance);
+                i_body.vx -= dx * j_body.mass * mag;
+                i_body.vy -= dy * j_body.mass * mag;
+                i_body.vz -= dz * j_body.mass * mag;
+                j_body.vx += dx * i_body.mass * mag;
+                j_body.vy += dy * i_body.mass * mag;
+                j_body.vz += dz * i_body.mass * mag;
+                j += 1u64;
+            }
+            i += 1u64;
+        }
+        i = 0u64;
+        while i < self.bodies.len() {
+            val body = self.bodies[i];
+            body.x += dt * body.vx;
+            body.y += dt * body.vy;
+            body.z += dt * body.vz;
+            i += 1u64;
+        }
+    }
+
+    fn energy(self) -> f64 {
+        var e = 0.0;
+        var i = 0u64;
+        while i < self.bodies.len() {
+            val i_body = self.bodies[i];
+            e += 0.5 * i_body.mass *
+                (i_body.vx * i_body.vx + i_body.vy * i_body.vy + i_body.vz * i_body.vz);
+            var j = i + 1u64;
+            while j < self.bodies.len() {
+                val j_body = self.bodies[j];
+                val dx = i_body.x - j_body.x;
+                val dy = i_body.y - j_body.y;
+                val dz = i_body.z - j_body.z;
+                val distance = (dx * dx + dy * dy + dz * dz).sqrt();
+                e -= (i_body.mass * j_body.mass) / distance;
+                j += 1u64;
+            }
+            i += 1u64;
+        }
+        e
+    }
+}
+
+fn verify_result(result: f64, steps: i32) -> bool {
+    match steps {
+        1 => result == -0.16907495402506745,
+        1000 => result == -0.169087605234606,
+        2500 => result == -0.16904494640912998,
+        6000 => result == -0.16906451438666262,
+        15000 => result == -0.169057006678299,
+        40000 => result == -0.16905240492390325,
+        100000 => result == -0.16907985939165887,
+        250000 => result == -0.1690859889909308,
+        600000 => result == -0.16909732952327347,
+        1500000 => result == -0.1690571525383204,
+        4000000 => result == -0.1690492626284344,
+        10000000 => result == -0.1690778416543499,
+        16000000 => result == -0.1690175726653723,
+        _ => false
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    val system = NBodySystem::new();
+    var i = 0;
+    while i < n {
+        system.advance(0.01);
+        i += 1;
+    }
+    if verify_result(system.energy(), n) {
+        1
+    } else {
+        0
+    }
+}

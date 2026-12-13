@@ -58,7 +58,7 @@ below; the public Pages site has not been activated by this work.
   [typed AST acceptance](performance-baseline.md#strongly-typed-ast-replacement-macos-2026-11-05),
   [runtime storage evaluation](performance-baseline.md#runtime-storage-2026-10-16) and
   [object overhead evaluation](performance-baseline.md#object-storage-overhead-2026-10-18), and
-  [Kagari/Lua benchmark instructions](../benchmarks/lua-comparison/README.md).
+  [Kagari/Lua benchmark instructions](../benchmarks/README.md).
 - [Repository and architecture review](review.md): unresolved findings and native
   expansion requirements, with historical measurements linked at their owner.
 - [Runtime, GC, JIT & host boundary review](runtime-architecture-review.md):

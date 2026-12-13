@@ -1,0 +1,313 @@
+// AWFY Richards, derived from Mario Wolczko's Richards via SOM.
+// See benchmarks/upstream/awfy for the Java and Lua sources, credits and licenses.
+use core::option::{Option, None, Some};
+
+const IDLER: i32 = 0;
+
+const WORKER: i32 = 1;
+
+const HANDLER_A: i32 = 2;
+
+const HANDLER_B: i32 = 3;
+
+const DEVICE_A: i32 = 4;
+
+const DEVICE_B: i32 = 5;
+
+const DATA_SIZE: i32 = 4;
+
+struct Packet {
+    var link: Option<Packet>,
+    var identity: i32,
+    val is_work: bool,
+    var datum: i32,
+    val data: [i32],
+}
+
+impl Packet {
+    fn queue(count: i32, identity: i32, is_work: bool) -> Option<Packet> {
+        var head: Option<Packet> = None;
+        var i = 0;
+        while i < count {
+            head = Some(
+                Packet { link: head, identity, is_work, datum: 0, data: [0; DATA_SIZE as u64], }
+            );
+            i += 1;
+        }
+        head
+    }
+
+    fn append(self, head: Option<Packet>) -> Option<Packet> {
+        self.link = None;
+        val Some(first) = head else {
+            return Some(self);
+        };
+        var tail = first;
+        while val Some(next) = tail.link {
+            tail = next;
+        }
+        tail.link = Some(self);
+        head
+    }
+}
+
+struct IdleData {
+    var control: i32,
+    var count: i32,
+}
+
+struct WorkerData {
+    var destination: i32,
+    var count: i32,
+}
+
+struct HandlerData {
+    var work_in: Option<Packet>,
+    var device_in: Option<Packet>,
+}
+
+struct DeviceData {
+    var pending: Option<Packet>,
+}
+// Each process captures its task's private data record.
+type ProcessFunction = fn(Scheduler, Task, Option<Packet>) -> Option<Task>;
+
+struct Task {
+    val link: Option<Task>,
+    val identity: i32,
+    val priority: i32,
+    var input: Option<Packet>,
+    var packet_pending: bool,
+    var waiting: bool,
+    var holding: bool,
+    val process: ProcessFunction,
+}
+
+impl Task {
+    fn new(
+        link: Option<Task>,
+        identity: i32,
+        priority: i32,
+        input: Option<Packet>,
+        process: ProcessFunction
+    ) -> Task {
+        Task {
+            link,
+            identity,
+            priority,
+            input,
+            packet_pending: if val Some(_) = input {
+                true
+            } else {
+                false
+            },
+            waiting: identity != IDLER,
+            holding: false,
+            process,
+        }
+    }
+
+    fn wait(self) -> Option<Task> {
+        self.waiting = true;
+        Some(self)
+    }
+
+    fn add_input(self, packet: Packet, sender: Task) -> Option<Task> {
+        if val None = self.input {
+            self.input = Some(packet);
+            self.packet_pending = true;
+            if self.priority > sender.priority {
+                return Some(self);
+            }
+        } else {
+            self.input = packet.append(self.input);
+        }
+        Some(sender)
+    }
+
+    fn take_message(self) -> Option<Packet> {
+        // A released device runs with no message until it explicitly waits again.
+        if !self.waiting || !self.packet_pending {
+            return None;
+        }
+        val message = self.input?;
+        self.input = message.link;
+        self.waiting = false;
+        self.packet_pending = if val Some(_) = self.input {
+            true
+        } else {
+            false
+        };
+        Some(message)
+    }
+}
+
+struct Scheduler {
+    val tasks: [Task],
+    var queue_count: i32,
+    var hold_count: i32,
+}
+
+impl Scheduler {
+    fn new() -> Scheduler {
+        val idle = Task::new(None, IDLER, 0, None, Scheduler::idle_process());
+        val worker = Task::new(
+            Some(idle), WORKER, 1000, Packet::queue(2, WORKER, true), Scheduler::worker_process(),
+        );
+        val handler_a = Task::new(
+            Some(worker),
+            HANDLER_A,
+            2000,
+            Packet::queue(3, DEVICE_A, false),
+            Scheduler::handler_process(),
+        );
+        val handler_b = Task::new(
+            Some(handler_a),
+            HANDLER_B,
+            3000,
+            Packet::queue(3, DEVICE_B, false),
+            Scheduler::handler_process(),
+        );
+        val device_a = Task::new(Some(handler_b), DEVICE_A, 4000, None, Scheduler::device_process());
+        val device_b = Task::new(Some(device_a), DEVICE_B, 5000, None, Scheduler::device_process());
+        Scheduler {
+            tasks: [idle, worker, handler_a, handler_b, device_a, device_b],
+            queue_count: 0,
+            hold_count: 0,
+        }
+    }
+
+    fn hold(self, task: Task) -> Option<Task> {
+        self.hold_count += 1;
+        task.holding = true;
+        task.link
+    }
+
+    fn release(self, task: Task, identity: i32) -> Option<Task> {
+        val released = self.tasks[identity as u64];
+        released.holding = false;
+        if released.priority > task.priority {
+            Some(released)
+        } else {
+            Some(task)
+        }
+    }
+
+    fn queue_packet(self, task: Task, packet: Packet) -> Option<Task> {
+        val destination = self.tasks[packet.identity as u64];
+        self.queue_count += 1;
+        packet.link = None;
+        packet.identity = task.identity;
+        destination.add_input(packet, task)
+    }
+
+    fn idle_process() -> ProcessFunction {
+        val data = IdleData { control: 1, count: 10000 };
+        |scheduler, task, _message| {
+            data.count -= 1;
+            if data.count == 0 {
+                return scheduler.hold(task);
+            }
+            if (data.control & 1) == 0 {
+                data.control /= 2;
+                return scheduler.release(task, DEVICE_A);
+            }
+            data.control = (data.control / 2) ^ 53256;
+            scheduler.release(task, DEVICE_B)
+        }
+    }
+
+    fn worker_process() -> ProcessFunction {
+        val data = WorkerData { destination: HANDLER_A, count: 0 };
+        |scheduler, task, message| {
+            val Some(work) = message else {
+                return task.wait();
+            };
+            data.destination = if data.destination == HANDLER_A {
+                HANDLER_B
+            } else {
+                HANDLER_A
+            };
+            work.identity = data.destination;
+            work.datum = 0;
+            var i = 0;
+            while i < DATA_SIZE {
+                data.count += 1;
+                if data.count > 26 {
+                    data.count = 1;
+                }
+                work.data[i as u64] = 65 + data.count - 1;
+                i += 1;
+            }
+            scheduler.queue_packet(task, work)
+        }
+    }
+
+    fn handler_process() -> ProcessFunction {
+        val data = HandlerData { work_in: None, device_in: None };
+        |scheduler, task, message| {
+            if val Some(packet) = message {
+                if packet.is_work {
+                    data.work_in = packet.append(data.work_in);
+                } else {
+                    data.device_in = packet.append(data.device_in);
+                }
+            }
+            val Some(work) = data.work_in else {
+                return task.wait();
+            };
+            val count = work.datum;
+            if count >= DATA_SIZE {
+                data.work_in = work.link;
+                return scheduler.queue_packet(task, work);
+            }
+            val Some(device) = data.device_in else {
+                return task.wait();
+            };
+            data.device_in = device.link;
+            device.datum = work.data[count as u64];
+            work.datum = count + 1;
+            scheduler.queue_packet(task, device)
+        }
+    }
+
+    fn device_process() -> ProcessFunction {
+        val data = DeviceData { pending: None };
+        |scheduler, task, message| {
+            if val Some(packet) = message {
+                data.pending = Some(packet);
+                return scheduler.hold(task);
+            }
+            val Some(pending) = data.pending else {
+                return task.wait();
+            };
+            data.pending = None;
+            scheduler.queue_packet(task, pending)
+        }
+    }
+
+    fn schedule(self) {
+        var current = Some(self.tasks[DEVICE_B as u64]);
+        while val Some(task) = current {
+            if task.holding || (task.waiting && !task.packet_pending) {
+                current = task.link;
+            } else {
+                val message = task.take_message();
+                current = (task.process)(self, task, message);
+            }
+        }
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    var i = 0;
+    while i < n {
+        val scheduler = Scheduler::new();
+        scheduler.schedule();
+        if scheduler.queue_count != 23246 || scheduler.hold_count != 9297 {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

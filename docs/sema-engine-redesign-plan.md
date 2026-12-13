@@ -132,7 +132,7 @@ into the core algorithm PRs:
     `SE01` for phase-by-phase attribution, comparing each phase against its
     immediately preceding accepted phase (retaining `f66cff432` only as the
     cumulative `FA06` milestone reference).
-  - Use `uv run python scripts/benchmark_hir.py` for `plain`, `generic`, and
+  - Use `uv run python scripts/bench.py run frontend --group hir` for `plain`, `generic`, and
     `dependency_edit` (note: [`hir_benchmark_results.py`](../scripts/hir_benchmark_results.py#L8)
     only accepts those three workloads).
   - Run `many_small_functions` directly via the Rust bench driver:
@@ -717,7 +717,7 @@ canonicalization where independent limits or recovered errors are not reflected
 in that cost. A cached selection is successful even when a later output
 instantiation exhausts its remaining budget; the latter result is not cached.
 
-Paired comparison against frozen `67b771484` (`SE01`):
+Historical command for the paired comparison against frozen `67b771484` (`SE01`):
 `uv run python scripts/benchmark_hir.py --size 96 --runs 7 --baseline target/se02-parent --output target/se02-paired-repeat`.
 Windows 11 build 26300 x64, Intel Family 6 Model 151, 24 logical CPUs,
 Rust 1.100.0 (`0ef1bc386`), release profile, no extra benchmark features and
@@ -858,7 +858,8 @@ retains compatible facts after a conflict and diagnoses it in the checked pass.
 
 ### SE03 local acceptance
 
-Frozen `38b3635ec` (`SE02`) comparison: `uv run python scripts/benchmark_hir.py
+Historical command for the frozen `38b3635ec` (`SE02`) comparison:
+`uv run python scripts/benchmark_hir.py
 --size 96 --runs 5 --baseline target/se03-parent --output target/se03-candidate`.
 Windows 11 build 26300 x64, Intel Family 6 Model 151, 24 logical CPUs, Rust
 1.100.0 (`0ef1bc386`), release profile, default Cargo parallelism and no extra
@@ -1086,7 +1087,7 @@ checks the function in a local context, applies inference fallback, and resolves
 variables during writeback. It separates tentative types from published facts;
 it does not run Kagari's optimistic whole-body trial and retry.
 
-The paired comparison against frozen `616e059f7` used
+The historical paired comparison against frozen `616e059f7` used
 `uv run python scripts/benchmark_hir.py --size 96 --runs 5 --baseline target/se04-parent --output target/se04-candidate`.
 For `many_small_functions/384`, the same frozen `hir_baseline` and `hir_memory`
 executables ran `--workload many_small_functions --size 384` directly. Windows 11
@@ -1223,8 +1224,8 @@ wall time, allocation requests, retained bytes, and relevant counters:
 
 | Measurement slice | Command / driver | Primary owning phase(s) |
 | --- | --- | --- |
-| Existing suite (`plain`, `generic`, `dependency_edit`) | `uv run python scripts/benchmark_hir.py --baseline target/hir-before --output target/hir-after` | Baseline continuity across `SE01`–`SE04` |
-| Many small functions (direct Rust driver; not in `benchmark_hir.py` `WORKLOADS`) | `cargo bench -p kagari-analyzer --bench hir_baseline -- --workload many_small_functions --size 384` (and `--bench hir_memory`) | `SE01`, `SE03`, `SE04` |
+| Existing suite (`plain`, `generic`, `dependency_edit`) | `uv run python scripts/bench.py run frontend --group hir --baseline target/hir-before --output target/hir-after` | Baseline continuity across `SE01`–`SE04` |
+| Many small functions (direct Rust driver; not in the HIR runner's `WORKLOADS`) | `cargo bench -p kagari-analyzer --bench hir_baseline -- --workload many_small_functions --size 384` (and `--bench hir_memory`) | `SE01`, `SE03`, `SE04` |
 | Declaration-only query (`FA06a` non-regression) | Targeted `ProjectView` declaration-query benchmark on multi-module graph (verifies zero reachability cost) | `SE01` |
 | Multi-SCC directed chain (multi-module analysis) | Targeted chain holding all `AnalyzedModule`s alive: live retained filter bytes, materialization count, signature-prep wall time | `SE01` |
 | Selected single-body query (`ModuleView::body`) | Targeted single-body check in a large multi-function module (verifies `db/body.rs` zero-clone & sparse cost) | `SE01`, `SE03`, `SE04` |
@@ -1260,7 +1261,7 @@ for one signature-preparation sample. The separate 512-node oracle test forced
 both representations through a 224-byte cap and verified that an evicted row is
 not pinned by a retained visibility specification.
 
-Final comparison: `uv run python scripts/benchmark_hir.py --size 96 --runs 2`
+Historical final comparison: `uv run python scripts/benchmark_hir.py --size 96 --runs 2`
 with the frozen parent run as `--baseline`. Windows 11 build 26300 x64, Intel
 Family 6 Model 151, 24 logical CPUs, Rust 1.100.0 (`0ef1bc386`), release profile,
 no extra benchmark features, default Cargo parallelism and serial benchmark

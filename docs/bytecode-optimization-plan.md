@@ -321,12 +321,12 @@ of execution speed. Existing runtime-only lifecycle gates are not rerun or repai
 by this compiler-scoped work unless a newly discovered change actually affects them.
 
 ```text
-uv run python scripts/benchmark_lua.py --interpreter-only --freeze-baseline target/lua-comparison/loop-before
-uv run python scripts/benchmark_lua.py --interpreter-only --source-forms --freeze-baseline target/lua-comparison/loop-before
-uv run python scripts/benchmark_lua.py --interpreter-only --baseline-executable target/lua-comparison/loop-before
-uv run python scripts/check_benchmark.py <original-results.json> --target arithmetic=0.90
-uv run python scripts/benchmark_lua.py --interpreter-only --source-forms --baseline-executable target/lua-comparison/loop-before
-uv run python scripts/check_benchmark.py <forms-results.json>
+uv run python scripts/bench.py freeze --name loop-before
+uv run python scripts/bench.py freeze --name loop-forms-before --group forms
+uv run python scripts/bench.py run matched --baseline loop-before
+uv run python scripts/bench.py gates <original-results.json> --target arithmetic=0.90
+uv run python scripts/bench.py run matched --group forms --baseline loop-forms-before
+uv run python scripts/bench.py gates <forms-results.json>
 ```
 
 Run instruction/GC observation separately on baseline and candidate; report the
@@ -624,8 +624,9 @@ plan-only checkpoint requires link/content/diff review, not builds or Clippy.
 Use workspace release defaults, default target/Cargo parallelism, unchanged features
 and workloads, fresh processes and ordinary checked results. Existing benchmark
 drivers provide seven alternating pairs, three warmups and eleven samples per
-process. Freeze each suite with `--freeze-baseline target/lua-comparison/scalar-before`,
-then compare using `--baseline-executable` and the same suite flag. Numeric rows
+process. Freeze each paired suite under a distinct name with `uv run python
+scripts/bench.py freeze --name scalar-before` (original suite shown), then use
+`run matched --baseline scalar-before` with the same workload selection. Numeric rows
 compare Kagari before/after; their Lua loops are not matched parity evidence.
 
 Proposed predeclared gates for this follow-up: direct candidate/baseline <=0.90,
@@ -1107,7 +1108,7 @@ measuring a candidate, never relax a failed gate afterward.
 | Executable/retained representation | Ordinary executable bytes `<= 1.02`; combined retained instructions, operand/point/debug mappings and frame-bank capacity `<= 1.10` on each selected arithmetic/branches, source-form and owned-control fixture. Count the complete representation, not only the hot enum; report zero-baseline categories as absolute bytes. |
 | Allocation/lifetime | No new steady-state per-call allocation, bounded reuse, all terminal roots/depth released and zero net diagnostic requested bytes after complete runtime teardown. Retained immutable mappings have an explicit function/program lifetime and are included above. No RSS/OOM claim follows. |
 
-Use the [benchmark harness](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
+Use the [benchmark harness](../benchmarks/README.md)
 with fixed seven alternating pairs, three warmups, eleven execution samples and
 the existing checker estimator. Show pair ranges and conflicting evidence; no
 favorable reruns or unreported affinity changes. Instrumentation, profiling and
@@ -1117,23 +1118,34 @@ plan use the BO01 baseline; historical results are context, not acceptance input
 Before production changes, from the repository root:
 
 ```text
-uv run python scripts/benchmark_lua.py --interpreter-only --freeze-baseline target/bytecode-optimization/before
-uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --freeze-baseline target/bytecode-optimization/before
-uv run python scripts/benchmark_lua.py --execution-controls --freeze-baseline target/bytecode-optimization/before
+uv run python scripts/bench.py freeze --name bo01-original
+uv run python scripts/bench.py freeze --name bo01-forms --group forms
+uv run python scripts/bench.py freeze --name bo01-controls --suite runtime --group controls
 ```
 
-After building/checking the changed ordinary image, run the same suites with
-`--baseline-executable target/bytecode-optimization/before` instead of
-`--freeze-baseline`. Validate the original-suite report with
-`check_benchmark.py` targets `arithmetic=0.90` and `branches=0.95`; validate the other
-reports with the default `1.05` gates. Use the actual report paths returned by the
-driver. Setup, executable size and complete retained-byte budgets require their own
-recorded calculations; checker success alone does not establish those gates.
+After building/checking the changed ordinary image, run the same suites and
+validate their reports. Use the actual report paths returned by the driver:
+
+```text
+uv run python scripts/bench.py run matched --baseline bo01-original
+uv run python scripts/bench.py run matched --group forms --baseline bo01-forms
+uv run python scripts/bench.py run runtime --group controls --baseline bo01-controls
+uv run python scripts/bench.py gates <original-results.json> --target arithmetic=0.90 --target branches=0.95
+uv run python scripts/bench.py gates <forms-results.json>
+uv run python scripts/bench.py gates <controls-results.json>
+```
+
+Forms and controls use the default `1.05` gates. Setup, executable size and
+complete retained-byte budgets require their own recorded calculations;
+checker success alone does not establish those gates.
 Run separate diagnostic-feature counts afterward and restore the ordinary image
 before any subsequent timing. Keep artifacts beneath ignored `target/`, but retain
 methods, conclusions and limitations in this plan/performance document.
 
 ## Progress and decision ledger
+
+Benchmark commands, binary names and report paths in this ledger are historical,
+relative to the recorded revisions. For new runs use the [benchmark guide](../benchmarks/README.md).
 
 - [x] Independent scope, priority and acceptance ownership established.
 - [x] BO01: current baseline, attribution, slot/point/proof design and fixed gates.
@@ -1183,7 +1195,7 @@ estimates. Workload SHA-256 values:
 - Forms: `63da18bd97ed4e11e9cdb6a3fb8d77c7903031559020bc452dc1d90018f8808f`.
 - Controls: `8570e946697b691a2989188686033c8be32af26f4c2e7a35a017af464d227492`.
 
-Separate current-image profiling/counting used:
+Historical profiling/counting command for the BO01 image:
 
 ```text
 uv run python scripts/profile_lua_comparison.py arithmetic branches --executable target/release/kagari-lua-benchmark.exe --pdb target/release/kagari_lua_benchmark.pdb
@@ -1926,7 +1938,7 @@ ordinary unpaired original/forms run"). A one-process ordinary numeric run passe
 all checksums and is retained separately. Numeric paired diagnostics will run the
 same frozen/current executables with --numeric-matrix directly and report Kagari
 before/after; they will not be relabelled as the driver's interpreter parity gate.
-Reproduction: benchmark_lua.py --interpreter-only / --source-forms /
+Historical reproduction: benchmark_lua.py --interpreter-only / --source-forms /
 --execution-controls, each with --freeze-baseline target/lua-comparison/scalar-before;
 numeric baseline: benchmark_lua.py --numeric-matrix --runs 1.
 
@@ -2155,7 +2167,7 @@ dependency caches (not a clean-build comparison). A direct-only paired invocatio
 was rejected before execution because the frozen baseline records a whole suite
 (`baseline configuration mismatch: workload`). Use matching whole suites instead;
 no baseline validator or metadata was weakened. Three alternating pairs of the
-original and source-forms suites pass all checksums. Reproduction:
+original and source-forms suites pass all checksums. Historical reproduction:
 `benchmark_lua.py --interpreter-only --baseline-executable target/lua-comparison/scalar-before --runs 3`
 and the same with `--source-forms`. The toolchain/machine/profile/features/cache
 contract remains BO09's Rust 1.99.1 / LLVM 23.1.1, i7-10700F Windows x64 MSVC,
@@ -2407,7 +2419,7 @@ activated by this inspection.
 Reproduction: substitute `__N__` with `50000` in the tracked arithmetic fixtures,
 then `cargo run -p kagari-cli --bin kg -- build <source.kgr> -o <artifact.kbc>` and
 `kg inspect <artifact.kbc> --list-functions` / `--function <run-selector>`.
-Count with `cargo run -p kagari-lua-benchmark -- --interpreter-only --profile=arithmetic`.
+Historical count command: `cargo run -p kagari-lua-benchmark -- --interpreter-only --profile=arithmetic`.
 The count run used Rust 1.99.1 / LLVM 23.1.1, Windows x64 MSVC, i9-12900K,
 workspace dev opt-level 1, existing build cache, default Cargo parallelism/target,
 source/native plus vendored lua54, and the ordinary single-thread driver. The
@@ -2744,7 +2756,7 @@ collection-due and automatic-collection/abandonment checks remain unchanged, as 
 outer driver cancellation checks. Unobserved unbounded scalar loops can therefore
 delay cancellation indefinitely in this temporary image; it is not accepted code.
 
-Start from clean `2b72affc` (production `19aa9570`). Freeze arithmetic alone at
+Historical run from clean `2b72affc` (production `19aa9570`). Freeze arithmetic alone at
 15:03:59 UTC with `uv run python scripts/benchmark_lua.py --interpreter-only
 --workload arithmetic --freeze-baseline target/lua-comparison/cancellation-before`.
 The baseline executable SHA-256 is
@@ -2810,7 +2822,7 @@ diagnostics, not new production phases. Pending abandoned-candidate cleanup may
 be delayed in the first variant; the combined variant additionally weakens
 cancellation as described above. Outer driver checks remain in both images.
 
-Start from clean `25349f9b`. Freeze unchanged arithmetic at 15:09:06 UTC using
+Historical run from clean `25349f9b`. Freeze unchanged arithmetic at 15:09:06 UTC using
 `uv run python scripts/benchmark_lua.py --interpreter-only --workload arithmetic
 --freeze-baseline target/lua-comparison/abandonment-before` (cached build 0.397 s).
 The baseline SHA-256 is

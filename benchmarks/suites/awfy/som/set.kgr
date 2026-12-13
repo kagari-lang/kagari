@@ -1,0 +1,30 @@
+// Port of AWFY Java/src/som/{Set,IdentitySet}.java (SOM class library,
+// copyright 2001-2016). See benchmarks/upstream/awfy for sources, authors
+// and the MIT license.
+pub struct SomSet<T> {
+    val items: SomVector<T>
+}
+
+impl<T: PartialEq> SomSet<T> {
+    pub fn new() -> Self {
+        SomSet<T> { items: SomVector::with_capacity(10) }
+    }
+
+    pub fn size(self) -> i32 {
+        self.items.size()
+    }
+
+    pub fn contains(self, value: T) -> bool {
+        self.items.contains(value)
+    }
+
+    pub fn add(self, value: T) {
+        if !self.contains(value) {
+            self.items.append(value);
+        }
+    }
+
+    pub fn for_each(self, action: fn(T) ->()) {
+        self.items.for_each(action);
+    }
+}

@@ -1,0 +1,690 @@
+// Port of AWFY Java/src/CD.java, Java/src/cd and Lua/cd.lua (Stefan Marr, Francois Perrad).
+// See benchmarks/upstream/awfy for the original sources, authors and MIT licenses.
+const MIN_X: f64 = 0.0;
+
+const MIN_Y: f64 = 0.0;
+
+const MIN_Z: f64 = 0.0;
+
+const MAX_X: f64 = 1000.0;
+
+const MAX_Y: f64 = 1000.0;
+
+const MAX_Z: f64 = 10.0;
+
+const PROXIMITY_RADIUS: f64 = 1.0;
+
+const GOOD_VOXEL_SIZE: f64 = PROXIMITY_RADIUS * 2.0;
+
+trait Comparable {
+    fn compare_to(self, other: Self) -> i32;
+}
+
+struct TreeNode<K, V> {
+    val key: K,
+    var value: V,
+    var left: Option<TreeNode<K, V>>,
+    var right: Option<TreeNode<K, V>>,
+    var parent: Option<TreeNode<K, V>>,
+    var red: bool
+}
+// Compare links by node identity, never by key or by the contents of a subtree.
+impl<K, V> PartialEq for TreeNode<K, V> {
+    fn eq(self, other: Self) -> bool {
+        self === other
+    }
+}
+
+fn require_node<K, V>(link: Option<TreeNode<K, V>>) -> TreeNode<K, V> {
+    match link {
+        Some(node) => node,
+        None => {
+            // A missing required link violates the tree invariants. Raise a bounds trap.
+            val empty: [TreeNode<K, V>] = [];
+            empty[0]
+        }
+    }
+}
+
+fn is_red<K, V>(link: Option<TreeNode<K, V>>) -> bool {
+    match link {
+        Some(node) => node.red,
+        None => false
+    }
+}
+
+impl<K, V> TreeNode<K, V> {
+    fn minimum(self) -> Self {
+        var node = self;
+        while val Some(left) = node.left {
+            node = left;
+        }
+        node
+    }
+
+    fn successor(self) -> Option<Self> {
+        if val Some(right) = self.right {
+            return Some(right.minimum());
+        }
+        var node = self;
+        while val Some(parent) = node.parent {
+            if parent.right != Some(node) {
+                return Some(parent);
+            }
+            node = parent;
+        }
+        None
+    }
+
+    fn child(self, left: bool) -> Option<Self> {
+        if left {
+            self.left
+        } else {
+            self.right
+        }
+    }
+
+    fn set_child(self, left: bool, child: Option<Self>) {
+        if left {
+            self.left = child;
+        } else {
+            self.right = child;
+        }
+    }
+}
+
+struct TreeEntry<K, V> {
+    val key: K,
+    val value: V
+}
+
+enum InsertResult<K, V> {
+    Inserted(TreeNode<K, V>),
+    Replaced(V)
+}
+
+struct RedBlackTree<K, V> {
+    var root: Option<TreeNode<K, V>>
+}
+
+impl<K: Comparable, V> RedBlackTree<K, V> {
+    fn new() -> Self {
+        RedBlackTree<K, V> { root: None }
+    }
+
+    fn find_node(self, key: K) -> Option<TreeNode<K, V>> {
+        var current = self.root;
+        while val Some(node) = current {
+            val comparison = key.compare_to(node.key);
+            if comparison == 0 {
+                return current;
+            }
+            current = node.child(comparison < 0);
+        }
+        None
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        Some(self.find_node(key)?.value)
+    }
+
+    fn for_each(self, action: fn(TreeEntry<K, V>) ->()) {
+        if val Some(root) = self.root {
+            var current = Some(root.minimum());
+            while val Some(node) = current {
+                action(TreeEntry { key: node.key, value: node.value });
+                current = node.successor();
+            }
+        }
+    }
+
+    fn tree_insert(self, key: K, value: V) -> InsertResult<K, V> {
+        var parent: Option<TreeNode<K, V>> = None;
+        var current = self.root;
+        while val Some(node) = current {
+            parent = current;
+            val comparison = key.compare_to(node.key);
+            if comparison == 0 {
+                val old = node.value;
+                node.value = value;
+                return InsertResult<K, V>::Replaced(old);
+            }
+            current = node.child(comparison < 0);
+        }
+        val added = TreeNode<K, V> { key, value, left: None, right: None, parent, red: true };
+        if val Some(node) = parent {
+            node.set_child(key.compare_to(node.key) < 0, Some(added));
+        } else {
+            self.root = Some(added);
+        }
+        InsertResult<K, V>::Inserted(added)
+    }
+
+    fn replace_node(self, node: TreeNode<K, V>, replacement: Option<TreeNode<K, V>>) {
+        if val Some(next) = replacement {
+            next.parent = node.parent;
+        }
+        if val Some(parent) = node.parent {
+            parent.set_child(parent.left == Some(node), replacement);
+        } else {
+            self.root = replacement;
+        }
+    }
+
+    // Both rotations promote the opposite child and transfer its inner subtree.
+    fn rotate(self, node: TreeNode<K, V>, left: bool) {
+        val pivot = require_node(node.child(!left));
+        val inner = pivot.child(left);
+        node.set_child(!left, inner);
+        if val Some(child) = inner {
+            child.parent = Some(node);
+        }
+        self.replace_node(node, Some(pivot));
+        pivot.set_child(left, Some(node));
+        node.parent = Some(pivot);
+    }
+
+    fn put(self, key: K, value: V) -> Option<V> {
+        var node = match self.tree_insert(key, value) {
+            InsertResult::Inserted(added) => added,
+            InsertResult::Replaced(old) => {
+                return Some(old);
+            }
+        };
+        while val Some(parent) = node.parent {
+            if !parent.red {
+                break;
+            }
+            val grand = require_node(parent.parent);
+            val left = grand.left == Some(parent);
+            val uncle = grand.child(!left);
+            if is_red(uncle) {
+                parent.red = false;
+                require_node(uncle).red = false;
+                grand.red = true;
+                node = grand;
+            } else {
+                // Turn a triangle into a line before rotating the grandparent.
+                if parent.child(!left) == Some(node) {
+                    node = parent;
+                    self.rotate(node, left);
+                }
+                require_node(node.parent).red = false;
+                grand.red = true;
+                self.rotate(grand, !left);
+            }
+        }
+        require_node(self.root).red = false;
+        None
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        val target = self.find_node(key)?;
+        val removed = match (target.left, target.right) {
+            (Some(_), Some(_)) => require_node(target.successor()),
+            _ => target
+        };
+        val child = match removed.left {
+            Some(_) => removed.left,
+            None => removed.right
+        };
+        self.replace_node(removed, child);
+        if !removed.red {
+            self.remove_fixup(child, removed.parent);
+        }
+        // Fixup may have rotated the target. Move its successor into the new position.
+        if removed !== target {
+            removed.red = target.red;
+            removed.left = target.left;
+            removed.right = target.right;
+            if val Some(left) = removed.left {
+                left.parent = Some(removed);
+            }
+            if val Some(right) = removed.right {
+                right.parent = Some(removed);
+            }
+            self.replace_node(target, Some(removed));
+        }
+        Some(target.value)
+    }
+
+    fn remove_fixup(self, child: Option<TreeNode<K, V>>, parent: Option<TreeNode<K, V>>) {
+        var node = child;
+        var ancestor = parent;
+        while node != self.root && !is_red(node) {
+            val p = require_node(ancestor);
+            val left = node == p.left;
+            // The black-height deficit guarantees a sibling, even for a missing child.
+            var sibling = require_node(p.child(!left));
+            if sibling.red {
+                sibling.red = false;
+                p.red = true;
+                self.rotate(p, left);
+                sibling = require_node(p.child(!left));
+            }
+            if !is_red(sibling.child(left)) && !is_red(sibling.child(!left)) {
+                sibling.red = true;
+                node = Some(p);
+                ancestor = p.parent;
+            } else {
+                if !is_red(sibling.child(!left)) {
+                    require_node(sibling.child(left)).red = false;
+                    sibling.red = true;
+                    self.rotate(sibling, !left);
+                    sibling = require_node(p.child(!left));
+                }
+                sibling.red = p.red;
+                p.red = false;
+                if val Some(far) = sibling.child(!left) {
+                    far.red = false;
+                }
+                self.rotate(p, left);
+                node = self.root;
+            }
+        }
+        if val Some(last) = node {
+            last.red = false;
+        }
+    }
+}
+
+struct CallSign {
+    val value: i32
+}
+
+impl Comparable for CallSign {
+    fn compare_to(self, other: Self) -> i32 {
+        if self.value == other.value {
+            0
+        } else if self.value < other.value {
+            -1
+        } else {
+            1
+        }
+    }
+}
+
+struct Vector2D {
+    val x: f64,
+    val y: f64
+}
+
+impl Vector2D {
+    fn plus(self, other: Self) -> Self {
+        Vector2D { x: self.x + other.x, y: self.y + other.y }
+    }
+
+    fn minus(self, other: Self) -> Self {
+        Vector2D { x: self.x - other.x, y: self.y - other.y }
+    }
+}
+
+fn compare_numbers(a: f64, b: f64) -> i32 {
+    if a == b {
+        return 0;
+    }
+    if a < b {
+        return -1;
+    }
+    // Upstream sorts NaN before non-NaN.
+    if a > b || a == a {
+        1
+    } else {
+        -1
+    }
+}
+
+impl Comparable for Vector2D {
+    fn compare_to(self, other: Self) -> i32 {
+        val result = compare_numbers(self.x, other.x);
+        if result != 0 {
+            result
+        } else {
+            compare_numbers(self.y, other.y)
+        }
+    }
+}
+
+struct Vector3D {
+    val x: f64,
+    val y: f64,
+    val z: f64
+}
+
+impl Vector3D {
+    fn plus(self, other: Self) -> Self {
+        Vector3D { x: self.x + other.x, y: self.y + other.y, z: self.z + other.z }
+    }
+
+    fn minus(self, other: Self) -> Self {
+        Vector3D { x: self.x - other.x, y: self.y - other.y, z: self.z - other.z }
+    }
+
+    fn dot(self, other: Self) -> f64 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    fn squared_magnitude(self) -> f64 {
+        self.dot(self)
+    }
+
+    fn magnitude(self) -> f64 {
+        self.squared_magnitude().sqrt()
+    }
+
+    fn times(self, amount: f64) -> Self {
+        Vector3D { x: self.x * amount, y: self.y * amount, z: self.z * amount }
+    }
+}
+
+struct Aircraft {
+    val callsign: CallSign,
+    val position: Vector3D
+}
+
+struct Collision {
+    val aircraft_a: CallSign,
+    val aircraft_b: CallSign,
+    val position: Vector3D
+}
+
+struct Motion {
+    val callsign: CallSign,
+    val pos_one: Vector3D,
+    val pos_two: Vector3D
+}
+
+impl Motion {
+    fn delta(self) -> Vector3D {
+        self.pos_two.minus(self.pos_one)
+    }
+
+    fn find_intersection(self, other: Self) -> Option<Vector3D> {
+        val init1 = self.pos_one;
+        val init2 = other.pos_one;
+        val vec1 = self.delta();
+        val vec2 = other.delta();
+        val radius = PROXIMITY_RADIUS;
+        val a = vec2.minus(vec1).squared_magnitude();
+        if a == 0.0 {
+            // Equal velocities keep the initial separation constant.
+            if init2.minus(init1).magnitude() <= radius {
+                return Some(init1.plus(init2).times(0.5));
+            }
+            return None;
+        }
+        // Solve for the times when the moving points are exactly one radius apart.
+        val b = 2.0 * init1.minus(init2).dot(vec1.minus(vec2));
+        val c = -radius * radius + init2.minus(init1).squared_magnitude();
+        val discr = b * b - 4.0 * a * c;
+        if discr < 0.0 {
+            return None;
+        }
+        val v1 = (-b - discr.sqrt()) / (2.0 * a);
+        val v2 = (-b + discr.sqrt()) / (2.0 * a);
+        if v1 <= v2 &&
+            ((v1 <= 1.0 && 1.0 <= v2) || (v1 <= 0.0 && 0.0 <= v2) || (0.0 <= v1 && v2 <= 1.0)) {
+            // Report the first instant in this frame, even if contact began earlier.
+            val v = if v1 <= 0.0 {
+                0.0
+            } else {
+                v1
+            };
+            val result1 = init1.plus(vec1.times(v));
+            val result2 = init2.plus(vec2.times(v));
+            val result = result1.plus(result2).times(0.5);
+            if result.x >= MIN_X && result.x <= MAX_X && result.y >= MIN_Y && result.y <= MAX_Y &&
+                result.z >= MIN_Z &&
+                result.z <= MAX_Z {
+                return Some(result);
+            }
+        }
+        None
+    }
+}
+
+static val HORIZONTAL: Vector2D = Vector2D { x: GOOD_VOXEL_SIZE, y: 0.0 };
+
+static val VERTICAL: Vector2D = Vector2D { x: 0.0, y: GOOD_VOXEL_SIZE };
+
+type VoxelMap = RedBlackTree<Vector2D, SomVector<Motion>>;
+
+fn is_in_voxel(voxel: Vector2D, motion: Motion) -> bool {
+    if voxel.x > MAX_X || voxel.x < MIN_X || voxel.y > MAX_Y || voxel.y < MIN_Y {
+        return false;
+    }
+    val size = GOOD_VOXEL_SIZE;
+    val r = PROXIMITY_RADIUS / 2.0;
+    val vx = voxel.x;
+    val x0 = motion.pos_one.x;
+    val xv = motion.pos_two.x - x0;
+    val vy = voxel.y;
+    val y0 = motion.pos_one.y;
+    val yv = motion.pos_two.y - y0;
+    var low_x = (vx - r - x0) / xv;
+    var high_x = (vx + size + r - x0) / xv;
+    if xv < 0.0 {
+        val tmp = low_x;
+        low_x = high_x;
+        high_x = tmp;
+    }
+    var low_y = (vy - r - y0) / yv;
+    var high_y = (vy + size + r - y0) / yv;
+    if yv < 0.0 {
+        val tmp = low_y;
+        low_y = high_y;
+        high_y = tmp;
+    }
+    // Each axis must overlap the frame, and the two time intervals must overlap.
+    return (
+        (xv == 0.0 && vx <= x0 + r && x0 - r <= vx + size) || (low_x <= 1.0 && 1.0 <= high_x) ||
+            (low_x <= 0.0 && 0.0 <= high_x) ||
+            (0.0 <= low_x && high_x <= 1.0)
+    ) &&
+        (
+        (yv == 0.0 && vy <= y0 + r && y0 - r <= vy + size) || (low_y <= 1.0 && 1.0 <= high_y) ||
+            (low_y <= 0.0 && 0.0 <= high_y) ||
+            (0.0 <= low_y && high_y <= 1.0)
+    ) &&
+        (
+        xv == 0.0 || yv == 0.0 || (low_y <= high_x && high_x <= high_y) ||
+            (low_y <= low_x && low_x <= high_y) ||
+            (low_x <= low_y && high_y <= high_x)
+    );
+}
+
+fn voxel_hash(position: Vector3D) -> Vector2D {
+    val x_div = (position.x / GOOD_VOXEL_SIZE) as i32;
+    val y_div = (position.y / GOOD_VOXEL_SIZE) as i32;
+    var x = GOOD_VOXEL_SIZE * x_div as f64;
+    var y = GOOD_VOXEL_SIZE * y_div as f64;
+    if position.x < 0.0 {
+        x -= GOOD_VOXEL_SIZE;
+    }
+    if position.y < 0.0 {
+        y -= GOOD_VOXEL_SIZE;
+    }
+    Vector2D { x, y }
+}
+
+fn put_into_map(voxel_map: VoxelMap, voxel: Vector2D, motion: Motion) {
+    val bucket = match voxel_map.get(voxel) {
+        Some(existing) => existing,
+        None => {
+            val fresh: SomVector<Motion> = SomVector::new();
+            voxel_map.put(voxel, fresh);
+            fresh
+        }
+    };
+    bucket.append(motion);
+}
+
+fn recurse(voxel_map: VoxelMap, seen: RedBlackTree<Vector2D, bool>, voxel: Vector2D, motion: Motion) {
+    if !is_in_voxel(voxel, motion) {
+        return;
+    }
+    if val Some(true) = seen.put(voxel, true) {
+        return;
+    }
+    put_into_map(voxel_map, voxel, motion);
+    recurse(voxel_map, seen, voxel.minus(HORIZONTAL), motion);
+    recurse(voxel_map, seen, voxel.plus(HORIZONTAL), motion);
+    recurse(voxel_map, seen, voxel.minus(VERTICAL), motion);
+    recurse(voxel_map, seen, voxel.plus(VERTICAL), motion);
+    recurse(voxel_map, seen, voxel.minus(HORIZONTAL).minus(VERTICAL), motion);
+    recurse(voxel_map, seen, voxel.minus(HORIZONTAL).plus(VERTICAL), motion);
+    recurse(voxel_map, seen, voxel.plus(HORIZONTAL).minus(VERTICAL), motion);
+    recurse(voxel_map, seen, voxel.plus(HORIZONTAL).plus(VERTICAL), motion);
+}
+
+fn draw_motion_on_voxel_map(voxel_map: VoxelMap, motion: Motion) {
+    val seen: RedBlackTree<Vector2D, bool> = RedBlackTree::new();
+    recurse(voxel_map, seen, voxel_hash(motion.pos_one), motion);
+}
+
+fn reduce_collision_set(motions: SomVector<Motion>) -> SomVector<SomVector<Motion>> {
+    val voxel_map: VoxelMap = RedBlackTree::new();
+    motions.for_each(|motion| draw_motion_on_voxel_map(voxel_map, motion));
+    val result: SomVector<SomVector<Motion>> = SomVector::new();
+    voxel_map.for_each(
+        |entry| {
+            if entry.value.size() > 1 {
+                result.append(entry.value);
+            }
+        }
+    );
+    result
+}
+
+struct CollisionDetector {
+    val state: RedBlackTree<CallSign, Vector3D>
+}
+
+impl CollisionDetector {
+    fn new() -> Self {
+        CollisionDetector { state: RedBlackTree::new() }
+    }
+
+    fn handle_new_frame(self, frame: SomVector<Aircraft>) -> SomVector<Collision> {
+        val motions: SomVector<Motion> = SomVector::new();
+        val seen: RedBlackTree<CallSign, bool> = RedBlackTree::new();
+        frame.for_each(
+            |aircraft| {
+                val old = self.state.put(aircraft.callsign, aircraft.position);
+                val pos_two = aircraft.position;
+                seen.put(aircraft.callsign, true);
+                // Newly introduced aircraft are stationary for their first frame.
+                val pos_one = match old {
+                    Some(position) => position,
+                    None => pos_two
+                };
+                motions.append(Motion { callsign: aircraft.callsign, pos_one, pos_two });
+            }
+        );
+        val to_remove: SomVector<CallSign> = SomVector::new();
+        self.state.for_each(
+            |entry| {
+                if val None = seen.get(entry.key) {
+                    to_remove.append(entry.key);
+                }
+            }
+        );
+        to_remove.for_each(
+            |callsign| {
+                self.state.remove(callsign);
+            }
+        );
+        val all_reduced = reduce_collision_set(motions);
+        val collisions: SomVector<Collision> = SomVector::new();
+        // A pair colliding in multiple voxels contributes once per voxel.
+        all_reduced.for_each(
+            |reduced| {
+                var i = 0;
+                while i < reduced.size() {
+                    val first = reduced.at(i);
+                    var j = i + 1;
+                    while j < reduced.size() {
+                        val second = reduced.at(j);
+                        if val Some(position) = first.find_intersection(second) {
+                            collisions.append(
+                                Collision {
+                                    aircraft_a: first.callsign,
+                                    aircraft_b: second.callsign,
+                                    position
+                                }
+                            );
+                        }
+                        j += 1;
+                    }
+                    i += 1;
+                }
+            }
+        );
+        collisions
+    }
+}
+
+struct Simulator {
+    val aircraft: SomVector<CallSign>
+}
+
+impl Simulator {
+    fn new(n: i32) -> Self {
+        val aircraft: SomVector<CallSign> = SomVector::new();
+        var i = 0;
+        while i < n {
+            aircraft.append(CallSign { value: i });
+            i += 1;
+        }
+        Simulator { aircraft }
+    }
+
+    fn simulate(self, time: f64) -> SomVector<Aircraft> {
+        val frame: SomVector<Aircraft> = SomVector::new();
+        var i = 0;
+        while i + 1 < self.aircraft.size() {
+            frame.append(
+                Aircraft {
+                    callsign: self.aircraft.at(i),
+                    position: Vector3D { x: time, y: time.cos() * 2.0 + (i * 3) as f64, z: 10.0 }
+                }
+            );
+            frame.append(
+                Aircraft {
+                    callsign: self.aircraft.at(i + 1),
+                    position: Vector3D { x: time, y: time.sin() * 2.0 + (i * 3) as f64, z: 10.0 }
+                }
+            );
+            i += 2;
+        }
+        frame
+    }
+}
+
+fn benchmark(n: i32) -> i32 {
+    val simulator = Simulator::new(n);
+    val detector = CollisionDetector::new();
+    var actual_collisions = 0;
+    var i = 0;
+    while i < 200 {
+        val time = i as f64 / 10.0;
+        val collisions = detector.handle_new_frame(simulator.simulate(time));
+        actual_collisions += collisions.size();
+        i += 1;
+    }
+    actual_collisions
+}
+
+pub fn run(n: i32) -> i32 {
+    val actual = benchmark(n);
+    val verified = match n {
+        1000 | 500 => actual == 14484,
+        250 => actual == 10830,
+        200 => actual == 8655,
+        100 => actual == 4305,
+        10 => actual == 390,
+        2 => actual == 42,
+        _ => false
+    };
+    verified as i32
+}

@@ -1,0 +1,123 @@
+// Port of AWFY Java/src/som/Vector.java (SOM class library, copyright 2001-2016).
+// See benchmarks/upstream/awfy for the original sources, authors and MIT license.
+use alloc::buffer::Buffer;
+
+pub struct SomVector<T> {
+    var storage: Buffer<T>,
+    var first: i32,
+    var last: i32
+}
+
+impl<T> SomVector<T> {
+    pub fn new() -> Self {
+        SomVector<T> { storage: Buffer::new(0u64), first: 0, last: 0 }
+    }
+
+    pub fn with_capacity(capacity: i32) -> Self {
+        SomVector<T> { storage: Buffer::new(capacity as u64), first: 0, last: 0 }
+    }
+
+    pub fn size(self) -> i32 {
+        self.last - self.first
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.first == self.last
+    }
+
+    // SOM indices remain absolute after remove_first. Read only initialized slots.
+    pub fn at(self, index: i32) -> T {
+        if index >= self.last {
+            alloc::buffer::fail_bounds();
+        }
+        self.storage.read(index as u64)
+    }
+
+    fn grow(self, index: u64) {
+        val old = self.storage;
+        var capacity = old.capacity();
+        if capacity == 0u64 {
+            capacity = 10u64;
+            if index >= capacity {
+                capacity = index + 1u64;
+            }
+        }
+        while capacity <= index {
+            capacity *= 2u64;
+        }
+        val grown: Buffer<T> = Buffer::new(capacity);
+        old.copy(0u64, grown, 0u64, old.capacity());
+        self.storage = grown;
+    }
+
+    pub fn at_put(self, index: i32, value: T) {
+        if index < 0 || index == 2147483647 {
+            alloc::buffer::fail_bounds();
+        }
+        val pos = index as u64;
+        if pos >= self.storage.capacity() {
+            self.grow(pos);
+        }
+        self.storage.write(pos, value);
+        if self.last <= index {
+            self.last = index + 1;
+        }
+    }
+
+    pub fn append(self, value: T) {
+        self.at_put(self.last, value);
+    }
+
+    pub fn remove_first(self) -> T {
+        val value = self.at(self.first);
+        self.first += 1;
+        value
+    }
+
+    pub fn remove_all(self) {
+        self.first = 0;
+        self.last = 0;
+        self.storage = Buffer::new(self.storage.capacity());
+    }
+
+    pub fn contains(self, value: T) -> bool where T: PartialEq {
+        var i = self.first;
+        while i < self.last {
+            if self.storage.read(i as u64) == value {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn remove(self, value: T) -> bool where T: PartialEq {
+        if self.is_empty() {
+            return false;
+        }
+        val kept: Buffer<T> = Buffer::new(self.storage.capacity());
+        var count = 0;
+        var i = self.first;
+        while i < self.last {
+            val item = self.storage.read(i as u64);
+            if item != value {
+                kept.write(count as u64, item);
+                count += 1;
+            }
+            i += 1;
+        }
+        val found = count != self.size();
+        self.storage = kept;
+        self.first = 0;
+        self.last = count;
+        found
+    }
+
+    pub fn for_each(self, action: fn(T) ->()) {
+        var i = self.first;
+        while i < self.last {
+            action(self.storage.read(i as u64));
+            i += 1;
+        }
+    }
+}

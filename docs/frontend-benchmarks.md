@@ -6,9 +6,11 @@ their recorded images, inputs and environment. The runners validate evidence and
 report measurements, not performance acceptance budgets. Historical Rowan migration
 thresholds are not current policy.
 
-Run commands from the repository root. Use workspace release profiles, default
-Cargo parallelism and an otherwise idle machine for performance campaigns. Keep
-build time separate from measured operations. Do not run builds, tests or other
+Run commands from the repository root. The [frontend dispatcher](../benchmarks/tools/frontend.py)
+selects the underlying driver with `--group ast`, `--group hir` or `--group lsp`.
+Use workspace release profiles, default Cargo parallelism and an otherwise idle
+machine for performance campaigns. Keep build time separate from measured
+operations. Do not run builds, tests or other
 benchmarks concurrently with timing; record machine/toolchain, features, environment,
 cache state and workload alongside any result. These are manual campaigns, not the
 small correctness checks used for routine local validation (see [testing](testing.md#frontend-benchmark-checks)).
@@ -24,12 +26,12 @@ small correctness checks used for routine local validation (see [testing](testin
 The [LSP scale runner](../crates/kagari-analyzer/benches/lsp_scale/) drives the
 release `kagari-analyzer` process through its standard LSP transport. Use the
 500-file and 1,500-file workloads to measure 100,000 and 300,000 authored lines
-across twelve packages. Build the executable separately from measurement.
+across twelve packages. The dispatcher builds the release executable before
+measurement unless given `--binary PATH`. Run the rotation control separately.
 
 ```sh
-cargo build --locked --release -p kagari-analyzer --bin kagari-analyzer
-uv run python crates/kagari-analyzer/benches/lsp_scale/run.py --files 500 --output target/lsp-scale/100k
-uv run python crates/kagari-analyzer/benches/lsp_scale/run.py --files 1500 --output target/lsp-scale/300k
+uv run python scripts/bench.py run frontend --group lsp --files 500 --output target/lsp-scale/100k
+uv run python scripts/bench.py run frontend --group lsp --files 1500 --output target/lsp-scale/300k
 uv run python crates/kagari-analyzer/benches/lsp_scale/rotation.py --files 500 --output target/lsp-scale/rotation
 ```
 
@@ -53,7 +55,7 @@ By default, it builds with
 the executable from Cargo's artifact messages:
 
 ```text
-uv run python scripts/benchmark_ast.py
+uv run python scripts/bench.py run frontend --group ast
 ```
 
 Bench executable paths are hashed; the runner never assumes a fixed examples output
@@ -119,22 +121,22 @@ its durations are never speed evidence. Selecting `--mode timing` or `--mode mem
 limits measurements, not the two-target build.
 
 ```text
-uv run python scripts/benchmark_hir.py --check --workload plain --size 96
-uv run python scripts/benchmark_hir.py --output target/hir-before
+uv run python scripts/bench.py check frontend --group hir --workload plain --size 96
+uv run python scripts/bench.py run frontend --group hir --output target/hir-before
 ```
 
 The first command is a small correctness check; the second is a full manual campaign.
 Output directories must be new directories under `target/` and are never overwritten.
-Without `--output`, the runner uses a timestamped `target/hir-benchmark/` directory.
+Without `--output`, the dispatcher selects a timestamped directory under `target/bench/runs/`.
 
 | Option | Default and scope |
 | --- | --- |
-| `--workload` | All of `plain`, `generic`, `dependency_edit`; repeat to select families. |
-| `--size` | Timing: 24, 96 and 384 for plain/generic; dependency edits: only 96. Memory and `--check`: 96. Explicit 24/384 requires excluding `dependency_edit`. |
+| `--workload` | All of `plain`, `generic`, `dependency_edit` for measurements; `plain` for `check frontend`. Repeat to select families. |
+| `--size` | Timing: 24, 96 and 384 for plain/generic; dependency edits: only 96. Memory and `check frontend`: 96. Explicit 24/384 requires excluding `dependency_edit`. |
 | `--mode` | `both`; alternatives are `timing` and `memory`. Memory defaults to representative size 96; an explicit other size is labeled nonrepresentative. |
-| `--runs` | Seven independent process samples per case; positive overrides allowed. `--check` uses one. |
+| `--runs` | Seven independent process samples per case; positive overrides allowed. `check frontend` uses one. |
 | `--timeout` | 600 seconds per subprocess, including the build, not a total campaign timeout. |
-| `--check` | No warmup or performance summary/comparison; cannot combine with `--baseline` or `--compare`. |
+| `check frontend` | No warmup or performance summary/comparison; cannot combine with `--baseline` or `--compare`. |
 
 For direct driver inspection, both executables accept `--workload`, `--size`,
 `--inputs` and `--check`; their defaults are **plain/96**, not the Python runner's
@@ -270,7 +272,7 @@ After freezing a baseline, make the intended production change without changing
 the dependency lock, harness, inputs or measurement environment, then run:
 
 ```text
-uv run python scripts/benchmark_hir.py --baseline target/hir-before --output target/hir-after
+uv run python scripts/bench.py run frontend --group hir --baseline target/hir-before --output target/hir-after
 ```
 
 This builds the candidate, copies both images from the frozen baseline archive and
@@ -282,7 +284,7 @@ are not substituted for freshly executed baseline samples.
 To inspect already saved campaigns without building or executing either image:
 
 ```text
-uv run python scripts/benchmark_hir.py --compare target/hir-before target/hir-after
+uv run python scripts/bench.py run frontend --group hir --compare target/hir-before target/hir-after
 ```
 
 This compares the candidate samples from each saved campaign as **unpaired medians**,

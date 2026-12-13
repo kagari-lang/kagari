@@ -1,6 +1,10 @@
 # Performance Measurements
 
 Historical commands below describe the test layout at their recorded revisions.
+In particular, `kagari-lua-benchmark`, the old standalone benchmark and profiling
+commands, and `target/lua-comparison/` refer to those checkouts, not current tools.
+For new measurements use the [benchmark CLI](../benchmarks/README.md) and its
+`kagari-bench` worker. Current command examples do not imply a rerun.
 TP05-TP09 moved ordinary integration suites into source; use the qualified library
 filters in [the testing guide](testing.md) for current code. Old timing samples
 are not measurements of the consolidated harnesses. CM00-CM04 also moved VM
@@ -32,8 +36,92 @@ Neither relocation reruns or revalidates the recorded measurements.
 Keep workloads, hashes, environment and timing scope together. Allocation requests
 are not RSS; compilation/setup and execution are separate. Small differences are
 not significance claims, and local correctness does not imply GitHub CI or Lua parity.
-New cross-language runs use the [common Lua comparison report](../benchmarks/lua-comparison/README.md#report-format).
-The recorded tables below keep their original estimators and units.
+Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
+Matched comparisons keep their own estimators and units.
+
+## AWFY Windows 2026-12-13
+
+**Exploratory baseline: one complete process round, not a two-round acceptance
+run.** On `fd84fac13` plus the uncommitted benchmark migration, the following
+command hit a 1,200 s wall limit in round two. Revalidated the 70 complete
+round-one logs (14 × 5, 210 samples); excluded all 51 completed workers of the
+incomplete second round. No per-case outlier filtering. New runs automatically
+write a checkpoint after each complete intermediate round.
+
+```sh
+uv run python scripts/bench.py run awfy --engines vm,lua,jit,java-int,java-jit --runs 2 --warmups 2 --samples 3
+```
+
+Windows 11 build 26300, i9-12900K (24 logical CPUs), 64 GiB; rustc/Cargo 1.100.0
+x86_64-pc-windows-msvc, LLVM 23.1.5. Workspace Release defaults, default Cargo
+parallelism; `source,jit,stdlib,aot-build`, no execution cancellation, mlua 0.12.2
+with PUC Lua 5.4.9. Zulu OpenJDK 17.0.7, `-Xss16m`, with `-Xint` or JVM defaults.
+Sequential isolated processes, rotating engine order, one benchmark thread,
+normal GC, no affinity or desktop-load control. Reused Cargo and Java output;
+Cargo build 0.60 s, 14 cold full-input KBC preparations 8.19 s, both excluded.
+Also excluded verification/linking, actor setup, the independent Kagari frame
+probe and warmups. SHA-256: measured worker
+`8c340c3ccd1284029a2d043a6fb2e553b0ad955c3bc675738500fd6dc59a087c`,
+[ports](../benchmarks/suites/awfy/) `digest_inputs` over sorted `.kgr` paths
+`e310a5aa562e37a1c81fe1b79dd87825df55355da1dc7d26ab0814d171cd1b8f`.
+[Upstream and known port differences](../benchmarks/suites/awfy/README.md#what-is-comparable)
+are part of the measurement contract, especially Storage and Havlak.
+
+Time in ms per complete official-size invocation, median of three. Speed is
+Lua time / engine time (higher is better); geometric means use unrounded ratios.
+
+| Case | VM | Lua | Kagari JIT requested | Java -Xint | Java default | Lua / VM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 982.25 | 549.53 | 1243.03 | 369.31 | 22.09 | 0.559 |
+| Mandelbrot | 405.23 | 207.92 | 32.09 | 188.92 | 35.80 | 0.513 |
+| NBody | 861.29 | 448.43 | 2812.05 | 712.65 | 9.53 | 0.521 |
+| Queens | 763.00 | 459.56 | 3311.03 | 266.09 | 12.20 | 0.602 |
+| Permute | 1194.86 | 648.24 | 5676.00 | 323.55 | 13.57 | 0.543 |
+| List | 2176.02 | 682.75 | 9717.63 | 712.20 | 15.66 | 0.314 |
+| Towers | 1969.79 | 747.62 | 7746.55 | 527.01 | 14.20 | 0.380 |
+| Bounce | 1023.69 | 664.79 | 4279.60 | 307.28 | 9.82 | 0.649 |
+| Storage | 1690.34 | 1424.97 | 3998.29 | 739.79 | 44.91 | 0.843 |
+| Json | 1993.14 | 668.08 | 4395.05 | 1374.20 | 56.69 | 0.335 |
+| Richards | 2988.32 | 2529.72 | 11189.21 | 1574.79 | 49.52 | 0.847 |
+| DeltaBlue | 687.50 | 480.92 | 2652.75 (mixed) | 261.72 | 21.09 | 0.700 |
+| CD | 2128.31 | 1412.28 | 7295.77 | 621.71 | 35.07 | 0.664 |
+| Havlak | 2599.36 | 2986.31 | 9490.69 | 1135.38 | 58.00 | 1.149 |
+| **Speed vs Lua** | **0.5795×** | **1.0000×** | **not scored** | **1.4451×** | **32.8659×** | |
+
+Kagari native probes were unmixed for 13/14 inputs. DeltaBlue entered 56
+interpreted and 7,694,240 JIT frames. Do not round away those 56 entries. Java
+default is a JVM policy, not verified JIT coverage. Two warmups do not prove
+steady state, and one round cannot establish variance across processes.
+
+### What to investigate first
+
+1. **List, then Json on the interpreter.** `uv run python scripts/bench.py profile
+   awfy --only list` on the same machine, workspace profiling (Release plus
+   symbols), three warmups, six verified invocations in 11.66 s. Windows sampled
+   4,901 instruction pointers (0.02% unresolved functions, 1.35% missing source).
+   Physical functions: [drive_until_boundary](../crates/kagari-runtime/src/vm/dispatch.rs#L64)
+   61.15%, [dispatch_effect](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L20)
+   11.32%, [try_struct_field](../crates/kagari-runtime/src/vm/aggregate.rs#L317)
+   9.73%, [try_enum_tag](../crates/kagari-runtime/src/vm/aggregate.rs#L386)
+   7.04%, `read_field` 5.79%. The main loop includes inlined work, **not**
+   61% pure dispatch overhead. [List traversal](../benchmarks/suites/awfy/micro/list.kgr#L39)
+   repeatedly matches Option and reads next. Pair `enum_match`, `struct_field_rw`
+   and reference-call controls before changing representation. Json's reduced
+   VM observation saw 181,301 `MoveToOutRef` and 164,380 `GetStructFieldRef` of
+   1,704,879 events. Counts are not time; it is a Script parser, not Std JSON.
+2. **Native coverage does not imply cheap native execution.** Mandelbrot has four
+   JIT frames and ran 12.6× faster than the VM. Permute entered 18,740,002 JIT
+   frames and took 4.75× as long as the VM. NBody took 3.26× VM time despite only
+   250,017 frames. `uv run python scripts/bench.py count awfy --reduced --only
+   nbody,permute,richards,json,mandelbrot` found 330 scalar field loads and 78
+   stores in the one-step NBody control. These are **VM** events, not JIT helper
+   counts. The [call path](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L154)
+   uses an indirect ABI, while [effects](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs#L35)
+   build a stack packet and [return to Runtime](../crates/kagari-runtime/src/vm/jit/effect.rs#L29)
+   for frame lookup, operand synchronization and dispatch. Instrument calls and
+   effects separately outside timing. Compare scalar recursion with field-heavy
+   loops before attributing time to either bridge or attempting inlining. No
+   measured breakdown of native helper time is implied by the frame probe.
 
 The [IP13 G1–G13 macOS run](#ip13-g1g13-interpreter-experiments-macos-2026-12-10)
 uses a separate 45-row M1 Max baseline. [IP13 Compact dispatch and call protocol
@@ -58,8 +146,9 @@ LLVM 23.1.5. Locked offline workspace Release, default jobs and benchmark featur
 cancellation off. Warm dependency and OS caches, no flush. Timings exclude build,
 preparation and verification. No AOT measurements or claims about compiled speed.
 
-Build the same `kagari-lua-benchmark` binary and `script_collections` and
-`native_pilot` examples against each image. Supply the same [collection example](../benchmarks/lua-comparison/examples/script_collections/main.rs)
+For this historical comparison, build the `kagari-lua-benchmark` binary and
+both examples (`script_collections` and `native_pilot`) against each image.
+Supply the same [collection example](../benchmarks/examples/script_collections/main.rs)
 to the earlier checkout. Use original `arrays`/`maps`, the examples' VM rows and
 interpreter micro-ops; do not count mixed JIT rows. Pin sequential processes to
 logical CPU 2 (mask 4); alternate first revision across seven pairs, reversing
@@ -175,7 +264,7 @@ keeps the unresolved performance work separate from functional migration.
 
 ## CP-F1 shared actor publication, Windows x64
 
-The [publication probe](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
+The [publication probe](../benchmarks/examples/runtime_storage/publication.rs)
 compares `83bd4c89f`'s locked entry with two builds using the same epoch fast
 path and the same workload. In the `RwLock` build, `committed`, `bind_export`
 and adoption capture take shared read guards. Publication, registration,
@@ -383,7 +472,7 @@ processes, three warmups and eleven samples per engine per process, alternating
 route/workload order. No build or profiling overlapped timing. Build wall time
 (20.002 s) and preparation are outside the execution results. The separate
 `--check` run and all timing samples passed the independent Rust checksums.
-[Original workload](../benchmarks/lua-comparison/README.md) files, sizes and
+[Original workload](../benchmarks/suites/matched/) files, sizes and
 Rust references are unchanged. Times are medians of per-process medians in µs
 per invocation; ratios are medians and ranges of within-process pairs.
 
@@ -397,7 +486,7 @@ per invocation; ratios are medians and ranges of within-process pairs.
 | `branches` | 928.400 | 667.500 | 1.39× [1.38, 1.41] |
 | `arithmetic` | 379.600 | 366.400 | 1.04× [1.02, 1.04] |
 
-Reproduce the protocol at `5a492b0c7`:
+Historical commands at `5a492b0c7`:
 
 ```text
 uv run --locked scripts/benchmark_lua.py --check --interpreter-only
@@ -468,7 +557,7 @@ SHA-256 is `ef386b7fafa423265e75389caea0a91a0b7de2fdb7dcd6d5025a7d8f511cc215`.
 Workspace release defaults (opt-level 3), default Cargo parallelism, single-threaded
 sequential benchmark processes, fresh process state and warmed execution apply.
 The locked Lua is vendored PUC Lua 5.4.9 (`lua-src` 551.0.2), and Kagari JIT is off.
-The complete freeze uses the [benchmark driver](../benchmarks/lua-comparison/README.md#micro-op-suite)
+The complete freeze uses the [benchmark driver](../benchmarks/README.md)
 with `--interpreter-only --runs 7` in each of the original, source forms, and
 micro-op modes, adding `--micro-counts` for the micro-op suite. All 45 workload
 checksums passed. Each process used three warmups and eleven measurements.
@@ -1715,7 +1804,7 @@ state. Checksums agreed for every workload and executable.
 "min" is the smallest sample over all processes of an executable and "med" the
 median of the per-process medians; a ratio divides the baseline's corresponding
 figure. This is an in-process comparison of several executables, not the paired
-driver of [the benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow).
+driver of [the benchmark procedure](../benchmarks/README.md).
 Two binaries with identical runtime code (r1 and a rebuild) agreed within 1% in
 the minima and 3% in the medians of all fifteen workloads: that is the noise
 floor. A rebuild of the final sources, after two readability edits to the
@@ -1835,7 +1924,7 @@ the paired driver is the repository procedure for a two-image comparison.
 
 Base: `314e36a43` (Runtime `7bc90dfa0`), i9-12900K / Windows 11 26300, Rust
 1.100.0 MSVC, workspace Release, PUC Lua 5.4.9, JIT off. Prior [matched
-ratios](../benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline) rank
+ratios](https://github.com/kagari-lang/kagari/blob/fd84fac13/benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline) rank
 work; new frozen executable/report pairs are the acceptance inputs. This is
 not a continuation of the earlier i7/Lua denominator. Whole-process memory,
 linked metadata bytes and managed tail accesses are distinct measurements.
@@ -1897,9 +1986,15 @@ structural diagnosis only, not a sample from that particular workload.
 
 For original/forms the observed counts come from the benchmark's `--profile`
 route. For micros `kg inspect` and opcode histograms are from the same checked
-artifacts. Address correlation: `scripts/profile_lua_comparison.py --micro-ops`
-with the matching Release PDB, rebasing main-image RIPs by the sampled module
-base and `llvm-objdump -p` image base, then `llvm-objdump -d` on that PE. DbgHelp
+artifacts. For address correlation, profile the selected micro case with the
+matching Release PDB, for example:
+
+```text
+uv run python scripts/bench.py profile micro --only float_f64_loop --executable target/release/kagari-bench.exe --pdb target/release/kagari_bench.pdb
+```
+
+Rebase main-image RIPs by the sampled module
+base and `llvm-objdump -p` image base, then run `llvm-objdump -d` on that PE. DbgHelp
 could not prove many ranges in the selected processes, so bucket percentages
 from unresolved public symbols are not used. In the sampled executable, exact
 RVA `0xc6933e/41` is the dispatch table add/indirect jump and recurs across the
@@ -1951,11 +2046,19 @@ both stores, not the old numeric descriptor extraction for those sites.
 
 Seven alternating process pairs per suite, one separately frozen baseline
 executable and report per suite, same harness and inputs; three warmups and
-eleven measurements per process. Use `scripts/benchmark_lua.py` with
-`--interpreter-only --runs 1 --freeze-baseline` before the change and
-`--interpreter-only --runs 7 --baseline-executable` after it for each of the
-original, `--source-forms` and `--micro-ops` routes. `scripts/check_benchmark.py`
-uses `--target float_f64_loop=0.90` for the micro pair. All 45 rows clear the
+eleven measurements per process. The current equivalents are:
+
+```text
+uv run python scripts/bench.py freeze --name ie10-original
+uv run python scripts/bench.py freeze --name ie10-forms --group forms
+uv run python scripts/bench.py freeze --name ie10-micro --suite micro
+uv run python scripts/bench.py run matched --baseline ie10-original --runs 7
+uv run python scripts/bench.py run matched --group forms --baseline ie10-forms --runs 7
+uv run python scripts/bench.py run micro --baseline ie10-micro --runs 7
+uv run python scripts/bench.py gates <micro-results.json> --target float_f64_loop=0.90
+```
+
+Freeze before the change and run the pairs afterward. All 45 rows clear the
 predeclared gates. The target improves **28.2%** (7/7; 0.710–0.728 pair range);
 its absolute minimum improves 23.8%. Candidate/Lua on that round is 1.53×.
 Do not credit unrelated guard timing changes to this mechanism.
@@ -2114,7 +2217,7 @@ any change to closure admission or Compact instruction count.
 
 Seven alternating baseline/candidate processes per suite, using the same
 post-IE10 frozen binaries as IE09 and the commands above with `--runs 7
---interpreter-only`; select `--micro-ops`, `--source-forms`, or neither.
+--interpreter-only`; select `run micro`, `run matched --group forms`, or `run matched`.
 Each suite built its own candidate from the same source, so its measured
 binary is not assumed byte-identical to the others. All checksums passed in
 all 42 timing processes. Times below are medians of process medians, and the
@@ -2227,10 +2330,10 @@ scalar array **550,057 to 500,053**. Lua hook totals are identical in all 29
 cases; elapsed Lua times moved between cohorts, so use paired Kagari times for
 attribution, not the change in Kagari/Lua ratios. No VM or wire change.
 
-Run `scripts/benchmark_lua.py --interpreter-only --runs 7 --baseline-executable`
-with the frozen executable for each suite; for micro add `--micro-ops
---micro-counts`, for forms add `--source-forms`. All checksums passed in all 42
-processes. The table reports medians of process medians and their minimum, in
+Use `uv run python scripts/bench.py run matched --runs 7 --baseline NAME`
+for originals, add `--group forms` for forms, and use `run micro --micro-counts`
+with the same run count for micros. Select the corresponding freeze name each time.
+All checksums passed in all 42 processes. The table reports medians of process medians and their minimum, in
 µs per complete entry, plus the median and range of candidate/base within-pair
 ratios. The retention threshold is on the paired median, not every pair.
 
@@ -2360,9 +2463,9 @@ about current production layout or speed.
   Isolate consumption of a successful Native/leaf result from its cold
   diagnostic edge before proposing another representation-wide change.
 
-All 42 processes passed checksums. Use `scripts/benchmark_lua.py
---interpreter-only --runs 7 --baseline-executable` against the same frozen
-suite, with `--micro-ops`, `--source-forms`, or neither. The times below are
+All 42 processes passed checksums. Use `uv run python scripts/bench.py` with
+`run micro`, `run matched --group forms`, or `run matched`, appending
+`--runs 7 --baseline NAME` for the corresponding frozen suite. The times below are
 process medians aggregated by median and minimum, in µs per complete entry.
 Ratios are the median and range of within-pair candidate/base times, not Lua
 ratios. Bold rows are primaries or guard failures.
@@ -2858,7 +2961,7 @@ Baseline `d8962fdd1` and the RE00 working tree were built with Rust 1.100.0
 (`0ef1bc386`), workspace release (`opt-level=3`), on Windows 11 x64 (build 26300,
 Core i9-12900K, 24 logical CPUs). Cargo used default parallelism and reused
 build products. The interpreter driver used `kagari` features `source,native,stdlib`
-and vendored Lua 5.4. See the [baseline overlay and commands](../benchmarks/lua-comparison/README.md#re00-baseline-and-shared-generic-migration).
+and vendored Lua 5.4. See the [historical baseline overlay and commands](https://github.com/kagari-lang/kagari/blob/fd84fac13/benchmarks/lua-comparison/README.md#re00-baseline-and-shared-generic-migration).
 It paired seven alternating fresh processes per revision on 11 identical input
 workloads, with three warmups and 11 timed execution samples per process. The
 forms fixture uses a fixed array for `byte_state`; it is not the historic Vec
@@ -2904,7 +3007,7 @@ completed HC04 source. For HIR timing, apply only the candidate's counter-free
 `crates/kagari-hir/benches/hir_baseline/timing.rs` and `scripts/hir_benchmark_results.py`
 to the baseline. Build both revisions successively at the same absolute path. The benchmark
 runner verifies matching manifests, harness/build settings and semantic evidence before pairing.
-Use the runner from the recorded checkout separately on the baseline and then on
+Use the historical runner from the recorded checkout separately on the baseline and then on
 the candidate with `--baseline` pointing to the first archive:
 
 ```text
@@ -2958,7 +3061,7 @@ Intermediate candidates retain their original failures and open-work statements;
 the final ordinary root/call and allocator-event peak subsections supersede those
 phase-status statements. Use the actual whole RR00
 revision `343c29a21` for the owned execution controls. The candidate is RR04
-`4c18a99a7` plus the recorded RR05 changes. Build each in its own worktree with
+`4c18a99a7` plus the recorded RR05 changes. In each historical worktree, build with
 `cargo build --release --locked -p kagari-lua-benchmark --bin kagari-lua-benchmark
 --message-format=json`, copy the reported executable, and run each image with
 `--interpreter-only --execution-controls` in seven fresh-process pairs, alternating
@@ -3020,7 +3123,7 @@ Executable SHA-256 identifiers:
 - Borrowed parameters: `caec4e24b47f7ea3ae292776dfd49c2f38c08955c439a352eadcdee658546721`.
 - Direct first node: `058a9f46052b37f16557db6d3c01534d8572ee4b056f88ca6a3518ea0113fbc6`.
 
-The independent standalone collector comparison uses `scripts/benchmark_gc.py`
+The historical standalone collector comparison uses `scripts/benchmark_gc.py`
 and all ten unchanged suites from `crates/kagari-gc/BENCHMARKS.md`. For the baseline,
 create a detached worktree at RR04 and restore only `crates/kagari-gc/src` from
 RR00; the source directory must match that revision exactly. Keep current lock,
@@ -3086,7 +3189,7 @@ remains with the authorized NC deferral; no array replacement or historical-time
 denominator is used. RR05 remains open for failing root gates, integrated whole
 cost/memory/service reconciliation and separately pending CI. The original fixtures remain unchanged. Their runner is
 available in the [legacy checkout at be9ad49df](https://github.com/kagari-lang/kagari/tree/be9ad49df/benchmarks/lua-comparison/examples/runtime_storage).
-The Compact runtime_storage commands cover [image sharing and reload](../benchmarks/lua-comparison/README.md#compact-image-sharing-and-reload)
+The Compact runtime_storage commands cover [image sharing and reload](../benchmarks/examples/runtime_storage/main.rs)
 with new phase boundaries. The historical rows record the original runner's
 reclamation and MIR retention metrics.
 
@@ -4138,7 +4241,8 @@ relocation needs neither a compatibility reader nor a full rerun.
   with no affinity/frequency control. Builds and tests did not overlap measurement;
   background OS activity was not controlled.
 
-Recorded commands (the current runner uses the same CLI but builds the relocated bench targets):
+Historical commands (see the [frontend guide](frontend-benchmarks.md#hir-commands-and-defaults)
+for the current CLI and relocated bench targets):
 
 ```text
 uv run python scripts/benchmark_hir.py --check --output target/hir-check-validated
@@ -5728,7 +5832,8 @@ same-machine candidate/baseline comparison plus focused ownership, reload, cance
 depth, alias/effect/trap-order and source-free validation; these analysis measurements
 activate no new implementation phase and do not close existing performance gates.
 
-Reproduce with the existing drivers, running each command sequentially:
+Historical BO08 commands, run sequentially on that revision (including the retired
+`shared_generic` workload):
 
 ```text
 uv run python scripts/benchmark_lua.py --interpreter-only
@@ -7471,7 +7576,7 @@ engine and runtime state for each run; execution follows three warmups. Compilat
 verification, preparation and linking are separate diagnostics, not execution time.
 Builds/tests/diagnostics did not overlap timing.
 
-Use the unchanged [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow):
+Use the unchanged [benchmark procedure](../benchmarks/README.md):
 seven alternating process pairs, eleven checked samples per process, sole estimator
 median(candidate process median / baseline process median). Preserve ranges, not a
 second estimator or favorable sample selection. Workload SHA-256 values remained:
@@ -7496,14 +7601,16 @@ There was no collection optimization, poll reduction, inline-hint sequence or ne
 fast interpreter. The final comparison below reruns affected suites after that code
 change, using the same CPU, image baseline, sample count and thresholds.
 
-To reproduce, freeze the ordinary baseline at the specified revision using the
-three driver modes, then run each mode with `--baseline-executable` on the candidate:
+For new runs, follow the [three-suite procedure](bytecode-optimization-plan.md#performance-budgets-and-reproducible-measurement).
+The historical freeze commands at the specified revision were:
 
 ```text
 uv run python scripts/benchmark_lua.py --interpreter-only --freeze-baseline target/bytecode-optimization/before
 uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --freeze-baseline target/bytecode-optimization/before
 uv run python scripts/benchmark_lua.py --execution-controls --freeze-baseline target/bytecode-optimization/before
 ```
+
+That driver used `--baseline-executable` on the candidate.
 
 For the fixed-CPU experiment, set parent-process affinity with Windows
 `SetProcessAffinityMask(GetCurrentProcess(), 0x4)` before launching each driver;
@@ -7650,7 +7757,7 @@ keeps the original 26 rows: eight execution cases and construction/live-GC/relea
 for six 512-object populations. Scalar/field loops use 50,000 iterations; traversal
 uses 512 elements. Three separately compiled 2,000-element controls cover sequence
 growth, iteration and callback-driven retain/reverse; their preparation follows
-the original rows. Build and save each ordinary image before timing:
+the original rows. Historical build command for each saved OM image:
 
 ```text
 cargo build --locked --release -p kagari-lua-benchmark --example runtime_storage
@@ -7660,12 +7767,12 @@ Run the saved before/after images sequentially for the seven alternating pairs,
 checking identical counts/results and all eleven samples, then compute each row's
 paired ratio. Build separately with `--features diagnostics` for counting-allocator
 and backing-store attribution; never overwrite the saved ordinary images with
-diagnostic builds. The existing forms driver/checker reproduces the call control:
+diagnostic builds. The current forms commands for the call control are:
 
 ```text
-uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --freeze-baseline target/om-before
-uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --baseline-executable target/om-before
-uv run python scripts/check_benchmark.py <paired-results.json>
+uv run python scripts/bench.py freeze --name om-before --group forms
+uv run python scripts/bench.py run matched --group forms --baseline om-before
+uv run python scripts/bench.py gates <paired-results.json>
 ```
 
 Freeze on the baseline checkout, then compare on the candidate checkout. Methods
@@ -7854,7 +7961,7 @@ Original, source-form and lifecycle workload checksums are unchanged. Image SHA-
 - Baseline: `2a6605f8368310cae43e4981c66a55d7df376dc088b4f66a432574c9bcf5286c`.
 - Integrated candidate: `3e04133b0137fc518c5f9248aa195f9ee030a7b631eb31cda89493371cad002c`.
 
-The [existing paired procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
+The [existing paired procedure](../benchmarks/README.md)
 uses seven alternating baseline/candidate process pairs, three warmups and eleven
 checked execution samples per route. Pass/fail uses the median of seven within-pair
 candidate/baseline sample-median ratios, not the ratio of pooled medians. Pair
@@ -7863,14 +7970,14 @@ cancellation/checked-arithmetic policies are unchanged. Compilation, verificatio
 preparation and linking are outside execution timers. Setup is diagnostic, measured
 once per process; processes reuse warmed execution state.
 
-Reproduction starts by freezing the old revision's ordinary executable and each
-suite report, then uses:
+For new runs, freeze the old revision's ordinary executable and each suite
+report under separate names, then check each paired report:
 
 ```text
-uv run python scripts/benchmark_lua.py --interpreter-only --baseline-executable target/interpreter-ip08/before
-uv run python scripts/benchmark_lua.py --source-forms --baseline-executable target/interpreter-ip08/before
-uv run python scripts/benchmark_lua.py --execution-controls --baseline-executable target/interpreter-ip08/before
-uv run python scripts/check_benchmark.py <paired-results.json>
+uv run python scripts/bench.py run matched --baseline ip08-original
+uv run python scripts/bench.py run matched --group forms --baseline ip08-forms
+uv run python scripts/bench.py run runtime --group controls --baseline ip08-controls
+uv run python scripts/bench.py gates <paired-results.json>
 ```
 
 The old image must actually contain the baseline revision; rebuilding current code
@@ -7990,7 +8097,7 @@ rows passed again. This experiment reduces one source of variation but does not
 establish why the collection gate fails. Both reports remain evidence; IP12 is not
 complete, and no more unchanged-candidate acceptance reruns are planned.
 
-To reproduce the constrained diagnosis on Windows after the ordinary image is built:
+Historical Windows affinity command for the IP08 checkout, after building the ordinary image:
 
 ```text
 uv run python -c "import ctypes,subprocess,sys; k=ctypes.WinDLL('kernel32',use_last_error=True); k.SetProcessAffinityMask.argtypes=[ctypes.c_void_p,ctypes.c_size_t]; assert k.SetProcessAffinityMask(ctypes.c_void_p(-1),1); raise SystemExit(subprocess.call([sys.executable,'scripts/benchmark_lua.py','--execution-controls','--baseline-executable','target/interpreter-ip08/before']))"
@@ -8023,10 +8130,10 @@ This is neither RSS nor allocator-failure/OOM proof; a live returned report may
 legitimately retain bytes before teardown.
 
 ```text
-cargo build --release --locked -p kagari-lua-benchmark --features diagnostics
-cargo run --release --locked -p kagari-lua-benchmark --features diagnostics -- --diagnostics
-cargo run --release --locked -p kagari-lua-benchmark --features diagnostics -- --diagnostics --source-forms
-cargo run --release --locked -p kagari-lua-benchmark --features diagnostics -- --diagnostics --execution-controls
+cargo build --release --locked -p kagari-bench --features diagnostics
+cargo run --release --locked -p kagari-bench --features diagnostics -- --diagnostics
+cargo run --release --locked -p kagari-bench --features diagnostics -- --diagnostics --source-forms
+cargo run --release --locked -p kagari-bench --features diagnostics -- --diagnostics --execution-controls
 ```
 
 Do not use the diagnostic binary for ordinary timing; restore the default-feature
@@ -8182,7 +8289,7 @@ behavior. The old macOS broader-loop attribution cannot supply those missing fra
 
 ### Calls: warm preparation is not a cheap transition
 
-The [forms source](../benchmarks/lua-comparison/src/forms.rs) places the same
+The [forms source](../benchmarks/src/forms.rs) places the same
 recurrence directly in a loop or in `step(i32) -> i32`. Helper takes about 9.34 times
 direct time, while its logical instruction count rises only about 1.40 times.
 Lua's corresponding time ratio is about 1.94. This is strong evidence to inspect
@@ -8311,6 +8418,8 @@ mechanisms and repeated source-level operations; it does not prove that one chan
 will close the whole gap or that dispatch is 81% of current Windows time.
 
 ### Reproduction and validation
+
+Historical commands for the recorded interpreter and `shared_generic` fixtures:
 
 ```text
 uv run python scripts/benchmark_lua.py --interpreter-only --runs 2
@@ -8545,7 +8654,7 @@ These are allocation observations, not fresh RS timing claims. They preserve the
 RS savings; no OM heap-layout implementation has been introduced. Exhaustive CI is
 not run locally and is not claimed passed.
 
-The final selected commands are:
+The final selected commands on that historical checkout were:
 
 ```text
 cargo test --locked -p kagari-vm --lib -- tests::execution::frames::deterministic_frames_
@@ -8554,10 +8663,11 @@ cargo test --locked -p kagari --test async_execution -- sdk_owned_native_wait_co
 cargo run --locked --release -p kagari-lua-benchmark --example runtime_storage --features diagnostics
 ```
 
-The [benchmark guide](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
+The [benchmark guide](../benchmarks/README.md)
 owns the simplified procedure. To reproduce this historical comparison, build the
-same current harness on the baseline runtime before saving each suite's executable
-and companion report, then compare the candidate on the same machine. Do not use
+same historical harness (including window controls) on the baseline runtime.
+Save each suite's executable and companion report, then compare the candidate
+on the same machine. Do not use
 an old report format or freeze the candidate as its own baseline. For example:
 
 ```text
@@ -8597,7 +8707,7 @@ build parallelism. The benchmark enables SDK source/native features. Ordinary
 latency runs do not enable diagnostics. Allocation runs separately enable the
 counting allocator through diagnostics; their times are not performance evidence.
 
-Reproduce with:
+Historical commands for the frozen storage harness:
 
 ```text
 cargo run -p kagari-lua-benchmark --example runtime_storage --release
@@ -9268,7 +9378,7 @@ impl Forward for i32 {}
 fn main() -> i32 { val receiver: Forward = 0; receiver.forward(1, 2) }
 ```
 
-The tracked [benchmark driver and instructions](../benchmarks/lua-comparison/README.md)
+The tracked [benchmark driver and instructions](../benchmarks/README.md)
 provide current throughput, paired-baseline and diagnostic commands. For a
 historical comparison, build both recorded revisions with the same toolchain,
 features and fixture inputs; supply the resulting baseline binary explicitly.
@@ -9279,14 +9389,15 @@ this document; the tables retain the measured results and their limits.
 Reproduction commands for current measurements:
 
 ```text
-uv run python scripts/benchmark_lua.py --interpreter-only
-uv run python scripts/benchmark_lua.py --source-forms
-uv run python scripts/profile_lua_macos.py arrays maps fibonacci
-uv run python scripts/profile_lua_macos.py --source-forms shared_generic string_constants
+uv run python scripts/bench.py run matched --interpreter-only
+uv run python scripts/bench.py run matched --group forms --interpreter-only
+uv run python scripts/bench.py profile matched arrays maps fibonacci
+uv run python scripts/bench.py profile matched --group forms string_constants
 cargo test --release -p kagari-runtime --lib --features execution-diagnostics diagnostics::memory -- --ignored --nocapture --test-threads=1
 ```
 
-The sampling commands require macOS; use a suitable platform profiler elsewhere.
+The CLI selects the macOS or Windows sampler. The historical `shared_generic`
+profile has no current workload and is omitted here.
 Keep allocation counters and profiling separate from ordinary throughput runs.
 These are targeted measurement commands, not a full-suite validation requirement.
 
@@ -9527,9 +9638,9 @@ source/artifact/runtime/link preparation were excluded from execution timings.
 Freeze all three ordinary suites before changing production. On the candidate run:
 
 ```text
-uv run python scripts/benchmark_lua.py --interpreter-only --baseline-executable target/lua-comparison/general-before
-uv run python scripts/benchmark_lua.py --interpreter-only --source-forms --baseline-executable target/lua-comparison/general-before
-uv run python scripts/benchmark_lua.py --interpreter-only --execution-controls --baseline-executable target/lua-comparison/general-before
+uv run python scripts/bench.py run matched --baseline general-original
+uv run python scripts/bench.py run matched --group forms --baseline general-forms
+uv run python scripts/bench.py run runtime --group controls --baseline general-controls
 ```
 
 Each suite used seven alternating baseline/candidate pairs, three warmups per
@@ -9790,7 +9901,7 @@ Reproduction uses the existing sampler and MSVC 14.51.36260.0 dumpbin `/symbols`
 and `/disasm` on the ordinary release `kagari_runtime` and `kagari_types` rlibs:
 
 ```text
-uv run python scripts/profile_lua_comparison.py direct --source-forms --executable target/release/kagari-lua-benchmark.exe --pdb target/release/kagari_lua_benchmark.pdb
+uv run python scripts/bench.py profile matched --group forms direct --executable target/release/kagari-bench.exe --pdb target/release/kagari_bench.pdb
 dumpbin /symbols target/release/deps/libkagari_runtime-<current-hash>.rlib
 dumpbin /disasm target/release/deps/libkagari_runtime-<current-hash>.rlib
 dumpbin /disasm target/release/deps/libkagari_types-<current-hash>.rlib
@@ -9951,9 +10062,9 @@ comparison. Forms setup process medians, baseline -> candidate: source-to-artifa
 1,990.257 -> 1,974.511 ms; artifact preparation 475.129 -> 454.137 ms; program linking
 43.698 -> 43.231 ms. These setup observations are separate from execution claims.
 
-Reproduction uses `uv run python scripts/benchmark_lua.py --interpreter-only
---baseline-executable target/lua-comparison/scalar-before`, with `--source-forms`
-for forms and `--execution-controls` for lifecycle controls. Numeric diagnostics
+The current command is `uv run python scripts/bench.py run matched --baseline scalar-before`.
+Use `run matched --group forms` for forms and `run runtime --group controls`
+for lifecycle controls, each with its own `--baseline NAME`. Numeric diagnostics
 run each frozen/current executable with `--interpreter-only --numeric-matrix`,
 alternating order for seven pairs and reducing the eleven execution samples to
 a process median. Their Lua workloads are not matched parity evidence. Ratios
@@ -10113,8 +10224,8 @@ Baseline executable SHA-256:
 Candidate executable SHA-256:
 `d7c2457b345ba1ead750d3d51b72da2618032efaca5a982a552facefdb180697`.
 Both paired suites use that same candidate image with a clean tracked working tree.
-The existing [driver](../scripts/benchmark_lua.py) and
-[gate checker](../scripts/check_benchmark.py) validate unchanged inputs, samples,
+The existing [driver](../benchmarks/tools/matched.py) and
+[gate checker](../benchmarks/tools/gates.py) validate unchanged inputs, samples,
 hashes and every checksum. Reproduction commands and the frozen-image procedure are
 in the [active plan](bytecode-optimization-plan.md#measurement-contract-and-acceptance).
 
@@ -10208,7 +10319,7 @@ function remains 25,615 bytes; this compiler change does not shrink each handler
 
 A separate ten-second profile began at 14:21:44 UTC using the exact candidate image
 and PDB SHA-256 `de19f3024a7083ebc21029b4c9c5e48bf5c5ef97a89aaff601c5a55e43aa54ef`.
-The [sampler](../scripts/profile_lua_comparison.py) waits for warmup completion,
+The [sampler](../benchmarks/tools/windows.py) waits for warmup completion,
 briefly suspends the main thread at jittered 1.5..2.5 ms intervals and records RIP;
 it does not collect inclusive stacks. There are 4,219 samples and zero capture
 errors. Counting occurs after the sampling window. The window records zero GC
@@ -10224,7 +10335,7 @@ inspection with `llvm-nm` / `llvm-objdump` on the matching release runtime archi
 the sampler command is:
 
 ```text
-uv run python scripts/profile_lua_comparison.py arithmetic --executable target/release/kagari-lua-benchmark.exe --pdb target/release/kagari_lua_benchmark.pdb
+uv run python scripts/bench.py profile matched arithmetic --executable target/release/kagari-bench.exe --pdb target/release/kagari_bench.pdb
 ```
 
 Offsets below are relative to the matched unbounded function, half-open. The
@@ -10286,10 +10397,10 @@ workloads/batches/checksums. Fresh process/state and warmed execution are separa
 from source compilation, artifact preparation and linking. No build, test, observer
 counting or sampling overlaps the timing windows. All samples/outliers are retained.
 
-Freeze original/forms with the existing driver using
-`--freeze-baseline target/lua-comparison/dispatch-before`; compare with
-`--baseline-executable target/lua-comparison/dispatch-before`, adding `--source-forms`
-for forms. Check the original results with `--target arithmetic=0.95`, forms with
+Use `uv run python scripts/bench.py freeze --name dispatch-before` and compare with
+`uv run python scripts/bench.py run matched --baseline dispatch-before`. Repeat both
+with `--group forms` and a distinct baseline name. Check the original results
+with `uv run python scripts/bench.py gates <results.json> --target arithmetic=0.95`, forms with
 the default 1.05 limit. The [plan](bytecode-optimization-plan.md#scalar-dispatch-follow-up-bo17-bo19)
 records the rejected images, diagnosis, exact timestamps and local validation.
 Baseline image SHA-256 is
@@ -10476,7 +10587,7 @@ placement are not controlled.
 
 For each workload experiment/control, freeze seven alternating process pairs in
 advance, three warmups and eleven checked samples per route. Reverse engine and
-workload order every two pairs, following the [existing benchmark protocol](../benchmarks/lua-comparison/README.md#beforeafter-workflow).
+workload order every two pairs, following the [existing benchmark protocol](../benchmarks/README.md).
 Normalize batch durations, take each process's sample median, then report the
 median of seven candidate/baseline ratios. Time columns are medians of process
 medians, so their quotient need not equal the paired-ratio estimator. Ranges retain
@@ -10599,9 +10710,9 @@ Remaining parameter, depth, window, type, GC and other admission work stays in
 place. The snapshot deliberately cannot follow reload/close: it is a diagnostic
 for fixed-publication fixtures, never a valid production replacement.
 
-Build/freeze each suite with `uv run python scripts/benchmark_lua.py
---freeze-baseline BASELINE` and `--source-forms` for forms. After the temporary
-change, run each suite using `--baseline-executable BASELINE --runs 7`; both routes
+Freeze each suite with `uv run python scripts/bench.py freeze --name NAME`, using
+`--group forms` and a separate name for forms. After the temporary change, run
+`uv run python scripts/bench.py run matched --baseline NAME --runs 7` with the same group; both routes
 are interpreter-only. The original and source-form scripts/fixtures are unchanged.
 
 | Workload | Locked us | Frozen-read us | Paired ratio | Pair ratio range |
@@ -11030,7 +11141,7 @@ exact results are not a universal function-call cost.
 
 ### Reproduction and restoration
 
-The temporary probe was an example in the existing kagari-lua-benchmark package.
+The temporary probe was an example in the historical `kagari-lua-benchmark` package.
 Build ordinary with `cargo build --release --locked -p kagari-lua-benchmark
 --example empty_call_probe`; diagnostics add `--features diagnostics`. The example
 registers the callbacks above and loads the complete fixture. For ordinary runs,
@@ -11299,7 +11410,7 @@ MIR and old-collected rows require the original runner.
 Build ordinary and allocation storage executables separately and save each before
 the other build. Run the seven-case order above without overlaps, then repeat the
 ordinary timing series. Use `--features diagnostics` only for allocation evidence.
-Run the ordinary `--reload` probe in seven serial processes. For calls/forms, use
+Run the ordinary `--reload` probe in seven serial processes. Historical calls/forms commands:
 `scripts/benchmark_lua.py --workload calls --runs 7 --baseline-executable BASELINE`
 and `--source-forms --runs 7 --baseline-executable BASELINE`, with the strict exact
 API-adaptation audit described above for these historical images. A new baseline
@@ -11365,8 +11476,8 @@ from the main checkout was stopped during setup and contributes no comparison da
 
 ### Protocol and results
 
-Use the existing [comparison driver](../scripts/benchmark_lua.py) and
-[strict evidence validator](../scripts/benchmark_results.py) unchanged. Freeze one
+Use the existing [comparison driver](../benchmarks/tools/matched.py) and
+[strict evidence validator](../benchmarks/tools/results.py) unchanged. Freeze one
 checked baseline process for each suite, then run seven baseline/candidate pairs
 per suite, alternating which image runs first. Workload/engine reversal changes
 every two pairs. Each process creates fresh engine/Runtime state, prepares its
@@ -11434,7 +11545,7 @@ route improves by 19%, an isolated empty-call latency or general Lua parity.
 
 ### Reproduction and evidence limits
 
-From one detached worktree, using an absolute freeze destination outside it:
+Historical commands from one detached worktree, using an absolute freeze destination outside it:
 
 ```text
 git checkout --detach 6cab2a83
@@ -11521,12 +11632,12 @@ exceeds 1.05 while its seven-pair median passes; preserve the complete series.
 No new memory/GC pause, floating-point timing matrix, actual-native, hot-reload
 performance or full CI result is established.
 
-Reproduction from the unmodified base, followed by applying this source migration:
+Current procedure: freeze the unmodified base, then apply the migration and compare:
 
 ```text
-uv run python scripts/benchmark_lua.py --interpreter-only --freeze-baseline target/scalar-generation/before.exe
-uv run python scripts/benchmark_lua.py --interpreter-only --runs 7 --baseline-executable target/scalar-generation/before.exe
-uv run python scripts/check_benchmark.py target/lua-comparison/PAIRED_RUN/results.json
+uv run python scripts/bench.py freeze --name scalar-generation-before
+uv run python scripts/bench.py run matched --runs 7 --baseline scalar-generation-before
+uv run python scripts/bench.py gates target/bench/runs/PAIRED_RUN/results.json
 ```
 
 The workload SHA-256 is
@@ -11975,11 +12086,12 @@ Rust/Cargo 1.100.0, Cranelift 0.137.1, `lld-link` 16.0.4 and vendored PUC Lua
 before/after comparison with J05. The workspace Release profile (`opt-level=3`),
 default Cargo parallelism and a reusable workspace build cache were used. The
 runner enabled Kagari `source,jit,stdlib,aot-build` and `mlua` `lua54,vendored`.
-The separate runner build took 24.125 s and is excluded below.
+The separate runner build took 24.125 s and is excluded below. Current commands
+for the same 47-workload protocol on Windows x86_64 MSVC:
 
 ```text
-uv run --locked python scripts/benchmark_lua.py --all-native --check --runs 1
-uv run --locked python scripts/benchmark_lua.py --all-native --runs 7
+uv run python scripts/bench.py check matched --all-native
+uv run python scripts/bench.py run matched --all-native --runs 7
 ```
 
 The original, forms and micro suites each ran in seven independent processes
@@ -12078,5 +12190,5 @@ image. Interpreter images had no native text. These totals include compiled
 bodies not exercised by a particular entry; they are not DLL sizes, reserved
 executable memory or RSS. The harness emits raw frame counts, checksums,
 per-image preparation/text and environment metadata alongside the Markdown
-report under ignored `target/lua-comparison/`. Platform coverage beyond this
-Windows run is CI work.
+report under `target/bench/runs/` (historically `target/lua-comparison/`).
+Platform coverage beyond this Windows run is CI work.

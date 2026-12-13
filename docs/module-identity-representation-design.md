@@ -540,7 +540,7 @@ Migrate remaining workspace members:
 - `kagari-analyzer`, `kagari-cli`.
 - `kagari` (`src/`, `examples/`, `tests/`).
 - `library/core`, `library/std`.
-- `benchmarks/lua-comparison`.
+- `benchmarks/` (`kagari-bench`).
 - Update doc snippets in [native-registration.md](native-registration.md) and
   any rustdoc examples in `crates/` that construct `ModuleIdentity { ... }` or
   `PackageId(...)` directly so doc tests and documentation remain accurate.

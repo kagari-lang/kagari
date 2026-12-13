@@ -1,0 +1,86 @@
+// AWFY List (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/List.java and benchmarks/Lua/list.lua.
+use core::option::{Option, None, Some};
+
+struct Element {
+    val value: i32,
+    val next: Option<Element>
+}
+
+impl Element {
+    fn sum(self) -> i32 {
+        match self.next {
+            None => self.value,
+            Some(next) => self.value + next.sum()
+        }
+    }
+
+    fn length(self) -> i32 {
+        match self.next {
+            None => 1,
+            Some(next) => 1 + next.length()
+        }
+    }
+}
+
+struct ListBenchmark {
+    var tak_count: i32
+}
+
+impl ListBenchmark {
+    fn make_list(self, length: i32) -> Option<Element> {
+        if length == 0 {
+            None
+        } else {
+            Some(Element { value: length, next: self.make_list(length - 1) })
+        }
+    }
+
+    fn is_shorter_than(self, x: Option<Element>, y: Option<Element>) -> bool {
+        var x_tail = x;
+        var y_tail = y;
+        while val Some(y_node) = y_tail {
+            if val Some(x_node) = x_tail {
+                x_tail = x_node.next;
+            } else {
+                return true;
+            }
+            y_tail = y_node.next;
+        }
+        false
+    }
+
+    fn tak(self, x: Option<Element>, y: Option<Element>, z: Option<Element>) -> Option<Element> {
+        self.tak_count += 1;
+        if self.is_shorter_than(y, x) {
+            self.tak(self.tak(x?.next, y, z), self.tak(y?.next, z, x), self.tak(z?.next, x, y))
+        } else {
+            z
+        }
+    }
+
+    fn benchmark(self) -> i32 {
+        self.tak_count = 0;
+        val result = self.tak(self.make_list(15), self.make_list(10), self.make_list(6));
+        match result {
+            Some(head) => head.length() + head.sum(),
+            None => 0
+        }
+    }
+
+    fn verify_result(self, result: i32) -> bool {
+        result == 65 && self.tak_count == 2809
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    val list = ListBenchmark { tak_count: 0 };
+    var i = 0;
+    while i < n {
+        if !list.verify_result(list.benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

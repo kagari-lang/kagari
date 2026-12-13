@@ -787,8 +787,9 @@ All optimizations MUST preserve Kagari's observable semantics:
 5. **Gate 5 — Measured Compile-Time & Execution Regression Gates:** Paired
    before/after measurements on cold multi-module compile time (expecting major
    wins from removing 4–6× redundant verification and rebuild loops), `.kbc`
-   byte size, and `scripts/benchmark_lua.py` dynamic instruction counts & wall
-   time.
+   byte size, and wall time (`uv run python scripts/bench.py run matched
+   --interpreter-only`). Collect dynamic instruction counts separately with
+   `uv run python scripts/bench.py count micro`.
 
 ---
 

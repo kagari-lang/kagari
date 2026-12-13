@@ -1,0 +1,520 @@
+// Port of AWFY Java/src/DeltaBlue.java, Java/src/deltablue and Lua/deltablue.lua,
+// derived from Mario Wolczko's DeltaBlue. Lua port copyright 2016 Francois Perrad.
+// See benchmarks/upstream/awfy for original sources, authors and licenses.
+struct StrengthSymbol {
+    val hash: u32
+}
+
+impl SomCustomHash for StrengthSymbol {
+    fn custom_hash(self) -> u32 {
+        self.hash
+    }
+}
+
+impl PartialEq for StrengthSymbol {
+    fn eq(self, other: Self) -> bool {
+        self === other
+    }
+}
+
+struct Strength {
+    val symbol: StrengthSymbol,
+    val value: i32
+}
+
+impl Strength {
+    fn stronger(self, other: Self) -> bool {
+        self.value < other.value
+    }
+
+    fn weaker(self, other: Self) -> bool {
+        self.value > other.value
+    }
+}
+
+struct StrengthTable {
+    val entries: SomDictionary<StrengthSymbol, Strength>,
+    val required: StrengthSymbol,
+    val preferred: StrengthSymbol,
+    val strong_default: StrengthSymbol,
+    val default_strength: StrengthSymbol,
+    val weakest: Strength
+}
+
+fn define_strength(entries: SomDictionary<StrengthSymbol, Strength>, hash: u32, value: i32) -> Strength {
+    val symbol = StrengthSymbol { hash };
+    val strength = Strength { symbol, value };
+    entries.at_put(symbol, strength);
+    strength
+}
+// Intern the AWFY strengths once. Each constraint resolves its symbol on creation.
+fn strength_table() -> StrengthTable {
+    val entries: SomDictionary<StrengthSymbol, Strength> = SomDictionary::new();
+    define_strength(entries, 0u32, -10000);
+    val required = define_strength(entries, 1u32, -800).symbol;
+    define_strength(entries, 2u32, -600);
+    val preferred = define_strength(entries, 3u32, -400).symbol;
+    val strong_default = define_strength(entries, 4u32, -200).symbol;
+    val default_strength = define_strength(entries, 5u32, 0).symbol;
+    define_strength(entries, 6u32, 500);
+    val weakest = define_strength(entries, 7u32, 10000);
+    StrengthTable { entries, required, preferred, strong_default, default_strength, weakest }
+}
+
+static val STRENGTHS: StrengthTable = strength_table();
+
+struct Variable {
+    var value: i32,
+    val constraints: SomVector<Constraint>,
+    var determined_by: Option<Constraint>,
+    var mark: i32,
+    var walk_strength: Strength,
+    var stay: bool
+}
+
+impl Variable {
+    fn new(value: i32) -> Self {
+        Variable {
+            value,
+            constraints: SomVector::with_capacity(2),
+            determined_by: None,
+            mark: 0,
+            walk_strength: STRENGTHS.weakest,
+            stay: true
+        }
+    }
+
+    fn remove_constraint(self, c: Constraint) {
+        self.constraints.remove(c);
+        if self.determined_by == Some(c) {
+            self.determined_by = None;
+        }
+    }
+
+    fn consumers(self, action: fn(Constraint) ->()) {
+        val determining = self.determined_by;
+        self.constraints.for_each(
+            |c| {
+                if determining != Some(c) && c.is_satisfied() {
+                    action(c);
+                }
+            }
+        );
+    }
+
+    fn add_consumers_to(self, todo: SomVector<Constraint>) {
+        self.consumers(|c| todo.append(c));
+    }
+}
+// The first variable is common to all constraints. Binary relations also
+// carry the second endpoint, followed by the read-only scale and offset.
+enum Relation {
+    Stay,
+    Edit,
+    Equality(Variable),
+    Scale(Variable, Variable, Variable)
+}
+// A selected binary method keeps the second endpoint, as output for
+// forward propagation or input for backward propagation.
+enum Method {
+    Unsatisfied,
+    Unary,
+    Forward(Variable),
+    Backward(Variable)
+}
+
+struct Constraint {
+    val first: Variable,
+    val relation: Relation,
+    val strength: Strength,
+    var method: Method
+}
+
+impl PartialEq for Constraint {
+    fn eq(self, other: Self) -> bool {
+        self === other
+    }
+}
+
+impl Constraint {
+    fn variables(self, action: fn(Variable) ->()) {
+        action(self.first);
+        match self.relation {
+            Relation::Equality(second) => action(second),
+            Relation::Scale(second, scale, offset) => {
+                action(second);
+                action(scale);
+                action(offset);
+            },
+            _ => ()
+        }
+    }
+
+    fn remove_from_graph(self) {
+        self.variables(|v| v.remove_constraint(self));
+        self.method = Method::Unsatisfied;
+    }
+
+    fn is_input(self) -> bool {
+        match self.relation {
+            Relation::Edit => true,
+            _ => false
+        }
+    }
+
+    fn is_satisfied(self) -> bool {
+        match self.method {
+            Method::Unsatisfied => false,
+            _ => true
+        }
+    }
+
+    fn choose_method(self, mark: i32) -> Method {
+        val first = self.first;
+        val second = match self.relation {
+            Relation::Equality(v) | Relation::Scale(v, _, _) => v,
+            _ => {
+                if first.mark != mark && self.strength.stronger(first.walk_strength) {
+                    return Method::Unary;
+                }
+                return Method::Unsatisfied;
+            }
+        };
+        // A marked endpoint must be an input. Otherwise write the weaker
+        // endpoint, breaking ties in favor of forward propagation.
+        if first.mark == mark {
+            if second.mark != mark && self.strength.stronger(second.walk_strength) {
+                return Method::Forward(second);
+            }
+        } else if second.mark == mark || first.walk_strength.weaker(second.walk_strength) {
+            if self.strength.stronger(first.walk_strength) {
+                return Method::Backward(second);
+            }
+        } else if self.strength.stronger(second.walk_strength) {
+            return Method::Forward(second);
+        }
+        Method::Unsatisfied
+    }
+
+    fn output(self) -> Variable {
+        match self.method {
+            Method::Forward(second) => second,
+            _ => self.first
+        }
+    }
+
+    fn input(self) -> Option<Variable> {
+        match self.method {
+            Method::Forward(_) => Some(self.first),
+            Method::Backward(second) => Some(second),
+            _ => None
+        }
+    }
+
+    fn mark_inputs(self, mark: i32) {
+        if val Some(v) = self.input() {
+            v.mark = mark;
+        }
+        if val Relation::Scale(_, scale, offset) = self.relation {
+            scale.mark = mark;
+            offset.mark = mark;
+        }
+    }
+
+    // As in AWFY, Scale overrides inputsDo for marking, but inherits the
+    // binary inputsHasOne test for plan eligibility.
+    fn inputs_known(self, mark: i32) -> bool {
+        match self.input() {
+            Some(v) => v.mark == mark || v.stay || v.determined_by == None,
+            None => true
+        }
+    }
+
+    fn recalculate(self) {
+        val out = self.output();
+        if val Some(input) = self.input() {
+            out.walk_strength = if input.walk_strength.weaker(self.strength) {
+                input.walk_strength
+            } else {
+                self.strength
+            };
+            out.stay = match self.relation {
+                Relation::Scale(_, scale, offset) => input.stay && scale.stay && offset.stay,
+                _ => input.stay
+            };
+        } else {
+            out.walk_strength = self.strength;
+            out.stay = !self.is_input();
+        }
+        if out.stay {
+            self.execute();
+        }
+    }
+
+    fn execute(self) {
+        match self.relation {
+            Relation::Equality(second) => {
+                if val Method::Forward(_) = self.method {
+                    second.value = self.first.value;
+                } else {
+                    self.first.value = second.value;
+                }
+            },
+            Relation::Scale(second, scale, offset) => {
+                if val Method::Forward(_) = self.method {
+                    second.value = self.first.value * scale.value + offset.value;
+                } else {
+                    self.first.value = (second.value - offset.value) / scale.value;
+                }
+            },
+            _ => ()
+        }
+    }
+}
+
+struct Plan {
+    val steps: SomVector<Constraint>
+}
+
+impl Plan {
+    fn execute(self) {
+        self.steps.for_each(|c| c.execute());
+    }
+}
+
+struct Planner {
+    var current_mark: i32
+}
+
+impl Planner {
+    fn new() -> Self {
+        Planner { current_mark: 1 }
+    }
+
+    fn new_mark(self) -> i32 {
+        self.current_mark += 1;
+        self.current_mark
+    }
+
+    fn add(self, first: Variable, relation: Relation, symbol: StrengthSymbol) -> Option<Constraint> {
+        val strength = STRENGTHS.entries.at(symbol)?;
+        val c = Constraint { first, relation, strength, method: Method::Unsatisfied };
+        c.variables(|v| v.constraints.append(c));
+        self.incremental_add(c)?;
+        Some(c)
+    }
+
+    // Resatisfy each displaced constraint under the same mark. An optional
+    // constraint can remain in the graph without a selected method.
+    fn incremental_add(self, constraint: Constraint) -> Option<()> {
+        val mark = self.new_mark();
+        var pending = Some(constraint);
+        while val Some(c) = pending {
+            c.method = c.choose_method(mark);
+            if !c.is_satisfied() {
+                if c.strength.symbol === STRENGTHS.required {
+                    return None;
+                }
+                break;
+            }
+            c.mark_inputs(mark);
+            val out = c.output();
+            pending = out.determined_by;
+            if val Some(overridden) = pending {
+                overridden.method = Method::Unsatisfied;
+            }
+            out.determined_by = Some(c);
+            self.add_propagate(c, mark)?;
+            out.mark = mark;
+        }
+        Some(())
+    }
+
+    fn add_propagate(self, constraint: Constraint, mark: i32) -> Option<()> {
+        val todo: SomVector<Constraint> = SomVector::with_capacity(1);
+        todo.append(constraint);
+        while !todo.is_empty() {
+            val c = todo.remove_first();
+            val out = c.output();
+            if out.mark == mark {
+                self.incremental_remove(constraint)?;
+                return None;
+            }
+            c.recalculate();
+            out.add_consumers_to(todo);
+        }
+        Some(())
+    }
+
+    fn destroy(self, c: Constraint) -> Option<()> {
+        if c.is_satisfied() {
+            self.incremental_remove(c)?;
+        }
+        c.remove_from_graph();
+        Some(())
+    }
+
+    fn incremental_remove(self, c: Constraint) -> Option<()> {
+        val out = c.output();
+        c.method = Method::Unsatisfied;
+        c.remove_from_graph();
+        val unsatisfied = self.remove_propagate_from(out);
+        for i in 0..unsatisfied.size() {
+            self.incremental_add(unsatisfied.at(i))?;
+        }
+        Some(())
+    }
+
+    fn remove_propagate_from(self, out: Variable) -> SomVector<Constraint> {
+        val unsatisfied: SomVector<Constraint> = SomVector::new();
+        out.determined_by = None;
+        out.walk_strength = STRENGTHS.weakest;
+        out.stay = true;
+        val todo: SomVector<Variable> = SomVector::with_capacity(1);
+        todo.append(out);
+        while !todo.is_empty() {
+            val v = todo.remove_first();
+            v.constraints.for_each(
+                |c| {
+                    if !c.is_satisfied() {
+                        unsatisfied.append(c);
+                    }
+                }
+            );
+            v.consumers(
+                |c| {
+                    c.recalculate();
+                    todo.append(c.output());
+                }
+            );
+        }
+        sort_by_strength(unsatisfied);
+        unsatisfied
+    }
+
+    fn extract_plan(self, constraints: SomVector<Constraint>) -> Plan {
+        val sources: SomVector<Constraint> = SomVector::new();
+        constraints.for_each(
+            |c| {
+                if c.is_input() && c.is_satisfied() {
+                    sources.append(c);
+                }
+            }
+        );
+        self.make_plan(sources)
+    }
+
+    fn make_plan(self, todo: SomVector<Constraint>) -> Plan {
+        val mark = self.new_mark();
+        val plan = Plan { steps: SomVector::with_capacity(15) };
+        while !todo.is_empty() {
+            val c = todo.remove_first();
+            val out = c.output();
+            if out.mark != mark && c.inputs_known(mark) {
+                plan.steps.append(c);
+                out.mark = mark;
+                out.add_consumers_to(todo);
+            }
+        }
+        plan
+    }
+
+    fn edit_plan(self, edit: Constraint) -> Plan {
+        val edits: SomVector<Constraint> = SomVector::with_capacity(1);
+        edits.append(edit);
+        self.extract_plan(edits)
+    }
+
+    fn change(self, v: Variable, value: i32) -> Option<()> {
+        val edit = self.add(v, Relation::Edit, STRENGTHS.preferred)?;
+        val plan = self.edit_plan(edit);
+        for _ in 0..10 {
+            v.value = value;
+            plan.execute();
+        }
+        self.destroy(edit)
+    }
+}
+// Retraction retries unsatisfied constraints strongest first. The benchmark
+// only displaces a single stay at a time, so these lists are normally tiny.
+fn sort_by_strength(items: SomVector<Constraint>) {
+    for i in 1..items.size() {
+        val c = items.at(i);
+        var j = i;
+        while j > 0 && c.strength.stronger(items.at(j - 1).strength) {
+            items.at_put(j, items.at(j - 1));
+            j -= 1;
+        }
+        items.at_put(j, c);
+    }
+}
+
+fn chain_test(n: i32) -> Option<()> {
+    val planner = Planner::new();
+    val vars: SomVector<Variable> = SomVector::new();
+    for _ in 0..=n {
+        vars.append(Variable::new(0));
+    }
+    for i in 0..n {
+        planner.add(vars.at(i), Relation::Equality(vars.at(i + 1)), STRENGTHS.required)?;
+    }
+    planner.add(vars.at(n), Relation::Stay, STRENGTHS.strong_default)?;
+    val edit = planner.add(vars.at(0), Relation::Edit, STRENGTHS.preferred)?;
+    val plan = planner.edit_plan(edit);
+    for i in 0..100 {
+        vars.at(0).value = i;
+        plan.execute();
+        if vars.at(n).value != i {
+            return None;
+        }
+    }
+    planner.destroy(edit)
+}
+
+fn projection_test(n: i32) -> Option<()> {
+    val planner = Planner::new();
+    val dests: SomVector<Variable> = SomVector::new();
+    val scale = Variable::new(10);
+    val offset = Variable::new(1000);
+    var last_src: Option<Variable> = None;
+    for i in 1..=n {
+        val src = Variable::new(i);
+        val dst = Variable::new(i);
+        dests.append(dst);
+        planner.add(src, Relation::Stay, STRENGTHS.default_strength)?;
+        planner.add(src, Relation::Scale(dst, scale, offset), STRENGTHS.required)?;
+        last_src = Some(src);
+    }
+    val src = last_src?;
+    val dst = dests.at(n - 1);
+    planner.change(src, 17)?;
+    if dst.value != 1170 {
+        return None;
+    }
+    planner.change(dst, 1050)?;
+    if src.value != 5 {
+        return None;
+    }
+    // The last pair was edited above; AWFY checks the other n - 1 pairs.
+    planner.change(scale, 5)?;
+    for i in 0..(n - 1) {
+        if dests.at(i).value != (i + 1) * 5 + 1000 {
+            return None;
+        }
+    }
+    planner.change(offset, 2000)?;
+    for i in 0..(n - 1) {
+        if dests.at(i).value != (i + 1) * 5 + 2000 {
+            return None;
+        }
+    }
+    Some(())
+}
+
+pub fn run(n: i32) -> i32 {
+    if n > 0 && chain_test(n) != None && projection_test(n) != None {
+        1
+    } else {
+        0
+    }
+}

@@ -602,6 +602,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-bench"
+version = "0.1.0"
+dependencies = [
+ "kagari",
+ "kagari-base",
+ "kagari-bytecode",
+ "kagari-exec",
+ "kagari-runtime",
+ "kagari-source",
+ "kagari-stdlib",
+ "kagari-types",
+ "mlua",
+]
+
+[[package]]
 name = "kagari-bytecode"
 version = "0.1.0"
 dependencies = [
@@ -762,21 +777,6 @@ dependencies = [
  "kagari-syntax",
  "rstest",
  "serde",
-]
-
-[[package]]
-name = "kagari-lua-benchmark"
-version = "0.1.0"
-dependencies = [
- "kagari",
- "kagari-base",
- "kagari-bytecode",
- "kagari-exec",
- "kagari-runtime",
- "kagari-source",
- "kagari-stdlib",
- "kagari-types",
- "mlua",
 ]
 
 [[package]]

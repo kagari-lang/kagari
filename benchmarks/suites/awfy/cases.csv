@@ -1,0 +1,15 @@
+name,java,group,size,check,quick,helpers
+sieve,Sieve,micro,3000,1,1,
+mandelbrot,Mandelbrot,micro,500,1,1,
+nbody,NBody,micro,250000,1,0,
+queens,Queens,micro,1000,1,0,
+permute,Permute,micro,1000,1,1,
+list,List,micro,1500,1,0,
+towers,Towers,micro,600,1,0,
+bounce,Bounce,micro,1500,1,1,random
+storage,Storage,micro,1000,1,1,random
+json,Json,macro,100,1,0,vector
+richards,Richards,macro,100,1,1,
+deltablue,DeltaBlue,macro,12000,1,0,vector dictionary
+cd,CD,macro,250,10,0,vector
+havlak,Havlak,macro,1500,1,0,vector dictionary set

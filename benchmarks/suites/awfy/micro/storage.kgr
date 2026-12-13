@@ -1,0 +1,63 @@
+// AWFY Storage (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/Storage.java and benchmarks/Lua/storage.lua.
+enum Tree {
+    Empty,
+    Array([Tree])
+}
+
+struct Storage {
+    var count: i32
+}
+
+impl Storage {
+    fn build_tree_depth(self, depth: i32, random: Random) -> Tree {
+        self.count += 1;
+        if depth == 1 {
+            // Repeat syntax rejects Tree even when the value is the empty variant.
+            val e = Tree::Empty;
+            val slots = match random.next() % 10 + 1 {
+                1 => [e],
+                2 => [e, e],
+                3 => [e, e, e],
+                4 => [e, e, e, e],
+                5 => [e, e, e, e, e],
+                6 => [e, e, e, e, e, e],
+                7 => [e, e, e, e, e, e, e],
+                8 => [e, e, e, e, e, e, e, e],
+                9 => [e, e, e, e, e, e, e, e, e],
+                _ => [e, e, e, e, e, e, e, e, e, e]
+            };
+            return Tree::Array(slots);
+        }
+        val children = [Tree::Empty, Tree::Empty, Tree::Empty, Tree::Empty];
+        var i = 0;
+        while i < 4 {
+            children[i] = self.build_tree_depth(depth - 1, random);
+            i += 1;
+        }
+        Tree::Array(children)
+    }
+
+    fn benchmark(self) -> i32 {
+        val random = Random::new();
+        self.count = 0;
+        self.build_tree_depth(7, random);
+        self.count
+    }
+
+    fn verify_result(self, result: i32) -> bool {
+        result == 5461
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    val storage = Storage { count: 0 };
+    var i = 0;
+    while i < n {
+        if !storage.verify_result(storage.benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

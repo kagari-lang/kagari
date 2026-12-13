@@ -68,7 +68,7 @@ Two machines. Absolute numbers are not comparable across them.
 
 The repository-machine column is the Phase 1 snapshot at `1465b8773`
 ([ledger](compact-performance-review.md#final-combined-snapshot)). The dev-box
-columns are `be1b772cb`: medians of eleven samples from
+columns are `be1b772cb`: medians of eleven samples from the historical command
 `kagari-lua-benchmark --interpreter-only --workload=<name>`, checksums matching;
 `fibonacci(20)` performs 21,891 calls. `arithmetic` reaches parity on the dev box
 only. Its three instructions are already minimal, so what remains there is

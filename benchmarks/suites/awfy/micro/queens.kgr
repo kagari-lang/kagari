@@ -1,0 +1,73 @@
+// AWFY Queens (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/Queens.java and benchmarks/Lua/queens.lua.
+struct Queens {
+    var free_rows: [bool],
+    var free_maxs: [bool],
+    var free_mins: [bool],
+    var queen_rows: [i32]
+}
+
+impl Queens {
+    fn get_row_column(self, r: i32, c: i32) -> bool {
+        self.free_rows[r] && self.free_maxs[c + r] && self.free_mins[c - r + 7]
+    }
+
+    fn set_row_column(self, r: i32, c: i32, free: bool) {
+        self.free_rows[r] = free;
+        self.free_maxs[c + r] = free;
+        self.free_mins[c - r + 7] = free;
+    }
+
+    fn place_queen(self, c: i32) -> bool {
+        var r = 0;
+        while r < 8 {
+            if self.get_row_column(r, c) {
+                self.queen_rows[r] = c;
+                self.set_row_column(r, c, false);
+                if c == 7 {
+                    return true;
+                }
+                if self.place_queen(c + 1) {
+                    return true;
+                }
+                self.set_row_column(r, c, true);
+            }
+            r += 1;
+        }
+        false
+    }
+
+    fn queens(self) -> bool {
+        self.free_rows = [true; 8];
+        self.free_maxs = [true; 16];
+        self.free_mins = [true; 16];
+        self.queen_rows = [-1; 8];
+        self.place_queen(0)
+    }
+
+    fn benchmark(self) -> bool {
+        var result = true;
+        var i = 0;
+        while i < 10 {
+            result = result && self.queens();
+            i += 1;
+        }
+        result
+    }
+
+    fn verify_result(self, result: bool) -> bool {
+        result
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    val queens = Queens { free_rows: [], free_maxs: [], free_mins: [], queen_rows: [] };
+    var i = 0;
+    while i < n {
+        if !queens.verify_result(queens.benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

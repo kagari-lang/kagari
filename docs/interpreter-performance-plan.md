@@ -62,6 +62,45 @@ and simplify suspension from bytecode admission through parked-chain restore.
 On 2026-12-12 the user authorized [IP19](#ip19-outgoing-window-consumption)
 to separate logical argument consumption from GC root retirement.
 
+## Benchmark organization and AWFY (2026-12-13)
+
+The user separated general language performance from standard library quality.
+The [unified CLI](../benchmarks/README.md) supersedes historical runner commands,
+package names and freeze paths below. Use those historical commands only with
+their recorded revisions. Re-freeze matched baselines after the harness move;
+do not weaken input checks to accept an older report.
+
+- **BM00–BM03:** one `kagari-bench` package and `scripts/bench.py` entry point.
+  Inventory: seven original, eleven source forms, 29 micro controls plus numeric,
+  cost, execution-control, storage, initialization, SDK, stdlib and frontend
+  probes. Matched cases share fixtures with JIT tests. Retired the transitional
+  shared-generic comparison, not the real collection or Host coverage.
+- **BM04–BM06:** separate artifact preparation, isolated workers, evidence and
+  reports; named matched freezes and paired gates, content-addressed AWFY
+  programs/classes and per-round checkpoints. AST/HIR/LSP retain their own
+  contracts. CI runs Python tooling, HIR evidence, AWFY VM/Lua oracles and the
+  existing Windows native matrix through the new routes.
+- **BM07, AW00–AW05:** [pinned AWFY and port contract](../benchmarks/suites/awfy/README.md)
+  with nine micro and five macro ports. All 14 reduced-input checks passed on
+  VM, Lua, JIT and both JVM modes. AOT sampled Mandelbrot and DeltaBlue only.
+  Havlak initially exhausted the Windows native thread stack; a benchmark-only
+  64 MiB stack passed without removing DFS or bypassing native admission.
+- **AW06–AW07:** [first official-size round and attribution](performance-baseline.md#awfy-windows-2026-12-13).
+  VM speed 0.5795× Lua; JIT 13/14 unmixed, not scored. One complete round is
+  exploratory: the second hit a 20-minute command timeout. No cross-process
+  stability claim. Treat 1× Lua for the interpreter and 10× for full JIT as
+  engineering targets, not measured parity, CI gates or promises. First isolate
+  reference/enum traversal in List and separate native call and effect costs.
+  No changes to execution policy or collection implementation in this work.
+
+Local validation included the 47 matched checks, scoped Rust harness and JIT
+fixture tests, Python evidence tests, one seven-pair precompiled micro self-pair,
+HIR correctness, collection hit, runtime reload, Windows List sampling, fixture
+formatting, structure, formatting and workspace Clippy. The one-pair smoke report
+was correctly rejected by the gate; the seven-pair run passed. Other platforms,
+workspace tests and broader native matrices remain CI scope. The longer second
+round is outstanding, not silently replaced with a smaller workload.
+
 ## Objective and non-goals
 
 Reduce the actual work required by pure interpretation, rather than accumulating
@@ -730,12 +769,12 @@ retained memory, or unmeasured workloads.
 
 The ordinary Release PDB omitted `drive_until_boundary`: the closest public
 symbol was `drive_from` in a different unwind range. Keep rejecting that match.
-The [Windows sampler](../scripts/profile_lua_comparison.py) now defaults to a
+The [Windows sampler](../benchmarks/tools/windows.py) now defaults to a
 separate optimized `profiling` image with full debug information. DbgHelp alone
 missed inline sites even on the live process (e.g. `reduced_remainder` inside
 `drive_until_boundary`). Optional LLVM symbolization fills missing contexts for
 verified main-image samples with a corroborating outer frame. The [sampling
-guide](../benchmarks/lua-comparison/README.md#interpreter-diagnosis-bp02-2026-10-03)
+guide](../benchmarks/README.md#interpreter-diagnosis-bp02-2026-10-03)
 defines counting and coverage. No Runtime or ordinary timing changes.
 
 Reproduce with `uv run python scripts/profile_lua_comparison.py arithmetic fibonacci maps`.
@@ -935,7 +974,7 @@ ratios in order were 1.209, 1.392, 1.774, 1.071, 0.842, 1.013 and 0.975.
 Pair three was also above 1.6 for calls, entry, Fibonacci and maps.
 This is evidence of large shared fluctuations. It does not establish a cause.
 
-The [arrays workload](../benchmarks/lua-comparison/workloads/arrays.kgr)
+The [arrays workload](../benchmarks/suites/matched/arrays.kgr)
 uses Std `Vec<i32>`. It never indexes a Core `[!]`. With `__N__ = 2000`,
 `kg build` and `kg inspect --function` on both CLIs showed identical `run`
 disassembly, including slots, all 39 instructions, 54 words and five Native
@@ -1263,12 +1302,12 @@ ns were 2.31 (i32), 2.32 (i64), 9.59 (u32), 9.41 (u64) against 2.32–2.36
 in Lua. These include dispatch. The difference survives identical Kagari
 instruction counts.
 
-For the [numeric loop](../benchmarks/lua-comparison/src/numeric.rs) use
+For the [numeric loop](../benchmarks/src/numeric.rs) use
 the integer recurrence from 1 with no bits, XOR 5 only, left then right
 shift by one only, or both. Sum the converted states. All inputs remain
 in range. The i32 XOR increment was 9.65 vs 2.23 ns and half the shift
 pair increment 13.59 vs 2.12 ns, including operand loads. Index calculation
-uses the [array control](../benchmarks/lua-comparison/workloads/cost_breakdown.kgr)
+uses the [array control](../benchmarks/suites/matched/cost_breakdown.kgr)
 with 20,000 iterations, checksum 200,160,000. It never accesses an array.
 
 **Separate sampling.** Profile stock arithmetic, byte_state and the
@@ -1704,7 +1743,7 @@ for the original, source forms, numeric matrix, cost breakdown and micro
 ops groups. Compare stock with the fully enabled 16-byte model in seven
 alternating pairs per suite, reversing workload order every other pair
 of rounds. Check all 11 execution checksums per engine against both images.
-The [numeric matrix](../benchmarks/lua-comparison/src/numeric.rs) uses a
+The [numeric matrix](../benchmarks/src/numeric.rs) uses a
 Lua numeric `for` and a Kagari `while`. Keep that comparison separate from
 matched `while` loops. Times below are µs per workload. Ratios use paired
 medians, including the candidate image's own Lua for the final column.
@@ -1721,8 +1760,8 @@ medians, including the candidate image's own Lua for the final column.
 
 All checksums agreed. **Reject the prototype.** 67 of 69 execution medians
 met the 1.05 guard. The last two rows slowed in all seven pairs. Relinking
-the [string](../benchmarks/lua-comparison/workloads/micro_ops/values.kgr)
-and [field](../benchmarks/lua-comparison/workloads/micro_ops/data.kgr)
+the [string](../benchmarks/suites/matched/micro_ops/values.kgr)
+and [field](../benchmarks/suites/matched/micro_ops/data.kgr)
 fixtures with traceable function names and 50,003 iterations showed zero
 specialized actions in either loop or the string wrapper. The field
 checksum's final multiply is outside the loop. This implicates changes
@@ -2175,7 +2214,7 @@ Fractions are inclusive main-thread stack samples. Nested fractions overlap.
 Inlining obscures attribution. Samples do not measure removable time.
 Compact events and Lua hooks are different logical units.
 
-**Arithmetic.** Two [cost cases](../benchmarks/lua-comparison/workloads/cost_breakdown.kgr)
+**Arithmetic.** Two [cost cases](../benchmarks/suites/matched/cost_breakdown.kgr)
 run the same recurrence with different loop predicates.
 
 | Loop | Compact events | Lua hooks | VM µs | Lua µs | VM/Lua |
@@ -3034,7 +3073,7 @@ execution cost. This is not the preceding M1 comparison.
 Both comparisons passed the micro timing gates. Worst other ratios were
 1.008 and 1.044 respectively. Lua also moved, so use paired VM times for
 attribution. Outside timing, run the frozen executables with `--interpreter-only
---micro-ops --micro-counts=DIR`. The [original inputs](../benchmarks/lua-comparison/workloads/micro_ops/data.kgr#L120-L176)
+--micro-ops --micro-counts=DIR`. The [original inputs](../benchmarks/suites/matched/micro_ops/data.kgr#L120-L176)
 returned 75,006 and −100,001. Option events fell from 2,125,135 to 1,250,088;
 Result from 2,425,147 to 1,375,093. Each went from 175,011 to 100,007 direct
 calls and 175,010 to 75,005 enum constructions. B kept all 25,001 original
@@ -3291,7 +3330,7 @@ those, including 32-bit fallback. Timing acceptance remains open as above.
 
 The previous 29-row, seven-pair run spent 113.96 of 165.38 process seconds
 compiling 406 entries, 20.48 verifying and 3.42 linking. This was not VM
-execution time. [Focused micro runs](../benchmarks/lua-comparison/README.md#fast-interpreter-micro-runs)
+execution time. [Focused micro runs](../benchmarks/README.md#fast-interpreter-micro-runs)
 now select exact names or groups, optionally skip Lua and compile KBC once
 per candidate invocation. The frozen executable owns its report and KBC
 hashes; use only a covered subset, the same routes and the same setup mode.
@@ -3340,7 +3379,7 @@ No full workspace or native matrix locally; those remain CI-owned.
 
 ## Verification and performance acceptance
 
-Follow the [benchmark procedure](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
+Follow the [benchmark procedure](../benchmarks/README.md#beforeafter-workflow)
 without changing algorithms, sizes, result checks or semantic policies. Freeze old/new
 ordinary images with the same harness, lockfile, features, profile and toolchain.
 Use the fixed seven alternating process pairs, three warmups and eleven samples;
@@ -3722,7 +3761,7 @@ than the baseline. `calls` is at Lua time on this box and `fibonacci` at 2.34
 times Lua.
 
 **Follow-up evidence on the committed runtime.** The [29-case matched micro-op
-baseline](../benchmarks/lua-comparison/README.md#post-ip13-micro-op-baseline)
+baseline](../benchmarks/README.md#post-ip13-micro-op-baseline)
 adds independent Compact opcode observations and uninstrumented PUC Lua 5.4.9
 pairs without replacing the original workloads. It separates argument staging,
 closure and Cell access, Host-checked reference stores, and fresh allocation.

@@ -1,0 +1,16 @@
+// AWFY SOM Random (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/som/Random.java and benchmarks/Lua/som.lua.
+struct Random {
+    var seed: i32
+}
+
+impl Random {
+    fn new() -> Random {
+        Random { seed: 74755 }
+    }
+
+    fn next(self) -> i32 {
+        self.seed = (self.seed * 1309 + 13849) & 65535;
+        self.seed
+    }
+}

@@ -580,15 +580,15 @@ correctness acceptance or a substitute for owner-level regression tests.
 For a small representative HIR check:
 
 ```text
-uv run python scripts/benchmark_hir.py --check --workload plain --size 96
+uv run python scripts/bench.py check frontend --group hir --workload plain --size 96
 ```
 
 The runner builds both `kagari-analyzer` release drivers and checks one process per selected mode
 without warmup or a performance summary. Select `generic` or `dependency_edit` only
-when those mechanisms are affected. For direct AST correctness:
+when those mechanisms are affected. For AST correctness:
 
 ```text
-cargo bench --locked -p kagari-hir --bench ast_baseline -- --check
+uv run python scripts/bench.py check frontend --group ast
 ```
 
 This skips timing batches. All three drivers are explicit `[[bench]]` targets with

@@ -1,0 +1,10 @@
+# Preserve the archive's LF bytes even on core.autocrlf checkouts.
+java/** text eol=lf
+lua/** text eol=lf
+AUTORS.md text eol=lf
+LICENSE.md text eol=lf
+rebench.conf text eol=lf
+
+# Upstream includes a final blank line in JSON and trailing spaces in ReBench.
+lua/json.lua whitespace=-blank-at-eof
+rebench.conf whitespace=-blank-at-eol

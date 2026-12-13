@@ -29,8 +29,8 @@ upfront.
 
 1. **Per-phase acceptance baseline:** Each phase (`SY01`, `SY02a`, `SY02b`,
    `SY03`, `SY04`) MUST be paired directly against the **immediately preceding
-   accepted revision** on the same harness (`scripts/benchmark_ast.py`) and
-   machine, so a gain in an earlier phase can never mask a regression in a
+   accepted revision** on the same [AST harness](frontend-benchmarks.md#ast-neutral-same-lock-comparisons)
+   and machine, so a gain in an earlier phase can never mask a regression in a
    later phase.
 2. **Campaign baseline:** Freeze one initial post-`FA06` executable solely to
    report cumulative end-to-end change across accepted phases. Build the same
@@ -85,7 +85,7 @@ Four concrete, localized work sources in `kagari-syntax` are worth targeting:
 workspace compiling cleanly, pass focused correctness tests + local acceptance
 gates (`check_structure.py`, `cargo fmt --check`, workspace Clippy,
 `git diff --check`), and record paired before/after
-[`scripts/benchmark_ast.py`](../scripts/benchmark_ast.py) measurements against
+[AST driver](../scripts/benchmark_ast.py) measurements against
 the **immediately preceding accepted revision** (plus campaign summary against
 the initial frozen baseline when reporting overall progress). Any phase whose
 measured evidence does not justify its complexity is reverted or skipped.
@@ -139,7 +139,7 @@ that `full_span()` slices valid UTF-8 (not exact trivia split positions),
    newline-free `BlockComment` shared across adjacent node boundaries,
    separately reporting how repeated-read cost scales with comment length:
    - **Retain lazy `full_span()`** only if: `full_span()` parity is exact,
-     paired `benchmark_ast.py` shows repeatable fresh-parse timing or
+     paired AST measurements show repeatable fresh-parse timing or
      retained-memory improvement, and neither representative parse timings nor
      ordinary or practically relevant long-gap reads materially regress.
    - **Revert** if fresh-parse / retained-memory evidence is insufficient (do
@@ -149,7 +149,7 @@ that `full_span()` slices valid UTF-8 (not exact trivia split positions),
      is confirmed to be lazy read-side cost.
 3. **Regression & paired benchmark:** `cargo test -p kagari-syntax`,
    `cargo test -p kagari-format`, `cargo test --locked -p kagari-syntax-fuzz --lib`,
-   and paired `scripts/benchmark_ast.py` comparing parse timing and memory
+   and paired AST runs comparing parse timing and memory
    against the frozen baseline.
 
 ---
@@ -176,7 +176,7 @@ that `full_span()` slices valid UTF-8 (not exact trivia split positions),
 
 - `cargo test -p kagari-syntax` (covering `recovery`, `limits`, nested
   abandoned scopes) and `cargo test --locked -p kagari-syntax-fuzz --lib`.
-- Paired `scripts/benchmark_ast.py` isolated to `SY02a` before evaluating
+- Paired AST runs isolated to `SY02a` before evaluating
   `SY02b`.
 
 ---
@@ -202,7 +202,7 @@ or compatibility wrapper was added.
 - `cargo test -p kagari-syntax`, `cargo test -p kagari-format`,
   `cargo test -p kagari-hir --lib lower`, and
   `cargo test --locked -p kagari-syntax-fuzz --lib`.
-- Paired `scripts/benchmark_ast.py` comparing parse timing and allocation counts
+- Paired AST runs comparing parse timing and allocation counts
   independently for `SY02b`.
 
 ---
@@ -260,8 +260,8 @@ bottleneck.
    Prototype `ParsedFile`-owned typed `Vec` + 4-byte `u32` IDs (safe Rust,
    `Send + Sync`, no `bumpalo`, aligned with `FA04` HIR) on the single highest-
    allocation node family identified by real-path attribution (e.g., `Expr`
-   and its expression list entries) and measure paired `benchmark_ast.py`
-   (timing + memory) and `benchmark_hir.py` deltas against the immediately
+   and its expression list entries) and measure paired AST (timing + memory)
+   and [HIR](frontend-benchmarks.md#hir-archives-and-comparisons) deltas against the immediately
    preceding accepted revision before expanding to `Stmt` / `TypeSyntax` /
    `Pattern` / `Item`.
 2. **Rejected-subtree & recovery ownership constraint (`Parser::rejected`):**
@@ -304,9 +304,9 @@ git diff --check
 
 # 3. Paired performance & allocation verification (one run collects both timing and memory)
 # First freeze baseline on clean base commit:
-uv run python scripts/benchmark_ast.py --runs 7
+uv run python scripts/bench.py run frontend --group ast --runs 7
 # Then compare candidate against archived baseline executable:
-uv run python scripts/benchmark_ast.py --runs 7 --baseline-executable <archived-before-bin>
+uv run python scripts/bench.py run frontend --group ast --runs 7 --baseline-executable <archived-before-bin>
 # (Direct single-binary memory probe if needed: <bench-exe> --memory)
 ```
 

@@ -1,0 +1,194 @@
+// AWFY Bounce (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/Bounce.java and benchmarks/Lua/bounce.lua.
+struct Ball {
+    var x: i32,
+    var y: i32,
+    var x_vel: i32,
+    var y_vel: i32
+}
+
+fn abs(value: i32) -> i32 {
+    if value < 0 {
+        -value
+    } else {
+        value
+    }
+}
+
+impl Ball {
+    fn new(random: Random) -> Ball {
+        Ball {
+            x: random.next() % 500,
+            y: random.next() % 500,
+            x_vel: random.next() % 300 - 150,
+            y_vel: random.next() % 300 - 150
+        }
+    }
+
+    fn bounce(self) -> bool {
+        val x_limit = 500;
+        val y_limit = 500;
+        var bounced = false;
+        self.x += self.x_vel;
+        self.y += self.y_vel;
+        if self.x > x_limit {
+            self.x = x_limit;
+            self.x_vel = -abs(self.x_vel);
+            bounced = true;
+        }
+        if self.x < 0 {
+            self.x = 0;
+            self.x_vel = abs(self.x_vel);
+            bounced = true;
+        }
+        if self.y > y_limit {
+            self.y = y_limit;
+            self.y_vel = -abs(self.y_vel);
+            bounced = true;
+        }
+        if self.y < 0 {
+            self.y = 0;
+            self.y_vel = abs(self.y_vel);
+            bounced = true;
+        }
+        bounced
+    }
+}
+
+fn benchmark() -> i32 {
+    val random = Random::new();
+    var bounces = 0;
+    // A repeat expression cannot construct distinct balls. Initialize all 100
+    // slots in order, consuming four draws per ball from the same stream.
+    val balls = [
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random),
+        Ball::new(random)
+    ];
+    val ball_count = balls.len();
+    var step = 0;
+    while step < 50 {
+        var i = 0u64;
+        while i < ball_count {
+            val ball = balls[i];
+            if ball.bounce() {
+                bounces += 1;
+            }
+            i += 1u64;
+        }
+        step += 1;
+    }
+    bounces
+}
+
+fn verify_result(result: i32) -> bool {
+    result == 1331
+}
+
+pub fn run(n: i32) -> i32 {
+    var i = 0;
+    while i < n {
+        if !verify_result(benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

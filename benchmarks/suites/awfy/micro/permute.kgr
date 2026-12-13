@@ -1,0 +1,52 @@
+// AWFY Permute (c) 2001-2016 SOM authors. See benchmarks/upstream/awfy/
+// for the license and original benchmarks/Java/src/Permute.java and benchmarks/Lua/permute.lua.
+struct Permute {
+    var count: i32,
+    var v: [i32]
+}
+
+impl Permute {
+    fn swap(self, i: i32, j: i32) {
+        val tmp = self.v[i];
+        self.v[i] = self.v[j];
+        self.v[j] = tmp;
+    }
+
+    fn permute(self, n: i32) {
+        self.count += 1;
+        if n != 0 {
+            val n1 = n - 1;
+            self.permute(n1);
+            var i = n1;
+            while i >= 0 {
+                self.swap(n1, i);
+                self.permute(n1);
+                self.swap(n1, i);
+                i -= 1;
+            }
+        }
+    }
+
+    fn benchmark(self) -> i32 {
+        self.count = 0;
+        self.v = [0; 6];
+        self.permute(6);
+        self.count
+    }
+
+    fn verify_result(self, result: i32) -> bool {
+        result == 8660
+    }
+}
+
+pub fn run(n: i32) -> i32 {
+    val permute = Permute { count: 0, v: [] };
+    var i = 0;
+    while i < n {
+        if !permute.verify_result(permute.benchmark()) {
+            return 0;
+        }
+        i += 1;
+    }
+    1
+}

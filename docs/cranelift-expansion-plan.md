@@ -403,10 +403,10 @@ or scalar layout model is needed.
   callee metadata is corrupted (proving per-body verification, not early hash
   rejection).
 - **47-workload 3-way benchmark & CI acceptance:** update
-  `benchmarks/lua-comparison` to remove the forced `--interpreter-only`
-  restriction on non-original suites and report 3-way **Interpreter vs. JIT vs.
-  AOT** across all **47 matched workloads** (`7 original + 11 forms + 29
-  micros`), tagging each row explicitly as **full-native / mixed / explicitly
+  `benchmarks/` so `uv run python scripts/bench.py run matched --all-native`
+  reports 3-way **Interpreter vs. JIT vs. AOT** across all **47 matched
+  workloads** (`7 original + 11 forms + 29 micros`), tagging each row
+  explicitly as **full-native / mixed / explicitly
   unsupported** (without requiring every row to be 100% native or rewriting
   stdlib native providers) and separating preparation time, code memory, and
   steady-state execution time in [performance-baseline.md](performance-baseline.md).

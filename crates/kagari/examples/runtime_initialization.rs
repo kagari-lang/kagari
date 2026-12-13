@@ -10,8 +10,8 @@ use std::{env, hint::black_box, time::Instant};
 
 const BATCH: usize = 128;
 const SAMPLES: usize = 11;
-const ENTRY: &str = include_str!("../../../benchmarks/lua-comparison/workloads/entry.kgr");
-const CALLS: &str = include_str!("../../../benchmarks/lua-comparison/workloads/calls.kgr");
+const ENTRY: &str = include_str!("../../../benchmarks/suites/matched/entry.kgr");
+const CALLS: &str = include_str!("../../../benchmarks/suites/matched/calls.kgr");
 
 fn setup<T>(phase: &str, route: &str, create: impl FnOnce() -> T) -> T {
     let start = Instant::now();

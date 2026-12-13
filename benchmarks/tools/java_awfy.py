@@ -1,0 +1,55 @@
+"""Compile and launch the vendored Are We Fast Yet Java benchmarks."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[2]
+CACHE = ROOT / "target/bench/cache"
+JAVA = ROOT / "benchmarks/upstream/awfy/java"
+RUNNER = Path(__file__).with_name("AwfyRunner.java").resolve()
+JAVAC_FLAGS = ["-encoding", "UTF-8"]
+# Havlak's recursive graph traversal needs more than the default thread stack.
+FLAGS = {"java-int": ["-Xint", "-Xss16m"], "java-jit": ["-Xss16m"]}
+
+
+def _version(tool: str) -> str:
+    return subprocess.check_output([tool, "-version"], stderr=subprocess.STDOUT, text=True).strip()
+
+
+def prepare() -> tuple[Path, dict]:
+    """Return compiled classes and JSON-serializable evidence for this build."""
+    sources = [path.relative_to(ROOT) for path in [RUNNER, *sorted(JAVA.rglob("*.java"))]]
+    metadata = {
+        "java_version": _version("java"),
+        "javac_version": _version("javac"),
+        "javac_flags": JAVAC_FLAGS,
+        "flags": FLAGS,
+    }
+    digest = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())
+    for source in sources:
+        digest.update(source.as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256((ROOT / source).read_bytes()).digest())
+    metadata["digest"] = digest.hexdigest()
+    classes = CACHE / f"java-awfy-{digest.hexdigest()}"
+    if not classes.is_dir():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        # Publish only complete builds, even if javac fails or another worker races us.
+        with TemporaryDirectory(dir=CACHE) as tmp:
+            output = Path(tmp) / "classes"
+            output.mkdir()
+            subprocess.run(["javac", *JAVAC_FLAGS, "-d", output, *sources], cwd=ROOT, check=True)
+            try:
+                output.rename(classes)
+            except OSError:
+                if not classes.is_dir():
+                    raise
+    return classes, metadata
+
+
+def worker(classes: Path, engine: str, class_name: str, size: int, warmups: int, samples: int) -> list[str]:
+    if engine not in FLAGS:
+        raise ValueError(f"unknown Java engine: {engine}")
+    return ["java", *FLAGS[engine], "-cp", str(classes), "AwfyRunner", class_name,
+            str(size), str(warmups), str(samples)]

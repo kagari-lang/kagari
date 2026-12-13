@@ -1,0 +1,464 @@
+// Port of AWFY Java/src/Havlak.java (copyright 2001-2016 Stefan Marr, MIT)
+// and Java/src/havlak (copyright 2011 Google Inc., Apache-2.0), with reference
+// to Francois Perrad's Lua/havlak.lua. See benchmarks/upstream/awfy for the
+// original sources, attribution and license notices.
+struct BasicBlock {
+    val name: i32,
+    val incoming: SomVector<BasicBlock>,
+    val outgoing: SomVector<BasicBlock>
+}
+// Block names and loop counters are unique within their respective graphs.
+impl PartialEq for BasicBlock {
+    fn eq(self, other: Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl SomCustomHash for BasicBlock {
+    fn custom_hash(self) -> u32 {
+        self.name as u32
+    }
+}
+
+struct BasicBlockEdge {
+    val source: BasicBlock,
+    val target: BasicBlock
+}
+
+struct ControlFlowGraph {
+    val blocks: SomVector<BasicBlock>,
+    val edges: SomVector<BasicBlockEdge>
+}
+
+impl ControlFlowGraph {
+    fn new() -> Self {
+        val cfg = ControlFlowGraph { blocks: SomVector::new(), edges: SomVector::new() };
+        cfg.create_node(0);
+        cfg
+    }
+
+    fn create_node(self, name: i32) -> BasicBlock {
+        // The benchmark creates consecutive names starting at zero.
+        if name < self.blocks.size() {
+            return self.blocks.at(name);
+        }
+        val block = BasicBlock {
+            name, incoming: SomVector::with_capacity(2), outgoing: SomVector::with_capacity(2)
+        };
+        self.blocks.at_put(name, block);
+        block
+    }
+
+    fn connect(self, from: i32, to: i32) {
+        val source = self.create_node(from);
+        val target = self.create_node(to);
+        source.outgoing.append(target);
+        target.incoming.append(source);
+        self.edges.append(BasicBlockEdge { source, target });
+    }
+
+    fn diamond(self, start: i32) -> i32 {
+        self.connect(start, start + 1);
+        self.connect(start, start + 2);
+        self.connect(start + 1, start + 3);
+        self.connect(start + 2, start + 3);
+        start + 3
+    }
+
+    fn straight(self, start: i32) -> i32 {
+        self.connect(start, start + 1);
+        start + 1
+    }
+
+    fn base_loop(self, start: i32) -> i32 {
+        val header = self.straight(start);
+        val first = self.diamond(header);
+        val middle = self.straight(first);
+        val second = self.diamond(middle);
+        val footer = self.straight(second);
+        self.connect(second, middle);
+        self.connect(first, header);
+        self.connect(footer, start);
+        self.straight(footer)
+    }
+
+    fn construct_simple_cfg(self) {
+        self.create_node(0);
+        self.base_loop(0);
+        self.create_node(1);
+        self.connect(0, 2);
+    }
+
+    fn construct_cfg(self, trees: i32, branches: i32, inner: i32) {
+        var n = 2;
+        var tree = 0;
+        while tree < trees {
+            self.create_node(n + 1);
+            self.connect(2, n + 1);
+            n += 1;
+            var i = 0;
+            while i < branches {
+                val top = n;
+                n = self.straight(n);
+                var j = 0;
+                while j < inner {
+                    n = self.base_loop(n);
+                    j += 1;
+                }
+                val bottom = self.straight(n);
+                self.connect(n, top);
+                n = bottom;
+                i += 1;
+            }
+            self.connect(n, 1);
+            tree += 1;
+        }
+    }
+}
+
+struct SimpleLoop {
+    val counter: i32,
+    val header: Option<BasicBlock>,
+    val reducible: bool,
+    val blocks: SomSet<BasicBlock>,
+    val children: SomSet<SimpleLoop>,
+    var parent: Option<SimpleLoop>,
+    var nesting: i32,
+    var depth: i32
+}
+
+impl PartialEq for SimpleLoop {
+    fn eq(self, other: Self) -> bool {
+        self.counter == other.counter
+    }
+}
+
+impl SimpleLoop {
+    fn new(counter: i32, header: Option<BasicBlock>, reducible: bool) -> Self {
+        val blocks: SomSet<BasicBlock> = SomSet::new();
+        if val Some(block) = header {
+            blocks.add(block);
+        }
+        SimpleLoop {
+            counter,
+            header,
+            reducible,
+            blocks,
+            children: SomSet::new(),
+            parent: None,
+            nesting: 0,
+            depth: 0
+        }
+    }
+
+    fn set_parent(self, parent: SimpleLoop) {
+        self.parent = Some(parent);
+        parent.children.add(self);
+    }
+
+    fn calculate_levels(self, depth: i32) {
+        self.depth = depth;
+        self.children.for_each(
+            |child| {
+                child.calculate_levels(depth + 1);
+                if child.nesting + 1 > self.nesting {
+                    self.nesting = child.nesting + 1;
+                }
+            }
+        );
+    }
+}
+
+struct LoopStructureGraph {
+    val root: SimpleLoop,
+    val loops: SomVector<SimpleLoop>
+}
+
+impl LoopStructureGraph {
+    fn new() -> Self {
+        val root = SimpleLoop::new(0, None, true);
+        val loops: SomVector<SimpleLoop> = SomVector::new();
+        loops.append(root);
+        LoopStructureGraph { root, loops }
+    }
+
+    fn create_loop(self, header: BasicBlock, reducible: bool) -> SimpleLoop {
+        val region = SimpleLoop::new(self.loops.size(), Some(header), reducible);
+        self.loops.append(region);
+        region
+    }
+
+    fn calculate_nesting(self) {
+        self.loops.for_each(
+            |region| {
+                if region.counter != 0 && region.parent == None {
+                    region.set_parent(self.root);
+                }
+            }
+        );
+        self.root.calculate_levels(0);
+    }
+}
+// A node's DFS number is also its stable index in the union-find forest.
+struct UnionFindNode {
+    val block: BasicBlock,
+    val dfs: i32,
+    var parent: i32,
+    var region: Option<SimpleLoop>
+}
+
+impl PartialEq for UnionFindNode {
+    fn eq(self, other: Self) -> bool {
+        self.dfs == other.dfs
+    }
+}
+
+impl UnionFindNode {
+    fn find_set(self, nodes: Buffer<UnionFindNode>) -> UnionFindNode {
+        val path: SomVector<UnionFindNode> = SomVector::new();
+        var node = self;
+        while node.dfs != node.parent {
+            val parent = nodes.read(node.parent as u64);
+            if parent.dfs != parent.parent {
+                path.append(node);
+            }
+            node = parent;
+        }
+        // AWFY redirects the path to the receiver's first-level parent.
+        path.for_each(
+            |item| {
+                item.parent = self.parent;
+            }
+        );
+        node
+    }
+}
+
+enum BlockClass {
+    NonHeader,
+    Reducible,
+    SelfLoop,
+    Irreducible,
+    Dead
+}
+
+const UNVISITED: i32 = 2147483647;
+
+const MAX_NON_BACK_PREDS: i32 = 32 * 1024;
+
+struct HavlakLoopFinder {
+    val cfg: ControlFlowGraph,
+    val lsg: LoopStructureGraph,
+    val number: SomDictionary<BasicBlock, i32>,
+    val non_back_preds: SomVector<SomSet<i32>>,
+    val back_preds: SomVector<SomVector<i32>>,
+    val nodes: Buffer<UnionFindNode>,
+    val header: [i32],
+    val kind: Buffer<BlockClass>,
+    val last: [i32]
+}
+
+impl HavlakLoopFinder {
+    fn new(cfg: ControlFlowGraph, lsg: LoopStructureGraph) -> Self {
+        val size = cfg.blocks.size() as u64;
+        HavlakLoopFinder {
+            cfg,
+            lsg,
+            number: SomDictionary::new(),
+            non_back_preds: SomVector::new(),
+            back_preds: SomVector::new(),
+            nodes: Buffer::new(size),
+            header: [0; size],
+            kind: Buffer::new(size),
+            last: [0; size]
+        }
+    }
+
+    fn is_ancestor(self, w: i32, v: i32) -> bool {
+        w <= v && v <= self.last[w as u64]
+    }
+
+    // Step A: DFS preorder makes each subtree a closed interval [current, last].
+    fn dfs(self, block: BasicBlock, current: i32) -> i32 {
+        val node = UnionFindNode { block, dfs: current, parent: current, region: None };
+        self.nodes.write(current as u64, node);
+        self.number.at_put(block, current);
+        var last_id = current;
+        var i = 0;
+        while i < block.outgoing.size() {
+            val target = block.outgoing.at(i);
+            if self.number.at(target) == Some(UNVISITED) {
+                last_id = self.dfs(target, last_id + 1);
+            }
+            i += 1;
+        }
+        self.last[current as u64] = last_id;
+        last_id
+    }
+
+    // Step B: only edges from DFS descendants are back edges.
+    fn identify_edges(self, last_live: i32) {
+        var w = 0;
+        while w < self.cfg.blocks.size() {
+            if w > last_live {
+                self.kind.write(w as u64, BlockClass::Dead);
+            } else {
+                self.kind.write(w as u64, BlockClass::NonHeader);
+                val block = self.nodes.read(w as u64).block;
+                block.incoming.for_each(
+                    |pred| {
+                        if val Some(v) = self.number.at(pred) {
+                            if v != UNVISITED {
+                                if self.is_ancestor(w, v) {
+                                    self.back_preds.at(w).append(v);
+                                } else {
+                                    self.non_back_preds.at(w).add(v);
+                                }
+                            }
+                        }
+                    }
+                );
+            }
+            w += 1;
+        }
+    }
+
+    // Step D: seed P with the representatives of back-edge sources.
+    fn collect_back_edges(self, w: i32, pool: SomVector<UnionFindNode>) {
+        self.back_preds.at(w).for_each(
+            |v| {
+                if v == w {
+                    self.kind.write(w as u64, BlockClass::SelfLoop);
+                } else {
+                    pool.append(self.nodes.read(v as u64).find_set(self.nodes));
+                }
+            }
+        );
+    }
+
+    // Step E: a predecessor outside w's subtree is an additional entry.
+    fn chase_predecessors(
+        self, w: i32, pool: SomVector<UnionFindNode>, work: SomVector<UnionFindNode>
+    ) -> bool {
+        while !work.is_empty() {
+            val x = work.remove_first();
+            val preds = self.non_back_preds.at(x.dfs);
+            if preds.size() > MAX_NON_BACK_PREDS {
+                return false;
+            }
+            preds.for_each(
+                |v| {
+                    val rep = self.nodes.read(v as u64).find_set(self.nodes);
+                    if !self.is_ancestor(w, rep.dfs) {
+                        self.kind.write(w as u64, BlockClass::Irreducible);
+                        self.non_back_preds.at(w).add(rep.dfs);
+                    } else if rep.dfs != w && !pool.contains(rep) {
+                        work.append(rep);
+                        pool.append(rep);
+                    }
+                }
+            );
+        }
+        true
+    }
+
+    fn collapse(self, w: i32, pool: SomVector<UnionFindNode>, reducible: bool) {
+        val head = self.nodes.read(w as u64);
+        val region = self.lsg.create_loop(head.block, reducible);
+        head.region = Some(region);
+        pool.for_each(
+            |node| {
+                self.header[node.dfs as u64] = w;
+                node.parent = w;
+                match node.region {
+                    Some(child) => child.set_parent(region),
+                    None => region.blocks.add(node.block)
+                }
+            }
+        );
+    }
+
+    fn find_loops(self) {
+        val size = self.cfg.blocks.size();
+        if size == 0 {
+            return;
+        }
+        var i = 0;
+        while i < size {
+            self.non_back_preds.append(SomSet::new());
+            self.back_preds.append(SomVector::new());
+            i += 1;
+        }
+        self.cfg.blocks.for_each(
+            |block| {
+                self.number.at_put(block, UNVISITED);
+            }
+        );
+        val last_live = self.dfs(self.cfg.blocks.at(0), 0);
+        self.identify_edges(last_live);
+        // Step C: reverse DFS order collapses inner loops before outer loops.
+        var w = last_live;
+        while w >= 0 {
+            val pool: SomVector<UnionFindNode> = SomVector::new();
+            self.collect_back_edges(w, pool);
+            val work: SomVector<UnionFindNode> = SomVector::new();
+            pool.for_each(
+                |node| {
+                    work.append(node);
+                }
+            );
+            if !pool.is_empty() {
+                self.kind.write(w as u64, BlockClass::Reducible);
+            }
+            if !self.chase_predecessors(w, pool, work) {
+                return;
+            }
+            match self.kind.read(w as u64) {
+                BlockClass::Irreducible => self.collapse(w, pool, false),
+                BlockClass::Reducible => self.collapse(w, pool, true),
+                BlockClass::SelfLoop => self.collapse(w, pool, true),
+                _ => {}
+            };
+            w -= 1;
+        }
+    }
+}
+
+fn havlak(n: i32, iterations: i32) ->(i32, i32) {
+    val cfg = ControlFlowGraph::new();
+    val lsg = LoopStructureGraph::new();
+    cfg.construct_simple_cfg();
+    var dummy = 0;
+    while dummy < n {
+        HavlakLoopFinder::new(cfg, lsg).find_loops();
+        dummy += 1;
+    }
+    cfg.construct_cfg(10, 10, 5);
+    HavlakLoopFinder::new(cfg, lsg).find_loops();
+    var pass = 0;
+    while pass < iterations {
+        HavlakLoopFinder::new(cfg, LoopStructureGraph::new()).find_loops();
+        pass += 1;
+    }
+    lsg.calculate_nesting();
+    (lsg.loops.size(), cfg.blocks.size())
+}
+
+pub fn run(n: i32) -> i32 {
+    val (loops, nodes) = havlak(n, 50);
+    val expected = match n {
+        1 => 1605,
+        15 => 1647,
+        150 => 2052,
+        1500 => 6102,
+        15000 => 46602,
+        _ => {
+            return 0;
+        }
+    };
+    if loops == expected && nodes == 5213 {
+        1
+    } else {
+        0
+    }
+}

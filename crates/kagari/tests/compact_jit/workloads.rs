@@ -7,16 +7,12 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
-const ARITHMETIC: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/arithmetic.kgr");
-const BRANCHES: &str = include_str!("../../../../benchmarks/lua-comparison/workloads/branches.kgr");
-const CALLS: &str = include_str!("../../../../benchmarks/lua-comparison/workloads/calls.kgr");
-const FIBONACCI: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/fibonacci.kgr");
-const FORMS: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/source_forms.kgr");
-const CONTROL: &str =
-    include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/control.kgr");
+const ARITHMETIC: &str = include_str!("../../../../benchmarks/suites/matched/arithmetic.kgr");
+const BRANCHES: &str = include_str!("../../../../benchmarks/suites/matched/branches.kgr");
+const CALLS: &str = include_str!("../../../../benchmarks/suites/matched/calls.kgr");
+const FIBONACCI: &str = include_str!("../../../../benchmarks/suites/matched/fibonacci.kgr");
+const FORMS: &str = include_str!("../../../../benchmarks/suites/matched/source_forms.kgr");
+const CONTROL: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/control.kgr");
 
 #[test]
 fn benchmark_main_and_every_hot_call_enter_natively() {

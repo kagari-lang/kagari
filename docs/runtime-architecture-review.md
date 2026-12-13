@@ -1496,7 +1496,7 @@ general statement limit.
 
 #### P0 — A cold Never call disables slot reuse and fusion for the whole body
 
-**Measured and disassembled.** Wrap the [arithmetic loop](../benchmarks/lua-comparison/workloads/arithmetic.kgr#L1-L9)
+**Measured and disassembled.** Wrap the [arithmetic loop](../benchmarks/suites/matched/arithmetic.kgr#L1-L9)
 in `if n < 0 { fail() } else { ... }`. Keep `fail`'s body identical
 (`val z = 0; 1 / z; loop {}`); change only its result type from `i32` to `!`.
 Run with `n = 3,000,000`, trapping on a sum other than 143,999,352. Neither run
@@ -1966,9 +1966,9 @@ workspace profiling dependencies. Neither fix is applied here.
 
 ### 8.2 What the Lua comparison measures
 
-The two rows use ordinary Std generic providers. The [arrays workload](../benchmarks/lua-comparison/workloads/arrays.kgr)
+The two rows use ordinary Std generic providers. The [arrays workload](../benchmarks/suites/matched/arrays.kgr)
 uses `Vec<i32>`, independently of the fixed `[T]` scalar index leaf and the
-`reserve(1)` issue in §7.1. The [maps workload](../benchmarks/lua-comparison/workloads/maps.kgr)
+`reserve(1)` issue in §7.1. The [maps workload](../benchmarks/suites/matched/maps.kgr)
 uses `HashMap<i32, i32>`. The [Lua 5.4.9 interpreter](https://github.com/lua/lua/blob/v5.4.9/lvm.c)
 has direct table access with a fallback for more general semantics. The Lua
 inputs use plain tables. They do not exercise Kagari's selected key protocols,
@@ -1979,7 +1979,7 @@ mutation revisions or materialized Option results.
 | arrays, 2,000 elements | 1,181.3 | 79.6 | 14.16–15.77, **15.05×** | 54,015 | 8,001 |
 | maps, 1,000 keys | 2,879.2 | 90.6 | 30.99–35.40, **33.26×** | 52,016 | 4,001 |
 
-Separate [Windows sampling](../scripts/profile_lua_comparison.py) of the Kagari
+Separate [Windows sampling](../benchmarks/tools/windows.py) of the Kagari
 interpreter gave these disjoint groups of physical symbols. Rows omit other
 symbols. Inline contexts overlap these samples and are excluded.
 
@@ -2004,14 +2004,14 @@ the table. It cannot predict a speedup or close the IP17 regression gate.
 CPUs, Rust/Cargo 1.100.0 x86_64 MSVC, default Cargo parallelism and build
 cache reuse. Kagari source, JIT, Std and AOT build support linked, interpreter
 execution with JIT and automatic cancellation off, vendored PUC Lua 5.4.9.
-`uv run python scripts/benchmark_lua.py --interpreter-only --runs 7` used
-Release defaults, fresh serial processes, one execution thread, three warmups
-and eleven samples per process. Times are medians of process medians and
+The timing run (current command: `uv run python scripts/bench.py run matched
+--interpreter-only --runs 7`) used Release defaults, fresh serial processes,
+one execution thread, three warmups and eleven samples per process. Times are medians of process medians and
 ratios use paired process medians. Checksums passed. The Windows console
 failed to encode µ after writing the reports. UTF-8 rendering from the saved
 results matched the report. Use `PYTHONUTF8=1` for both commands.
-`uv run python scripts/profile_lua_comparison.py arrays maps` used Release
-with debug info, three warmups and one roughly ten-second run per workload,
+The profile (current command: `uv run python scripts/bench.py profile matched arrays maps`)
+used Release with debug info, three warmups and one roughly ten-second run per workload,
 jittered 1.5–2.5 ms main-thread samples, zero sampling errors and at most
 0.10% unresolved symbols. Instruction counts come from separate observation.
 Build, compilation, loading and profiling are excluded from the timings.
@@ -2214,7 +2214,7 @@ below and has no isolated timing here.
 **Script to Rust.** The [typed adapter](../crates/kagari-runtime/src/native/binding.rs)
 decodes the prepared argument banks into Rust types. A scalar call needs
 neither a generic value per parameter nor a lookup by declaration name.
-The [source forms](../benchmarks/lua-comparison/workloads/source_forms.kgr)
+The [source forms](../benchmarks/suites/matched/source_forms.kgr)
 repeat the same checked recurrence and accumulation 5,000 times.
 
 | Route | Kagari µs per loop | Lua µs per loop |
@@ -2223,11 +2223,12 @@ repeat the same checked recurrence and accumulation 5,000 times.
 | Local script helper | 139.7 | 113.0 |
 | Both call the same Rust function | 168.6 | 162.6 |
 
-`uv run python scripts/benchmark_lua.py --source-forms --interpreter-only --runs 7`
-used the timing setup of §8.2, with only review documentation changed.
+The forms run (current command: `uv run python scripts/bench.py run matched
+--group forms --interpreter-only --runs 7`) used the timing setup of §8.2,
+with only review documentation changed.
 Compilation and installation were excluded. The matched `forms_host_callback`
-ratio was 1.05× [1.01, 1.12]. Despite the name, Kagari uses [ordinary NativeFn](../benchmarks/lua-comparison/src/forms.rs#L64-L80)
-and Lua uses [mlua](../benchmarks/lua-comparison/src/forms.rs#L299-L308).
+ratio was 1.05× [1.01, 1.12]. Despite the name, Kagari uses [ordinary NativeFn](../benchmarks/src/forms.rs#L64-L80)
+and Lua uses [mlua](../benchmarks/src/forms.rs#L286-L291).
 The separate `forms_native` row compares Kagari calling Rust with Lua calling
 a Lua helper. Its 1.46× ratio measures different boundaries. The matched
 comparison includes loop and arithmetic costs. It cannot isolate raw dispatch,
@@ -2493,11 +2494,11 @@ with the installed Core and Std and these particular integer inputs.
 
 ### 10.1 Count the same work
 
-The [Vec program](../benchmarks/lua-comparison/workloads/arrays.kgr) appends,
-reads and replaces, then reads again to sum. The [map program](../benchmarks/lua-comparison/workloads/maps.kgr)
+The [Vec program](../benchmarks/suites/matched/arrays.kgr) appends,
+reads and replaces, then reads again to sum. The [map program](../benchmarks/suites/matched/maps.kgr)
 inserts distinct keys, looks up and overwrites each key, then looks it up
-again. The [Lua sequence](../benchmarks/lua-comparison/workloads/arrays.lua)
-uses one-based integer keys. The [Lua map](../benchmarks/lua-comparison/workloads/maps.lua)
+again. The [Lua sequence](../benchmarks/suites/matched/arrays.lua)
+uses one-based integer keys. The [Lua map](../benchmarks/suites/matched/maps.lua)
 uses the same `17*i+1` keys as Kagari. The results are 286670 and 47995.
 
 For the sequence an idealized mutable buffer needs two element reads, two
@@ -2528,11 +2529,12 @@ provider, drive additional bytecode and allocate a result. One Lua table
 opcode can handle a hit or perform a resize. Storage visits, allocations
 and VM dispatches overlap and cannot be added together.
 
-For independent reproduction use the [benchmark driver](../benchmarks/lua-comparison/README.md)
-with `--interpreter-only --profile=arrays` and `--profile=maps` separately.
+For independent reproduction use the [benchmark driver](../benchmarks/README.md):
+`uv run python scripts/bench.py profile matched arrays maps` profiles each separately.
 The observer sees the outer drive. In an isolated count build, bracket one
-`run_entry` with counters using `--check --interpreter-only --workload=maps`
-or `--workload=arrays`. Count each [dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
+`run_entry` with counters using `uv run python scripts/bench.py check matched
+--interpreter-only --only maps` and repeat with `--only arrays`.
+Count each [dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
 by body identity, word PC and opcode across **all** drives. Split the loops
 at their back edges. The [nested drive](../crates/kagari-runtime/src/vm/reentry.rs)
 passes no observer. Its generated closed i32 protocol helpers explain the

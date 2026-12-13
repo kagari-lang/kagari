@@ -1287,7 +1287,7 @@ validation remain pending CI; local acceptance does not establish that result.
 The retained architecture has explicit reusable window identities, one prepared
 call/argument/return lifecycle, shared checked operand decoding and live program
 lease registrations. The [architecture](architecture.md#runtime-model) owns these
-contracts and the [benchmark guide](../benchmarks/lua-comparison/README.md#beforeafter-workflow)
+contracts and the [benchmark guide](../benchmarks/README.md)
 owns the fixed before/after procedure. The completed phase ledger is in Git history.
 Setup and Lua times are diagnostics, with no independent calibration or report
 extension. Historical failures are not reclassified as passes.

@@ -1,0 +1,384 @@
+# Kagari benchmarks
+
+Run [scripts/bench.py](../scripts/bench.py) from the repository root with `uv`
+and the workspace Rust toolchain. Start by listing the available cases, then
+check one workload before measuring it:
+
+```sh
+uv run python scripts/bench.py list
+uv run python scripts/bench.py list matched
+uv run python scripts/bench.py check matched --only calls
+uv run python scripts/bench.py run matched --only calls --interpreter-only
+```
+
+**Are We Fast Yet? (AWFY) is the sole cross-language aggregate.** See the
+[AWFY guide](suites/awfy/README.md) for its workloads, engines and scoring.
+The suites below answer narrower questions. Compare their rows individually;
+do not combine them into a language score.
+
+| Question | Suite or workflow |
+| --- | --- |
+| How long does a complete loop or call take? | [Matched workloads and embedding](#matched-workloads-and-embedding) |
+| Which operations account for a difference? | [Fast interpreter micro runs](#fast-interpreter-micro-runs), [instruction counts](#instruction-counts) |
+| What does it cost to admit tasks, share code or reload? | [Runtime](#runtime) |
+| How do collection implementations and provider boundaries compare? | [Standard library](#standard-library) |
+| How much work does parsing, lowering or an editor request take? | [Frontend](#frontend) |
+| Where does the interpreter spend time? | [Profiling](#profiling) |
+| Did a runtime change meet its target? | [Before/after workflow](#beforeafter-workflow) |
+
+Use `list SUITE` to discover groups and, where available, case names. `check`
+is for correctness, not performance. Keep builds, tests, profiling, counting
+and ordinary timing separate. The driver prints the output directory; keep
+raw evidence with the revision, machine, toolchain and build settings.
+
+## Matched workloads and embedding
+
+```sh
+uv run python scripts/bench.py run matched
+uv run python scripts/bench.py run matched --group numeric
+uv run python scripts/bench.py run matched --group cost --runs 7
+uv run python scripts/bench.py run embedding --group forms
+uv run python scripts/bench.py run embedding --group entry
+```
+
+The [matched fixtures](suites/matched/) run in the locked release worker
+`kagari-bench`. It embeds vendored PUC Lua 5.4, not LuaJIT; no system Lua is
+needed. Independent Rust calculations check results. Matching the algorithm
+and inputs does not make integer overflow, bounds checks, GC, table layouts or
+error propagation equivalent.
+
+- `matched` defaults to `original`. Select one exact name with `--only`:
+  `entry` (1,000 host calls per batch returning 42), `arithmetic` (50,000
+  iterations), `branches` (30,000), `calls` (10,000), `fibonacci` (n = 20),
+  `arrays` (2,000 elements) or `maps` (1,000 sparse keys). The last two compare
+  Std `Vec` and `HashMap` with dense and sparse Lua tables respectively.
+- `embedding` defaults to `forms`, the same eleven source forms as `matched
+  --group forms`. Each runs 5,000 iterations. `host_callback` uses the same
+  Rust helper in both engines; `native` uses a Lua script helper on the Lua
+  side. String cases measure byte length. `embedding --group entry` selects
+  the original `entry` case, not process startup.
+- `numeric` exercises bounded integer and floating-point domains. Kagari uses
+  `while`, Lua numeric `for`. These are diagnostics, not paired gates.
+- `cost` compares numeric conversions and bit operations, indexed reads and
+  writes, calls and reference passing with controls. For each engine, subtract
+  the control median from the case median **within each process**, then divide
+  by 5,000. `cost_deltas` summarizes these signed ns/iteration differences and
+  the within-process Kagari-minus-Lua gap. They include other work changed by
+  the contrast, not just one instruction. A range crossing zero warrants caution.
+
+Original, forms and unfiltered micro runs probe JIT by default. Use
+`--interpreter-only` to skip native preparation and execution while retaining
+Lua. On x86-64 Windows MSVC, `--aot` adds AOT to one of these suites, or run
+all 47 workloads together:
+
+```sh
+uv run python scripts/bench.py run matched --all-native
+```
+
+Read the separate frame probe: **full-native** means only the requested native
+backend ran script frames; **mixed** includes interpreted frames. Host work is
+not a script frame. Unsupported routes have no timing. Native preparation and
+compiled text bytes are per linked image, not hot execution time or RSS.
+
+## Fast interpreter micro runs
+
+```sh
+uv run python scripts/bench.py list micro
+uv run python scripts/bench.py check micro --group enum
+uv run python scripts/bench.py run micro --only result_chain,option_chain --kagari-only --precompile --runs 2
+```
+
+Select one `--group` (`dispatch`, `calls`, `aggregate`, `enum`, `dynamic`,
+`string`, `allocation` or `numeric`) **or** comma-separated, unique exact
+names with `--only`. Omit both for all 29 [micro cases](suites/matched/micro_ops/).
+Either selector, `--kagari-only` or `--precompile` implies interpreter-only.
+
+- `--kagari-only` skips Lua, not the [Rust oracle](src/micro_ops.rs). Every
+  warmup and sample still checks the result.
+- `--precompile` compiles selected entries once into the run's `kbc/` instead
+  of compiling source in every process. Each process still reads, verifies and
+  links its own image's artifacts and initializes a fresh runtime. Omit the
+  flag to study source setup. In `results.json`, `time_seconds.measured_phases`
+  is **inside** `measurement_wall`; build and precompile wall times are separate.
+
+For repeated experiments, freeze the full matrix **before editing**, then run
+only the affected cases against it:
+
+```sh
+uv run python scripts/bench.py freeze --name micro-before --suite micro --kagari-only --precompile
+# After the change:
+uv run python scripts/bench.py run micro --baseline micro-before --kagari-only --precompile --group enum --runs 2
+```
+
+Keep the same Lua and precompile settings on both sides. Keep the frozen
+`<binary>.micro.kbc/` beside `<binary>.micro.json` and the binary. Each side's
+bytes must match its own hashes, not the other side's. A short run is
+directional only; a subset cannot establish a full-suite regression result.
+See the [before/after workflow](#beforeafter-workflow) for acceptance.
+
+## Instruction counts
+
+```sh
+uv run python scripts/bench.py count matched --group cost
+uv run python scripts/bench.py count micro --group calls
+```
+
+`count` checks results and collects candidate observations separately from
+ordinary timing. For micro counts, use both engines and source compilation
+(no `--kagari-only` or `--precompile`). The observer checks all micro cases
+before filtering the report. `micro-evidence/` contains the exact KBC and
+`kg inspect` disassembly; `instruction_counts` in `results.json` contains
+dynamic counts. Static sites alone do not tell you how often they executed.
+
+Compact opcodes and Lua hook events are different units, neither CPU cycles
+nor allocations. A wrapper can add instructions; a nested drive from a Native
+callback can escape the outer observer. Observation disables self-tail frame
+reuse, so `tail_recursion` also records the observed total before subtracting
+one extra return per self-call to reconstruct the ordinary path.
+
+## Runtime
+
+```sh
+uv run python scripts/bench.py run runtime --group controls
+uv run python scripts/bench.py check runtime --group storage -- --publication 32 4
+uv run python scripts/bench.py run runtime --group storage -- --sharing 32 32 shared bytecode
+uv run python scripts/bench.py run runtime --group storage -- --sharing 32 32 fresh bytecode
+uv run python scripts/bench.py run runtime --group storage -- --reload
+uv run python scripts/bench.py run runtime --group lua_field_access -- 0
+```
+
+`controls` is the default and the only paired runtime group. It measures
+Kagari task admission through `Waiting` separately from retirement by completion
+or cancellation. The cases use 1 or 32 tasks in tail order and 256 tasks in
+forward or seeded random order. There is no Lua route.
+
+Other groups are standalone probes. Use `--` before probe arguments:
+
+- `initialization` measures session, artifact, linking and actor setup. Use `run`
+  with `--compiled` for the calls workload, `--reverse` to swap actor routes.
+- `storage` defaults to `--reload`, which checks retained closures and current
+  helper selection across publication. `--sharing ACTORS FUNCTIONS shared|fresh
+  bytecode` compares attaching to one linked image with installing the same
+  bytes independently. `--publication ACTORS WORKERS` separates publication
+  time from the next synchronized wave of calls.
+- `lua_field_access` compares named fields, indexed fields and locals inside
+  Lua, not Rust field access. Use process indices 0 through 6 sequentially to
+  rotate case order.
+- `architecture` and `foundation` are fixed SDK measurements. Use `run` with
+  no extra arguments; neither has a `check` mode.
+
+## Standard library
+
+```sh
+uv run python scripts/bench.py check stdlib --group collections --only hashmap_hit
+uv run python scripts/bench.py run stdlib --group collections
+uv run python scripts/bench.py run stdlib --group collections -- --reverse
+uv run python scripts/bench.py run stdlib --group native_pilot
+uv run python scripts/bench.py check stdlib --group vec
+uv run python scripts/bench.py check stdlib --group hash
+```
+
+`collections` defaults to the full [script collection experiment](examples/script_collections/main.rs).
+Alternate normal and reversed order in sequential processes. Its CSV reports
+ns per complete invocation, not per lookup. `--only` selects one case and
+omits the extra Lua and Rust controls. `native_pilot` compares Native provider
+boundaries. The SDK `vec` and `hash` checks use 64 elements and discard timing.
+Standalone runtime and stdlib probes save `metadata.json` and `stdout.log`
+under `target/bench/runs/`; they do not produce paired gate reports.
+
+## Frontend
+
+```sh
+uv run python scripts/bench.py check frontend --group ast
+uv run python scripts/bench.py run frontend --group hir -- --workload plain --size 96 --mode timing
+uv run python scripts/bench.py check frontend --group lsp
+uv run python scripts/bench.py run frontend --group lsp -- --files 500
+```
+
+`frontend` defaults to `hir`. Pass driver options after `--`. HIR checks
+default to all families at size 96; pass `--workload plain` for a focused check. The LSP check drives a real stdio session with
+36 files and one sample; its latency is not timing evidence. HIR and LSP use
+`target/bench/runs/` by default. AST timing retains its own frozen executable
+and metadata under `target/ast-baseline/`. Frontend drivers own their comparison
+formats; do not pass them to the interpreter `gates` command.
+
+## Report format
+
+For matched, embedding, micro and runtime controls, open `report.md` in the
+printed `target/bench/runs/<run>/` directory. `results.json` retains metadata,
+checksums, samples and summaries alongside raw CSV and logs. `--all-native`
+also writes per-suite reports. A `check` uses one sample without warmup by
+default; ordinary unpaired timing uses two sequential fresh processes, three
+warmups and eleven samples per route per process.
+
+Execution excludes compilation, verification, linking and native preparation.
+Host entry, return conversion and normal GC remain inside execution. Results
+are checked outside the timer. Setup is diagnostic, not a cold-start study.
+
+| Where to look | Ratio | Interpretation |
+| --- | --- | --- |
+| `report.md` interpreter comparison | Lua/VM | Higher favors Kagari. |
+| `results.json` → `lua_comparison` | VM/Lua | Lower favors Kagari. Only candidate processes contribute. |
+| `vm_comparison` and `gates` | Candidate/baseline VM | Lower favors the change. Only this comparison gates timing. |
+
+For Lua comparisons, normalize samples by batch size and divide the two engine
+medians within each process. JSON reports the median of those VM/Lua ratios;
+Markdown inverts it and its range. Absolute times are independent medians of
+process medians (µs per invocation in Markdown, ns in JSON). Dividing the two
+displayed times need not reproduce the ratio. JIT and AOT do not enter it.
+
+## Before/after workflow
+
+1. **Before editing**, choose the workloads, pair count and any stricter targets.
+   Freeze the old runtime with the same harness, fixtures, lockfile, toolchain,
+   build settings and machine you will use for the candidate.
+2. **After editing**, run against the named freeze. The driver re-executes the
+   saved binary alongside the candidate; it does not compare against old times.
+3. **Validate** the paired run's `results.json`, not the frozen report. Replace
+   `RUN` below with the directory printed by `run`.
+
+```sh
+uv run python scripts/bench.py freeze --name before --suite matched
+# After the change:
+uv run python scripts/bench.py run matched --baseline before --runs 7
+uv run python scripts/bench.py gates target/bench/runs/RUN/results.json
+```
+
+`freeze` defaults to `matched` and one process. It saves the executable and
+`<binary>.<suite>.json` under `target/bench/baselines/NAME/`. A name can hold
+another matrix for the identical binary; existing reports are not overwritten.
+Use a new name for a different build. For an externally stored freeze, use
+`--baseline-executable PATH` instead of `--baseline NAME`; `--baseline-report`
+overrides companion report discovery.
+
+Pair `matched` original, forms or cost, `embedding` forms or entry, `micro`,
+or `runtime` controls. Repeat the group on both commands. A full original
+freeze covers `--only calls` or any other single original case; a micro freeze
+covers any subset of its cases. Freezes and pairs use interpreter execution,
+not JIT or AOT. Changed harness inputs require a new freeze on the **old**
+runtime. The driver checks binary and workload hashes; the checker validates
+configuration, rows, pair identities, sample counts, sizes, batches and checksums.
+
+### Gates and uncertainty
+
+- Use seven sequential pairs by default. Baseline goes first in odd-numbered
+  pairs, candidate first in even ones. Workload and engine order reverses every
+  two pairs. `gates` requires at least seven ordinary pairs, three warmups and
+  eleven checked samples per route. Do not extend a report or select favorable
+  reruns. Record conflicting results and investigate noise separately.
+- For each workload and phase, divide the candidate process median by its
+  paired baseline median. **The median of those ratios** is the sole timing
+  estimator. Report the min–max pair range; it is not a confidence interval.
+- The default maximum is **1.05** for Kagari execution and lifecycle phases.
+  For a predeclared 10% reduction in `calls`, append `--target calls=0.90` to
+  `gates`. Repeat `--target` for other execution or retirement rows. Setup and
+  Lua timings are diagnostics. `--output PATH` saves the detailed decision;
+  exit codes are 0 for pass, 1 for failed or inconclusive gates, 2 for invalid
+  evidence. Passing timing gates does not establish memory, correctness or CI
+  acceptance.
+- Keep launcher conditions fixed. For very short cases such as `entry`, check
+  identical images against each other if paths change. A historical [A/A
+  control](../docs/interpreter-performance-plan.md#entry-timing-control-for-p1-and-later-comparisons)
+  measured 1.222 with different path lengths and 1.000 with equal-length names
+  in one directory. Do not discard a failure on that assumption alone.
+
+## Profiling
+
+```sh
+uv run python scripts/bench.py profile matched arrays maps
+uv run python scripts/bench.py profile embedding --group forms byte_state host_callback
+uv run python scripts/bench.py profile micro --group dynamic
+uv run python scripts/bench.py profile micro --only result_chain
+```
+
+Profile originals, source forms, entry or micro cases separately from timing.
+Pass workload names as separate arguments or one name with `--only`. The
+sampler runs one warmed interpreter workload per process and saves metadata
+and observations under `target/bench/profiles/`.
+
+- **macOS:** `/usr/bin/sample` captures five seconds of all-thread stacks in a
+  ten-second execution window using the release worker. These are wall-clock
+  samples, not exclusive CPU costs.
+- **x64 Windows:** use 64-bit Python. The default `profiling` build inherits
+  release optimization with full debug information. Supply `--executable PATH`
+  and `--pdb PATH` together to sample a saved pair. DbgHelp resolves sampled
+  instruction pointers; optional `llvm-symbolizer` on `PATH` can recover
+  missing inline contexts for verified addresses.
+
+In Windows `samples.json`, `symbols`, `source_lines` and `inline_leaves` are
+**overlapping views** of the same samples. Do not sum them. Unverified nearest
+symbols count toward `unresolved_fraction`; `missing_source_fraction` also
+includes missing lines. `addresses[].inline_frames` lists inline contexts from
+innermost outward, not a runtime stack. A source line's share is not its
+independent cost.
+
+## Historical measurements
+
+These results describe the recorded revisions and estimators only. They are
+not current scores or inputs to `gates`. See also the [performance archive](../docs/performance-baseline.md).
+
+### Post-IP13 micro-op baseline
+
+**Historical, not an IP13 speedup.** Runtime `7bc90dfa086249c33de3378efca8e7062bcb2ece`
+plus the benchmark change, Windows 11 build 26300, i9-12900K (24 logical CPUs),
+Rust 1.100.0 x86-64 MSVC, workspace release opt-level 3, default Cargo
+parallelism and existing build cache. Vendored PUC Lua 5.4.9 (`lua-src`
+551.0.2, `mlua` 0.12.2); Kagari JIT off. Seven fresh sequential single-threaded
+processes, alternating order, no forced affinity, three warmups and eleven
+samples each. Times are medians of process medians in µs per entry. VM/Lua
+is the median **within-process** ratio. Twenty-six cases exceeded 1.3× in
+every process, a screening threshold rather than a significance test.
+
+| Case | VM µs | Lua µs | VM/Lua | Compact instructions/entry |
+| --- | ---: | ---: | ---: | ---: |
+| `result_chain` | 42006.2 | 2432.4 | 17.21× | 2,975,177 |
+| `option_chain` | 13435.6 | 2389.5 | 5.66× | 2,475,157 |
+| `closure_captured_cell` | 4745.9 | 1097.0 | 4.33× | 800,063 |
+| `string_concat` | 14533.4 | 3392.2 | 4.31× | 1,250,090 |
+| `closure_stateless` | 3602.8 | 863.5 | 4.14× | 600,047 |
+| `closure_captured_read` | 3727.8 | 971.1 | 3.84× | 600,050 |
+| `array_ref_rw_host` | 2295.6 | 605.8 | 3.79× | 650,084 |
+| `array_ref_rw` | 2095.0 | 600.2 | 3.48× | 650,084 |
+| `interface_poly` | 4398.0 | 1313.4 | 3.43× | 950,081 |
+| `array_i32_rw` | 1881.7 | 612.4 | 3.06× | 550,057 |
+| `call_multi_arg_ref` | 3659.2 | 1212.9 | 3.02× | 850,081 |
+| `enum_match` | 4384.9 | 1569.0 | 2.80× | 1,375,102 |
+| `struct_field_rw` | 2836.1 | 1011.6 | 2.77× | 750,069 |
+| `tail_recursion` | 36.0 | 14.2 | 2.54× | 10,016 |
+| `switch_dispatch` | 2517.1 | 1037.9 | 2.43× | 943,808 |
+| `struct_field_flat_rw` | 2286.4 | 968.6 | 2.40× | 650,059 |
+| `alloc_struct_reuse_control` | 2806.9 | 1195.0 | 2.36× | 750,057 |
+| `string_eq_same_ref` | 1502.4 | 680.9 | 2.22× | 450,045 |
+| `float_f64_loop` | 871.4 | 416.8 | 2.09× | 250,027 |
+| `call_one_arg_ref` | 1990.4 | 958.5 | 2.06× | 450,041 |
+| `string_eq_different_length` | 1249.2 | 627.8 | 1.98× | 350,039 |
+| `call_multi_arg_scalar` | 2112.5 | 1088.9 | 1.94× | 750,055 |
+| `nested_loop` | 476.6 | 264.7 | 1.81× | 178,250 |
+| `string_eq_equal_distinct` | 1511.0 | 981.8 | 1.57× | 450,056 |
+| `call_one_arg_scalar` | 1222.0 | 829.2 | 1.48× | 350,031 |
+| `string_eq_equal_length` | 1311.6 | 887.4 | 1.47× | 350,039 |
+| `enum_construct_match` | 5972.1 | 6833.7 | 0.87× | 1,475,102 |
+| `alloc_short_lived_struct` | 3686.6 | 5036.3 | 0.73× | 750,054 |
+| `alloc_short_lived_enum` | 4374.1 | 6203.5 | 0.71× | 1,050,072 |
+
+Entries performed 50,003 operations except `nested_loop` (50,032 inner
+iterations) and `tail_recursion` (1,000 calls; 11,016 instructions observed,
+10,016 reconstructed). Four extra arguments added 17.69 ns/call for scalars
+and 33.70 ns for references despite eight extra instructions in both cases.
+An installed but unused Host schema added 3.95 ns/reference swap with identical
+counts. Immutable capture added 3.04 ns/call over stateless closures and a
+mutable cell another 20.32 ns. Lua status/value pairs omit Kagari error origins;
+propagation gaps and faster fresh-object cases do not isolate GC costs.
+
+### Interpreter diagnosis (BP02), 2026-10-03
+
+**Historical Windows sampling.** On an i9-12900K, Windows 11 build 26300,
+Rust/Cargo 1.99.0 MSVC, optimized release with debug symbols, default Cargo
+parallelism and a warm build cache, six sequential ten-second interpreter
+windows yielded 25,491 instruction-pointer samples after three warm calls each.
+Frame access/checks accounted for 17.06–23.21% and instruction fetch/clone for
+8.53–12.56%. Arithmetic executed 750,014 observed Kagari instructions versus
+250,007 Lua hook events. Scalar and call workloads saw no GC cycles; `maps`
+allocated 2,001 managed objects and collected five times per call on that
+runtime. These were not Rust allocation counts. See [profiling](#profiling)
+for current sampling coverage and attribution limits.
