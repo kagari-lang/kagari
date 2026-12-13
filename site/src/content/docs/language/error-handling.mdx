@@ -45,10 +45,16 @@ provides `20`, so the function returns `Some(42)`. In `compute`, `second?` unwra
 the successful `22`. The enclosing success type need not equal the operand's
 success type; the failure must fit the enclosing carrier's propagation contract.
 
-Result propagation may convert `E` to the enclosing error type `F` using one
-selected `From<E>` implementation. That conversion runs once only on Err; it does
-not search conversion chains or silently convert ordinary assignments. Propagation
-preserves the original Err origin metadata instead of recording a second origin.
+For standard Option-to-Option and Result-to-Result propagation, `?` tests the
+variant directly. If the types match exactly, it returns the original `None`
+or `Err` on failure. If only the success type changes, it builds a `None` or
+`Err` of the new type without calling a conversion.
+
+When a `Result<T, E>` propagates into a `Result<U, F>` with a different error
+type, `Err(e)` calls the selected `<F as From<E>>::from(e)` once and wraps the
+result in the new `Err`. `Ok` skips conversion. Kagari does not search conversion
+chains or silently convert ordinary assignments. A trap in the conversion is not
+turned into an `Err`.
 See the canonical <a href={source('examples/syntax/error-conversion.kgr')}>error conversion example</a>.
 
 ## One useful mistake: mixing standard carriers
@@ -69,11 +75,15 @@ to become an Option merely because `?` appears inside an Option-returning functi
 
 ## Custom propagation is an ordinary trait contract
 
-The general mechanism is implemented through `Try` and `FromResidual`. A
-**residual** is the failure-side value carried out of an unsuccessful operation.
-`Try` declares associated `Output` and `Residual` types; `branch` yields a
-`ControlFlow::Continue(output)` or `ControlFlow::Break(residual)`. The enclosing
-return type must accept that residual through `FromResidual`.
+`Try` declares associated `Output` and `Residual` types. For a custom `Try` or
+a custom return type accepting a standard **residual** (the failure-side value),
+`?` calls `Try::branch` once. `ControlFlow::Continue(output)` supplies the
+expression's value. On `ControlFlow::Break(residual)`, `?` calls the return
+type's `FromResidual::from_residual` once and returns its result early.
+
+Standard Option and Result pairs satisfy the same checks without those two
+calls. Calling either method explicitly is still an ordinary call: for example,
+`branch` just gives you a `ControlFlow` to inspect.
 
 These names require explicit imports from `core::ops` or `std::ops`. Local
 structs and enums can implement the protocols, and generic functions can declare
@@ -92,9 +102,21 @@ A complete advanced example, useful after the
 
 ## Errors as values are not traps
 
-An Err is ordinary data that a script can inspect. Checked overflow, bounds errors
-and invalid handles trap the root call instead. Cancellation and resource exhaustion
-terminate it. Neither matching Result nor `?` catches those outcomes.
+`Err("missing")` carries the string, not a source location or stack. Constructing
+or propagating it produces no diagnostic. If `main` returns that `Err` directly,
+the CLI prints `Result::Err: missing` and exits with status 1. An `Err` handled
+inside the script, or nested in `Ok`, does not trigger this entry check.
+
+If you need the stack at the point of failure, import `std::debug::Backtrace`
+with Std installed and save `Backtrace::capture()` in your error payload there.
+Later, `as_str()`, `Display` and `Debug` read the same
+<a href={source('docs/spec/error-reporting.md#explicit-script-backtraces')}>saved text</a>.
+Capturing in the caller instead shows the caller's current stack, after the
+function that returned `Err` has already left it.
+
+Checked overflow, bounds errors and invalid handles trap the root call instead.
+Cancellation and resource exhaustion terminate it. Neither matching Result nor
+`?` catches those outcomes.
 
 Cleanup releases execution resources; it does not roll back business effects.
 If a function changes a shared vector and later returns Err or traps, completed

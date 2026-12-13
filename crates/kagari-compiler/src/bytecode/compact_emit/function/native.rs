@@ -16,14 +16,10 @@ impl Lowering<'_, '_> {
         args: &[MirValue],
         span: Span,
     ) -> Result<(), EmitError> {
-        match FoundationNative::for_id(&import.instance.declaration) {
-            Some(FoundationNative::MakeErrResidual | FoundationNative::ForwardErrOrigin) => {
-                return self.result_origin(dst.value(), import, args, span);
-            }
-            Some(FoundationNative::RangeBound(_)) => {
-                return self.range_bound(dst.value(), import, args, span);
-            }
-            None => {}
+        if let Some(FoundationNative::RangeBound(_)) =
+            FoundationNative::for_id(&import.instance.declaration)
+        {
+            return self.range_bound(dst.value(), import, args, span);
         }
         if let Some(adapter) = &import.result_adapter {
             let owner = self.links.module_ref(adapter.implementation.key.module());

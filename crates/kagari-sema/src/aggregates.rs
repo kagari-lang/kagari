@@ -21,7 +21,7 @@ use crate::{
         traits::TraitSignature,
     },
     declarations::{Declaration, DeclarationId, Declarations},
-    language::{items::derive_failure_origin, semantics as builtin_traits},
+    language::semantics as builtin_traits,
     resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{GenericBounds, ModuleSignatures, constraints},
@@ -139,8 +139,6 @@ pub struct NativeTypeSignature {
 /// Canonical enum variant, payload types and logical variant slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantSignature {
-    /// True only for the checked canonical `Result::Err` variant.
-    pub reports_failure: bool,
     pub shape: VariantShape,
     /// Canonical semantic definition identity used as the catalog key.
     pub id: DefinitionId,
@@ -660,7 +658,6 @@ impl ModuleBuilder {
                     .variants
                     .insert(variant_id.clone(), (id.clone(), variants.len()));
                 variants.push(VariantSignature {
-                    reports_failure: false,
                     shape: variant.shape.clone(),
                     id: variant_id.clone(),
                     owner: id.clone(),
@@ -670,7 +667,7 @@ impl ModuleBuilder {
                     declaration: declaration.clone(),
                 });
             }
-            let mut signature = EnumSignature {
+            let signature = EnumSignature {
                 id: id.clone(),
                 generic_params: declarations.parameters_of(id),
                 bounds: signatures
@@ -680,9 +677,6 @@ impl ModuleBuilder {
                 declaration: declaration.clone(),
                 variants,
             };
-            if enumeration.visibility == Visibility::Public {
-                derive_failure_origin(&mut signature);
-            }
             self.indexes
                 .enumerations
                 .insert(id.clone(), Arc::new(signature));

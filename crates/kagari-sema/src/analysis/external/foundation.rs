@@ -103,9 +103,9 @@ fn authored_foundation_roles_and_forwarders_control_application() {
             result
                 .variants
                 .iter()
-                .map(|variant| (variant.name.as_str(), variant.reports_failure))
+                .map(|variant| variant.name.as_str())
                 .collect::<Vec<_>>(),
-            [("Ok", false), ("Err", true)]
+            ["Ok", "Err"]
         );
     }
     let facts = file.analyze(&Default::default()).unwrap().facts();

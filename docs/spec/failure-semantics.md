@@ -5,15 +5,26 @@ rollback. A failed call stops further execution but preserves completed effects.
 
 ## Business-value propagation
 
-`?` on built-in Option/Result returns None/Err from the nearest function or
-closure. Result propagation converts the error payload through the destination's
-`From` implementation when needed and preserves the original Err metadata.
-It does not capture a second origin for the propagated Err, roll back prior
-side effects, catch a trap, or clear root termination. Normal frame return
-releases that frame's roots and host resources. Constructors,
-explicit conversions and matching are defined in [builtins](builtins.md#option-and-result).
-See [error origins and diagnostic stacks](error-reporting.md) for reporting rules.
-A general propagation trait and Error/cause protocol are deferred.
+`Err(e)` is a normal return value, not an execution failure. It has no implicit
+origin, backtrace or diagnostic. A script can explicitly save
+[`std::debug::Backtrace`](error-reporting.md#explicit-script-backtraces) in its
+payload. A host can inspect the [typed entry payload](embedding-api.md#entry-results)
+or [capture the active stack](embedding-api.md#error-and-diagnostic-model) during
+a Native call. Neither operation attaches metadata to the value.
+
+Standard Core Option and Result `?` evaluates the operand once and tests it
+directly. `Some` and `Ok` yield their payload. `None` and `Err` return from the
+nearest function or closure, reusing the failed value for an identical carrier
+or constructing the failure at the target type otherwise. Changing only the
+success type runs no conversion. If the error type changes, the selected `From`
+runs once on `Err`, before construction. A trap there remains a trap at the
+conversion, not a returned `Err`.
+
+Propagation does not roll back completed effects, catch traps or clear root
+termination. Normal return releases the frame's roots and host resources.
+See [Option and Result](builtins.md#option-and-result) for constructors and
+matching and [propagation protocols](builtins.md#propagation-protocols) for
+custom carriers. An Error/cause protocol is deferred.
 
 ## Failure classes
 

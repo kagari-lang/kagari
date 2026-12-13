@@ -118,7 +118,6 @@ fn main() {
     .map(|(name, payload)| VariantDef {
         name: name.into(),
         payload,
-        reports_failure: false,
         shape: Default::default(),
     })
     .collect();

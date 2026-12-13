@@ -1,0 +1,36 @@
+//! Explicit snapshots of the active script stack.
+
+use alloc::string::String;
+
+use core::fmt::{Debug, Display};
+
+native fn capture_text() -> String;
+
+/// A detached stack rendered at capture time, independent of any Result.
+pub struct Backtrace {
+    val text: String
+}
+
+impl Backtrace {
+    /// Capture up to 128 physical script frames, innermost first.
+    pub fn capture() -> Self {
+        Backtrace { text: capture_text() }
+    }
+
+    /// Read the saved text without inspecting the current stack.
+    pub fn as_str(self) -> String {
+        self.text
+    }
+}
+
+impl Display for Backtrace {
+    fn display(self) -> String {
+        self.text
+    }
+}
+
+impl Debug for Backtrace {
+    fn debug(self) -> String {
+        self.text
+    }
+}

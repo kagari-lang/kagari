@@ -4,7 +4,6 @@ mod declarations;
 mod exports;
 pub(super) mod graph;
 pub(super) mod interfaces;
-pub(super) mod result;
 mod storage;
 pub(super) mod strings;
 

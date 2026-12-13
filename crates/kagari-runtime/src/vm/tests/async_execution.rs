@@ -256,7 +256,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
             Opcode::SetStructFieldRef,
             Opcode::MakeInterface,
             Opcode::CallInterface,
-            Opcode::MakeResultErr,
+            Opcode::MakeEnum,
             Opcode::TestEnumVariant,
             Opcode::GetEnumPayloadRef,
             Opcode::DisplayString,
@@ -309,31 +309,17 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         let Value::Ref(result) = outcome.as_ref().as_ref().unwrap() else {
             panic!("expected a rooted Result");
         };
-        let slot = vm.heap.root_slot(result.root()).unwrap();
-        // SAFETY: the task outcome roots the Result and its payload in this heap.
-        let (message, trace) = unsafe {
+        drop(task);
+        // SAFETY: only the detached outcome roots the Result and its payload.
+        unsafe {
+            vm.heap.collect(&[]).unwrap();
+            let slot = vm.heap.root_slot(result.root()).unwrap();
             assert_eq!(vm.heap.layout_tag(slot).unwrap(), 1);
             let [message] = vm.heap.refs(slot).unwrap() else {
                 panic!("expected an Err with one reference payload");
             };
-            (
-                vm.heap.string(*message).unwrap(),
-                vm.heap.error_trace(slot).unwrap(),
-            )
-        };
-        assert_eq!(message, "seed/a/b/c");
-        // `?` calls Core's synchronous Result helpers; their replacements
-        // must retain the Err origin from this async resume body.
-        let [frame] = trace.frames() else {
-            panic!("the original Err was constructed in the resumed task");
-        };
-        assert!(matches!(frame.function.generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory: owner }) if owner.as_ref() == &factory));
-        let source = frame.source.as_ref().unwrap();
-        assert_eq!(
-            &REFS[source.span.start as usize..source.span.end as usize],
-            "Err(message)"
-        );
+            assert_eq!(vm.heap.string(*message).unwrap(), "seed/a/b/c");
+        }
     }
 }
 

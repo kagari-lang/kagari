@@ -185,10 +185,10 @@ fn core_only_propagation_selects_the_custom_carrier_and_residual() {
         .expressions()
         .find_map(|(id, _)| checked.typed.type_table().propagation(id))
         .expect("operand(state)? must record both selected calls");
-    for (call, expected) in [
-        (&propagation.branch, "Carrier"),
-        (&propagation.from_residual, "Residual"),
-    ] {
+    let [branch, from_residual] = propagation.calls() else {
+        panic!("custom propagation must call both selected methods");
+    };
+    for (call, expected) in [(branch, "Carrier"), (from_residual, "Residual")] {
         let [actual] = call.signature.as_ref().unwrap().params.as_slice() else {
             panic!("expected one parameter");
         };

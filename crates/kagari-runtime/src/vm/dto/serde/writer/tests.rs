@@ -74,7 +74,6 @@ fn failed_formatting_and_duplicate_fields_bound_effects_before_publish() {
             fields: vec![string.clone()],
             names: vec!["value".into()],
             variant: None,
-            reports_failure: false,
         };
         let mut record = writer.compound(shape, 2).unwrap();
         record.serialize_field("value", "é").unwrap();

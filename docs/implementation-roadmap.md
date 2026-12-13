@@ -2177,6 +2177,13 @@ remove consecutive literal loads and copies while retaining checked
 arithmetic. Both stages pass all 69 execution guards. Measure indexed
 unsigned evaluation and integer conversion before considering grouping.
 
+[Plain Result P0–P5](interpreter-performance-plan.md#plain-result-and-standard-propagation)
+removes implicit diagnostics, lowers standard `?` directly, provides explicit
+Std Backtrace and packs small scalar enums in managed slots on 64-bit targets.
+P4/P5 pass both pinned 29-row comparisons against P1 and P2, with the
+self-tail control close to the limit against P1. P1's separate historical
+array/field regressions have not been attributed. Overall acceptance remains open.
+
 [IP19 outgoing window consumption](interpreter-performance-plan.md#ip19-outgoing-window-consumption)
 removes redundant scalar clearing at construction. Whole-window validation
 and GC root retirement remain in force.
@@ -3105,25 +3112,30 @@ preparation and execution.
 
 ## Enum layouts
 
+The [managed-slot implementation](architecture/runtime.md#values-and-roots) is a
+bounded step, not the general EL cutover. It does not implement reference niches,
+wide payload packing or a scalar-bank call ABI.
+
 The [enum layout design](enum-layout-design.md) owns a common layout mechanism for
 Option, Result and eligible small standard/user enums, including required
 compositional niche encoding. The user deferred this work on 2026-11-08 to review
 Runtime execution and ownership first. EL00 baseline/models are locally complete
 and retained; EL01-EL04 remain unstarted and inactive. Preserve nominal types,
-syntax, nested states, trait/propagation
-behavior and Result error-origin capture/forwarding. Explicit tags remain the
-fallback when niches are unavailable; large/recursive layouts may remain heap-backed.
+syntax, nested states and trait/propagation behavior. An `Err` carries only its
+payload. Explicit tags remain the fallback when niches are unavailable;
+large/recursive layouts may remain heap-backed.
 
-The design owns applied-layout/origin lifetime, shared generic transport, GC,
+The design owns applied-layout lifetime, shared generic transport, GC,
 source-free validation, host conversion and native/interpreter agreement. EL00
-selects typed packed records of at most 24 bytes, scoped views and eight-byte
-non-reused descriptor/origin tokens. A uniform widened Value was rejected: the
+modeled typed packed records of at most 24 bytes and scoped views. Revisit
+that model without origin tokens before choosing transport. A uniform widened
+Value was rejected: the
 measured naive carrier increases Value from 16 to 40 bytes. The existing-runtime
 baseline and finite layout/retention/span models freeze niche and numeric gates
-at the design owner; production storage remains unchanged.
+at the design owner; these historical models predate managed-slot immediates.
 EL01 direct-layout cutover alone does not complete delivery: niche encoding and
 integrated acceptance in EL02/EL03 are required. No allocation/performance result
-is claimed for production. The feature-enabled probe, structure, formatting,
+is claimed for the deferred EL model. The feature-enabled probe, structure, formatting,
 workspace all-target Clippy, scoped probe Clippy and diff checks pass; full tests
 and exhaustive platform/backend/feature acceptance remain CI-owned. Target the
 existing Runtime collector and coordinate final adapter

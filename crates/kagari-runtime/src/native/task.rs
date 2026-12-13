@@ -144,9 +144,7 @@ pub(crate) fn valid_task_storage(module: &CompactModule) -> bool {
                         .map(|variant| variant.name.as_str())
                         .eq(SpawnError::VARIANTS.iter().copied())
                     && ty.variants.iter().all(|variant| {
-                        variant.payload.is_empty()
-                            && variant.shape.labels().is_none()
-                            && !variant.reports_failure
+                        variant.payload.is_empty() && variant.shape.labels().is_none()
                     })
             }
             _ => {}

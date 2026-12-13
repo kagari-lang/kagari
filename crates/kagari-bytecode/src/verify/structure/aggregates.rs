@@ -13,7 +13,6 @@ use crate::{
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::layout::StructFieldLayout;
 use kagari_types::{
-    language::binding::result_declaration,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
     visibility::Visibility,
@@ -22,7 +21,6 @@ use kagari_types::{
 impl Checker<'_, '_> {
     pub(super) fn construct(
         &mut self,
-        opcode: Opcode,
         dst: u32,
         index: u32,
         variant: Option<u32>,
@@ -40,13 +38,6 @@ impl Checker<'_, '_> {
                 .variants
                 .get(variant as usize)
                 .ok_or(VerifyError::InvalidProduct("enum variant index"))?;
-            let capture = opcode == Opcode::MakeResultErr;
-            require(
-                member.reports_failure == capture
-                    && (!capture
-                        || variant == 1 && enumeration.declaration == result_declaration()),
-                "Result Err constructor requires canonical reporting variant and explicit origin capture",
-            )?;
             (
                 self.layout
                     .aggregate(dst, &enumeration.declaration, &enumeration.arguments)?,

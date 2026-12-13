@@ -1024,13 +1024,7 @@ impl PreparedFunc {
                         .replace_function_target(slot)
                         .ok_or(LinkError::NativeSlotLimit)?;
                 }
-                Operands::RangeBound { import, .. } => {
-                    let NativeAdmission::RangeBound(kind) = link.natives[import as usize] else {
-                        unreachable!("verified fixed RangeBound import");
-                    };
-                    // The checked Bound layout fixes all variant tags and payloads.
-                    *last = Extension::for_range(kind).0;
-                }
+
                 Operands::MakeFuture { target, .. } => {
                     // This opcode always names an exact body. Dense body order
                     // currently matches wire order; no named-slot lookup applies.
@@ -1115,9 +1109,18 @@ impl PreparedFunc {
                     }
                 }
                 operands => {
-                    let site = match link.linked.aggregates.site(operands) {
-                        Some(site) => Some(site),
-                        None => tuple_sites.site(&body.refs, operands, cancel)?,
+                    let site = match operands {
+                        Operands::RangeBound { import, layout, .. } => {
+                            let NativeAdmission::RangeBound(kind) = link.natives[import as usize]
+                            else {
+                                unreachable!("verified fixed RangeBound import");
+                            };
+                            Some(link.linked.aggregates.range_bound(kind, layout))
+                        }
+                        Operands::MakeTuple { .. } | Operands::TupleField { .. } => {
+                            tuple_sites.site(&body.refs, operands, cancel)?
+                        }
+                        _ => link.linked.aggregates.site(operands),
                     };
                     if let Some(site) = site {
                         let index = u32::try_from(aggregate_sites.len())

@@ -216,7 +216,7 @@ fn provider(identity: ModuleIdentity) -> ExecutableModule {
 }
 
 #[test]
-fn source_free_native_option_uses_checked_boxed_layouts() {
+fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     let cancel = CancellationToken::default();
     let owner = ModuleIdentity::new(Batch::PACKAGE, Batch::MODULE).unwrap();
     let file = SourceFile::new_in_module(URI, SOURCE, owner).unwrap();
@@ -346,6 +346,14 @@ fn source_free_native_option_uses_checked_boxed_layouts() {
             vm.run_named(&number, &[Argument::Scalar(mode)], &cancel),
             Ok(Value::Scalar(value)) if value == expected
         ));
+    }
+
+    if cfg!(target_pointer_width = "64") {
+        assert_eq!(
+            vm.heap.live_bytes(),
+            0,
+            "neither scalar variant needs a box"
+        );
     }
 
     for (entry, args, present) in [

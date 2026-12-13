@@ -151,7 +151,6 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
         arguments: vec![],
         variants: vec![
             EnumVariantLayout {
-                reports_failure: false,
                 shape: VariantShape::Positional,
                 declaration: declaration
                     .child(DefinitionKind::Variant, "Empty", 0)
@@ -159,7 +158,6 @@ fn empty_construction_consumes_staged_inputs_and_enum_tag_has_exact_type() {
                 payload: vec![],
             },
             EnumVariantLayout {
-                reports_failure: false,
                 shape: VariantShape::Positional,
                 declaration: declaration
                     .child(DefinitionKind::Variant, "Item", 0)

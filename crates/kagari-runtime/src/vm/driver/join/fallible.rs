@@ -10,7 +10,7 @@ use crate::{
 };
 
 // Independent verification fixes Core Result's two ordinals and substituted
-// single-field layout, including the reporting role of Err.
+// single-field layout.
 const OK: u16 = 0;
 const ERR: u16 = 1;
 
@@ -40,9 +40,9 @@ impl TryJoin {
         // SAFETY: this root holds the observed branch's exact Result in this heap.
         match unsafe { heap.layout_tag(slot) }? {
             ERR => {
-                // Err's immutable representation depends only on E. Rebinding
-                // the unused success type keeps the payload and exact optional
-                // origin without adding a frame or changing the source value.
+                // Both boxed and immediate slots carry the active variant's
+                // fields independently of T. Readers accept either storage
+                // even when a new Result<(T, U), E> would construct a box.
                 Ok(Some(TypedRoot {
                     ty: self.output.clone(),
                     root: observed.root().clone(),
@@ -62,8 +62,10 @@ impl TryJoin {
         let (mut ref_count, mut scalar_count) = (0, 0);
         for (value, bank) in values.into_iter().zip(self.success_banks) {
             let slot = heap.root_slot(result_root(value)?.root())?;
+            let mut inline = 0;
             // SAFETY: both outputs are rooted and already observed as Ok.
-            let (fields, bits) = unsafe { (heap.refs(slot)?, heap.scalars(slot)?) };
+            let (fields, bits) =
+                unsafe { (heap.refs(slot)?, heap.value_scalars(slot, &mut inline)?) };
             match (bank, fields, bits) {
                 (SlotBank::Ref, [field], []) => {
                     refs[ref_count] = *field;

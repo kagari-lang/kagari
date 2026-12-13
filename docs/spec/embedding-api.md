@@ -110,6 +110,22 @@ public metadata and access of the selected actor object.
 5. Invoke `call` for synchronous functions or submit asynchronous work through the
    actor.
 
+### Entry results
+
+`Runtime::run_entry` and a completed `EntryOutcome::result` both yield an
+`EntryValue` on successful execution, even when `main` returns `Err(e)`.
+`EntryValue::ty()` identifies the verified return type. On the originating actor,
+`Runtime::entry_failure(&value)` returns `Result<Option<EntryFailure>, ExecutionError>`.
+It inspects only the outer canonical Core `Result::Err`, without running script
+or formatting the payload. `Ok(Err(e))`, `None` and lookalike enums yield
+`Ok(None)`.
+
+For `Err(e)`, the host receives `Ok(Some(failure))`. `failure.payload` is an
+`EntryValue` of the returned error type `E`, not a preview or trace. A heap-backed
+payload has its own actor-local root and survives dropping the enclosing result.
+Use `scalar::<T>()` for an exact scalar match or `string_root()` for a `String`;
+other references can remain opaque. Presentation is a host decision.
+
 ### Scoped external Host entry
 
 Obtain a scoped function with `bind_scoped` and call `Runtime::scope_host` with
@@ -157,6 +173,19 @@ Verification and linking report structured executable/admission failures.
 `ExecutionError` has a `RuntimeErrorKind`, the available origin, and optional
 bounded async provenance. Debug or attached source text can augment locations
 without changing executable results or authority.
+
+Constructing or propagating a script `Err` does not capture diagnostics. A Native
+callback can explicitly call `NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`.
+The caller owns a snapshot of the current synchronous script stack, independent
+of any payload. Capture can fail on allocation; a call without script frames
+returns an empty snapshot. This is not a script API.
+
+Capture keeps at most 128 physical script frames. `ErrorTrace::frames()` resolves
+them on first inspection from versioned symbols and word PCs, innermost first.
+Source locations are optional.
+`omitted_frames()` counts additional outer frames, distinct from a frame's
+`tail_calls_elided()` flag. The snapshot retains neither script heap roots nor
+the executable image.
 
 ## Hot reload API
 

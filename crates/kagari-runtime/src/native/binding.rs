@@ -996,7 +996,7 @@ mod carrier {
         }
     }
 
-    // The boxed Option adapter accepts the existing leaf carriers without
+    // The Option adapter accepts the existing leaf carriers without
     // allocating a Rust-side wrapper or implying nested carrier support.
     trait ValueOutput: 'static {
         fn ty() -> Ty;

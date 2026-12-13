@@ -241,7 +241,6 @@ impl<'a> Projection<'a, '_> {
                             .map(|ty| self.value(ty, true))
                             .collect::<Result<_, SourceInputError>>()?,
                         shape: variant.shape.clone(),
-                        reports_failure: variant.reports_failure,
                     })
                 })
                 .collect::<Result<_, SourceInputError>>()?;

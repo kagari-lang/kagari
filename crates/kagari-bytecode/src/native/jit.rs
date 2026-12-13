@@ -514,14 +514,6 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
     // consume Runtime's already-staged slots rather than marshalling their bases.
     let (inputs, output) = match (instruction.opcode, instruction.operands) {
         (
-            Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
-            Operands::ResultOrigin {
-                bank: SlotBank::Scalar,
-                payload,
-                ..
-            },
-        ) => ([Some(payload), None], None),
-        (
             Opcode::MoveToOutScalar | Opcode::MakeCellScalar | Opcode::WriteCellScalar,
             Operands::Ab { b: src, .. },
         )
@@ -588,21 +580,11 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
         | (Opcode::StrConcatN, Operands::StrConcatN { .. })
         | (Opcode::StringPartsJoin, Operands::Abc { .. })
         | (Opcode::MakeArrayScalar | Opcode::MakeArrayRef, Operands::MakeArray { .. })
-        | (
-            Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr,
-            Operands::Construct { .. },
-        )
+        | (Opcode::MakeStruct | Opcode::MakeEnum, Operands::Construct { .. })
         | (Opcode::MakeTuple, Operands::MakeTuple { .. })
         | (Opcode::GetTupleFieldRef, Operands::TupleField { .. })
         | (Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef, Operands::AggregateRead { .. })
-        | (Opcode::SetStructFieldRef, Operands::StructFieldWrite { .. })
-        | (
-            Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
-            Operands::ResultOrigin {
-                bank: SlotBank::Ref,
-                ..
-            },
-        ) => ([None, None], None),
+        | (Opcode::SetStructFieldRef, Operands::StructFieldWrite { .. }) => ([None, None], None),
         _ => return None,
     };
     Some(ScalarInstruction::Effect {

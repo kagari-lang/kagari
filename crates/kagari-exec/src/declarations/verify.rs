@@ -384,13 +384,13 @@ pub fn type_definition_valid(
         }
         _ => {}
     }
-    let origin_valid = if ty.kind == TypeDefKind::Enum && owner == &CoreEnum::Result.declaration() {
-        CoreEnum::Result.shape_valid(owner, ty.shape())
-    } else {
-        ty.variants.iter().all(|variant| !variant.reports_failure)
-    };
-    origin_valid
-        && aggregate_shape_valid(ty, cancel)
+    if ty.kind == TypeDefKind::Enum
+        && owner == &CoreEnum::Result.declaration()
+        && !CoreEnum::Result.shape_valid(owner, ty.shape())
+    {
+        return false;
+    }
+    aggregate_shape_valid(ty, cancel)
         && parameters(&ty.generic_params, owner, &Parameters::new()).is_some_and(|params| {
             bounds_valid(&ty.bounds, &params, cancel)
                 && ty

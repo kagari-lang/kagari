@@ -1,3 +1,9 @@
+use core::convert::From;
+
+use core::ops::{ControlFlow, FromResidual, Try};
+
+use core::option::{Option, Some};
+
 use core::result::{Result, Ok, Err};
 
 fn origin(fail: bool) -> Result<i32, i32> {
@@ -8,7 +14,46 @@ fn origin(fail: bool) -> Result<i32, i32> {
     }
 }
 
+pub fn wide_origin() -> Result<i64, i32> {
+    Err(42)
+}
+
 pub fn propagate(fail: bool) -> Result<i32, i32> {
     val value = origin(fail)?;
     Ok(value + 1)
+}
+
+pub fn propagate_option(input: Option<i32>) -> Option<i32> {
+    Some(input? + 1)
+}
+
+pub fn change_success(input: Result<i32, i32>) -> Result<bool, i32> {
+    Ok(input? == 0)
+}
+
+pub fn change_option(input: Option<i32>) -> Option<bool> {
+    Some(input? == 0)
+}
+
+pub struct Cause {
+    val code: i32
+}
+
+impl From<Cause> for i32 {
+    fn from(value: Cause) -> Self {
+        value.code
+    }
+}
+
+pub fn convert_error(input: Result<i32, Cause>) -> Result<i32, i32> {
+    Ok(input?)
+}
+
+pub fn protocol(fail: bool) -> Result<i32, i32> {
+    match origin(fail).branch() {
+        ControlFlow::Continue(value) => Ok(value + 1),
+        ControlFlow::Break(error) => {
+            <Result<i32, i32> as FromResidual<Result<!, i32>>>::from_residual(error)
+        }
+    }
 }

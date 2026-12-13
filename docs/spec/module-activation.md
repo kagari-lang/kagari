@@ -29,6 +29,14 @@ binding: changing an alias does not retarget a retained binding to another decla
 Implementation selection does not repeat trait inference or erase lexical type,
 receiver, argument, result or host-borrow checks.
 
+For [standard Core Option and Result `?`](builtins.md#propagation-protocols),
+the variant test, projection and early return belong to the caller. There is
+no `branch` or `from_residual` call to retarget on reload. If a resumed v1 body
+must convert `Err(e)` after publication of v2, it calls the current implementation
+of the already checked `From` once. `Ok` and identity conversions make no such
+call. Custom `Try` implementations, custom return types accepting Core residuals
+and explicit protocol calls retain ordinary call selection.
+
 Created closures, cold Futures, admitted frames and admitted queued invocations
 retain their selected body/provider and matching type environment. An old resumed
 body's ordinary inner calls still use current implementations. For example, if a

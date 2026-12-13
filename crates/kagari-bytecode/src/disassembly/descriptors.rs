@@ -59,7 +59,7 @@ fn references(instruction: &DecodedInstruction) -> [Option<(Table, u32)>; 2] {
             Operands::AggregateRead { layout, .. },
         )
         | (_, Operands::StructFieldWrite { layout, .. }) => (Table::Structure, layout),
-        (Opcode::MakeEnum | Opcode::MakeResultErr, Operands::Construct { layout, .. })
+        (Opcode::MakeEnum, Operands::Construct { layout, .. })
         | (
             Opcode::EnumTag
             | Opcode::TestEnumVariant
@@ -75,9 +75,7 @@ fn references(instruction: &DecodedInstruction) -> [Option<(Table, u32)>; 2] {
             | Opcode::HostSetFieldRef,
             Operands::Field { field, .. },
         ) => (Table::HostField, field),
-        (_, Operands::CallNative { import, .. } | Operands::ResultOrigin { import, .. }) => {
-            (Table::Native, import)
-        }
+        (_, Operands::CallNative { import, .. }) => (Table::Native, import),
         (_, Operands::RangeBound { import, layout, .. }) => {
             return [
                 Some((Table::Native, import)),

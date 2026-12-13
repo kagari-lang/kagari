@@ -1,5 +1,4 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::exec_types::GeneratedEntry;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -146,7 +145,7 @@ fn pair_admission_claims_before_scope_spawn_returns_and_rejects_task_wait_cycles
 }
 
 #[test]
-fn script_try_join_preserves_the_winning_err_origin_and_drains_the_sibling() {
+fn script_try_join_preserves_the_winning_err_payload_and_drains_the_sibling() {
     let cancel = CancellationToken::default();
     let (bindings, product) = authored_product(URI, SOURCE, &cancel);
     let linked = StagedProgram::link_with_bindings(product, bindings, &cancel).unwrap();
@@ -180,7 +179,7 @@ fn script_try_join_preserves_the_winning_err_origin_and_drains_the_sibling() {
     let Ok(Value::Ref(err)) = outcome.as_ref() else {
         panic!("expected a business Err, not a task failure")
     };
-    // SAFETY: the parent outcome owns the original Err and its managed payload.
+    // SAFETY: the parent outcome roots the Err and its managed payload.
     unsafe {
         vm.heap.collect(&[]).unwrap();
         let slot = vm.heap.root_slot(err.root()).unwrap();
@@ -189,10 +188,5 @@ fn script_try_join_preserves_the_winning_err_origin_and_drains_the_sibling() {
             panic!("Err payload")
         };
         assert_eq!(vm.heap.string(*text), Ok("right failed"));
-        let [origin] = vm.heap.error_trace(slot).unwrap().frames() else {
-            panic!("original Err origin")
-        };
-        assert!(matches!(origin.function.generated.as_deref(),
-            Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some("fail")));
     }
 }

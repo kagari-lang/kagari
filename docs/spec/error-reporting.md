@@ -1,155 +1,146 @@
-# Error origins and diagnostic stacks
+# Returned errors and execution diagnostics
 
-This is the authoritative error-reporting contract. Errors remain ordinary
-`Result<T, E>` values; no `throw`, `try` or `catch` syntax is introduced.
+`Result<T, E>` is a value, not an exception. This contract separates the
+payload a function returns, an execution failure, and an explicitly requested
+snapshot of the current script stack.
 
 ## Origin ownership and propagation
 
-Only the checked `Err` member of the [canonical Result type](../../library/core/core/result.kgr)
-has the `reports_failure` layout bit. Neither a spelling nor an external flag grants it. A newly constructed `Result::Err(e)` captures the current source location
-and synchronous script stack, innermost frame first. The metadata belongs to the
-Result value, not to `e`. It records the original call stack, not a history of
-later propagation. A stored error can therefore report callers that have already
-returned when another caller inspects it.
+Neither variant of [Core Result](../../library/core/core/result.kgr) carries
+an implicit construction site or backtrace. This holds for script, Native,
+host conversion and async results. There is no hidden state to transfer on
+assignment, return, pattern matching, storage, conversion or reconstruction.
+`Option::None` has no implicit diagnostics either.
 
-| Operation | Origin behavior |
-| --- | --- |
-| New `Err(e)` | Capture a new origin and stack |
-| `?`, ordinary return, assignment, container storage | Preserve the original metadata |
+For example, `read()?` calls `read` once. On the [standard Result path](builtins.md#propagation-protocols),
+`Err(e)` is returned unchanged for an identical carrier or rebuilt at the
+target type. Only a change of error type calls `From`, once on `Err` and never
+on `Ok`. A trap in `From` is an execution failure at the conversion, not a
+returned `Err`. A backtrace captured inside that conversion has no `branch`
+or `from_residual` frame from `?`, and `read` has already returned. To keep
+context from inside `read`, capture it there.
 
-| `?` with a `From` error conversion | Convert the payload and preserve the original metadata |
-| `match r { Err(e) => Err(e), ... }` | Construct a new Err and capture a new origin |
-| `None`, propagation of None | No failure metadata |
+## Explicit script backtraces
 
-| `Ok(Err(e))` | The inner Err has metadata; the outer Ok is successful |
+With Std installed, import [`std::debug::Backtrace`](../../library/std/std/debug.kgr)
+explicitly. `Backtrace::capture()` snapshots the active script stack. The
+caller can return the snapshot on its own or store it in an error payload.
 
-Patterns expose only the payload. Equality, hashing and container key lookup ignore
-this metadata. Tuple/enum composition does not turn nested failures into top-level
-execution failures. `?` may change the payload through `From`; its preserved trace
-does not acquire conversion frames. If the conversion itself traps, that trap has
-its own execution stack, including the conversion call.
+```text
+use std::debug::Backtrace;
 
-The heap stores optional origin beside ordinary nominal enum values. Core's
-Script implementations of `branch` and `from_residual` use private checked
-constructors. Each takes the original failure and the evaluated error payload,
-then constructs a new Result with the same optional trace. A missing trace
-stays missing. The conversion runs in script before construction. Matching
-and constructing a new `Err` in user code captures a fresh origin.
-Unmarked source/native enum variants capture no origin and do not become CLI
-failures automatically. Reporting policy is checked against carried declarations.
+fn remember() -> Backtrace {
+    Backtrace::capture()
+}
+
+fn main() -> String {
+    val saved = remember();
+    saved.as_str()
+}
+```
+
+The text still shows `remember` after it returns. `saved.as_str() -> String`,
+`Display` (`"{saved}"`) and `Debug` (`"{saved:?}"`) read the same saved text.
+None captures again. Capturing after handling `Err(e)` shows the handler's
+current stack, not the callers that produced `e`.
+
+The private Native function renders the [bounded physical snapshot](#bounds-versions-and-source-positions)
+once, including the script capture wrapper when present. Frames show the
+function and word PC, plus the source URI and byte range when available.
+Self-tail elision and omitted outer frames are marked separately. Text is
+limited to 64 KiB including a truncation marker when needed. It is diagnostic
+text, not a stable serialization format.
+
+Only the immutable managed `String` is stored in the script object. The Native
+snapshot is dropped before control returns to script. Keeping a `Backtrace`
+does not retain locals, symbol maps or executable images. Capture and allocation
+failures follow normal execution failure rules, not `Result` propagation.
 
 ## Runtime and host boundaries
 
-Traps, cancellation and resource termination capture their script stack before
-frames unwind. A synchronous host reentry shares the suspended caller stack.
-Sticky termination preserves the first captured origin even when a host callback
-attempts to swallow the nested failure. Cleanup and completed side effects follow
-[the failure contract](failure-semantics.md).
+`Runtime::run_entry` succeeds when the entry returns a value, including `Err`.
+`Runtime::entry_failure(&value)` recognizes only an outer `Err` of the canonical
+Core declaration. It returns `Some(EntryFailure)` with the original typed
+`payload`, not a formatted preview. A heap-backed payload receives its own
+root in the originating actor and can outlive the enclosing value. Inspection
+checks ownership and layout and does not run script code. `Ok(Err(e))`,
+`None`, user variants named `Err` and custom carriers are not entry failures.
+See [entry results](embedding-api.md#entry-results).
 
-A host-created Err during a script call records that script call site. Native Rust
-frames are not synthesized. An Err constructed outside execution has an explicitly
-unavailable/incomplete trace. A host forwarding a nested ordinary trap can retain
-its trace using `HostError::with_trace`; constructing a new HostError from text
-alone cannot preserve an origin that was discarded by the host.
+Traps, cancellation and resource termination are execution failures. Hosts can
+inspect `ExecutionError::kind()`, `code()` and, when available, `location()`.
+A location is not a complete physical backtrace. Synchronous reentry, sticky
+termination, cleanup and completed effects follow the
+[failure contract](failure-semantics.md).
+
+A Native callback can call `NativeCtx::capture_backtrace()` explicitly. It
+returns an `ErrorTrace` or a `NativeFault` if capture fails. It observes the
+active physical script frames at that instant, including suspended callers on
+the same stack. It does not synthesize Rust frames, walk unrelated tasks or
+attach anything to a Result. A direct host invocation without script frames
+returns an empty snapshot.
 
 ## Reporting
 
-Returning Err is successful VM execution, with an ordinary `return_value` and an
-optional `ExecutionReport::failure`. `Runtime::result_failure(&value)` inspects a
-returned or rooted Err; `RuntimeError::trace` and preparation-layer embedding
-`EmbeddingError::error_trace` expose runtime-failure snapshots. These accessors do
-not print, invoke script code, or require a third-party error library.
+The CLI reports a returned outer Core `Err` as `Result::Err: <payload>` on
+stderr and exits with status 1. It prints no constructor location. Strings
+are previewed up to 4096 UTF-8 bytes at a character boundary with an ellipsis
+on truncation. Unit and scalars are rendered directly; other references use
+an opaque type description. Reporting does not invoke user formatting code.
+Handled errors and nested values do not trigger this report. Embedded hosts
+choose their own presentation policy.
 
-The CLI renders a top-level returned Err and its stack on stderr and exits with
-status 1. Ok, None and internally handled Err values do not produce an error
-report. Embedded hosts decide when and where to present reports.
-
-`ResultFailure` is a detached diagnostic preview. String payloads are shown as
-text; other payloads use the runtime's bounded structural/identity preview, never
-arbitrary user Debug/Display code. The original typed payload remains in Result.
-Try/FromResidual permit custom carriers without automatically assigning failure
-reporting policy. A custom Error trait and message/cause protocol are
-separate future features.
+An execution failure instead reports the runtime code and error, plus the
+available function, word PC and source byte range. Neither report requires
+access to the original source files.
 
 ## Bounds, versions and source positions
 
-Snapshots contain at most 128 innermost frames, an omitted-frame count and an
-incomplete flag. Function names, source URIs and payload previews are limited to
-4096 UTF-8 bytes each (a preview may append a truncation marker). Unavailable
-frames/locations are explicit and do not replace the original failure.
+An explicit snapshot keeps at most 128 innermost physical script frames,
+innermost first. `omitted_frames()` counts additional physical frames.
+[Scalar self-tail replacement](execution.md#scalar-self-tail-replacement)
+can already have retired callers. A surviving frame's `tail_calls_elided()`
+records that loss separately; it is not a count. A CLI trap location marks
+it as `[self-tail callers elided]`.
 
-Verified [scalar self-tail replacement](execution.md#scalar-self-tail-replacement)
-can retire earlier callers before failure. A surviving frame's
-`tail_calls_elided` flag reports that bounded loss of history; it is neither an
-eliminated-frame count nor the physical `omitted_frames` truncation count.
-Formatted traces mark it as `[self-tail callers elided]`. Observation before entry
-keeps ordinary frames; attaching later reports existing elision and prevents
-further replacement. The selected body's actual source origin remains authoritative.
+Each frame refers to the selected image ID, epoch, concrete function and
+word PC. Source lookup uses that version's verified origin map and document
+metadata, never current disk contents or a replacement body. A source anchor
+contains a URI limited to 4096 UTF-8 bytes, a fingerprint and a half-open byte
+span. Synthetic or unavailable locations have no invented source. A suspended
+caller identifies its call or await point, not the successor. Keep executable
+origin selection distinct from an error payload: the actual failing operation
+owns its location, not a removed instruction sharing that PC. See
+[executable origins](bytecode.md#executable-origins-and-final-pcs) and
+[AOT validation](aot.md#bundle-and-trust-contract).
 
-Each frame copies the code fingerprint, module slot and epoch, function identity/name,
-final executable `instruction_offset`, optional `semantic_origin` ID and available
-source range/position. These are different coordinates, scoped to the retained
-function/version: an origin ID is not a bytecode PC. Locations use
-one-based lines and UTF-8 byte columns, including CRLF and non-ASCII source.
-Mandatory `FunctionMetadata::origins` carries each semantic MIR emission ordinal's
-final PC, span and optional line/column. For a many-to-one PC, `instruction_origins`
-explicitly selects the actual interpreter instruction's origin;
-`FunctionMetadata::instruction_origin(pc)` does not choose the first removed
-transport alias. For example, when an outer read and `-y` share a selected PC,
-negation overflow must report `-y`, not the outer read's span.
-
-Native poll/trap offsets are semantic origin IDs. Runtime validates that ID against
-`origins`, maps it to the final PC and retains the exact native origin, even if
-another origin is the interpreter's selected one at that PC. Span and coordinates
-come from that same origin; absent coordinates stay absent, never filled from
-another alias's line table. Source-free AOT checks native origin references before
-image loading using the carried bytecode metadata, without MIR or source.
-
-Origin records and actual-origin choices survive optional debugger stripping.
-Retained source URIs identify their loaded version; stripped/unavailable URI data
-uses the loaded module label. Stack reports do not consult current disk contents
-after hot reload. A suspended caller reports its call/await point, not its successor.
-
-Snapshots contain no local values, GC roots or owning execution-version handles.
-Keeping a report does not retain script objects or old code. Hosts retaining the
-Result value itself must still use a rooted handle. Error trace data uses bounded
-host diagnostic memory outside the script heap-unit accounting. Native backends
-publish semantic origin IDs before execution checks; unsupported Result
-operations use the existing interpreter fallback.
+`ErrorTrace::frames()` resolves the captured symbols on first inspection and
+reuses that result. Formatting the snapshot for debugging can also resolve it.
+The snapshot can retain immutable symbol maps and document metadata after
+reload, but no local values, script roots or executable image leases. This is
+host diagnostic memory, not script heap storage. It does not keep a payload
+alive. See [diagnostic ownership](../architecture/runtime.md#constructor-diagnostics).
 
 ## Async terminal reporting
 
-Task reports and bounded logical spawn/await provenance are implemented. The
-[async executable contracts](../async-execution-design.md#executable-contracts)
-define the checked handoff.
+A task returning `Err(e)` completes with a value. An operation such as
+`try_join` may react to that value and close a sibling without turning it into
+an execution fault. Task publication, observation and cleanup follow the
+[async contracts](../async-execution-design.md#executable-contracts).
 
-Every admitted task reports terminal status even without an awaiter. Reports
-retain execution/task/scope identity, failure class, cancellation cause, original
-source task and logical spawn/await sites. Portable callable/instruction identity
-is available without source. Report/result roots outlive frame cleanup only while
-retained; cleanup acknowledgment is distinct from cancellation request acceptance.
+For an execution failure crossing a script task dependency, `source_task()`
+identifies the original failed task within its actor. `source_cancellation()`
+reports the original cancellation cause when recorded. Publication adds a
+`Spawn` boundary with the task number and optional admission site. An observer
+adds `Await` for its wait site to its own copy; this does not mutate the
+cached failure or other observers' boundaries. A dependent task publishing
+the failure adds its own `Spawn`.
 
-Every TaskReport includes a detached SpawnOrigin: its factory's program fingerprint,
-module slot, epoch and checked callable target, plus the script spawn site when
-available. Direct host admission has no script spawn frame. A stripped source map
-does not remove portable module/function/instruction identity.
-
-Task execution failures retain their original stack and append causal boundaries
-in ErrorTrace.async_boundaries. A Spawn boundary identifies the reported Task and
-scope and its admission origin. Awaiting a failed Task adds an Await boundary for
-that observer's wait site without changing the target's cached failure or sibling
-observers' traces. A dependent Task then adds its own Spawn boundary. The
-RuntimeError/EmbeddingError task_origin accessors continue identifying the first
-failed Task and original cancellation cause. Cancellation before first drive still
-has spawn provenance; adding a later waiter's stack cannot erase it.
-
-At most 32 async boundaries are retained, nearest the original failure first.
-Further boundaries increment omitted_async_boundaries and set incomplete; they do
-not replace the original cause or discard its first sites. The existing 128-frame
-and 4096-byte label limits remain independent. Snapshots contain no script values,
-roots or version leases and remain readable after report slots and handles retire.
-Successful reports carry admission provenance without becoming errors. Business
-Err remains an ordinary value and follows the Result propagation rules above.
+`ExecutionError::async_boundaries()` exposes up to 32 causal boundaries from
+the original producer outward. Truncation or allocation failure can shorten
+the retained prefix; `omitted_async_boundaries()` counts omissions. These
+locations are independent of explicitly captured physical frames and do not
+retain script objects or execution leases.
 
 ## Source-tool diagnostics
 
@@ -162,6 +153,6 @@ before rendering an excerpt; unavailable locations remain explicit.
 
 The [source-tool output contract](toolchain-tools.md#output-contracts) defines human
 and JSON positions, ordering, envelopes and summaries. Source-tool JSON uses
-zero-based UTF-8 byte columns; runtime trace presentation above remains one-based.
+zero-based UTF-8 byte columns; Compact runtime locations expose byte spans.
 Lint severity/suppression applies only to optional findings. Required language and
 input diagnostics never enter that policy.

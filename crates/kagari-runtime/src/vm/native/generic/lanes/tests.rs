@@ -440,6 +440,7 @@ fn ring_pop_remains_committed_when_option_allocation_fails() {
                 some: 0,
                 none: 1,
                 payload_bank: SlotBank::Ref,
+                inline: false,
             }),
             vtable: None,
         },

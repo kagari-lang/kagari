@@ -1225,8 +1225,16 @@ Debug, Display and Hash can become dynamic interfaces. Collection interfaces and
 their Index/Iterable parents use the same applied argument/output rules. No
 reserved-role exclusion or name exemption changes eligibility. See
 [collection interfaces](collection-access.md) for access and storage contracts.
-Try and FromResidual use static dispatch for source and registered native carriers;
-see [propagation protocols](builtins.md#propagation-protocols).
+
+For `operand?`, static resolution checks `A: Try` for the operand and
+`R: FromResidual<A::Residual>` for the enclosing return type. The expression
+has type `A::Output`. Only checked Core Option-to-Option and Result-to-Result
+pairs with the standard projections use [direct propagation](builtins.md#propagation-protocols).
+For example, `Result<T, E>` still requires `F: From<E>` to propagate into
+`Result<U, F>`; only a non-identity conversion calls `From` on `Err`.
+A custom `Try` or a custom `R` accepting `Result<!, E>` still uses the selected
+protocol methods. Explicit calls use ordinary static dispatch on both source
+and registered native carriers.
 Clone, writable indexing, compound-assignment overrides and Error context are later
 extensions over this shared identity and bound infrastructure.
 

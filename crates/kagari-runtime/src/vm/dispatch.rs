@@ -710,9 +710,6 @@ pub(crate) fn supports(opcode: Opcode) -> bool {
             | Opcode::GetTupleFieldScalar
             | Opcode::GetTupleFieldRef
             | Opcode::MakeEnum
-            | Opcode::MakeResultErr
-            | Opcode::MakeErrResidual
-            | Opcode::ForwardErrOrigin
             | Opcode::GetStructFieldRef
             | Opcode::GetStructFieldScalar
             | Opcode::SetStructFieldRef

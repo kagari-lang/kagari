@@ -334,8 +334,8 @@ The editor needs only source documents, their module identities and effective im
 scopes. It checks fields, receiver and result types without Rust passing policies.
 The compiler also validates registration requirements and concrete results, then
 projects Host execution contracts at admission. Neither input route can fabricate
-a runtime binding. Common checks derive reserved language roles, String/Range
-constructors and the failure origin of `Result::Err` from owner and shape.
+a runtime binding. Common checks derive reserved language roles and String/Range
+constructors from owner and shape.
 
 A possible future Script-body authoring API may retain actual block source and its exact range,
 parsed under the owning signature and binder environment. It must preserve cancellation/limits,
@@ -479,7 +479,6 @@ struct Field {
     ty: TypeRefId,
 }
 
-// Failure origin is derived later, after resolving the owner and payload types.
 struct Variant {
     shape: VariantShape,
     id: VariantId,
@@ -722,16 +721,19 @@ replacement, not mutation through another permitted alias.
 Frontend field support does not implement new Runtime access adapters; unsupported executable
 Native-field routes reject explicitly. Existing Host paths keep their own checked access semantics.
 
-### Enum failure-origin metadata
+### Result variants and explicit diagnostics
 
-HIR derives the `reports_failure` bit on the checked signature, not the authored variant.
-Checking resolves the public canonical `Result<T, E>`, its ordered `Ok(T)` and `Err(E)`
-members and their binder identities. Only that `Err` is marked.
-Registered records and portable layouts retain the bit; verification rejects inconsistent
-bits even for private or imported layouts without a local public declaration.
+Checking resolves the canonical `Result<T, E>`, its ordered `Ok(T)` and `Err(E)`
+members and their binder identities. In P1 both variants use ordinary `MakeEnum`.
+Neither checked declarations nor portable layouts carry `reports_failure`.
+No opcode, Native helper or weak map records or transfers an error origin.
+`?` still calls `Try::branch` and, on a break, `FromResidual::from_residual`;
+[Core Result](../library/core/core/result.kgr) calls `From` once on the error path.
+The Core intrinsic is planned for P2.
 
-Runtime construction reads the verified bit. A fresh `Err` captures its bounded stack;
-forwarding preserves the original trace. See [origin ownership and propagation](spec/error-reporting.md#origin-ownership-and-propagation).
+[`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`](../crates/kagari-runtime/src/vm/native.rs)
+explicitly requests a [bounded script stack snapshot](../crates/kagari-runtime/src/vm/backtrace.rs).
+It is independent of any `Err` payload and is not yet a script API.
 
 ### Ref / RefMut: removal boundary
 
@@ -924,7 +926,7 @@ an adapter.
 
 Generated `.kgr` is a build output for another process. The
 [SDK exporter](../crates/kagari/src/declaration_export.rs) and the
-[stdio server](../crates/kagari-analyzer/src/server.rs) share the disk contract, not
+[stdio server](../crates/kagari-analyzer/src/main.rs) share the disk contract, not
 memory or registration records. See the [SDK guide](native-registration.md#analysis-and-declaration-presentation).
 
 ```text
@@ -1054,7 +1056,7 @@ existing sentence.
 | **HIR: add `DeclarationAssemblyError`** | Structured provider adoption and preview validation (retired) | A batch or selection is required to see the failure: duplicate module providers or `SelectedSignature { module, source: TypeTransformError }` for preview. Wrap `DeclarationError` for invalid input records; do not reclassify them as selection mismatches. |
 | **HIR: extend `AnalysisError`** | Analysis input preparation, importer setup, attachment of structured records to HIR | Replace the `NativeApi(DeclarationError)` catch-all with typed causes: assembly, direct record validation, source acquisition and HIR-specific failures such as competing source/registered owners or conflicting package bindings. Keep existing identity/import/invalid-range cases. No separate preparation-wide error is needed just to relay them. |
 | **HIR: add `DeclarationRenderError` while callers remain** | Preview and snapshot renderers (retired) | Failure to express a reference or re-export: e.g. `MissingDependencyName { target: PackageId }`, ambiguous bindings or a namespace collision with the conflicting name and namespace. Retain scoped identity/record errors if rendering discovers them. Preview can relay provider validation failure. |
-| **Runtime: add `DefaultLoweringError`** | [`lower_default`](../crates/kagari-runtime/src/native/builder/default_lowering.rs) | Wrong template kind, duplicate receiver/parameter lift or unsupported lift argument; wrap scoped identity and `TypeTransformError` for substitution, normalization and limits. Do not return a HIR error or call these failures invalid module declarations. |
+| **Runtime: add `DefaultLoweringError`** | `lower_default` (historical builder) | Wrong template kind, duplicate receiver/parameter lift or unsupported lift argument; wrap scoped identity and `TypeTransformError` for substitution, normalization and limits. Do not return a HIR error or call these failures invalid module declarations. |
 | **SDK: extend `EmbeddingError`; leave authored export separate** | Engine construction and analysis; project/directory export | Add a source-feature-gated `EmbeddingError::Analysis(AnalysisError)` for non-cancelled query failures on both engine routes. Keep `DeclarationExportError::{Project, Syntax, Directory}`: the exporter checks the manifest, authored syntax and output tree, not selected signatures or spellings. |
 
 **Reuse leaf errors.** `DefinitionTableError`, `DefinitionMappingError`, `ModuleIdentityError`,
@@ -1234,14 +1236,13 @@ operations, effects and result adapters retain independent executable validation
 selectors and Rust adapters remain composition/linking inputs. Expected source-trait agreement
 does not require copying expected traits into HIR. The [compiler](../crates/kagari-compiler/src/source/program/trait_requirements.rs)
 derives portable trait requirements from checked owners. Runtime independently checks
-[installation trait requirements](../crates/kagari-runtime/src/native/registry/dependencies.rs)
-and [matches installed implementations](../crates/kagari-runtime/src/native/registry/matching.rs).
+installation trait requirements and matches installed implementations.
 
 ### C. Replace NativeDefault recipes with ordinary definitions and calls
 
 **Implemented ownership.** Authored defaults are ordinary Script blocks and may call a private
 Native helper by its written path. Module-qualified references prevent same-named parameters from
-capturing those calls. Runtime-only [default authoring](../crates/kagari-runtime/src/native/builder/default_lowering.rs)
+capturing those calls. Runtime-only default authoring
 can supply an ordinary Script expression and a separately declared private Native helper.
 [`ModuleDecl.script_bodies`](../crates/kagari-exec/src/declarations/module.rs) retains those
 expressions for executable registration and authentication, not as an input to HIR.
@@ -1277,7 +1278,7 @@ route; it does not select replacement access semantics.
 | --- | --- |
 | Dependency edges, aliases and preludes | One [`PackageEnvironment`](../crates/kagari-source/src/package.rs) per source snapshot; the [import graph builder](../crates/kagari-hir/src/imports/builder.rs) looks up the effective importing package's scope. An accessible selected prelude supplies private, low-priority bindings from its public exports. |
 | Resolved edges and exposure | ModuleGraph/ModuleImportFacts and the [namespace catalog](../crates/kagari-hir/src/imports/catalog.rs); explicit and observed dependencies retain reachability without granting private access. |
-| Re-exports and failure origin | The solver checks written `pub use` leaves in both namespaces. The checked canonical `Result::Err` signature supplies `reports_failure`. |
+| Re-exports and enum variants | The solver checks written `pub use` leaves in both namespaces. `Result::Err` has ordinary variant identity and payload checks. |
 | Conversions and defaults | The checked forward conversion signature identifies the relationship. Omission inherits a default; a matching explicit impl wins, and a mismatched signature rejects. |
 | Host and Native calls | The declared receiver, parameters and result govern client calls; registered operation slots, concrete results and Host policy are not editor inputs. |
 | Language roles and constructors | Canonical declaration ownership plus [independent role/shape checks](../crates/kagari-sema/src/language/items/shapes.rs); no foundation flag, attribute allowlist or registration privilege. |
@@ -1306,8 +1307,7 @@ rejection and Native imports remain explicit. The static `concrete_result` const
 the `C: I` proof and applied interface selection through
 [compiler result planning](../crates/kagari-compiler/src/source/lower/instances/results.rs),
 [portable adapter validation](../crates/kagari-exec/src/native_import/result.rs) and
-[Runtime result checks](../crates/kagari-runtime/src/native/result.rs); invocation does not run a
-trait solver to recover missing evidence.
+Runtime result checks; invocation does not run a trait solver to recover missing evidence.
 
 **Source-free provenance is not semantic authentication.** Portable interface `method_origins`
 associate an impl-owned placement with its canonical authored trait member.
@@ -1321,8 +1321,8 @@ semantics. An attacker can change a product's body, origin and digest together. 
 signature match, coherent origins or a self-consistent instruction certificate is not an
 independent authority for an inherited installed body.
 
-[Runtime Script authentication](../crates/kagari-runtime/src/native/registry/scripts.rs) retains
-the installed module's canonical ScriptExpr and function contract independently of the product.
+Runtime Script authentication retains the installed module's canonical ScriptExpr and
+function contract independently of the product.
 It reads an actual bytecode call/value trace and compares callee identities, argument flow,
 ordered calls, type applications, signatures and returned value with that installed expression.
 Trait/receiver/method binders are applied before comparison; associated projections and families
@@ -1335,8 +1335,8 @@ without an installed owner do not require registration. This authenticator cover
 not arbitrary future block-source semantics. Portable source/body evidence requires no physical
 source file or complete authored-source manifest.
 
-[Native linking](../crates/kagari-runtime/src/native/registry.rs) independently matches installed
-entries and [ordinary Native materializations](../crates/kagari-runtime/src/native/registry/matching.rs).
+[Native linking](../crates/kagari-runtime/src/code/native.rs) independently matches installed
+entries and ordinary Native materializations.
 Runtime's actual NativeBinding objects, storage/access adapters, value checks, roots, loans,
 result publication, reentry/trap cleanup and generation ownership remain valid execution-side
 mechanisms. Missing demanded implementations, duplicates, wrong-context bindings and signature,
@@ -1367,7 +1367,7 @@ or executable safety rules.
    verifier rules and Rust-to-script lending entrypoints are removed. Independent executable
    validation must not admit the removed carrier or reinterpret it as another type in an artifact.
    `HostScope` and `execute_scoped` remain for routes such as
-   [manual Host adapters](../crates/kagari-stdlib/src/tests/execution/native_boundary/native_boundary_conversion/host_adapter.rs).
+   manual Host adapters.
    `Opaque<T>`, Host paths and checked short Rust loans retain their ownership, aliasing, reload and
    cleanup guarantees. `receiver_access` still describes binding/access checks, not wrapper lookup.
 3. **Consumers and acceptance.** Examples and specs use the retained APIs. Discard affected
@@ -1432,5 +1432,5 @@ span conventions. Kagari needs shared generic interfaces, managed roots, exact s
 and reload selection. Build semantic configurations are an explicit Kagari Cargo-integration rule,
 not a claim that rustc's metadata format solves HOST/TARGET selection for us.
 Execution safety remains with [Native calls](architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services),
-[reload](architecture/runtime/reload.md), [Rust storage](../crates/kagari-runtime/src/native/storage.rs)
-and the [GC provider protocol](../crates/kagari-gc/src/object.rs). No performance benefit is proven.
+[reload](architecture/runtime/reload.md), [Rust storage](../crates/kagari-runtime/src/heap/storage/native.rs)
+and the [GC provider protocol](gc-implementation-design.md). No performance benefit is proven.

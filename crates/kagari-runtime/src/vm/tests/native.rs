@@ -5,7 +5,7 @@ mod ownership;
 mod policy;
 mod reentry;
 
-use std::{marker::PhantomData, slice, sync::Arc};
+use std::{cell::Cell, marker::PhantomData, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -46,7 +46,7 @@ use crate::{
     scalar::Scalar,
     vm::{
         Argument, CallFrame, Execution, Fault, FaultOrigin, Limits, Scratch, Value, Vm,
-        native::NativeCtx, publication::SharedProgram,
+        backtrace::ErrorTrace, native::NativeCtx, publication::SharedProgram,
     },
 };
 
@@ -527,9 +527,25 @@ fn retained_native_site_requires_its_exact_import_in_current_admission() {
         ["make", "invoke", "run", "text"].map(|name| function(&verified, name).1);
     let owner = &draft.modules[draft.root.index()].identity;
     let original_import = expected(owner)[0].clone();
+    thread_local! {
+        static TRACE: Cell<Option<ErrorTrace>> = const { Cell::new(None) };
+    }
+
+    struct CaptureMix;
+
+    impl NativeFn for CaptureMix {
+        type Args = (i32, i32);
+        type Output = i32;
+
+        fn call(cx: &mut NativeCtx<'_, '_>, args: Self::Args) -> Result<i32, NativeFault> {
+            TRACE.set(Some(cx.capture_backtrace()?));
+            Mix::<i32>::call(cx, args)
+        }
+    }
+
     let first = StagedProgram::link_with_bindings(
         verified,
-        bound::<Mix>(fixture_declarations(owner), &cancel),
+        bound::<CaptureMix>(fixture_declarations(owner), &cancel),
         &cancel,
     )
     .unwrap();
@@ -575,6 +591,24 @@ fn retained_native_site_requires_its_exact_import_in_current_admission() {
         panic!("expected the scalar from the retained closure");
     };
     assert_eq!(retained_result, 57);
+    // Resolve only after the callback returned. The retained closure and its
+    // caller have the same URI but belong to different source versions.
+    let trace = TRACE.take().unwrap();
+    let [closure, caller] = trace.frames() else {
+        panic!("expected the retained closure and current invoke frame")
+    };
+    assert_eq!(trace.omitted_frames(), 0);
+    assert_eq!(closure.image_id(), before.image_id());
+    assert_eq!(caller.image_id(), shared.snapshot().image_id());
+    assert_ne!(closure.image_id(), caller.image_id());
+    assert_eq!(caller.function().declaration.name(), Some("invoke"));
+    let [old, new] = [closure, caller].map(|frame| frame.source().unwrap());
+    assert_eq!(old.uri(), new.uri());
+    assert_ne!(old.fingerprint(), new.fingerprint());
+    assert_eq!(
+        &SOURCE[old.span().start as usize..old.span().end as usize],
+        "mix(left, bias())"
+    );
     assert!(matches!(
         vm.run_named(&run, &[Argument::Scalar(5)], &cancel),
         Ok(Value::Scalar(12))

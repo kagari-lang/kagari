@@ -154,7 +154,7 @@ kagari-runtime/src/
 ├── lib.rs       // Thin public facade: Runtime, RuntimeConfig, public Handle/Root/Host API
 ├── heap/        // 1. Heap & objects: ObjHeader, ObjKind, flat layouts, GcHeap, HandleScope, RootSlab
 ├── code/        // 2. Shared immutable ProgramImage, SharedProgram hot reload, CompactOp, layouts, vtables
-├── vm/          // 3. Execution kernel: VmState, CallFrame, single run_loop, Safepoint, Trap/ErrorTrace
+├── vm/          // 3. Execution kernel: VmState, CallFrame, single run_loop, Safepoint, faults and explicit backtraces
 ├── native/      // 4. Native & host boundary: Tier 0/1/2 dispatch, NativeCtx, HostBorrowTable
 ├── task/        // 5. Async & coroutines: FutureObj, TaskScope, suspended frame snapshot/resume
 └── debug/       // 6. Optional observer/debugger hooks (zero cost when None; activated via safepoint_flag)
@@ -196,7 +196,7 @@ pub struct SharedProgram {
 /// eliminating cross-App layout_id / vtable_id / statics identity collisions on a shared heap.
 pub struct Runtime {
     pub(crate) heap: GcHeap,                   // 1. Actor-private 4 KB pages (backed by Engine PagePool) + RootSlab
-    pub(crate) vm: VmState,                    // 2. Safepoint/interrupt flags + ErrorOriginTable (borrows VmScratch on call)
+    pub(crate) vm: VmState,                    // 2. Safepoint/interrupt flags (borrows VmScratch on call)
     pub(crate) code: ProgramState,             // 3. Single Program installation: Arc<ProgramImage> + retained old versions + actor-local statics
     pub(crate) hosts: HostStore,               // 4. Actor-private HostSlot slab (HostTypeMeta lives in ProgramImage)
     pub(crate) tasks: Option<Box<TaskRuntime>>, // 5. Lazy TaskScope & queues (None = 8B until first async spawn)
@@ -223,13 +223,11 @@ pub(crate) struct ObjHeader {
 #[repr(transparent)]
 pub(crate) struct GcPtr(NonNull<ObjHeader>);
 
-/// Pointer-sized nullable reference slot carrier (`None` == 0usize via NonNull niche — Miri-clean;
-/// `size_of::<GcSlot>() == size_of::<usize>()`, asserted `== 8` under `target_pointer_width = "64"`).
-/// Used for `VmScratch::refs`, nullable object fields, and `FutureObj::saved_refs`.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+/// Pointer-sized managed slot. Storage distinguishes null, an aligned object
+/// and (64-bit targets only) a reference-free enum immediate.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub(crate) struct GcSlot(Option<GcPtr>);
-impl GcSlot { pub const NULL: Self = Self(None); }
+pub(crate) struct GcSlot(storage::SlotWord);
 
 pub(crate) struct GcHeap {
     allocator: PageAllocator,   // nonmoving 4 KB lazy pages backed by Engine-shared PagePool
@@ -249,24 +247,17 @@ Flat single-allocation physical object layouts (zero secondary pointer chases):
   maps declared fields to bank and offset; GC reads the initialized reference
   tail directly without a layout-table lookup. Reference fields are never
   stored as integer bits, and Wasm uses the target's pointer width.
-- **`EnumObj` & unboxed `Option` niches**:
-  - **Zero-allocation immediate `Option`s:** Single-layer `Option<NonNullRef>`
-    (`Option<String>`, `Option<Struct>`, `Option<HostHandle>`, etc.) uses the
-    null-pointer niche directly in `VmScratch::refs` (`0` = `None`, non-null
-    `GcPtr` = `Some(ptr)`, 0 heap allocations, skipped naturally by GC when
-    `0`). Single-layer `Option<Scalar32>` (`i8..i32`, `u8..u32`, `bool`, `char`,
-    `f32`, fieldless C-like enums) packs `None = 0` and
-    `Some(bits32) = (1u64 << 32) | (bits32 as u32 as u64)` in `VmScratch::scalars`
-    (0 heap allocations — eliminating `EnumObj` churn on `HashMap::get`,
-    `Str::find`, and `Iterator::next`).
-  - **General heap `EnumObj`** (multi-field enums, `Result<T, E>`, `Option<i64>`,
+- **Enum storage**:
+  - [Small immediate enums](architecture/runtime.md#values-and-roots) retain the Ref
+    bank. `Option<i32>` and `Result<i32, i32>` avoid wrapper allocation on 64-bit
+    targets; `Option<String>` does not use the null niche.
+  - **General heap `EnumObj`** (multi-field enums, `Result<T, String>`, `Option<i64>`,
     nested `Option<Option<...>>`):
     `[ObjHeader with variant] [optional tail shape] [refs: [GcSlot]] [scalars: [u64]]`
     — flat and drop-free like `StructObj`. GC follows the reference tail
-    without consulting a layout table. Carries **no** inline
-    `Option<Arc<ErrorTrace>>` field; `Result::Err` origins live out-of-line in
-    `ErrorOriginTable` (`vm/` below) so ordinary enums (`Result::Ok`, user
-    enums) pay 0 extra bytes and 0 sweep-time `Drop` cost.
+    without consulting a layout table. `Result::Ok` and `Result::Err` have
+    only the selected variant and payload, with no diagnostic field or weak
+    side table.
 - **`ArrayObj`** (fixed length at construction in Kagari, 8B header):
   `[ObjHeader (8B, aux = len)] [elems: [u64] or [GcSlot]]` — one allocation
   with a checked `u32` length, target-specific element alignment and short
@@ -336,7 +327,7 @@ pub(crate) struct VmScratch {
 pub(crate) struct VmState {
     pub safepoint_flag: u32,           // merged bitflags: GC_DUE | INTERRUPTED | TASK_CANCELLED | DEBUG_STEP
     pub interrupt: InterruptFlag,      // whole-runtime emergency stop / Watchdog handle synced into safepoint_flag
-    pub err_origins: ErrorOriginTable, // nonmoving-GC side table for lazy Result::Err traces
+
     pub max_frames: usize,
 }
 
@@ -625,78 +616,31 @@ pub(crate) struct TaskRuntime {
 }
 ```
 
-#### `vm/` Error Traces: Two-Stage Capture (`ErrorOriginTable`) and Lazy Symbolization
+#### `vm/` Result values, execution faults and explicit backtraces
 
-Preserves [error-reporting.md](spec/error-reporting.md) semantics (both `Trap`
-and `Result::Err` carry detached, hot-reload-safe call stacks and bounded async
-provenance) while eliminating eager per-frame string allocation on every
-`Result::Err` and every `scope.spawn`, and removing `Option<Arc<ErrorTrace>>`
-from `EnumObj`:
+**Implemented in P1.** The pre-P1 constructor stack is no longer part of
+[Result handling](architecture/runtime.md#constructor-diagnostics). `Ok` and
+`Err` use ordinary `MakeEnum` with no reporting bit or special instruction.
+`?` still invokes the [Core protocols](../library/core/core/result.kgr): an
+error conversion runs once, and no Native helper forwards diagnostic state.
+At entry, `Runtime::entry_failure` exposes only the typed payload of an outer
+Core `Err`. Neither propagation nor inspection reconstructs a call stack.
 
-```text
-pub enum ErrTraceMode {
-    /// Default: Trap always captures; Result::Err records a compact 16B/frame RawTrace
-    /// in ErrorOriginTable and symbolizes lazily only if inspected/reported.
-    RawLazy,
-    /// High-frequency production mode: Trap always captures; Result::Err pays 0 cost.
-    TrapOnly,
-}
+A Native callback can request a synchronous snapshot with
+[`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`](../crates/kagari-runtime/src/vm/native.rs).
+Only the request captures frames; only inspection resolves their source locations.
+The [snapshot](../crates/kagari-runtime/src/vm/backtrace.rs) owns versioned
+symbols and word PCs, not script roots or executable leases. GC and code
+retirement need no Result-specific cleanup.
 
-/// Compact 16-byte raw frame snapshot (0 string allocations, 0 debug-table lookups at capture time).
-#[derive(Clone, Copy)]
-pub(crate) struct RawFrame {
-    pub func: *const PreparedFunc, // tagged low bit distinguishes NativeId vs Script *const PreparedFunc
-    pub pc_and_flags: u32,         // bit 31 = tail_calls_elided, bits 0..31 = instruction offset
-}
-
-pub(crate) struct RawTrace {
-    pub frames: SmallVec<[RawFrame; 16]>, // capped at 128 frames
-    pub omitted: u32,
-}
-
-pub(crate) enum ErrTraceEntry {
-    Raw(RawTrace),            // fast path: 16B/frame memcpy from VmScratch::frames
-    Detached(Arc<ErrorTrace>), // materialized on demand or before retiring an old CodeVersion
-}
-
-/// Nonmoving-GC side table keyed by Result::Err GcPtr (0 bytes on EnumObj, 0 Drop on sweep).
-pub(crate) struct ErrorOriginTable {
-    mode: ErrTraceMode,
-    entries: HashMap<GcPtr, ErrTraceEntry>,
-}
-```
-
-Key mechanics:
-
-1. **Zero steady-state cost for `Trap`:** Normal execution maintains only
-   `VmState::frames`. On a trap, the runtime walks `vm.frames` once (including
-   native boundary markers) and symbolizes directly via
-   `PreparedFunc::debug_info` into a detached `Arc<ErrorTrace>`.
-2. **Two-stage lazy capture for `Result::Err`:** Under `ErrTraceMode::RawLazy`,
-   constructing `Result::Err` copies only `(func, pc_and_flags)` per active
-   frame into `ErrorOriginTable` (e.g. 20 frames = 320 bytes, zero string
-   allocations, zero line-table lookups). Full symbolization into a detached
-   `Arc<ErrorTrace>` happens *only* if the `Err` actually escapes to the host,
-   CLI, or an explicit trace query — errors handled locally via `match` /
-   `unwrap_or` never pay symbolization cost.
-3. **GC cleanup & zero old-code retention across hot reload:** Because `GcHeap`
-   is nonmoving, `GcPtr` keys stay stable; GC sweep runs
-   `entries.retain(|ptr, _| heap.is_marked(*ptr))` in O(live `Err`s). Before an
-   actor drops a retired `Arc<ProgramImage>` from `ProgramState::retained_images`, any
-   live `ErrTraceEntry::Raw` referencing a body owned by that image is materialized
-   in-place to `Detached(Arc<ErrorTrace>)`, so retaining an `Err` value never
-   pins retired code.
-4. **Zero-alloc async provenance & ergonomic error propagation:**
-   - `scope.spawn` stores only `(spawn_func, spawn_pc, parent_task)` (12 bytes)
-     on `FutureObj` / `TaskSlot` — zero string allocation on the success path;
-     `AsyncBoundary` frames are symbolized only when a task actually fails.
-   - Both `?` (including `From` conversions) and `core::result::Result::map_err`
-     forward the `ErrorOriginTable` entry from the old `Err` `GcPtr` to the new
-     `Err` `GcPtr`, preserving root-cause stacks when adding context.
-   - Expose read-only trace inspection to both host (`rt.error_trace(&val)`)
-     and script (`Result::error_trace(&self) -> Option<String>`) so scripts that
-     catch and log errors locally can still record full stack traces without
-     exposing mutable runtime internals or retaining GC roots.
+[Execution errors](../crates/kagari-runtime/src/api/runtime/diagnostics.rs)
+retain a fault class and, when available, the failing body and word PC. A trap
+inside `From` therefore points to the conversion, not the earlier `Err`.
+[Task dependency failures](async-execution-design.md#failure-and-cancellation)
+retain bounded spawn/await provenance independently of synchronous snapshots.
+The raw spawn-site fields in the surrounding design sketches are a proposal;
+[current script Tasks](../crates/kagari-runtime/src/task/script.rs) store an
+optional detached location.
 
 ## 4. Target Architecture: Four Orthogonal Pillars and Core Flows
 
@@ -820,7 +764,7 @@ sweet spot so `run_loop` stays within ~16–24 KB of machine code:
 | **2. Hot Typed Arithmetic & Bitwise** | Dedicated checked `Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg` + bitwise ops for **`i32`, `i64`, `u64`, `f64`**; narrow/cold widths (`i8`/`i16`/`u8`/`u16`/`u32`/`f32`) share one `NumericNarrow` helper opcode | ~32 | Static typing grants zero-guard specialization on primary types without exploding opcode count for cold widths. |
 | **3. Immediate Arithmetic** | `AddI32Imm`, `SubI32Imm`, `MulI32Imm`, `AddI64Imm`, `SubI64Imm` | ~7 | Eliminates `LoadImm` + dispatch on ubiquitous `i += 1`, `n - 1`, and `state * 3` steps. |
 | **4. Fused Compare-Branch & Loops** | `Jump`, `JumpBack` (polls `safepoint_flag`), `JumpIfTrue`/`False`, **2-word `JumpIfLtI32`/`LeI32`/`EqI32`/`LtI64`/`LeI64`/`EqI64`/`LtF64`/`EqPtr`** (+ immediate variants), **2-word `ForLoopI32` / `ForLoopI64`** | ~22 | Word 1 carries a full signed `i32` branch offset read inline via `*ip` (Lua 5.4 style — zero second dispatch, no `±127` offset overflow); fuses `i += step; if i < limit { safepoint; jump_back }` into 1 loop-tail dispatch. |
-| **5. Objects, Fields, Arrays & Cells** | `GetField`/`SetField` (`ptr + 8 + idx*8`), `GetEnumTag`, `MakeStruct`, `MakeEnum`, **`MakeErr`** (only `Result::Err` touches `ErrorOriginTable`), `OptionIsSome`/`OptionUnwrap`, `CellGet`/`CellSet`, `ArrayGet`/`ArraySet`/`ArrayLen`, `StrLen`/`StrEq`/`StrConcatN`, `HostGetField`/`HostSetField` | ~25 | Link-time resolved offsets; Tier-0 built-in instructions close 44x–80x array/cell/string gaps; unboxed `Option` ops avoid heap `EnumObj` allocation; `StrConcatN` allocates multi-segment concatenations in one pass. |
+| **5. Objects, Fields, Arrays & Cells** | `GetField`/`SetField` (`ptr + 8 + idx*8`), `GetEnumTag`, `MakeStruct`, `MakeEnum`, `OptionIsSome`/`OptionUnwrap`, `CellGet`/`CellSet`, `ArrayGet`/`ArraySet`/`ArrayLen`, `StrLen`/`StrEq`/`StrConcatN`, `HostGetField`/`HostSetField` | ~25 | Link-time resolved offsets; Tier-0 built-in instructions close 44x–80x array/cell/string gaps; unboxed `Option` ops avoid heap `EnumObj` allocation; `StrConcatN` allocates multi-segment concatenations in one pass. |
 | **6. Calls, Dispatch, Async & Traps** | **2-word** `CallDirect` (O(1) `active_funcs[slot]`), `CallClosure`, `CallInterface` (`vtable`), `CallNativeLeafRead`/`CallNativeLeafMut` (Tier 1), `CallNativeManaged` (Tier 2), `TailCallSelf`, `Return`/`ReturnUnit`, `MakeFuture`, `Await`, `Trap` | ~16 | `CallDirect` embeds its target and banks directly; dynamic calls use explicit receivers and verified contracts. Arguments stage in typed locals before moving into the outgoing window (safe across argument `Await`); generated closure captures use separate checked prefixes. |
 
 **Explicit specialization, superinstruction, and Rust dispatch policy:**
@@ -844,7 +788,7 @@ sweet spot so `run_loop` stays within ~16–24 KB of machine code:
    r_base_ptr, consts_ptr)` pinned in local registers inside `run_loop` and
    pass a compact state bundle to `#[cold] #[inline(never)]` out-of-line
    helpers for every complex/allocating/slow arm (GC collection, slow page
-   allocation, `MakeErr`, Tier-2 Native entry, `Await`, Trap formatting, lazy
+   allocation, Tier-2 Native entry, `Await`, Trap formatting, lazy
    static init, `StrConcatN`) so LLVM never spills hot VM pointers onto the
    native stack in the dispatch loop header (preventing the register-save
    regression observed in historical `BO17`).
@@ -1049,12 +993,10 @@ outer abstractions**:
    - **Sweep (strictly ordered so no weak key ever inspects freed/reused memory):**
      1. **Weak tables & retired-image diagnostic detachment FIRST (while
         every page and `large_objects` allocation is still exclusively owned
-        and unmodified):** Prune dead `Result::Err` keys from `ErrorOriginTable`
-        (`entries.retain(|ptr, _| is_marked(*ptr))`), materialize any surviving
-        `ErrTraceEntry::Raw` referencing a body in an unmarked `retained_images`
-        entry into `Detached(Arc<ErrorTrace>)`, and **materialize any live task /
-        `FutureObj` `spawn_func` referencing an unmarked `retained_images`
-        entry into a detached `SpawnOrigin`** (so a long-lived child task
+        and unmodified):** Prune dead weak keys before address reuse. In the
+        proposed raw spawn-site model, **materialize any live task / `FutureObj`
+        `spawn_func` referencing an unmarked `retained_images` entry into a
+        detached `SpawnOrigin`** (so a long-lived child task
         running `G` neither pins retired parent `F`'s image nor loses `F`'s
         spawn location if `G` traps later).
      2. **Finalizers (in `RE03` when `NativeObj` connects; `RE01` Slice 1 is
@@ -1226,7 +1168,7 @@ fn array_eq(
 }
 ```
 
-3. **Unambiguous Return-Type Separation (`NativeResult` vs. `ScriptResult`):**
+3. **Proposed return-type notation (`NativeResult` vs. `ScriptResult`):**
    - `NativeResult<T>` (`Result<T, NativeError>`) represents **VM-level failure**
      (trap, OOM, interrupt, host borrow violation).
    - `ScriptResult<T, E>` (a thin wrapper convertible from `Result<T, E>`)
@@ -1234,7 +1176,11 @@ fn array_eq(
      script code.
    - This avoids ambiguity with Rust's `?` operator and supports both
      infallible `ScriptResult<char, CharTryFromError>` (`char::try_from`) and
-     fallible `NativeResult<ScriptResult<i32, ParseError>>`.
+     fallible `NativeResult<ScriptResult<i32, ParseError>>`. These wrappers
+     illustrate the proposal. In Compact, `NativeFn::call` returns
+     `Result<Self::Output, NativeFault>`. The
+     [DTO codec](../crates/kagari-runtime/src/vm/dto/types.rs) maps a business
+     `Result<T, E>` to the ordinary Core enum.
 
 ### 6.2 Symmetrical Native Object Models (`native struct` vs. `host struct`)
 
@@ -1634,16 +1580,14 @@ pub fn game_package() -> HostPackage {
 
 #### Human-Friendly Errors and Advanced Boundaries
 
-- **Actionable diagnostics (`kagari::Error` & `ErrTraceMode`):**
+- **Proposed diagnostic presentation (`kagari::Error`):**
   `Error::Compile` formats source snippets with file/line/column ranges;
   `Error::Link` aggregates **all** missing, extra, or mismatched bindings in one
   pass (showing `.kgr` expected vs. Rust supplied shapes); `Error::Runtime`
   formats the trap reason with a detached Kagari call stack (module, function
   name, source line, and async boundaries when `debug_info` is retained).
-  Returned `Result::Err` values expose their lazily symbolized stack via
-  `rt.error_trace(&val)` (and in-script read-only `Result::error_trace()`);
-  hosts can configure `RuntimeConfig::err_trace_mode(ErrTraceMode::RawLazy | TrapOnly)`
-  depending on whether high-frequency `Result::Err` paths need zero trace cost.
+  This proposed stack presentation applies to execution faults. A returned
+  `Result::Err` is a successful execution with an ordinary payload.
 - **One-actor-one-runtime isolation (`1 Runtime = 1 Program`):** Each `Runtime`
   owns one program installation with completely isolated heap, mutable
   `static`s, and `HostStore`, while sharing `Arc<ProgramImage>`,
@@ -1668,7 +1612,7 @@ not benchmark measurements):
 | Hot-reload `active_funcs` table | **0 B** | Shared once via `SharedProgram` (`ArcSwap`) |
 | VM value stack, `CallFrame`s, `gray_stack`, `handle_stack` | **0 B** | Borrowed from lock-free `thread_local!` `VmScratch` on call |
 | Actor-private GC heap (~2 KB live objects) | **~4–12 KB** | 4 KB lazy pages (7 size classes) backed by `Engine` `PagePool` |
-| `Runtime` shell + actor `statics` + lazy `TaskRuntime`/`HostStore`/`ErrorOriginTable` | **~0.5–1 KB** | Actor-local |
+| `Runtime` shell + actor `statics` + lazy `TaskRuntime`/`HostStore` | **~0.5–1 KB** | Actor-local |
 | **Estimated total per idle Actor** | **~5–16 KB** | **10,000 actors ≈ 50–160 MB; 50,000 actors ≈ 250–800 MB** |
 
 #### Game-Server Production Primitives (Messaging, Blast-Radius Guards, Reflection)

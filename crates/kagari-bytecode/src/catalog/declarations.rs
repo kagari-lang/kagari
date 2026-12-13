@@ -755,17 +755,11 @@ fn validate_natives(
         let reserved = FoundationNative::for_id(&native.declaration);
         require(
             match reserved {
-                Some(entry) => {
+                Some(entry @ FoundationNative::RangeBound(_)) => {
+                    let bound = bound_declaration();
                     entry.declaration_matches(native)
-                        && match entry {
-                            FoundationNative::RangeBound(_) => {
-                                let bound = bound_declaration();
-                                matches!(graph.public_type(&bound, index), Some(PublicItem::Type(ty))
-                                    if CoreEnum::Bound.shape_valid(&bound, ty.shape()))
-                            }
-                            _ => entry
-                                .schema_matches(&module.identity, &module.contract.public_items),
-                        }
+                        && matches!(graph.public_type(&bound, index), Some(PublicItem::Type(ty))
+                            if CoreEnum::Bound.shape_valid(&bound, ty.shape()))
                 }
                 None => {
                     !matches!(&native.function.implementation, CallableImplementation::Native(binding)

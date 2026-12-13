@@ -846,7 +846,7 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
 }
 
 #[test]
-fn source_free_residuals_preserve_the_payload_and_constructor_origin() {
+fn source_free_residuals_preserve_the_converted_error_payload() {
     const URI: &str = "compact-residuals.kgr";
     const SOURCE: &str = include_str!("fixtures/compact-residuals.kgr");
     let cancel = CancellationToken::default();
@@ -878,18 +878,5 @@ fn source_free_residuals_preserve_the_payload_and_constructor_origin() {
         let returned = actor.run_entry(&cancel).unwrap();
         let failure = actor.entry_failure(&returned).unwrap().expect("outer Err");
         assert_eq!(failure.payload.scalar::<i64>(), Some(42));
-        let trace = failure.trace.unwrap();
-        let frames = trace.frames();
-        assert_eq!(
-            frames
-                .iter()
-                .map(|frame| frame.function().declaration.name())
-                .collect::<Vec<_>>(),
-            [Some("origin_residual"), Some("main")]
-        );
-        let source = frames[0].source().unwrap();
-        assert!(source.uri().ends_with(URI));
-        let span = source.span();
-        assert_eq!(&SOURCE[span.start as usize..span.end as usize], "Err(42)");
     }
 }

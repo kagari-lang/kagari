@@ -22,9 +22,9 @@ pub(super) const NAMED_CALLABLE_TAG: u16 = u16::MAX;
 /// Decode a callable's inline, non-reference payload.
 ///
 /// # Safety
-/// The slot must be null or a live object of verified callable type.
+/// An object slot must be live and of verified callable type.
 pub(super) unsafe fn read_named(slot: GcSlot) -> Option<FunctionRef> {
-    let ptr = slot.0?;
+    let ptr = slot.ptr()?;
     // SAFETY: the caller keeps the object readable; the tagged allocation
     // is a single scalar leaf, not a reference or an aggregate.
     if unsafe { ptr.tag() } != NAMED_CALLABLE_TAG {
@@ -59,7 +59,7 @@ impl GcHeap {
     /// Named values always select through the current image.
     ///
     /// # Safety
-    /// The receiver must be a live slot of verified callable type. The
+    /// An object receiver must be live and of verified callable type. The
     /// validator must check this slot's signature in the active image.
     #[inline]
     pub(crate) unsafe fn active_callable(
@@ -120,6 +120,6 @@ impl CallableTable {
         // SAFETY: all keys were registered live in this heap and every sweep
         // prunes them before addresses become eligible for reuse.
         self.0
-            .retain(|&slot, _| unsafe { slot.0.expect("callable allocation").is_marked() });
+            .retain(|&slot, _| unsafe { slot.ptr().expect("callable allocation").is_marked() });
     }
 }

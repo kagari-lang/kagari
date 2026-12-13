@@ -28,7 +28,9 @@ Choose the corresponding owner for other questions:
 | What can a read-only collection do? What invalidates an iterator? | <a href={source('docs/spec/collection-access.md')}>Collection interfaces and storage</a> and <a href={source('docs/spec/builtins.md#iteration-protocols')}>iteration protocols</a> |
 | How do imports, package selection and dependencies resolve? | <a href={source('docs/spec/modules.md')}>Modules</a>, <a href={source('docs/spec/packages.md')}>packages/workspaces</a> and <a href={source('docs/spec/module-loading.md')}>loading</a> |
 | What survives a failed call, and what does cancellation mean? | <a href={source('docs/spec/failure-semantics.md')}>Failure and effects</a>, <a href={source('docs/spec/execution.md')}>execution</a> and <a href={source('docs/spec/security.md')}>access and execution control</a> |
-| Why does an error point at an earlier call? | <a href={source('docs/spec/error-reporting.md')}>Error origins and stacks</a> |
+| How does `?` propagate an `Err`, and when does it convert the payload? | <a href={source('docs/spec/builtins.md#propagation-protocols')}>Propagation protocols</a> and <a href={source('docs/spec/failure-semantics.md#business-value-propagation')}>business errors</a> |
+| How can a script save the current stack in an error payload? | <a href={source('docs/spec/error-reporting.md#explicit-script-backtraces')}>Explicit capture with `std::debug::Backtrace`</a> |
+| How can a host inspect a returned `Err` or request a script stack? | <a href={source('docs/spec/embedding-api.md#entry-results')}>Typed entry payloads</a> and <a href={source('docs/spec/embedding-api.md#error-and-diagnostic-model')}>explicit Native backtraces</a> |
 | What do format/check/lint write or report? | <a href={source('docs/spec/toolchain-tools.md')}>Source tools and diagnostic output</a> |
 
 These references own the exhaustive signatures, bounds and admissible forms.
@@ -47,7 +49,7 @@ For Rust-host work, use the current repository contracts directly:
 - <a href={source('docs/spec/host-interop.md')}>Host interop</a> defines scoped
   access, direct field reads and writes, and when to use registered methods.
 - <a href={source('docs/spec/module-activation.md')}>Loading and activation</a>
-  defines checked publication and generation-pinned calls.
+  distinguishes retained bodies from ordinary calls that select current implementations.
 - <a href={source('docs/spec/runtime.md')}>Runtime</a> and
   <a href={source('docs/spec/reflection.md')}>reflection</a> describe the execution
   and metadata boundaries.

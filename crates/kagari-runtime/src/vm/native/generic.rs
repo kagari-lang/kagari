@@ -576,16 +576,12 @@ fn materialize_option(
     payload: Option<Returned>,
 ) -> Result<GcSlot, Fault> {
     match (layout.payload_bank, payload) {
-        (_, None) => execution.alloc_native_option(layout.none, &[], &[]),
-        (SlotBank::Scalar, Some(Returned::Unit)) => {
-            execution.alloc_native_option(layout.some, &[], &[0])
-        }
+        (_, None) => execution.native_option_leaf(layout, None),
+        (SlotBank::Scalar, Some(Returned::Unit)) => execution.native_option_leaf(layout, Some(0)),
         (SlotBank::Scalar, Some(Returned::Scalar(bits))) => {
-            execution.alloc_native_option(layout.some, &[], &[bits])
+            execution.native_option_leaf(layout, Some(bits))
         }
-        (SlotBank::Ref, Some(Returned::Ref(slot))) => {
-            execution.alloc_native_option(layout.some, &[slot], &[])
-        }
+        (SlotBank::Ref, Some(Returned::Ref(slot))) => execution.native_option_ref(layout, slot),
         _ => Err(type_mismatch().into()),
     }
 }

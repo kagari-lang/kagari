@@ -8,7 +8,10 @@ use crate::{
         BodyTypeEnv,
         body::BodyChecker,
         completion, generic_match,
-        table::{CallTarget, ResolvedCall, propagation::ResolvedPropagation},
+        table::{
+            CallTarget, ResolvedCall,
+            propagation::{Propagation, ResolvedPropagation},
+        },
     },
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
@@ -19,6 +22,7 @@ use kagari_types::{
     language::{Protocol, binding},
     ty::{NominalTy, Ty, TyKind},
 };
+use std::slice;
 
 impl BodyChecker<'_> {
     /// A completed branch can supply the missing payload type of a sibling None.
@@ -270,21 +274,99 @@ impl BodyChecker<'_> {
             self.propagation_bound_error(site, &ty, "checked ControlFlow bindings".into());
             return Ty::error();
         }
-        self.type_table.insert_propagation(
-            site,
-            ResolvedPropagation {
-                branch,
-                from_residual,
+        let fact = self
+            .standard_propagation(&ty, &target, &output, &residual, env)
+            .unwrap_or_else(|| ResolvedPropagation {
+                route: Propagation::Protocol(Box::new([branch, from_residual])),
                 return_type: target.clone(),
-                break_variant: break_variant.id.clone(),
-                continue_variant: continue_variant.id.clone(),
-            },
-        );
+                failure_variant: break_variant.id.clone(),
+                success_variant: continue_variant.id.clone(),
+            });
+        self.type_table.insert_propagation(site, fact);
         let returned = self.propagation_return_context(&target, &output_id);
         if let Some(returns) = self.closure_returns.last_mut() {
             returns.push(returned);
         }
         output
+    }
+
+    // The validated Core declarations fix success at ordinal zero. A custom
+    // target accepting a Core residual still needs its selected protocol calls.
+    fn standard_propagation(
+        &self,
+        receiver: &Ty,
+        target: &Ty,
+        output: &Ty,
+        residual: &Ty,
+        env: &BodyTypeEnv,
+    ) -> Option<ResolvedPropagation> {
+        let (TyKind::Enum(input), TyKind::Enum(result), TyKind::Enum(rest)) =
+            (receiver.kind(), target.kind(), residual.kind())
+        else {
+            return None;
+        };
+        if input.declaration != result.declaration
+            || input.declaration != rest.declaration
+            || input.arguments.first()? != output
+            || !rest.arguments.first()?.is_never()
+            || [input, result, rest]
+                .iter()
+                .any(|ty| !ty.associated_types.is_empty())
+        {
+            return None;
+        }
+        let route = match (
+            input.arguments.as_slice(),
+            result.arguments.as_slice(),
+            rest.arguments.as_slice(),
+        ) {
+            ([_], [_], [_]) if input.declaration == binding::option_declaration() => {
+                if receiver == target {
+                    Propagation::ReturnInput
+                } else {
+                    Propagation::MakeNone
+                }
+            }
+            ([_, source], [_, error], [_, residual_error])
+                if input.declaration == binding::result_declaration()
+                    && source == residual_error =>
+            {
+                if receiver == target {
+                    Propagation::ReturnInput
+                } else if source == error {
+                    Propagation::MakeErr { conversion: None }
+                } else {
+                    let mut requested = self.aggregates.language_trait(Protocol::From)?;
+                    requested.arguments.push(source.clone());
+                    let (interface, _) = self.select_operator(error, requested, env)?;
+                    let call = self.propagation_call(error, &interface, "from")?;
+                    let signature = call.signature.as_ref()?;
+                    if signature.params.as_slice() != slice::from_ref(source)
+                        || &signature.return_type != error
+                    {
+                        return None;
+                    }
+                    Propagation::MakeErr {
+                        conversion: Some(Box::new(call)),
+                    }
+                }
+            }
+            _ => return None,
+        };
+        let [success, failure] = self
+            .aggregates
+            .enumeration(&input.declaration)?
+            .variants
+            .as_slice()
+        else {
+            return None;
+        };
+        Some(ResolvedPropagation {
+            route,
+            return_type: target.clone(),
+            success_variant: success.id.clone(),
+            failure_variant: failure.id.clone(),
+        })
     }
 
     fn propagation_bound_error(&mut self, site: ExprId, ty: &Ty, trait_name: String) {

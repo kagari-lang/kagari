@@ -35,6 +35,8 @@ const MIXED: &str = include_str!("../fixtures/embedding/jit/reference-mixed.kgr"
 const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/reference-host-provider.kgr");
 const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host-client.kgr");
 const RESULT_ORIGIN: &str = include_str!("../fixtures/embedding/jit/reference-result-origin.kgr");
+const RESULT_PROTOCOL: &str =
+    include_str!("../fixtures/embedding/jit/reference-result-protocol.kgr");
 const CONTROL: &str =
     include_str!("../../../../benchmarks/lua-comparison/workloads/micro_ops/control.kgr");
 const DATA: &str =
@@ -305,51 +307,35 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
 }
 
 #[test]
-fn native_result_propagation_keeps_the_original_constructor_location() {
+fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
     let cancel = CancellationToken::default();
-    let product = compile(
-        "memory:///reference-result-origin.kgr",
-        RESULT_ORIGIN,
-        &cancel,
-    );
-    let origin_pc = opcode_pc(&product, "produce", Opcode::MakeResultErr);
-    let produce = product
-        .function(function_ref(&product, "produce"))
+    let engine = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
-        .identity
-        .clone();
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .require_jit_entry()
-        .link(product, &cancel)
-        .unwrap();
-    let mut actor = program.runtime(Default::default());
-    let result = actor.run_entry(&cancel).unwrap();
-    assert_eq!(
-        actor.jit_entries(),
-        4,
-        "main, produce, branch, from_residual"
-    );
-    let failure = actor.entry_failure(&result).unwrap().expect("outer Err");
-    assert_eq!(failure.payload.scalar::<i32>(), Some(7));
-    let trace = failure.trace.expect("constructor trace");
-    let frame = trace.frames().first().expect("constructor frame");
-    assert_eq!(frame.function(), &produce);
-    assert_eq!(frame.word_pc(), origin_pc);
-    assert_eq!(
-        source_expression(
-            frame.source().unwrap(),
-            "reference-result-origin.kgr",
-            RESULT_ORIGIN
+        .require_jit_entry();
+    // Both enter main and produce. Only explicit calls enter branch and from_residual.
+    for (uri, source, entries) in [
+        ("memory:///reference-result-origin.kgr", RESULT_ORIGIN, 2),
+        (
+            "memory:///reference-result-protocol.kgr",
+            RESULT_PROTOCOL,
+            4,
         ),
-        "Err(7)"
-    );
+    ] {
+        let product = compile(uri, source, &cancel);
+        opcode_pc(&product, "produce", Opcode::MakeEnum);
+        let program = engine.link(product, &cancel).unwrap();
+        let mut actor = program.runtime(Default::default());
+        let result = actor.run_entry(&cancel).unwrap();
+        assert_eq!(actor.jit_entries(), entries, "{uri}");
+        let failure = actor.entry_failure(&result).unwrap().expect("outer Err");
+        assert_eq!(failure.payload.scalar::<i32>(), Some(7), "{uri}");
+    }
 }
 
 #[test]
 fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
-    // Each iteration calls step, source, and branch; odd iterations also call from_residual.
-    const CHAIN_ENTRIES: u64 = 1 + 3 * MICRO_N + MICRO_N / 2;
+    // Each iteration enters step and source, regardless of the propagation branch.
+    const CHAIN_ENTRIES: u64 = 1 + 2 * MICRO_N;
     type Case = (&'static str, i32, u64);
     let suites: [(&str, &str, &[Case]); 3] = [
         (

@@ -2,7 +2,7 @@
 
 use super::{Checker, is_never, is_unit};
 use crate::{
-    catalog::{callee, helper, ordinary_native, result::origin_import},
+    catalog::{callee, helper, ordinary_native},
     program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
@@ -498,7 +498,7 @@ impl Checker<'_, '_> {
                 origin = true;
             }
             (
-                Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr,
+                Opcode::MakeStruct | Opcode::MakeEnum,
                 Operands::Construct {
                     ref_base,
                     scalar_base,
@@ -507,14 +507,7 @@ impl Checker<'_, '_> {
                     variant,
                 },
             ) => {
-                effect = self.construct(
-                    opcode,
-                    dst,
-                    layout,
-                    variant,
-                    [ref_base, scalar_base],
-                    budget,
-                )?;
+                effect = self.construct(dst, layout, variant, [ref_base, scalar_base], budget)?;
                 origin = true;
             }
             (
@@ -567,25 +560,6 @@ impl Checker<'_, '_> {
                     SlotBank::Scalar
                 };
                 effect = self.tuple_read(bank, receiver, dst, field)?;
-                origin = true;
-            }
-            (
-                Opcode::MakeErrResidual | Opcode::ForwardErrOrigin,
-                Operands::ResultOrigin {
-                    dst,
-                    original,
-                    payload,
-                    bank,
-                    import,
-                },
-            ) => {
-                let native = origin_import(self.product.module(self.owner), opcode, import)?;
-                let [from, to] = native.signature.params.as_slice() else {
-                    return Err(VerifyError::InvalidProduct("Result origin signature arity"));
-                };
-                effect.reads[0] = Some(layout.value(SlotBank::Ref, original, from)?);
-                effect.reads[1] = Some(layout.value(bank, payload, to)?);
-                effect.write = Some(layout.value(SlotBank::Ref, dst, &native.signature.result)?);
                 origin = true;
             }
             (

@@ -1,0 +1,18 @@
+// Appended to Core ops so the closure can call the private range_bound directly.
+fn endpoint() -> i32 {
+    42
+}
+
+pub fn make() -> fn(bool) -> Bound<i32> {
+    |upper: bool| {
+        range_bound(2..endpoint(), upper)
+    }
+}
+
+pub fn invoke(callable: fn(bool) -> Bound<i32>, upper: bool) -> i32 {
+    match callable(upper) {
+        Bound::Included(value) => value,
+        Bound::Excluded(value) => value + 1,
+        Bound::Unbounded => -1,
+    }
+}

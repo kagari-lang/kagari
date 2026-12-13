@@ -28,7 +28,6 @@ pub struct EnumLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EnumVariantLayout {
-    pub reports_failure: bool,
     pub shape: VariantShape,
     pub declaration: DefinitionId,
     pub payload: Vec<Ty>,
@@ -108,7 +107,6 @@ pub fn enum_abi_matches(
             if !last_segment(&variant.declaration).is_some_and(|part| part.name == abi.name)
                 || variant.shape != abi.shape
                 || variant.payload.len() != abi.payload.len()
-                || variant.reports_failure != abi.reports_failure
             {
                 return Ok(false);
             }
@@ -229,7 +227,7 @@ pub fn validate_enum_layouts(
         .map(|ty| (ty, false))
         .collect::<Vec<_>>();
     let mut identities = HashSet::new();
-    let result = Some(binding::result_declaration());
+    let result = binding::result_declaration();
     for layout in layouts {
         cancel
             .check()
@@ -241,7 +239,7 @@ pub fn validate_enum_layouts(
             return Err(LayoutValidationError::Invalid);
         }
         let schema = layout.arguments.iter().any(|ty| !ty.is_concrete());
-        let is_result = Some(id.clone()) == result;
+        let is_result = id == &result;
         if is_result && !result_payloads_valid(layout) {
             return Err(LayoutValidationError::Invalid);
         }
@@ -252,14 +250,13 @@ pub fn validate_enum_layouts(
                 limit: u32::MAX as usize,
             });
         }
-        for (slot, variant) in layout.variants.iter().enumerate() {
+        for variant in &layout.variants {
             cancel
                 .check()
                 .map_err(|_| LayoutValidationError::Cancelled)?;
             let child = &variant.declaration;
             if !variant.shape.valid_for(variant.payload.len())
                 || (is_result && variant.shape.labels().is_some())
-                || variant.reports_failure != (is_result && slot == 1)
                 || (child).parent() != Some(id)
                 || !last_segment(child).is_some_and(|p| {
                     p.kind == DefinitionKind::Variant

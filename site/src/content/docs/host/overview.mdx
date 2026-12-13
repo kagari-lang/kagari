@@ -21,29 +21,29 @@ Run the command from the repository root:
 <SourceExample
   path="crates/kagari/examples/typed_native.rs"
   command="cargo run -p kagari --example typed_native"
-  result={'Prints Some(("hello", "雪,")) after checking the owned result.'}
+  result={'Checks and prints Some(("hello", "雪,")) and then None.'}
 />
 
 The Rust callback splits `hello,雪,` at the first comma, leaving the trailing
 comma in the second field. The script wrapper calls that installed function
-once, and `execute_typed` converts its `Option<(String, String)>` result
-into owned Rust data before returning. Nothing in this example benchmarks runtime
+once per input. Rust decodes the rooted `Option<(String, String)>` result into
+owned data. The second input has no separator, so the result is `None`, not an
+execution failure. Nothing in this example benchmarks runtime
 startup or requires a native code generator.
 
 ## Follow preparation, loading and execution
 
-1. **Build an engine.** The source-enabled builder starts with no optional
-   providers. The example captures `application::text` from `text.kgr` and calls
-   `install_source_providers` with its Rust adapter before `builder.build()`.
-   It does not install stdlib.
+1. **Select declarations.** `SourceSession::core` with `with_providers` selects
+   `application::text` from `text.kgr` and its contract. No stdlib is needed.
 2. **Compile source.** The caller snapshot supplies an `application` package alias.
-   `engine.compile_snapshot` checks that source closure, then `engine.prepare`
-   produces a reusable Program. The script's in-memory URI is not a required disk file.
-3. **Load into an isolate.** `engine.runtime(context.clone())` creates independent
-   mutable runtime state. `load_program(program.program(), options)` checks installed
-   bindings and returns an `InstalledProgram`; loading does not invoke the wrapper.
-4. **Call explicitly.** `execute_typed(&loaded, "split_text", arguments, &context)`
-   selects the checked public entry and converts its argument tuple and result.
+   `compile_snapshot` checks the script and `export` produces a portable artifact.
+   The script's in-memory URI is not a required disk file.
+3. **Install and link.** `HostPackage::install_with_providers` binds the Rust
+   adapter. `engine.link` checks the verified artifact against the providers and
+   returns a `Program` without invoking the wrapper.
+4. **Call explicitly.** `program.bind` checks the public `split_text` signature.
+   `program.runtime` creates an actor with independent mutable state. For this
+   signature, `actor.call` returns a root and `actor.decode_dto` reads the owned result.
 
 Source compilation requires the SDK's `source` feature. A host loading a verified
 artifact instead needs neither the frontend nor packaged `.kgr` files. It runs
@@ -58,17 +58,17 @@ The outer Rust tuple is the argument list. `(text,)` is one string argument;
 trailing comma changes the Rust type rather than defining another calling style.
 The call uses the installed closed signature, not runtime source inference.
 
-A string entry selects a public export. In particular, `"main"` does not bypass
-visibility. To run the separately verified zero-argument root entry, use
-`ProgramEntry::Main` from `kagari_runtime::module::entry`. The lower-level SDK
-`execute(&loaded, entry, &[], &context)` returns an `ExecutionReport`; its current
-raw-argument interface rejects nonempty argument slices. Use `execute_typed` for
-ordinary argument passing rather than substituting raw values into that interface.
+Binding by name selects a public export. In particular, `"main"` does not bypass
+visibility. For the separately verified zero-argument `main`, use
+`actor.run_entry(&cancel)`. A normal return gives you an `EntryValue`, even when
+the script returns `Err(e)`.
 
-The report's `return_value` is an owning `RootedValue`, not an unrooted register
-copy. Inspect it with `value(runtime.runtime().gc())`, retaining the root while
-using any heap value. Typed owned results such as this example's optional pair need
-no manual rooting. Identity-preserving handles follow the different rules in
+Use `actor.entry_failure(&value)` on the same actor to inspect an outer Core
+`Result::Err`. For `Ok(Some(failure))`, `failure.payload` is the typed `EntryValue`
+for `e`, not formatted text or a stack trace. A heap payload has its own root,
+so you can drop `value` before reading it. For a string, use `string_root()`
+on the payload and `actor.string(&root)` to read the text. `Ok(Err(e))` and
+`None` both yield `Ok(None)` from the inspection. See
 <a href={page('host/ownership')}>ownership and scoped access</a>.
 
 ## Handle the boundary that failed
@@ -78,18 +78,21 @@ should retain structured errors instead of treating every failure as a bad scrip
 
 - Compilation can return `EmbeddingError::Diagnostics` with source-aware records.
   Fixing a misspelled imported function happens here, before loading or effects.
-- Artifact preparation returns **`ProgramPreparationError`**, not `EmbeddingError`.
-  Cancellation, identity and bytecode validation failures belong to this
-  separate preparation boundary. An artifact supplies no MIR for native preparation.
-- `LoadResult`, `RunResult` and `CompileResult` use `EmbeddingError`.
-  Inspect `code()` and, where available, `error_trace()`; a missing binding at load
-  time is not the same failure as a callback failing during execution.
+- Artifact preparation can fail on cancellation, identity or bytecode validation
+  before entry. An artifact supplies no MIR for native preparation. A missing
+  binding at link time is different from a callback failing during execution.
+- For an `ExecutionError`, inspect `code()` and the optional `location()`. A
+  returned script `Err` is not an `ExecutionError` and captures no diagnostics.
 - A typed signature mismatch fails before entry. A data-dependent result conversion
   failure can happen after script effects; error handling is not rollback.
 
-Pass an explicit `ExecutionContext` to calls. Cancellation is cooperative and
-context clones share their token: after cancellation, use a fresh token for a new
-root call. Already completed host effects survive `KG_RUNTIME_CANCELLED`.
+A Rust Native callback that needs the current script stack can explicitly call
+`NativeCtx::capture_backtrace`. The callback owns the bounded snapshot. It is
+not attached to a returned `Err` or reconstructed later by `entry_failure`.
+
+Pass a `CancellationToken` to calls. Cancellation is cooperative; after cancellation,
+use a fresh token for a new root call. Already completed host effects survive
+`KG_RUNTIME_CANCELLED`.
 Hosts still own admission, deadlines and any process isolation they need.
 
 Next, unpack <a href={page('host/native')}>native registration</a>, then learn the

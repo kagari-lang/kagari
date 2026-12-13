@@ -24,7 +24,6 @@ use kagari_exec::{
     slots::SemanticSlots,
 };
 use kagari_types::{
-    language::binding::result_declaration,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
     visibility::Visibility,
@@ -511,7 +510,6 @@ fn enum_module() -> MirModule {
         variants: ["A", "B"]
             .into_iter()
             .map(|name| EnumVariantLayout {
-                reports_failure: false,
                 shape: Default::default(),
                 declaration: enumeration
                     .declaration
@@ -659,70 +657,5 @@ fn keeps_the_admission_check_for_an_unprojected_narrow_payload() {
         module.functions[0].blocks[0].instructions[2],
         I::MakeEnum { .. }
     ));
-    assert_eq!(statistics.dead_operations_removed, 0);
-}
-
-#[test]
-fn keeps_result_err_construction_that_records_a_failure_origin() {
-    let declaration = result_declaration();
-    let scalar = Ty::builtin(BuiltinType::I32);
-    let enumeration = NominalTy {
-        declaration: declaration.clone(),
-        arguments: vec![scalar.clone(), scalar.clone()],
-        associated_types: Default::default(),
-    };
-    let original = block(
-        vec![
-            literal(0, 42),
-            I::MakeEnum {
-                dst: object(1),
-                enumeration: enumeration.clone(),
-                variant: 1,
-                fields: [int(0)].into_iter().collect(),
-            },
-            I::ReadEnumPayload {
-                dst: int(2),
-                value: object(1),
-                enumeration: enumeration.clone(),
-                variant: 1,
-                index: 0,
-            },
-        ],
-        Terminator::Return(Some(int(2))),
-    );
-    let mut input = module(
-        vec![original],
-        vec![
-            scalar.clone(),
-            Ty::enumeration(enumeration.clone()),
-            scalar.clone(),
-        ],
-        declaration.module().clone(),
-    );
-    input.enumerations.push(EnumLayout {
-        declaration: declaration.clone(),
-        arguments: enumeration.arguments,
-        variants: ["Ok", "Err"]
-            .into_iter()
-            .enumerate()
-            .map(|(slot, name)| EnumVariantLayout {
-                reports_failure: slot == 1,
-                shape: Default::default(),
-                declaration: declaration.child(DefinitionKind::Variant, name, 0).unwrap(),
-                payload: vec![scalar.clone()],
-            })
-            .collect(),
-    });
-    let (output, statistics) = transform(input);
-    let entry = &output.functions[0].blocks[0];
-    assert!(matches!(
-        entry.instructions[1],
-        I::MakeEnum { variant: 1, .. }
-    ));
-    assert!(matches!(
-        entry.instructions[2],
-        I::ReadEnumPayload { variant: 1, .. }
-    ));
-    assert_eq!(entry.instruction_spans[1], Span::new(1, 2));
     assert_eq!(statistics.dead_operations_removed, 0);
 }

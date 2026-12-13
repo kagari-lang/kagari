@@ -263,15 +263,13 @@ impl BodyBuilder {
             )?;
         }
         if let Some(propagation) = table.propagation(id) {
-            self.call(module, span, &propagation.branch, false, budget)?;
-            self.call(module, span, &propagation.from_residual, false, budget)?;
+            for call in propagation.calls() {
+                self.call(module, span, call, false, budget)?;
+            }
             self.fact(
                 span,
                 FactKind::Member,
-                vec![
-                    propagation.break_variant.clone(),
-                    propagation.continue_variant.clone(),
-                ],
+                vec![propagation.failure_variant, propagation.success_variant],
                 vec![propagation.return_type.clone()],
                 budget,
             )?;

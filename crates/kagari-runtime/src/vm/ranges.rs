@@ -41,6 +41,7 @@ impl Execution<'_> {
         frame: CallFrame,
         instruction: PreparedInstruction,
         kind: RangeKind,
+        inline: bool,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
         let base = frame.ref_base as usize;
@@ -51,7 +52,7 @@ impl Execution<'_> {
         } else {
             kind.has_start()
         };
-        let object = if present {
+        let (tag, payload) = if present {
             let range = self.scratch.refs[base + instruction.b() as usize];
             // SAFETY: the verified Range local is live in the active root bank.
             let [start, end] = unsafe { self.heap.scalars(range) }? else {
@@ -63,12 +64,11 @@ impl Execution<'_> {
                 INCLUDED
             };
             let endpoint = if upper { *end } else { *start };
-            self.poll_tail([0, 1])?;
-            self.heap.alloc_leaf(tag, &[endpoint])?
+            (tag, Some(endpoint))
         } else {
-            self.poll_tail([0, 0])?;
-            self.heap.alloc_leaf(UNBOUNDED, &[])?
+            (UNBOUNDED, None)
         };
+        let object = self.enum_leaf(tag, payload, inline)?;
         self.scratch.refs[base + instruction.a() as usize] = object;
         Ok(())
     }

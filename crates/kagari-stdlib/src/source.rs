@@ -1,5 +1,5 @@
 //! Native module registration shared by image generation and portable installation.
-use crate::{collections, json, math, namespaces, portable::InstallationOptions, random};
+use crate::{collections, debug, json, math, namespaces, portable::InstallationOptions, random};
 use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::native::bundled::NativeModule;
 
@@ -8,6 +8,7 @@ use kagari_runtime::native::bundled::NativeModule;
 pub fn inventory(options: InstallationOptions) -> Vec<(ModuleIdentity, NativeModule)> {
     let mut modules = vec![
         module("collections", collections::register),
+        module("debug", debug::register),
         module("json", |m| json::register(m, options.json)),
         module("math", math::register),
         module("random", random::register),

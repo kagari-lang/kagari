@@ -68,7 +68,7 @@ impl FutureTable {
         // SAFETY: these keys were registered live in this heap and are pruned
         // before any sweep allows their addresses to be reused.
         self.0
-            .retain(|&slot, _| unsafe { slot.0.expect("awaitable allocation").is_marked() });
+            .retain(|&slot, _| unsafe { slot.ptr().expect("awaitable allocation").is_marked() });
     }
 }
 
@@ -155,7 +155,7 @@ impl GcHeap {
     /// another owner if still needed. No tail loans may survive the call.
     pub(crate) unsafe fn clear_pair_captures(&mut self, slot: GcSlot) {
         // SAFETY: the reserved pair has a physical Future header and inline tail.
-        unsafe { slot.0.expect("pair allocation").clear_future_captures() };
+        unsafe { slot.ptr().expect("pair allocation").clear_future_captures() };
     }
 
     /// Allocate a cold script Future with inline reference and scalar captures.
@@ -214,7 +214,7 @@ impl GcHeap {
     /// Other object kinds (including cold script Futures) are unchanged.
     ///
     /// # Safety
-    /// `slot` must be null or designate its original live object. Foreign
+    /// An object slot must designate its original live object. Foreign
     /// objects have no entry in this heap's table.
     pub(crate) unsafe fn claim_pending_future(&mut self, slot: GcSlot) -> Option<PendingFuture> {
         if !matches!(self.futures.0.get(&slot), Some(Awaitable::Pending(_))) {
@@ -230,19 +230,19 @@ impl GcHeap {
     /// of cold, claimed, or pending state. Null is not a Future.
     ///
     /// # Safety
-    /// A non-null slot must refer to its original live, readable object for this
+    /// An object slot must refer to its original live, readable object for this
     /// call. It need not belong to this heap; this does not prove heap ownership.
     #[cfg(test)]
     pub(crate) unsafe fn is_future(&self, slot: GcSlot) -> bool {
         // SAFETY: the caller keeps any non-null object readable.
-        slot.0.is_some_and(|ptr| unsafe { ptr.is_future() })
+        slot.ptr().is_some_and(|ptr| unsafe { ptr.is_future() })
     }
 
     /// Look up an unqueued, unclaimed script Future and clone its exact code
     /// lease. Use `refs` and `scalars` to borrow the inline captures.
     ///
     /// # Safety
-    /// A non-null slot must refer to its original live object. A live object of
+    /// An object slot must refer to its original live object. A live object of
     /// another heap has no entry in this heap's table.
     pub(crate) unsafe fn script_future(&self, slot: GcSlot) -> Option<(Arc<CodeLease>, BodyIndex)> {
         self.futures.script(slot, ScriptAdmission::Unqueued)
@@ -253,7 +253,7 @@ impl GcHeap {
     /// unqueued script entry exists; in that case nothing changes.
     ///
     /// # Safety
-    /// A non-null slot must refer to its original live object. The queue must
+    /// An object slot must refer to its original live object. The queue must
     /// keep a successfully reserved Future reachable until entry or discard.
     pub(crate) unsafe fn reserve_script_future(&mut self, slot: GcSlot) -> bool {
         let Some(Awaitable::Script { admission, .. }) = self.futures.0.get_mut(&slot) else {
@@ -271,7 +271,7 @@ impl GcHeap {
     /// `scalars` until claim.
     ///
     /// # Safety
-    /// A non-null slot must refer to its original live object. A live object of
+    /// An object slot must refer to its original live object. A live object of
     /// another heap has no entry in this heap's table.
     pub(crate) unsafe fn queued_script_future(
         &self,
@@ -285,7 +285,7 @@ impl GcHeap {
     /// A slot with no script entry is unchanged.
     ///
     /// # Safety
-    /// A non-null slot must refer to its original live object. When starting
+    /// An object slot must refer to its original live object. When starting
     /// execution, retain the selected lease and copy captures into their new
     /// owner with references already rooted there before claiming. No competing
     /// reservation or claim may run between lookup and this commit. A canceled
@@ -301,6 +301,10 @@ impl GcHeap {
             .expect("cold script Future");
         // SAFETY: a cold-table key is a live Future owned by this heap.
         // The exclusive heap borrow rules out live tail slice borrows.
-        unsafe { key.0.expect("Future allocation").clear_future_captures() };
+        unsafe {
+            key.ptr()
+                .expect("Future allocation")
+                .clear_future_captures()
+        };
     }
 }

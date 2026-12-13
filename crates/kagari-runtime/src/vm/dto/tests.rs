@@ -33,7 +33,6 @@ fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
         [BuiltinType::Char, BuiltinType::String, BuiltinType::U64]
             .map(Ty::builtin)
             .into_iter(),
-        false,
         cancel,
     )
     .unwrap();
@@ -136,12 +135,10 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
         ty.clone(),
         FieldTag::Struct,
         [ty.clone(), ty.clone()].into_iter(),
-        false,
         &cancel,
     )
     .unwrap();
-    let leaf =
-        DtoLayout::new(ty.clone(), FieldTag::Struct, [].into_iter(), false, &cancel).unwrap();
+    let leaf = DtoLayout::new(ty.clone(), FieldTag::Struct, [].into_iter(), &cancel).unwrap();
     let child = vm.dto_construct(&leaf, &[], &cancel).unwrap();
     let child_slot = vm.heap.root_slot(child.root()).unwrap();
     // SAFETY: both references denote the same live child rooted above.

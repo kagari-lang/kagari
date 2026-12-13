@@ -186,11 +186,14 @@ left-to-right argument evaluation and return another cold, one-shot Future.
 Awaiting admits two internal branches, not public Tasks. Each branch drives exactly
 one layer; output order follows input order, not completion order.
 
-`join` returns a tuple and treats business Result values as data. `try_join` selects
-the first observed Err, preserves its diagnostic origin and closes the sibling
-before returning. Parent cancellation or branch execution failure also retires
-structured descendants, without waiting for remote IO acknowledgement. Waiting on
-an independent Task remains non-owning. See [signatures and examples](spec/builtins.md#structured-future-combinators)
+`join` returns a tuple and treats business Result values as data.
+[`try_join`](../crates/kagari-runtime/src/vm/driver/join/fallible.rs) selects the
+first observed `Err` and closes the sibling before publishing the result. Only
+the unused success type changes: the selected root keeps the original `E` payload
+live. No constructor trace is captured or forwarded. Parent cancellation or branch
+execution failure also retires structured descendants, without waiting for remote
+IO acknowledgement. Waiting on an independent Task remains non-owning.
+See [signatures and examples](spec/builtins.md#structured-future-combinators)
 and [atomic admission, dependency and cleanup rules](spec/execution.md#structured-two-input-composition).
 
 ### Callable types and generic calls
@@ -413,10 +416,20 @@ not silently drop the only completion and leave a task waiting forever. The admi
 
 ## Failure and cancellation
 
-Preserve [failure semantics](spec/failure-semantics.md). RPC business errors are
-ordinary declared Result values. Script traps, cancellation, resource exhaustion
-and engine faults retain their separate classifications across await boundaries.
-Original error origins and the logical async call chain remain available.
+Under the [failure contract](spec/failure-semantics.md), an RPC returning
+`Err(e)` completes successfully. Neither awaiting that value nor propagating it
+with `?` captures a stack. If the error conversion itself traps, the execution
+fails at the conversion site instead of returning a business error.
+
+Script traps, cancellation, resource exhaustion and engine faults retain their
+separate classifications across await boundaries. A failed script Task caches
+[execution provenance](../crates/kagari-runtime/src/vm/async_failure.rs): the
+original execution error, source task, recorded cancellation cause if any, and
+up to 32 spawn/await boundaries ordered from the producer outward. Each waiter
+extends its own copy without changing the cached failure. Omitted boundaries
+are counted separately. This causal history is independent of an explicit
+[Native snapshot](architecture/runtime.md#constructor-diagnostics) of active
+synchronous frames.
 
 ### Await output and terminal propagation
 

@@ -36,16 +36,6 @@ fn verified_product_runs_through_the_compact_facade() {
         "KG_RUNTIME_STALE_HANDLE"
     );
     assert_eq!(runtime.string(&text).unwrap(), "original error");
-    let trace = failure.trace.unwrap();
-    let frame = &trace.frames()[0];
-    assert_eq!(frame.function().declaration.name(), Some("produce"));
-    let source = frame.source().unwrap();
-    assert!(source.uri().ends_with(URI));
-    let span = source.span();
-    assert_eq!(
-        &SOURCE[span.start as usize..span.end as usize],
-        "Err(\"original {label}\")"
-    );
 
     let task = sibling.start_entry(&cancel).unwrap();
     assert!(task.outcome().is_none());

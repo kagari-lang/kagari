@@ -41,7 +41,6 @@ fn wrapper_layout(payload: Ty) -> EnumLayout {
         arguments: vec![payload.clone()],
         variants: vec![
             EnumVariantLayout {
-                reports_failure: false,
                 shape: Default::default(),
                 declaration: declaration
                     .child(DefinitionKind::Variant, "Some", 0)
@@ -49,7 +48,6 @@ fn wrapper_layout(payload: Ty) -> EnumLayout {
                 payload: vec![payload],
             },
             EnumVariantLayout {
-                reports_failure: false,
                 shape: Default::default(),
                 declaration: declaration
                     .child(DefinitionKind::Variant, "None", 0)
@@ -960,7 +958,6 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
         declaration: instance.declaration,
         arguments: vec![],
         variants: vec![EnumVariantLayout {
-            reports_failure: false,
             shape: Default::default(),
             declaration: id(DefinitionKind::Variant, "Next"),
             payload: vec![key.clone(), chain.clone()],

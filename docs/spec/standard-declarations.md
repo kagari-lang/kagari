@@ -165,9 +165,9 @@ owns the regeneration and freshness-check workflow.
 
 Bootstrap and application linking use normal declaration, storage, callable and
 access validation; the image does not grant a bypass. Runtime does not depend on
-`.kgr` source, HIR, the compiler or stdlib to consume it. The existing private
-`FoundationNative` mechanism for range endpoint and Result-origin helpers is
-unchanged; ordinary core/alloc bindings do not become private intrinsics.
+`.kgr` source, HIR, the compiler or stdlib to consume it. Only the private
+range endpoint helpers in `core::ops` use `FoundationNative::RangeBound`.
+Ordinary core/alloc bindings do not become private intrinsics.
 
 ### Numeric declaration boundary
 
@@ -735,25 +735,26 @@ these families. Iterator and comparison contracts retain only the checked symbol
 member bindings they consume. Library authoring handles are cached; layouts and
 type arguments remain scoped to the executing generation.
 
-`reports_failure` is derived from the checked public `core::result::Result<T, E>`
-with ordered variants `Ok(T), Err(E)`. Only its `Err` variant captures a diagnostic
-origin. Registered declarations and executable layouts must carry the matching bit;
-a same-shaped enum from another module cannot opt in. Equality, hashing and payload access ignore it.
+Checking still requires the canonical `core::result::Result<T, E>` declaration
+and its ordered variants `Ok(T), Err(E)`. Both use ordinary enum construction
+(`MakeEnum`). Neither declarations nor executable layouts carry a `reports_failure`
+bit. `Err` has no hidden diagnostic field or Native origin-transfer operation.
+Equality, hashing and payload access follow the ordinary enum rules.
 
 Try and FromResidual are authored core traits; their standard implementations live
 in the library alongside the carrier declarations. A native carrier uses
 `ModuleBuilder::implement`, `trait_impl`, `associated_type` and `bind`, just
 like other trait implementations. `NativeCall::type_parameter` retains the
 selected result's executable scope when constructing its nested residual.
-Result's Script FromResidual impl calls the checked `F: From<E>` method. Static
-bound methods can be selected or forwarded through the same validated witness
-path as receiver methods; no execution-time trait search is added.
+Static bound methods can be selected or forwarded through the same validated
+witness path as receiver methods; no execution-time trait search is added.
 
-Result branch copies origin into its residual, and FromResidual copies it into
-the returned failure after conversion. The [authored bodies](../../library/core/core/result.kgr)
-request that transfer explicitly; constructing an unrelated new `Err` does not.
-The compiler's generic `?` path selects calls and ControlFlow variant operations
-for the operand's checked carrier, not a hardcoded Option/Result branch.
+The compiler currently lowers [`?`](builtins.md#propagation-protocols) through
+ordinary selected calls and checked `ControlFlow` variants, including for Core
+carriers. In [Core Result](../../library/core/core/result.kgr), `Try::branch`
+turns `Err(e)` into `Break(Err(e))` with residual type `Result<!, E>`.
+`FromResidual::from_residual` calls the selected `<F as From<E>>::from(e)` once
+and constructs `Err` with its result. `Ok` takes the `Continue` path instead.
 
 ## Tooling
 

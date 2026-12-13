@@ -173,7 +173,11 @@ impl<'call> NativeCtx<'call, '_> {
                 ));
             };
             let child = read_field(heap, slot, tag, bank, offset)?;
-            if [heap.refs(slot)?.len(), heap.scalars(slot)?.len()] != counts {
+            if [
+                heap.refs(slot)?.len(),
+                heap.value_scalars(slot, &mut 0)?.len(),
+            ] != counts
+            {
                 return Err(Fault::InvalidAggregateLayout.into());
             }
             self.execution.dto_child(&ty, child)?
@@ -223,7 +227,6 @@ impl<'call> NativeCtx<'call, '_> {
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
-            variant.reports_failure,
             self.execution.cancel,
         )
     }

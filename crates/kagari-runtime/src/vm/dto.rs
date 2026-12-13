@@ -10,7 +10,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::aggregate::{FieldTag, field_position},
+    code::aggregate::{FieldTag, field_position, inline_enum},
     heap::GcSlot,
     scalar::Scalar,
 };
@@ -118,7 +118,6 @@ pub(crate) struct DtoLayout {
     tag: FieldTag,
     fields: Box<[DtoField]>,
     counts: [usize; 2],
-    reports_failure: bool,
 }
 
 struct DtoField {
@@ -132,7 +131,6 @@ impl DtoLayout {
         ty: Ty,
         tag: FieldTag,
         fields: impl ExactSizeIterator<Item = Ty>,
-        reports_failure: bool,
         cancel: &CancellationToken,
     ) -> Result<Self, Fault> {
         let mut counts = [0; 2];
@@ -150,7 +148,6 @@ impl DtoLayout {
             tag,
             fields: layout.into_boxed_slice(),
             counts,
-            reports_failure,
         })
     }
 }
@@ -199,7 +196,10 @@ impl Execution<'_> {
         // without keeping any borrow across a root operation or a visitor.
         let actual = unsafe {
             check_field_tag(self.heap, slot, layout.tag)?;
-            [self.heap.refs(slot)?.len(), self.heap.scalars(slot)?.len()]
+            [
+                self.heap.refs(slot)?.len(),
+                self.heap.value_scalars(slot, &mut 0)?.len(),
+            ]
         };
         if actual != layout.counts {
             return Err(Fault::InvalidAggregateLayout);
@@ -266,20 +266,28 @@ impl Execution<'_> {
                 DtoValue::Scalar { bits, .. } => scalars.push(*bits),
             }
         }
-        let slot = self.allocate_aggregate(layout.tag, layout.reports_failure, &refs, &scalars)?;
+        // Registered DTOs can exist without a linked application. Unproven
+        // layouts use the boxed representation, which all readers accept.
+        let inline = matches!(layout.tag, FieldTag::Enum(_))
+            && self
+                .native_lease()
+                .aggregates
+                .variants(&layout.ty)
+                .is_ok_and(inline_enum);
+        let slot = self.allocate_aggregate(layout.tag, inline, &refs, &scalars)?;
         Ok(TypedRoot {
             ty: layout.ty.clone(),
-            // SAFETY: this fresh allocation is live and the heap has not collected.
+            // SAFETY: the value is inline or freshly allocated without an intervening collection.
             root: unsafe { self.heap.root(slot) }?,
         })
     }
 
-    /// Allocate after validating the exact field banks. The caller keeps all
+    /// Materialize after validating the exact field banks. The caller keeps all
     /// incoming edges rooted and roots the result before the next safepoint.
     pub(super) fn allocate_aggregate(
         &mut self,
         tag: FieldTag,
-        reports_failure: bool,
+        inline: bool,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, Fault> {
@@ -287,23 +295,25 @@ impl Execution<'_> {
         if !matches!(tag, FieldTag::Tuple) {
             self.reject_host_storage(refs)?;
         }
-        let trace = if reports_failure && !self.scratch.frames.is_empty() {
-            Some(self.capture_error_trace()?)
-        } else {
-            None
-        };
+        if let FieldTag::Enum(tag) = tag
+            && inline
+        {
+            let payload = match (refs, scalars) {
+                ([], []) => None,
+                ([], [bits]) => Some(*bits),
+                _ => return Err(Fault::InvalidAggregateLayout),
+            };
+            return GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout);
+        }
         self.poll_tail([refs.len(), scalars.len()])?;
         // SAFETY: the verified layout fixes the tag and bank order. The
         // validated input roots keep every copied slot live through allocation
         // and no collection occurs between allocating and rooting the result.
         Ok(unsafe {
-            match (tag, trace) {
-                (FieldTag::Tuple, _) => self.heap.alloc_tuple(refs, scalars),
-                (FieldTag::Struct, _) => self.heap.alloc_struct(self.image.epoch(), refs, scalars),
-                (FieldTag::Enum(tag), None) => self.heap.alloc(tag, refs, scalars),
-                (FieldTag::Enum(tag), Some(trace)) => {
-                    self.heap.alloc_with_error_trace(tag, refs, scalars, trace)
-                }
+            match tag {
+                FieldTag::Tuple => self.heap.alloc_tuple(refs, scalars),
+                FieldTag::Struct => self.heap.alloc_struct(self.image.epoch(), refs, scalars),
+                FieldTag::Enum(tag) => self.heap.alloc(tag, refs, scalars),
             }
         }?)
     }

@@ -151,16 +151,6 @@ impl fmt::Display for DecodedInstruction {
                 value,
                 field,
             } => write!(f, " receiver={receiver}, value={value}, field={field}"),
-            Operands::ResultOrigin {
-                dst,
-                original,
-                payload,
-                bank,
-                import,
-            } => write!(
-                f,
-                " dst=ref[{dst}], original=ref[{original}], payload={bank:?}[{payload}], import={import}"
-            ),
             Operands::StrConcatN {
                 dst,
                 base,

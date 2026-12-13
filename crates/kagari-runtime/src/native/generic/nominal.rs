@@ -12,7 +12,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::aggregate::{AggregateContracts, field_position},
+    code::aggregate::{AggregateContracts, field_position, inline_enum},
     native::binding::{NativeLinkFault, storage::ManagedStorage},
 };
 
@@ -34,8 +34,8 @@ pub(crate) enum Shape {
 
 #[derive(Debug)]
 pub(crate) struct Variant {
+    pub(crate) inline: bool,
     pub(crate) name: String,
-    pub(crate) reports_failure: bool,
     pub(crate) fields: Vec<Field>,
 }
 
@@ -98,8 +98,10 @@ impl GenericAdapter {
             };
             let shape = match ty.kind() {
                 TyKind::Enum(_) => {
+                    let layout = layouts.variants(&ty)?;
+                    let inline = inline_enum(layout);
                     let mut variants = Vec::new();
-                    for variant in layouts.variants(&ty)? {
+                    for variant in layout {
                         poll(cancel)?;
                         let mut counts = [0; 2];
                         let mut fields = Vec::new();
@@ -115,8 +117,8 @@ impl GenericAdapter {
                             .name()
                             .ok_or(NativeLinkFault::Mismatch)?;
                         variants.push(Variant {
+                            inline,
                             name: name.to_owned(),
-                            reports_failure: variant.reports_failure,
                             fields,
                         });
                     }

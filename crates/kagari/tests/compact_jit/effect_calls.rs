@@ -445,8 +445,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
         .unwrap()
         .identity
         .clone();
-    let closure_id = product.function(closure).unwrap().identity.clone();
-    let helper_pc = exact_call.start_pc;
+
     assert!(closure_ops.iter().any(|op| op.opcode == Opcode::CallDirect));
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -467,8 +466,16 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     actor.call(save, (17,), &cancel).unwrap();
     let first = actor.call(invoke, (1,), &cancel).unwrap();
     assert_eq!(actor.string(&first).unwrap(), "retained-v1");
+    let marker = actor.run_entry(&cancel).unwrap();
+    let failure = actor.entry_failure(&marker).unwrap().expect("v1 hash");
+    assert_eq!(failure.payload.scalar::<i32>(), Some(17));
     let v1_trap = actor.call(current, (0,), &cancel).unwrap_err();
+    assert_eq!(v1_trap.kind(), RuntimeErrorKind::ScriptTrap);
     let v1 = v1_trap.location().unwrap();
+    assert_eq!(
+        source_expression(v1.source().unwrap(), URI, CLOSURE_V1),
+        "14 / divisor"
+    );
 
     let replacement = session
         .check_file_replacement(&checked, URI.into(), CLOSURE_V2.into(), &cancel)
@@ -482,7 +489,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
             .any(|body| body.identity == helper)
     );
     let current_pc = opcode_pc(&successor, "current", Opcode::NumericBinary);
-    let invoke_pc = opcode_pc(&successor, "invoke", Opcode::CallClosure);
+    opcode_pc(&successor, "invoke", Opcode::CallClosure);
     let update = session
         .prepare_update(&program, &replacement, &lowering)
         .unwrap();
@@ -511,31 +518,11 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
         "91 / divisor"
     );
 
-    // The constructor ran *before* the trap. Its actual stack records the
-    // interpreted exact v1 helper, even though that helper is absent from v2.
+    // The retained v1 helper called the current hash method with the captured
+    // salt. Its write must survive the subsequent trap in current().
     let marker = actor.run_entry(&cancel).unwrap();
-    let failure = actor
-        .entry_failure(&marker)
-        .unwrap()
-        .expect("hash method did not run");
+    let failure = actor.entry_failure(&marker).unwrap().expect("v2 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(117));
-    let trace = failure.trace.unwrap();
-    let [hash_frame, helper_frame, closure_frame, invoke_frame] = trace.frames() else {
-        panic!("expected hash, helper, closure and invoke frames");
-    };
-    assert_eq!(hash_frame.image_id(), v2.image_id());
-    assert_eq!(
-        source_expression(hash_frame.source().unwrap(), URI, CLOSURE_V2),
-        "Err(self.value + 100)"
-    );
-    assert_eq!(helper_frame.function(), &helper);
-    assert_eq!(helper_frame.image_id(), v1.image_id());
-    assert_eq!(closure_frame.function(), &closure_id);
-    assert_eq!(closure_frame.image_id(), v1.image_id());
-    assert_eq!(closure_frame.word_pc(), helper_pc);
-    assert_eq!(invoke_frame.image_id(), v2.image_id());
-    assert_eq!(invoke_frame.function().declaration.name(), Some("invoke"));
-    assert_eq!(invoke_frame.word_pc(), invoke_pc);
 
     let retained = actor.call(invoke, (1,), &cancel).unwrap();
     assert!(ptr::eq(

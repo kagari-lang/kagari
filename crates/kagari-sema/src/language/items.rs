@@ -9,7 +9,7 @@ mod tests;
 use crate::aggregates::traits::TraitSignature;
 use crate::{
     DiagnosticBuffer,
-    aggregates::{CatalogView, EnumSignature},
+    aggregates::CatalogView,
     declarations::{DeclarationId, Declarations},
     resolver::resolved::ResolvedName,
 };
@@ -117,17 +117,6 @@ pub(crate) fn collect(
         }
     }
     items
-}
-
-/// Both declaration routes arrive here with resolved payloads and member IDs.
-pub(crate) fn derive_failure_origin(actual: &mut EnumSignature) {
-    let schema = CoreEnum::Result;
-    if schema.declaration() == actual.id
-        && projection::enumeration(actual)
-            .is_some_and(|record| schema.declaration_shape_valid(&actual.id, record.shape()))
-    {
-        actual.variants[1].reports_failure = true;
-    }
 }
 
 /// Check language-required shapes against their semantic requirements, not a copy

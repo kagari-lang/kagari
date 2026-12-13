@@ -3,7 +3,7 @@ use crate::{authored_standard, io, portable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_core_source::include_foundation;
-use kagari_runtime::compact::{CompactProviders, LinkError, NativeLinkFault};
+use kagari_runtime::compact::{CompactProviders, EntryFailure, LinkError, NativeLinkFault};
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::sync::{Arc, Mutex};
 
@@ -64,6 +64,55 @@ fn bundled_standard_links_exact_output_and_executes_after_source_drop() {
         *messages.lock().unwrap(),
         ["portable hello 😀", "second line\n"]
     );
+}
+
+#[test]
+fn backtrace_reads_the_capture_stack_after_its_caller_returns() {
+    let cancel = CancellationToken::default();
+    let (source, root) = authored_standard::capture(
+        "backtrace.kgr",
+        include_str!("../../../tests/fixtures/execution/backtrace.kgr"),
+        false,
+    );
+    let program = cold_compact_artifact(compile_compact(source, root, true, &cancel), &cancel);
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    let program = engine.link(program, &cancel).unwrap();
+    let mut runtime = program.runtime(Default::default());
+    let saved = runtime.run_entry(&cancel).unwrap().string_root().unwrap();
+    let text = runtime.string(&saved).unwrap();
+    let mut frames = text.lines();
+    let capture = frames
+        .find(|line| line.contains("::remember (word PC "))
+        .unwrap_or_else(|| panic!("missing capture caller: {text}"));
+    assert!(capture.contains("backtrace.kgr at bytes "), "{text}");
+    assert!(
+        frames.any(|line| line.contains("::main (word PC ")),
+        "{text}"
+    );
+    assert!(!text.contains("::read_later"), "{text}");
+}
+
+#[test]
+fn plain_err_propagates_without_a_backtrace_provider() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let root = sources
+        .set(
+            "plain-err.kgr",
+            include_str!("../../../tests/fixtures/execution/plain-err.kgr").into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let source = include_foundation(sources.snapshot(), &cancel).unwrap();
+    let program = cold_compact_artifact(compile_compact(source, root, false, &cancel), &cancel);
+    let engine = CompactProviders::core(&cancel).unwrap().into_engine();
+    let program = engine.link(program, &cancel).unwrap();
+    let mut runtime = program.runtime(Default::default());
+    let value = runtime.run_entry(&cancel).unwrap();
+    let EntryFailure { payload } = runtime.entry_failure(&value).unwrap().unwrap();
+    assert_eq!(payload.scalar::<i32>(), Some(37));
 }
 
 #[test]

@@ -56,7 +56,7 @@ impl Checker<'_, '_> {
             return Err(VerifyError::InvalidProduct("RangeBound signature"));
         };
         // Catalog admission authenticates Core's schema and the applied enum ABI,
-        // including ordered variant IDs, payload types, and reporting flags.
+        // including ordered variant IDs and payload types.
         require(
             module
                 .enumerations

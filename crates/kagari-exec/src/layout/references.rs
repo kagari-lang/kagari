@@ -100,7 +100,6 @@ impl NormalizeDefinitions for EnumVariantLayout {
     ) -> Result<Self, DefinitionReferenceError> {
         mapper.check()?;
         Ok(EnumVariantLayout {
-            reports_failure: self.reports_failure,
             shape: self.shape.clone(),
             declaration: mapper.reference(&self.declaration)?,
             payload: map_sequence(&self.payload, |value| (value).normalize_definitions(mapper))?,

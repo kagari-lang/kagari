@@ -139,6 +139,81 @@ const MIXED_REFS: usize =
     (TAIL_HEADER + size_of::<TailHeader>()).next_multiple_of(align_of::<GcSlot>());
 const _: () = assert!(HEADER_SIZE == 8);
 
+/// Only storage can mint a slot word. Object pointers keep their original
+/// provenance; an odd word is data and must never become a `GcPtr`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
+pub(super) struct SlotWord {
+    raw: *mut ObjHeader,
+}
+
+// SAFETY: object slots have the same transfer contract as GcPtr. Null and
+// immediate values carry no access to an allocation.
+unsafe impl Send for SlotWord {}
+
+const _: () = assert!(align_of::<ObjHeader>() >= 2);
+const INLINE: usize = 1;
+const HAS_PAYLOAD: usize = 1 << 1;
+const TAG_SHIFT: u32 = 2;
+// Keep the sign bit of the 33-bit payload at the top of the word. The extra
+// bit distinguishes a sign-extended negative i32 from the same low u32 bits.
+const PAYLOAD_SHIFT: u32 = u64::BITS - 33;
+
+impl GcSlot {
+    pub(crate) const NULL: Self = Self(SlotWord {
+        raw: ptr::null_mut(),
+    });
+
+    pub(crate) fn is_null(self) -> bool {
+        self.0.raw.is_null()
+    }
+
+    pub(super) fn from_ptr(ptr: GcPtr) -> Self {
+        let raw = ptr.0.as_ptr();
+        debug_assert!(raw.is_aligned());
+        Self(SlotWord { raw })
+    }
+
+    pub(super) fn ptr(self) -> Option<GcPtr> {
+        if self.is_inline() {
+            return None;
+        }
+        NonNull::new(self.0.raw).map(GcPtr)
+    }
+
+    /// Pack an immutable, reference-free enum on 64-bit targets. A present
+    /// scalar must be in `i32::MIN..=u32::MAX` when interpreted as signed bits.
+    pub(crate) fn inline_enum(tag: u16, payload: Option<u64>) -> Option<Self> {
+        if !cfg!(target_pointer_width = "64") {
+            return None;
+        }
+        let mut word = INLINE | (usize::from(tag) << TAG_SHIFT);
+        if let Some(bits) = payload {
+            if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&(bits as i64)) {
+                return None;
+            }
+            word |= HAS_PAYLOAD | ((bits << PAYLOAD_SHIFT) as usize);
+        }
+        Some(Self(SlotWord {
+            raw: ptr::without_provenance_mut(word),
+        }))
+    }
+
+    pub(crate) fn is_inline(self) -> bool {
+        cfg!(target_pointer_width = "64") && self.0.raw.addr() & INLINE != 0
+    }
+
+    pub(super) fn inline_parts(self) -> Option<(u16, Option<u64>)> {
+        if !self.is_inline() {
+            return None;
+        }
+        let word = self.0.raw.addr();
+        let tag = (word >> TAG_SHIFT) as u16;
+        let payload = (word & HAS_PAYLOAD != 0).then_some(((word as i64) >> PAYLOAD_SHIFT) as u64);
+        Some((tag, payload))
+    }
+}
+
 /// Address of an object header with the backing allocation's provenance. A
 /// copied address alone does not establish either ownership or current liveness.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

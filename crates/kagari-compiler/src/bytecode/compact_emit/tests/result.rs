@@ -1,6 +1,6 @@
 use super::source::{function_index, mir, mir_with_level, replace};
 use crate::{
-    bytecode::compact_emit::{emit, emit_with_level},
+    bytecode::compact_emit::emit_with_level,
     source::{
         admission::CheckedCompilation, lower::instances::MirLoweringOptions,
         program::lower_program_with_demands,
@@ -8,17 +8,13 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::{CompactFunction, CompactProgram, Origin, SlotBank},
+    program::{CompactProgram, Origin, SlotBank},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
-    word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
+    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{
-    ids::FunctionRef,
-    native_import::foundation::FoundationNative,
-    updates::{CallRequirement, CanonicalOperand, NativeWitness},
-};
+use kagari_exec::{ids::FunctionRef, updates::CallRequirement};
 use kagari_mir::{
     instruction::{Instruction, Terminator},
     passes::OptLevel,
@@ -27,11 +23,11 @@ use kagari_mir::{
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{
-    language::binding::{result, result_declaration},
+    language::binding::{control_flow_declaration, option, result, result_declaration},
     scalar::BuiltinType,
-    ty::Ty,
+    ty::{Ty, TyKind},
 };
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 const RESULT: &str = include_str!("../../../../tests/fixtures/compact-result.kgr");
 
@@ -210,8 +206,10 @@ fn authored_result_protocol_roundtrips_compact() {
     let cancel = CancellationToken::default();
     let mir = authored_mir(&cancel);
     let i32_ty = Ty::builtin(BuiltinType::I32);
-    let never = Ty::builtin(BuiltinType::Never);
-    let residual = result(never.clone(), i32_ty.clone());
+    let residual = result(Ty::builtin(BuiltinType::Never), i32_ty.clone());
+    let TyKind::Enum(residual_type) = residual.kind() else {
+        panic!("expected Result residual");
+    };
     let forward = mir
         .modules()
         .iter()
@@ -240,18 +238,26 @@ fn authored_result_protocol_roundtrips_compact() {
             else {
                 return None;
             };
-            (cond == dst
-                && enumeration.declaration == result_declaration()
-                && enumeration.arguments == [never.clone(), i32_ty.clone()])
-            .then(|| &forward.blocks[then_block.index()])
+            (cond == dst && enumeration == residual_type)
+                .then(|| &forward.blocks[then_block.index()])
         })
         .expect("Ok branch of the concrete residual");
     assert!(ok.instructions.is_empty());
     assert!(matches!(ok.terminator, Some(Terminator::Unreachable)));
-    assert!(forward.blocks.iter().flat_map(|block| &block.instructions).any(|op| {
-        matches!(op, Instruction::ReadEnumPayload { dst, enumeration, variant: 1, .. }
-            if enumeration.declaration == result_declaration() && forward.semantic.registers[&dst.temp.index()] == i32_ty)
-    }));
+    assert!(
+        forward
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|op| {
+                matches!(
+                    op,
+                    Instruction::ReadEnumPayload { dst, enumeration, variant: 1, index: 0, .. }
+                        if enumeration == residual_type
+                            && forward.semantic.registers[&dst.temp.index()] == i32_ty
+                )
+            })
+    );
     let regular = result(i32_ty.clone(), i32_ty.clone());
     for level in [OptLevel::None, OptLevel::Release] {
         let emitted = emit_with_level(&mir, level, &cancel).unwrap();
@@ -259,54 +265,21 @@ fn authored_result_protocol_roundtrips_compact() {
         let verified =
             VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
         let program = verified.program();
-        let propagate = function_id(program, "propagate");
-        let calls = verified
-            .instructions(propagate)
-            .unwrap()
-            .iter()
-            .filter_map(|op| match op.operands {
-                Operands::CallDirect { target, .. } => Some(FunctionRef::new(target as usize)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        check_identical_carriers(&verified);
+        check_rebuilt_carriers(&verified);
+
+        let protocol = function_id(program, "protocol");
+        let calls = direct_calls(verified.instructions(protocol).unwrap());
         let [origin, branch, from_residual] = calls[..] else {
             panic!("expected origin, branch, and residual calls")
         };
         assert_eq!(origin, function_id(program, "origin"));
-        let construct = instruction(
-            verified.instructions(origin).unwrap(),
-            Opcode::MakeResultErr,
-        );
-        let Operands::Construct {
-            layout,
-            variant: Some(1),
-            ..
-        } = construct.operands
-        else {
-            panic!("not the reporting variant")
-        };
-        let layout = verified.enum_layout(origin, layout).unwrap();
-        assert_eq!(layout.declaration, result_declaration());
-        assert!(layout.variants[1].reports_failure);
-        for (body_id, name, opcode, capability, arguments, result) in [
-            (
-                branch,
-                "branch",
-                Opcode::MakeErrResidual,
-                FoundationNative::MakeErrResidual,
-                [regular.clone(), i32_ty.clone()],
-                &residual,
-            ),
-            (
-                from_residual,
-                "from_residual",
-                Opcode::ForwardErrOrigin,
-                FoundationNative::ForwardErrOrigin,
-                [residual.clone(), i32_ty.clone()],
-                &regular,
-            ),
+        for (body_id, name, arity, input, constructed) in [
+            (branch, "branch", 2, &regular, &residual),
+            (from_residual, "from_residual", 3, &residual, &regular),
         ] {
             let body = verified.function(body_id).unwrap();
+            assert_eq!(body.signature.params, slice::from_ref(input));
             let application = &body.identity;
             assert_eq!(
                 application.declaration.module(),
@@ -314,10 +287,7 @@ fn authored_result_protocol_roundtrips_compact() {
             );
             assert_eq!(application.declaration.kind(), Some(DefinitionKind::Method));
             assert_eq!(application.declaration.name(), Some(name));
-            assert_eq!(
-                application.arguments,
-                vec![i32_ty.clone(); if name == "branch" { 2 } else { 3 }]
-            );
+            assert_eq!(application.arguments, vec![i32_ty.clone(); arity]);
             assert!(
                 program
                     .update_evidence
@@ -325,23 +295,6 @@ fn authored_result_protocol_roundtrips_compact() {
                     .iter()
                     .any(|target| target.function == body_id && &target.application == application)
             );
-            let code = verified.instructions(body_id).unwrap();
-            let transfer = instruction(code, opcode);
-            let Operands::ResultOrigin { import, .. } = transfer.operands else {
-                unreachable!()
-            };
-            let native = verified.native_import(body_id, import).unwrap();
-            assert_eq!(FoundationNative::for_id(&native.binding), Some(capability));
-            assert_eq!(native.signature.params, arguments);
-            assert_eq!(&native.signature.result, result);
-            assert!(matches!(
-                transfer.operands,
-                Operands::ResultOrigin {
-                    bank: SlotBank::Scalar,
-                    ..
-                }
-            ));
-            assert!(!code.iter().any(|op| op.opcode == Opcode::MakeResultErr));
             let evidence = program
                 .update_evidence
                 .bodies
@@ -352,178 +305,264 @@ fn authored_result_protocol_roundtrips_compact() {
                 evidence
                     .requirement
                     .calls
-                    .contains(&CallRequirement::Native(Box::new(NativeWitness::new(
-                        application.module(),
-                        native.clone()
-                    ))))
-            );
-            let site = evidence
-                .actual_instructions
-                .iter()
-                .find(|site| site.opcode == opcode as u32)
-                .unwrap();
-            assert_eq!(
-                site.operands[3..],
-                [
-                    CanonicalOperand::Application(native.instance.clone()),
-                    CanonicalOperand::Declaration(native.binding.clone())
-                ]
+                    .contains(&CallRequirement::Layout(constructed.clone()))
             );
         }
+
+        let flow = &verified.function(branch).unwrap().signature.result;
+        let TyKind::Enum(nominal) = flow.kind() else {
+            panic!("expected ControlFlow return type");
+        };
+        assert_eq!(nominal.declaration, control_flow_declaration());
+        assert_eq!(nominal.arguments, [residual.clone(), i32_ty.clone()]);
+        let scalar = slice::from_ref(&i32_ty);
+        construction(&verified, origin, &regular, 1, scalar);
+        let err = construction(&verified, branch, &residual, 1, scalar);
+        let brk = construction(&verified, branch, flow, 0, slice::from_ref(&residual));
+        assert!(err.start_pc < brk.start_pc);
+        let forwarded = construction(&verified, from_residual, &regular, 1, scalar);
+
+        let body = verified.function(from_residual).unwrap();
+        assert_eq!(body.signature.result, regular);
+        assert!(
+            !body
+                .refs
+                .iter()
+                .chain(&body.scalars)
+                .any(|slot| slot.semantic_type().is_never())
+        );
         let code = verified.instructions(from_residual).unwrap();
         assert!(
             instruction(code, Opcode::TestEnumVariant).start_pc
                 < instruction(code, Opcode::Trap).start_pc
         );
-        assert!(
-            !verified
-                .function(from_residual)
-                .unwrap()
-                .scalars
-                .iter()
-                .any(|slot| slot.semantic_type().is_never())
-        );
+        let read = instruction(code, Opcode::GetEnumPayloadScalar);
+        let Operands::AggregateRead {
+            dst,
+            receiver,
+            member:
+                AggregateMember::Payload {
+                    variant: 1,
+                    field: 0,
+                },
+            ..
+        } = read.operands
+        else {
+            panic!("expected Err payload of the residual");
+        };
+        assert_eq!(body.refs[receiver as usize].semantic_type(), &residual);
+        assert_eq!(body.scalars[dst as usize].semantic_type(), &i32_ty);
+        assert!(read.start_pc < forwarded.start_pc);
+        if level == OptLevel::None {
+            reject_impossible_ok(program, branch, err, from_residual, read, &cancel);
+        }
     }
 }
 
-#[test]
-fn result_authority_and_origin_evidence_are_independently_verified() {
-    let cancel = CancellationToken::default();
-    let program = emit(&authored_mir(&cancel), &cancel).unwrap();
-    let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
-    let branch = function_id(&program, "branch");
-    let forward = function_id(&program, "from_residual");
-    let code = verified.instructions(branch).unwrap();
-    let transfer = instruction(code, Opcode::MakeErrResidual);
-    let Operands::ResultOrigin {
-        dst,
-        original,
-        payload,
-        bank,
-        import,
-    } = transfer.operands
-    else {
-        unreachable!()
-    };
-    let forward_transfer = instruction(
-        verified.instructions(forward).unwrap(),
-        Opcode::ForwardErrOrigin,
-    );
-    let Operands::ResultOrigin {
-        import: other,
-        dst: forward_dst,
-        original: forward_original,
-        payload: forward_payload,
-        bank: forward_bank,
-    } = forward_transfer.operands
-    else {
-        unreachable!()
-    };
-    let owner = program
-        .modules
-        .iter()
-        .position(|module| &module.identity == result_declaration().module())
-        .unwrap();
-    let native = verified.native_import(branch, import).unwrap();
+fn direct_calls(code: &[DecodedInstruction]) -> Vec<FunctionRef> {
+    code.iter()
+        .filter_map(|op| match op.operands {
+            Operands::CallDirect { target, .. } => Some(FunctionRef::new(target as usize)),
+            _ => None,
+        })
+        .collect()
+}
 
-    let mut reordered = program.clone();
-    reordered.modules[owner]
-        .native_imports
-        .swap(import as usize, other as usize);
-    replace(
-        &mut reordered.functions[branch.index()],
-        transfer,
-        Operands::ResultOrigin {
-            dst,
-            original,
-            payload,
-            bank,
-            import: other,
-        },
-    );
-    replace(
-        &mut reordered.functions[forward.index()],
-        forward_transfer,
-        Operands::ResultOrigin {
-            dst: forward_dst,
-            original: forward_original,
-            payload: forward_payload,
-            bank: forward_bank,
-            import,
-        },
-    );
-    VerifiedCompactProgram::new(reordered, &cancel)
-        .expect("local import index is not executable identity");
+fn check_identical_carriers(verified: &VerifiedCompactProgram) {
+    let program = verified.program();
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let origin = function_id(program, "origin");
+    for (name, carrier, calls) in [
+        (
+            "propagate",
+            result(i32_ty.clone(), i32_ty.clone()),
+            slice::from_ref(&origin),
+        ),
+        ("propagate_option", option(i32_ty.clone()), &[][..]),
+    ] {
+        let id = function_id(program, name);
+        let body = verified.function(id).unwrap();
+        let code = verified.instructions(id).unwrap();
+        assert_eq!(direct_calls(code), calls, "{name}");
+        let test = instruction(code, Opcode::TestEnumVariant);
+        let Operands::AggregateRead {
+            receiver,
+            member: AggregateMember::Variant(0),
+            ..
+        } = test.operands
+        else {
+            panic!("expected a direct Ok/Some test in {name}");
+        };
+        assert_eq!(body.refs[receiver as usize].semantic_type(), &carrier);
+        let mut reads = code.iter().filter(|op| {
+            matches!(
+                op.opcode,
+                Opcode::GetEnumPayloadScalar | Opcode::GetEnumPayloadRef
+            )
+        });
+        let read = reads.next().unwrap();
+        assert!(test.start_pc < read.start_pc);
+        assert!(matches!(read.operands, Operands::AggregateRead {
+            receiver: source,
+            member: AggregateMember::Payload { variant: 0, field: 0 },
+            ..
+        } if source == receiver));
+        assert!(reads.next().is_none(), "{name} must not project a failure");
 
-    let reject = |program, message| {
+        // Only the authored Ok/Some allocates. The other return uses the tested carrier.
+        let success = construction(verified, id, &carrier, 0, slice::from_ref(&i32_ty));
+        let Operands::Construct { dst, .. } = success.operands else {
+            unreachable!()
+        };
         assert_eq!(
-            VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(message)
-        )
+            code.iter()
+                .filter(|op| op.opcode == Opcode::MakeEnum)
+                .count(),
+            1
+        );
+        let mut returns = code.iter().filter_map(|op| match (op.opcode, op.operands) {
+            (Opcode::ReturnRef, Operands::A { a }) => Some(a),
+            _ => None,
+        });
+        // Release can reuse the receiver slot for the success result.
+        let first = returns.next().unwrap();
+        let second = returns.next().unwrap();
+        assert!(
+            [[receiver, dst], [dst, receiver]].contains(&[first, second]),
+            "{name}"
+        );
+        assert!(returns.next().is_none());
+    }
+}
+
+fn check_rebuilt_carriers(verified: &VerifiedCompactProgram) {
+    let program = verified.program();
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    let bool_ty = Ty::builtin(BuiltinType::Bool);
+    for (name, target, payload) in [
+        (
+            "change_success",
+            result(bool_ty.clone(), i32_ty.clone()),
+            slice::from_ref(&i32_ty),
+        ),
+        ("change_option", option(bool_ty), &[][..]),
+    ] {
+        let id = function_id(program, name);
+        assert!(
+            direct_calls(verified.instructions(id).unwrap()).is_empty(),
+            "{name}"
+        );
+        construction(verified, id, &target, 1, payload);
+    }
+
+    let id = function_id(program, "convert_error");
+    let code = verified.instructions(id).unwrap();
+    let calls = direct_calls(code);
+    let [from] = calls[..] else {
+        panic!("expected only the selected From<Cause> conversion");
     };
-    let mut wrong_import = program.clone();
-    replace(
-        &mut wrong_import.functions[branch.index()],
-        transfer,
-        Operands::ResultOrigin {
+    let conversion = verified.function(from).unwrap();
+    let caller = verified.function(id).unwrap();
+    let method = &conversion.identity.declaration;
+    assert_eq!(method.module(), caller.identity.declaration.module());
+    assert_eq!(method.kind(), Some(DefinitionKind::Method));
+    assert_eq!(method.name(), Some("from"));
+    assert_eq!(conversion.signature.result, i32_ty);
+    let [cause] = conversion.signature.params.as_slice() else {
+        panic!("expected a single conversion input");
+    };
+    assert!(matches!(cause.kind(), TyKind::Struct(ty) if ty.declaration.name() == Some("Cause")));
+    assert_eq!(
+        caller.signature.params,
+        [result(i32_ty.clone(), cause.clone())]
+    );
+    let read = instruction(code, Opcode::GetEnumPayloadRef);
+    assert!(matches!(
+        read.operands,
+        Operands::AggregateRead {
+            member: AggregateMember::Payload {
+                variant: 1,
+                field: 0
+            },
+            ..
+        }
+    ));
+    let call = instruction(code, Opcode::CallDirect);
+    let target = result(i32_ty.clone(), i32_ty.clone());
+    let err = construction(verified, id, &target, 1, slice::from_ref(&i32_ty));
+    assert!(read.start_pc < call.start_pc && call.start_pc < err.start_pc);
+}
+
+fn construction<'a>(
+    verified: &'a VerifiedCompactProgram,
+    id: FunctionRef,
+    ty: &Ty,
+    variant: u32,
+    payload: &[Ty],
+) -> &'a DecodedInstruction {
+    let TyKind::Enum(nominal) = ty.kind() else {
+        panic!("expected enum type");
+    };
+    let body = verified.function(id).unwrap();
+    for op in verified.instructions(id).unwrap() {
+        let Operands::Construct {
+            layout,
             dst,
-            original,
-            payload,
-            bank,
-            import: other,
-        },
-    );
-    reject(wrong_import, "Result origin native import");
+            variant: Some(index),
+            ..
+        } = op.operands
+        else {
+            continue;
+        };
+        if index != variant || body.refs[dst as usize].semantic_type() != ty {
+            continue;
+        }
+        assert_eq!(op.opcode, Opcode::MakeEnum);
+        let layout = verified.enum_layout(id, layout).unwrap();
+        assert_eq!(layout.declaration, nominal.declaration);
+        assert_eq!(layout.arguments, nominal.arguments);
+        assert_eq!(layout.variants[index as usize].payload, payload);
+        return op;
+    }
+    panic!("missing variant {variant} of {ty:?}");
+}
 
-    let mut wrong_operand = program.clone();
-    replace(
-        &mut wrong_operand.functions[branch.index()],
-        transfer,
-        Operands::ResultOrigin {
-            dst,
-            original: dst,
-            payload,
-            bank,
-            import,
-        },
-    );
-    reject(wrong_operand, "local operand exact type");
-
-    let mut wrong_payload = program.clone();
-    replace(
-        &mut wrong_payload.functions[branch.index()],
-        transfer,
-        Operands::ResultOrigin {
-            dst,
-            original,
-            payload: original,
-            bank: SlotBank::Ref,
-            import,
-        },
-    );
-    reject(wrong_payload, "local operand exact type");
-
-    let mut foreign = program.clone();
-    foreign.modules[foreign.root.index()]
-        .native_imports
-        .push(native.clone());
-    reject(foreign, "reserved Foundation import ownership");
-
-    let mut bypass = program;
-    let origin = function_id(&bypass, "origin");
-    let reporting = instruction(
-        verified.instructions(origin).unwrap(),
-        Opcode::MakeResultErr,
-    );
-    patch_opcode(
-        &mut bypass.functions[origin.index()],
-        reporting,
-        Opcode::MakeEnum,
-    );
-    reject(
-        bypass,
-        "Result Err constructor requires canonical reporting variant and explicit origin capture",
-    );
+fn reject_impossible_ok(
+    program: &CompactProgram,
+    branch: FunctionRef,
+    err: &DecodedInstruction,
+    forward: FunctionRef,
+    read: &DecodedInstruction,
+    cancel: &CancellationToken,
+) {
+    // Keep the real carrier, layout and slots. Only Ok's payload is uninhabited.
+    for (id, op, reason) in [
+        (branch, err, "uninhabited outgoing window input"),
+        (
+            forward,
+            read,
+            "aggregate read result bank or uninhabited type",
+        ),
+    ] {
+        let mut invalid = program.clone();
+        let mut operands = op.operands;
+        match &mut operands {
+            Operands::Construct {
+                variant: Some(variant),
+                ..
+            }
+            | Operands::AggregateRead {
+                member: AggregateMember::Payload { variant, .. },
+                ..
+            } => *variant = 0,
+            _ => unreachable!(),
+        }
+        replace(&mut invalid.functions[id.index()], op, operands);
+        assert_eq!(
+            VerifiedCompactProgram::new(invalid, cancel).unwrap_err(),
+            VerifyError::InvalidProduct(reason)
+        );
+    }
 }
 
 fn function_id(program: &CompactProgram, name: &str) -> FunctionRef {
@@ -532,9 +571,4 @@ fn function_id(program: &CompactProgram, name: &str) -> FunctionRef {
 
 fn instruction(code: &[DecodedInstruction], opcode: Opcode) -> &DecodedInstruction {
     code.iter().find(|op| op.opcode == opcode).unwrap()
-}
-
-fn patch_opcode(body: &mut CompactFunction, op: &DecodedInstruction, opcode: Opcode) {
-    let encoded = encode(opcode, op.operands).unwrap();
-    body.words[op.start_pc..op.next_pc].copy_from_slice(encoded.as_words());
 }

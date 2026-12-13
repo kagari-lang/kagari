@@ -495,7 +495,6 @@ fn write_side_nested_bounds_match_layout_and_signature_readers() {
             .declaration
             .child(DefinitionKind::Variant, "Set", 0)
             .unwrap(),
-        reports_failure: false,
         shape: VariantShape::Named((0..MAX_VARIANT_LABELS).map(|i| format!("v{i}")).collect()),
         payload: vec![scalar.clone(); MAX_NESTED_RECORDS],
     });

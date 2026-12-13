@@ -169,7 +169,6 @@ pub(super) fn enumeration(actual: &EnumSignature) -> Option<TypeDef> {
                 }
                 Some(VariantDef {
                     name: variant.name.clone(),
-                    reports_failure: variant.reports_failure,
                     shape: variant.shape.clone(),
                     payload: variant.payload.iter().map(ty).collect::<Option<_>>()?,
                 })

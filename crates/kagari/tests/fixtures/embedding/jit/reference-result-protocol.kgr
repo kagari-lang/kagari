@@ -1,0 +1,16 @@
+use core::ops::{ControlFlow, FromResidual, Try};
+
+use core::result::{Result, Ok, Err};
+
+fn produce() -> Result<i32, i32> {
+    Err(7)
+}
+
+fn main() -> Result<i32, i32> {
+    match produce().branch() {
+        ControlFlow::Continue(value) => Ok(value),
+        ControlFlow::Break(error) => {
+            <Result<i32, i32> as FromResidual<Result<!, i32>>>::from_residual(error)
+        }
+    }
+}

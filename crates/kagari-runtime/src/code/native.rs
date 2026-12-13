@@ -85,7 +85,6 @@ impl NativeSlots {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum NativeAdmission {
     Ordinary(u32),
-    ReservedResult,
     RangeBound(RangeKind),
     Unavailable(NativeLinkFault),
 }
@@ -425,14 +424,10 @@ impl<'a> NativeTargets<'a> {
         import: &NativeImport,
         cancel: &CancellationToken,
     ) -> Result<PendingImport, LinkError> {
-        match FoundationNative::for_id(&import.instance.declaration) {
-            Some(FoundationNative::MakeErrResidual | FoundationNative::ForwardErrOrigin) => {
-                return Ok(PendingImport::Fixed(NativeAdmission::ReservedResult));
-            }
-            Some(FoundationNative::RangeBound(kind)) => {
-                return Ok(PendingImport::Fixed(NativeAdmission::RangeBound(kind)));
-            }
-            None => {}
+        if let Some(FoundationNative::RangeBound(kind)) =
+            FoundationNative::for_id(&import.instance.declaration)
+        {
+            return Ok(PendingImport::Fixed(NativeAdmission::RangeBound(kind)));
         }
         // Bare provider metadata supplies no route. The checked declaration
         // describes the call; only the matching installation supplies a carrier.

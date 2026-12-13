@@ -13,7 +13,6 @@ use kagari_types::{
 
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType},
-    heap::error_origins::ErrorTrace,
     scalar::Scalar,
     vm::{
         ExecutionError, Fault, TypedRoot, Value, Vm,
@@ -45,7 +44,7 @@ impl Runtime {
     }
 
     /// Inspect only an outer, canonical Core `Result::Err`. Return its original
-    /// payload and optional constructor trace, without formatting or running code.
+    /// payload, without formatting or running code.
     pub fn entry_failure(
         &mut self,
         result: &EntryValue,
@@ -71,16 +70,13 @@ impl Runtime {
         };
         let heap = &mut self.vm.heap;
         let slot = heap.root_slot(root.root())?;
+        let mut inline = 0;
         // SAFETY: this result is live in this heap through its checked root.
         // The verified Core layout fixes Ok to ordinal 0 and Err to ordinal 1.
-        let (refs, scalars, trace) = unsafe {
+        let (refs, scalars) = unsafe {
             match heap.layout_tag(slot)? {
                 0 => return Ok(None),
-                1 => (
-                    heap.refs(slot)?,
-                    heap.scalars(slot)?,
-                    heap.error_trace(slot).cloned(),
-                ),
+                1 => (heap.refs(slot)?, heap.value_scalars(slot, &mut inline)?),
                 _ => return Err(Fault::InvalidAggregateLayout),
             }
         };
@@ -109,7 +105,6 @@ impl Runtime {
                 ty: ty.clone(),
                 value,
             },
-            trace,
         }))
     }
 }
@@ -149,8 +144,6 @@ impl EntryValue {
 pub struct EntryFailure {
     /// The original error payload, with its own lease if heap-backed.
     pub payload: EntryValue,
-    /// The constructor trace, when captured, not the propagation site.
-    pub trace: Option<Arc<ErrorTrace>>,
 }
 
 /// The sole host owner of an admitted entry. Cancellation (including on drop)

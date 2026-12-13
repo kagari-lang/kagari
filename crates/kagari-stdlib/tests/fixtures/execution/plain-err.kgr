@@ -1,0 +1,9 @@
+use core::result::{Err, Ok, Result};
+
+fn fail() -> Result<i32, i32> {
+    Err(37)
+}
+
+fn main() -> Result<i32, i32> {
+    Ok(fail()?)
+}

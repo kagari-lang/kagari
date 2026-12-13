@@ -1,5 +1,6 @@
 //! Authored standard providers and their separately installed Rust adapters.
 mod collections;
+mod debug;
 mod json;
 mod math;
 mod random;

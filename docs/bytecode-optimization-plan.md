@@ -848,11 +848,11 @@ instruction with its own real commit. Recompilation does not preserve internal P
 numbers, observer counts, cancellation event ordinals or drive counts. This is not
 permission for runtime preparation to skip boundaries still present in its input.
 
-The evidence is the current [observer contract](../crates/kagari-runtime/src/session.rs),
-[driver](../crates/kagari-runtime/src/executor/driver.rs),
+See the current [observer API](../crates/kagari-runtime/src/api/runtime/debug.rs)
+and [driver](../crates/kagari-runtime/src/vm/driver.rs). The
 [scheduling contract](spec/execution.md#owned-interpreter-driving) and
-[debugger safe points](spec/debugger.md#safe-debug-points), which explicitly do not
-require arbitrary pauses inside every VM instruction. Preserve statement/call/loop
+[debugger safe points](spec/debugger.md#safe-debug-points) do not require
+arbitrary pauses inside every VM instruction. Preserve statement/call/loop
 states and exact failure/commit order, not one event for every old temporary read.
 Multiple redundant debug records for the same source span may describe the new
 boundary only when their visible binding state agrees. Otherwise keep the move.
@@ -906,8 +906,14 @@ origin/PC correspondence in executable metadata, not only optional portable MIR 
 strippable debug names. Many origins may share a selected instruction, but removed
 origins cannot silently be interpreted as unrelated in-range PCs. Source-free AOT
 must independently validate native manifest references against this same metadata
-before loading code. Update actual generated poll arguments, runtime point validation
-and error traces together; do not simply drop old count/continuity checks.
+before loading code. Update generated poll arguments, runtime point validation
+and diagnostic PC mappings together; do not simply drop old count/continuity checks.
+
+These origins identify instructions, not `Result` values. P1 uses ordinary
+`MakeEnum` for `Err`; no Result-specific opcode, hidden origin operand or
+weak side table is needed. `?` still calls `Try` in P1; a Core intrinsic is planned
+for P2. Explicit [Native backtraces](../crates/kagari-runtime/src/vm/backtrace.rs)
+use the executing frames' versioned symbols and word PCs, not enum payloads.
 
 Migrate public Frame slot/PC APIs to the actual new executable, retaining initialized,
 range, runtime/window and owner checks. No old PC or removed register is guaranteed
@@ -945,18 +951,17 @@ and commit/observation rules permit it. Keep necessary managed/cell/scoped moves
 Update program-point/debug mappings and canonical native-input reproduction in the
 same coherent checkpoint. Include these existing coupled consumers explicitly:
 
-- [Access verification](../crates/kagari-bytecode/src/access.rs) currently assumes fixed
-  register identities and tracks constants used for tuple indexing. Replace that
+- BO01 access verification (`kagari-bytecode/src/access.rs`) assumed fixed
+  register identities and tracked constants used for tuple indexing. Replace that
   assumption for mutable slots; preserve readonly and independent Host restrictions and
   invalidation/join rules, rather than relying on initialization verification alone.
 - [Compiler emission](../crates/kagari-compiler/src/bytecode.rs) currently uses MIR
   block offsets and clones semantic slot metadata. Rebuild destination offsets and
   semantic maps after selection, and update both bytecode metadata wire records and
   canonical reproduction without changing semantic MIR's ownership.
-- [Native emission](../crates/kagari-codegen-cranelift/src/emit.rs) uses MIR logical
+- BO01 native emission (`kagari-codegen-cranelift/src/emit.rs`) used MIR logical
   offsets for generated polls and trap/safepoint metadata. Update actual emitted
-  origins as well as descriptors, and their
-  [runtime validation](../crates/kagari-runtime/src/backend/native.rs).
+  origins as well as descriptors and their runtime validation.
 - [AOT loading](../crates/kagari/src/aot.rs) and
   [manifest validation](../crates/kagari-exec/src/native_bundle.rs) currently
   constrain safepoints to bytecode instruction counts/continuous indices. Replace
@@ -1062,9 +1067,9 @@ cargo test -p kagari-runtime --lib rooted_closure_retains_its_old_program_after_
 ```
 
 Use [compiler verification](../crates/kagari-compiler/src/tests/verify.rs),
-[numeric execution](../crates/kagari-stdlib/src/tests/execution/numeric.rs),
-[debugger](../crates/kagari-runtime/src/interpreter_tests/execution/debugger.rs) and
-[bytecode flow](../crates/kagari-bytecode/src/verifier/flow.rs) as existing owners.
+[numeric execution](../crates/kagari-runtime/src/vm/tests/numeric.rs),
+[debugger](../crates/kagari-runtime/src/vm/tests/async_execution/debugger.rs) and
+[bytecode flow](../crates/kagari-bytecode/src/verify/flow.rs) as existing owners.
 During BO01 name the exact additional source-free verifier, disassembly and native
 origin/AOT cases selected after the affected records are known. Include overwritten
 constant facts and incompatible access/type facts at CFG joins. Replace the existing
@@ -2374,8 +2379,8 @@ Source review explains the remaining snapshot and unrotated loop:
 [copy propagation](../crates/kagari-mir/src/passes/copies.rs) forwards the header's
 local read into the body. [Rotation](../crates/kagari-mir/src/passes/rotation.rs),
 which runs after copies, rejects header outputs used in another block.
-[Bytecode placement](../crates/kagari-compiler/src/bytecode/placement.rs) likewise
-only eliminates local reads whose uses stay in the defining block. Each restriction
+At that baseline, bytecode placement (`kagari-compiler/src/bytecode/placement.rs`)
+likewise only eliminated local reads whose uses stayed in the defining block. Each restriction
 protects valid snapshot semantics, but their composition misses this scalar loop.
 The physical allocator does not recover that lost optimization: all five locations
 remain distinct. Constants are already inline operands after preparation, results

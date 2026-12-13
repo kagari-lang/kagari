@@ -104,23 +104,23 @@ Send/Sync implementation or mechanical Rc-to-Arc replacement is permitted.
 
 ## GC boundaries and extension
 
-Central ownership alone does not isolate the collector. The current GcHeap also
-implements field/collection operations, runtime type matching and enum failure
-origins. Move those policies to their object/execution owners as the affected paths
-are migrated. Runtime coordinates focused modules; it must not become another
-container for all of these implementations.
+Central ownership alone does not isolate the collector. Field and collection
+operations and runtime type matching belong to their object and execution
+owners, not the collector. Runtime coordinates focused modules; it must not
+become another container for all of these implementations.
 
 | Boundary | Responsibility |
 | --- | --- |
 | Host adapters | Typed conversion, automatic retention and ergonomic get/set/call entrypoints |
-| Object operations | Nominal type/access checks, field and collection semantics, calls and error-origin policy |
+| Object operations | Nominal type/access checks, field and collection semantics, calls |
+| Execution | Fault locations, Task failure provenance and explicit Native backtraces |
 | Heap and metadata stores | Checked identities, allocation/accounting, physical storage, reference traversal and controlled edge writes |
 | Collector and collection driver | Safepoint eligibility, root traversal, worklists, liveness decisions and coordinated reclamation |
 
 The collector consumes storage references and tracing descriptions. It does not
 interpret standard-library type names, Result branches or trait dispatch rules.
-Stored error origins and callable metadata are traced or released according to
-their storage descriptions; their semantic interpretation stays with execution.
+Callable metadata follows its storage description. An `Err` retains only its
+ordinary payload edges; it has no weak diagnostic entry to prune on collection.
 These are module responsibilities in existing crates, not new crate requirements.
 
 Three internal boundaries are required during this migration:
@@ -328,10 +328,17 @@ tuple argument. Returns are one value. Support and test tuple arities 0 through 
 in the first adapter implementation, with no runtime argument-count limit implied
 by that Rust convenience bound.
 
-NativeResult<R> is the outer runtime-failure channel. A business Result<T, E> is
-ordinary data: NativeResult<Result<T, E>> preserves Err without converting it into
-a trap. Return mismatches known from the declared signature fail before execution;
-data-dependent conversion failures preserve already completed effects.
+In these adapter sketches, `NativeResult<R>` is the outer runtime-failure
+channel. A business `Result<T, E>` is ordinary data: `NativeResult<Result<T, E>>`
+preserves `Err` without converting it into a trap. Return mismatches known from
+the declared signature fail before execution; data-dependent conversion failures
+preserve already completed effects.
+
+In Compact, a Native callback can explicitly request a
+[script backtrace](architecture/runtime.md#constructor-diagnostics) with
+`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`. The Rust
+caller owns the snapshot independently of any returned value. Constructing or
+decoding `Err` neither requests a snapshot nor attaches one to the payload.
 
 Illustrative documented String registration:
 
@@ -402,8 +409,8 @@ ordinary Option/Result mappings. It does not erase the enum's nominal identity.
 An empty variant takes `()`; a variant containing one unit value takes `((),)`.
 Binding checks the complete Rust payload tuple before any converter runs. Creation
 roots every converted field, then validates and publishes one ordinary enum using
-the shared allocator, including its existing failure-provenance behavior. Conversion
-failure releases temporaries and publishes no partially initialized enum.
+the shared allocator. Conversion failure releases temporaries and publishes no
+partially initialized enum.
 
 For a registered `VariantRef`, `packet.variant_declaration(runtime, variant.id())`
 produces an `EnumMember` for `bind_enum_variant_declaration`; the full identity must
@@ -735,6 +742,13 @@ is a later tooling consumer, not another prerequisite or semantic implementation
 Function and method invocation share one conversion, rooting and execution path.
 The normal API returns typed data or retained handles instead of a mandatory raw
 ExecutionReport. Observers provide optional execution statistics.
+
+At the [Compact entry boundary](../crates/kagari-runtime/src/api/runtime/entry.rs),
+`Runtime::run_entry` returns an `EntryValue` even for a business `Err`.
+`Runtime::entry_failure` recognizes only an outer Core `Result::Err`. In that
+case, `EntryFailure` contains a typed `payload`, not a diagnostic preview or
+trace. A reference payload receives an independent root before the enclosing
+result can be dropped.
 
 For the canonical Runtime and an installed `Program`:
 

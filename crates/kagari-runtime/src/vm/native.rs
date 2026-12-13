@@ -49,6 +49,7 @@ use crate::{
 use super::{
     Argument, CallFrame, EntryArguments, Execution, ExecutionError, Fault, Returned, TypedRoot,
     Value, Vm,
+    backtrace::ErrorTrace,
     call::CallHandoff,
     driver::TaskOrigin,
     dto::types::{Dto, DtoDecode, DtoEncode, DtoReference},
@@ -99,6 +100,15 @@ pub struct NativeCtx<'call, 'vm> {
 }
 
 impl<'call, 'vm> NativeCtx<'call, 'vm> {
+    /// Capture up to 128 active script frames, innermost first.
+    ///
+    /// The snapshot owns only versioned symbols and word PCs, not script values.
+    /// Source resolution is deferred until inspection. A direct host invocation
+    /// without script frames returns an empty snapshot. Allocation can fail.
+    pub fn capture_backtrace(&self) -> Result<ErrorTrace, NativeFault> {
+        self.execution.capture_backtrace().map_err(Into::into)
+    }
+
     pub(crate) fn task_operation(
         mut self,
         operation: &PreparedTaskOperation,
@@ -139,23 +149,11 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 let future = execution.scratch.refs[base + 1];
                 let result = match execution.spawn_script_task([first, future], output)? {
                     Ok(root) => root,
-                    Err(error) => execution.with_temp_roots(|execution| {
-                        let payload = execution.heap.scoped_reserve(1)?;
-                        let trace = execution.capture_error_trace()?;
-                        execution.poll_tail([0, 0])?;
-                        let error = execution.heap.alloc_leaf(error as u16, &[])?;
-                        // SAFETY: register the fresh intermediate before Err admission.
-                        unsafe { execution.heap.scoped_set(payload, error) };
-                        execution.poll_tail([1, 0])?;
-                        // SAFETY: the error is rooted and link proved the reporting Err layout.
-                        let result = unsafe {
-                            execution
-                                .heap
-                                .alloc_with_error_trace(1, &[error], &[], trace)
-                        }?;
+                    Err(error) => {
+                        let result = execution.alloc_enum_error(error as u16)?;
                         // SAFETY: no collection since the Err allocation.
-                        unsafe { execution.heap.root(result) }.map_err(Fault::from)
-                    })?,
+                        unsafe { execution.heap.root(result) }?
+                    }
                 };
                 NativeValue::Ref(result)
             }
@@ -393,7 +391,8 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             if tag != prepared.next.some {
                 return Err(Fault::InvalidAggregateLayout.into());
             }
-            let [item] = unsafe { heap.scalars(slot) }? else {
+            let mut scalar = 0;
+            let [item] = unsafe { heap.value_scalars(slot, &mut scalar) }? else {
                 return Err(Fault::InvalidAggregateLayout.into());
             };
             accumulator = prepared
@@ -883,9 +882,9 @@ impl Execution<'_> {
     ) -> Result<GcSlot, Fault> {
         self.check_cancel()?;
         match (value, layout.payload_bank) {
-            (None, _) => self.alloc_native_option(layout.none, &[], &[]),
+            (None, _) => self.native_option_leaf(layout, None),
             (Some(NativeValue::Scalar(bits)), SlotBank::Scalar) => {
-                self.alloc_native_option(layout.some, &[], slice::from_ref(bits))
+                self.native_option_leaf(layout, Some(*bits))
             }
             (Some(value), SlotBank::Ref) => self.with_temp_roots(|execution| {
                 let payload = execution.heap.scoped_reserve(1)?;
@@ -893,26 +892,38 @@ impl Execution<'_> {
                 // SAFETY: the fresh String or retained provider value stays
                 // live until this non-collecting scoped registration.
                 unsafe { execution.heap.scoped_set(payload, slot) };
-                execution.alloc_native_option(layout.some, slice::from_ref(&slot), &[])
+                execution.native_option_ref(layout, slot)
             }),
             _ => unreachable!("link proved the Option payload bank"),
         }
     }
 
-    fn alloc_native_option(
+    fn native_option_leaf(
         &mut self,
-        tag: u16,
-        refs: &[GcSlot],
-        scalars: &[u64],
+        layout: NativeOptionLayout,
+        payload: Option<u64>,
     ) -> Result<GcSlot, Fault> {
-        debug_assert!(refs.len() + scalars.len() <= 1);
-        if !refs.is_empty() {
-            self.reject_host_storage(refs)?;
+        let tag = if payload.is_some() {
+            layout.some
+        } else {
+            layout.none
+        };
+        self.enum_leaf(tag, payload, layout.inline)
+    }
+
+    fn native_option_ref(
+        &mut self,
+        layout: NativeOptionLayout,
+        payload: GcSlot,
+    ) -> Result<GcSlot, Fault> {
+        if layout.inline {
+            return Err(Fault::InvalidAggregateLayout);
         }
-        self.poll_tail([refs.len(), scalars.len()])?;
+        self.reject_host_storage(&[payload])?;
+        self.poll_tail([1, 0])?;
         // SAFETY: both result codecs keep the payload rooted across the poll.
         // No collection intervenes before the caller publishes the Option.
-        Ok(unsafe { self.heap.alloc(tag, refs, scalars) }?)
+        Ok(unsafe { self.heap.alloc(layout.some, &[payload], &[]) }?)
     }
 
     fn native_scalar_result(
@@ -933,23 +944,29 @@ impl Execution<'_> {
                 // SAFETY: link checked the canonical Ok tag and scalar payload.
                 Ok(unsafe { self.heap.alloc(0, &[], &[bits]) }?)
             }
-            Err(variant) => self.with_temp_roots(|execution| {
+            Err(variant) => self.alloc_enum_error(variant),
+        }
+    }
+
+    fn alloc_enum_error(&mut self, variant: u16) -> Result<GcSlot, Fault> {
+        self.with_temp_roots(|execution| {
+            // Scalar Result and Spawn both prove every error variant fieldless.
+            // The enclosing Result still has a reference-bank Err field.
+            let error = if cfg!(target_pointer_width = "64") {
+                GcSlot::inline_enum(variant, None).ok_or(Fault::InvalidAggregateLayout)?
+            } else {
                 let payload = execution.heap.scoped_reserve(1)?;
-                let trace = execution.capture_error_trace()?;
                 execution.poll_tail([0, 0])?;
                 let error = execution.heap.alloc_leaf(variant, &[])?;
                 // SAFETY: protect the fresh error before the Err allocation poll.
                 unsafe { execution.heap.scoped_set(payload, error) };
-                execution.poll_tail([1, 0])?;
-                // SAFETY: link checked tag 1 and the scoped error stays live.
-                // No GC occurs before the caller publishes the returned Result.
-                Ok(unsafe {
-                    execution
-                        .heap
-                        .alloc_with_error_trace(1, &[error], &[], trace)
-                }?)
-            }),
-        }
+                error
+            };
+            execution.poll_tail([1, 0])?;
+            // SAFETY: link checked tag 1 and the error is inline or rooted.
+            // No GC occurs before the caller publishes the returned Result.
+            Ok(unsafe { execution.heap.alloc(1, &[error], &[]) }?)
+        })
     }
 
     pub(super) fn native_string(&mut self, text: &str) -> Result<GcSlot, Fault> {

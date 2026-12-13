@@ -17,8 +17,7 @@ pub use crate::{
         },
         value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
     },
-    code::{LinkError, aot::AotAdmissionError},
-    heap::error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
+    code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource},
     host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType},
     native::{
         binding::{
@@ -33,6 +32,7 @@ pub use crate::{
     scalar::Scalar,
     vm::{
         ExecutionError, Limits, Location,
+        backtrace::{ErrorFrame, ErrorTrace},
         driver::{DriveStatus, TaskScope},
         native::NativeCtx,
         watchdog::Watchdog,

@@ -189,8 +189,12 @@ trait Try: FromResidual<Self::Residual> {
 ```
 
 Option defaults to None without `T: Default`. Result has no general default.
-Matching and checked propagation exist; the following combinators do **not** follow
-from that fact. Preserve retained Err diagnostic origin.
+In P1, `Ok` and `Err` are ordinary variants. For `Err(e)`, `?` uses
+`Try::branch` and `FromResidual::from_residual` to convert `e` through `From`
+once. Neither construction nor propagation captures a stack.
+[Explicit backtrace capture](architecture/runtime.md#constructor-diagnostics)
+is a Rust `NativeCtx` operation, not a script method. The following combinators
+are proposals, not part of the implemented propagation protocols.
 
 **Draft — gap** — Option conveniences:
 
@@ -1113,6 +1117,9 @@ try_join<A, B, E>(left: Future<Result<A, E>>, right: Future<Result<B, E>>)
 TaskScope is host-created; spawn takes a factory, not a Future value. Future is
 cold/single-drive and has no method surface; `.await` is syntax, not await(). Task
 supports repeat awaits. Runtime remains single-driver and Send + !Sync.
+`join` treats both outputs as data. `try_join` returns the first observed `Err`
+with its payload after sibling cleanup. Traps and cancellation remain separate
+[execution failures](async-execution-design.md#failure-and-cancellation).
 
 **Draft — candidate**:
 

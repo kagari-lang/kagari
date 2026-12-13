@@ -1,8 +1,8 @@
 //! Present the Compact actor's entry outcome without consulting source files.
 
 use crate::CliError;
-use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
-use kagari_runtime::compact::{EntryValue, ErrorSource, ExecutionError, Program, Runtime};
+use kagari_base::cancellation::CancellationToken;
+use kagari_runtime::compact::{EntryValue, ExecutionError, Location, Program, Runtime};
 use std::fmt::Write;
 
 pub(crate) fn run(
@@ -14,22 +14,7 @@ pub(crate) fn run(
     let value = runtime.run_entry(cancel).map_err(execution_error)?;
     if let Some(failure) = runtime.entry_failure(&value).map_err(execution_error)? {
         let payload = render_value(&runtime, &failure.payload)?;
-        let mut message = format!("Result::Err: {payload}");
-        if let Some(trace) = failure.trace {
-            for frame in trace.frames() {
-                append_location(
-                    &mut message,
-                    &frame.function().declaration,
-                    frame.word_pc(),
-                    frame.source(),
-                    frame.tail_calls_elided(),
-                );
-            }
-            if trace.omitted_frames() != 0 {
-                let _ = write!(message, "\n  … {} more frames", trace.omitted_frames());
-            }
-        }
-        return Err(CliError::message(1, message));
+        return Err(CliError::message(1, format!("Result::Err: {payload}")));
     }
     if report_native_value {
         println!("Some(Native): {}", render_value(&runtime, &value)?);
@@ -40,31 +25,21 @@ pub(crate) fn run(
 fn execution_error(error: ExecutionError) -> CliError {
     let mut message = format!("{}: {error}", error.code());
     if let Some(location) = error.location() {
-        append_location(
-            &mut message,
-            &location.function().declaration,
-            location.word_pc(),
-            location.source(),
-            location.tail_calls_elided(),
-        );
+        append_location(&mut message, location);
     }
     CliError::message(1, message)
 }
 
-fn append_location(
-    message: &mut String,
-    function: &DefinitionId,
-    word_pc: usize,
-    source: Option<&ErrorSource>,
-    tail_calls_elided: bool,
-) {
+fn append_location(message: &mut String, location: &Location) {
+    let function = &location.function().declaration;
     let name = function.name().unwrap_or("<generated>").escape_debug();
+    let word_pc = location.word_pc();
     let _ = write!(
         message,
         "\n  at {}::{name} (word PC {word_pc}",
         function.module()
     );
-    if let Some(source) = source {
+    if let Some(source) = location.source() {
         let span = source.span();
         let _ = write!(
             message,
@@ -75,7 +50,7 @@ fn append_location(
         );
     }
     message.push(')');
-    if tail_calls_elided {
+    if location.tail_calls_elided() {
         message.push_str(" [self-tail callers elided]");
     }
 }

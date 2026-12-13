@@ -229,7 +229,7 @@ impl GcHeap {
         if vtable.drop.is_some() {
             self.finalizers.push(ptr);
         }
-        Ok(GcSlot(Some(ptr)))
+        Ok(GcSlot::from_ptr(ptr))
     }
 
     /// Borrow a rooted, edge-free Native payload of this tag and exact Rust
@@ -257,7 +257,7 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// A non-null slot must be live in this heap or a leased literal.
+    /// Object slots must be live in this heap or leased literals.
     pub(crate) unsafe fn borrow_native_slot<T: NativePayload>(
         &self,
         slot: GcSlot,
@@ -269,7 +269,7 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// A non-null slot must be live in this heap or a leased literal.
+    /// Object slots must be live in this heap or leased literals.
     pub(crate) unsafe fn borrow_native_slot_mut<T: NativePayload>(
         &mut self,
         slot: GcSlot,
@@ -286,12 +286,12 @@ impl GcHeap {
         tag: u16,
     ) -> Result<NonNull<T>, GcError> {
         let slot = self.root_slot(owner)?;
-        // SAFETY: resolving the lease establishes a readable header.
+        // SAFETY: resolving the lease keeps any object header readable.
         unsafe { self.checked_native_slot(slot, tag, true) }
     }
 
     /// # Safety
-    /// A non-null `slot` must designate its original live object in this heap
+    /// An object slot must designate its original live object in this heap
     /// (or a leased literal, which will fail the Native-kind check).
     unsafe fn checked_native_slot<T: 'static>(
         &self,
@@ -300,7 +300,7 @@ impl GcHeap {
         traced: bool,
     ) -> Result<NonNull<T>, GcError> {
         self.check_quarantine()?;
-        let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
+        let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
         // SAFETY: check kind before reading beyond the live header.
         let header = unsafe { &*ptr.0.as_ptr() };
         if !matches!(header.kind, ObjKind::Native) || header.layout_tag != tag {
@@ -422,10 +422,11 @@ impl HandleScope<'_> {
         let mut payload = self.heap.checked_traced_native::<T>(owner, tag)?;
         let next = if let Some(root) = replacement {
             let slot = self.heap.root_slot(root)?;
-            let ptr = slot.0.ok_or(GcError::InvalidSlot)?;
-            // SAFETY: the root keeps the header readable. An edge could outlive
-            // this root, so never copy a separately leased literal into it.
-            if unsafe { (*ptr.0.as_ptr()).gc_color } & GC_IMMORTAL != 0 {
+            // SAFETY: the root keeps any object header readable. An edge could
+            // outlive the root, so only inline values and owned objects qualify.
+            if let Some(ptr) = slot.ptr()
+                && unsafe { (*ptr.0.as_ptr()).gc_color } & GC_IMMORTAL != 0
+            {
                 return Err(GcError::InvalidSlot);
             }
             slot
@@ -490,7 +491,7 @@ mod tests {
         let (owner_root, child_root) =
             unsafe { (heap.root(owner).unwrap(), heap.root(child).unwrap()) };
         assert!(size_of::<NativeObject<AlignedEdge>>() <= 512);
-        assert_eq!(heap.individual[0].object_ptr(), owner.0.unwrap());
+        assert_eq!(heap.individual[0].object_ptr(), owner.ptr().unwrap());
         assert!(heap.finalizers.is_empty());
         assert!(matches!(
             heap.borrow_native_mut::<AlignedEdge>(&owner_root, 13),
@@ -619,6 +620,35 @@ mod tests {
         });
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn inline_enum_can_be_a_traced_field_but_not_a_native_owner() {
+        let mut heap = GcHeap::new();
+        let owner = heap
+            .alloc_native(13, AlignedEdge(NativeEdge::EMPTY))
+            .unwrap();
+        let value = GcSlot::inline_enum(13, Some(7)).unwrap();
+        // SAFETY: owner was just allocated here; value has no object lifetime.
+        let (owner, root) = unsafe { (heap.root(owner).unwrap(), heap.root(value).unwrap()) };
+        heap.with_scope(|scope| {
+            assert_eq!(
+                scope.root_traced::<AlignedEdge>(&root, 13, 0).unwrap_err(),
+                GcError::InvalidSlot
+            );
+            assert_eq!(
+                scope.with_traced_mut::<AlignedEdge>(&owner, 13, 0, Some(&root)),
+                Ok(GcSlot::NULL)
+            );
+        });
+        drop(root);
+        // SAFETY: the registered owner protects its field across collection.
+        unsafe { heap.collect(&[]) }.unwrap();
+        let field = heap
+            .with_scope(|scope| scope.root_traced::<AlignedEdge>(&owner, 13, 0))
+            .unwrap();
+        assert_eq!(heap.root_slot(&field), Ok(value));
+    }
+
     #[test]
     fn edge_free_borrows_check_the_nominal_tag_and_exact_rust_type() {
         struct Counter(u64);
@@ -734,7 +764,7 @@ mod tests {
         // Force the same small-page class as the dead Native objects.
         let scalars =
             [0; (size_of::<NativeObject<SweepProbe>>() - size_of::<ObjHeader>()).div_ceil(8)];
-        page_addr(heap.alloc_leaf(0, &scalars).unwrap().0.unwrap())
+        page_addr(heap.alloc_leaf(0, &scalars).unwrap().ptr().unwrap())
     }
 
     #[test]
@@ -752,7 +782,7 @@ mod tests {
                 },
             )
             .unwrap()
-            .0
+            .ptr()
             .unwrap()
         });
         let dead_page = page_addr(dead[0]);
@@ -767,7 +797,7 @@ mod tests {
             heap.collect_with_weak(&[], |marked| {
                 assert!(marked.is_marked(survivor));
                 for ptr in dead {
-                    assert!(!marked.is_marked(GcSlot(Some(ptr))));
+                    assert!(!marked.is_marked(GcSlot::from_ptr(ptr)));
                     assert!(matches!((*ptr.0.as_ptr()).kind, ObjKind::Native));
                 }
             })

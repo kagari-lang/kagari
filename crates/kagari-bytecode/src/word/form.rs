@@ -43,7 +43,6 @@ pub(super) enum Form {
     StructFieldWrite,
     Array,
     Concat,
-    ResultOrigin,
     MakeRange,
     RangeBound,
 }
@@ -74,7 +73,6 @@ impl Form {
             | Self::CallInterface
             | Self::Construct
             | Self::Concat
-            | Self::ResultOrigin
             | Self::MakeRange
             | Self::RangeBound => [Register, Register, Register],
             Self::Index16 | Self::Imm16 | Self::Branch16 | Self::CompareBranchImm => {
@@ -109,7 +107,6 @@ impl Form {
                 | Self::StructFieldWrite
                 | Self::Array
                 | Self::Concat
-                | Self::ResultOrigin
                 | Self::MakeRange
                 | Self::RangeBound
                 | Self::NumericUnary
@@ -246,26 +243,6 @@ impl Form {
                     limit_error(resource, 0, u16::MAX as usize)
                 })?;
                 Ok((split_bx(reg, index), 0))
-            }
-            (
-                Self::ResultOrigin,
-                Operands::ResultOrigin {
-                    dst,
-                    original,
-                    payload,
-                    bank,
-                    import,
-                },
-            ) => {
-                let import = unsigned(
-                    "compact Result origin import index",
-                    import,
-                    u32::from(u16::MAX),
-                )?;
-                Ok((
-                    [dst, original, payload],
-                    import | (u32::from(bank == SlotBank::Scalar) << 16),
-                ))
             }
             (
                 Self::Concat,
@@ -493,7 +470,7 @@ impl Form {
                 },
             ) if matches!(
                 (opcode, variant),
-                (Opcode::MakeStruct, None) | (Opcode::MakeEnum | Opcode::MakeResultErr, Some(_))
+                (Opcode::MakeStruct, None) | (Opcode::MakeEnum, Some(_))
             ) =>
             {
                 let extension = aggregate_word(layout, variant.unwrap_or(0))?;
@@ -646,18 +623,6 @@ impl Form {
                     base: b,
                     array: c,
                     count: bits,
-                }
-            }
-            Self::ResultOrigin => {
-                if bits >> 17 != 0 {
-                    return Err(DecodeError::ReservedExtensionBits { opcode });
-                }
-                Operands::ResultOrigin {
-                    dst: a,
-                    original: b,
-                    payload: c,
-                    bank: Extension(CompactOp(bits)).result_payload_bank(),
-                    import: bits & u32::from(u16::MAX),
                 }
             }
             Self::Array => {
@@ -841,7 +806,7 @@ impl Form {
                     scalar_base: b,
                     dst: c,
                     layout,
-                    variant: (opcode != Opcode::MakeStruct).then_some(selector),
+                    variant: (opcode == Opcode::MakeEnum).then_some(selector),
                 }
             }
             Self::StructFieldWrite => {

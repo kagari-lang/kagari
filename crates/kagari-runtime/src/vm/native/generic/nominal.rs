@@ -203,7 +203,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         self.construct(
             variant.owner,
             FieldTag::Enum(variant.tag),
-            variant.layout.reports_failure,
+            variant.layout.inline,
             variant.layout.fields.iter().map(|field| &field.value),
             values,
         )
@@ -247,7 +247,7 @@ impl<'scope> GenericCtx<'scope, '_> {
         &mut self,
         owner: &PreparedValue,
         tag: FieldTag,
-        reports_failure: bool,
+        inline: bool,
         types: impl ExactSizeIterator<Item = &'a PreparedValue>,
         values: [&GenericValue<'_>; N],
     ) -> Result<GenericValue<'scope>, NativeFault> {
@@ -269,15 +269,16 @@ impl<'scope> GenericCtx<'scope, '_> {
             }
         }
         let mut root = PendingRoot::new(self.execution, true)?;
-        let slot =
-            root.execution
-                .allocate_aggregate(tag, reports_failure, &refs[..r], &scalars[..s])?;
+        let slot = root
+            .execution
+            .allocate_aggregate(tag, inline, &refs[..r], &scalars[..s])?;
         let data = capture(&mut root, owner, Returned::Ref(slot))?;
         drop(root);
         Ok(self.mint(data))
     }
 
     /// Test object identity while both references remain protected by active scopes.
+    /// Inline enum values have no object identity, even for equal payloads.
     pub fn same_reference(
         &self,
         left: &GenericValue<'_>,
@@ -288,6 +289,7 @@ impl<'scope> GenericCtx<'scope, '_> {
             return Err(type_mismatch());
         };
         let heap = &self.execution.heap;
-        Ok(heap.scoped_slot(a) == heap.scoped_slot(b))
+        let left = heap.scoped_slot(a);
+        Ok(!left.is_inline() && left == heap.scoped_slot(b))
     }
 }

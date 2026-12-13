@@ -3,7 +3,6 @@
 use super::{
     CompactOp, DecodeError, MAX_INDEX24, MAX_INTERFACE_CONTRACT, Opcode, ResultSlot, form::Form,
 };
-use crate::program::SlotBank;
 use kagari_types::range::RangeKind;
 pub(super) const FUNCTION_FLAGS_SHIFT: u32 = 24;
 pub(super) const RESULT_KIND_SHIFT: u32 = 16;
@@ -79,15 +78,6 @@ impl Lanes {
 pub struct Extension(pub CompactOp);
 
 impl Extension {
-    /// Payload carrier of a verified Result propagation site.
-    pub fn result_payload_bank(self) -> SlotBank {
-        if self.bits() & (1 << 16) != 0 {
-            SlotBank::Scalar
-        } else {
-            SlotBank::Ref
-        }
-    }
-
     /// Encode start presence, end presence, and upper inclusion in bits 0–2.
     pub fn for_range(kind: RangeKind) -> Self {
         Self(CompactOp(

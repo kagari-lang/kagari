@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::exec_types::GeneratedEntry;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use rstest::rstest;
@@ -97,15 +94,7 @@ fn try_join_retires_only_owned_work_before_publishing(#[case] cancel_parent: boo
     } else {
         // SAFETY: only the pair's cached outcome keeps the winning Err live.
         unsafe { vm.heap.collect(&[]) }.unwrap();
-        assert_error(
-            &mut vm,
-            &inspect,
-            &pair,
-            "right failed",
-            "right",
-            "Err(text)",
-            &cancel,
-        );
+        assert_error(&mut vm, &inspect, &pair, "right failed", &cancel);
     }
 
     assert!(complete_independent.complete(Value::Scalar(5)).unwrap());
@@ -150,15 +139,7 @@ fn try_join_releases_an_earlier_success_when_the_other_branch_fails() {
             .collect_with_weak(&[], |marked| assert!(!marked.is_marked(payload_slot)))
     }
     .unwrap();
-    assert_error(
-        &mut vm,
-        &inspect,
-        &pair,
-        "left",
-        "left",
-        "Err(\"left\")",
-        &cancel,
-    );
+    assert_error(&mut vm, &inspect, &pair, "left", &cancel);
 }
 
 #[test]
@@ -191,9 +172,9 @@ fn try_join_rejects_mismatched_errors_before_claiming_either_future() {
         let left = vm.heap.root_slot(left.root()).unwrap();
         let right = vm.heap.root_slot(right.root()).unwrap();
         assert_eq!(vm.heap.layout_tag(left), Ok(0));
-        assert_eq!(vm.heap.scalars(left).unwrap(), &[6]);
+        assert_eq!(vm.heap.value_scalars(left, &mut 0).unwrap(), &[6]);
         assert_eq!(vm.heap.layout_tag(right), Ok(1));
-        assert_eq!(vm.heap.scalars(right).unwrap(), &[17]);
+        assert_eq!(vm.heap.value_scalars(right, &mut 0).unwrap(), &[17]);
     }
 }
 
@@ -253,8 +234,6 @@ fn assert_error(
     inspect: &NamedEntry,
     pair: &JoinHandle,
     expected: &str,
-    branch: &str,
-    expression: &str,
     cancel: &CancellationToken,
 ) {
     let outcome = pair.outcome().unwrap();
@@ -267,23 +246,11 @@ fn assert_error(
     ));
     let slot = vm.heap.root_slot(result.root()).unwrap();
     // SAFETY: the published root retains the selected Err and its payload.
-    let trace = unsafe {
+    unsafe {
         assert_eq!(vm.heap.layout_tag(slot), Ok(1));
         let [message] = vm.heap.refs(slot).unwrap() else {
             panic!("expected an Err with a String payload");
         };
         assert_eq!(vm.heap.string(*message), Ok(expected));
-        Arc::clone(vm.heap.error_trace(slot).unwrap())
-    };
-    let [frame] = trace.frames() else {
-        panic!("the trace must come only from the original branch");
-    };
-    assert!(matches!(frame.function.generated.as_deref(),
-        Some(GeneratedEntry::AsyncResume { factory }) if factory.declaration.name() == Some(branch)));
-    let source = frame.source.as_ref().unwrap();
-    assert!(source.uri.ends_with(URI));
-    assert_eq!(
-        &SOURCE[source.span.start as usize..source.span.end as usize],
-        expression
-    );
+    }
 }

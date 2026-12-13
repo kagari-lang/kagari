@@ -36,6 +36,7 @@ use kagari_types::{
     ty::{NominalTy, Ty},
     visibility::Visibility,
 };
+use rstest::rstest;
 
 use crate::{
     code::{
@@ -666,6 +667,7 @@ const PAIR_RESULT: PreparedNativeResult = PreparedNativeResult::Ref {
         some: 0,
         none: 1,
         payload_bank: SlotBank::Ref,
+        inline: false,
     }),
     vtable: None,
 };
@@ -821,8 +823,13 @@ fn option_pair_roots_the_tuple_at_the_second_allocation_and_refunds_failures() {
     }
 }
 
-#[test]
-fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check() {
+#[rstest]
+#[case::wide(BuiltinType::U64, false)]
+#[case::narrow(BuiltinType::U32, cfg!(target_pointer_width = "64"))]
+fn string_cursor_commit_waits_for_option_publication_and_the_final_cancel_check(
+    #[case] item: BuiltinType,
+    #[case] inline: bool,
+) {
     fn next<'scope>(cx: &mut GenericCtx<'scope, '_>) -> Result<GenericOutput<'scope>, NativeFault> {
         let owner = cx.arg(0)?;
         let owner = cx.bind_storage::<CursorPosition>(&owner, 1)?;
@@ -839,7 +846,11 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
         cx.finish_string_cursor(
             owner,
             before,
-            CursorPosition::At(offset + 1),
+            if offset == 2 {
+                CursorPosition::Done
+            } else {
+                CursorPosition::At(offset + 1)
+            },
             GenericOutput::Option(Some(scalar)),
         )
     }
@@ -880,7 +891,7 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
         arguments: Vec::new(),
         associated_types: Default::default(),
     });
-    let payload = builtin(BuiltinType::U64, 2);
+    let payload = builtin(item, 2);
     let option_ty = option(payload.ty.clone());
     let prepared = Arc::new(PreparedGenericCall {
         nominals: Default::default(),
@@ -912,6 +923,7 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
                 some: 0,
                 none: 1,
                 payload_bank: SlotBank::Scalar,
+                inline,
             }),
             vtable: None,
         },
@@ -925,37 +937,52 @@ fn string_cursor_commit_waits_for_option_allocation_and_the_final_cancel_check()
                     let Returned::Ref(result) = returned else {
                         panic!("expected an Option")
                     };
-                    // SAFETY: the reference is fresh and publication has not collected.
-                    let [item] = (unsafe { execution.heap.scalars(result) })? else {
-                        panic!("expected Some")
+                    assert_eq!(result.is_inline(), inline);
+                    let mut scalar = 0;
+                    // SAFETY: no collection intervenes before publication.
+                    let value = unsafe {
+                        let heap = &execution.heap;
+                        match (
+                            heap.layout_tag(result)?,
+                            heap.value_scalars(result, &mut scalar)?,
+                        ) {
+                            (0, [item]) => Some(*item),
+                            (1, []) => None,
+                            _ => panic!("invalid Option tag or payload"),
+                        }
                     };
                     if cancel_after_publish {
                         cancel.cancel();
                     }
-                    Ok(*item)
+                    Ok(value)
                 })
             })
         })
     };
-    assert!(matches!(
-        pull(&lease, &cancel, true),
-        Err(Fault::Heap(GcError::LimitExceeded))
-    ));
-    assert!(
-        cancel.check().is_ok(),
-        "the publication callback must not run"
-    );
-    drop(blocker);
+    if !inline {
+        assert!(matches!(
+            pull(&lease, &cancel, true),
+            Err(Fault::Heap(GcError::LimitExceeded))
+        ));
+        assert!(
+            cancel.check().is_ok(),
+            "the publication callback must not run"
+        );
+        drop(blocker);
+    }
     let next = if EXECUTION_CANCELLATION {
         assert!(matches!(pull(&alias, &cancel, true), Err(Fault::Cancelled)));
         0
     } else {
-        assert_eq!(pull(&alias, &cancel, true).unwrap(), 0);
+        assert_eq!(pull(&alias, &cancel, true).unwrap(), Some(0));
         1
     };
     let retry = CancellationToken::default();
-    assert_eq!(pull(&alias, &retry, false).unwrap(), next);
-    assert_eq!(pull(&lease, &retry, false).unwrap(), next + 1);
+    assert_eq!(pull(&alias, &retry, false).unwrap(), Some(next));
+    for offset in next + 1..=2 {
+        assert_eq!(pull(&lease, &retry, false).unwrap(), Some(offset));
+    }
+    assert_eq!(pull(&alias, &retry, false).unwrap(), None);
 }
 
 #[test]

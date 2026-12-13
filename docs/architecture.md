@@ -667,8 +667,9 @@ Runtime retains independent heap and generation state.
 blanket conversions and iterator adapters, and declarations for scalar operations,
 fixed-array protocols and tasks. `alloc::string` owns `String`, `Default for String`
 and inherent methods such as `trim`. [`library/std`](../library/std/) supplies only
-`kagari-std`: facades, prelude, collection interfaces, `std::math::FloatMath` and
-separately selected `std::io`.
+`kagari-std`: facades, prelude, collection interfaces, `std::math::FloatMath`,
+[`std::debug::Backtrace`](spec/error-reporting.md#explicit-script-backtraces)
+and separately selected `std::io`.
 
 SDK, CLI and editor analysis use the same packaged text, module identities and
 stable source URIs. Checked `std` re-exports resolve to the authored definitions,
@@ -1149,7 +1150,8 @@ most one Value, comparison readers return a Rust Ordering, and propagation copie
 a bounded branch/payload state. The borrow ends before type preparation, allocation
 or reentry; existing argument roots and explicit payload roots retain live values.
 New enum constructors allocate their own required payload containers. Propagation
-preserves result-type failure precedence and forwards failure origin metadata.
+preserves result-type failure precedence and converts only the declared payload.
+[Execution diagnostics](spec/error-reporting.md) are independent of Result values.
 Standard adapters use canonical enum identities from checked declaration contracts,
 not a second signature inventory.
 
@@ -1170,7 +1172,7 @@ store immutable layout provenance, not Values or executable environment leases;
 runtime ownership and environment generation admission stay with the frame. No store
 borrow crosses collection or callbacks. Closed execution allocates no application
 index. This replaces per-operation type resolution and the separate scoped-field
-argument copies; ordinary enum heap allocation is unchanged.
+argument copies; enum storage is a separate Runtime decision.
 
 Typed callbacks borrow their enclosing synchronous call's program retention.
 Public standalone conversion scopes and escaping handles retain independent leases.
@@ -1493,7 +1495,8 @@ Runtime linking. A source attachment augments inspection while the executable's
 identity and validation remain the same.
 
 Each actor has private roots, mutable state and a lazily allocated VM scratch.
-Kagari uses a nonmoving paged heap. `Option<T>` has the boxed enum ABI. Whole
+Kagari uses a nonmoving paged heap. Enums use the [managed slot ABI](architecture/runtime.md#values-and-roots),
+with immediate storage for eligible small values on 64-bit targets. Whole
 object-safe dynamic interfaces retain exact associated type applications.
 `Iterable` returns its associated `Iterator<Item = Self::Item>` contract, and
 `IteratorExt` uses ordinary checked iterator calls. Direct Host fields match exact
@@ -1791,7 +1794,7 @@ view analysis and library capability/adapter records.
 | Fn | 1 | Existing callable/closure trait semantics |
 | Iterator, Iterable | 2 | Iteration and `for` lowering |
 | Debug, Display | 2 | Debug and ordinary interpolated-string formatting |
-| Try, FromResidual | 2 | Checked branch/residual calls for `?` |
+| Try, FromResidual | 2 | Output, residual and return-type obligations for `?` |
 | From | 1 | Implicit identity and lossless numeric conversion adapters |
 | Eq, Hash, Ord | 3 | Existing implicit eligibility, identity/composite equality and hashing, and builtin total ordering |
 
@@ -1839,13 +1842,23 @@ they do not justify adding all library traits to a language-role enum. Array lit
 construct the builtin array independently of Vec/List declarations. String methods
 remain ordinary library implementations. IndexMut is not introduced.
 
-Nominal enums use ordinary library declarations and pinned layouts;
-[trait semantics](spec/traits.md) defines protocol-based propagation. `?` checks
-Try::Output/Residual and the enclosing FromResidual
-obligation in Sema; lowering consumes its checked calls and ControlFlow members.
-Standard Option/Result/ControlFlow propagation belongs to the authored core
-implementations. Result conversion selects `From` on the error path. Custom
-source/native carriers use the same checked propagation protocol.
+Nominal enums use ordinary library declarations and pinned layouts. For `?`,
+[Sema](../crates/kagari-sema/src/typeck/body/standard.rs) checks `Try::Output`,
+`Try::Residual` and the enclosing `FromResidual` obligation. It records the
+[tested variants, return type and required calls](../crates/kagari-sema/src/typeck/table/propagation.rs).
+Only matching Core `Option` or `Result` declarations with the standard projections
+qualify for direct propagation. Neither names nor identical layouts suffice.
+
+[MIR lowering](../crates/kagari-compiler/src/source/lower/expr/propagation.rs)
+evaluates the operand once. On the direct path it tests the operand's variant
+and projects the success payload. Failure returns the input for an identical
+carrier, constructs the target `None` or `Err(e)` when only the success type
+changes, or applies the checked `From` once before constructing the target
+`Err` when the error type changes. Other cases, including `ControlFlow`, custom
+`Try` and custom targets accepting Core residuals, test the `ControlFlow` from
+`branch` and call `from_residual` only on `Break`. Explicit method calls are
+unchanged. Executable loading validates the emitted operations and calls without
+repeating [trait resolution](spec/traits.md#standard-protocol-identities).
 
 Validate unknown/duplicate/missing roles, canonical owner, declaration kind,
 binder arity and required member shapes. Application attributes or copied names
@@ -2087,7 +2100,7 @@ native dependencies against the actual installation. They do not require a nativ
 registration of every core trait.
 
 Runtime primitives are checked execution helpers, including value comparison,
-formatting and the origin transfer used by core's authored Result propagation. Their signatures,
+formatting and range endpoint projection. Their signatures,
 effects and operand facts belong to contract/MIR verification; Rust bodies belong
 to runtime and physical helper calls to ABI/backend. No primitive owns or defines
 a source trait. Existing storage layouts, roots, scoped host borrows, cancellation

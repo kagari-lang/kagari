@@ -90,14 +90,13 @@ pub(in crate::disassembly) fn enumeration(
     )?;
     for (index, variant) in variants.iter().enumerate() {
         let EnumVariantLayout {
-            reports_failure,
             shape,
             declaration,
             payload,
         } = variant;
         writeln!(
             writer,
-            "    variant#{index} {} reports_failure={reports_failure}",
+            "    variant#{index} {}",
             context.definition(declaration)
         )?;
         for (field, ty) in payload.iter().enumerate() {

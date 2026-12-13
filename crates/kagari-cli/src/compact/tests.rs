@@ -97,18 +97,7 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     let encoded = cli(&["run".as_ref(), artifact.as_os_str()]).unwrap_err();
     assert_eq!(encoded, direct);
     assert_eq!(encoded.exit_code(), 1);
-    let trace = encoded.to_string();
-    let start = RETURNED_ERROR.find("Err(").unwrap();
-    let end = start + "Err(\"original\")".len();
-    assert!(trace.starts_with("Result::Err: original\n"), "{trace}");
-    assert!(
-        trace
-            .lines()
-            .nth(1)
-            .unwrap()
-            .contains(&format!("main.kgr at bytes {start}..{end}")),
-        "{trace}"
-    );
+    assert_eq!(encoded.to_string(), "Result::Err: original");
     assert_eq!(fs::read(&artifact).unwrap(), bytes);
 
     // Keep the envelope and selector valid, but break a different executable body.
@@ -237,12 +226,20 @@ fn inspect_resolves_imported_static_and_unused_initializer_without_source() {
 fn scalar_tail_trap_reports_elided_callers() {
     let dir = Directory::new();
     let source = dir.0.join("tail-trap.kgr");
-    fs::write(&source, include_str!("../../tests/fixtures/tail-trap.kgr")).unwrap();
+    let text = include_str!("../../tests/fixtures/tail-trap.kgr");
+    fs::write(&source, text).unwrap();
     let error = cli(&["run".as_ref(), source.as_os_str()]).unwrap_err();
     assert_eq!(error.exit_code(), 1);
     let trace = error.to_string();
     assert!(trace.contains("overflow"), "{trace}");
     assert!(trace.contains("::recurse (word PC "), "{trace}");
+    let expression = "value + 1";
+    let start = text.find(expression).unwrap();
+    let end = start + expression.len();
+    assert!(
+        trace.contains(&format!("tail-trap.kgr at bytes {start}..{end}")),
+        "{trace}"
+    );
     assert!(trace.contains("[self-tail callers elided]"), "{trace}");
 }
 

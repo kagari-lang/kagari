@@ -48,8 +48,6 @@
 //! | `LoadStringWide` | ref dst, 0, 0 | `[0:8][constant index:24]` |
 //! | `ArrayGetScalar/Ref`, `ArraySetScalar/Ref` | array ref, index scalar, element dst (get) or src (set) in the opcode's bank | — |
 //! | `ArrayRepeatScalar/Ref` | dst ref, local element src in the opcode's bank, local `u64` count scalar | — |
-//! | `MakeErrResidual`, `ForwardErrOrigin` | ref dst, original ref, payload local | `[0:15][scalar:1][owning-module native import:16]` |
-//! | `MakeResultErr` | ref base, scalar base, ref dst | `[variant:16][layout:16]` |
 //! | `MakeInterface` | ref dst, concrete receiver, receiver bank (0 ref, 1 scalar) | `[0:16][owning-module vtable:16]` |
 //! | `UpcastInterface` | ref dst, boxed ref src, 0 (exact views from slot types) | — |
 //! | `CallInterface` | interface receiver ref, ref argument base, scalar argument base | `[body call contract:14][result kind:2][result register:16]` |
@@ -125,13 +123,6 @@
 //! polling and allocation. Write the String destination only on join success.
 //! The fused PC carries the common origin of both phases. Zero fragments require
 //! base zero. `LoadString/LoadStringWide` use the executing body's constant table.
-//!
-//! `MakeResultErr` is reserved for the canonical reporting `Result::Err` and
-//! captures the current origin with the new object. `MakeEnum` cannot build it.
-//! Both origin-transfer opcodes require their exact private Result-module import
-//! and exact Result applications. They check the original Err and construct
-//! the destination Err with the supplied payload and original optional trace.
-//! Neither operation makes a generic native call.
 //!
 //! `MakeInterface` boxes a concrete receiver with the selected local table.
 //! The verifier derives its bank from the applied receiver type and checks the
@@ -327,9 +318,6 @@ opcodes! {
     ArrayGetRef          = 0x48: Abc,
     ArraySetScalar       = 0x49: Abc,
     ArraySetRef          = 0x4a: Abc,
-    MakeErrResidual      = 0x4b: ResultOrigin,
-    ForwardErrOrigin     = 0x4c: ResultOrigin,
-    MakeResultErr        = 0x4d: Construct,
     MakeInterface        = 0x4e: MakeInterface,
     CallInterface        = 0x4f: CallInterface,
     LtI64                = 0x50: Abc,
@@ -565,16 +553,8 @@ pub enum Operands {
         array: u32,
         count: u32,
     },
-    /// Original Result, typed payload, ref destination and owning-module import.
-    ResultOrigin {
-        dst: u32,
-        original: u32,
-        payload: u32,
-        bank: SlotBank,
-        import: u32,
-    },
     /// Outgoing field windows and a local ref destination. `variant` is present
-    /// for `MakeEnum` and `MakeResultErr`; `layout` indexes the owning-module table.
+    /// for `MakeEnum`; `layout` indexes the owning-module table.
     Construct {
         ref_base: u32,
         scalar_base: u32,

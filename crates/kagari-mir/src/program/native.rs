@@ -152,8 +152,7 @@ pub(super) fn validate(
             return Ok(false);
         }
         if let Some(entry) = FoundationNative::for_id(&import.binding)
-            && (!entry.declaration_matches(declaration)
-                || !entry.schema_matches(&owner.identity, &owner.abi.public_items))
+            && !entry.declaration_matches(declaration)
         {
             return Ok(false);
         }

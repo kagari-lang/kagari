@@ -1,0 +1,19 @@
+use std::debug::Backtrace;
+
+fn remember() -> Backtrace {
+    Backtrace::capture()
+}
+
+fn read_later(saved: Backtrace) -> String {
+    val text = saved.as_str();
+    if text == "{saved}" && text == "{saved:?}" {
+        text
+    } else {
+        "inconsistent backtrace formatting"
+    }
+}
+
+fn main() -> String {
+    val saved = remember();
+    read_later(saved)
+}

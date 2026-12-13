@@ -12,6 +12,7 @@ use kagari_types::{
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
+    variant::VariantShape,
     visibility::Visibility,
 };
 
@@ -88,7 +89,6 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
         );
         let mut wrong = ty.clone();
         wrong.variants.push(VariantDef {
-            reports_failure: false,
             shape: Default::default(),
             name: "extra".into(),
             payload: Vec::new(),
@@ -125,7 +125,7 @@ fn native_type_templates_validate_arity_owner_and_physical_shape() {
 }
 
 #[test]
-fn result_layouts_validate_payloads_and_reporting_facts() {
+fn result_layouts_validate_ordered_positional_payloads() {
     let name = binding::result_declaration();
     let module = name.module().clone();
     let owner = name.clone();
@@ -156,7 +156,6 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
             .into_iter()
             .enumerate()
             .map(|(slot, name)| VariantDef {
-                reports_failure: slot == 1,
                 shape: Default::default(),
                 name: name.into(),
                 payload: vec![parameters[slot].as_type()],
@@ -170,14 +169,13 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
             .into_iter()
             .enumerate()
             .map(|(slot, name)| EnumVariantLayout {
-                reports_failure: slot == 1,
                 shape: Default::default(),
                 declaration: owner.child(DefinitionKind::Variant, name, 0).unwrap(),
                 payload: vec![arguments[slot].clone()],
             })
             .collect(),
     };
-    // Identical member names, arguments and payloads under a different package.
+    // Only the canonical Result requires positional payloads.
     let other = DefinitionId::root(ModuleIdentity::single_file("lookalike"))
         .unwrap()
         .child(DefinitionKind::Enum, "Result", 0)
@@ -208,8 +206,8 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
         !valid(&wrong),
         "NativeObject must not use a Host declaration"
     );
-    assert!(!valid(&lookalike));
-    lookalike.variants[1].reports_failure = false;
+    assert!(valid(&lookalike));
+    lookalike.variants[1].shape = VariantShape::Named(vec!["error".into()]);
     assert!(valid(&lookalike));
     for case in 0..5 {
         let mut wrong = layout.clone();
@@ -217,7 +215,7 @@ fn result_layouts_validate_payloads_and_reporting_facts() {
             0 => wrong.arguments.clear(),
             1 => wrong.variants[1].payload.clear(),
             2 => wrong.variants[1].payload[0] = arguments[0].clone(),
-            3 => wrong.variants[1].reports_failure = false,
+            3 => wrong.variants[1].shape = lookalike.variants[1].shape.clone(),
             _ => wrong.variants.swap(0, 1),
         }
         assert!(!matches(&wrong), "ABI case {case}");

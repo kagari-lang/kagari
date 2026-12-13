@@ -1,0 +1,59 @@
+use core::result::{Result, Ok, Err};
+
+use core::convert::From;
+
+use core::ops::{ControlFlow, FromResidual, Try};
+
+struct Cause {
+    var code: i32
+}
+
+impl From<Cause> for i32 {
+    fn from(value: Cause) -> Self {
+        value.code += 1;
+        value.code
+    }
+}
+
+fn cause() -> Result<bool, Cause> {
+    Err(Cause { code: 42 })
+}
+
+fn converted(input: Result<bool, Cause>) -> Result<bool, i32> {
+    Ok(input?)
+}
+
+pub fn conversion_trap() -> Result<bool, i32> {
+    converted(Err(Cause { code: 2147483647 }))
+}
+
+pub fn propagated() -> Result<i32, i32> {
+    Ok(
+        if converted(cause())? {
+            1
+        } else {
+            0
+        }
+    )
+}
+
+pub fn rebuilt() -> Result<bool, i32> {
+    match cause() {
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.code),
+    }
+}
+
+pub fn protocol(fail: bool) -> Result<i32, i32> {
+    val input: Result<i32, i32> = if fail {
+        Err(42)
+    } else {
+        Ok(2)
+    };
+    match input.branch() {
+        ControlFlow::Continue(value) => <Result<i32, i32> as Try>::from_output(value),
+        ControlFlow::Break(error) => {
+            <Result<i32, i32> as FromResidual<Result<!, i32>>>::from_residual(error)
+        }
+    }
+}

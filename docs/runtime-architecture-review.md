@@ -1,5 +1,15 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **P1 update.** The eager `Err` traces, four weak tables and `result_chain`
+> timings below describe earlier revisions. P1 removes `ErrorOrigins`, the
+> `reports_failure` bit and Result-specific opcodes and Native helpers. Both
+> variants use [ordinary `MakeEnum`](../crates/kagari-runtime/src/vm/dispatch/effects.rs).
+> `?` still calls `Try` in P1; a Core intrinsic is planned for P2. Neither
+> construction nor propagation captures a stack. Native code can call
+> [`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`](../crates/kagari-runtime/src/vm/native.rs)
+> to request a [bounded snapshot](../crates/kagari-runtime/src/vm/backtrace.rs)
+> independently of the payload. This is not yet a script API.
+
 > **Native providers (2026-12-12).** [§11](#11-native-provider-boundaries-at-d93f69a0f)
 > reviews the safe and trusted API proposal against `d93f69a0f`, including
 > removal candidates and a separate four-way length experiment.
@@ -281,12 +291,11 @@ From [performance-baseline.md](performance-baseline.md):
    ([`publication.rs`](../crates/kagari-runtime/src/vm/publication.rs#L162-L192))
    under a shared publication `Mutex` on every entry. CP-F1 moved unchanged
    actors to an [atomic epoch check](architecture/runtime/reload.md#actor-entry-and-the-published-epoch).
-5. **Eager 128-frame stack trace on every `MakeResultErr` (`result_chain` 19.5×
-   Lua)** ([`result.rs`](../crates/kagari-runtime/src/vm/result.rs#L22-L88)):
-   Every `Err` construction walks up to 128 frames, binary-searches debug
-   origins, clones `Arc<ConcreteFunctionIdentity>`, copies up to 4 KiB source
-   URIs into `Box<str>`, and inserts into `ErrorOrigins`—even when immediately
-   handled by `?` or `match`.
+5. **Historical eager stack trace on every `MakeResultErr` (`result_chain` 19.5×
+   Lua at `6eb7c931d`):** Every `Err` construction walked up to 128 frames,
+   binary-searched debug origins, cloned `Arc<ConcreteFunctionIdentity>`, copied
+   source URIs of up to 4 KiB into `Box<str>`, and inserted into `ErrorOrigins`
+   even when `?` or `match` handled the value immediately.
 6. **Secondary dispatch traps**: `Switch` always runs `binary_search_by_key`
    ([`code/control.rs`](../crates/kagari-runtime/src/code/control.rs#L28-L34));
    numeric escapes previously left the loop to reselect operations
@@ -334,8 +343,8 @@ From [performance-baseline.md](performance-baseline.md):
    `trailing_zeros`, multiply, and window zeroing instead of a 2-instruction
    bump pointer. Worse, short-lived temporaries (`Option`, `Result`, strings,
    iterators) trigger full-heap STW marks + eager full-heap sweeps + linear
-   scans of 4 weak `HashMap`s and all `finalizers`, scaling pause time with
-   total live actor state.
+   scans of all `finalizers` and weak `HashMap`s (four at this baseline),
+   scaling pause time with total live actor state.
 2. **Dynamic division in page-slot lookup**
    ([`page.rs`](../crates/kagari-runtime/src/heap/page.rs#L65-L74)):
    `PageHeader::slot_bit` computes `data / usize::from(self.slot_size)` when
@@ -364,8 +373,8 @@ From [performance-baseline.md](performance-baseline.md):
    cutting cache density and inflating `live_bytes`.
 5. **Side `HashMap` proliferation & `RootSlab` misuse**:
    - Every generated closure inserts/looks up `CallableTable` (`HashMap`);
-     every `Future` inserts into `FutureTable`; every `Result::Err` inserts
-     into `ErrorOrigins`; and **after the very first hot reload (`epoch > 0`),
+     every `Future` inserts into `FutureTable`; before P1, every `Result::Err`
+     also inserted into `ErrorOrigins`. **After the very first hot reload (`epoch > 0`),
      every struct allocation inserts into `StructureOrigins` (`HashMap`)**
      ([`structure_origins.rs`](../crates/kagari-runtime/src/heap/structure_origins.rs#L50-L78)).
    - `RootSlab` ([`roots.rs`](../crates/kagari-runtime/src/heap/roots.rs#L64-L112))
@@ -472,7 +481,7 @@ fall into clear cost tiers:
 | Static typing & monomorphization | **Negative (big win)** | Medium | **Keep**, and actually trust the verifier by removing redundant runtime re-checks. |
 | Checked `i32`/`i64` arithmetic | **Low** (1–2 instrs) | Low | **Keep**; cheap in both interpreter and optimized Cranelift. |
 | Runtime graph-BFS Host isolation (`check_parkable` / `reject_host_storage`) | **Extreme** (`O(N)`–`O(N^2)`) | High | **Redesign:** use a maintained static HostFree proof or explicitly prohibit persistent Host capture/storage. A header bit alone does not replace transitive alias and dynamic borrow checks (§6.2). |
-| Always-boxed `Option`/`Result` + eager 128-frame `Err` trace | **Extreme** (7×–19.5× Lua) | Medium | **Redesign:** make `Err` trace capture opt-in/trap-only; unbox `Option`/`Result` via multi-value/register returns in MIR + calling convention. |
+| Always-boxed `Option`/`Result` + eager 128-frame `Err` trace (pre-P1) | **Extreme** (7×–19.5× Lua) | Medium | P1 removed automatic capture. Remeasure plain enums before evaluating multi-value/register returns in MIR and the calling convention. |
 | 32-transfer hard async slicing + total JIT exclusion of async/scheduled tasks | **High** (6 hot branches in `dispatch.rs`; 31 parks per 1,000-iter loop; 0% JIT on async code) | High | **Decided — Remove VM transfer-slicing `budget`:** delete `budget`, `yield_after_transfer`, `MAX_TRANSFERS_PER_SLICE = 32`, and `drive_bounded` from the core VM. Async tasks yield only at explicit `.await` (including `yield_now().await`); infinite-loop interruption uses `CancellationToken` when enabled (terminating cleanly via `Fault::Cancelled`, not mid-loop stack parking); stack/heap ceilings use `Limits`; sync callees inside async tasks become JIT-eligible. Browser Playground (`kagari-web`) handles interruption in its host adapter (`worker.terminate()` + restart, or `SharedArrayBuffer`-backed `CancellationToken`). *(Compile/verify/decode resource `Budget`s are unrelated and retained.)* |
 | Per-call/loop `poll_pending()` (`CancellationToken` + non-alloc GC check + `Opcode::Poll`) | **High** (3 polls per call: `CallDirect`, entry `Opcode::Poll`, `Return*`, plus every loop back-edge; touches both `Arc<Cancellation>` and `GcHeap`; C-ABI FFI in current JIT) | Moderate | **Decided — Allocation-only GC checks + `#[cfg(feature = "cancellation")]`:** (1) Since each actor heap is single-threaded, remove `heap.collection_due_for(0)` from all non-allocating paths and check GC **only at heap allocation sites**; (2) retire `Opcode::Poll` and `Return*` polling; (3) gate execution-time `CancellationToken` polling behind an opt-in Cargo `#[cfg(feature = "cancellation")]` feature so normal trusted scripts pay **zero** cancellation instructions on loops/calls, while sandbox/timeout hosts and `kagari-web` opt in (checking only loop back-edges and calls via a standalone flag, never mixed with GC checks). |
 | Full cross-generation hot reload (retained old closures/frames, correspondence proofs, `StructureOrigins`) | Low in interp; **High in JIT & post-reload struct alloc** | High; the ~47k mixed contract footprint is not reload-only | [Cumulative concrete coverage](simplified-hot-reload-design.md#concrete-obligations). Preserve allocation generation for bound fields, exact code leases and the actor-retirement and ABI constraints in §6.2. |
@@ -530,8 +539,8 @@ reload. The existing transfer-slicing removal decision remains intact.
    - Expose positive facts to internal consumers; classify §5.3 checks before
      deletion. Dynamic bounds, enum variants, Host state and provider ownership
      do not follow from the same static proof (§6.2).
-   - Add a sub-kind and an inline code pointer to the object header; retire
-     three of the four weak side tables (§5.2 R2).
+   - Evaluate a sub-kind and an inline code pointer against the remaining
+     weak side tables (§5.2 R2); P1 already removed `ErrorOrigins`.
    - Experiment with explicit shift/constant-divisor slot lookup before changing
      the size classes; deleting the 48 B class trades density for unmeasured speed.
    These are not universal prerequisites. Type interning also needs a shared
@@ -549,8 +558,7 @@ reload. The existing transfer-slicing removal decision remains intact.
      a **Tier 1 trusted internal path** (validate owner once per call, inline
      primitive `Hash`/`Eq` for `i32`/`i64`/`u64`/`String`, single-copy
      page-backed small strings, zero-alloc `Ordering`/cached `Option::None`).
-   - Disable eager 128-frame trace capture on `MakeResultErr`; inline closure
-     code pointers into the closure header (removing `CallableTable` `HashMap`
+   - Inline closure code pointers into the closure header (removing `CallableTable` `HashMap`
      and per-call `Vec<Ty>` comparison).
    - Remove VM execution transfer-slicing (`budget`, `yield_after_transfer`,
      `MAX_TRANSFERS_PER_SLICE = 32`, `drive_bounded`) so async tasks suspend
@@ -654,12 +662,12 @@ APIs; internal verified-ID views can be narrower (§6.2).
   `kind` only (`ty.rs:384-392`), so derived orderings on identity types are
   not strict weak orders — harmless while identities are hash-keyed, a trap
   for any future sort/dedup consumer.
-- Object metadata lives in four weak `HashMap<GcSlot, _>` side tables
+- At `68c48f666`, object metadata lived in four weak `HashMap<GcSlot, _>` side tables
   (`callables`, `error_origins`, `futures`, `structure_origins`) instead of
-  the 8-byte header: closure calls pay a hash lookup plus a structural
-  signature compare (`RT/vm/closures.rs:211-290`), `await_value` probes four
-  awaitable kinds sequentially (`RT/vm/futures.rs:174-199`), and every GC pays
-  four `retain` walks whose `is_marked` performs the `slot_bit` division.
+  the 8-byte header: closure calls paid a hash lookup plus a structural
+  signature compare (`RT/vm/closures.rs:211-290`), `await_value` probed four
+  awaitable kinds sequentially (`RT/vm/futures.rs:174-199`), and every GC paid
+  four `retain` walks whose `is_marked` performed the `slot_bit` division.
 - *Mature comparison:* rustc interns all types (equality is pointer identity);
   Lua closures inline their `proto` pointer; V8 `JSFunction` inlines its code
   object; Wasm references types by index into the type section.
@@ -840,7 +848,7 @@ Ordered by removability:
 | Kagari (`68c48f666`) | Consequence | Mature comparison |
 | :--- | :--- | :--- |
 | `Ty(Arc<TyData>)`, un-interned; `T::ty()` rebuilds per call; structural equality | Every identity check degrades to tree compare or hash | rustc `TyCtxt` interning (pointer equality); Wasm type indices; JVM constant pool |
-| 8 B `ObjHeader`; closure/Future/error/origin metadata in four weak `HashMap<GcSlot,_>` side tables | Hash lookup + signature compare per closure call; four `retain` walks per GC, each with the `slot_bit` division | Lua closure inlines `proto`; V8 `JSFunction` inlines code; one header sub-tag byte |
+| 8 B `ObjHeader`; closure/Future/error/origin metadata in four weak `HashMap<GcSlot,_>` side tables (pre-P1) | Hash lookup + signature compare per closure call; four `retain` walks per GC, each with the `slot_bit` division | Lua closure inlines `proto`; V8 `JSFunction` inlines code; one header sub-tag byte |
 | Five `ObjKind` tail layouts; mixed objects pay `TailHeader` + padding | Per-access kind/shape decoding | One `[refs][scalars]` dual tail with two header length fields |
 | `PageHeader::slot_bit` divides by a header-loaded stride | Dynamic division expression; instruction cost not established here | Explicit shift or constant-divisor lookup, evaluated against size-class density |
 | `PreparedInstruction` 12 B per word + 4 B `resolved` | 3–5× memory expansion, cache dilution | Lua 5.4 fixed 4 B instructions; or sparse per-instruction tables |
@@ -955,15 +963,15 @@ retained data/code and pool-copy work after old handles are released.
 [`allocation accounting`](../crates/kagari-runtime/src/heap.rs#L429-L477) and
 [`post-GC accounting`](../crates/kagari-runtime/src/heap.rs#L770-L796) primarily
 cover object slots, individual blocks, registered Native backing and scoped
-scratch. Error traces, weak/root container capacities, static metadata and shared
+scratch. Explicit backtraces, weak/root container capacities, static metadata and shared
 literal/code allocations are not one unified pressure signal.
 
-The existing eager-trace finding understates this interaction:
-[`capture_error_trace` / `capture_source`](../crates/kagari-runtime/src/vm/result.rs#L63-L103)
-allocate frame records and copy URI text. The
-[128-frame / 4096-byte limits](../crates/kagari-runtime/src/vm/result.rs#L15-L16)
-permit roughly **512 KiB of URI bytes for one small Err**, before frame overhead.
-This is an upper-bound calculation, not a measured typical trace size.
+**Historical upper bound at `c22ba3a6a`.** `capture_error_trace` and
+`capture_source` copied up to 4,096 URI bytes per frame across 128 frames:
+roughly **512 KiB of URI bytes for one small Err**, before frame overhead.
+This was not a typical-size measurement and does not apply to P1. Explicit
+snapshots retain versioned symbols and word PCs, resolving frames on demand
+without rooting script values or retaining an execution image.
 
 This does not violate the documented
 [`Limits::max_heap_bytes`](../crates/kagari-runtime/src/vm.rs#L65-L74), which is
@@ -975,12 +983,12 @@ with the Serde adapter while running faster
 
 Track managed occupancy, committed pages, Runtime metadata and shared installation
 resources separately. Charge shared resources at their owner; avoid responding to
-unreclaimable metadata by repeatedly collecting the script heap. If traces remain,
-share source anchors instead of copying each URI per frame.
+unreclaimable metadata by repeatedly collecting the script heap.
 
-**Minimum experiment:** hold the script Err payload constant while varying stack
-depth and URI length; compare managed live bytes, trace allocation and peak
-requested memory before the first collection.
+**Minimum experiment:** compare the same workload without capture, with explicit
+Native capture and with subsequent frame resolution. Vary stack depth and URI
+length; separate managed live bytes, snapshot allocations and peak requested
+memory before the first collection.
 
 #### N3 — Dense MIR facts constrain scale before optimization can remove work
 
@@ -1315,8 +1323,8 @@ in the existing roadmap/active plan, with its actual validation obligations.
    decisions to remove transfer slicing, restrict GC checks to allocation sites,
    retire `Opcode::Poll` / `Return*` polling, and gate execution-time
    `CancellationToken` checks behind `#[cfg(feature = "cancellation")]`; define
-   actual explicit yields and loss of automatic fairness. Decide default Err
-   tracing, persistent Host capture, Cold initializer selection and whether any
+   actual explicit yields and loss of automatic fairness. Decide persistent
+   Host capture, Cold initializer selection and whether any
    source calls are explicitly frozen.
    Keep ordinary-current semantics unless deliberately changed. Minimum evidence:
    old closure/resume results, a Cold static and a Host-retention scenario.
@@ -2116,7 +2124,7 @@ provider decoders. Share the final Option allocation for already protected
 payloads between [closed](../crates/kagari-runtime/src/vm/native.rs)
 and [generic](../crates/kagari-runtime/src/vm/native/generic.rs)
 results. Preserve string rooting, the intermediate tuple root, quota and
-cancellation order, Err trace capture and cursor commit after publication.
+cancellation order, `Err` payload rooting and cursor commit after publication.
 Maps materializes 2,000 successful gets. Sharing code alone saves no boxes.
 
 Script and closure returns already write a parent root. [Callback capture](../crates/kagari-runtime/src/vm/native/generic/callbacks.rs)
@@ -2382,7 +2390,7 @@ children and no active storage loan during recursion. Decode directly into
 the same GC-backed types, retaining Serde's syntax, numeric, duplicate-key
 and formatting rules. Track container identity on the active path so that
 aliases remain valid and cycles fail. Keep [limits and diagnostics](spec/json.md),
-quota accounting, Err origin and partial-root cleanup. Do not hide the
+quota accounting, `Err` payloads and partial-root cleanup. Do not hide the
 callback protocol behind a new script wrapper or copy the entire graph
 into a new DTO just to cross the boundary.
 

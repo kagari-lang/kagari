@@ -53,7 +53,7 @@ impl GcHeap {
         unsafe { writer.writer.finish_page(ptr) };
         reservation.0.reserved_string = None;
         reservation.0.live_bytes = live_bytes;
-        Ok(GcSlot(Some(ptr)))
+        Ok(GcSlot::from_ptr(ptr))
     }
 }
 
@@ -103,7 +103,7 @@ impl Literal {
     /// The slot is valid only while the allocation remains leased by an image
     /// or its installation's literal pool. The slot itself is not an owner.
     pub(crate) fn slot(&self) -> GcSlot {
-        GcSlot(Some(self.0.block.object_ptr()))
+        GcSlot::from_ptr(self.0.block.object_ptr())
     }
 
     fn text(&self) -> &str {

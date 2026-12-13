@@ -72,14 +72,6 @@ impl CoreEnum {
     /// Variant names declare ordered children. The linked verifier independently
     /// authenticates the IDs of materialized payload layouts.
     pub fn shape_valid(self, owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
-        self.declaration_shape_valid(owner, actual)
-            && actual.variants.iter().all(|variant| {
-                variant.reports_failure == (self == Self::Result && variant.name == "Err")
-            })
-    }
-
-    /// Check owner, ordered binders and member payloads without trusting origin metadata.
-    pub fn declaration_shape_valid(self, owner: &DefinitionId, actual: NominalShape<'_>) -> bool {
         let declaration = self.declaration();
         let (arity, variants): (_, &[(&str, Option<usize>)]) = match self {
             Self::Option => (1, &[("Some", Some(0)), ("None", None)]),

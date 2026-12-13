@@ -211,7 +211,6 @@ impl FieldDefRecord {
 /// Codec record for the scoped VariantDef declaration; identity fields are file-local references.
 #[derive(Serialize, Deserialize)]
 struct VariantDefRecord {
-    reports_failure: bool,
     shape: VariantShape,
     name: String,
     #[serde(
@@ -231,7 +230,6 @@ impl VariantDefRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            reports_failure: value.reports_failure,
             shape: value.shape.clone(),
             name: value.name.clone(),
             payload: value
@@ -251,7 +249,6 @@ impl VariantDefRecord {
     ) -> Result<VariantDef, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(VariantDef {
-            reports_failure: self.reports_failure,
             shape: self.shape.clone(),
             name: self.name,
             payload: self

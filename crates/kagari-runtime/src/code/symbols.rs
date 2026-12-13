@@ -1,15 +1,22 @@
 //! Detached method metadata shared by executable bodies and diagnostics.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::{Origin, PcOrigin};
 use kagari_exec::{exec_types::ConcreteFunctionIdentity, source::manifest::SourceDocumentAnchor};
 
 use super::{LinkError, poll};
-use crate::heap::error_origins::ErrorSource;
 
 const MAX_SOURCE_URI_BYTES: usize = 4096;
+
+/// An optional source anchor with a bounded URI and a UTF-8 byte span.
+#[derive(Debug, Clone)]
+pub struct ErrorSource {
+    pub(crate) uri: Arc<str>,
+    pub(crate) fingerprint: u64,
+    pub(crate) span: Range<u32>,
+}
 
 #[derive(Debug)]
 pub(crate) struct Document {

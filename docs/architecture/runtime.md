@@ -34,7 +34,7 @@ from per-call carrier and capability validation.
 | Owner | Responsibility |
 | --- | --- |
 | [`code`](../../crates/kagari-runtime/src/code.rs) | Link verified code, retain exact immutable body leases, select current calls and publish compatible updates. |
-| [`vm`](../../crates/kagari-runtime/src/vm.rs) | Execute Compact words over typed scalar and reference banks, manage frame suffixes and cancellation, and expose debugger and error origins. |
+| [`vm`](../../crates/kagari-runtime/src/vm.rs) | Execute Compact words over typed scalar and reference banks, manage frame suffixes and cancellation, and expose debugger state and execution fault locations. |
 | [`heap`](../../crates/kagari-runtime/src/heap.rs) | Allocate and trace actor-local nonmoving storage, roots, and managed payloads. |
 | [`host`](../../crates/kagari-runtime/src/host.rs) | Seal Rust schema/field bindings and validate capabilities and dynamically scoped loans to external state. |
 | [`native`](../../crates/kagari-runtime/src/native.rs) | Link exact concrete imports and callable witnesses to typed adapters and registered storage. |
@@ -72,20 +72,48 @@ are checked per call. Named receivers always select through active dispatch.
 
 ### Constructor diagnostics
 
-The [method symbols](../../crates/kagari-runtime/src/code/symbols.rs) split
-version identity and PC origins from executable ownership. A version shares
-its document index of bounded URIs and fingerprints. The VM records the
-selected method, PC and tail-elision state of each bounded physical frame at
-[Err construction](../../crates/kagari-runtime/src/vm/result.rs). A trace
-can outlive its code lease, actor and script values.
+[Core `Result`](../../library/core/core/result.kgr) is an ordinary enum.
+Both `Ok` and `Err` use `MakeEnum` with a checked variant and payload. Neither
+construction nor propagation implicitly captures a stack.
 
-The [weak origin table](../../crates/kagari-runtime/src/heap/error_origins.rs)
-attaches an immutable optional trace to a newly allocated reporting object.
-Core propagation constructs the next object from the original failure and
-evaluated payload. The first frame inspection or debug formatting resolves
-source spans and identities once. Further inspections share that array.
-See [error reporting](../spec/error-reporting.md) for the original-stack
-contract and independent handling of conversion faults.
+[Standard Core Option and Result `?`](../spec/builtins.md#propagation-protocols)
+uses ordinary enum tests, projections and returns in the caller. No `branch`
+or `from_residual` call means no corresponding frame, depth use, debugger
+step or cancellation poll, and no intermediate `ControlFlow` or residual
+allocation. An identical failed carrier returns as-is. A changed success type
+requires a new target `None` or `Err` even if the payload is unchanged.
+A changed error type requires the selected `From` once on failure before
+constructing `Err`. That call uses [current code](../spec/module-activation.md#live-installations-and-call-selection);
+a trap belongs to the conversion. Actual calls and constructors retain their
+normal execution checks, rooting and allocation behavior.
+
+Returning `Err` completes execution successfully. After `run_entry`,
+[`Runtime::entry_failure`](../../crates/kagari-runtime/src/api/runtime/entry.rs)
+recognizes only an outer canonical Core `Err`, not `Ok(Err(e))` or a similarly
+named user variant. `EntryFailure::payload` holds the original payload as an `EntryValue`;
+a heap-backed payload has its own root and can outlive the enclosing result.
+Inspection runs no script and does no formatting. The
+[CLI](../../crates/kagari-cli/src/compact/entry.rs) renders `Result::Err: <payload>`
+and exits with status 1, without a constructor stack.
+
+Native code can explicitly call
+[`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`](../../crates/kagari-runtime/src/vm/native.rs).
+The [snapshot](../../crates/kagari-runtime/src/vm/backtrace.rs)
+records up to 128 active physical script frames, innermost first. A direct
+host call without script frames yields an empty trace. Allocation can fail.
+Each frame keeps [versioned symbols](../../crates/kagari-runtime/src/code/symbols.rs),
+its word PC and a tail-elision flag, distinct from the count of omitted outer
+frames. The trace retains neither script roots nor executable images. First
+inspection via `frames()` or debug formatting resolves and caches the frames
+against their captured versions, even after reload.
+
+Std exposes [`std::debug::Backtrace::capture()`](../../library/std/std/debug.kgr)
+to scripts. Its [private Native binding](../../crates/kagari-stdlib/src/debug.rs)
+resolves and renders the snapshot during capture, checking cancellation between
+frames. It returns at most 64 KiB of UTF-8 text including any truncation marker.
+The script object retains only that managed `String`, not the Native trace or
+its symbols. `as_str()`, `Display` and `Debug` reuse the [saved text](../spec/error-reporting.md#explicit-script-backtraces).
+Core propagation needs no Std provider.
 
 ### Owned task driving
 
@@ -165,8 +193,28 @@ Machine scalars and checked reference slots are distinct banks. Each actor grows
 its VM scratch lazily. The heap uses 4 KiB pages and seven fixed size classes for
 small objects, with a separately accounted large-object route. Page reuse is
 bounded. Runtime-owned aggregates and Native managed payloads expose only their
-verified tracing edges. A boxed `Option<T>` uses the ordinary enum layout and
-retains its payload when present.
+verified tracing edges. The reference bank is a bank of managed **slots**, not
+an array of dereferenceable addresses. The [storage owner](../../crates/kagari-runtime/src/heap/storage.rs)
+keeps zero for null, aligned pointers with their original provenance for objects,
+and, on 64-bit targets only, odd words without provenance for inline enums.
+Only object slots can yield a `GcPtr`. Marking skips immediates even in Native
+lanes, object tails and external roots. Root leases still check heap and generation.
+
+[Linking](../../crates/kagari-runtime/src/code/aggregate.rs) considers every
+variant of the verified application. Each must have zero fields or one Unit,
+bool or integer field up to 32 bits. `Some(-1)` and `None` then need no wrapper,
+allocation poll or GC charge. `Option<String>` boxes both variants and traces
+the active edge. Null never means `None`. A presence bit distinguishes no field
+from zero, a 16-bit ordinal selects the variant, and a signed 33-bit field
+preserves both negative i32 and high u32 values. No pointer is integerized for
+transport. Inline values have no object identity, including for Native identity
+queries. Typed field reads still check the active ordinal before projection.
+
+Both forms use the same verified Ref locals, calls, returns and parked slots.
+Cranelift effects use the same Runtime construction and projection as interpreted
+code. Reads accept either form, including a host DTO without executable layout
+evidence (boxed) or a `try_join` forwarding an already encoded Err under a new
+success type. This is not a scalar-bank ABI or a layout guarantee to hosts.
 
 [Outgoing argument windows](../spec/bytecode.md#outgoing-argument-windows)
 hold staged inputs until the receiving operation commits. Constructors publish
@@ -367,7 +415,7 @@ It never supplies script identity or crosses the artifact boundary.
 A type parameter alone gives no structural authority. Opaque managed storage
 still requires its registered data type.
 Runtime validates scope, type, tag and field position on access. Construction
-uses the aggregate allocator shared with DTOs, including failure origins.
+uses the aggregate allocator shared with DTOs, including for `Ok` and `Err`.
 
 Direct and selected invocations share dispatch and result publication.
 The direct path hands back its outgoing banks after protecting aliases.
@@ -428,8 +476,10 @@ performance model for one.
 
 A trap carries the exact verified body and instruction origin when available.
 Source-free executables retain source anchors and can expose locations and named
-frames. A verified source attachment can resolve the corresponding text. Async
-provenance retains the producer failure and bounded await boundaries. A reentrant
+frames. A verified source attachment can resolve the corresponding text.
+[Task dependency failures](../../crates/kagari-runtime/src/vm/async_failure.rs)
+retain the original execution error and bounded spawn/await provenance,
+independently of returned values and explicit backtraces. A reentrant
 failure unwinds its own frame/scratch suffix before control returns to the Host
 callback. Already committed effects remain visible.
 

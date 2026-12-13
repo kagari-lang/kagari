@@ -80,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .find(|b| elements <= b - b / 4)
         .unwrap();
     let rows = buckets - buckets / 4;
-    // LaneKind::Ref uses size_of::<GcSlot>(), a transparent nullable pointer.
+    // LaneKind::Ref uses size_of::<GcSlot>(), one managed word.
     let edge_width = size_of::<usize>() as u64;
     let expected = expected_checksum(elements);
     println!(

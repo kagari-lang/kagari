@@ -319,7 +319,7 @@ or scalar layout model is needed.
   and `drive_ready` lifecycle, cancellation and failure-delivery tests remain green
   under the IP14 await-only contract (no automatic CPU-fairness requirement).
 
-### J04 — Internal Reference Return, Rooted Ref Windows, Literals, `Result` Origins & Heap Helpers
+### J04 — Internal Reference Return, Rooted Ref Windows, Literals & Heap Helpers
 
 - Add an explicit **internal return boundary** in the interpreter
   ([dispatch.rs](../crates/kagari-runtime/src/vm/dispatch.rs)): skip host-exit
@@ -334,20 +334,24 @@ or scalar layout model is needed.
 - Define explicit scalar input marshaling/materialization for helpers such as
   `ArrayRepeat` ([arrays.rs:195-214](../crates/kagari-runtime/src/vm/arrays.rs#L195-L214))
   that currently read from `Scratch.scalars`.
-- Wire allocating, Host-checked, aggregate/array/enum/cell, **and `Result`
-  error-origin (`MakeResultErr`, `MakeErrResidual`, `ForwardErrOrigin`)**
-  operations through existing runtime helpers first (introducing
+- Wire allocating, Host-checked and aggregate/array/enum/cell operations
+  through existing runtime helpers. In P1 both `Ok` and `Err` use ordinary
+  `MakeEnum`; no Result-specific opcode, Native transfer or origin lane is
+  needed. Preserve exact fault PCs independently of enum payloads. Introduce
   `HeapLayoutContract` inline fast paths only if post-`J04` measurements prove
-  the need).
+  the need.
 - Validate forced GC at every helper safepoint, alias mutation, Host-storage
   rejection, and strict-provenance Miri on runtime root/helper boundaries.
 - **Exit:** `struct_field_*`, `array_i32_rw`, `array_ref_rw`,
   `array_ref_rw_host`, `enum_match`, `string_eq_same_ref`,
   `string_eq_different_length`, `string_eq_equal_length`, `option_chain`,
-  `result_chain` (verifying original `Err` `Location` preservation, not just
-  checksum!), `call_multi_arg_ref`, and **scoped Host reference return across
-  `JIT → Interp → JIT`** pass with asserted JIT execution. The unchanged
-  `byte_state` benchmark originally emitted two Native reads in its hot loop.
+  `result_chain`, `call_multi_arg_ref`, and **scoped Host reference return across
+  `JIT → Interp → JIT`** pass with asserted JIT execution. The [P1 propagation
+  witness](../crates/kagari/tests/compact_jit/reference_calls.rs) checks the outer
+  `Err` payload and native entries for `main`, `produce`, `Try::branch` and
+  `FromResidual::from_residual`. The Core `?` intrinsic is planned for P2.
+  The unchanged `byte_state` benchmark originally emitted two Native reads in
+  its hot loop.
   Since [builtin subscript lowering](stdlib-expansion-plan.md#collection-execution-work),
   J05 checks scalar array reads and writes there and retains a separate
   `native_call` check for Native staging.
@@ -577,7 +581,9 @@ git diff --check
       calls. Literals resolve against the executing lease. Tests verify forced
       GC with a nonfirst ref argument, scalar repeat count marshaling, alias
       mutation, leaf trap PCs and reuse, scoped Host returns and storage
-      rejection, and original `Err` constructor location. The Win64 Miri
+      rejection. The historical J04 tests also checked the original `Err`
+      constructor location. P1 removed `MakeResultErr`, `MakeErrResidual` and
+      `ForwardErrOrigin` along with automatic capture. The Win64 Miri
       witness invokes the real Rust helper thunk, not machine code. All
       in-scope micro workloads assert exact results and JIT entries; an
       independent source-free consumer observes a native array-returning call.

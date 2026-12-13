@@ -33,7 +33,7 @@ impl StructureOrigins {
         if let Some(origins) = &mut self.0 {
             // SAFETY: entries were inserted on allocation and every earlier
             // sweep removed its dead keys before recycling their storage.
-            origins.retain(|slot, _| unsafe { slot.0.expect("struct allocation").is_marked() });
+            origins.retain(|slot, _| unsafe { slot.ptr().expect("struct allocation").is_marked() });
             if origins.is_empty() {
                 self.0 = None;
             }
@@ -46,7 +46,7 @@ impl GcHeap {
     /// This uses ordinary struct storage and never initiates collection.
     ///
     /// # Safety
-    /// The supplied edges are live in this heap at the checked allocation site.
+    /// The supplied edges must satisfy `alloc`'s edge contract.
     pub(crate) unsafe fn alloc_struct(
         &mut self,
         epoch: u64,

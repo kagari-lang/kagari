@@ -8,6 +8,7 @@ use kagari_bytecode::{
 use super::FrameEffect;
 use crate::{
     code::{BodyIndex, ClosureTarget, PreparedFunc, aggregate::AggregateSite},
+    heap::GcSlot,
     vm::{
         CallFrame, Execution, Fault, aggregate::TailAllocation, futures::Await,
         interfaces::InterfaceDispatch,
@@ -203,21 +204,29 @@ impl Execution<'_> {
                 )?;
             }
             Opcode::RangeBound => {
-                self.range_bound(
-                    frame,
-                    instruction,
-                    ext.range_kind().expect("linked RangeBound shape"),
-                )?;
+                let AggregateSite::RangeBound { kind, inline } = body.aggregate_site(ext.bits())
+                else {
+                    unreachable!("linked RangeBound shape");
+                };
+                self.range_bound(frame, instruction, kind, inline)?;
             }
-            Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeResultErr | Opcode::MakeTuple => {
-                let AggregateSite::Construct { tag, counts } = body.aggregate_site(ext.bits())
+            Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
+                let AggregateSite::Construct {
+                    tag,
+                    counts,
+                    inline,
+                } = body.aggregate_site(ext.bits())
                 else {
                     unreachable!("linked construction site");
                 };
-                let bases = [instruction.a(), instruction.b()];
-                if op == Opcode::MakeResultErr {
-                    self.make_result_err(frame, instruction.c(), bases, tag, counts)?;
+                if inline {
+                    let payload =
+                        (counts[1] != 0).then(|| self.scratch.scalars[s(instruction.b())]);
+                    let slot =
+                        GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout)?;
+                    self.publish_tail(frame, instruction.c(), slot);
                 } else {
+                    let bases = [instruction.a(), instruction.b()];
                     let allocation = match op {
                         Opcode::MakeStruct => TailAllocation::Struct(epoch),
                         Opcode::MakeTuple => TailAllocation::Tuple,
@@ -225,11 +234,6 @@ impl Execution<'_> {
                     };
                     self.construct_tail(frame, instruction.c(), bases, allocation, counts)?;
                 }
-            }
-            Opcode::MakeErrResidual | Opcode::ForwardErrOrigin => {
-                // The sealed site has already authenticated the reserved
-                // import and exact types. This does not dispatch a native.
-                self.make_propagated_err(frame, instruction)?;
             }
             Opcode::GetStructFieldScalar
             | Opcode::GetStructFieldRef

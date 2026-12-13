@@ -129,8 +129,6 @@ pub struct FieldDef {
 /// An enum variant with payload types in logical declaration order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantDef {
-    /// Portable failure-origin fact, verified against the canonical `Result::Err` schema.
-    pub reports_failure: bool,
     pub shape: VariantShape,
     pub name: String,
     pub payload: Vec<Ty>,

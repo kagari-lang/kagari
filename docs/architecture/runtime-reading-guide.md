@@ -30,7 +30,9 @@ runtime:
 1. **Split register banks per function:** Every function's locals and
    temporaries are already partitioned into two flat arrays:
    - `scalars: [u64]` — integers, booleans, floats (untagged raw bits).
-   - `refs: [GcSlot]` — pointers to heap objects (`Option<NonNull<ObjHeader>>`).
+   - `refs: [GcSlot]` — managed words: null, an object pointer or a reference-free
+     [inline enum](runtime.md#values-and-roots) on 64-bit targets. The collector
+     follows only the object pointers.
 2. **Split object layout:** Every heap struct/enum/tuple stores its reference
    fields first (contiguous `[GcSlot]`) and its scalar fields second
    (contiguous `[u64]`).
@@ -53,7 +55,7 @@ Host FFI, and the entire runtime reduces to **five core pieces**:
   [2. Execution Loop]    Execution::drive_until_boundary()
                          └─ one big `loop { match op { ... } }`
                             ├─ scalar math / jumps / direct calls ──► [3. Scratch]
-                            ├─ structs / arrays / enums / strings ──► [4. GcHeap]
+                            ├─ structs / arrays / boxed enums / strings ──► [4. GcHeap]
                             ├─ Rust stdlib / Host calls           ──► [5a. Native]
                             └─ JIT-compiled scalar bodies         ──► [5b. Cranelift JIT]
 

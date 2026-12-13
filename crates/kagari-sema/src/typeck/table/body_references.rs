@@ -70,11 +70,12 @@ impl BodyCheckResult {
             refs.call(call)?;
         }
         for propagation in self.propagations.values() {
-            refs.call(&propagation.branch)?;
-            refs.call(&propagation.from_residual)?;
+            for call in propagation.calls() {
+                refs.call(call)?;
+            }
             refs.record(&propagation.return_type)?;
-            refs.definition(&propagation.break_variant)?;
-            refs.definition(&propagation.continue_variant)?;
+            refs.definition(&propagation.failure_variant)?;
+            refs.definition(&propagation.success_variant)?;
         }
         for iteration in self.iterations.values() {
             refs.record(&iteration.into_interface)?;

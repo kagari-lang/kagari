@@ -162,8 +162,8 @@ pub enum SlotBank {
 impl SlotBank {
     /// Classifies semantic values for the dual-bank frame ABI. Unit can occupy
     /// a scalar slot even though a Unit return has no destination. Non-builtin
-    /// values (including boxed Option) are references: no unboxed niches are
-    /// realized by this schema. Classification does not establish executability.
+    /// values use the managed bank, including enums the runtime stores inline.
+    /// Classification does not establish executability or object allocation.
     pub fn for_value(ty: &Ty) -> Self {
         match ty.kind() {
             TyKind::Builtin(builtin) if *builtin != BuiltinType::String => Self::Scalar,

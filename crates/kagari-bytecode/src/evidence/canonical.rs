@@ -3,7 +3,7 @@
 use crate::{
     catalog::{
         callee, check, graph::Graph, helper, interfaces, named_application, ordinary_native,
-        range_bound_import, require, result::origin_import, strings::format_member,
+        range_bound_import, require, strings::format_member,
     },
     evidence::update_error,
     program::{CompactFunction, CompactModule, SlotBank, SlotType, TypedConstant},
@@ -590,23 +590,6 @@ impl<'a, 'g> Context<'a, 'g> {
                         Operand::Local(receiver),
                         Operand::Local(value),
                         Operand::Declaration(reference.field().clone()),
-                    ]
-                }
-                Operands::ResultOrigin {
-                    dst,
-                    original,
-                    payload,
-                    import,
-                    ..
-                } => {
-                    let native = origin_import(body.module, opcode, import)?;
-                    record_native(body.module, import, native, edges, budget)?;
-                    vec![
-                        Operand::Local(dst),
-                        Operand::Local(original),
-                        Operand::Local(payload),
-                        Operand::Application(native.instance.clone()),
-                        Operand::Declaration(native.binding.clone()),
                     ]
                 }
                 Operands::StrConcatN {

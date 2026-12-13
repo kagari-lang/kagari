@@ -11,6 +11,11 @@ requested autonomous execution and coherent phase commits. The
 and dependencies. This document owns the finite phase order, decisions, acceptance
 and progress ledger; it does not reopen completed IP01-IP07 work.
 
+The [plain Result work](#plain-result-and-standard-propagation) supersedes
+implicit diagnostic capture in the earlier propagation trials. Direct lowering
+and managed-slot enums pass both pinned comparisons. P1's three historical
+microbenchmark regressions remain unattributed.
+
 On 2026-10-19 the user separated and prioritized the
 [bytecode optimization plan](bytecode-optimization-plan.md). BO01-BO04 may proceed
 before IP12 completes, with their own current-revision baseline, acceptance and
@@ -2209,10 +2214,9 @@ owns any representation migration.
 
 In 50,003 iterations, 25,001 failures produced 75,003 MakeResultErr,
 25,001 MakeErrResidual and 25,001 ForwardErrOrigin.
-[Core](../library/core/core/result.kgr) constructs two replacements whose
-fresh traces are overwritten. [Capture](../crates/kagari-runtime/src/vm/result.rs)
-covered 1,186/3,998 samples, transfer 613 and pruning 252. Explore building
-verified forwarding results with the original trace directly. Preserve
+At this baseline Core constructed two replacements whose fresh traces were
+overwritten. Capture in the former `vm/result.rs` covered 1,186/3,998 samples,
+transfer 613 and pruning 252. The subsequent forwarding trial preserved
 From conversion, independent traps and fresh capture on explicit reconstruction.
 
 [HotSpot 21 GA](https://github.com/openjdk/jdk/blob/jdk-21-ga/src/hotspot/share/classfile/javaClasses.cpp#L1956-L2086)
@@ -2865,11 +2869,11 @@ The same lifecycle protocol found the following medians.
 | origin | 209 | 32.0 | 1.21 | 47.4 |
 | propagate | 798 | 41.7 | 1.31 | 53.3 |
 
-The retained [runtime design](architecture/runtime.md#constructor-diagnostics)
-moves source resolution to the first inspection. After inspection both the
-bounded raw records and the public array live with the trace. This preserves
-the same original stack even for unobserved or long-stored failures, with
-the existing tail-elision and omission rules. The lifetime of method maps
+At `2c9c24583`, source resolution moved to the first inspection. After
+inspection both the bounded raw records and the public array live with the
+trace. [P1](architecture/runtime.md#constructor-diagnostics) retains this
+mechanism for explicit captures only, with the same tail-elision and omission
+rules. The lifetime of method maps
 and the image's bounded document labels can exceed that of the executable.
 No Rust or script objects from an activation are retained by diagnostics.
 
@@ -2948,6 +2952,215 @@ The four local implementation checks passed on the retained image.
 Full workspace tests and exhaustive backend and platform matrices
 remain CI-only. This closes the bounded P0–P5 trials, with the remaining
 costs above, independently of the larger interpreter plan.
+
+### Plain Result and standard propagation
+
+**2026-12-13, P0–P5 implemented within the small-enum scope; performance gate open.**
+For `read()?` returning `Err(e)`, the old runtime captured at construction
+and transferred that trace through two replacement objects even if the caller
+immediately handled the error. [Core](../library/core/core/result.kgr) now
+constructs ordinary variants. The selected `From` still runs once on failure;
+a trap there points at the conversion. Neither a wrapper type nor a global
+trace mode is required. A host that wants the current stack must ask for it
+while the frames exist. This is an intentional contract change, not a claim
+that every application can dispense with diagnostics.
+
+- **P0 — Contract.** [Returned errors](spec/error-reporting.md) have no
+  hidden state. An outer Core Err remains a successful VM return. The host
+  receives the typed payload with an independent lease for references; the
+  CLI prints it and exits 1. Execution faults and task provenance are separate.
+- **P1 — Remove implicit capture.** Delete the reporting bit, both private
+  Core helpers, three opcodes, dispatch, weak table and GC maintenance.
+  `MakeEnum` covers both variants; ordinary verification, dynamic ordinal
+  checks, GC polling and roots still apply. Regenerate Core and Std images;
+  discard stale products without an ABI bump or compatibility reader.
+  [Native capture](../crates/kagari-runtime/src/vm/native.rs) reuses detached
+  versioned symbols and lazy resolution independently of the heap. No change
+  to [propagation lowering](../crates/kagari-compiler/src/source/lower/expr/propagation.rs)
+  or register transport in this measurement.
+- **P2 — Direct standard `?`.** [Sema](../crates/kagari-sema/src/typeck/body/standard.rs)
+  checks protocol obligations and records the actual control flow, member IDs
+  and remaining calls. [Lowering](../crates/kagari-compiler/src/source/lower/expr/propagation.rs)
+  evaluates once and tests the variant. An identical failed carrier returns as
+  is; a changed success type rebuilds the target failure. A non-identity `From`
+  runs once on failure, retaining normal selection and trap location. The
+  [contract](spec/builtins.md#propagation-protocols) removes protocol frames,
+  steps, polls and allocation sites, not custom Try or explicit calls.
+- **P3 — Explicit script backtrace.** [Std](../library/std/std/debug.kgr) saves
+  text only on request. [Rendering](../crates/kagari-stdlib/src/debug.rs) is
+  bounded to 128 physical frames and 64 KiB with UTF-8-safe truncation. There
+  is no new GC kind, Result state, dependency on a trace provider for ordinary
+  errors, or lifetime link from the saved text to an old executable.
+- **P4 — One managed word.** [Storage](../crates/kagari-runtime/src/heap/storage.rs)
+  distinguishes aligned pointers, null and reference-free enum immediates.
+  Use the existing Ref bank rather than rewriting 42 bank decisions from `Ty`
+  without complete layouts, duplicating reload-sensitive callees or adding a
+  caller/producer fusion proof. `Some(-1)` and `Some(u32::MAX)` need distinct
+  raw scalar projections: one additional sign bit avoids a type lookup. A
+  16-bit ordinal and separate presence bit leave null reserved. The layout is
+  [chosen per verified application](../crates/kagari-runtime/src/code/aggregate.rs)
+  at link, never by inspecting the active payload. All variants must be empty
+  or contain one Unit, bool or integer through 32 bits. A wide, nested or
+  reference field anywhere keeps the application boxed, as do 32-bit targets.
+  The [managed bank](architecture/runtime.md#values-and-roots) stays one pointer
+  wide. No wire, host ABI, scalar return convention or EL niche change.
+- **P5 — Native and collections.** Typed and generic Option publication,
+  prepared nominal access, DTOs with evidence and Core range bounds use this
+  layout. `HashMap.get` and cursor pulls need no collection-specific codec.
+  A boxed Result with a fieldless enum error can hold that error inline, but
+  the outer Result remains boxed. A DTO missing executable layout evidence
+  also boxes. Rooted host values retain their leases, not bare tagged words.
+  The active variant is read independently of the allocation decision: e.g.
+  `try_join` can forward an existing Err under a tuple success type.
+
+**Reference mechanisms.** Go 1.25.5 [`errors.New`](https://github.com/golang/go/blob/go1.25.5/src/errors/errors.go#L64-L71)
+stores text; [`runtime.Callers`](https://github.com/golang/go/blob/go1.25.5/src/runtime/extern.go#L325-L343)
+explicitly captures PCs for later frame resolution. Rust 1.100.0
+[`Result`](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/result.rs#L558-L568)
+contains the variant payload and [converts the residual](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/result.rs#L2188-L2193)
+without a hidden trace. Adopt the separation, not Go interfaces or Rust's
+value ABI. As in the OpenJDK 21 comparison above, capture and resolution are
+separate. Kagari needs selected image/epoch, word PC and immutable metadata
+across reload, not machine PCs, executable leases or roots for script values.
+
+**Independent P1 measurement.** Frozen `3aeabfefb` vs this change (SHA-256
+prefixes `3fb54770b73c` / `c6488f22dbd8`). Windows 11 build 26300, i9-12900K,
+Rust/Cargo 1.100.0, cached dependencies, workspace Release, default features
+and Cargo parallelism, interpreter only, vendored PUC Lua 5.4.9. Use the
+preceding `--micro-ops --interpreter-only` freeze/compare procedure: prebuilt
+images in one directory with equal-length paths, logical CPU 2 for execution
+only, seven alternating pairs, three warmups and eleven samples per process.
+Builds 21.67 / 31.91 s excluded. For Result, source-to-artifact 289.42 / 281.85,
+prepare 48.57 / 50.16 and link 8.07 / 8.07 ms are separate from execution.
+All checksums passed. Predeclared Result target: paired median <=0.95 and at
+least five wins; other 28 rows <=1.05. Medians below are independent; ratios
+are medians of the paired VM times, not quotients of the columns.
+
+| 50,003 iterations | Before → after (ms) | Paired ratio [range] | Faster |
+| --- | ---: | ---: | ---: |
+| `result_chain` | 19.3338 → 11.9545 | 0.6194 [0.604, 0.738] | 7/7 |
+| `option_chain` | 10.5876 → 10.8268 | 1.0265 [0.997, 1.101] | 1/7 |
+| `array_ref_rw` | 1.1312 → 1.2372 | **1.0834** [0.774, 1.118] | 1/7 |
+| `struct_field_flat_rw` | 1.2040 → 1.2825 | **1.0596** [1.010, 1.077] | 0/7 |
+| `struct_field_rw` | 1.4591 → 1.5368 | **1.0510** [1.042, 1.063] | 0/7 |
+| `array_ref_rw_host` | 1.2774 → 1.3456 | 1.0498 [1.042, 1.068] | 0/7 |
+
+Result fell 38.06% despite 2,425,147 → 2,450,148 Compact events. It still
+executes 175,011 direct calls and 175,010 enum constructions. Option stayed
+at 2,125,135 events with the same call/construction counts. VM/Lua changed
+from 8.70 to 4.84 for Result and 4.84 to 4.49 for Option. Lua itself slowed
+(e.g. paired 1.110 on Result and 1.238 on `array_ref_rw`); these ratios do
+not establish an Option speedup or explain the VM regressions.
+
+**Three failed guards, cause unresolved.** Outside timing, `--micro-counts=DIR`
+showed identical opcode counts on all 28 controls, including 350,058 events
+for reference arrays, 450,043 for flat fields and 500,049 for nested fields.
+For the frozen Win64 binaries, locate candidate `drive_from` via matching
+CodeView/PDB GUID and `llvm-pdbutil dump -publics`, match its unique 64-byte
+prefix at a baseline `.pdata` function start, then follow its first call.
+`llvm-objdump -d` over the unwind ranges gave matching instruction sequences
+(disregarding external targets and RIP-relative addresses, comparing local
+branch offsets) for `drive_until_boundary` (17,837 bytes), `try_struct_field`
+(290), `try_array_access` (197) and their shared `try_transfer` (545).
+The latter three are identified by call sites, operands and opcode tests,
+not private PDB names. Their addresses changed. This is not evidence of new
+spills or bank checks, nor proof of identical cache or branch behavior.
+
+`ArraySetRef` takes [effect dispatch](../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+50,003 times, not the read/scalar-write helper. That function changed
+(1,915 → 1,763 disassembled instructions; stack subtraction 440 → 424 bytes).
+Following its two jump tables for opcode `0x4a` still shows the checked
+reference store; total function size is not dynamic work. It cannot by itself
+explain both field controls.
+
+**Identical-image control.** Repeat the same 29-row procedure with two
+byte-identical copies of the frozen baseline at equal-length paths, no build.
+Across seven pairs the median ratios were 1.0066 for `array_ref_rw`, 1.0057
+for flat fields, 1.0089 for nested fields, 1.0026 for Result and 1.0080 for
+Option. All 29 medians were between 0.9896 and 1.0174. Run order and path
+variation did not reproduce the three failures in this control; this is not
+a confidence bound or evidence that layout alone explains them. Before
+accepting P1, compare matched builds under a second link layout and sample
+the store and field paths separately. Do not tune padding or remove dynamic
+edge checks.
+
+**Local coverage.** Selected type, Sema, Exec, MIR, bytecode and compiler
+checks cover declaration shapes, Never and ordinary construction. Runtime
+checks include conversion and trap location, wrong-variant projection,
+GC/lease lifetime, Native capture across reload, DTO/Serde and async sibling
+cleanup. Source-free composition, actual required JIT and CLI payload/trap
+cases passed. Both generated image pairs were refreshed and checked. Fixture
+formatting, structure, Rust formatting, workspace all-target Clippy and diff
+checks passed. No AOT timing or full workspace/backend matrix; exhaustive
+acceptance belongs to CI. P1 remains open independently of those checks.
+
+**P2–P5 measurements (2026-12-13).** Same Windows machine, toolchain,
+workspace Release, default features and parallelism as above, warm dependency
+cache. Executable SHA-256 prefixes P1 `2af8cb7e9bb6`, P2 including P3
+`347727de8af8`, P4/P5 `4065963ec9a5`. Use the micro procedure below with
+`--micro-ops --kagari-only --precompile`, freezing each baseline and comparing
+with `--baseline-executable`. Seven alternating pairs, three warmups and eleven
+samples per process; 50,003 iterations per chain, alternating success/failure.
+No Lua timing. Each paired ratio is the median of within-pair ratios; time
+columns are separate medians. All measured checksums passed.
+
+| Comparison | Workload | VM ms before → after | Paired ratio [min, max] |
+| --- | --- | ---: | ---: |
+| P1 → P2/P3, unpinned | Option | 10.8605 → 5.3883 | 0.4996 [0.4855, 0.5019] |
+| P1 → P2/P3, unpinned | Result | 12.1326 → 5.8026 | 0.4783 [0.4692, 0.5152] |
+| P2/P3 → P4/P5, CPU 2 | Option | 5.4237 → 4.4125 | 0.8187 [0.8095, 0.8246] |
+| P2/P3 → P4/P5, CPU 2 | Result | 5.8802 → 4.8048 | 0.8267 [0.6969, 0.8507] |
+| P2/P3 → P4/P5, CPU 2 | short-lived user enum | 3.4975 → 2.8475 | 0.8056 [0.7952, 0.8444] |
+| P1 → P4/P5, CPU 2 | Option | 10.7065 → 4.4094 | 0.4106 [0.4028, 0.4220] |
+| P1 → P4/P5, CPU 2 | Result | 11.9422 → 4.7581 | 0.3984 [0.3861, 0.4774] |
+
+The first five-row run included reference array and both field controls
+(0.9999, 1.0305, 1.0589); build 21.59 s, precompile 3.79 s. The first
+unpinned P2 → P4/P5 full run (build 15.37 s, precompile 11.14 s) gave chain
+ratios 0.8353 and 0.8741 but `string_concat` 1.0569 and some control pairs
+outside 0.5–1.9. Repeat both full comparisons with Windows process affinity
+mask 4 on the Python launcher, inherited by children. The final Release rebuild
+took 21.20 s. Against P2, cached build 0.59 s, precompile 8.96 s, cumulative
+prepare/link/VM 20.74/3.39/9.95 s; against P1, 0.62 s, 8.77 s and
+20.24/3.31/10.62 s. Setup is not execution.
+Pinning reduces but does not eliminate outliers. Do not multiply ratios across
+runs. Both chain rows won 7/7 in each pinned comparison.
+
+`check_benchmark.py` with `--target result_chain=0.95 --target option_chain=0.95`
+passed **29/29 against both baselines** on the final binary. The earlier
+`301fa858b31a` (before correcting DTO reads) passed vs P2 but missed
+`tail_recursion` vs P1, 14.4 → 15.4 µs (1.0625). The final run was 14.4 →
+15.1 µs (1.0486 [1.0345, 1.0764]) vs P1 and 0.9742 vs P2. This control has
+no enum and is close to the limit; do not attribute the change to DTOs. The
+P1 → current reference array/flat/nested field ratios were
+0.9850/0.9616/0.9790; these do **not** establish recovery
+against pre-P1. Neither chain timing proves a particular allocation count.
+
+**Native probe, not a suite row.** Same pinned P2 and P4/P5 executables,
+alternation, warmups and samples. Build each input once with `kg build`; load
+the identical KBC on both sides using the micro timing loop and its 75,006
+checksum. Each entry creates a `HashMap<i32,i32>`, inserts `(1, 3)` and sums
+25,002 matches. Hit: get 1, Some(v) → v, None → 0. Miss: get 2, Some(v) →
+v + 1, None → 3. Hit 5.7669 → 4.1822 ms (0.8553 [0.5473, 1.2942], 6/7);
+miss 3.6538 → 3.3036 ms (0.9164 [0.5155, 1.2142], 5/7). The prior binary
+also improved both medians (0.8315 and 0.9515). These noisy probes include
+map setup, lookup and script loop; not isolated Native costs or suite gates.
+
+**Local integration.** Verified emitted control flow, converted failure and
+trap site, custom protocols, reload, async joins, GC roots, finite quotas,
+Native hit/miss, cursor commit with cancellation, stripped artifacts and DTOs.
+`cargo test --locked -p kagari-stdlib --lib -- hash_nc03_failed_probes hash_nc03_reload_selects`
+initially failed with `Heap(InvalidSlot)`: DTO snapshot checked logical length
+but read a physical tail. Moving scalar projection to the shared logical element
+reader fixed both existing witnesses; DTO, stripped and JIT checks passed again.
+A wide inactive success field keeps the Err allocation-failure witness boxed.
+Three slot/edge tests passed under nightly Miri with strict provenance on
+`x86_64-unknown-linux-gnu`. Required JIT checks exercise both standard and
+explicit propagation; an x64 Windows `kg build --aot`/`kg run --aot` probe
+propagated an i32 Err(-37) and exited 1. The standalone Native enum provider
+check, Std Backtrace checks, Core/Std image regeneration and `--check` passed.
+No exhaustive platform/backend matrix or full workspace tests locally; CI owns
+those, including 32-bit fallback. Timing acceptance remains open as above.
 
 ### Micro benchmark turnaround (2026-12-13)
 

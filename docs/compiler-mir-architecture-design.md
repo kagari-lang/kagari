@@ -6,6 +6,20 @@
 > and [Parallel Compilation Design](parallel-compilation-design.md). No code
 > changes are authorized until phases are explicitly activated.
 
+**Current Result lowering (P1).** [Core `Result`](../library/core/core/result.kgr)
+implements `?` through ordinary Script calls. `Try::branch` returns
+`Continue(value)` or `Break(Err(error))` with residual type `Result<!, E>`.
+On the break path, `FromResidual::from_residual` calls
+`<F as From<E>>::from(error)` once and constructs `Err` with the converted
+payload. The proposed P2 Core intrinsic is not part of P1.
+
+[Compact emission](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
+uses `MakeEnum` for both variants, including the residual. There is no reporting
+bit, special opcode or Native origin transfer. The
+[verifier](../crates/kagari-bytecode/src/verify/structure/aggregates.rs) still
+checks the selected variant and typed payload window. Instruction origins locate
+faults, including traps in `From`; they are not metadata on the returned value.
+
 ## 1. Current-State Diagnosis: Why the Middle/Backend Costs ~126k Lines
 
 Measured raw line counts across the middle-end and backend crates (including
@@ -449,9 +463,10 @@ identities, no new targets/layouts outside the frozen candidate).
      `Option` values still use the boxed ABI. No proof crosses a call or
      substitutes a call, including `Option::unwrap_or`. The initial proof can
      follow single-incoming variant edges, but stops at joins and memory
-     barriers. It declines failure-origin constructors and payload checks it
-     cannot discharge. Direct `Some`, `Ok`, and struct field witnesses each
-     eliminate one managed allocation.
+     barriers. In P1 the [constructor proof](../crates/kagari-mir/src/passes/memory/constructors.rs)
+     treats `Err` like `Ok` and declines either when it cannot discharge a
+     payload check. The original `Some`, `Ok`, and struct field witnesses each
+     eliminated one managed allocation.
 5. **Loop Rotation & Pure Non-Trapping LICM (First Batch):**
    - Rotate natural loops so the loop test sits at the back-edge.
    - The first batch hoists nonallocating scalar literals from synthetic
@@ -618,7 +633,7 @@ fixed line count):
 
 | Check | How It Verifies Safely |
 | --- | --- |
-| **Complete product tables, `UpdateEvidence` & mandatory origins (`O(N)`)** | Validates `ISA_VERSION`, bounded wire limits, module declarations/exports/entrypoint, closed layouts (+ cold Host/Native enum schemas), vtables, statics, constants, concrete `NativeImport`/`NativeCallableApplication` callbacks, single-level Host field descriptors, verified **`UpdateEvidence`** (stable body identities, closure/Future capture evidence, and static initializer evidence), and **mandatory `FileId`-indexed `FuncDebugInfo` origins** covering every execution site with a required origin contract (traps, calls, polls/`Await`, error construction). |
+| **Complete product tables, `UpdateEvidence` & mandatory origins (`O(N)`)** | Validates `ISA_VERSION`, bounded wire limits, module declarations/exports/entrypoint, closed layouts (+ cold Host/Native enum schemas), vtables, statics, constants, concrete `NativeImport`/`NativeCallableApplication` callbacks, single-level Host field descriptors, verified **`UpdateEvidence`** (stable body identities, closure/Future capture evidence, and static initializer evidence), and **mandatory `FileId`-indexed `FuncDebugInfo` origins** covering every execution site with a required origin contract (e.g. traps, calls and polls/`Await`). |
 | **Linear structural & boundary scan (`O(N)`)** | Validates Dual-Bank register bounds (`0 .. total_refs + max_out_refs`, `0 .. total_scalars + max_out_scalars`), canonical `Op::Wide` & 2-word boundaries (no chained/trailing/dirty `Op::Wide`, no jumps into primary word after `Op::Wide` or Word 1 of 2-word ops), `valid_pc` jump/`Switch` targets, static table indices/arities, and valid terminators. |
 | **Exact local & outgoing-window verification** | Compact per-slot concrete type headers `[MirTy; total_refs]` and `[MirTy; total_scalars]` (**retained on `VerifiedCompactProgram` for Cranelift lifting; discardable only in pure-interpreter `PreparedFunc`**) validate every local operand/result type. Outgoing window slots may ONLY be written by designated move ops, NEVER read by ordinary ops, MUST be definitely written on all CFG paths reaching `Call*` with exact callee signature types and zero intervening `Await`/nested `Call*`, and reset to uninitialized after `Call*`. Slice 1 scopes window verification to `CallDirect` (target-table signature); receiver and signature-evidence encoding for `CallClosure` / `CallInterface` is finalized before freezing their layouts. |
 | **Budgeted initialization & access analysis** | Entry zeroing of `refs` guarantees GC safety, **not** definite assignment: a budgeted forward bitset definite-assignment check proves every read of a local slot (especially non-null `Ref` slots across CFG joins) is definitely initialized on all incoming paths, alongside exact single-level Host-field mutability/access validation. |
@@ -657,12 +672,12 @@ source-backed sessions and AOT without routing through `.kbc`:
      fragility), while leaving `addrspace(1)` + `gc.statepoint` stackmaps as a
      pure backend-internal upgrade later because `MirTy::uses_ref_bank()` and
      safepoints are already explicit in MIR.
-  2. **Trap & error-trace ABI (no C++ exceptions):** Pass `*mut Runtime` as
+  2. **Trap ABI and fault locations (no C++ exceptions):** Pass `*mut Runtime` as
      implicit arg 0 and propagate traps (`Overflow`, `DivByZero`, OOB,
      `INTERRUPTED`) via return-status / cold `rt.trap_pending` check + cold
      `SiteId -> (func, span)` table, preserving identical `HandleScope` cleanup
-     and `ErrorOriginTable` traces across AOT and interpreter frames without
-     DWARF/SEH unwinding.
+     and fault attribution across AOT and interpreter frames without DWARF/SEH
+     unwinding. Returning `Err` uses the normal enum return path.
   3. **`async fn` suspension via MIR stackless state machines:** Native AOT
      frames cannot freeze CPU registers directly. A future `kagari-mir`
      stackless coroutine lowering pass transforms `async fn` into
@@ -720,7 +735,7 @@ for ownership and acceptance.
 All optimizations MUST preserve Kagari's observable semantics:
 - **Left-to-right once-only evaluation** and exact mutation commit order.
 - **Exact checked-arithmetic trap order** (`Overflow`, `DivByZero`, bounds
-  traps) and exact `ErrorOriginTable` / `FuncDebugInfo` source attribution.
+  traps) and exact source attribution for the faulting instruction.
 - **Hot-reload call selection**
   ([module-activation.md](spec/module-activation.md#live-installations-and-call-selection)):
   ordinary reloadable user calls (including same-module `private` helpers that

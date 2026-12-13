@@ -1,4 +1,4 @@
-use std::{slice, sync::Arc};
+use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -17,7 +17,7 @@ use crate::{
         aggregate::{AggregateSite, FieldTag},
         reflection::{FieldSelection, ReflectedStruct},
     },
-    heap::{GcError, GcHeap, GcSlot, error_origins::ErrorTrace},
+    heap::{GcError, GcHeap, GcSlot},
 };
 
 use super::{
@@ -240,10 +240,22 @@ pub(super) enum TailAllocation {
     Ordinary(u16),
     Struct(u64),
     Tuple,
-    Reporting(u16, Arc<ErrorTrace>),
 }
 
 impl Execution<'_> {
+    pub(super) fn enum_leaf(
+        &mut self,
+        tag: u16,
+        payload: Option<u64>,
+        inline: bool,
+    ) -> Result<GcSlot, Fault> {
+        if inline {
+            return GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout);
+        }
+        self.poll_tail([0, payload.as_slice().len()])?;
+        Ok(self.heap.alloc_leaf(tag, payload.as_slice())?)
+    }
+
     pub(super) fn construct_tail(
         &mut self,
         frame: CallFrame,
@@ -264,7 +276,7 @@ impl Execution<'_> {
         unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }
     }
 
-    pub(super) fn allocate_tail(
+    fn allocate_tail(
         &mut self,
         frame: CallFrame,
         bases: [u32; 2],
@@ -278,17 +290,13 @@ impl Execution<'_> {
         if !matches!(allocation, TailAllocation::Tuple) {
             self.reject_host_storage(refs)?;
         }
-        // SAFETY: staging holds verified live edges, and the verified Result
-        // constructor is the only path supplying a trace. These allocations
-        // do not collect. The caller publishes success before another safepoint.
+        // SAFETY: staging holds verified live edges. No collection intervenes
+        // between allocation and publication in the caller's root window.
         Ok(unsafe {
             match allocation {
                 TailAllocation::Ordinary(tag) => self.heap.alloc(tag, refs, scalars),
                 TailAllocation::Struct(epoch) => self.heap.alloc_struct(epoch, refs, scalars),
                 TailAllocation::Tuple => self.heap.alloc_tuple(refs, scalars),
-                TailAllocation::Reporting(tag, trace) => {
-                    self.heap.alloc_with_error_trace(tag, refs, scalars, trace)
-                }
             }
         }?)
     }
@@ -416,7 +424,9 @@ impl Execution<'_> {
                 self.scratch.scalars[scalar_dst] =
                     unsafe { enum_tag_bits(self.heap, receiver, site) }?;
             }
-            AggregateSite::Construct { .. } => unreachable!("linked aggregate read site"),
+            AggregateSite::Construct { .. } | AggregateSite::RangeBound { .. } => {
+                unreachable!("linked aggregate read site")
+            }
         }
         Ok(())
     }
@@ -516,6 +526,7 @@ pub(super) unsafe fn read_field(
     offset: usize,
 ) -> Result<Returned, Fault> {
     unsafe { check_field_tag(heap, receiver, tag) }?;
+
     unsafe { read_tail_element(heap, receiver, bank, offset) }?.ok_or(Fault::InvalidAggregateLayout)
 }
 
@@ -528,7 +539,13 @@ pub(super) unsafe fn read_tail_element(
 ) -> Result<Option<Returned>, GcError> {
     Ok(match bank {
         SlotBank::Ref => unsafe { ref_at(heap, receiver, offset) }?.map(Returned::Ref),
-        SlotBank::Scalar => unsafe { scalar_at(heap, receiver, offset) }?.map(Returned::Scalar),
+        SlotBank::Scalar => {
+            let mut inline = 0;
+            unsafe { heap.value_scalars(receiver, &mut inline) }?
+                .get(offset)
+                .copied()
+                .map(Returned::Scalar)
+        }
     })
 }
 

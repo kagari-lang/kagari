@@ -1,4 +1,4 @@
-//! Checked protocol calls and ordinary variant identities selected for one `?`.
+//! Checked control flow and any remaining selected calls for one postfix `?`.
 use crate::{
     semantic::body_slots::BodyNode,
     typeck::table::{ResolvedCall, TypeTable},
@@ -6,30 +6,57 @@ use crate::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_hir::hir::ids::ExprId;
 use kagari_types::ty::Ty;
+use std::slice;
 
-/// Checked branch/residual calls and ordinary enum variants selected for one postfix `?`.
+/// A Core carrier branches on its own variants. Custom protocols branch on
+/// `ControlFlow` returned by the first call and convert `Break` with the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Propagation<C = ResolvedCall> {
+    ReturnInput,
+    MakeNone,
+    MakeErr { conversion: Option<Box<C>> },
+    Protocol(Box<[C; 2]>),
+}
+
+/// `read()?` selects the tested enum's success and failure members, the
+/// enclosing return type and the calls that actually execute at this site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPropagation<C = ResolvedCall> {
-    /// Selected Try branch operation on the operand.
-    pub branch: C,
-    /// Selected conversion used on the early-return residual path.
-    pub from_residual: C,
-    /// Enclosing return type expected by residual conversion.
+    pub route: Propagation<C>,
     pub return_type: Ty,
-    /// Canonical variant selecting the residual/early-return branch.
-    pub break_variant: DefinitionId,
-    /// Canonical variant carrying the successful output.
-    pub continue_variant: DefinitionId,
+    pub success_variant: DefinitionId,
+    pub failure_variant: DefinitionId,
+}
+
+impl<C> ResolvedPropagation<C> {
+    /// Selected calls in evaluation order; conversion runs only on failure.
+    pub fn calls(&self) -> &[C] {
+        match &self.route {
+            Propagation::Protocol(calls) => calls.as_slice(),
+            Propagation::MakeErr {
+                conversion: Some(call),
+            } => slice::from_ref(call),
+            _ => &[],
+        }
+    }
 }
 
 impl TypeTable {
     pub(crate) fn insert_propagation(&mut self, id: ExprId, fact: ResolvedPropagation) {
+        let store = |call| self.store_call(id, call);
+        let route = match fact.route {
+            Propagation::Protocol(calls) => Propagation::Protocol(Box::new(calls.map(store))),
+            Propagation::MakeErr { conversion } => Propagation::MakeErr {
+                conversion: conversion.map(|call| Box::new(store(*call))),
+            },
+            Propagation::ReturnInput => Propagation::ReturnInput,
+            Propagation::MakeNone => Propagation::MakeNone,
+        };
         let fact = ResolvedPropagation {
-            branch: self.store_call(id, fact.branch),
-            from_residual: self.store_call(id, fact.from_residual),
+            route,
             return_type: fact.return_type,
-            break_variant: fact.break_variant,
-            continue_variant: fact.continue_variant,
+            success_variant: fact.success_variant,
+            failure_variant: fact.failure_variant,
         };
         self.bodies
             .get_mut(id)
@@ -40,12 +67,23 @@ impl TypeTable {
     /// Projects the recorded propagation contract into the active lowering.
     pub fn propagation(&self, id: ExprId) -> Option<ResolvedPropagation> {
         let fact = self.bodies.get(id)?.propagations.get(&id.relative())?;
+        let route = match &fact.route {
+            Propagation::Protocol(calls) => Propagation::Protocol(Box::new(
+                calls.each_ref().map(|call| self.project_call(id, call)),
+            )),
+            Propagation::MakeErr { conversion } => Propagation::MakeErr {
+                conversion: conversion
+                    .as_ref()
+                    .map(|call| Box::new(self.project_call(id, call))),
+            },
+            Propagation::ReturnInput => Propagation::ReturnInput,
+            Propagation::MakeNone => Propagation::MakeNone,
+        };
         Some(ResolvedPropagation {
-            branch: self.project_call(id, &fact.branch),
-            from_residual: self.project_call(id, &fact.from_residual),
+            route,
             return_type: fact.return_type.clone(),
-            break_variant: fact.break_variant.clone(),
-            continue_variant: fact.continue_variant.clone(),
+            success_variant: fact.success_variant.clone(),
+            failure_variant: fact.failure_variant.clone(),
         })
     }
 }

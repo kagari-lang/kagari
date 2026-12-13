@@ -124,7 +124,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         ty: Ty,
         fields: impl ExactSizeIterator<Item = Ty>,
     ) -> Result<DtoLayout, Fault> {
-        DtoLayout::new(ty, FieldTag::Tuple, fields, false, self.execution.cancel)
+        DtoLayout::new(ty, FieldTag::Tuple, fields, self.execution.cancel)
     }
 
     fn enum_layout(&self, ty: Ty, ordinal: u16) -> Result<DtoLayout, Fault> {
@@ -140,7 +140,6 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
-            variant.reports_failure,
             self.execution.cancel,
         )
     }
@@ -575,11 +574,9 @@ fn result_layout<T: Codec, E: Codec>(
     };
     if ok.declaration.name() != Some("Ok")
         || ok.payload.as_slice() != slice::from_ref(&T::ty())
-        || ok.reports_failure
         || ok.shape.labels().is_some()
         || err.declaration.name() != Some("Err")
         || err.payload.as_slice() != slice::from_ref(&E::ty())
-        || !err.reports_failure
         || err.shape.labels().is_some()
     {
         return Err(Fault::InvalidAggregateLayout);

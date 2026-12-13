@@ -284,7 +284,7 @@ fn interface_boxes_trace_only_reference_receivers() {
 }
 
 fn address(slot: GcSlot) -> usize {
-    slot.0.unwrap().addr()
+    slot.ptr().unwrap().addr()
 }
 
 fn page_of(address: usize) -> usize {
@@ -647,8 +647,11 @@ fn leased_literals_are_marked_without_joining_the_heap() {
 #[test]
 fn nullable_slots_and_cross_heap_page_pool_reuse() {
     assert_eq!(size_of::<GcSlot>(), size_of::<usize>());
-    // SAFETY: transparent wrapper over Option<NonNull<_>> has a zeroed None.
+    // SAFETY: the transparent slot word represents null with a zero raw pointer.
     assert_eq!(unsafe { std::mem::zeroed::<GcSlot>() }, GcSlot::NULL);
+    assert!(GcSlot::NULL.is_null());
+    assert!(!GcSlot::NULL.is_inline());
+    assert!(GcSlot::NULL.ptr().is_none());
     let pool = PagePool::default();
     let mut heap = GcHeap::with_page_pool(pool.clone());
     let mut other = GcHeap::with_page_pool(pool);
@@ -657,6 +660,10 @@ fn nullable_slots_and_cross_heap_page_pool_reuse() {
     // SAFETY: NULL is valid as a root-bank entry and does not dereference anything.
     unsafe {
         assert_eq!(heap.layout_tag(GcSlot::NULL), Err(GcError::InvalidSlot));
+        assert_eq!(
+            heap.value_scalars(GcSlot::NULL, &mut 0),
+            Err(GcError::InvalidSlot)
+        );
         heap.collect(&[GcSlot::NULL]).unwrap();
     }
     assert_eq!(heap.live_bytes, 0);
@@ -664,6 +671,87 @@ fn nullable_slots_and_cross_heap_page_pool_reuse() {
     assert_eq!(page_of(address(new)), old_page);
     // SAFETY: this pointer was minted by the new owner after recycling the page.
     assert_eq!(unsafe { other.scalars(new) }, Ok(&[9; 31][..]));
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+#[test]
+fn inline_enums_require_a_64_bit_slot() {
+    assert_eq!(GcSlot::inline_enum(0, None), None);
+    assert_eq!(GcSlot::inline_enum(1, Some(0)), None);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn inline_enum_preserves_empty_signed_and_unsigned_payloads() {
+    let heap = GcHeap::with_limit(0);
+    let mut scratch = 42;
+    let empty = GcSlot::inline_enum(0, None).unwrap();
+    assert_ne!(empty, GcSlot::inline_enum(0, Some(0)).unwrap());
+    assert!(!empty.is_null());
+    // SAFETY: inline values are self-contained; no object leases are required.
+    unsafe {
+        assert_eq!(heap.layout_tag(empty), Ok(0));
+        assert_eq!(heap.value_scalars(empty, &mut scratch), Ok(&[][..]));
+        for bits in [i32::MIN as u64, u64::MAX, 0, 1 << 31, u64::from(u32::MAX)] {
+            let slot = GcSlot::inline_enum(u16::MAX, Some(bits)).unwrap();
+            assert!(slot.is_inline());
+            assert_eq!(heap.layout_tag(slot), Ok(u16::MAX));
+            assert_eq!(heap.value_scalars(slot, &mut scratch), Ok(&[bits][..]));
+            assert_eq!(scratch, bits);
+        }
+    }
+    assert_eq!(GcSlot::inline_enum(0, Some(i32::MIN as u64 - 1)), None);
+    assert_eq!(GcSlot::inline_enum(0, Some(1 << 32)), None);
+    assert_eq!(heap.live_bytes(), 0);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn inline_enum_is_not_an_object_or_a_traced_edge() {
+    let mut heap = GcHeap::new();
+    let inline = GcSlot::inline_enum(u16::MAX, Some(0)).unwrap();
+    let child = heap.alloc_leaf(7, &[11, 22]).unwrap();
+    assert!(inline.ptr().is_none());
+    assert!(!inline.is_null());
+    assert!(!child.is_inline());
+    assert_ne!(inline, child);
+    // SAFETY: the child is live in this heap. The registered parent is its
+    // only root path; no object slots are used after the final collection.
+    unsafe {
+        assert_eq!(heap.refs(inline), Ok(&[][..]));
+        assert_eq!(heap.scalars(inline), Err(GcError::InvalidSlot));
+        assert_eq!(heap.set_scalar(inline, 0, 1), Err(GcError::InvalidSlot));
+        assert_eq!(heap.set_ref(inline, 0, child), Err(GcError::InvalidSlot));
+        assert_eq!(heap.string(inline), Err(GcError::InvalidSlot));
+        assert!(heap.callable(inline).is_none());
+        assert!(heap.host_handle(inline).is_none());
+        assert!(heap.interface(inline).is_none());
+        assert!(heap.tuple_refs(inline).is_none());
+        assert!(!heap.is_future(inline));
+        heap.visit_edges(inline, &mut |_| panic!("inline enum has no edges"))
+            .unwrap();
+
+        let parent = heap.alloc(1, &[inline, child], &[]).unwrap();
+        let root = heap.root(parent).unwrap();
+        heap.collect_with_weak(&[inline], |marked| {
+            assert!(marked.is_marked(child));
+            assert!(!marked.is_marked(inline));
+        })
+        .unwrap();
+        let parent = heap.root_slot(&root).unwrap();
+        assert_eq!(heap.refs(parent).unwrap(), [inline, child]);
+        let mut seen = Vec::new();
+        heap.visit_edges(parent, &mut |edges| {
+            seen.extend_from_slice(edges);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, [child]);
+        assert_eq!(heap.value_scalars(child, &mut 0).unwrap(), [11, 22]);
+        drop(root);
+        heap.collect(&[inline]).unwrap();
+    }
+    assert_eq!(heap.live_bytes(), 0);
 }
 
 #[test]

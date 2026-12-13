@@ -44,7 +44,7 @@ use kagari_mir::{
     program::ProgramFunctionRef,
 };
 use kagari_types::{
-    language::{Protocol, binding::result_declaration},
+    language::Protocol,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -719,14 +719,6 @@ impl Lowering<'_, '_> {
         if target.payload.len() != fields.len() {
             return Err(self.unsupported(span, "incomplete enum initializer"));
         }
-        let opcode = if target.reports_failure {
-            if variant != 1 || nominal.declaration != result_declaration() {
-                return Err(self.unsupported(span, "noncanonical failure-reporting enum"));
-            }
-            Opcode::MakeResultErr
-        } else {
-            Opcode::MakeEnum
-        };
         let variant = self.layout_index(variant, "compact enum variant index", span)?;
         let [ref_base, scalar_base] = self.stage(
             fields.iter().copied().zip(&target.payload),
@@ -734,7 +726,7 @@ impl Lowering<'_, '_> {
             span,
         )?;
         self.asm.op(
-            opcode,
+            Opcode::MakeEnum,
             Operands::Construct {
                 ref_base,
                 scalar_base,

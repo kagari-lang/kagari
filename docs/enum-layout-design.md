@@ -2,7 +2,8 @@
 
 Status: deferred at the user's request on 2026-11-08, pending Runtime execution
 and ownership review. EL00 model/baseline work is locally complete and retained;
-production enum storage is unchanged. EL01-EL04 remain unstarted and inactive.
+EL01-EL04 remain unstarted and inactive. The narrower [P4/P5 managed-slot change](interpreter-performance-plan.md#plain-result-and-standard-propagation)
+is implemented independently. It does not activate the general niche proposal.
 Baseline: `7837fed4`. The [roadmap](implementation-roadmap.md#enum-layouts)
 owns activation. This document owns the proposed architecture, finite delivery
 sequence and acceptance gates until completion or replacement.
@@ -15,7 +16,7 @@ the resulting execution model. Value structs remain separately deferred.
 The [NC05 SDK regression](../crates/kagari/tests/compact_composition/enum_storage.rs)
 executes the original enum workload on restored Std Vec storage under the Compact
 heap quota. It checks behavioral results and GC retention, not the historical
-v1 allocation/timing counters. Production enum layout is unchanged.
+v1 allocation/timing counters. Its u64 carriers still require boxes.
 
 ## Purpose and scope
 
@@ -39,7 +40,7 @@ may all fall back to the heap and still count as delivery.
 
 An eligible enum must not allocate a wrapper when constructed, copied, matched,
 passed through shared generic code, stored or converted after layout preparation.
-This excludes allocations intrinsic to its payload, Err origin capture, explicit
+This excludes allocations intrinsic to its payload, explicit
 interface boxing, host DTO conversion and backing-storage capacity growth. Those
 costs must be measured separately, not relabeled as wrapper elimination.
 
@@ -54,31 +55,24 @@ The existing [value contract](spec/value-semantics.md#values-and-identity) gives
 enums value semantics and immutable payload membership. Referenced mutable
 objects keep shared identity. Removing an enum wrapper need not change semantics.
 
-Current physical ownership is nevertheless uniformly heap-based:
+Before P4 all enum storage was heap-based. Today the same wire and frame
+banks carry either a box or an immediate, as described in [Values and roots](architecture/runtime.md#values-and-roots).
+The following distinctions still matter for the deferred, wider layout work:
 
 - [Semantic representation](../crates/kagari-exec/src/abi/representation.rs)
   maps enums to `ValueType::HeapObject`.
 - [Enum layouts](../crates/kagari-exec/src/layout.rs) retain nominal type
-  arguments, variant identities, payload types and `reports_failure` facts.
-- [Carriers](../crates/kagari-runtime/src/value/carriers.rs) transport scoped,
-  stored or Host-rooted managed values; the actual
-  [EnumObject provider](../crates/kagari-runtime/src/value/aggregates/enumerations.rs)
-  contains tag, traced payload and optional origin.
-- [Enum construction](../crates/kagari-runtime/src/native/conversion/context/enumerations.rs) validates payloads,
-  captures an origin for marked variants, then allocates the enum object.
-  Both Some/None and Ok/Err use this general route. Standard constructors and
-  native conversion additionally assume heap enum views.
-- [Execution operands](../crates/kagari-runtime/src/frame/values/operands.rs)
-  use scalar banks and traced StoredValue banks. Scalar initialization bits mean
-  written/unwritten; they cannot be repurposed as enum presence bits.
-- [Struct fields](../crates/kagari-runtime/src/module/layout_storage.rs) and
-  `crates/kagari-runtime/src/native/sequence.rs` (retired) specialize primitive
-  storage but otherwise rely on managed representations.
+  arguments, variant identities and payload types.
+- In P1, [ordinary `MakeEnum`](../crates/kagari-runtime/src/vm/dispatch/effects.rs)
+  handles `Some`/`None` and `Ok`/`Err` alike. The [aggregate allocator](../crates/kagari-runtime/src/vm/aggregate.rs)
+  stores the tag and payload, tracing active references. [Native construction and projection](../crates/kagari-runtime/src/vm/native/enumeration.rs)
+  also use checked enum layouts and managed references.
+- Scalar and reference banks carry different kinds of operands. Initialization
+  state cannot be repurposed as enum presence bits.
 
-For an iterator producing Some(42), or a function returning Ok(42), the caller
-currently follows a handle to an enum object just to inspect a variant and integer.
-An inline layout can carry that state and integer directly. For Some(player),
-the original player's handle remains; only the outer enum allocation disappears.
+For an iterator producing `Some(42_i32)`, a 64-bit actor can now carry the
+variant and integer directly. For `Some(player)`, the wrapper and the original
+player's handle both remain. Removing that wrapper requires a different layout.
 
 This is a representation-model mismatch, not primarily an allocator defect.
 Caching None, optimizing only stdlib constructors or duplicating Option/Result
@@ -106,7 +100,7 @@ Its value-type constraints and special boxing behavior do not define Kagari's
 nominal enum, trait or interface semantics.
 
 Kagari's custom part is the bounded generic transport and retention of applied
-layout/origin metadata. Rust's typed lowering provides layout guidance, not an
+layout metadata. Rust's typed lowering provides layout guidance, not an
 implementation of those managed-runtime ownership obligations. The following
 primary-source review supplements EL00 before the production cutover; it changes
 no implementation or deferred value-struct scope.
@@ -133,7 +127,7 @@ points to shared value-witness operations and layout properties. The
 [witness declarations](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/include/swift/ABI/ValueWitness.def)
 include copy/assignment/destruction, size/stride/alignment information and enum
 tag access. Adapt the separation of type-owned layout/operations from value bytes;
-Kagari needs tracing/admission and origin retention instead of copying Swift's
+Kagari needs tracing, admission and descriptor retention instead of copying Swift's
 ARC ownership operations or raw metadata-pointer identity.
 
 The pinned [generic tuple IRGen test](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/test/IRGen/generic_tuples.swift)
@@ -199,7 +193,7 @@ represent size/alignment/stride and native marshalling, and EL03 must compare th
 packed policy with an appropriately aligned candidate before claiming a cost
 win. Apply the existing gates to those alternatives. Do not infer from this
 source review alone that the measured 24-byte cutoff is optimal, that larger
-ordinary values inherently require boxing, or that Kagari's hot-reload/origin
+ordinary values inherently require boxing, or that Kagari's descriptor and reload
 lifetime safety has been proved by another runtime's implementation.
 
 ## Semantic invariants
@@ -207,14 +201,14 @@ lifetime safety has been proved by another runtime's implementation.
 1. Every enum keeps its declaration, applied arguments, variant identities and
    ordinary protocol behavior. Equal physical layouts never imply equal types.
 2. Payload expressions evaluate left to right once. Matching and `?` preserve
-   selected Try/FromResidual/From calls, traps, completed effects and cancellation.
+   selected protocol semantics, traps, completed effects and cancellation.
    Removing allocations must not remove required execution polling checkpoints.
 3. Nested variants remain distinct: None, Some(None) and Some(Some(x)) cannot
    collapse. Nested Result and mixed Option/Result combinations keep all branches.
 4. Payload membership is immutable. Copying object-bearing enums preserves the
    referenced object's identity; it does not clone or freeze the object.
-5. Error origins follow [error reporting](spec/error-reporting.md), including
-   fresh capture, forwarding and nested failure behavior, regardless of layout.
+5. `Err(e)` carries only its declared payload. Neither construction nor
+   propagation captures a stack or attaches diagnostic metadata.
 6. Scoped host views and other non-storable payloads remain non-storable through
    every wrapper. Inline representation cannot turn a borrowed view into ownership.
 7. Equality, hashing and pattern selection consume semantic variants and selected
@@ -237,7 +231,7 @@ which enum shape may use inline or niche storage.
 
 A descriptor retains nominal installation/type provenance, variant/field mappings,
 storage size/alignment, initialization/validity rules, encoding, GC/metadata scan
-recipes, error-origin locations and the remaining usable niches. A runtime token
+recipes and the remaining usable niches. A runtime token
 must detect foreign owners and stale/reused descriptors even for payload-free
 variants. Preparation reuses existing applied-layout/type-environment owners;
 do not add a permanent global cache or retain executable bodies just for types.
@@ -252,19 +246,19 @@ offsets, alignment and recursion are validated under existing bounded admission.
 The following names describe candidate encodings, not proposed public Rust APIs:
 
 ```text
-checked nominal enum + substituted field layouts + failure-origin requirements
+checked nominal enum + substituted field layouts
                               |
                        layout selection
                               |
           DirectInline / NicheInline / Heap
 ```
 
-1. Build variant records from payload fields and any required origin slot.
+1. Build variant records from the declared payload fields alone.
    Unit variants need no payload bytes; uninhabited branches cannot be constructed.
 2. Build an explicit-tag candidate with overlapping storage for alternative
    variants, preserving each variant's own field offsets and alignment.
 3. Seek a niche candidate using proved invalid encoded states and payload-fit
-   checks. Never overwrite a live field or an active origin record with a tag.
+   checks. Never overwrite a live field with a tag.
 4. Choose deterministically using size, alignment and supported transport/scan
    costs. If neither fits the frozen inline budget, retain the heap layout.
 
@@ -294,7 +288,7 @@ initialized canonically and is never decoded or traced as a live field.
 | Option<Ordering> | Reuse an unused child discriminant encoding |
 | Option<Option<bool>> | Four distinct states; consume another remaining child niche |
 | Option<u64> | Explicit tag plus all integer bits; zero remains a valid Some payload |
-| Result<u64,u64> | Explicit tag plus overlapping integer storage, with Err origin handled separately |
+| Result<u64,u64> | Explicit tag plus overlapping integer storage for Ok and Err |
 | Optional managed handle | Reuse a reserved encoding only after proving it cannot be a valid live handle |
 
 Required niche families in this delivery are encoded bool, Unicode-scalar invalid
@@ -313,40 +307,25 @@ field/element storage, separately from fixed-size generic transport.
 
 ## Result error-origin ownership
 
-The existing checked `reports_failure` fact, not a short name such as Result or
-Err, selects capture behavior. General layout supports marked variants as well
-as ordinary enums. Representation selection must account for this fact and
-cannot silently route all marked variants to the heap to avoid implementing it.
+P1 removes automatic error origins. `Result` needs no `reports_failure` bit,
+origin lane, weak table, special opcode or Native forwarding operation. For
+example, `Ok(Err(e))` needs the two variant selections and `e`, not a hidden
+reference at either level. Under the proposed packed one-byte tag policy,
+`Result<u64,u64>` needs nine bytes, not the historical EL00 model's seventeen.
 
-An inline marked variant carries a checked reference/token to an immutable origin
-record retained by Runtime's diagnostic metadata owner. Use the eight-byte
-non-reused tokens and traced reclamation selected below. It is not a new GC enum wrapper or an
-untracked raw Arc pointer. A newly captured record may allocate; retaining an
-already captured record while copying/forwarding the value must not allocate a
-fresh record per propagation. Runtime's traversal/lease model must retain and
-reclaim records even if the transport remains Copy.
+P2 lowers [standard propagation](spec/builtins.md#propagation-protocols) directly
+without making physical storage part of `?`. Non-identity error conversion still
+runs once on failure. Custom carriers and explicit calls retain the protocol.
 
-- Constructing Ok does not capture an origin for the outer Result.
-- Constructing a new Err captures the current origin and stack once, after
-  admission and before publishing the fully initialized result.
-- Assignment, return, storage, `?` and standard forwarding preserve the original
-  record. `map_err`/From conversion can change payload without changing that origin.
-- Reconstructing Err after destructuring captures a new origin as specified.
-- `Some(Err(e))` and `Ok(Err(e))` retain the child's origin, but do not turn it into
-  the outer value's failure. `Result<Result<T,E>,F>` may need separate origins
-  at different layers; one global origin slot would lose this information.
-- Equality and hashing ignore origin data. Traps during conversion remain traps.
-
-Origin slots follow variant activity and nested layout structure; generic copying,
-projection and niche encoding must preserve all active records. Retaining origin
-records must not retain script values, obsolete whole programs or a self-rooted
-metadata table. Error-record allocations and payload allocations are measured
-separately from the eliminated enum-wrapper allocation.
+[`NativeCtx::capture_backtrace() -> Result<ErrorTrace, NativeFault>`](../crates/kagari-runtime/src/vm/native.rs)
+explicitly captures a [snapshot](../crates/kagari-runtime/src/vm/backtrace.rs)
+owned by the Native caller, independently of any payload. [Std Backtrace](spec/error-reporting.md#explicit-script-backtraces)
+exposes saved text rather than this Native handle.
 
 ## Canonical transport, storage and enum operations
 
 The logical inline value is an applied descriptor plus initialized encoded storage.
-Storage can contain multiple active object edges and origin references; a single
+Storage can contain multiple active object edges; a single
 `Value::object_id()` lookup is no longer a complete retention protocol. This is
 not a recursive `Value` field and does not allocate Box/Arc payloads per wrapper.
 
@@ -367,15 +346,15 @@ explicit native/AOT marshalling; never cast packed bytes into Rust references.
 Direct discriminants use the smallest checked 1/2/4-byte width for inhabited
 variants. EL00's executable model samples the one-byte case, not the full loader.
 
-Freeze descriptor and origin tokens at eight bytes each, issued from one checked
+Freeze descriptor tokens at eight bytes each, issued from one checked
 process-wide monotonic identity space without reuse. A counter is not a global
 metadata cache: records live only in their owning Runtime tables. Lookup in the
 owning table plus immutable provenance admission detects foreign/stale tokens;
 counter exhaustion fails before publication. Heap handles retain their existing
-full ownership/generation validation. Origin tokens occupy active variant fields
-within the 24-byte budget; a root/slot/container's descriptor sits outside its
-element bytes. Transient owned snapshots may use descriptor plus 24-byte stack
-storage; they cannot widen every persistent Value or become untraced values.
+full ownership/generation validation. A root/slot/container's descriptor sits
+outside the 24-byte element budget. Transient owned snapshots may use a descriptor
+plus 24 bytes of stack storage; they cannot widen every persistent Value or
+become untraced values.
 Logical slot/element bounds remain independent of byte length: a zero-byte
 `Option<!>` record still has type provenance and a checked logical index.
 
@@ -431,7 +410,7 @@ An explicit interface box remains a distinct object; construction of the enum
 inside it must not require an additional hidden enum object.
 
 Interpreter and native/AOT execution agree on representation, admission, copying,
-origin retention and GC maps. Actual native execution is required evidence;
+descriptor retention and GC maps. Actual native execution is required evidence;
 silent interpreter fallback does not establish support. Target-specific byte
 packing is internal; it does not establish compatibility with Rust Option/Result ABI.
 
@@ -460,11 +439,10 @@ The following names describe responsibilities, not accepted public API spellings
   scoped/retained protocol. A script Player remains a checked script-object
   handle unless the caller explicitly requests an owned DTO conversion.
 
-Current [NativeEntry](../crates/kagari-runtime/src/native/binding.rs) returns Value,
-and [NativePayload::trace](../crates/kagari-runtime/src/native/storage.rs) visits
-references to Value. Both contracts must change coherently: the former must
-support checked typed result publication, and the latter must expose typed value
-regions/records to Runtime scanning, including metadata/origin edges. Merely
+[Native bindings](../crates/kagari-runtime/src/native/binding.rs) and
+[payload tracing](../crates/kagari-runtime/src/heap/storage/native.rs) must change
+coherently: the former must support checked typed result publication, and the
+latter must expose typed records and their descriptor and object edges to GC. Merely
 adding byte storage to stdlib collections leaves these boundaries incomplete.
 Existing ArgumentView, StorageContext, StorageType, explicit roots and native
 payload ownership are foundations to adapt, not a reason to add parallel native
@@ -599,12 +577,12 @@ Kagari's complete native boundary. Versions are pinned for review.
 | [Wasmtime 32.0.0 host functions](https://github.com/bytecodealliance/wasmtime/blob/v32.0.0/crates/wasmtime/src/runtime/func.rs#L401-L405) | Func::new receives a Caller, borrowed Val arguments and mutable Val results; its callback returns execution status | Separate argument access, result publication and execution failure. Its universal Val representation does not establish compact Kagari enum storage |
 | [Wasmtime 32.0.0 rooting](https://github.com/bytecodealliance/wasmtime/blob/v32.0.0/crates/wasmtime/src/runtime/gc/enabled/rooting.rs) | Rooted, RootScope and ManuallyRooted | Explicit scoped protection and longer-lived host roots; ending a RootScope removes its roots. These external roots are not a substitute for tracing edges inside native collections |
 | [Dart 3.6.2 embedding API](https://github.com/dart-lang/sdk/blob/3.6.2/runtime/include/dart_api.h) | Dart_GetNativeArgument, Dart_SetReturnValue, Dart_NewPersistentHandle and Dart_DeletePersistentHandle | Read arguments and publish a return value through the call context; explicitly retain objects beyond a local scope. Dart's object-handle model does not establish unboxed enum payloads or allocation-free handles |
-| [Swift 6.0.3 value witnesses](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/include/swift/ABI/ValueWitness.def) | initializeWithCopy, destroy, getEnumTagSinglePayload, getEnumTag, size and stride | Type metadata supplies operations for otherwise unknown value layouts. This is an internal runtime ABI, not a public embedding API; Swift's ARC operations cannot replace Kagari's GC tracing or provider/origin retention |
+| [Swift 6.0.3 value witnesses](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/include/swift/ABI/ValueWitness.def) | initializeWithCopy, destroy, getEnumTagSinglePayload, getEnumTag, size and stride | Type metadata supplies operations for otherwise unknown value layouts. This is an internal runtime ABI, not a public embedding API; Swift's ARC operations cannot replace Kagari's GC tracing or provider retention |
 
 The proposal below combines the call/result and lifetime separation illustrated
 by Wasmtime/Dart with metadata-directed value operations illustrated by Swift.
 Kagari must still define and validate its own typed native storage tracing,
-checked borrowing, reload provenance and failure-origin preservation. None of
+checked borrowing and reload provenance. None of
 these references proves that an unchecked layout-plus-pointer interface is safe.
 
 ### Proposed native value API
@@ -619,10 +597,10 @@ NativeStorage and checked payload access; do not create a second native registry
 There is no unrestricted with_payload_edit capability. The older conceptual
 name below is a proposal, not an alias for current payload operations.
 
-| Current owner | Implemented capability | Boundary |
+| EL00 owner | Baseline capability | Boundary |
 | --- | --- | --- |
-| [NativeCall::with_payload](../crates/kagari-runtime/src/native/context.rs) | Shared payload access under a checked operation loan | Physical loans end before callback/reentry/GC; no unrestricted mutable traced data |
-| [ManagedStorage access](../crates/kagari-runtime/src/native/payload/managed/access.rs) | Checked managed field operations and edit_data for fixed Rust data | Actual field publication/accounting and fixed-data editing proof remain mandatory |
+| `NativeCall::with_payload` | Shared payload access under a checked operation loan | Physical loans end before callback/reentry/GC; no unrestricted mutable traced data |
+| `ManagedStorage` access | Checked managed field operations and edit_data for fixed Rust data | Actual field publication/accounting and fixed-data editing proof remain mandatory |
 | [GcObject provider kernel](gc-implementation-design.md) | Reviewed unsafe construction/mutation/scanning/charge | Collection storage/algorithms and safe authoring wrappers remain library/NC responsibilities |
 
 EL01 must preserve these checks while changing enum transport/layout. The general
@@ -888,7 +866,7 @@ operations; the safe call/value APIs cannot bypass it.
 | ResultWriter | The selected native call's prepared result destination; staged initialization becomes visible only on successful native return |
 | Existing ScriptValue / RootedValue | Safe retained value and underlying runtime-owned typed root; may escape a synchronous call |
 | StoredValues | Non-rooting typed backing records belonging to a traced Native payload or protected construction/edit scope; not an ordinary host-owned root handle |
-| ValueTracer | Runtime visitor for initialized typed records and their descriptor/object/origin edges; invokes no script callbacks |
+| ValueTracer | Runtime visitor for initialized typed records and their descriptor and object edges; invokes no script callbacks |
 
 CallValue may survive a synchronous nested call because it identifies protected
 caller storage rather than borrowing its bytes. Its owner/generation is checked
@@ -918,11 +896,9 @@ without undoing already committed script effects. Partial child conversions use
 existing conversion/root packs; the final record write is short and non-collecting.
 GC never interprets a half-written tag/payload as a complete enum.
 
-copy_from forwards all active origins. construct captures a fresh origin only
-when the selected newly constructed variant is marked reports_failure. Standard
-From/map_err/propagation adapters need an explicit validated origin-forwarding
-construction path using the original carrier, preserving existing semantics;
-this capability is shared by marked variants and is not Result-name recognition.
+`copy_from` copies the admitted variant and active payload. `construct` checks
+and publishes the selected variant with its new payload. `map_err` and `From`
+conversions need no separate forwarding path.
 
 StoredValues provides slot reservation, initialized-record copy/removal and
 descriptor-directed inspection, behind checked storage access. The interface
@@ -992,7 +968,7 @@ record only long enough to copy it into a prepared Some(V) result; a miss writes
 the prepared None member. Return no borrowed bucket/element pointer. In
 HashMap<u64, Option<Player>>, Some(V) can therefore be Some(None) or
 Some(Some(player)); the outer miss remains distinct. ValueTracer visits occupied
-key and value records and all their active metadata/origin edges, with no Hash/Eq
+key and value records and their descriptor and object edges, with no Hash/Eq
 execution during collection. HashSet uses the same key side without value records.
 
 This supplies one ordinary provider boundary for standard and application
@@ -1015,8 +991,8 @@ and copies the matching optional value into the prepared result. A missing key
 returns outer None; a present key with stored None returns Some(None). The
 representation preserves that distinction without rebuilding a heap Option.
 
-Bytes alone do not establish key semantics: padding, inactive fields and error
-origins must not participate in hashing/equality. Use the existing checked Hash/Eq
+Bytes alone do not establish key semantics: padding and inactive fields
+must not participate in hashing/equality. Use the existing checked Hash/Eq
 operations, including user code and current-body selection across compatible
 reload. Cached stored hashes and the existing key-stability obligations remain;
 do not invoke Rust byte equality as a substitute or add automatic rehash policy.
@@ -1026,7 +1002,7 @@ into protected typed argument storage, execute the callbacks, then reacquire and
 validate entry identities/revisions before committing, following the existing
 lookup/mutation guards. Never retain a raw bucket pointer across reentry, growth
 or collection. GC scans occupied records using both layouts, retaining active
-object, descriptor and origin edges. This same provider-facing protocol must serve
+object and descriptor edges. This same provider-facing protocol must serve
 stdlib and independently registered native containers; Hash storage cannot gain
 a privileged bypass that Vec or another provider lacks.
 
@@ -1035,18 +1011,17 @@ a privileged bypass that Vec or another provider lacks.
 Runtime supplies complete payload and metadata edges to the collector. The
 collector does not infer nominal enum policy or resolve variants. Decode the tag
 before tracing; inactive union fields and unused niche payload bytes emit no edges.
-Retain descriptor provenance even for None and payload-free variants, and retain
-each active error record independently of script object edges.
+Retain descriptor provenance even for None and payload-free variants.
 
 Cover frames, argument/result packs, closures, cells, statics, nested enums,
 tuples, containers, native payloads, host roots and parked computations. A write
-validates the entire new value, then publishes tag/payload/origin state together
+validates the entire new value, then publishes tag and payload together
 at the existing exclusive mutation boundary. Replacing a variant clears obsolete
-edges and origins. Traps, cancellation, depth exhaustion and synchronous reentry
+edges. Traps, cancellation, depth exhaustion and synchronous reentry
 use existing cleanup paths; projections cannot outlive their protecting owner.
 
 Source-free validation checks nominal identities, checked substitutions, variant
-arity, `reports_failure`, encoding domains, niche reservations, bounded offsets,
+arity, encoding domains, niche reservations, bounded offsets,
 heap recursion boundaries, payload access and trace maps. Runtime tokens and raw
 Rust bytes never appear as portable evidence. A forged encoding annotation or
 unchecked producer-supplied GC map is not proof. Backends consume the checked
@@ -1058,7 +1033,7 @@ created closures/Futures retain selected bodies/type environments under the
 [activation contract](spec/module-activation.md#live-installations-and-call-selection).
 Frozen layout checks remain mandatory. There is no live-value migration or
 latest-name substitution. Releasing final values/roots/frames must allow unused
-descriptors and origin records to be reclaimed.
+descriptors to be reclaimed.
 
 Keep format/native ABI identifiers under the unpublished-development policy.
 Invalidate changed development products/caches and regenerate affected fixtures
@@ -1067,7 +1042,7 @@ applications; heap fallback remains a supported layout for other applications,
 not a compatibility reader or a value-dependent duplicate representation.
 
 Target the current kagari-gc-backed Runtime [provider model](gc-implementation-design.md); fixed dynamic nullable-reference fields alone cannot implement
-tag-dependent multi-edge scanning and origin retention. Transfer final adapter
+tag-dependent multi-edge scanning and descriptor retention. Transfer final adapter
 requirements to GCR03 before cutover without expanding this work into replacing
 the collector or claiming incremental integration has passed.
 
@@ -1081,9 +1056,9 @@ source-free validation and measured production gains remain outstanding.
 | Phase | Work and required exit condition |
 | --- | --- |
 | EL00: model and baseline | Locally complete: existing-runtime measurements and finite layout/retention/span/copy models pass. Select 24-byte packed records, scoped typed views, eight-byte non-reused tokens and bounded recursive fallback; freeze niche and numeric acceptance rules below. This is model evidence, not integrated Runtime/backend acceptance. |
-| EL01: coherent direct-layout cutover | Update executable contracts and ABI facts, lowering, source-free validation, Runtime storage/roots/origins, stdlib/native codecs, interpreter and native/AOT consumers. Support mandatory Option/Result/user shapes with explicit tags and preserve all error origins. Remove superseded assumptions that every enum is a heap object. |
+| EL01: coherent direct-layout cutover | Update executable contracts and ABI facts, lowering, source-free validation, Runtime storage/roots, stdlib/native codecs, interpreter and native/AOT consumers. Support mandatory Option/Result/user shapes with explicit tags and checked payloads. Remove superseded assumptions that every enum is a heap object. |
 | EL02: compositional niche encoding | Implement checked bool/char/discriminant reservations and nested propagation through the same layout model. Keep direct encoding as the fallback and independent reference. Complete boundary rejection and actual native niche execution. This phase is required for delivery. |
-| EL03: behavioral and cost acceptance | Complete selected generic/storage/GC/origin/reload/source-free/native regressions, batch artifact regeneration and paired measurements against EL00. Resolve carried failures and diagnose architectural regressions before adding further specializations. |
+| EL03: behavioral and cost acceptance | Complete selected generic/storage/GC/reload/source-free/native regressions, batch artifact regeneration and paired measurements against a refreshed baseline. Resolve carried failures and diagnose architectural regressions before adding further specializations. |
 | EL04: documentation closure | Publish lasting contracts at architecture/spec/host/backend owners, transfer explicit remaining work and GCR obligations, then retire this design/plan. |
 
 No intermediate broken-build allowance is declared. If EL01 needs a finite
@@ -1094,9 +1069,8 @@ EL01 alone does not complete the feature; EL02 and EL03 remain required.
 ## Validation and measured acceptance
 
 Inspect and strengthen existing owners before adding cases. Start with
-[Option/Result propagation](../crates/kagari/src/runtime/tests/language/result_option.rs),
-[enum provenance](../crates/kagari/src/runtime/tests/language/enum_payloads.rs),
-[error-origin tests](../crates/kagari/src/runtime/tests/embedding/error_traces.rs),
+[Result propagation and retention](../crates/kagari-runtime/src/vm/tests/result.rs),
+[enum projections and provenance](../crates/kagari-runtime/src/vm/tests/aggregates.rs),
 native variant conversion and execution-root tests. Fixed complete programs
 belong in owning `.kgr` fixtures; structural/lifetime oracles stay explicit in Rust.
 
@@ -1113,15 +1087,15 @@ Retain distinct owner-level contracts for:
   uninhabited residuals and precise variant payload projections.
 - Multiple active fields/edges, heap fallback for oversized/recursive layouts,
   checked size/alignment arithmetic and initialized/inactive storage.
-- Once-only effects and generic Try/FromResidual/From propagation; fresh versus
-  forwarded/converted Err origins, nested origins, and origin-ignored Eq/Hash.
+- Once-only effects and generic Try/FromResidual/From propagation; verify
+  forwarded and converted Err payloads, conversion traps and nested Eq/Hash.
 - Shared aliasing, generic calls, fields/collections, Rust DTO conversion and
   representation-independent reflection/debug views.
-- Foreign/stale descriptor, object and origin-token rejection, including payload-
+- Foreign/stale descriptor and object rejection, including payload-
   free variants; malformed source-free facts reaching the intended validator.
 - Collection/reentry during live payloads, variant overwrite, parked/resumed
   computations and trap/cancellation/depth cleanup. Assert object liveness and
-  complete descriptor/origin/root reclamation, not just successful calls.
+  complete descriptor/root reclamation, not just successful calls.
 - Compatible reload preserving provenance/current inner calls, and rejection of
   incompatible frozen layouts or foreign installations.
 
@@ -1130,20 +1104,20 @@ integration through serialized source-free artifacts, interpreter and actual
 native direct/niche paths. Include an AOT ABI case in its platform CI owner.
 Do not multiply every scalar by every backend and lifecycle locally.
 
-Separate wrapper allocation counts, origin/payload allocations, allocated/retained
+Separate wrapper allocation counts, payload allocations, allocated/retained
 bytes, GC time, copy/dispatch cost, preparation and execution latency. Warm
 descriptors separately and precreate payloads for wrapper counts; keep real GC
-enabled for end-to-end workloads. Cover scalar iteration, Ok-heavy calls, Err
-capture versus forwarding, object variants, nested/user enums and stored enum
+enabled for end-to-end workloads. Cover scalar iteration, Ok-heavy calls, fresh
+versus forwarded Err values, object variants, nested/user enums and stored enum
 collections. Controls include no-enum scalar/object/container code, direct-tag
 encoding versus niche encoding and large/recursive heap cases. Reduced compact
 element bytes must be established separately from fixed-size Value transport.
 
 Required outcomes are zero per-value enum-wrapper allocations for admitted
-inline routes, exercised niche compression/propagation, preserved origin behavior,
+inline routes, exercised niche compression/propagation, correct payload conversion,
 intact scalar specialization, complete reclamation and checked source-free/native
 support. Not every Result application or complete `?` pipeline is promised to be
-allocation-free: origin capture, payloads, explicit boxes and heap fallback remain
+allocation-free: payloads, explicit boxes and heap fallback remain
 attributed costs. Mandatory witnesses cannot be removed to make counts pass.
 
 The EL00 section below freezes numeric throughput/latency/memory gates. A uniform
@@ -1162,6 +1136,12 @@ document changes require content/link/diff checks. Added Rust measurement/model
 code also requires focused runs, formatting, structure and Clippy checks.
 
 ## EL00 evidence and frozen acceptance gates
+
+**Historical evidence (pre-P1).** The EL00 measurements include automatic
+Err capture. The origin slots, retention probes
+and resulting fallback decisions describe the old model only. Recompute sizes
+and refresh the plain-Result baseline before applying the gates below; do not
+credit removal of diagnostic work to inline storage.
 
 The baseline example at `be9ad49df` owns the historical layout,
 descriptor/origin-retention, typed-span and copy-cost probes. It loaded the fixed
@@ -1227,9 +1207,9 @@ are distinct workloads with and without automatic collection, not a speedup rati
 | Same-shape user `Lookup<u64>` | 1,024 | 1,078 | 1.404 | 1.561 |
 | Some(Some(u64)) | 2,048 | 5,175 | 2.385 | 2.569 |
 
-Fresh Err adds 4,096 requests over Ok in this fixture, attributable to its bounded
-origin capture path. Reusing the same Err through identity does not repeat that
-capture. The `?` case constructs protocol/residual/forwarded enum values: its
+At the pre-P1 baseline, fresh Err added 4,096 requests over Ok in this fixture
+through bounded origin capture. Reusing the same Err through identity did not
+repeat that capture. The `?` case constructs protocol/residual/forwarded enum values: its
 5,121 objects are one seed plus five per iteration. Its much larger request count
 also includes protocol preparation/admission work; wrapper removal alone is not
 evidence that the whole `?` path becomes allocation-free or reaches scalar speed.
@@ -1246,12 +1226,12 @@ comparison here isolates the cost of only a discriminant or only one allocation.
 
 These are phase deltas, including result retention and metadata touched by the
 path, not per-object malloc sizes. The object/enum programs deliberately retain
-different payloads. Err's additional memory must remain separately attributed;
-it cannot be counted as eliminated by removing the enum wrapper.
+different payloads. The extra memory for automatic capture in this run is not
+part of the wrapper cost that inline storage can eliminate.
 
 ### Model outcomes and selection
 
-Packed model sizes, excluding the shared applied descriptor: Option<bool> is one
+Historical pre-P1 packed sizes, excluding the shared applied descriptor: Option<bool> is one
 byte, Option<Option<bool>> one byte, Option<char> four, Option<u64> nine,
 Option<object> thirteen, Result<u64,u64> seventeen including an eight-byte active
 origin slot, Option<Result<u64,u64>> seventeen and Result<Result<u64,u64>,u64>
@@ -1284,11 +1264,11 @@ medians 7.163 ms and 21.289 ms respectively. This is a raw byte-copy workload,
 not a VM performance prediction. It establishes a concrete storage penalty and
 supports typed owners/views rather than widening every value.
 
-The 24-byte inline budget bounds copies while covering the mandatory scalar,
-single-origin nested and two-handle witnesses. It is a finite design choice,
-not a claim that 24 is globally optimal. Origin/descriptor tokens use checked
-monotonic IDs with owner-table admission and tracing, rather than narrowing
-existing generational handles. No managed-handle niche is assumed.
+EL00 chose a 24-byte budget to bound copies while covering its scalar, nested
+and two-handle witnesses. This did not establish a globally optimal cutoff.
+The model used checked monotonic IDs for descriptors and origins with owner-table
+admission and tracing. Only descriptor tokens remain in the proposed design;
+managed handles retain their generation checks and no niche is assumed.
 
 ### Gates for EL01-EL03
 
@@ -1298,24 +1278,24 @@ runs, with at least seven warmed samples and two independent paired runs. When
 timing noise prevents a decision, repeat the affected pair and report its spread.
 
 - Preserve 16-byte non-enum Value and existing primitive/managed element strides.
-  No per-enum side allocation, per-copy origin allocation or global metadata leak.
+  No per-enum side allocation or global metadata leak.
 - Zero wrapper-allocation slope for admitted inline shapes at two input sizes;
-  separate fresh-origin, payload, explicit-box and backing-capacity allocations.
+  separate payload, explicit-box and backing-capacity allocations.
 - Exercise the mandatory bool/char/discriminant niches and nested propagation.
   Their model sizes above are compact-record gates, not generic slot-size claims.
 - At least 15% lower median execution time for Some, Ok, user Lookup and nested
   Option cases in both GC modes; at least 10% for the existing `?` forwarding case.
-  Fresh Err and reused Err paths may regress at most 5%, with origin semantics intact.
+  Fresh Err and reused Err paths may regress at most 5%.
 - No-enum scalar, object-alias and scalar/object storage medians may regress at
   most 5%; their rooted net requested-byte deltas may grow at most 5%. Cold
   source/preparation and Runtime-load measurements must be separated; cap their
   paired regression at 10%, rather than hiding preparation in warm timing.
 - At least 50% lower rooted net requested-byte delta for Option/Ok collections,
-  and 10% for fresh-Err collections, preserving origin records. All retired
+  and 10% for fresh-Err collections, preserving payloads. All retired
   samples return to zero net phase delta/root counts as in the baseline.
 
 Failure of a gate requires ownership/layout diagnosis before further local tuning.
-No gate permits lost nested states/origins, weaker identity checks or permanently
+No gate permits lost nested states or payloads, weaker identity checks or permanently
 broken backends. The model can establish a candidate, not pass these production gates.
 
 ### Local validation and remaining scope

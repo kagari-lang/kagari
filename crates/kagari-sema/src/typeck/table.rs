@@ -378,7 +378,7 @@ impl TypeTable {
         for call in fact.calls.values().chain(
             fact.propagations
                 .values()
-                .flat_map(|p| [&p.branch, &p.from_residual]),
+                .flat_map(ResolvedPropagation::calls),
         ) {
             cancel.check()?;
             if let CallTarget::Function(id) = &call.target

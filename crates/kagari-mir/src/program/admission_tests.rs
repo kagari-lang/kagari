@@ -146,7 +146,6 @@ fn private_enum_payloads_require_exact_declaration_authority() {
             fields: vec![],
             variants: vec![VariantDef {
                 name: "Value".into(),
-                reports_failure: false,
                 shape: Default::default(),
                 payload: vec![payload.clone()],
             }],
@@ -171,31 +170,24 @@ fn private_enum_payloads_require_exact_declaration_authority() {
         arguments: vec![parameter.as_type()],
         variants: vec![EnumVariantLayout {
             declaration: variant,
-            reports_failure: false,
             shape: Default::default(),
             payload: vec![payload.clone()],
         }],
     });
     verify_modules(vec![module.clone()]).unwrap();
-    for corruption in 0..5 {
+    for corruption in 0..3 {
         let mut invalid = module.clone();
         match corruption {
             0 => {
                 invalid.abi.private_types[0].definition.variants[0].payload[0] =
                     Ty::builtin(BuiltinType::Bool)
             }
-            1 => invalid.abi.private_types[0].definition.variants[0].reports_failure = true,
-            2 => invalid.abi.private_types[0].definition.variants[0].name = "Other".into(),
-            3 => {
+            1 => invalid.abi.private_types[0].definition.variants[0].name = "Other".into(),
+            2 => {
                 invalid.enumerations[0].arguments[0] = Ty::parameter(GenericParam {
                     owner: (&root).into(),
                     position: 0,
                 })
-            }
-            // Consistency between the layout and its template is not origin authority.
-            4 => {
-                invalid.abi.private_types[0].definition.variants[0].reports_failure = true;
-                invalid.enumerations[0].variants[0].reports_failure = true;
             }
             _ => unreachable!(),
         }

@@ -75,7 +75,6 @@ impl EnumLayoutRecord {
 /// File-local EnumVariantLayout facts; no verification evidence is serialized.
 #[derive(Serialize, Deserialize)]
 struct EnumVariantLayoutRecord {
-    reports_failure: bool,
     shape: VariantShape,
     declaration: PortableDefinitionRef,
     #[serde(deserialize_with = "crate::decode_limits::nested")]
@@ -92,7 +91,6 @@ impl EnumVariantLayoutRecord {
     ) -> Result<Self, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(Self {
-            reports_failure: value.reports_failure,
             shape: value.shape.clone(),
             declaration: encoding.reference(&value.declaration).map_err(wire_error)?,
             payload: value
@@ -114,7 +112,6 @@ impl EnumVariantLayoutRecord {
     ) -> Result<EnumVariantLayout, DefinitionReferenceError> {
         check_cancel(cancel)?;
         Ok(EnumVariantLayout {
-            reports_failure: self.reports_failure,
             shape: self.shape.clone(),
             declaration: decoding.resolve(self.declaration).map_err(wire_error)?,
             payload: self

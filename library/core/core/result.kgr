@@ -36,28 +36,18 @@ pub enum Result<T, E> {
     /// Contains the successful value of type `T`.
     Ok(T),
 
-    /// Contains an error of type `E`. Constructing `Err(e)` captures the current
-    /// source location and stack on the result, not on the payload `e`.
+    /// Contains an error of type `E`.
     Err(E),
 }
 
 pub use self::Result::{Ok, Err};
 
-native fn make_err_residual<T, E>(original: Result<T, E>, error: E) -> Result<!, E>;
-
-native fn forward_err_origin<T, E, F>(original: Result<!, E>, converted: F) -> Result<T, F>;
-
-/// When `?` propagates into a different error type `F`, it calls `F`'s direct
-/// `From<E>` conversion once and preserves the original `Err` location and stack.
-/// Matching `Err(e)` and constructing a new `Err(e)` would record a new origin.
+/// Propagating an `Err` calls `F`'s direct `From<E>` conversion once.
 impl<T, E, F: From<E>> FromResidual<Result<!, E>> for Result<T, F> {
     fn from_residual(residual: Result<!, E>) -> Self {
         match residual {
             Ok(never) => match never {},
-            Err(error) => {
-                val converted = <F as From<E>>::from(error);
-                forward_err_origin::<T, E, F>(residual, converted)
-            }
+            Err(error) => Err(<F as From<E>>::from(error)),
         }
     }
 }
@@ -75,9 +65,7 @@ impl<T, E> Try for Result<T, E> {
     fn branch(self) -> ControlFlow<Self::Residual, T> {
         match self {
             Ok(value) => ControlFlow::Continue(value),
-            Err(error) => {
-                ControlFlow::Break(make_err_residual(self, error))
-            }
+            Err(error) => ControlFlow::Break(Err(error)),
         }
     }
 }

@@ -744,10 +744,10 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// A non-null `owner` must designate its original live object in this heap
+    /// An object `owner` must designate its original live object in this heap
     /// or a leased literal (which will fail the kind check). Scoped indices
     /// used by `run` must belong to the caller's active root scopes. Ingress
-    /// refs must be same-heap objects, NULL, or literals leased by the owner's
+    /// object slots must be same-heap objects or literals leased by the owner's
     /// lineage for at least the lifetime of the stored edge.
     pub(crate) unsafe fn read_lane_native<T: NativeData, R>(
         &mut self,

@@ -23,6 +23,8 @@ use kagari_exec::{
 };
 use kagari_types::{
     language::binding,
+    range::RangeKind,
+    scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
 
@@ -32,8 +34,13 @@ use super::{LinkError, poll, reload::ReloadPlan};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum AggregateSite {
+    RangeBound {
+        kind: RangeKind,
+        inline: bool,
+    },
     Construct {
         tag: u16,
+        inline: bool,
         counts: [usize; 2],
     },
     Field {
@@ -63,6 +70,32 @@ pub(crate) struct NativeOptionLayout {
     pub(crate) some: u16,
     pub(crate) none: u16,
     pub(crate) payload_bank: SlotBank,
+    pub(crate) inline: bool,
+}
+
+/// Decide on the entire verified application, never the current variant or bits.
+/// The existing managed bank transports one opaque word on every call route.
+pub(crate) fn inline_enum(variants: &[EnumVariantLayout]) -> bool {
+    cfg!(target_pointer_width = "64")
+        && variants
+            .iter()
+            .all(|variant| match variant.payload.as_slice() {
+                [] => true,
+                [ty] => matches!(
+                    ty.kind(),
+                    TyKind::Builtin(
+                        BuiltinType::Unit
+                            | BuiltinType::Bool
+                            | BuiltinType::I8
+                            | BuiltinType::I16
+                            | BuiltinType::I32
+                            | BuiltinType::U8
+                            | BuiltinType::U16
+                            | BuiltinType::U32
+                    )
+                ),
+                _ => false,
+            })
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -159,7 +192,10 @@ impl AggregateContracts {
                 poll(cancel)?;
                 variants.push(TailPlan::new(variant.payload.iter(), cancel)?);
             }
-            enums.push(variants);
+            enums.push(EnumPlan {
+                variants,
+                inline: inline_enum(&layout.variants),
+            });
         }
         Ok(ModuleAggregates { structures, enums })
     }
@@ -197,7 +233,8 @@ impl AggregateContracts {
         if nominal.declaration != option || !nominal.associated_types.is_empty() {
             return Err(NativeLinkFault::Mismatch);
         }
-        let [first, second] = self.variants(ty)? else {
+        let variants = self.variants(ty)?;
+        let [first, second] = variants else {
             return Err(NativeLinkFault::Mismatch);
         };
         let some_id = option.child(DefinitionKind::Variant, "Some", 0).unwrap();
@@ -211,8 +248,6 @@ impl AggregateContracts {
             || none.declaration != none_id
             || some.payload.as_slice() != slice::from_ref(payload)
             || !none.payload.is_empty()
-            || some.reports_failure
-            || none.reports_failure
             || some.shape.labels().is_some()
             || none.shape.labels().is_some()
         {
@@ -222,6 +257,7 @@ impl AggregateContracts {
             some: some_tag,
             none: none_tag,
             payload_bank: SlotBank::for_value(payload),
+            inline: inline_enum(variants),
         })
     }
 
@@ -247,14 +283,12 @@ impl AggregateContracts {
         let [ok, err] = self.variants(ty)? else {
             return Err(NativeLinkFault::Mismatch);
         };
-        let member = |variant: &EnumVariantLayout, name: &str, payload: &[Ty], reporting| {
+        let member = |variant: &EnumVariantLayout, name: &str, payload: &[Ty]| {
             variant.declaration.name() == Some(name)
                 && variant.payload == payload
-                && variant.reports_failure == reporting
                 && variant.shape.labels().is_none()
         };
-        if !member(ok, "Ok", slice::from_ref(value), false)
-            || !member(err, "Err", slice::from_ref(error), true)
+        if !member(ok, "Ok", slice::from_ref(value)) || !member(err, "Err", slice::from_ref(error))
         {
             return Err(NativeLinkFault::Mismatch);
         }
@@ -267,7 +301,7 @@ impl AggregateContracts {
             || !errors
                 .iter()
                 .zip(names)
-                .all(|(variant, name)| member(variant, name, &[], false))
+                .all(|(variant, name)| member(variant, name, &[]))
         {
             return Err(NativeLinkFault::Mismatch);
         }
@@ -329,22 +363,42 @@ impl AggregateContracts {
 /// Temporary plans indexed like the verified module, shared by all its sites.
 pub(super) struct ModuleAggregates {
     structures: Vec<TailPlan>,
-    enums: Vec<Vec<TailPlan>>,
+    enums: Vec<EnumPlan>,
+}
+
+struct EnumPlan {
+    variants: Vec<TailPlan>,
+    inline: bool,
 }
 
 impl ModuleAggregates {
+    pub(super) fn range_bound(&self, kind: RangeKind, layout: u32) -> AggregateSite {
+        AggregateSite::RangeBound {
+            kind,
+            inline: self.enums[layout as usize].inline,
+        }
+    }
+
     pub(super) fn site(&self, operands: Operands) -> Option<AggregateSite> {
         let site = match operands {
             Operands::Construct {
                 layout, variant, ..
             } => {
                 let index = layout as usize;
-                let (tag, tail) = match variant {
-                    None => (0, &self.structures[index]),
-                    Some(variant) => (variant as u16, &self.enums[index][variant as usize]),
+                let (tag, tail, inline) = match variant {
+                    None => (0, &self.structures[index], false),
+                    Some(variant) => {
+                        let plan = &self.enums[index];
+                        (
+                            variant as u16,
+                            &plan.variants[variant as usize],
+                            plan.inline,
+                        )
+                    }
                 };
                 AggregateSite::Construct {
                     tag,
+                    inline,
                     counts: tail.counts,
                 }
             }
@@ -357,14 +411,14 @@ impl ModuleAggregates {
                     AggregateMember::Field(field) => {
                         self.structures[index].field(field, FieldTag::Struct)
                     }
-                    AggregateMember::Payload { variant, field } => self.enums[index]
+                    AggregateMember::Payload { variant, field } => self.enums[index].variants
                         [variant as usize]
                         .field(field, FieldTag::Enum(variant as u16)),
                     AggregateMember::Tag => AggregateSite::EnumTag {
-                        variants: self.enums[index].len(),
+                        variants: self.enums[index].variants.len(),
                     },
                     AggregateMember::Variant(expected) => AggregateSite::TestVariant {
-                        variants: self.enums[index].len(),
+                        variants: self.enums[index].variants.len(),
                         expected: expected as u16,
                     },
                 }
@@ -404,6 +458,7 @@ impl TupleSites {
         Ok(Some(match operands {
             Operands::MakeTuple { .. } => AggregateSite::Construct {
                 tag: 0,
+                inline: false,
                 counts: tail.counts,
             },
             Operands::TupleField { field, .. } => tail.field(field, FieldTag::Tuple),

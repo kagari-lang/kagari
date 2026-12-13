@@ -11,9 +11,9 @@ use crate::{
         aggregate::NativeOptionLayout,
         tests::{empty_product, verify},
     },
-    heap::{GcHeap, storage::StringBuilder},
+    heap::{GcError, GcHeap, storage::StringBuilder},
     native::binding::NativeValue,
-    vm::{Limits, Vm},
+    vm::{Fault, Limits, Vm},
 };
 
 #[test]
@@ -32,6 +32,34 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
         let root = unsafe { execution.heap.root(garbage) }.unwrap();
         assert_eq!(execution.heap.live_bytes(), before);
         drop(root);
+        #[cfg(target_pointer_width = "64")]
+        {
+            let layout = NativeOptionLayout {
+                some: 1,
+                none: 0,
+                payload_bank: SlotBank::Scalar,
+                inline: true,
+            };
+            let bits = i32::MIN as u64;
+            for (payload, tag) in [(Some(bits), layout.some), (None, layout.none)] {
+                let value = payload.map(NativeValue::Scalar);
+                let slot = execution.native_option(layout, value.as_ref()).unwrap();
+                assert!(slot.is_inline());
+                // SAFETY: the inline value has no heap edges.
+                unsafe {
+                    assert_eq!(execution.heap.layout_tag(slot).unwrap(), tag);
+                    assert_eq!(
+                        execution.heap.value_scalars(slot, &mut 0).unwrap(),
+                        payload.as_slice()
+                    );
+                }
+            }
+            let invalid = NativeValue::Scalar(1_u64 << 32);
+            assert!(matches!(
+                execution.native_option(layout, Some(&invalid)),
+                Err(Fault::InvalidAggregateLayout)
+            ));
+        }
         assert_eq!(execution.heap.live_bytes(), before);
         assert_eq!(execution.heap.upcoming_tail_bytes(0, 0).unwrap(), 0);
         execution.poll_tail([0, 0]).unwrap();
@@ -64,6 +92,7 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
             some: 0,
             none: 1,
             payload_bank: SlotBank::Ref,
+            inline: false,
         };
         let value = NativeValue::String(text.clone());
         let option = execution.native_option(layout, Some(&value)).unwrap();
@@ -76,21 +105,33 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
             };
             assert_eq!(execution.heap.string(*string).unwrap(), text);
         }
+        // SAFETY: keep the fresh Some and its String live at the quota limit.
+        let _root = unsafe { execution.heap.root(option) }.unwrap();
+        assert!(matches!(
+            execution.native_option(layout, None),
+            Err(Fault::Heap(GcError::LimitExceeded))
+        ));
     });
 }
 
 #[test]
-fn native_result_roots_the_error_before_allocating_its_wrapper() {
+fn native_result_keeps_the_fieldless_error_live_across_wrapper_admission() {
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(verify(empty_product("result-error-quota")), &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());
     let probe = GcHeap::with_limit(4096);
-    let error_bytes = probe.upcoming_tail_bytes(0, 0).unwrap();
+    let inline = cfg!(target_pointer_width = "64");
+    let error_bytes = if inline {
+        0
+    } else {
+        probe.upcoming_tail_bytes(0, 0).unwrap()
+    };
     let result_bytes = probe.upcoming_tail_bytes(1, 0).unwrap();
     vm.heap = GcHeap::with_limit(error_bytes + result_bytes);
     vm.heap.alloc_leaf(0, &[]).unwrap();
     vm.with_execution([0, 0], &cancel, |execution| {
         let result = execution.native_scalar_result(Err(2), 3).unwrap();
+        assert!(!result.is_inline());
         assert_eq!(execution.heap.live_bytes(), error_bytes + result_bytes);
         // SAFETY: the fresh Result retains its error and no allocation intervenes.
         unsafe {
@@ -98,7 +139,15 @@ fn native_result_roots_the_error_before_allocating_its_wrapper() {
             let [error] = execution.heap.refs(result).unwrap() else {
                 panic!("expected one Err payload")
             };
+            assert_eq!(error.is_inline(), inline);
             assert_eq!(execution.heap.layout_tag(*error).unwrap(), 2);
+        }
+        let ok = execution.native_scalar_result(Ok(7), 3).unwrap();
+        assert!(!ok.is_inline());
+        // SAFETY: the Ok is fresh and has not crossed a safepoint.
+        unsafe {
+            assert_eq!(execution.heap.layout_tag(ok).unwrap(), 0);
+            assert_eq!(execution.heap.value_scalars(ok, &mut 0).unwrap(), &[7]);
         }
     });
 }

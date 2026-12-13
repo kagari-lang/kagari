@@ -128,7 +128,6 @@ struct Shape {
     names: Vec<String>,
     fields: Vec<Ty>,
     variant: Option<String>,
-    reports_failure: bool,
 }
 
 impl Shape {
@@ -144,7 +143,6 @@ impl Shape {
             fields: fields.clone(),
             names: Vec::new(),
             variant: None,
-            reports_failure: false,
         })
     }
 
@@ -171,7 +169,6 @@ impl Shape {
                 .map(|field| field.ty.clone())
                 .collect(),
             variant: None,
-            reports_failure: false,
         })
     }
 
@@ -201,7 +198,6 @@ impl Shape {
                         &variant.name,
                         &variant.payload,
                         variant.shape.labels(),
-                        variant.reports_failure,
                     );
                 }
             }
@@ -218,13 +214,7 @@ impl Shape {
                 .name()
                 .ok_or_else(|| unsupported("Core enum variant"))?;
             if select(index, name) {
-                return Self::variant(
-                    index,
-                    name,
-                    &variant.payload,
-                    variant.shape.labels(),
-                    variant.reports_failure,
-                );
+                return Self::variant(index, name, &variant.payload, variant.shape.labels());
             }
         }
         Err(unsupported("enum variant"))
@@ -235,7 +225,6 @@ impl Shape {
         name: &str,
         fields: &[Ty],
         labels: Option<&[String]>,
-        reports_failure: bool,
     ) -> Result<Self, Error> {
         if labels.is_some() {
             return Err(unsupported("named variant payload"));
@@ -246,7 +235,6 @@ impl Shape {
             fields: fields.to_vec(),
             names: Vec::new(),
             variant: Some(name.to_owned()),
-            reports_failure,
         })
     }
 
@@ -255,7 +243,6 @@ impl Shape {
             ty.clone(),
             self.tag,
             self.fields.iter().cloned(),
-            self.reports_failure,
             scope.execution.cancel,
         )?)
     }

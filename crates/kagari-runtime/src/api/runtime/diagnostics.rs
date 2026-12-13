@@ -3,15 +3,14 @@ use std::ops::Range;
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
 use crate::{
+    code::symbols::ErrorSource,
     error::RuntimeErrorKind,
-    heap::{
-        GcError,
-        error_origins::{ErrorFrame, ErrorSource, ErrorTrace},
-    },
+    heap::GcError,
     host::HostFault,
     vm::{
         ExecutionError, Fault, Location,
         async_failure::{AsyncBoundary, TaskCancellation, TaskFailure},
+        backtrace::{ErrorFrame, ErrorTrace},
     },
 };
 
@@ -151,7 +150,7 @@ impl Location {
 }
 
 impl ErrorTrace {
-    /// Resolve constructor frames on first inspection, innermost first.
+    /// Resolve script frames on first inspection, innermost first.
     pub fn frames(&self) -> &[ErrorFrame] {
         self.resolve()
     }

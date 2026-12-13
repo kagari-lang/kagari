@@ -59,6 +59,12 @@ without acquiring a temporary root, even for a prefix of references.
 Use `GenericAdapter::plain` for a scoped function pointer or
 `GenericAdapter::configured` to capture installation state.
 
+A Rust `NativeFault` signals an execution failure. A script `Err(e)` is an
+ordinary enum value and does not capture diagnostics. If a `NativeFn` needs
+the current script stack, call `cx.capture_backtrace()?` explicitly and keep
+the returned `ErrorTrace` in Rust. It is independent of the script payload.
+See [Native backtrace capture](spec/embedding-api.md#error-and-diagnostic-model).
+
 ## Generic contracts, defaults and selected calls
 
 For `echo<T, U>(x: T) -> T`, parameter and result both use
@@ -116,8 +122,8 @@ directly in Rust.
 
 ### Private core Native bindings
 
-`core::ops` and `core::result` own the private declarations for range endpoint
-projection and `Result` error-origin transfer. There is no second registered
+Only the private range endpoint helpers in `core::ops` use
+`FoundationNative::RangeBound`. There is no `Result` helper, second registered
 owner or duplicate HIR signature source. For example, HIR checks
 `range_bound(self, false)` by the ordinary private declaration, and the compiler
 records its applied signature and dependency. The same verified contract is used

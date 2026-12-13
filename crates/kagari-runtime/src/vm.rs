@@ -3,6 +3,7 @@
 pub(crate) mod aggregate;
 mod arrays;
 pub(crate) mod async_failure;
+pub(crate) mod backtrace;
 mod call;
 mod closures;
 pub(crate) mod debug;
@@ -20,7 +21,6 @@ mod parking;
 pub(super) mod publication;
 mod ranges;
 mod reentry;
-mod result;
 mod scratch;
 mod statics;
 mod strings;
@@ -55,9 +55,9 @@ use self::{
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
 use super::{
-    code::{BodyIndex, CodeLease, NamedEntry, PreparedFunc, ProgramImage},
+    code::{BodyIndex, CodeLease, NamedEntry, PreparedFunc, ProgramImage, symbols::ErrorSource},
     compact::jit::BackendCounts,
-    heap::{GcError, GcHeap, GcSlot, error_origins::ErrorSource, roots::Root},
+    heap::{GcError, GcHeap, GcSlot, roots::Root},
     host::{HostAccess, HostFault, HostStore},
     native::binding::NativeFault,
 };

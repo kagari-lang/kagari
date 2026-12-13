@@ -92,7 +92,7 @@ impl FunctionLowerer<'_, '_> {
         }
     }
 
-    fn construct_protocol_enum(
+    pub(super) fn construct_protocol_enum(
         &mut self,
         ty: &Ty,
         variant: usize,

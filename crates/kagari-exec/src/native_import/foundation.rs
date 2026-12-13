@@ -1,13 +1,13 @@
 //! Binding identities and contracts reserved by the core Runtime, not by a product.
 use crate::{
     declarations::{NativeDeclaration, callable::CallableImplementation},
-    exec_types::{PublicItem, identity::last_segment, type_contract},
+    exec_types::identity::last_segment,
     native_import::NativeImport,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
     callable::Signature,
-    language::{binding, schema::CoreEnum},
+    language::binding,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{GenericParam, NominalTy, Ty},
@@ -16,8 +16,6 @@ use kagari_types::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoundationNative {
     RangeBound(RangeKind),
-    MakeErrResidual,
-    ForwardErrOrigin,
 }
 
 impl FoundationNative {
@@ -28,28 +26,21 @@ impl FoundationNative {
         if id.depth() != 1
             || module.package().as_str() != "kagari-core"
             || module.path_len() != 1
+            || module.segment(0)? != "ops"
             || segment.kind != DefinitionKind::Function
             || segment.occurrence != 0
         {
             return None;
         }
-        match module.segment(0)? {
-            "ops" => Some(Self::RangeBound(match segment.name {
-                "range_bound" => RangeKind::Exclusive,
-                "inclusive_bound" => RangeKind::Inclusive,
-                "from_bound" => RangeKind::From,
-                "to_bound" => RangeKind::To,
-                "to_inclusive_bound" => RangeKind::ToInclusive,
-                "full_bound" => RangeKind::Full,
-                _ => return None,
-            })),
-            "result" => match segment.name {
-                "make_err_residual" => Some(Self::MakeErrResidual),
-                "forward_err_origin" => Some(Self::ForwardErrOrigin),
-                _ => None,
-            },
-            _ => None,
-        }
+        Some(Self::RangeBound(match segment.name {
+            "range_bound" => RangeKind::Exclusive,
+            "inclusive_bound" => RangeKind::Inclusive,
+            "from_bound" => RangeKind::From,
+            "to_bound" => RangeKind::To,
+            "to_inclusive_bound" => RangeKind::ToInclusive,
+            "full_bound" => RangeKind::Full,
+            _ => return None,
+        }))
     }
 
     pub fn import_allowed(import: &NativeImport, caller: &ModuleIdentity) -> bool {
@@ -67,19 +58,16 @@ impl FoundationNative {
         if Self::for_id(id) != Some(self) {
             return false;
         }
-        let (arity, signature) = self.signature(id);
+        let signature = self.signature(id);
         let function = &declaration.function;
         function.implementation == CallableImplementation::Native(id.clone())
-            && {
-                let view = id;
-                last_segment(view).is_some_and(|part| part.name == function.signature.name)
-            }
+            && last_segment(id).is_some_and(|part| part.name == function.signature.name)
             && function
                 .signature
                 .generic_params
                 .iter()
                 .map(|parameter| (parameter.owner.authored(), parameter.position))
-                .eq((0..arity).map(|position| (Some(id), position)))
+                .eq([(Some(id), 0)])
             && function.signature.bounds.is_empty()
             && function.host_policy.is_none()
             && function.method_policy == Default::default()
@@ -99,64 +87,28 @@ impl FoundationNative {
             && declaration.callable_requirements.is_empty()
     }
 
-    pub fn schema_matches(self, owner: &ModuleIdentity, items: &[PublicItem]) -> bool {
-        if matches!(self, Self::RangeBound(_)) {
-            return true;
+    fn signature(self, id: &DefinitionId) -> Signature {
+        let Self::RangeBound(kind) = self;
+        let item = GenericParam {
+            owner: id.into(),
+            position: 0,
         }
-        let id = binding::result_declaration();
-        type_contract(owner, items, &id)
-            .is_some_and(|schema| CoreEnum::Result.shape_valid(&id, schema.shape()))
-    }
-
-    fn signature(self, id: &DefinitionId) -> (usize, Signature) {
-        let parameter = |position| {
-            GenericParam {
-                owner: id.into(),
-                position,
-            }
-            .as_type()
+        .as_type();
+        let range_item = if kind == RangeKind::Full {
+            Ty::builtin(BuiltinType::Unit)
+        } else {
+            item.clone()
         };
-        let never = Ty::builtin(BuiltinType::Never);
-        let result = |value, error| binding::result(value, error);
-        let (arity, params, result) = match self {
-            Self::RangeBound(kind) => {
-                let item = parameter(0);
-                let range_item = if kind == RangeKind::Full {
-                    Ty::builtin(BuiltinType::Unit)
-                } else {
-                    item.clone()
-                };
-                let bound = Ty::enumeration(NominalTy {
-                    declaration: binding::bound_declaration(),
-                    arguments: vec![item],
-                    associated_types: Default::default(),
-                });
-                (
-                    1,
-                    vec![
-                        Ty::range(Box::new(range_item), kind),
-                        Ty::builtin(BuiltinType::Bool),
-                    ],
-                    bound,
-                )
-            }
-            Self::MakeErrResidual => {
-                let residual = result(never, parameter(1));
-                (
-                    2,
-                    vec![result(parameter(0), parameter(1)), parameter(1)],
-                    residual,
-                )
-            }
-            Self::ForwardErrOrigin => {
-                let converted = result(parameter(0), parameter(2));
-                (
-                    3,
-                    vec![result(never, parameter(1)), parameter(2)],
-                    converted,
-                )
-            }
-        };
-        (arity, Signature { params, result })
+        Signature {
+            params: vec![
+                Ty::range(Box::new(range_item), kind),
+                Ty::builtin(BuiltinType::Bool),
+            ],
+            result: Ty::enumeration(NominalTy {
+                declaration: binding::bound_declaration(),
+                arguments: vec![item],
+                associated_types: Default::default(),
+            }),
+        }
     }
 }

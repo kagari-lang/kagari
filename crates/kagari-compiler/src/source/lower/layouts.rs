@@ -291,7 +291,6 @@ fn enum_layout(
         planner.check()?;
         let payload = planner.arguments(&variant.payload, &substitution, span)?;
         variants.push(EnumVariantLayout {
-            reports_failure: variant.reports_failure,
             shape: variant.shape.clone(),
             declaration: variant.id.clone(),
             payload: payload.iter().map(|ty| planner.encode_type(ty)).collect(),

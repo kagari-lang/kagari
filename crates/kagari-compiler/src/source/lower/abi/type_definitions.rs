@@ -75,7 +75,6 @@ pub(super) fn lower(
                         .variants
                         .iter()
                         .map(|variant| VariantDef {
-                            reports_failure: variant.reports_failure,
                             shape: variant.shape.clone(),
                             name: variant.name.clone(),
                             payload: variant

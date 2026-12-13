@@ -50,6 +50,7 @@ identities, including associated members, constructors, documentation and naviga
 | `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet and their cursors |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
+| [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
 | [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
 | `std::io` | Host-backed `print(String)` and `println(String)`, installed separately |
 
@@ -107,9 +108,9 @@ but does not start either Future. For example, `core::task::join(async { read_a(
 async { read_b().await }).await` permits both IO waits to be pending without creating
 public Tasks. Awaiting starts both branches cooperatively, returns values
 in input order, and completes local cleanup before exposing the result. `join`
-does not inspect Result values. `try_join` returns the first observed Err without
-replacing its optional diagnostic origin, or Ok of both success values. A selected
-Err closes the unfinished sibling before publication; an execution failure closes
+does not inspect Result values. `try_join` returns `Err(e)` with the first observed
+error payload, or `Ok` of both success values. A selected `Err` closes the
+unfinished sibling before publication; an execution failure closes
 siblings and terminates the parent for either combinator. Execution
 failures and cancellation are not converted to E. Duplicate/already-awaited Future
 operands trap; nested Future outputs are not flattened. See the
@@ -318,7 +319,9 @@ stability remains the author's responsibility.
 
 ## Option and Result
 
-`Option<T>` and `Result<T, E>` are standard enum types.
+`Option<T>` and `Result<T, E>` are standard enum types. `Err(e)` carries only
+its declared payload. Constructing, storing, returning or propagating it does
+not implicitly capture a source location or stack, or emit a diagnostic.
 
 Their constructors `Some(value)`, `None`, `Ok(value)` and `Err(error)` are
 available through the selected standard prelude, `Option::Some` / `Option::None`,
@@ -335,15 +338,21 @@ such as `Err::<i32, String>("missing")`, or an explicit owner such as
 are diagnosed: give `val outcome: Result<i32, String> = Ok(42)` an annotation when
 there is no surrounding expected type. Constructors are not first-class functions.
 
-The postfix `?` evaluates its operand once. `Some(v)` / `Ok(v)` produce `v`;
-`None` / `Err(e)` return failure from the nearest function or closure.
-Option propagates only into Option; Result propagates only into Result.
-An operand `Result<T, E>` requires an enclosing `Result<U, F>` with `F: From<E>`.
-Identical errors use the built-in identity conversion. Different errors call the
-selected standard `From` implementation once on Err; Ok never calls it.
-Their success types may differ. The return context of
-a closure is independent of its enclosing function. Postfix chaining such as
-`read()?.field` and `nested??` is supported.
+For standard Option-to-Option and Result-to-Result propagation, postfix `?`
+evaluates its operand once, tests its variant directly and projects `v` from
+`Some(v)` or `Ok(v)`. On `None` or `Err(e)` it returns early from the nearest
+function or closure. A closure has its own return context. Postfix chaining
+such as `read()?.field` and `nested??` is supported.
+
+The enclosing success type may differ from the operand's. Propagating
+`Result<T, E>` into `Result<U, F>` requires `F: From<E>` even though `Ok`
+never runs the conversion. The checked types determine the failure path:
+
+| Operand and return types | Action on failure |
+| --- | --- |
+| Identical `Option<T>` or identical `Result<T, E>` | Return the original carrier unchanged. |
+| Only the success type changes | Construct `None` or `Err(e)` at the return type. The built-in identity conversion needs no call. |
+| The Result error type changes, with or without a success type change | Call the selected `<F as From<E>>::from(e)` once, then construct `Err` with its result at the return type. |
 
 The conversion uses one direct `From` implementation or generic bound. It does not
 search conversion chains or fall back to `TryFrom`, and does not add conversions
@@ -351,13 +360,9 @@ to ordinary assignments, arguments or returns. Source errors are inferred before
 conversion selection; an unconstrained error uses the enclosing error as a
 fallback. An unconstrained closure error can likewise use the source error.
 An independently constrained error is never changed to make a conversion fit.
-Conversion runs in an ordinary script frame, sharing root cancellation and call-depth limits.
+A Script conversion runs in an ordinary frame, sharing root cancellation and call-depth limits.
 Its effects are not rolled back if it traps; traps are not converted into Err.
-The outer failure retains the original Err metadata after its payload changes.
-Propagation uses the ordinary protocols described below. There is no
-`throw`/`try`/`catch` or built-in Error value. New Err captures
-its source and stack; propagation preserves it. See
-[error reporting](error-reporting.md).
+There is no `throw`/`try`/`catch` or built-in Error value.
 See [failure semantics](failure-semantics.md) for traps and termination, which
 `?` cannot intercept, and the [executable example](../../examples/syntax/result-option.kgr).
 
@@ -379,15 +384,27 @@ pub trait Try: FromResidual<Self::Residual> {
 }
 ```
 
-For an operand of type A and an enclosing return type R, `?` requires `A: Try`
-and `R: FromResidual<A::Residual>`. Its expression type is `A::Output`.
-The operand and selected `branch` execute once. Continue yields its payload;
-Break calls the selected `from_residual` once and returns from the nearest function
-or closure. Traps, cancellation and completed effects follow ordinary call rules.
-The compiler records checked method/signature/variant identities; executable
-loading validates these selections without source parsing or trait inference.
+For an operand of type `A` and an enclosing return type `R`, `?` requires
+`A: Try` and `R: FromResidual<A::Residual>`. Its expression type is `A::Output`.
+These checks apply even when the compiler lowers `?` directly. Only the checked
+Core [Option and Result](#option-and-result) pairs above qualify, by declaration
+identity and associated types, not by variant names or matching storage layouts.
 
-| Carrier | Output | Residual | Accepted return carrier |
+Direct propagation calls neither `Try::branch` nor `FromResidual::from_residual`.
+It allocates no intermediate `ControlFlow` or residual. The omitted calls add no
+frames, call depth, debugger steps or cancellation polls. Operand evaluation,
+any required `From` call and construction of a new target value retain their
+ordinary effects, allocation and execution checks. Calls follow the usual
+[reload rules](module-activation.md#live-installations-and-call-selection).
+
+For all other cases, including `ControlFlow`, a custom `Try` or a custom return
+type accepting a Core residual, `?` evaluates the operand once and calls the
+selected `Try::branch` once. `Continue` yields its payload. Only `Break` calls
+`FromResidual::from_residual` once and returns its result from the nearest
+function or closure. Explicit protocol calls remain ordinary calls even on
+Core types; they return their declared values without causing an early return.
+
+| Carrier | Output | Residual | Standard return carrier |
 | --- | --- | --- | --- |
 | `Option<T>` | `T` | `Option<!>` | `Option<U>` |
 | `Result<T, E>` | `T` | `Result<!, E>` | `Result<U, F>` where `F: From<E>` |

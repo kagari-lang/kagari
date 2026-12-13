@@ -198,8 +198,7 @@ fn admit<'a>(
             else {
                 return Ok(None);
             };
-            // Failure variants capture an error origin and are not eligible.
-            if layout.reports_failure || fields.len() != layout.payload.len() {
+            if fields.len() != layout.payload.len() {
                 return Ok(None);
             }
             for (value, ty) in fields.iter().zip(&layout.payload) {

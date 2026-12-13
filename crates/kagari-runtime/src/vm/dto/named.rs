@@ -175,7 +175,6 @@ struct Members {
     names: Vec<String>,
     types: Vec<Ty>,
     variant: Option<String>,
-    reports_failure: bool,
 }
 
 impl Members {
@@ -195,7 +194,6 @@ impl Members {
                 names: Vec::new(),
                 types: variant.payload.clone(),
                 variant: Some(variant.name.clone()),
-                reports_failure: variant.reports_failure,
             })
         } else if schema.variants.is_empty() {
             Ok(Self {
@@ -207,7 +205,6 @@ impl Members {
                     .collect(),
                 types: schema.fields.iter().map(|field| field.ty.clone()).collect(),
                 variant: None,
-                reports_failure: false,
             })
         } else {
             Err(Fault::InvalidAggregateLayout)
@@ -226,7 +223,6 @@ impl Members {
             ty,
             self.tag,
             self.types.iter().cloned(),
-            self.reports_failure,
             scope.execution.cancel,
         )
     }
