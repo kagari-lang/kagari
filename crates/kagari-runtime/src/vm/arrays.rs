@@ -254,42 +254,24 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// Reads and scalar writes can skip effect dispatch on success. On
-    /// fault the banks and array are unchanged for ordinary dispatch.
+    /// The interpreter and projected effects consume the same linked operand.
+    /// Only reference stores require the retention policy in `store_array_element`.
     #[inline(never)]
-    pub(super) fn try_array_access(
-        &mut self,
-        instruction: &PreparedInstruction,
-        refs: usize,
-        scalars: usize,
-    ) -> bool {
-        self.array_access(
-            [refs, scalars],
-            instruction.opcode,
-            instruction.a(),
-            instruction.b(),
-            instruction.c(),
-        )
-        .is_ok()
-    }
-
-    #[inline]
     pub(super) fn array_access(
         &mut self,
         [refs, scalars]: [usize; 2],
-        opcode: Opcode,
-        array: u32,
-        index: u32,
-        value: u32,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
-        let array = self.scratch.refs[refs + array as usize];
+        let array = self.scratch.refs[refs + instruction.a() as usize];
+        let index = instruction.b();
+        let value = instruction.c();
         // Signed scalars are sign-extended. A negative index therefore cannot
         // fit any u32-length tail, even on a 64-bit target.
         let bits = self.scratch.scalars[scalars + index as usize];
         let index = tail_index(bits)?;
         // SAFETY: the exact array and element types were independently verified;
         // active bank slots are live. Nothing collects or reenters during access.
-        match opcode {
+        match instruction.opcode {
             Opcode::ArrayGetRef => {
                 self.scratch.refs[refs + value as usize] =
                     unsafe { self.heap.array_ref(array, index) }.map_err(array_fault)?;
@@ -304,7 +286,7 @@ impl Execution<'_> {
             }
             Opcode::ArraySetScalar => {
                 let bits = self.scratch.scalars[scalars + value as usize];
-                unsafe { self.store_array_element(array, index, Returned::Scalar(bits)) }?;
+                unsafe { self.heap.array_set_scalar(array, index, bits) }.map_err(array_fault)?;
             }
             _ => unreachable!("linked array access"),
         }

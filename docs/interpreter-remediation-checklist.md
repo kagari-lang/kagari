@@ -323,9 +323,10 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
   `goto startfunc` and an inline `OP_RETURN1`
   ([lvm.c](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1681-L1697),
   [ldo.c](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L614-L643),
-  [lvm.c](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1763-L1790)): by source
-  reading, about fifty machine instructions, one out-of-line call, a reused
-  frame record, one stack compare and one GC-debt compare. In the model, on the
+  [lvm.c](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1763-L1790)).
+  [Stack growth](https://github.com/lua/lua/blob/v5.4.9/ldo.h#L26-L52) can
+  trigger a GC check; there is no unconditional debt check on that path.
+  C source alone does not establish a machine instruction count. In the model, on the
   same body and with today's polls, the restructured protocol takes `calls`
   from 71.18 to 34.51 ns and `fibonacci` from 67.00 to 21.12.
 - **Change.** The loop keeps frame, body, bases and PC in locals. `CallDirect`:

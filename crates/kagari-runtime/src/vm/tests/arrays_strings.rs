@@ -44,10 +44,17 @@ fn text<'a>(vm: &'a Vm, value: &TypedRoot) -> &'a str {
 fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
     let cancel = CancellationToken::default();
     let product = compile(ARRAYS);
-    let functions = ["make_numbers", "set_number", "read_number", "make_labels"]
-        .map(|name| identity(&product, name));
+    let functions = [
+        "make_numbers",
+        "set_number",
+        "read_number",
+        "make_labels",
+        "set_consecutive",
+    ]
+    .map(|name| identity(&product, name));
     let image = StagedProgram::link(product, &cancel).unwrap();
-    let [make, set, read, labels] = functions.map(|identity| image.bind_named(&identity).unwrap());
+    let [make, set, read, labels, consecutive] =
+        functions.map(|identity| image.bind_named(&identity).unwrap());
     let entry = image.image.entry().unwrap();
     let mut vm = Vm::dedicated(image.image, Limits::default());
     assert!(matches!(
@@ -69,7 +76,8 @@ fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
         Value::Unit
     ));
 
-    for bad in [2, (-1i64) as u64] {
+    // Truncating the index before checking it would overwrite the live alias at 1.
+    for bad in [2, (-1i64) as u64, (1 << 32) + 1] {
         let Err(error) = vm.run_named(
             &set,
             &[
@@ -84,18 +92,35 @@ fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
         assert!(matches!(error.fault, Fault::ArrayIndexOutOfBounds));
         assert!(error.location.unwrap().origin.is_some());
     }
-    assert!(
-        matches!(vm.run_named(&read, &[Argument::Ref(&array), Argument::Scalar(u64::MAX)], &cancel), Err(error) if matches!(error.fault, Fault::ArrayIndexOutOfBounds))
-    );
-    assert!(matches!(
-        vm.run_named(
+    for bad in [1 << 32, u64::MAX] {
+        let result = vm.run_named(
             &read,
-            &[Argument::Ref(&array), Argument::Scalar(1)],
-            &cancel
-        )
-        .unwrap(),
-        Value::Scalar(12)
-    ));
+            &[Argument::Ref(&array), Argument::Scalar(bad)],
+            &cancel,
+        );
+        assert!(
+            matches!(result, Err(error) if matches!(error.fault, Fault::ArrayIndexOutOfBounds))
+        );
+    }
+    let max = i32::MAX as u64;
+    let Err(error) = vm.run_named(
+        &consecutive,
+        &[Argument::Ref(&array), Argument::Scalar(max)],
+        &cancel,
+    ) else {
+        panic!("overflow after the first store must trap");
+    };
+    assert!(matches!(error.fault, Fault::Overflow));
+    for (index, expected) in [(0, max), (1, 12)] {
+        let value = vm
+            .run_named(
+                &read,
+                &[Argument::Ref(&array), Argument::Scalar(index)],
+                &cancel,
+            )
+            .unwrap();
+        assert!(matches!(value, Value::Scalar(bits) if bits == expected));
+    }
     let labels = rooted(vm.run_named(&labels, &[], &cancel).unwrap());
     assert!(
         matches!(vm.run_named(&read, &[Argument::Ref(&labels), Argument::Scalar(0)], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))

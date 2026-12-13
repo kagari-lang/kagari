@@ -1278,9 +1278,13 @@ is claimed.
 
 The active [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
 owns CM00–CM06. CM00–CM05 are implemented; [CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
-and the [field dispatch follow-up](compiler-mir-modernization-plan.md#field-dispatch-follow-up)
-leave Lua parity, call-window costs and compiler scaling open. HotSpot
-techniques beyond this portable interpreter are separate post-CM06 research.
+and the [call-window follow-up](compiler-mir-modernization-plan.md#call-window-follow-up)
+leave Lua parity and compiler scaling open. The [post-CM06 interpreter study](compiler-mir-modernization-plan.md#ie05-portable-leaves-and-dispatch-experiments)
+retains IE05-A's single checked array path. Sieve improved against the handoff
+control, but layout sensitivity and a Mandelbrot slowdown remain open. The
+branch pair and generated tail handlers were experiments only. No new engine
+or IE06 migration is activated. These study
+labels are local to CM, not the historical IP13 checklist IDs below.
 The earlier IP measurements below are historical controls, not CM acceptance.
 
 The finite compact-value, execution-architecture and IP01-IP07 interpreter work

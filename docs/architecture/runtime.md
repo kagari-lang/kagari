@@ -228,9 +228,22 @@ success type. This is not a scalar-bank ABI or a layout guarantee to hosts.
 hold staged inputs until the receiving operation commits. Constructors publish
 the result into a local before clearing the entire outgoing reference suffix.
 An unused staged reference would otherwise keep its object alive during GC,
-even after a zero-input construction. Calls can transfer part of this window
-to a child frame and must retire the remaining roots. Scalar slots contain
-initialized Rust words. Their old bits need no clearing because they carry
+even after a zero-input construction.
+
+For script calls [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs)
+places each nonempty argument bank at the verified staging base. Empty banks
+start after caller locals, not at the unused operand. The arguments already
+occupy the child's parameter slots in an ordinary call. For example, if slots
+0–1 are locals and only 3 of staged slots 2–4 is passed, [Scratch](../../crates/kagari-runtime/src/vm/scratch.rs)
+clears 2, preserves 3 and rebuilds the suffix starting at 4 with nulls. Hidden
+receivers or captures shift the preserved arguments before binding the prefix.
+Return restores a null outgoing suffix starting at 2, even after a narrower
+child. Capacity admission precedes mutation; there is no collection during the
+handoff. The [interpreter](../../crates/kagari-runtime/src/vm/dispatch.rs)
+can reuse the selected active body for this transfer only. The next ordinary
+call selects the current implementation again.
+
+Scalar slots contain initialized Rust words. Their old bits need no clearing because they carry
 no GC edges and verification requires fresh writes before reuse. Bank growth
 still initializes new storage. Debugger watches and parked snapshots use locals.
 
@@ -316,6 +329,13 @@ recognizes the canonical Buffer declaration, not an arbitrary opaque payload
 with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
+
+For a fixed array the verifier establishes exact operand types, including
+parameters. The [interpreter](../../crates/kagari-runtime/src/vm/dispatch.rs#L499-L505)
+and projected effects share [one non-collecting access](../../crates/kagari-runtime/src/vm/arrays.rs#L257-L294).
+Reads and scalar writes report their original fault without retry. A negative
+or oversized index cannot wrap to a live slot. The physical header selects the
+width and scalar admission rules; reference writes still check Host retention.
 
 Scalar slots use their physical width and start at zero in a fresh buffer.
 Managed slots start vacant. A vacant slot is not a valid element, including

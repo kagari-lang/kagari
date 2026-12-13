@@ -148,10 +148,23 @@ impl Scratch {
             && self.images.capacity().min(bound) == admission.images
     }
 
-    /// Set the reference bank's length to `end`, clearing what it adds.
+    /// Keep caller locals and staged arguments. A verified window can start
+    /// after other staged references, which must not survive the handoff.
     #[inline]
-    pub(super) fn set_ref_end(&mut self, end: usize) {
-        if self.refs.len() != end {
+    pub(super) fn enter_refs(&mut self, outgoing: usize, base: usize, users: usize, end: usize) {
+        if outgoing != base {
+            self.refs[outgoing..base].fill(GcSlot::NULL);
+        }
+        self.reset_ref_tail(base + users, end);
+    }
+
+    /// Rebuild the admitted suffix once, whether the previous frame was
+    /// wider or narrower. Only the retained prefix can still contain roots.
+    #[inline]
+    pub(super) fn reset_ref_tail(&mut self, keep: usize, end: usize) {
+        debug_assert!(keep <= self.refs.len() && keep <= end);
+        self.refs.truncate(keep);
+        if keep != end {
             self.refs.resize(end, GcSlot::NULL);
         }
     }

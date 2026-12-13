@@ -1,8 +1,8 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
 **Status: CM00–CM05 implemented; CM06 measured, performance acceptance open.**
-See the [integrated evaluation](#integrated-evaluation), [field dispatch follow-up](#field-dispatch-follow-up)
-and [latest 14-case results](performance-baseline.md#linked-field-dispatch-awfy-windows-2026-12-13).
+See the [integrated evaluation](#integrated-evaluation), [latest 14-case results](performance-baseline.md#ie05-interpreter-experiments-windows-2026-12-13)
+and [post-CM06 interpreter study](#post-cm06-hotspot-interpreter-research).
 The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation. `CM00` is preparation for the six implementation phases, not a
 separate work queue. Phase IDs here refer to compiler modernization, not the
 historical VM package migration. Keep the [interpreter plan](interpreter-performance-plan.md)
@@ -45,7 +45,7 @@ for one verified invocation after module setup. A comparison consuming a jump
 or arithmetic skipping a metamethod instruction did not dispatch that skipped
 word. Lua debug hooks are not a substitute. Amortized time includes all work
 in the invocation; it is neither handler latency nor pure dispatch overhead.
-Observing Kagari can disable [self-tail reuse](../crates/kagari-runtime/src/vm/dispatch.rs#L343-L355).
+Observing Kagari can disable [self-tail reuse](../crates/kagari-runtime/src/vm/dispatch.rs#L347-L360).
 Do not assume the two counts describe identical units of work.
 
 ### Pre-implementation experiments at `a7ab9a22c`
@@ -374,7 +374,7 @@ places arguments after locals. [`MoveToOut*`](../crates/kagari-bytecode/src/veri
 establishes an exact typed write consumed by [window dataflow](../crates/kagari-bytecode/src/verify/flow.rs#L78-L130).
 This is not merely allocator affinity. For `foo(a + b)`, compare a verified final
 producer writing directly to the outgoing area against calling from a contiguous
-ordinary range. Measure against today's overlapping [frame handoff](../crates/kagari-runtime/src/vm/call.rs#L385-L420).
+ordinary range. Measure against today's overlapping [frame handoff](../crates/kagari-runtime/src/vm/call.rs#L418-L456).
 
 **Decision gate:** retain staging unless one model wins and has a complete
 proof for `foo(a(), b(), c())`, nested calls, live-through values, aliasing,
@@ -395,7 +395,7 @@ optimized machine code to verify actual checks, dispatches and addressing.
 - Translate verified instruction starts and targets once per linked body into
   contiguous `ExecPc` positions. Keep the same coordinate in the interpreter,
   frames, ordinary calls/returns, effects, parking and resume. [Return advances
-  the caller directly](../crates/kagari-runtime/src/vm/dispatch.rs#L505-L516);
+  the caller directly](../crates/kagari-runtime/src/vm/dispatch.rs#L468-L477);
   converting PCs on every return would move rather than remove work.
 - Translate closure entry, switch destinations, self-tail sites and park facts
   at link time. Preserve the executing call/await location separately from its
@@ -644,6 +644,66 @@ The runtime test instead supplies the same rooted layout. Compiler update
 evidence scaling remains open under CM03-C; no limits were relaxed. Structure,
 format, workspace Clippy and diff checks passed. Exhaustive matrices remain CI-only.
 
+### Call window follow-up
+
+**CM04-C decision: retain verified staging.** On `030515784`, Permute has
+18.740M direct calls and 47.557M outgoing moves, not two copies per argument.
+`kg inspect` on the cached AWFY KBC shows `permute(self, n - 1)` staging one
+Ref and one Scalar; `swap` stages one Ref and two Scalars. Like Lua 5.4.9
+[`OP_CALL`](https://www.lua.org/source/5.4/lvm.c.html#luaV_execute) and
+[`luaD_precall`](https://www.lua.org/source/5.4/ldo.c.html#luaD_precall),
+the child uses the staged slots in the same interpreter loop. Unlike Lua's
+single tagged stack, Kagari has independently verified split windows and
+traces the entire live reference bank. A last-use local is not an outgoing
+slot: it can remain observable, and a nested argument call consumes its own
+window. No KBC, verifier, evaluation order or native ABI change.
+
+- [CallHandoff](../crates/kagari-runtime/src/vm/call.rs#L250-L302) owns
+  placement even on the active direct path. Resolve the current target each
+  time and carry the already selected body into [dispatch](../crates/kagari-runtime/src/vm/dispatch.rs#L347-L396)
+  and back to the [caller](../crates/kagari-runtime/src/vm/dispatch.rs#L430-L477)
+  only across that transfer. No persistent target cache. Retained images,
+  growth, stack failures, guards and Native preflight retain their slow paths.
+- [Scratch](../crates/kagari-runtime/src/vm/scratch.rs#L151-L170) clears the
+  gap before the arguments and rebuilds the suffix once, instead of growing
+  it with nulls then clearing those slots again. The [window test](../crates/kagari-runtime/src/vm/tests.rs#L393-L428)
+  now dirties both sides of the argument; the first unused slot above it
+  becomes a callee local. See [root ownership](architecture/runtime.md) and
+  [paired results](performance-baseline.md#call-window-handoff-awfy-windows-2026-12-13).
+
+With `uv run python scripts/bench.py profile awfy --only permute`, control
+had 172 `memset` and 72 Ref `Vec::resize` samples out of 4,244; final had
+0 and 130 out of 4,567. No attribution of every `memset` to calls. Final
+`try_enter_direct` appeared in 416 inline samples. `llvm-objdump -d` at the
+PDB-resolved dispatch entry shows a 584-byte stack reservation; Release
+worker `.text` shrank by 416 bytes (`llvm-objdump -h`). These are separate
+builds, not instruction-level proof of individual timing contributions.
+
+Exploratory dev screens (Permute, Towers, List, Json, Sieve, Mandelbrot,
+NBody, Bounce; CPU 4, ABBA, means of process medians) ruled out wider changes:
+
+- A loop following `MoveToOut*` fallthrough into `CallDirect` still decoded
+  each move, needed a separate observer path and changed aggregate direction
+  with order (−1.14%, then +2.42% relative to suffix reset alone). No extra
+  staging interpreter or link table. Preserve legal entries between moves.
+- Passing the general `ScriptCall` and `ReservedCall` through direct entry
+  cost 7.04% against suffix reset alone. Two outlined helpers accounted for
+  627 + 424 of 4,593 Permute samples. Forcing both inline still cost 8.56%.
+  Share placement, root retirement and restore, not the full reservation.
+- Skipping PC publication on ordinary returns had inconsistent results under
+  load. Retain publication, the capacity recheck and scalar initialization.
+
+**Open:** full Sieve regressed in both orders. `count awfy --only sieve`
+reported 9,001 `CallDirect` among 294,204,009 instructions but 48,204,000
+array reads/writes. The [inner loops](../benchmarks/suites/awfy/micro/sieve.kgr#L6-L16)
+have no calls. [IE01](#ie01-release-path-reconstruction) reproduced the
+regression and compared machine paths; its microarchitectural cause is open.
+No full Lua rescore. Local validation: 27 focused runtime cases (windows,
+failed admission, GC, capture/receiver binding, reload, parking, debugger,
+Native reentry and JIT roots), 7 cancellation-enabled cases and actual
+`full-native` oracle checks for Permute, Towers and List. Structure, format
+and workspace Clippy passed. Exhaustive matrices remain CI-only.
+
 ## 4. Explicit deferrals
 
 | Deferred work | Reopen only when |
@@ -657,9 +717,96 @@ format, workspace Clippy and diff checks passed. Exhaustive matrices remain CI-o
 
 ### Post-CM06 HotSpot interpreter research
 
-**Deferred, not an acceptance gate or a new phase.** Once CM06 is complete,
-use its profiles to decide whether a separate study is warranted. If this plan
-is retired, carry only the remaining questions into the runtime review.
+**IE01–IE04: research and design only.** These IDs are local to this study,
+not the older IP13 remediation items. No new backend, ABI or KBC change.
+[IE04](#ie04-execution-boundary-and-decision) keeps portable Rust as the
+reference and recommends testing the cost of one verified operation before
+changing how all operations dispatch. [IE05](#ie05-portable-leaves-and-dispatch-experiments)
+subsequently tested that decision. IE06 has not been activated.
+
+#### IE01 Release path reconstruction
+
+[Paired timing, machine, hashes, PE ranges and raw RIP classification](performance-baseline.md#interpreter-anatomy-windows-2026-12-13)
+compare A (`030515784`) to B (call handoff). Sieve slowed 4.49% and 5.98%
+on two logical CPUs; Permute improved 11.90% and 10.15%. The difference is
+real for these builds. The claim that the loop simply grew or spilled more
+is not supported. Inside the identified Release loop, Mandelbrot has 99.93%
+of all samples but its shared fetch path has only 22.42%. Sieve has 68.47%
+and 36.89% respectively. Neither percentage measures the cost of `match` alone.
+
+**Which code actually runs?** `kg inspect` on the full Sieve KBC, function
+`@238`, shows the following repeating path through [the inner loop](../benchmarks/suites/awfy/micro/sieve.kgr#L10-L13).
+The boolean slot also carries the outer test. A constant false is materialized
+again each iteration. [Integer immediates](../crates/kagari-bytecode/src/verify/structure/ops.rs#L49-L53)
+are not a legal substitute for a boolean. The table counts x64 instructions
+on one successful **continuing** iteration from each opcode target up to but
+excluding the common observer check. Follow actual branches, counting jumps,
+NOPs and calls once, not their callees. These are static path counts, not
+retired instructions, micro-ops, latency or a comparison to JVM bytecodes.
+
+| Word / operation | A → B Release target RVA (hex) | A → B instructions |
+| --- | --- | ---: |
+| 11 `SubI32Imm` k − 1 | `cf7641` → `d09979` | 20 → 20 |
+| 12 `LoadConst` false | `cf712e` → `d09485` | 20 → 20 |
+| 13 `ArraySetScalar` | `cf79dd` → `d09d07` | 14 → 13 |
+| 14 `AddI32` k + i | `cf7987` → `d09cb1` | 23 → 23 |
+| 15 `JumpIfLtI32` exit not taken | `cf76e7` → `d09a1f` | 22 → 22 |
+| 17 `JumpBack` to word 11 | `cf6fd6` → `d09334` | 3 → 2 |
+| Six shared fetches | 6 × 19 | 114 → 114 |
+| Total excluding called bodies | | **216 → 214** |
+
+- The [fetch path](../crates/kagari-runtime/src/vm/dispatch.rs#L140-L159)
+  tests the observer, checks `ExecPc` against record count, computes `PC × 12`
+  with two LEAs, loads the opcode at +11 and range-checks `opcode - 1`.
+  The final **one** primary indirect branch uses a signed table displacement
+  load, add and `jmp rdx`. Both whole ranges have 32 register-indirect jumps;
+  the others are not 31 additional opcode dispatch sites. B uses `r12d` for
+  PC and `r14` for body here; A has the opposite assignment. These are local
+  observations, not an ABI. `AddI32` reloads the scalar base from `[rbp+198h]`,
+  checks both inputs and destination against the scalar bank, branches on
+  overflow, sign-extends and stores. Bounds, language overflow and PC validity
+  are **three different proofs**. A range branch can also implement the
+  `match` default; it is not necessarily redundant validation.
+- Release loop range 21,642 → 20,773 bytes; `sub rsp, 0x258` (600 bytes)
+  in both, excluding saved registers. The corresponding symbol builds are
+  20,042 → 19,163 bytes, `sub rsp, 0x248` (584). Do not mix builds.
+  On the path above, instructions mentioning `[rbp…]` or `[rsp…]` fell from
+  18 to 16, **not** a spill count. Taking the union of instruction byte
+  intervals, excluding callees, yields 529 → 511 bytes but **16 → 18**
+  distinct aligned 64-byte blocks. Count every block touched by a straddling
+  instruction. This is a layout difference, not an I-cache miss measurement.
+  A load-dependent indirect jump can attract samples even without a mispredict.
+  Isolate placement with equivalent builds and counters before blaming the
+  branch predictor, front end or register allocator.
+- **One boolean store is much more than one dispatch.** In B, `d09d35`
+  calls the former `try_array_access` wrapper (removed in IE05-A)
+  at `d141b0` (96 bytes of stack reservation, reloads opcode and lanes,
+  writes four outgoing arguments); `d141e4` calls `array_access` at `d13db0`.
+  That body switches on the opcode again. [Scalar set](../crates/kagari-runtime/src/heap/arrays.rs#L206-L213)
+  uses [insert with zero shift](../crates/kagari-runtime/src/heap/storage/arrays.rs#L198-L224).
+  The move is optimized away, but `d13f02` calls [ArrayKind::admits](../crates/kagari-runtime/src/heap/arrays.rs#L74-L88)
+  at `cb96e0` (Bool: compare against 2), then a separate kind dispatch
+  selects the byte store at `d140cb`. Following the successful edges adds
+  22 wrapper + 75 body + 8 carrier instructions including returns, giving
+  **319** with the six dispatches. For reproduction select opcode table
+  entry `0x49 - 0x47` and kind 2 in both kind tables. The equivalent A/B
+  wrapper and array-body disassemblies agree after stripping addresses and
+  RIP-relative displacements. This identifies recurring work, **not** a new
+  cost introduced by the handoff. With 48,204,000 accesses including
+  33,207,000 stores, the success paths imply 129,615,000 nested machine
+  `call` executions (two per access plus one per store), not script calls.
+- **Compiler opportunity, separate from dispatch:** the two loop tails test
+  for forward exit then run a separate `JumpBack` on continuation. The full
+  count has 47,100,000 `JumpBack` (16.01% of all instructions). Check a
+  conditional back-edge with explicit taken-edge cancellation and the original
+  back-edge fault PC before spending effort on a faster unconditional jump.
+  This is an opportunity count, not a speedup prediction. A checked update
+  may neither move across the store nor change overflow order. `k += i`
+  has a variable step, unlike the [literal-step fusion](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/loops.rs#L253-L270).
+  [Forward-only targets](../crates/kagari-bytecode/src/verify/structure/control.rs#L104-L112)
+  rule out simply reversing the encoded comparison.
+
+#### IE02 HotSpot templates and transitions
 
 On the local x86-64 Zulu OpenJDK 17.0.7+7, `java -Xint -XX:+PrintFlagsFinal -version`
 reported `UseCompiler=false`, `UseInterpreter=true`, `ProfileInterpreter=false`,
@@ -691,6 +838,198 @@ which pairs ran or how much time they saved. Separate four mechanisms:
    preserve precise faults, observation, cancellation and resume boundaries.
    Compare actual dispatches, elapsed time and code size, not opcode count alone.
 
-Use Sieve and Mandelbrot for scalar chains, List and Permute for field access
-and calls, plus an unaffected control. Vary one mechanism at a time. Retain the
-portable design if gains are noisy, workload-specific or outweighed by complexity.
+**Local machine check.** `java -Xint -XX:+UnlockDiagnosticVMOptions
+-XX:+PrintInterpreter -version` on that Zulu build printed 271 codelets,
+77 KiB reported code size. This includes adapters and slow paths, not just
+opcode bodies. `javac -g:none` and `javap -c` on static methods with the
+following bodies produced the sequences below (omit final return). These
+are class-file inputs; the emitted codelets are available, not evidence of
+which entries a timed execution took.
+
+| Operation | `javap` and local x64 interpreter | What transfers to Kagari |
+| --- | --- | --- |
+| `int a, b; a += b; return a;` (parameters) | `iload_0 iload_1 iadd istore_0 iload_0`. `iadd` 64 B including padding; cached entry skips `mov eax,[rsp]; add rsp,8`, then loads the other operand, advances SP and adds. | Compare the entire producer/consumer chain, not one cached Java add against one checked three-address operation. Java wraps. |
+| `return a[i];` on `int[]` | `aload_0 iload_1 iaload`. [Index check](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateTable_x86.cpp#L742-L778) sign-extends, compares unsigned, then `mov eax,[rdx+rax*4+16]` on this build. | Inline a checked, typed leaf, not an unchecked address. Kagari also accepts wider indices. |
+| `a[k-1] = false;` on `boolean[]` | `aload_0 iload_1 iconst_1 isub iconst_0 bastore`. [bastore](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateTable_x86.cpp#L1168-L1189) 96 B: distinguishes byte/boolean arrays, conditionally masks and stores one byte. | Kagari knows the exact element type at verification. Do not mask malformed host values to manufacture a valid Bool. |
+| `return obj.field;` on an int field | `aload_0 getfield`. `fast_igetfield` 64 B still [loads the cached offset](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateTable_x86.cpp#L3407-L3466). Fused [fast_iaccess_0](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateTable_x86.cpp#L3493-L3536) adjusts BCP around the faulting access. | Our [linked field](architecture/runtime/scalar-execution.md) already embeds the offset. Preserve interior origins when combining instructions. |
+| `return add(a,b);` | `iload_0 iload_1 invokestatic`. [Prepare invoke](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateTable_x86.cpp#L3541-L3617) saves BCP and selects a result continuation; [normal entry](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateInterpreterGenerator_x86.cpp#L1275-L1329) reuses arguments, [return entry](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateInterpreterGenerator_x86.cpp#L205-L240) restores caller state. | Reuse arguments, not a permanent target. Script frames and handler transfers are independent. |
+
+The printed `iadd` tail `41 0f b6 5d 01 49 ff c5 49 ba <imm64> 41 ff 24 da`
+loads the next opcode at `[r13+1]`, increments BCP, selects the dispatch
+row and jumps through `[r10+rbx*8]`. [Handler-local dispatch](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/interp_masm_x86.cpp#L825-L871)
+uses a [TOS-state × bytecode table](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/interpreter/templateInterpreter.hpp#L66-L80).
+`r14` addresses locals; `rax` or `xmm0` holds **one** typed top value.
+`vtos` means not cached, not necessarily empty. [Adapters](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateInterpreterGenerator_x86.cpp#L1690-L1725)
+materialize unmatched input states. A C++ generator helper is not a runtime
+C++ call. Replicating dispatch and eliminating operand traffic are independent.
+
+[VM transitions](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/interp_masm_x86.cpp#L254-L316)
+distinguish nonblocking, non-GC leaves from calls needing saved BCP/locals.
+[Safepoint entries](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/x86/templateInterpreterGenerator_x86.cpp#L364-L372)
+push cached values before VM entry; [interpreted roots](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/runtime/frame.cpp#L815-L893)
+use bytecode-specific maps. [Dispatch-table switching](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/interpreter/templateInterpreter.cpp#L302-L344)
+and explicit polls coexist. Do not import JVM safepoints, implicit null-fault
+handling or Java stack layout into the actor heap. The transferable rule is
+that an operation must declare what can change while execution leaves it.
+
+#### IE03 Other interpreter mechanisms
+
+Source comparisons unless explicitly measured. None establishes a Kagari speedup.
+
+- **Lua 5.4.9.** [Configuration](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L38-L44)
+  and [jump-table macros](https://github.com/lua/lua/blob/v5.4.9/ljumptab.h#L8-L19)
+  distinguish a C switch from computed goto. The vendored Windows worker's
+  `lvm.o` was built by MSVC 19.44.35229.0; `luaV_execute+0x1da..+0x206`
+  masks seven opcode bits and dispatches via a compiler-generated jump table.
+  This comparator does not require computed goto. [Fetch and Protect](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1110-L1180)
+  publish state and handle stack relocation. [Integer table access and fields](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1270-L1368)
+  use different fast paths with metamethod fallback. [Ordinary calls](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L623-L635)
+  reuse the argument area; [the GC check](https://github.com/lua/lua/blob/v5.4.9/ldo.h#L26-L52)
+  is conditional on stack growth, not a fixed tax on each call.
+- **LuaJIT 2.1 x64 GC64 interpreter**, commit `b82d612f`. [Win64 aliases](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L15-L50)
+  bind BASE/KBASE/PC/DISPATCH to `rdx/rdi/rsi/rbx`. [Replicated tails](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L211-L254)
+  load a 32-bit word, decode opcode/A, advance PC and jump. [Stack growth](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L539-L568)
+  publishes and reloads state. [Arithmetic](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L3381-L3467)
+  depends on numeric mode; [table access](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L3872-L3975)
+  distinguishes array bounds and string hash chains. [Return](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L4478-L4545)
+  can reconstruct the caller from the call operand. One tagged base and a
+  saved PC cannot replace Kagari's two banks, result destination and lease.
+- **CPython 3.14.0.** [One generator](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Tools/cases_generator/tier1_generator.py#L217-L270)
+  supplies [three build-time strategies](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/ceval_macros.h#L50-L120):
+  switch, computed goto or uniform functions using `musttail` **and**
+  `preserve_none`. The latter pass frame, SP, thread, IP and operand (plus
+  last opcode with stats). [Windows opt-in](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/PCbuild/build.bat#L39-L43)
+  uses LLVM 19+, not ordinary MSVC. [Python calls](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/bytecodes.c#L4019-L4059)
+  still push a frame and save a continuation. A tail jump to the next
+  handler is not script recursion elimination.
+- **V8 Ignition 13.8.258.31.** [Generated handlers](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/interpreter-generator.cc#L45-L65)
+  use an [internal x64 descriptor](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/codegen/x64/register-x64.h#L287-L290):
+  accumulator, offset, bytecode array and dispatch table in `rax/r9/r12/r15`.
+  [Dispatch](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/interpreter-assembler.cc#L1285-L1318)
+  may absorb a short `Star` before the tail transfer. [Calls invalidate cached state](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/interpreter-assembler.cc#L713-L751);
+  [reload](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/interpreter-assembler.cc#L73-L151)
+  is selective. Borrow that invalidation contract, not an implicit accumulator
+  or a second bytecode format.
+
+#### IE04 Execution boundary and decision
+
+**Keep the Rust loop. First remove avoidable work inside a handler; only
+then decide whether the remaining shared dispatch cost buys another ABI.**
+The target is an ownership contract, not a new `Cursor` allocation, a second
+interpreter, or a requirement to split every arm into a function.
+
+| Transition | Authority and obligations |
+| --- | --- |
+| Local step | Selected `CodeLease` owns immutable records and origin mapping. Keep `ExecPc` and both bases local. Scratch slots are canonical. Checked arithmetic commits once on success; publish the failing PC before raising a fault. No register-only GC roots. |
+| Checked leaf | No allocation, observation, reentry or bank growth. Borrow operands after any observer. Validate dynamic state **before** the first write. On rejection the untouched instruction can go to the existing [effect path](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L65-L78) for precise faults. A completed effect must never be retried. |
+| Transfer | Publish the call PC before cancellation and admission. [CallHandoff](../crates/kagari-runtime/src/vm/call.rs#L250-L302) owns placement, not the dispatch ABI. Ordinary calls select current code; retained frames/closures keep leases. Only successful return advances the caller; static initialization retries its access. Respect guards and drive floors. |
+| Escape or resume | Publish exact PC and roots before debug callbacks, allocation, Native or [reentry](../crates/kagari-runtime/src/vm/reentry.rs#L104-L137). Discard borrowed pointers across growth or reentry. [Parking](../crates/kagari-runtime/src/vm/parking.rs#L47-L133) captures verified live values and selected images, not outgoing windows or machine registers. Reacquire banks from the surviving frame. A taken back-edge observes the configured cancellation policy, not a new per-op poll. |
+
+**Choice of mechanism:**
+
+1. **Portable Rust first.** Try a linked scalar-array leaf using the exact
+   [verified element and bank](../crates/kagari-bytecode/src/verify/structure/arrays.rs#L164-L202).
+   Existing [kind metadata](../crates/kagari-runtime/src/code.rs#L1075-L1089)
+   covers constructors, not every user of an array parameter. Resolve the
+   element kind from the verified operand at link time; do not assume a local
+   constructor or introduce a second per-access table. Keep null/tag, actual
+   storage compatibility, full-width signed/unsigned index and length checks.
+   Only omit repeated carrier admission with end-to-end [producer proof](architecture/runtime/scalar-execution.md)
+   for the exact kind. Keep heap/host ingress checked, and reference stores
+   with their retention policy. Do not duplicate width/extension semantics.
+   Preserve the [earlier ARM64 win](performance-baseline.md#g13b--ie02-checked-scalar-array-dispatch-retained)
+   from skipping generic effects on success. The new question is whether
+   the wrapper can finish that operation without nested generic calls.
+2. **Rust function-per-opcode: no production route.** On stable rustc 1.100.0
+   `pub fn f(x:u64)->u64 { become g(x) } fn g(x:u64)->u64 { x }` with
+   `--edition=2024 --crate-type=lib --emit=metadata` fails E0658. Optional
+   LLVM sibling-call optimization is not a bounded-stack guarantee. Returning
+   to a trampoline on each opcode is a different experiment.
+3. **Generated handlers: conditional research only.** [Locked Cranelift
+   0.137.1](../Cargo.lock#L228-L231) has [Tail](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/call_conv.rs#L90-L97),
+   [matching convention/result checks](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/verifier/mod.rs#L1710-L1734)
+   and [x64 indirect lowering](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/lower.isle#L3556-L3579).
+   [Integer arguments](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/abi.rs#L1022-L1041)
+   are not Win64 Fastcall. A possible private signature is `(context, body,
+   ordinal, scalar_base, ref_base) -> exit_reason`; an ordinary call from a
+   platform ABI wrapper enters the tail chain. On escape, return to Rust at
+   the original uncommitted PC. No tail transfer through a Rust frame with
+   live borrows or destructors. Verify nonvolatile registers, stack alignment,
+   unwind metadata and bounded stack on Windows before any use. This is not
+   Kagari's [script JIT call ABI](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L41-L59),
+   a fixed-register guarantee, or evidence of working Windows integration.
+4. **Handwritten assembly: reject for now.** No measured portable ceiling
+   warrants per-target handlers, duplicate semantics or a new unwind contract.
+
+**IE05 experiment protocol:** isolate (a) typed array leaf, (b) loop-tail
+selection and (c) dispatch topology in that order. Freeze KBC and oracles.
+For (b) start with a link-only fallthrough pair, not a new wire opcode.
+Preserve independent entry at the second instruction, its clean-window proof,
+debug stepping and precise poll PC. Count actual dispatches separately from
+observed bytecodes; observing may disable the optimized path.
+Compare actual disassembly, calls, stack traffic, aligned hot blocks and
+paired Release times in both orders. Use Sieve, Permute, Mandelbrot and List,
+then the 14 dev cases for a surviving candidate. Check negative/oversize
+indices, narrow carriers, failed-write state, overflow after a completed
+store, observed execution, cancellation, reentry, roots, reload and resume.
+To distinguish code placement from changed instructions, vary layout alone
+and verify equal hot paths before interpreting hardware counters. Do not
+promote a template prototype without repeatable gains over **that** portable
+baseline, one semantic owner, bounded stack, full fault equivalence and
+accounted startup, executable size and platform costs. IE06 remains unapproved.
+
+#### IE05 Portable leaves and dispatch experiments
+
+**Keep one checked array operation; do not ship the branch pair or generated
+handlers.** [Measured results, build identities and reproduction](performance-baseline.md#ie05-interpreter-experiments-windows-2026-12-13)
+use the handoff worker as the control, not `030515784`. These are interpreter
+experiments, not a rescore against Lua or authorization for a second engine.
+
+- **A — separate the work from the wrapper.** The exact kind was linked from
+  the verified array operand (including parameters) into the spare record
+  payload in the first prototype. It still needed the live header and a kind
+  switch: a runtime tag is not compile-time specialization. Dropping that
+  extra comparison and the payload gave comparable results with less code.
+  Keep the verifier's exact element proof, the live array's own physical kind,
+  and one [outlined access](../crates/kagari-runtime/src/vm/arrays.rs#L257-L294).
+  The [loop](../crates/kagari-runtime/src/vm/dispatch.rs#L499-L505) now gets the
+  actual error, publishes the original PC and returns it, rather than dropping
+  it and repeating the operation through effects. [Projected effects](../crates/kagari-runtime/src/vm/dispatch/effects.rs#L65-L71)
+  share the same operation. Reference writes still go through retention checks.
+  Keep the [carrier check](../crates/kagari-runtime/src/heap/arrays.rs#L74-L90)
+  inline, **not removed**. On a bool store LLVM can select validation and
+  width together. Inlining the entire operation into the loop won more on
+  Sieve alone but penalized unrelated workloads. No additional unsafe code,
+  per-site metadata or wire/ABI change. Recheck on ARM64 before extrapolating.
+- **B — a real dispatch saving, not a general win.** For `JumpIfLtI32[Imm]`
+  immediately followed by `JumpBack[Long]`, cache the nonzero backward
+  ordinal distance (1–255) in the verified unused high byte of C at link.
+  Zero, longer spans, observers and independent entries execute normally.
+  Only on fallthrough, poll at the original second PC and subtract the distance
+  from that PC. Neither origin nor record disappears. A temporary verified
+  mixed-width latch checked direct entry, observer visits, cancellation at word
+  3 after increment, and no cancellation on exit in both builds. Full Sieve
+  saved 47.1 million dispatches, but List saved none and Richards only 599.
+  The marginal 14-case result was near neutral and several controls worsened.
+  Removed the experiment and its certificate. Revisit as a compiler layout
+  question only with wider coverage, not as an accumulating list of VM pairs.
+- **C — do not replace the Rust loop.** A single experimental emitter built
+  both shared-dispatch and tail-linked Cranelift handlers for the same three
+  scalar operations. No script compilation to machine code. x64 lowering
+  [requires frame pointers](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/inst/emit.rs#L1886-L1889):
+  the default configuration failed that assertion; `preserve_frame_pointers=true`
+  produced bounded transfers but a per-handler prologue and epilogue. Emitted
+  unwind data was not registered with Windows. Tails lost even in this small
+  no-escape loop. No production generator, extra dependency or ABI. A larger
+  opcode mix might differ; no claim about all template interpreters. No GC,
+  reentry, debugging, cancellation, general unwind or cross-platform proof
+  for the prototype. Those remain gates, not implementation work in IE05.
+
+Local acceptance: 29 focused runtime cases and seven with cancellation,
+including [oversize indices and effects before overflow](../crates/kagari-runtime/src/vm/tests/arrays_strings.rs#L44-L126),
+narrow carriers, reference retention, reentry, observation, parking and reload.
+Sieve, Permute and NBody passed actual full-native JIT oracles (integration
+only). Fixture and Rust formatting, structure, workspace Clippy and diff checks
+passed. CI owns the workspace and platform matrices. The remaining performance
+question is common scalar-bank addressing and loop layout, particularly the
+Mandelbrot slowdown; PMU causes remain unverified. No new phase activated.

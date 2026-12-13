@@ -10,6 +10,11 @@ fn set_number(items: [i32], index: i64, replacement: i32) {
     items[index] = replacement;
 }
 
+fn set_consecutive(items: [i32], first: i32) {
+    items[0] = first;
+    items[1] = items[0] + 1;
+}
+
 fn read_number(items: [i32], index: u64) -> i32 {
     items[index]
 }

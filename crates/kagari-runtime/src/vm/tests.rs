@@ -390,7 +390,7 @@ fn window_program() -> CompactProgram {
     let caller = &mut program.functions[caller];
     caller.refs.push(SlotType::Value(string.clone()));
     caller.scalars.push(SlotType::Value(i32_ty.clone()));
-    caller.max_out_refs = 2;
+    caller.max_out_refs = 3;
     caller.max_out_scalars = 2;
     emit(caller, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 71 });
     emit(
@@ -405,9 +405,11 @@ fn window_program() -> CompactProgram {
     );
     for _ in 0..2 {
         emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
-        // Dirty the unused prefix so handoff must clear it, not just skip it.
-        emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
-        emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 0 });
+        // Only slot 3 is an argument. Slot 2 stays below the callee and
+        // slot 4 becomes a callee local; neither may retain the staged root.
+        for a in 2..=4 {
+            emit(caller, Opcode::MoveToOutRef, Operands::Ab { a, b: 0 });
+        }
         emit(
             caller,
             Opcode::CallDirect,
@@ -493,7 +495,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
             }
             (function, Opcode::MoveToOutScalar) if function == caller_body => {
                 let result = if moves == 0 { null } else { expected };
-                assert_eq!(scratch.refs, [expected, result, null, null]);
+                assert_eq!(scratch.refs, [expected, result, null, null, null]);
                 assert_eq!(scratch.scalars.len(), 3);
                 assert_eq!(scratch.scalars[0], 71);
                 if moves == 1 {
@@ -519,7 +521,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
                 returns += 1;
             }
             (function, Opcode::ReturnRef) if function == caller_body => {
-                assert_eq!(scratch.refs, [expected, expected, null, null]);
+                assert_eq!(scratch.refs, [expected, expected, null, null, null]);
                 assert!(heap.collection_due());
                 assert!(!returning);
                 returning = true;

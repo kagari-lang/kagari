@@ -71,6 +71,7 @@ impl ArrayKind {
         }
     }
 
+    #[inline(always)]
     pub(super) fn admits(self, bits: u64) -> bool {
         match self {
             Self::Never | Self::Ref => false,

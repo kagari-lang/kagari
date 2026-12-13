@@ -15,12 +15,13 @@ use kagari_exec::{ids::FunctionRef, operations::LoopPredicate};
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 
 use super::{
-    CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
+    Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
+    call::CallHandoff,
     debug::DebugDispatch,
     futures::PendingAwait,
     numeric::{i32_remainder, scalar_fault},
 };
-use crate::{code::ExecPc, heap::GcSlot};
+use crate::code::ExecPc;
 
 pub(super) enum FrameEffect {
     Continue,
@@ -71,6 +72,7 @@ impl Execution<'_> {
     ) -> Result<RunOutcome<Returned>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled();
         let observing = self.observation.is_some();
+
         // Reloading a frame after a return or an await does not make it fresh.
         'frame: loop {
             if fresh_frame {
@@ -115,8 +117,15 @@ impl Execution<'_> {
             // needs it, so only the body, both bases and the cursor stay live
             // across an instruction.
             macro_rules! resume {
-                ($next:expr, $at:expr) => {{
-                    body = image.code.body($next.body).expect("linked body slot");
+                ($next:expr, $at:expr) => {
+                    resume!(
+                        $next,
+                        $at,
+                        image.code.body($next.body).expect("linked body slot")
+                    )
+                };
+                ($next:expr, $at:expr, $body:expr) => {{
+                    body = $body;
                     ref_base = $next.ref_base as usize;
                     scalar_base = $next.scalar_base as usize;
                     pc = $at;
@@ -350,11 +359,9 @@ impl Execution<'_> {
                             continue;
                         }
                         let result = instruction.direct_result().expect("verified direct result");
-                        // The common entry needs no handoff record: the caller
-                        // runs the active image, the callee takes no lease and
-                        // fits the storage admitted before. Growth, faults, and
-                        // native preflight stay with `call`. Only options appear
-                        // here: a `Result` temporary carries drop glue.
+                        // Reuse the selected body only across this transfer.
+                        // Growth, leases and native preflight stay with `call`;
+                        // its fallible result carries drop glue.
                         let entered = 'direct: {
                             let caller = current!();
                             if caller.image != 0 {
@@ -371,62 +378,20 @@ impl Execution<'_> {
                             let Some(callee) = image.code.body(index) else {
                                 break 'direct None;
                             };
-                            let [ref_users, scalar_users] =
-                                [callee.ref_param_count, callee.scalar_param_count];
-                            // A zero-length window need not lie in the outgoing bank.
-                            let [ref_base, scalar_base] = [
-                                caller.ref_base as usize
-                                    + if ref_users == 0 {
-                                        body.total_refs
-                                    } else {
-                                        bases[0] as usize
-                                    },
-                                caller.scalar_base as usize
-                                    + if scalar_users == 0 {
-                                        body.total_scalars
-                                    } else {
-                                        bases[1] as usize
-                                    },
-                            ];
-                            let ends = [
-                                ref_base + callee.total_refs + callee.max_out_refs,
-                                scalar_base + callee.total_scalars + callee.max_out_scalars,
-                            ];
-                            if !self.scratch.admits(ends, self.limits) {
-                                break 'direct None;
-                            }
-                            // Admission bounds both ends, and with them both
-                            // bases, by `u32::MAX`.
-                            let entered = CallFrame {
-                                body: index,
-                                pc: callee.entry_pc,
-                                ref_base: ref_base as u32,
-                                scalar_base: scalar_base as u32,
-                                image: 0,
-                                destination: CallFrame::to_caller(result),
-                            };
-                            let ref_outgoing = caller.ref_base as usize + body.total_refs;
-                            let scratch = &mut self.scratch;
-                            scratch.set_ref_end(ends[0]);
-                            scratch.set_scalar_end(ends[1]);
-                            scratch.refs[ref_outgoing..ref_base].fill(GcSlot::NULL);
-                            scratch.refs[ref_base + ref_users..].fill(GcSlot::NULL);
-                            scratch.frames.push(entered);
-                            break 'direct Some(entered);
+                            CallHandoff::new(body, caller, bases)
+                                .try_enter_direct(self.scratch, index, callee, result, self.limits)
+                                .map(|frame| (frame, callee))
                         };
-                        let entered = match entered {
-                            Some(entered) => entered,
-                            None => {
-                                let entered = self.call(current!(), body, slot, bases, result)?;
-                                fresh_frame = native_enabled || observing;
-                                entered
+                        if let Some((entered, callee)) = entered {
+                            if observing {
+                                self.observe_interpreted();
                             }
-                        };
+                            resume!(entered, entered.pc, callee);
+                        }
+                        let entered = self.call(current!(), body, slot, bases, result)?;
+                        fresh_frame = native_enabled || observing;
                         if fresh_frame || entered.image != 0 {
                             continue 'frame;
-                        }
-                        if observing {
-                            self.observe_interpreted();
                         }
                         resume!(entered, entered.pc);
                     }
@@ -483,15 +448,9 @@ impl Execution<'_> {
                             let Some(caller_body) = image.code.body(caller.body) else {
                                 break 'returned None;
                             };
-                            let [ref_outgoing, scalar_outgoing] = [
-                                caller.ref_base as usize + caller_body.total_refs,
-                                caller.scalar_base as usize + caller_body.total_scalars,
-                            ];
                             let scratch = &mut self.scratch;
                             scratch.frames.pop();
-                            scratch.set_ref_end(ref_outgoing + caller_body.max_out_refs);
-                            scratch.refs[ref_outgoing..].fill(GcSlot::NULL);
-                            scratch.set_scalar_end(scalar_outgoing + caller_body.max_out_scalars);
+                            CallHandoff::new(caller_body, caller, [0, 0]).restore(scratch);
                             let ReturnTo::Caller(result) = destination else {
                                 unreachable!("caller destination")
                             };
@@ -512,10 +471,10 @@ impl Execution<'_> {
                                 .last_mut()
                                 .expect("surviving compact caller")
                                 .pc = next;
-                            break 'returned Some((caller, next));
+                            break 'returned Some((caller, next, caller_body));
                         };
                         match resumed {
-                            Some((caller, next)) => resume!(caller, next),
+                            Some((caller, next, caller_body)) => resume!(caller, next, caller_body),
                             None => {
                                 // Only a frame of the active image can be resumed
                                 // without reloading a retained lease.
@@ -537,8 +496,13 @@ impl Execution<'_> {
                     | Opcode::GetEnumPayloadRef
                     | Opcode::SetStructFieldScalar
                         if self.try_field(instruction, ref_base, scalar_base) => {}
-                    Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar
-                        if self.try_array_access(instruction, ref_base, scalar_base) => {}
+                    Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar => {
+                        if let Err(fault) = self.array_access([ref_base, scalar_base], instruction)
+                        {
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
+                    }
                     Opcode::EnumTag | Opcode::TestEnumVariant
                         if self.try_enum_tag(body, instruction, ref_base, scalar_base) => {}
                     _ => {

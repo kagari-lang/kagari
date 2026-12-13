@@ -39,6 +39,236 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## IE05 interpreter experiments Windows 2026-12-13
+
+[Decision and scope](compiler-mir-modernization-plan.md#ie05-portable-leaves-and-dispatch-experiments).
+Same [handoff machine, toolchain, features, cache and estimator](#call-window-handoff-awfy-windows-2026-12-13):
+Windows x64 i9-12900K, rustc 1.100.0 MSVC, LLVM 23.1.5, default Cargo jobs,
+workspace Release `kagari-bench`, normal GC, no cancellation, debugger or
+script JIT. H = **handoff**, not HEAD. A = retained outlined access. B = A
+plus the experimental comparison/back-edge pair. Each case ran separately
+with identical SHA-checked cached KBC and checked oracles. Two warmups,
+`dev 2 5 50` or `full 2 3 0`; median of four process medians per worker.
+CPU 4 HAAH AHHA; CPU 8 AHHA HAAH. No builds or profiling during timing.
+Ratios below are elapsed time, candidate/control minus one, lower is better.
+
+| Worker | SHA-256 |
+| --- | --- |
+| H | `cf61b672d16739412d8f8a0ac07c130fe54d936fc9bbb379c3e63e38ad1359ea` |
+| A (CPU 4 dev and B comparison) | `cc05f46460a6b1121ec676f4b4cb2e32ed1068cda1376430da9da66e541d9591` |
+| A rebuilt (full, CPU 8 dev) | `b04dc841f27b0747a2c06f9ed489c637d030b9d54b26d4c9efa4b91619084275` |
+| B | `b18ae559f03190600ac6db2ba7343f71b2c487956eadfff55d8fe347af31fb60` |
+
+A builds have identical 18,772,718-byte PE `.text` (SHA-256
+`eeecc37fec365e7d58c8d5092b6610897c86df077b7b810d069c60df1cb347c1`).
+
+| AWFY | Dev A/H CPU 4 | Dev A/H CPU 8 | Full H → A ms CPU 4 | Full A/H CPU 4 | Full A/H CPU 8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sieve | −17.86% | −16.84% | 682.053 → 568.516 | −16.65% | −16.98% |
+| Mandelbrot | +1.58% | +1.63% | 284.748 → 297.259 | +4.39% | +2.14% |
+| NBody | +2.02% | −0.86% | 653.765 → 681.847 | +4.30% | −1.74% |
+| Queens | −8.67% | −9.58% | — | — | — |
+| Permute | −15.69% | −13.02% | 791.644 → 656.375 | −17.09% | −14.42% |
+| List | −3.38% | +0.21% | 946.054 → 908.493 | −3.97% | −3.08% |
+| Towers | −2.90% | −4.36% | — | — | — |
+| Bounce | +1.30% | −3.13% | — | — | — |
+| Storage | −1.47% | −0.81% | — | — | — |
+| Json | −1.28% | −1.71% | — | — | — |
+| Richards | −1.79% | +0.92% | 2222.511 → 2264.138 | +1.87% | +0.74% |
+| DeltaBlue | −3.11% | −0.11% | — | — | — |
+| CD | +2.37% | −0.48% | — | — | — |
+| Havlak | −1.83% | −3.70% | — | — | — |
+| Geometric mean (14 dev / 6 full) | **−3.82%** | **−3.86%** | — | **−4.98%** | **−5.86%** |
+
+Mean instead of median across processes gives −3.90%/−4.11% dev. Full cases
+sample array work, arithmetic and unrelated calls/objects; not a suite score.
+Load varied (e.g. full Permute H 775–984 ms on CPU 4). No exclusions. The
+Mandelbrot regression repeats, NBody changes sign. No PMU or layout-only
+control; do not attribute those movements to particular hardware events.
+
+### A and B isolation
+
+Compare the [IE01 Release path](#interpreter-anatomy-windows-2026-12-13).
+A loop RVA `cf0f40..cf59a0` (19,040 B, `sub rsp,0x248`), 109 table entries,
+41 distinct targets, 19-instruction fetch. In the continuing Sieve iteration
+follow `SubI32Imm`, `LoadConst`, `ArraySetScalar`, `AddI32`, `JumpIfLtI32`,
+`JumpBack`: 39 + 39 + 31 + 42 + 41 + 21 = 213 instructions including fetch,
+17 explicit stack operands and 16 aligned 64 B blocks excluding callees.
+`cf16c7` calls `cfb890`; select index 2 in tables `1512ed4` and `1512ee4`.
+The 70-instruction helper path checks the bool at `cfbbdf` and commits at
+`cfbbe5`, with no nested call. **319 → 283** static instructions including
+callees, not measured cycles. The reference retention call remains elsewhere.
+
+The initial in-loop exact-tag prototype and its tag-free control differed by
+only −1.10% (tag-free / tagged) across five dev cases, with mixed signs.
+The tag-free inline loop vs H gave −1.75% over 14, but +8.13% List and
++5.20% Mandelbrot. The selected outline trades peak Sieve speed for a smaller
+shared loop and better aggregate. No claim that extra tags explain layout.
+
+B vs A, paired on CPU 4, **−0.27%** over 14 dev (BAAB ABBA), **+0.71%**
+over five full cases (ABBA BAAB): Sieve −6.09%, Permute +4.40%, List −1.04%,
+Mandelbrot +5.49%, Richards +1.23%. In a separate instrumented full build,
+count once at normal record fetch and once per bypass, no observer, no timing:
+Sieve 247,104,009 fetches + 47,100,000 pairs = 294,204,009 original bytecodes;
+Permute 1,419,000 pairs, List 0, Richards 599, Mandelbrot and NBody 249,999
+each. An inline-array control also improved full Sieve by 5.31% with pairing.
+The gain on this latch did not justify the extra encoding and execution rules.
+
+### C generated dispatch microexperiment
+
+Isolated Windows x64 process, CPU 4, same Release libraries, rustc `-Copt-level=3`,
+Cranelift 0.137.1 `speed`, frame pointers and unwind info enabled. Generate
+before source compilation. Verify one standard export of `probe.kgr`:
+
+```text
+fn main() -> i32 { var i = 0; var n = 0; while i < 10000000 { n += 3; n -= 1; i += 1; } n }
+```
+
+KBC SHA-256 `8240e275ef371884ae1d6c8f5c304ab84a2edfa7cd026eae0565cbf614601990`.
+The Rust worker runs the entry. Both generated probes start after initialization
+at ordinal 4 with `[0, 10000000, 0]`, using 12-byte records projected from
+those verified words. Assert the exact closed trace before running: checked
+`AddI32Imm r0,r0,3`, `SubI32Imm r0,r0,1`, `ForLoopI32 r2,r1,1 → 4`.
+Escape before `ReturnScalar` at ordinal 7 with `[20000000,10000000,10000000]`.
+Also check each overflow PC and untouched bank, unsupported entry at PC 0
+and a three-iteration exit. No dynamic register or PC checks on these fixed
+validated traces, no references or runtime escapes inside the loop. The two
+generated paths share an emitter; **not** a drop-in production comparison.
+
+Use one shared `Switch` in a generated function vs a Win64 wrapper calling a
+private five-word `Tail` chain (table, body, ordinal, scalar base, unused ref
+base), 256 pointers, `return_call_indirect`, return the uncommitted PC plus
+an overflow bit. Five processes, two warmups each, then six interleaved samples
+per implementation, all six orders. Median of process medians: Rust **46.777**,
+shared **46.220**, tail **50.801 ms**. Tail was slower than shared in all five
+processes (+9.91% at medians). Generating and finalizing both probes together
+including unwind construction took median 1.502 ms, outside timing.
+
+Finalized x64 code sizes: shared 384 B; tail add/sub 104 B each, latch 144 B,
+escape 12 B, wrapper 231 B plus 2 KiB table. The wrapper saves RSI/RDI and
+XMM6–15, reserves 176 B after pushing RBP and calls once. Handlers pop their
+frame before `jmp r10` (latch also restores 16 B); 30 million steps return
+without recursive growth. Generated Win64 unwind data exists, but
+`RtlLookupFunctionEntry` found **none** of the six functions registered.
+No production Windows unwind guarantee. Tiny predictable opcode mix only;
+this is neither a general template ceiling nor a user-script JIT result.
+
+## Interpreter anatomy Windows 2026-12-13
+
+IE01 reuses the [handoff pair, hashes, inputs, machine and toolchain](#call-window-handoff-awfy-windows-2026-12-13)
+without rebuilding either Release worker. A = `030515784`, B = working tree
+with the call-window handoff. Same cached full KBC, normal GC, cancellation
+off, no debugger, no JIT execution. One process per case, two warmups, three
+unbatched samples; median of four process medians per binary. Two separate
+runs, no profiler or other build running alongside the timed workers. CPU 8
+reverses the order as well as changing affinity, not a test of core speed.
+
+| Logical CPU / order | Case | A ms | B ms | B/A change |
+| --- | --- | ---: | ---: | ---: |
+| 4 ABBA BAAB | Sieve | 650.845 | 680.045 | +4.49% |
+| 8 BAAB ABBA | Sieve | 673.073 | 713.296 | +5.98% |
+| 4 ABBA BAAB | Permute | 932.984 | 821.934 | −11.90% |
+| 8 BAAB ABBA | Permute | 878.034 | 788.955 | −10.15% |
+
+Even on CPU 4 where the Sieve process medians were tightly grouped
+(A 646.35–653.36, B 679.00–683.93 ms), the regression persists. This is
+specific to these binaries, not proof that the source edit always causes it.
+
+### Release instruction addresses
+
+Separate diagnostic runs: `kagari-bench awfy profile CASE` with the existing
+[Windows sampler](../benchmarks/tools/windows.py#L269-L379), one approximately
+10 s window per cell, normal OS scheduling. Use the main executable's raw
+`pc - image_base` RVAs, **not** inferred function names or source lines.
+No sampling errors. Release Sieve had over 99% unresolved function names.
+The following is a manual address classification. All samples inside the
+selected PE unwind ranges landed on decoded instruction starts. Columns
+are percentages of **all** sampled RIPs, not additive; the last three
+instructions are part of the fetch path, which is part of the loop.
+
+| Worker / case | Samples | Loop range | Shared fetch path | Last 3 | Array wrapper + body | 64 B blocks sampled inside loop |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A Sieve | 4,405 | 68.01% | 35.46% | 18.66% | 23.68% | 25 |
+| B Sieve | 4,335 | 68.47% | 36.89% | 20.95% | 23.60% | 25 |
+| B Mandelbrot | 4,281 | 99.93% | 22.42% | 6.54% | 0% | 32 |
+| B Permute | 4,268 | 75.87% | 19.89% | 7.76% | 17.41% | 63 |
+| B List | 4,590 | 85.05% | 22.92% | 7.82% | 0% | 71 |
+
+Reproduce with `llvm-objdump -h -p` and `llvm-objdump -d --no-show-raw-insn
+--x86-asm-syntax=intel --start-address=VA --stop-address=VA`. Add PE ImageBase
+`0x140000000` to the following hex RVAs. `.pdata` gives half-open ranges;
+locate the large range containing the dominant Sieve RIPs. Check the 12-byte
+record stride, opcode byte at +11, subtract-one table index, compare against
+`0x6c` and **all 109** signed 32-bit table offsets relative to the table base.
+They land on 43 distinct instruction starts in the range, consistent with
+[shared opcode arms](../crates/kagari-runtime/src/vm/dispatch.rs#L198-L221).
+Cross-check selected targets against [wire tags](../crates/kagari-bytecode/src/word.rs#L246-L320),
+including checked addition, branches and both calls to the array wrapper.
+These addresses are build-specific, not stable symbol IDs.
+
+| Region | A RVA | B RVA |
+| --- | --- | --- |
+| Loop | `cf68f0..cfbd7a` | `d08c80..d0dda5` |
+| Shared fetch (two blocks) | `cf6ede..cf6eec`, `cf6f90..cf6fd6` | `d0924d..d0925b`, `d092f0..d09334` |
+| Table; final load/add/jump | `1514094`; `cf6fcd..cf6fd6` | `1513f14`; `d0932b..d09334` |
+| Array body + wrapper (one padding byte between) | `d01dc0..d0221b` | `d13db0..d1420b` |
+
+Independently `uv run python scripts/bench.py profile awfy --only sieve`
+with `--executable` and `--pdb` from each matching `profiling` build
+(Release + debug=2) resolved all function names. A/B: 4,429/4,248 samples;
+`drive_until_boundary` 3,059/2,854; `try_array_access` 191/167;
+`array_access` 839/863; `ArrayKind::admits` 330/358. The last three combined
+are 30.71%/32.67%. Do **not** subtract this from Release: different codegen
+and the Release helper column excludes the out-of-line carrier check.
+RIP sampling is neither a branch-miss counter nor an estimate of removable
+cycles. No PMU counters were collected. See the [static path reconstruction
+and decisions](compiler-mir-modernization-plan.md#ie01-release-path-reconstruction).
+
+## Call window handoff AWFY Windows 2026-12-13
+
+`030515784` vs the [call window change](compiler-mir-modernization-plan.md#call-window-follow-up).
+Same [Windows 11 build 26300, i9-12900K, 64 GiB](#linked-field-dispatch-awfy-windows-2026-12-13),
+Rust 1.100.0 MSVC, LLVM 23.1.5, workspace Release, default Cargo jobs,
+`source,jit,stdlib`, cancellation off, interpreter only, normal GC. Control
+and candidate `kagari-bench` SHA-256 respectively:
+`14bc858ce19f58e8b891fd7837ac54a6dd459db4ea8a352846eafcf8f066756c`,
+`cf61b672d16739412d8f8a0ac07c130fe54d936fc9bbb379c3e63e38ad1359ea`.
+
+Run one case at a time pinned to logical CPU 4. Reuse identical SHA-256
+checked cached KBC and the suite pass count, checking every oracle. Invoke
+`kagari-bench awfy vm dev 2 5 50 false CASE PASSES KBC` in ABBA then BAAB
+order per case (A = control), using `full 2 3 0` instead for official sizes.
+Exclude build, preparation, linking and warmups. Normalize each timed sample
+by its batch count. Use the **median of four process medians** per version
+because concurrent machine load produced large outliers; also report the
+previous estimator (mean of those four) for sensitivity. No samples omitted.
+
+| Case | Dev time change | Full control ms | Full candidate ms | Full time change |
+| --- | ---: | ---: | ---: | ---: |
+| Sieve | +6.53% | 820.521 | 868.937 | +5.90% |
+| Mandelbrot | −0.96% | — | — | — |
+| NBody | −2.24% | — | — | — |
+| Queens | −10.14% | — | — | — |
+| Permute | −9.28% | 894.959 | 795.842 | −11.07% |
+| List | −4.12% | 960.801 | 929.107 | −3.30% |
+| Towers | −11.03% | 1,610.053 | 1,419.092 | −11.86% |
+| Bounce | −9.28% | — | — | — |
+| Storage | −6.29% | — | — | — |
+| Json | −3.17% | 1,919.539 | 1,879.534 | −2.08% |
+| Richards | −12.39% | — | — | — |
+| DeltaBlue | −5.90% | — | — | — |
+| CD | −4.01% | — | — | — |
+| Havlak | −5.45% | — | — | — |
+
+Geometric mean candidate/control time across 14 dev cases: **0.94331**
+(−5.67%; mean-based 0.93302). Four full call-heavy cases: **0.92815**
+(−7.18%; mean-based 0.92425); including the Sieve control: **0.95296**.
+Full control Sieve process medians ranged from 664.64 to 1,058.03 ms.
+A separate repeat starting with the candidate still showed **+8.03%** full
+(670.141 → 723.960 ms), but −5.88% dev. Treat full Sieve as a regression;
+small differences elsewhere are not significance claims. No new full-suite
+Lua score; the previous 0.7329× is not a measurement of this change.
+
 ## Linked field dispatch AWFY Windows 2026-12-13
 
 `2663762ad` vs the linked-field change, same [machine, build, workflow and

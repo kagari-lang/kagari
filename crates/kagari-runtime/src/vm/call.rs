@@ -247,6 +247,7 @@ impl CallHandoff {
         }
     }
 
+    #[inline]
     fn placement(&self, body: &PreparedFunc, prefix: &CallPrefix<'_>) -> ([usize; 2], [usize; 2]) {
         let mut users = [body.ref_param_count, body.scalar_param_count];
         match prefix {
@@ -255,6 +256,7 @@ impl CallHandoff {
             CallPrefix::Future(_) => users = [0, 0],
             CallPrefix::None | CallPrefix::Closure(_) => {}
         }
+        // Empty wire windows need not point into the outgoing area.
         let base = |bank: usize| {
             if users[bank] == 0 {
                 self.outgoing[bank]
@@ -263,6 +265,40 @@ impl CallHandoff {
             }
         };
         ([base(0), base(1)], users)
+    }
+
+    /// A direct active call has no hidden prefix or retained lease. Keep
+    /// placement and bank retirement shared without building a reservation.
+    #[inline]
+    pub(super) fn try_enter_direct(
+        self,
+        scratch: &mut Scratch,
+        index: BodyIndex,
+        body: &PreparedFunc,
+        result: ResultSlot,
+        limits: Limits,
+    ) -> Option<CallFrame> {
+        let ([refs, scalars], users) = self.placement(body, &CallPrefix::None);
+        let ends = [
+            refs + body.total_refs + body.max_out_refs,
+            scalars + body.total_scalars + body.max_out_scalars,
+        ];
+        if !scratch.admits(ends, limits) {
+            return None;
+        }
+        // Admission bounds the ends, and hence both bases, by u32::MAX.
+        let frame = CallFrame {
+            body: index,
+            pc: body.entry_pc,
+            ref_base: refs as u32,
+            scalar_base: scalars as u32,
+            image: 0,
+            destination: CallFrame::to_caller(result),
+        };
+        scratch.enter_refs(self.outgoing[0], refs, users[0], ends[0]);
+        scratch.set_scalar_end(ends[1]);
+        scratch.frames.push(frame);
+        Some(frame)
     }
 
     /// Commit only if the current image and cached capacity can admit the call.
@@ -370,12 +406,12 @@ impl CallHandoff {
         self.arguments
     }
 
+    #[inline]
     pub(super) fn restore(&self, scratch: &mut Scratch) {
         let [refs, scalars] = self.caller_ends;
         debug_assert!(refs <= scratch.refs.capacity());
         debug_assert!(scalars <= scratch.scalars.capacity());
-        scratch.set_ref_end(refs);
-        scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        scratch.reset_ref_tail(self.outgoing[0], refs);
         scratch.set_scalar_end(scalars);
     }
 }
@@ -404,7 +440,7 @@ impl ReservedCall<'_> {
             }
             CallPrefix::Interface(receiver) => receiver.banks(),
         };
-        scratch.set_ref_end(refs);
+        scratch.enter_refs(self.ref_outgoing, ref_base, self.users[0], refs);
         scratch.set_scalar_end(scalars);
         bind_prefix(&mut scratch.refs, ref_base, self.users[0], prefix_refs);
         bind_prefix(
@@ -413,8 +449,7 @@ impl ReservedCall<'_> {
             self.users[1],
             prefix_scalars,
         );
-        scratch.refs[self.ref_outgoing..ref_base].fill(GcSlot::NULL);
-        scratch.refs[ref_base + prefix_refs.len() + self.users[0]..].fill(GcSlot::NULL);
+
         if let Some(lease) = self.retained {
             scratch.images.push(lease);
         }
