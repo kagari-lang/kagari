@@ -175,7 +175,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
             let array = execution.scratch.refs[array];
             let dst = execution.scratch.refs[dst];
             assert!(
-                execution.scratch.refs[body.total_refs..]
+                execution.scratch.refs[body.local_refs..]
                     .iter()
                     .all(|slot| slot.is_null())
             );

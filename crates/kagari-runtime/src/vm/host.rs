@@ -75,10 +75,7 @@ impl Vm {
         if first != schema.ty() || tail.len() != arguments.len() {
             return Err(Fault::InvalidEntry.into());
         }
-        let banks = [
-            body.total_refs + body.max_out_refs,
-            body.total_scalars + body.max_out_scalars,
-        ];
+        let banks = body.bank_extents;
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
             if !scratch.reusable() || !scratch.fits_entry(self.limits.bytes, banks) {

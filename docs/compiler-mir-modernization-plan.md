@@ -1161,7 +1161,7 @@ the initial worker and inputs for live pairs. A 14-case geometric mean below
 | IE09 | Check versioned runtime implementations and transfer assumptions. | Source mechanisms reviewed |
 | IE10 | Compare execution, register, call and numerical models with layout controls. | Borrowed banks, sequential cursor and numeric keys retained |
 | IE11 | Separate representation, allocation, GC, Script collection and Native costs. | Native, managed and heap changes measured |
-| IE12 | Combine survivors, check interference and remove superseded paths. | Integrated fields, testing transfer costs |
+| IE12 | Combine survivors, check interference and remove superseded paths. | Integrated fields and stack ownership, retesting cross-cutting alternatives |
 | IE13 | Repeat full pairs and Lua comparison, audit architecture and run local acceptance. | Open |
 
 #### Experiment protocol
@@ -2149,3 +2149,135 @@ a Host proxy, at MakeEnum after the completed write. The fixture format
 check, structure, Rust formatting, workspace all-target Clippy, links and
 diff passed. No carried build error. Full workspace and platform tests
 remain in CI. Next investigate mixed-bank argument groups at direct calls.
+
+#### IE12 transfers on the compact field layout
+
+[Field control](performance-baseline.md#ie12-aggregate-layout-on-m1-max),
+identical input products, 14 dev cases, one warmup, three calibrated 50 ms
+samples. Each variant ran in a fresh grouped process in both orders. Report
+elapsed geometric mean relative to the live control. Separate full counters.
+These were temporary release probes. Lookahead was disabled for debug,
+without support for all test hooks.
+
+**Mixed arguments.** Match consecutive MoveToOut instructions immediately
+before a direct call at the same dynamic frequency. This estimates an
+opportunity, without proving all control-flow edges. Permute 47,557,001 of
+47,557,003 moves, including 30,234,000 in ref/scalar/scalar runs and
+17,322,000 in ref/scalar runs. Towers 59,004,001 of 68,860,203 and Queens
+37,273,001 of 37,273,005. The scalar move at 0x100604e68–4e90 costs 11
+instructions including two bounds and continuation, in addition to fetch.
+Pack two 3-bit counts and up to four u8 source slots in the first move's
+unused C and extension only if the outgoing lanes match the call exactly.
+Keep every entry available. ABCDEFFEDCBA.
+
+- Loop then dispatch +9.43%, loop joined to CallDirect +3.53%, unroll
+  +10.37%, unroll joined +4.42%, unroll including Native staging +9.63%.
+  The second saves 3.42% Permute and 2.55% Towers but costs Mandelbrot
+  9.21%. Code grows 15,148 → 16,152 B and static sp references 180 → 227.
+  The branch position changes too. Reject. Grouping still transfers each
+  argument and requires additional selection in the hottest loop.
+- Count executions of record zero where all records of the body were seen
+  and consist of loads, moves, field reads, Eq/Lt and returns. This can
+  include back edges in the denominator and misses alternate entry PCs.
+  Only 1,000/18.74M Permute and 600/19.67M Towers, 4.426M/27.57M Havlak.
+  Permute's six-record swap alone accounts for 10.078M, with two array
+  reads and two writes. After the first write a fault cannot restart the
+  body. List's is_shorter_than has its own polled back edge. Even a tiny
+  checked add requires current target selection, cancellation, depth, byte
+  admission and an observable frame on error. Replacing a call statically
+  would freeze the ordinary target. A linked shortcut must guard the
+  selected body and preserve those effects. Simple getters alone offer
+  little coverage of the heaviest recursion. No general inliner retained.
+
+**Arithmetic segments.** Full NBody has 15M consecutive dependent
+multiply pairs. Mandelbrot has 8,195,047 subtract/add and as many
+multiply/add pairs. Restrict pairs to a second destination and left input
+equal to the first destination, with distinct right input. Preserve two
+roundings. ABCDEEDCBA. A local loop over consecutive f64 operations
++7.83% (Bounce +27.64%), looking ahead for two multiplies +9.49%,
+linking that pair +8.99%, accepting the add pairs too +8.49%.
+The last executes fmul at 0x100603f64 then both fmul and fadd at
+3f98–9c followed by fcsel. Dispatch moves from 3efc to 3f08 and static
+sp references rise to 212. Even with fewer dispatches on the intended
+workload the control and live ranges change elsewhere. Reject.
+
+**Other domains.** Compare the IE06 and compact field workers with
+identical KBC built by the initial kg. Use the
+[250,000 iteration method](#ie10-typed-execution-selection), ABBA.
+Start x and parameter f at one, true or 火. Check the final value.
+Process medians in ns per iteration include loop control.
+
+| Update | IE06 | Compact fields |
+| --- | ---: | ---: |
+| i64 x + f | 4.965 / 4.966 | 4.034 / 4.042 |
+| u32 x + f | 5.900 / 5.927 | 5.275 / 5.373 |
+| i8 x ^ f | 7.773 / 7.844 | 6.215 / 6.210 |
+| u8 addition via u64 then cast back | 20.488 / 20.474 | 19.850 / 19.865 |
+| bool !x | 6.510 / 6.517 | 6.270 / 5.447 |
+| char if x == f then 水 else f | 17.009 / 16.977 | 14.421 / 14.347 |
+| f32 x * f + f | 12.390 / 12.395 | 11.109 / 11.103 |
+| f64 x * f + f | 12.394 / 12.396 | 6.831 / 6.847 |
+
+The conversion chain remains relatively expensive. This measures the
+combination including branch layout and slot access, not individual Rust
+arithmetic costs. Wide bool spread precludes a precise comparison.
+
+#### IE12 remove redundant stack state
+
+The old fast path rechecks a cached budget, four cached capacities and
+four current capacities (0x100604964–49f8, 38 instructions). Guard growth
+must refresh the cache too. For a recursive call, all five allocations
+already exist. [Rust 1.100 Vec guarantees](https://doc.rust-lang.org/1.100.0/std/vec/struct.Vec.html#guarantees)
+and [capacity constraints](https://doc.rust-lang.org/1.100.0/std/vec/struct.Vec.html#method.from_raw_parts)
+bound each individual byte count. Use the actual capacities. Check all
+additions, depth, u32 ends and current byte limit. Keep checked products
+for prospective allocations. No more invalidation on growth, including
+independent growth in a bank. Keep the separate thread-local pool.
+
+Same dev protocol. First ABCDEFFEDCBA. Calling stack_bytes on every
+admission costs 12.19% overall and 41.75% Permute. The call remains
+at 0x100604a30 with Result cleanup. Inlining with checked products and
+Option +1.05% (two umulh remain), widened arithmetic +2.38%. Retaining
+a cache with exact comparisons and an ordinary fallback for large
+capacities +7.48%, also packing the destination +7.24%. The latter
+two change dispatch placement. Second ABCDEFFEDCBA, count existing
+storage using checked sums only +0.64%, exploiting isize bounds to sum
+pairs +0.16%, combining the requested u32 tests −0.07%, counting directly
+on 64-bit after bounding every capacity by u32 +0.22%, combining request
+tests and packing the destination +7.77%. Reject packed destinations.
+
+**Combination.** With shared limits and capacity checks, dev ABCDEEDCBA
+(also repeat the uncached combined-bit probe at −0.04%). Limits first
++7.04%, capacity first +0.25%, limits first with combined u32 tests
+−0.24%. The first branch moves to 0x100603e80 in the first and stays
+at 3efc for the last two. The capacity-first form emits the bitwise OR
+test at 0x1006049b4–49c0 from three ordinary comparisons. Use those
+readable checks. Dev ABBA +0.65%, full ABBA +2.47% on Queens, Permute,
+Towers and Havlak. Permute 718.85/719.10 vs 761.59/729.85 ms. Repeat
+BCAACB including combined tests. +1.10% and +0.38% respectively, with
+Havlak still +2.57% and +1.46%. Do not claim a cache removal speedup.
+
+**Prepare frame extents.** At 0x100604944–4950 and 4964–4970 a direct
+call still loads two counts per bank, adds them and adds each base.
+The verified [local counts](../crates/kagari-bytecode/src/catalog/graph.rs)
+and outgoing u16 counts belong to a specific body. Preserve both local
+boundaries. Replace the outgoing counts with the two physical ends
+relative to base, including the full staging area. This removes the
+sum at entry, admission, restore and resume. Keep the checked base
+addition where restoring a frame. Parking still saves locals alone.
+No target caching across publication.
+
+Dev ABCDEEDCBA against the same field control, scratch alone +0.42%,
+with paired usize ends −0.74%, named usize ends −0.90%, paired u32
+ends −0.43%. Prefer one usize pair
+shared with the entry, scheduler and pool APIs. No extra per-body data.
+
+[Integrated check](performance-baseline.md#ie12-stack-ownership-on-m1-max)
+supports the simpler owner. 29 Runtime tests with cancellation passed,
+including guard growth before push, capacity gained independently,
+reservation failure, native reentry and traps, restored leases, wider
+suspended callers, JIT roots and tail reuse. Local structure, formatting,
+workspace all-target Clippy, documentation links and diff passed. No carried
+build failures. Full workspace and feature matrices stay in CI. Revisit
+the shared ARM64 ABI on the selected record shape, the remaining closure
+proof cache and the representation of counted back edges.

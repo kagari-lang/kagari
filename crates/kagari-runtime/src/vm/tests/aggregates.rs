@@ -56,8 +56,8 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
     let mut checked_empty = false;
     let mut observe = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
         let body = image.image.code.body(frame.body).unwrap();
-        let ref_out = frame.ref_base as usize + body.total_refs;
-        let scalar_out = frame.scalar_base as usize + body.total_scalars;
+        let ref_out = frame.ref_base as usize + body.local_refs;
+        let scalar_out = frame.scalar_base as usize + body.local_scalars;
         if let Some((function, unused)) = consumed.take() {
             assert_eq!(frame.body, function);
             if let Some(extra) = unused {
@@ -364,10 +364,7 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
         panic!("expected Data packet");
     };
     let body = vm.active.function(read).unwrap();
-    let banks = [
-        body.total_refs + body.max_out_refs,
-        body.total_scalars + body.max_out_scalars,
-    ];
+    let banks = body.bank_extents;
     vm.with_execution(banks, &cancel, |execution| {
         execution.enter(read, &[Argument::Ref(&packet)]).unwrap();
         let mut origin = FaultOrigin::Instruction;

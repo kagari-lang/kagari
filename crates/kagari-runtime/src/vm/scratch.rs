@@ -12,10 +12,6 @@ pub(super) struct Scratch {
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
     pub(super) images: Vec<Arc<CodeLease>>,
-    /// Storage the last successful admission found sufficient, kept across
-    /// pooling. It carries its byte limit and is compared with the storage
-    /// again on every use, so another execution's limit decides each time.
-    pub(super) admission: Admission,
     pub(super) guards: Vec<GuardScope>,
     /// A selected Native callback has no Script frame of its own. It must
     /// not acquire or release guards in the suspended caller's name.
@@ -28,20 +24,6 @@ pub(super) struct Scratch {
 
 const MAX_POOL_ENTRIES: usize = 8;
 const REUSE_BYTES: usize = 64 * 1024;
-
-/// The storage one successful admission found within a byte limit.
-///
-/// A need inside these capacities under the same limit requires no growth and
-/// commits no bytes. The capacities are compared with the storage again on
-/// every use, so growth or another byte limit returns to the ordinary path.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Admission {
-    refs: usize,
-    scalars: usize,
-    frames: usize,
-    images: usize,
-    bytes: usize,
-}
 
 /// The active frame's local and outgoing slots. A loan ends before a
 /// safepoint, observer, reentry or change of frame. Scratch keeps ownership
@@ -61,14 +43,21 @@ impl Scratch {
     }
 
     pub(super) fn reusable(&self) -> bool {
-        stack_bytes(
-            self.refs.capacity(),
-            self.scalars.capacity(),
-            self.frames.capacity(),
-            self.images.capacity(),
-            self.guards.capacity(),
+        self.committed_bytes()
+            .is_some_and(|bytes| bytes <= REUSE_BYTES)
+    }
+
+    /// Each existing Vec fits its own allocation. Only the sum can overflow.
+    /// Speculative growth uses checked footprints in `stack_bytes` instead.
+    #[inline]
+    fn committed_bytes(&self) -> Option<usize> {
+        total_bytes(
+            self.refs.capacity() * size_of::<GcSlot>(),
+            self.scalars.capacity() * size_of::<u64>(),
+            self.frames.capacity() * size_of::<CallFrame>(),
+            self.images.capacity() * size_of::<Arc<CodeLease>>(),
+            self.guards.capacity() * size_of::<GuardScope>(),
         )
-        .is_ok_and(|bytes| bytes <= REUSE_BYTES)
     }
 
     pub(super) fn fits_entry(&self, bytes: usize, banks: [usize; 2]) -> bool {
@@ -119,49 +108,42 @@ impl Scratch {
         ) else {
             return Err(Fault::StackOverflow);
         };
-        if self.admitted([refs, scalars], frames, images, limits) {
-            return Ok(());
-        }
         self.reserve_chain([refs, scalars], frames, images, limits)
     }
 
-    /// Whether [`Self::reserve`] admits one more frame whose banks end at
-    /// `ends`, so a caller that commits the lengths itself can stay inline.
+    /// Whether a call in the active image fits the current storage.
+    /// The caller can commit lengths without growing or adding an image.
     #[inline]
     pub(super) fn admits(&self, ends: [usize; 2], limits: Limits) -> bool {
-        self.frames
-            .len()
-            .checked_add(1)
-            .is_some_and(|frames| self.admitted(ends, frames, self.images.len(), limits))
+        self.frames.len().checked_add(1).is_some_and(|frames| {
+            self.has_capacity(ends, frames, self.images.len())
+                && self.fits_limits(ends, frames, self.images.len(), limits)
+        })
     }
 
-    /// Whether a need lies inside the recorded storage under the same byte
-    /// limit, where [`Self::reserve_chain`] has already found storage sufficient.
-    ///
-    /// The storage is read again, so capacity gained by other means since the
-    /// record leaves the decision to the ordinary path.
     #[inline]
-    fn admitted(
+    fn fits_limits(
         &self,
         [refs, scalars]: [usize; 2],
         frames: usize,
         images: usize,
         limits: Limits,
     ) -> bool {
-        let admission = self.admission;
-        let bound = u32::MAX as usize;
-        // Item by item: an array comparison becomes unaligned vector loads
-        // over freshly written slots, which stall every store they overlap.
-        admission.bytes == limits.bytes
-            && refs <= admission.refs
-            && scalars <= admission.scalars
-            && frames <= limits.frames
-            && frames <= admission.frames
-            && images <= admission.images
-            && self.refs.capacity().min(bound) == admission.refs
-            && self.scalars.capacity().min(bound) == admission.scalars
-            && self.frames.capacity() == admission.frames
-            && self.images.capacity().min(bound) == admission.images
+        frames <= limits.frames
+            && refs <= u32::MAX as usize
+            && scalars <= u32::MAX as usize
+            && images <= u32::MAX as usize
+            && self
+                .committed_bytes()
+                .is_some_and(|bytes| bytes <= limits.bytes)
+    }
+
+    #[inline]
+    fn has_capacity(&self, [refs, scalars]: [usize; 2], frames: usize, images: usize) -> bool {
+        refs <= self.refs.capacity()
+            && scalars <= self.scalars.capacity()
+            && frames <= self.frames.capacity()
+            && images <= self.images.capacity()
     }
 
     /// Keep caller locals and staged arguments. A verified window can start
@@ -202,19 +184,6 @@ impl Scratch {
         self.scalars.truncate(end);
     }
 
-    /// Record the storage a successful admission found under a byte limit,
-    /// with the banks and leases bounded as admission bounds them.
-    fn record_admission(&mut self, bytes: usize) {
-        let bound = u32::MAX as usize;
-        self.admission = Admission {
-            refs: self.refs.capacity().min(bound),
-            scalars: self.scalars.capacity().min(bound),
-            frames: self.frames.capacity(),
-            images: self.images.capacity().min(bound),
-            bytes,
-        };
-    }
-
     /// Reserve absolute physical bank ends and total frame/lease counts. Only
     /// spare capacity may change on failure; callers commit lengths afterward.
     #[inline]
@@ -225,39 +194,13 @@ impl Scratch {
         images: usize,
         limits: Limits,
     ) -> Result<(), Fault> {
-        if frames > limits.frames
-            || refs > u32::MAX as usize
-            || scalars > u32::MAX as usize
-            || images > u32::MAX as usize
-        {
+        if !self.fits_limits([refs, scalars], frames, images, limits) {
             return Err(Fault::StackOverflow);
         }
-        let capacities = [
-            self.refs.capacity(),
-            self.scalars.capacity(),
-            self.frames.capacity(),
-            self.images.capacity(),
-        ];
-        if refs <= capacities[0]
-            && scalars <= capacities[1]
-            && frames <= capacities[2]
-            && images <= capacities[3]
-        {
-            let committed = stack_bytes(
-                capacities[0],
-                capacities[1],
-                capacities[2],
-                capacities[3],
-                self.guards.capacity(),
-            )?;
-            if committed > limits.bytes {
-                return Err(Fault::StackOverflow);
-            }
-        } else {
-            self.grow_chain([refs, scalars], frames, images, limits.bytes)?;
+        if self.has_capacity([refs, scalars], frames, images) {
+            return Ok(());
         }
-        self.record_admission(limits.bytes);
-        Ok(())
+        self.grow_chain([refs, scalars], frames, images, limits.bytes)
     }
 
     #[cold]
@@ -305,11 +248,7 @@ impl Scratch {
             needed,
         )?;
         let mut headroom = bytes.checked_sub(required).ok_or(Fault::StackOverflow)?;
-        grow(&mut self.guards, needed, &mut headroom)?;
-        // This is the only growth site. Refresh here instead of testing
-        // cleanup capacity in every ordinary frame admission.
-        self.record_admission(bytes);
-        Ok(())
+        grow(&mut self.guards, needed, &mut headroom)
     }
 
     pub(super) fn clear(&mut self) {
@@ -340,11 +279,21 @@ fn stack_bytes(
     let frames = footprint(frames, size_of::<CallFrame>())?;
     let images = footprint(images, size_of::<Arc<CodeLease>>())?;
     let guards = footprint(guards, size_of::<GuardScope>())?;
-    refs.checked_add(scalars)
-        .and_then(|bytes| bytes.checked_add(frames))
-        .and_then(|bytes| bytes.checked_add(images))
-        .and_then(|bytes| bytes.checked_add(guards))
-        .ok_or(Fault::StackOverflow)
+    total_bytes(refs, scalars, frames, images, guards).ok_or(Fault::StackOverflow)
+}
+
+#[inline]
+fn total_bytes(
+    refs: usize,
+    scalars: usize,
+    frames: usize,
+    images: usize,
+    guards: usize,
+) -> Option<usize> {
+    refs.checked_add(scalars)?
+        .checked_add(frames)?
+        .checked_add(images)?
+        .checked_add(guards)
 }
 
 fn footprint(count: usize, width: usize) -> Result<usize, Fault> {
@@ -528,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_admission_covers_only_its_storage_under_its_limit() {
+    fn frame_admission_uses_current_limits_and_all_spare_storage() {
         fn committed(scratch: &Scratch) -> usize {
             stack_bytes(
                 scratch.refs.capacity(),
@@ -545,11 +494,12 @@ mod tests {
             bytes: committed(&scratch),
             ..Limits::default()
         };
-        // A need inside storage already found within the limit is admitted.
+        // The reserved capacity fits the new limit exactly.
+        assert!(scratch.admits([1, 1], tight));
         scratch.reserve(1, 1, false, tight).unwrap();
         assert_eq!(committed(&scratch), tight.bytes);
-        // The record does not cover a limit that no longer holds the storage,
-        // a frame beyond the frame limit, or a lease beyond the lease storage.
+        // A smaller limit, a frame beyond the depth limit or an extra
+        // image lease must fail before any lengths change.
         assert!(matches!(
             scratch.reserve(
                 1,
@@ -570,9 +520,17 @@ mod tests {
             scratch.reserve(1, 1, true, tight),
             Err(Fault::StackOverflow)
         ));
-        // Storage grown by other means is no longer the recorded storage, so
-        // its spare capacity counts against the limit again.
+        // A cleanup reservation consumes space before the first guard is pushed.
+        scratch.reserve_guard(Limits::default().bytes).unwrap();
+        assert!(!scratch.admits([1, 1], tight));
+        let tight = Limits {
+            bytes: committed(&scratch),
+            ..tight
+        };
+        assert!(scratch.admits([1, 1], tight));
+        // Even independently grown storage counts against the same limit.
         scratch.scalars.try_reserve_exact(64).unwrap();
+        assert!(!scratch.admits([1, 1], tight));
         assert!(matches!(
             scratch.reserve(1, 1, false, tight),
             Err(Fault::StackOverflow)

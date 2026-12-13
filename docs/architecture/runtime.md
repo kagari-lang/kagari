@@ -55,7 +55,7 @@ See [module activation](../spec/module-activation.md) and the
 [reload walkthrough](runtime/reload.md).
 
 Active-image closure calls can switch frames inside Compact dispatch
-after the shared validator and cached scratch admission succeed. The
+after the shared validator and stack capacity checks succeed. The
 ordinary call path owns exact leases and handles observed calls, faults,
 and capacity growth. Source-free self-tail certificates live on prepared
 direct-call records. An eligible restart keeps its frame and bank bases,

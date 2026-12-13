@@ -466,6 +466,32 @@ With 7,475,525 publications on both sides, charge falls 314,053,880 →
 (17 collections both). CD 149,000,152 → 147,329,016 B (802 → 803).
 Lower charge can move collection to a different live set.
 
+## IE12 stack ownership on M1 Max
+
+[IE06 protocol](#ie06-arm64-interpreter-baseline-2026-12-14).
+Reuse the same products as the [aggregate control](#ie12-aggregate-layout-on-m1-max).
+Record the physical ends of both banks at link and remove the Scratch
+admission cache. SHA-256
+`8f89635e6f26f11711eee46713a1f81c3c7038a146bcf242051549c5963b59a2`,
+25,590,416 B, incremental Release 9.74 s. Dev grouped ABBA −0.47%.
+Full BAAB −0.42% across four call-intensive inputs. Two warmups, three
+samples per fresh process. Process medians in ms.
+
+| Input | Cached | Linked ends and live capacity | Elapsed |
+| --- | ---: | ---: | ---: |
+| Queens | 611.78 / 617.15 | 612.44 / 612.35 | −0.34% |
+| Permute | 714.94 / 719.84 | 715.25 / 710.42 | −0.64% |
+| Towers | 1330.76 / 1331.69 | 1330.35 / 1334.93 | +0.11% |
+| Havlak | 2020.78 / 2006.87 | 2013.76 / 1980.55 | −0.83% |
+
+No material speed claim. The [earlier controls](compiler-mir-modernization-plan.md#ie12-remove-redundant-stack-state)
+also saw regressions. At 0x1006048e4–4900 two loads and two additions
+form the ends, down from four each. Adding all five committed byte
+counts still requires overflow checks. The loop grows 15,148 → 15,212 B,
+the first indirect branch moves 3efc → 3ebc. The simplification saves
+five usize fields per Scratch and removes synchronization of cached
+state across pooling and guard growth. The frame remains 24 B.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

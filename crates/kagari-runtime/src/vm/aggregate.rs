@@ -294,7 +294,7 @@ impl Execution<'_> {
         // Verification requires fresh writes before reuse of either bank.
         // Only refs are scanned by GC, so initialized scalar words can stay.
         self.scratch.refs[frame.ref_base as usize + dst as usize] = object;
-        let ref_out = frame.ref_base as usize + self.body(frame).total_refs;
+        let ref_out = frame.ref_base as usize + self.body(frame).local_refs;
         self.scratch.refs[ref_out..].fill(GcSlot::NULL);
     }
 

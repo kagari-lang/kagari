@@ -40,7 +40,7 @@ impl Execution<'_> {
         let scalar_base = frame.scalar_base as usize;
         let scalar_slot = |slot: u32| match slot {
             ABSENT_SCALAR => Ok(None),
-            slot if (slot as usize) < body.total_scalars => Ok(Some(scalar_base + slot as usize)),
+            slot if (slot as usize) < body.local_scalars => Ok(Some(scalar_base + slot as usize)),
             _ => Err(Fault::InvalidEntry),
         };
         let output = scalar_slot(packet.output)?;

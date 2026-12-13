@@ -69,7 +69,7 @@ impl ParkedChain {
             top_ends = frame.bank_ends(body)?;
             max_ends[0] = max_ends[0].max(top_ends[0]);
             max_ends[1] = max_ends[1].max(top_ends[1]);
-            locals = [bases[0] + body.total_refs, bases[1] + body.total_scalars];
+            locals = [bases[0] + body.local_refs, bases[1] + body.local_scalars];
             save_refs(
                 &mut refs,
                 bases[0],

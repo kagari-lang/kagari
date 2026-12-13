@@ -952,10 +952,11 @@ impl ExecPc {
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
-    pub(super) total_refs: usize,
-    pub(super) total_scalars: usize,
-    pub(super) max_out_refs: usize,
-    pub(super) max_out_scalars: usize,
+    pub(super) local_refs: usize,
+    pub(super) local_scalars: usize,
+    /// Physical reference and scalar spans, including outgoing storage.
+    /// Each is the sum of a verified local count and a u16 outgoing count.
+    pub(super) bank_extents: [usize; 2],
     pub(super) ref_param_count: usize,
     pub(super) scalar_param_count: usize,
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
@@ -1168,10 +1169,12 @@ impl PreparedFunc {
         }
 
         Ok(Self {
-            total_refs: body.refs.len(),
-            total_scalars: body.scalars.len(),
-            max_out_refs: body.max_out_refs.into(),
-            max_out_scalars: body.max_out_scalars.into(),
+            local_refs: body.refs.len(),
+            local_scalars: body.scalars.len(),
+            bank_extents: [
+                body.refs.len() + usize::from(body.max_out_refs),
+                body.scalars.len() + usize::from(body.max_out_scalars),
+            ],
             ref_param_count,
             scalar_param_count,
             closure_captures: closure.map(|entry| {

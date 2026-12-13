@@ -59,10 +59,12 @@ Host FFI, and the entire runtime reduces to **five core pieces**:
                             ├─ Rust stdlib / Host calls           ──► [5a. Native]
                             └─ JIT-compiled scalar bodies         ──► [5b. Cranelift JIT]
 
-  [3. Call & Value Stack] Scratch (3 Vecs, loaned per execution via TLS pool)
+  [3. Call & Value Stack] Scratch (dedicated or borrowed from a thread-local pool)
                           ├─ scalars: Vec<u64>       ← all active frames' scalar locals
                           ├─ refs:    Vec<GcSlot>    ← all active frames' ref locals (GC roots!)
-                          └─ frames:  Vec<CallFrame> ← active call stack (24 bytes/frame)
+                          ├─ frames:  Vec<CallFrame> ← active call stack (24 bytes/frame)
+                          ├─ images:  retained code leases for older frames
+                          └─ guards:  pending cleanup scopes
 
   [4. Heap & GC]         GcHeap (4 KiB size-classed pages + large `individual` blocks)
                          ├─ [8 B ObjHeader] + storage selected by object kind
@@ -82,17 +84,17 @@ Read in **data-flow order**, not alphabetical directory order.
 ### Stage 1: Stack Layout & Interpreter Loop
 
 1. **[`vm/scratch.rs`](../../crates/kagari-runtime/src/vm/scratch.rs#L8-L23)**
-   - Read `Scratch` (`refs`, `scalars`, `frames`, `images`, `admission`) and
-     notice how `Loan` ([L291-L342](../../crates/kagari-runtime/src/vm/scratch.rs#L291-L342))
+   - Read `Scratch` (`refs`, `scalars`, `frames`, `images`, `guards`) and
+     notice how `Loan` ([L325-L372](../../crates/kagari-runtime/src/vm/scratch.rs#L325-L372))
      borrows a `Scratch` from a thread-local pool so idle actors stay small.
-2. **[`vm.rs`](../../crates/kagari-runtime/src/vm.rs#L358-L370)**
+2. **[`vm.rs`](../../crates/kagari-runtime/src/vm.rs#L343-L355)**
    - Read three structs only:
-     - `Vm` ([L358-L370](../../crates/kagari-runtime/src/vm.rs#L358-L370)):
+     - `Vm` ([L343-L355](../../crates/kagari-runtime/src/vm.rs#L343-L355)):
        the persistent per-actor state (`heap`, `active` image, `statics`, `limits`).
-     - `CallFrame` ([L530-L539](../../crates/kagari-runtime/src/vm.rs#L530-L539)):
+     - `CallFrame` ([L514-L523](../../crates/kagari-runtime/src/vm.rs#L514-L523)):
        24 bytes holding `body`, `pc`, `ref_base`, `scalar_base`, `image`, and
        `destination`.
-     - `Execution` ([L641-L656](../../crates/kagari-runtime/src/vm.rs#L641-L656)):
+     - `Execution` ([L632-L647](../../crates/kagari-runtime/src/vm.rs#L632-L647)):
        the short-lived mutable borrow bundle created for one VM run.
 3. **[`vm/dispatch.rs`](../../crates/kagari-runtime/src/vm/dispatch.rs)**
    - In `drive_until_boundary`, start with the two loans. The remaining
@@ -124,10 +126,10 @@ Read in **data-flow order**, not alphabetical directory order.
    - Notice `slot_bit` ([L65-L74](../../crates/kagari-runtime/src/heap/page.rs#L65-L74))
      — this is where the review flagged integer division in the inner GC mark
      loop.
-6. **[`heap.rs`](../../crates/kagari-runtime/src/heap.rs#L727-L887)**
-   - Read `GcHeap::collect` ([L727-L768](../../crates/kagari-runtime/src/heap.rs#L727-L768)),
-     `GcHeap::sweep` ([L770-L789](../../crates/kagari-runtime/src/heap.rs#L770-L789)),
-     and `MarkCycle::mark` ([L790-L834](../../crates/kagari-runtime/src/heap.rs#L790-L834)).
+6. **[`heap.rs`](../../crates/kagari-runtime/src/heap.rs#L687-L887)**
+   - Read `GcHeap::collect` ([L687-L727](../../crates/kagari-runtime/src/heap.rs#L687-L727)),
+     `GcHeap::sweep` ([L729-L747](../../crates/kagari-runtime/src/heap.rs#L729-L747)),
+     and `MarkCycle::mark` ([L800-L834](../../crates/kagari-runtime/src/heap.rs#L800-L834)).
    - Notice how GC never triggers inside `alloc*` directly; instead, the VM
      calls `poll_heap` at explicit safepoints when `&scratch.refs` is
      consistent.
@@ -138,26 +140,25 @@ Read in **data-flow order**, not alphabetical directory order.
    - Read `call_native` and `call_linked_native` to see how a script call hands
      argument windows to Rust, checks cancellation/reentry, and writes back the
      result.
-8. **[`vm/jit.rs`](../../crates/kagari-runtime/src/vm/jit.rs#L123-L336)** and
+8. **[`vm/jit.rs`](../../crates/kagari-runtime/src/vm/jit.rs#L123-L358)** and
    **[`kagari-codegen-cranelift/src/jit/compact/lower.rs`](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)**
    - Read `try_run_native`, `Invocation::helper`, `native_poll`, and
-     `native_call`. Seeing these ~200 lines immediately explains why the
-     current JIT beats the interpreter on pure scalar loops but slows down
-     2×–5× on calls and heap accesses.
+     `native_call`. A compiled frame can reenter the runtime for calls
+     and effects. Follow the packet validation and root windows across
+     this transition. The interpreter comparisons exclude compiled frames.
 
 ---
 
 ## 4. Four "Noise Zones" to Skip on the First Pass
 
-These areas account for ~70% of the runtime-side codebase, but **none of them
-are needed to understand the core execution model**. Skip them until Stages
-1–3 feel completely clear:
+Once you can follow one synchronous call, read these sections for the
+additional boundaries each feature introduces.
 
 1. **Contract, wire & reload machinery** (`kagari-exec/`, `kagari-bytecode/`,
-   `kagari-runtime/src/code/reload*`, `vm/publication.rs`): ~47k LOC of
+   `kagari-runtime/src/code/reload*`, `vm/publication.rs`):
    serialization, verification, and cross-version compatibility proofs.
 2. **Async tasks & parking** (`vm/driver.rs`, `vm/parking.rs`, `vm/futures.rs`,
-   `task/`): cooperative slicing, suspended call-chain snapshots, and task
+   `task/`): cooperative cancellation, suspended call-chain snapshots, and task
    queues.
 3. **Tooling & conversion layers** (`vm/dto/`, `code/reflection*`,
    `vm/debug*`): Serde value bridges, reflection metadata, and debugger hooks.
@@ -255,8 +256,13 @@ add registers                         1   2   _
 ```
 
 An underscore marks an unwritten logical value. Slots 5 and 6 are shared
-by the last two rows. Each frame switch reborrows the new slices after
-any Vec growth. There is no Rust recursion on this path.
+by the last two rows. The linker has already counted sum's five scalar
+slots (three local and two outgoing). With base 2 this gives an end of 7.
+The callee add needs three slots at base 5, so admission checks space
+through end 8 before switching frames. Scratch charges the full capacity
+of its five vectors, including unused storage, against the current limit.
+Each frame switch reborrows the slices after any Vec growth. There is
+no Rust recursion on this path.
 
 ### Commit the sum and return
 

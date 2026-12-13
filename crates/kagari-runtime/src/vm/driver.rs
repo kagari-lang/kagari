@@ -984,11 +984,11 @@ impl ColdFuture {
         let (lease, body) =
             unsafe { heap.queued_script_future(self.slot) }.ok_or(Fault::FutureClaimed)?;
         let body = lease.body(body).expect("validated cold body");
-        let banks = [
-            body.total_refs + body.max_out_refs,
-            body.total_scalars + body.max_out_scalars,
-        ];
-        Ok((banks, 1, usize::from(!Arc::ptr_eq(current, &lease))))
+        Ok((
+            body.bank_extents,
+            1,
+            usize::from(!Arc::ptr_eq(current, &lease)),
+        ))
     }
 }
 
@@ -1001,11 +1001,11 @@ impl Phase {
         match self {
             Self::Entry(entry) => {
                 let body = entry.lease.body(entry.body).expect("linked entry body");
-                let banks = [
-                    body.total_refs + body.max_out_refs,
-                    body.total_scalars + body.max_out_scalars,
-                ];
-                Ok((banks, 1, usize::from(!Arc::ptr_eq(current, &entry.lease))))
+                Ok((
+                    body.bank_extents,
+                    1,
+                    usize::from(!Arc::ptr_eq(current, &entry.lease)),
+                ))
             }
             Self::Cold(future) => future.requirements(heap, current),
             Self::Endpoint(_) | Self::Pair(_) => unreachable!("no frame reservation"),

@@ -469,10 +469,7 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
         let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
-        let banks = [
-            body.total_refs + body.max_out_refs,
-            body.total_scalars + body.max_out_scalars,
-        ];
+        let banks = body.bank_extents;
         self.with_execution(banks, cancel, |execution| {
             execution.run(function, arguments)
         })
@@ -617,14 +614,9 @@ impl CallFrame {
     }
 
     fn checked_bank_ends(self, body: &PreparedFunc) -> Option<[usize; 2]> {
-        let end = |base: u32, locals: usize, outgoing: usize| {
-            (base as usize)
-                .checked_add(locals)
-                .and_then(|end| end.checked_add(outgoing))
-        };
         Some([
-            end(self.ref_base, body.total_refs, body.max_out_refs)?,
-            end(self.scalar_base, body.total_scalars, body.max_out_scalars)?,
+            (self.ref_base as usize).checked_add(body.bank_extents[0])?,
+            (self.scalar_base as usize).checked_add(body.bank_extents[1])?,
         ])
     }
 }

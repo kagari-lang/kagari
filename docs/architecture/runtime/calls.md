@@ -7,21 +7,29 @@ The actor checks that binding and argument carriers before entry. A direct scrip
 call uses the checked outgoing scalar/reference bank windows. A dynamic call also
 uses the receiver's exact applied interface table.
 
+The [linker](../../../crates/kagari-runtime/src/code.rs) records the end of
+the local slots and the end of the whole window in each bank. For example,
+two local references and three outgoing slots give boundaries 2 and 5.
+At base 10 the caller stages arguments starting at 12. Returning from a
+narrower child restores the bank to length 15 and clears slots 12–14.
+The limits apply even when this particular call passes a single reference.
+
+The VM admits a frame with the selected body, bank bases and continuation.
+[Scratch](../../../crates/kagari-runtime/src/vm/scratch.rs)
+checks depth, representable bank and lease indices, and the current byte limit.
+The charge includes unused capacity in both banks, frames, retained images
+and guard cleanup storage. Growth budgets the proposed allocations before
+changing lengths. When storage fits, a direct or validated closure call
+in the active image and a return to a caller register can switch frames
+inside the dispatch loop. [Call handoff](../../../crates/kagari-runtime/src/vm/call.rs)
+handles other script frame transitions, including growth, retained images
+and returns to static initializers. A frame or queued task retains that
+exact executable body.
+
 ## Native call, prepared slots and mutable services
 
 A Native call uses an installed adapter and checked import layout and callable
-requirements.
-
-The VM admits a frame with the selected body, local banks, outgoing windows and
-continuation. One successful admission records the storage it found under the
-execution's byte limit. A later frame that fits inside that storage under the
-same limit commits without deriving capacities again; anything else returns to
-the ordinary admission. A direct call whose caller runs the active image, and a
-return to a caller register, switch frames inside the dispatch loop. Closure,
-interface, helper, Native, static-destination, retained-image, growth and fault
-cases take the frame handoff in [`call`](../../../crates/kagari-runtime/src/vm/call.rs),
-which uses the same frame records. A
-frame or queued task retains that exact executable body. If a Host
+requirements. If a Host
 callback reenters script, the nested frames occupy a distinct suffix. Returning or
 trapping releases the inner suffix without invalidating rooted outer values.
 

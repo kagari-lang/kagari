@@ -154,7 +154,7 @@ impl Execution<'_> {
         {
             return None;
         }
-        debug_assert_eq!((body.total_refs, body.max_out_refs), (0, 0));
+        debug_assert_eq!(body.bank_extents[0], 0);
         let base = caller.scalar_base as usize;
         let start = base + outgoing as usize;
         let count = body.scalar_param_count;
@@ -228,14 +228,11 @@ impl CallHandoff {
     pub(super) fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {
         let r = caller.ref_base as usize;
         let s = caller.scalar_base as usize;
-        let outgoing = [r + from.total_refs, s + from.total_scalars];
+        let outgoing = [r + from.local_refs, s + from.local_scalars];
         Self {
             outgoing,
             arguments: [r + bases[0] as usize, s + bases[1] as usize],
-            caller_ends: [
-                outgoing[0] + from.max_out_refs,
-                outgoing[1] + from.max_out_scalars,
-            ],
+            caller_ends: [r + from.bank_extents[0], s + from.bank_extents[1]],
         }
     }
 
@@ -279,10 +276,7 @@ impl CallHandoff {
         limits: Limits,
     ) -> Option<CallFrame> {
         let ([refs, scalars], users) = self.placement(body, &CallPrefix::None);
-        let ends = [
-            refs + body.total_refs + body.max_out_refs,
-            scalars + body.total_scalars + body.max_out_scalars,
-        ];
+        let ends = [refs + body.bank_extents[0], scalars + body.bank_extents[1]];
         if !scratch.admits(ends, limits) {
             return None;
         }
@@ -301,7 +295,7 @@ impl CallHandoff {
         Some(frame)
     }
 
-    /// Commit only if the current image and cached capacity can admit the call.
+    /// Commit only if the current image and existing storage can admit the call.
     #[inline]
     pub(super) fn try_enter_active(
         self,
