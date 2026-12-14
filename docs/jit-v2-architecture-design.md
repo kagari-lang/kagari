@@ -5067,3 +5067,75 @@ keeping the common fixture. Fourteen SDK cases, four with cancellation,
 two codegen cases, fixture format and four local checks passed.
 Production −3 and tests +59 effective lines. Other platforms and
 exhaustive suites remain CI scope.
+
+### JV33 Bound composed work at the caller
+
+[HotSpot 17.0.7 C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/bytecodeInfo.cpp#L131-L179)
+uses frequency to inform a separate size decision. Our eager image
+compiler has no profile at link time. Measure the existing charges
+for one fully expanded candidate against the 128-unit caller allowance,
+leaving depth, exact selection, capacity, effect and fallback rules
+unchanged. Use the [JV31](#jv31-use-verified-transfers-to-qualify-small-call-regions)
+control-flow correction first. A candidate pays for each block and
+operation in every expanded occurrence. A precomposed scalar expression
+includes its extra operations. Reject partial chains.
+
+For [Vec iteration](../benchmarks/suites/matched/micro_ops/abstraction.kgr),
+`next` and its revision and read checks together need 32 units. For
+the standard table, a slot search needs 51. Four JV14 JIT pairs on
+nine cases and four JV12 collection pairs per step. Separate counters
+with one unobserved warm call per sample and the same verified products.
+
+| Allowance | Case | µs before → after | Direct entries | Caller text B |
+| --- | --- | ---: | ---: | ---: |
+| 24 → 32 | Vec iterator | 1044.23 → 668.27 | 68754 → 12504 | 1300 → 1932 |
+| 24 → 32 | Vec each | 1199.54 → 625.96 | 75004 → 18754 | 808 → 1240 |
+| 32 → 64 | Standard map full | 1108.48 → 1055.50 | 15003 → 11003 | 5888 → 6912 |
+
+CLIF, VCode and AArch64 lost one direct call in each of `vec_iter`,
+`for_each`, `lookup` and `insert`. Map figures combine the last two
+callers. Its 10010 publications are unchanged. At 32, total text across
+nine loads 487040 → 492360 B, preparation 217.74 → 220.76 ms.
+At 64, no further text growth there, 153732 → 154756 B on collections,
+JIT setup and link 94.92 → 95.07 ms.
+
+Two full JV30 pairs per step, all JIT. At 32 the geometric mean
+ratio to 24 was 1.004. At 64 the ratio to 32 was 0.991, CD 0.922
+and Havlak 0.948. Separate unobserved counters as in JV31.
+
+| Allowance | Program | Direct entries | Published | Image text B |
+| --- | --- | ---: | ---: | ---: |
+| 32 → 64 | CD | 12955153 → 9538003 | 693390 both | 186720 → 189396 |
+| 32 → 64 | Havlak | 13716560 → 12869321 | 1654393 → 1654370 | 142724 → 144728 |
+| 64 → 128 | CD | 9538003 → 8312972 | 693390 both | 189396 → 190580 |
+
+Allowing one candidate to use the remaining budget removed another
+ceiling. Two pairs on CD, Havlak, List, Queens, JSON and DeltaBlue
+gave CD 315.78 → 283.98 ms, range 0.890–0.908. Its `get` and
+`recurse` changed code. All 226 Havlak bodies had identical input
+CLIF, final CLIF, VCode and machine bytes. Attribute no gain to its
+0.976 timing. Four collection pairs gave 1.001 on full map and the
+same 154756 B. Doubling the total to 256 left collection and micro
+sizes unchanged, CD at 1.001, Havlak 1.012, List 0.985 and the five
+other full controls within 1.5%. Discarded.
+
+Use one remaining 128-unit budget per caller, at most three levels.
+Accumulate locally and debit only on selection. A rejection still
+visits at most 128 units. Pay one extra unit per possible prior
+write for each subsequent field read. This also bounds the work of
+the ordered alias scan under larger selected chains.
+
+Final paired check against JV32, same four-pair micro and collection
+groups. Iterator 1032.23 → 662.15 µs, each 1179.04 → 614.46, map full
+1116.44 → 1069.15, reuse 1082.38 → 1026.90, growing Vec 173.56 →
+175.79. Nine-load preparation 215.36 → 219.42 ms, text 487040 →
+492360 B. Collections JIT setup and link 93.70 → 95.27 ms, text
+153732 → 154756 B. Follow the separate write and publication costs.
+
+Two direct full-suite JV30 pairs against JV32, all native, gave
+0.990 overall. CD 331.26 → 280.52 ms (0.845–0.849), Havlak 448.07 →
+446.87 (0.987–1.008). Do not multiply the step ratios or claim a
+repeated Havlak improvement. Richards and DeltaBlue at 1.012 each.
+Ten SDK JIT and three cancellation cases, the four repository checks
+and links passed. Production +2 effective lines. No interpreter or
+artifact change. Full tests and other targets remain CI work.

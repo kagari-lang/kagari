@@ -73,7 +73,7 @@ fn qualify(
         };
         *budget = budget.checked_sub(block.instructions.len())?;
         // Float remainder and scalar hashing use pure leaves with no Runtime access.
-        let mut writing = false;
+        let mut writes = 0;
         for op in &block.instructions {
             let nested = match op {
                 JitInstruction::Constant { .. }
@@ -84,11 +84,15 @@ fn qualify(
                 | JitInstruction::Enum {
                     operation: EnumOp::Construct { .. },
                     ..
-                }
-                | JitInstruction::Field {
+                } => continue,
+                JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
-                } => continue,
+                } => {
+                    // Pay for every potential alias tested by field_word.
+                    *budget = budget.checked_sub(writes)?;
+                    continue;
+                }
                 JitInstruction::Field {
                     transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
                     ..
@@ -97,12 +101,12 @@ fn qualify(
                     transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
                     ..
                 } if levels == MAX_LEVELS && returning => {
-                    writing = true;
+                    writes += 1;
                     continue;
                 }
                 // Only a field read can resolve aliases with staged writes.
                 // Refuse other heap reads and managed calls after a write.
-                _ if writing => return None,
+                _ if writes != 0 => return None,
                 JitInstruction::Hash { .. }
                 | JitInstruction::Primitive {
                     kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
@@ -215,15 +219,16 @@ impl BodyLowering<'_> {
             self.expand(site, parent.miss, cancel)?;
             return Ok(true);
         }
-        let cap = self.region_budget.min(24);
-        let mut budget = cap;
+        // The whole nested candidate spends the caller's remaining work.
+        // A rejected site cannot consume the allowance of subsequent sites.
+        let mut budget = self.region_budget;
         let Some(demand) = qualify(self.bodies, site, MAX_LEVELS, &mut budget) else {
             return Ok(false);
         };
         let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks) else {
             return Ok(false);
         };
-        self.region_budget -= cap - budget;
+        self.region_budget = budget;
         let miss = self.miss_block();
         let ready = capacity(&mut self.builder, self.calls.credit, need);
         self.require(ready, miss);
