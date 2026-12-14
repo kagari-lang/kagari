@@ -1,0 +1,16 @@
+use std::json::parse;
+
+use std::random::{Rng, shuffle};
+
+pub fn count() -> u64 {
+    match parse("[1,2,3]") {
+        Ok(value) => match value.as_array() {
+            Some(values) => {
+                shuffle(Rng::from_seed(1u64), values);
+                values.len()
+            },
+            None => 0u64,
+        },
+        Err(_) => 0u64,
+    }
+}

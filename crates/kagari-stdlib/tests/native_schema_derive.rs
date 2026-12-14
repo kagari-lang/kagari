@@ -10,8 +10,8 @@ use kagari_exec::declarations::{
     native::NativeStorageLayout,
 };
 use kagari_runtime::compact::{
-    DtoRoot, DtoSchema, InstallError, Limits, ManagedType, NamedDto, NativeRoot, NativeTarget,
-    Parameter, StringRoot,
+    DtoRoot, DtoSchema, InstallError, ManagedType, NamedDto, NativeRoot, NativeTarget, Parameter,
+    RuntimeLimits, StringRoot,
 };
 
 use super::{declaration, install, product};
@@ -83,7 +83,7 @@ fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
     let inspect = program
         .bind::<(DtoRoot<NamedDto<InputSchema, BattleInput>>,), StringRoot>("inspect")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -115,7 +115,7 @@ fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
         .decode_dto(&root, Default::default(), &cancel)
         .unwrap()
         .0;
-    let script = actor.call(inspect, (&root,), &cancel).unwrap();
+    let script = actor.call_with_cancel(inspect, (&root,), &cancel).unwrap();
     assert_eq!(actor.string(&script).unwrap(), "initial");
     assert_eq!(again.label, "initial");
     assert_eq!(

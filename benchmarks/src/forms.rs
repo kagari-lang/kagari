@@ -406,7 +406,7 @@ pub(super) fn run(options: &Options) {
             if engine == "lua54" {
                 return entry.call::<i32>(()).unwrap();
             }
-            runtime.call(function, (), &cancel).unwrap()
+            runtime.call_with_cancel(function, (), &cancel).unwrap()
         };
         #[cfg(feature = "diagnostics")]
         if options.diagnostics {

@@ -12,7 +12,7 @@ use crate::{
     },
     vm::{
         Fault, Vm,
-        dto::types::{Conversion, DtoLimits},
+        dto::types::{Conversion, ConversionLimits},
     },
 };
 
@@ -43,7 +43,7 @@ fn failed_formatting_and_duplicate_fields_bound_effects_before_publish() {
     let mut vm = Vm::dedicated(linked.image, Default::default());
     let string = Ty::builtin(BuiltinType::String);
     let calls = Cell::new(0);
-    let limits = DtoLimits {
+    let limits = ConversionLimits {
         max_string_bytes: 2,
         ..Default::default()
     };

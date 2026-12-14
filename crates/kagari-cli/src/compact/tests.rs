@@ -1,8 +1,7 @@
 use crate::{Cli, CliError, args::DisassemblyMode, disassembly, run_cli};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{CompactArtifact, CompactArtifactError},
-    wire,
+    artifact::{ArtifactKind, CompactArtifact, CompactArtifactError, encode_unverified},
     word::CompactOp,
 };
 use std::{
@@ -59,7 +58,7 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     let direct = cli(&["run".as_ref(), source.as_os_str()]).unwrap_err();
     let bytes = fs::read(&artifact).unwrap();
     assert_eq!(&bytes[..4], b"KBCE");
-    assert_eq!(&bytes[12..18], b"KBC2\x02\x00");
+    assert_eq!(ArtifactKind::detect(&bytes).unwrap(), ArtifactKind::Package);
     let cancel = CancellationToken::default();
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(decoded.source_package().is_none());
@@ -80,7 +79,7 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     .unwrap();
     let mode = DisassemblyMode::Function(selector);
     let mut selected = Vec::new();
-    disassembly::run_with_writer(&artifact, &mode, &mut selected).unwrap();
+    disassembly::run_with_writer(&artifact, &[], &mode, &mut selected).unwrap();
     let selected = String::from_utf8(selected).unwrap();
     assert!(selected.contains("format=2 validation=envelope+bytecode source=stripped"));
     let headers: Vec<_> = selected
@@ -107,17 +106,14 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
         .find(|body| body.identity.declaration.name() == Some("fail"))
         .unwrap();
     helper.words[0] = CompactOp(u32::MAX);
-    let payload = wire::encode(&draft, &cancel).unwrap();
-    let mut invalid = bytes[..12].to_vec();
-    invalid[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-    invalid.extend_from_slice(&payload);
+    let invalid = encode_unverified(&draft, &cancel).unwrap();
     assert!(matches!(
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(_))
     ));
     fs::write(&artifact, invalid).unwrap();
     let mut rejected = Vec::new();
-    let error = disassembly::run_with_writer(&artifact, &mode, &mut rejected).unwrap_err();
+    let error = disassembly::run_with_writer(&artifact, &[], &mode, &mut rejected).unwrap_err();
     assert!(
         error
             .to_string()
@@ -167,7 +163,7 @@ fn inspect_resolves_imported_static_and_unused_initializer_without_source() {
     let inspect = |index| {
         let mut output = Vec::new();
         let mode = DisassemblyMode::Function(format!("@{index}"));
-        disassembly::run_with_writer(&artifact, &mode, &mut output).unwrap();
+        disassembly::run_with_writer(&artifact, &[], &mode, &mut output).unwrap();
         String::from_utf8(output).unwrap()
     };
     let output = inspect(main);

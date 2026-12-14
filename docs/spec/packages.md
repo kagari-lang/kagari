@@ -409,6 +409,15 @@ the identity of their actual environment. Artifact output identity also includes
 emitted bytes; input hashes alone grant no executable validity or compiler-revision
 compatibility promise. Current CLI storage always checks and compiles its inputs.
 
+For each selected root, [`kg build`](module-loading.md#cli-loading) addresses the
+root `.kbc` or `.kapp` in shared storage by the checked package input fingerprint
+and emitted bytes. A dependency `.kbc` uses its own captured package fingerprint
+and emitted bytes so identical dependency products can be shared across roots.
+The root determines which generic instances and records are needed. Equal package
+names or family IDs alone do not authorize substitution. Supply the dependency
+files reported for the selected root when loading its package. A packed application
+already includes its script dependencies.
+
 `PackageBuildSet::capture` snapshots selected roots with their complete input keys.
 `changes_since` reports newly selected/changed families in `rebuild` and deselected
 families in `removed`. Comparing complete closures propagates dependency changes

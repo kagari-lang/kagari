@@ -9,7 +9,7 @@ use crate::heap::storage::StringBuilder;
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
-    FunctionRef, GcError, GcHeap, GcSlot, Limits, MirLoweringOptions, Opcode, ProgramImage,
+    FunctionRef, GcError, GcHeap, GcSlot, MirLoweringOptions, Opcode, ProgramImage, RuntimeLimits,
     Scratch, SemanticDb, SourceFile, SourceSnapshot, Ty, TypedRoot, Value, VerifiedCompactProgram,
     Vm, assert_idle, compact_emit, function, link_core_fixture, lower_program_with_demands, wire,
 };
@@ -128,7 +128,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
         assert_eq!(count, expected.len());
         let body = image.function(render).unwrap();
         for fail_mark in [false, true] {
-            let mut vm = Vm::dedicated(image.clone(), Limits::default());
+            let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
             let left_arg = root_string(&mut vm, &left);
             let right_arg = root_string(&mut vm, "κ");
             let inputs = [&left_arg, &right_arg].map(|arg| vm.heap.root_slot(&arg.root).unwrap());
@@ -152,6 +152,7 @@ fn authored_interpolation_roots_the_exact_parts_before_the_join_and_cleans_up_af
                 }
             };
             let mut execution = Execution {
+                conversion_limits: Default::default(),
                 native: None,
                 observation: None,
                 tasks: None,
@@ -242,7 +243,7 @@ fn formatter_poll_and_limit_precede_the_join() {
             (1_048_577, true),
         ] {
             let cancel = CancellationToken::default();
-            let mut vm = Vm::dedicated(image.clone(), Limits::default());
+            let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
             let text = "x".repeat(bytes - 2) + "é";
             let left = root_string(&mut vm, &text);
             let right = root_string(&mut vm, "");
@@ -253,6 +254,7 @@ fn formatter_poll_and_limit_precede_the_join() {
                 }
             };
             let result = Execution {
+                conversion_limits: Default::default(),
                 native: None,
                 observation: None,
                 tasks: None,

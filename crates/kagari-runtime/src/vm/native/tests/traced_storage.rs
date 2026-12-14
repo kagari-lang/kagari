@@ -28,7 +28,7 @@ use crate::{
     },
     native::managed::{ManagedType, NativeTarget},
     vm::{
-        Argument, Fault, Limits, TypedRoot, Value, Vm, native::NativeCtx,
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx,
         publication::SharedProgram, tests::function,
     },
 };
@@ -227,7 +227,7 @@ fn traced_native_payload_preserves_array_and_callback_across_collection_and_publ
     let [retain, use_retained, read, fresh, update] =
         exports.map(|export| first.bind_named(&export).unwrap());
     let shared = Arc::new(SharedProgram::new(first));
-    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     for round in 1..=3 {
         let Value::Ref(handler) = actor.run_named(&retain, &[], &cancel).unwrap() else {
             panic!("retain must return the exact traced payload root");
@@ -269,7 +269,7 @@ fn traced_native_payload_preserves_array_and_callback_across_collection_and_publ
     let Value::Ref(handler) = actor.run_named(&retain, &[], &cancel).unwrap() else {
         panic!("retain must return the exact traced payload root");
     };
-    let mut sibling = Vm::actor(shared, Limits::default());
+    let mut sibling = Vm::actor(shared, RuntimeLimits::default());
     let baseline = DROPS.get();
     drop(actor);
     assert_eq!(

@@ -3,7 +3,7 @@ use crate::{authored_standard, io, portable};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{program::SlotBank, verify::VerifiedCompactProgram};
 use kagari_runtime::{
-    compact::{DtoRoot, Limits},
+    compact::{DtoRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_types::ty::TyKind;
@@ -59,12 +59,12 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
         let live = program
             .bind::<(), DtoRoot<(bool, i32, i32)>>("live")
             .unwrap();
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
             ..Default::default()
         });
-        assert!(actor.call(routes, (), &cancel).unwrap());
-        let snapshot = actor.call(live, (), &cancel).unwrap();
+        assert!(actor.call_with_cancel(routes, (), &cancel).unwrap());
+        let snapshot = actor.call_with_cancel(live, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
@@ -101,24 +101,34 @@ fn nc04b_array_constructors_bound_quota_and_apply_callback_cancellation_policy()
     let vec = program.bind::<(u64,), u64>("build_vec").unwrap();
     let keys = program.bind::<(i32,), u64>("build_keys").unwrap();
 
-    let mut limited = program.runtime(Limits {
+    let mut limited = program.runtime(RuntimeLimits {
         max_heap_bytes: 12 * 1024,
         ..Default::default()
     });
     for _ in 0..2 {
-        assert_eq!(limited.call(set, (1024, false), &cancel).unwrap(), 1);
+        assert_eq!(
+            limited
+                .call_with_cancel(set, (1024, false), &cancel)
+                .unwrap(),
+            1
+        );
         for error in [
-            limited.call(set, (1024, true), &cancel).unwrap_err(),
-            limited.call(vec, (1024,), &cancel).unwrap_err(),
+            limited
+                .call_with_cancel(set, (1024, true), &cancel)
+                .unwrap_err(),
+            limited.call_with_cancel(vec, (1024,), &cancel).unwrap_err(),
         ] {
             assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
             assert_eq!(error.to_string(), "actor managed heap limit exceeded");
         }
     }
-    assert_eq!(limited.call(set, (12, true), &cancel).unwrap(), 12);
-    assert_eq!(limited.call(vec, (12,), &cancel).unwrap(), 12);
+    assert_eq!(
+        limited.call_with_cancel(set, (12, true), &cancel).unwrap(),
+        12
+    );
+    assert_eq!(limited.call_with_cancel(vec, (12,), &cancel).unwrap(), 12);
 
-    let result = limited.call(keys, (3,), &interrupt);
+    let result = limited.call_with_cancel(keys, (3,), &interrupt);
     assert!(interrupt.check().is_err());
     #[cfg(feature = "cancellation")]
     {
@@ -128,5 +138,5 @@ fn nc04b_array_constructors_bound_quota_and_apply_callback_cancellation_policy()
     #[cfg(not(feature = "cancellation"))]
     assert_eq!(result.unwrap(), 7);
     // Reuse the actor without requesting cancellation, including the duplicate key.
-    assert_eq!(limited.call(keys, (0,), &cancel).unwrap(), 7);
+    assert_eq!(limited.call_with_cancel(keys, (0,), &cancel).unwrap(), 7);
 }

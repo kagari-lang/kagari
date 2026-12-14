@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Limits,
-    Opcode, Scratch, SharedProgram, StagedProgram, Value, Vm, assert_idle, compile_as,
+    CallFrame, CancellationToken, CompactProgram, Execution, ExecutionError, Fault, GcHeap, Opcode,
+    RuntimeLimits, Scratch, SharedProgram, StagedProgram, Value, Vm, assert_idle, compile_as,
     compile_draft,
 };
 
@@ -50,6 +50,7 @@ fn observed(
     let function = vm.active.resolve_named(entry).unwrap();
     let mut scratch = Scratch::default();
     let result = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -89,9 +90,9 @@ fn skipped_initializer_uses_b_recipe_and_c_calls_releasing_b_on_ready_or_failed(
         let old = Arc::downgrade(&b.image.code);
         let old_view = Arc::downgrade(&b.image);
         let old_reload = b.reload_watch();
-        let mut vm = Vm::actor(shared.clone(), Limits::default());
+        let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
         // In one case also exercise releasing the oldest subscriber by drop.
-        let lagging = succeeds.then(|| Vm::actor(shared.clone(), Limits::default()));
+        let lagging = succeeds.then(|| Vm::actor(shared.clone(), RuntimeLimits::default()));
         shared.publish(b.clone()).unwrap();
         let source = RELOAD.replacen("    10", &format!("    {replacement}"), 1);
         let c = shared
@@ -197,15 +198,15 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let read = image.bind_named(&read).unwrap();
     let mut vm = Vm::dedicated(
         image.image.clone(),
-        Limits {
+        RuntimeLimits {
             frames: 1,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
     );
     assert!(
         matches!(vm.run_named(&read, &[], &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
     );
-    vm.limits = Limits::default();
+    vm.limits = RuntimeLimits::default();
     let result = observed(&mut vm, &read, &cancel, |_, _, _, op| {
         if op == Opcode::LoadStaticRef {
             cancel.cancel();
@@ -247,7 +248,7 @@ fn static_stores_preserve_evaluated_effects_and_reference_roots_and_cycles_stay_
     let image = StagedProgram::link(product, &cancel).unwrap();
     let [update, effects, increment, saved, cycle] =
         functions.map(|id| image.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert_eq!(scalar(&mut vm, &update), 7);
     assert_eq!(scalar(&mut vm, &effects), 11);
     assert_eq!(scalar(&mut vm, &update), 9);

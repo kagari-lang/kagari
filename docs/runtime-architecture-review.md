@@ -2207,15 +2207,10 @@ which executable the program selected.
 ### 8.6 Native API complexity and call cost
 
 **Authoring.** The [typed extension example](../crates/kagari/examples/typed_native.rs)
-already has a [script declaration](../crates/kagari/examples/typed_native/text.kgr)
-and a Rust implementation, yet the author also constructs `ExecutableModule`,
-`NativeDeclaration` and `FnSignatureCore` by hand. Package setup, export and
-source-free loading in that example are separate concerns. Make the verified
-declaration the source for the executable contract and derive the adapter
-shape from the Rust signature for ordinary functions. Compare the two during
-installation. Preserve explicit Host access and generic storage contracts,
-and keep standalone linking independent of source. This would remove repeated
-authorship. The work happens outside the execution loop.
+registers a borrowed Rust callback with the SDK. The installation projects the
+closed signature into executable evidence and optional source declarations.
+Runtime checks storage and Host access independently. The client can bind
+stripped bytes without retaining the source session.
 
 **Calling.** [Rust to script](../crates/kagari-runtime/src/api/runtime.rs#L110-L121)
 already uses a bound typed handle and [fixed argument arrays](../crates/kagari-runtime/src/api/value.rs#L393-L438).

@@ -66,7 +66,7 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         .unwrap();
     for args in [(-42, -42, false), (128, 0, true)] {
         assert!(
-            actor.call(numeric, args, cancel).unwrap(),
+            actor.call_with_cancel(numeric, args, cancel).unwrap(),
             "numeric {args:?}"
         );
     }
@@ -78,25 +78,51 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         "check_range_iteration",
     ] {
         let check = program.bind::<(), bool>(entry).unwrap();
-        assert!(actor.call(check, (), cancel).unwrap(), "{entry}");
+        assert!(
+            actor.call_with_cancel(check, (), cancel).unwrap(),
+            "{entry}"
+        );
     }
 
     let order_int = program.bind::<(i8, i8), i32>("integer_order").unwrap();
-    assert_eq!(actor.call(order_int, (-128, 127), cancel).unwrap(), -1);
-    assert_eq!(actor.call(order_int, (127, -128), cancel).unwrap(), 1);
-    assert_eq!(actor.call(order_int, (-5, -5), cancel).unwrap(), 0);
-    let order_float = program.bind::<(f64, f64), i32>("float_order").unwrap();
-    assert_eq!(actor.call(order_float, (-0.0, 0.0), cancel).unwrap(), 0);
-    assert_eq!(actor.call(order_float, (f64::NAN, 8.0), cancel).unwrap(), 2);
     assert_eq!(
         actor
-            .call(order_float, (8.0, f64::INFINITY), cancel)
+            .call_with_cancel(order_int, (-128, 127), cancel)
             .unwrap(),
         -1
     );
     assert_eq!(
         actor
-            .call(order_float, (8.0, f64::NEG_INFINITY), cancel)
+            .call_with_cancel(order_int, (127, -128), cancel)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        actor.call_with_cancel(order_int, (-5, -5), cancel).unwrap(),
+        0
+    );
+    let order_float = program.bind::<(f64, f64), i32>("float_order").unwrap();
+    assert_eq!(
+        actor
+            .call_with_cancel(order_float, (-0.0, 0.0), cancel)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        actor
+            .call_with_cancel(order_float, (f64::NAN, 8.0), cancel)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        actor
+            .call_with_cancel(order_float, (8.0, f64::INFINITY), cancel)
+            .unwrap(),
+        -1
+    );
+    assert_eq!(
+        actor
+            .call_with_cancel(order_float, (8.0, f64::NEG_INFINITY), cancel)
             .unwrap(),
         1
     );
@@ -106,7 +132,7 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         .unwrap();
     for args in [(0x1f642, '🙂', false), (0xd800, '\0', true)] {
         assert!(
-            actor.call(character, args, cancel).unwrap(),
+            actor.call_with_cancel(character, args, cancel).unwrap(),
             "character {args:?}"
         );
     }
@@ -115,7 +141,9 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         .bind::<(u64, u64, i32), bool>("check_array")
         .unwrap();
     for index in [3, u64::MAX] {
-        let error = actor.call(array, (index, 3, 22), cancel).unwrap_err();
+        let error = actor
+            .call_with_cancel(array, (index, 3, 22), cancel)
+            .unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
         let location = error.location().unwrap();
         assert_eq!(location.function().declaration.name(), Some("array"));
@@ -130,34 +158,44 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
             "values[values.len() / divisor]",
         ),
     ] {
-        let error = actor.call(empty, (divisor,), cancel).unwrap_err();
+        let error = actor
+            .call_with_cancel(empty, (divisor,), cancel)
+            .unwrap_err();
         assert_eq!(error.kind(), kind);
         let location = error.location().unwrap();
         assert_eq!(location.function().declaration.name(), Some("index_empty"));
         let span = location.source().unwrap().span();
         assert_eq!(&FOUNDATION[span.start as usize..span.end as usize], site);
     }
-    assert!(actor.call(array, (1, 3, 22), cancel).unwrap());
+    assert!(actor.call_with_cancel(array, (1, 3, 22), cancel).unwrap());
 
     let default = program.bind::<(), StringRoot>("default_text").unwrap();
     let trim = program
         .bind::<(StringRoot,), StringRoot>("trim_text")
         .unwrap();
     let input = actor.root_string("  café  ", cancel).unwrap();
-    let default = actor.call(default, (), cancel).unwrap();
-    let trimmed = actor.call(trim, (&input,), cancel).unwrap();
+    let default = actor.call_with_cancel(default, (), cancel).unwrap();
+    let trimmed = actor.call_with_cancel(trim, (&input,), cancel).unwrap();
     assert_eq!(actor.string(&default).unwrap(), "");
     assert_eq!(actor.string(&trimmed).unwrap(), "café");
     let length = program.bind::<(StringRoot,), u64>("byte_length").unwrap();
-    assert_eq!(actor.call(length, (&trimmed,), cancel).unwrap(), 5);
-    assert_eq!(actor.call(length, (&default,), cancel).unwrap(), 0);
+    assert_eq!(
+        actor.call_with_cancel(length, (&trimmed,), cancel).unwrap(),
+        5
+    );
+    assert_eq!(
+        actor.call_with_cancel(length, (&default,), cancel).unwrap(),
+        0
+    );
 
     let scoped = program
         .bind_async::<(TaskScopeRoot, i32), i32>("scoped")
         .unwrap();
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
-    let task = actor.submit(scoped, (&handle, 41), cancel).unwrap();
+    let task = actor
+        .submit_with_cancel(scoped, (&handle, 41), cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 43);
 }

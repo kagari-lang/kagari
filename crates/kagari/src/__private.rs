@@ -1,0 +1,13 @@
+//! Paths for generated implementations, limited to the derive contracts.
+pub use kagari_runtime::{
+    compact::{
+        DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape,
+        DtoWriter, HostType, InstallError, ManagedType, NativeData, NativeFault, NativeTarget,
+    },
+    host::HostField,
+};
+
+#[cfg(feature = "serde")]
+pub use kagari_runtime::compact::{SerdeDto, SerdeFieldType};
+
+pub use kagari_types::ty::Ty;

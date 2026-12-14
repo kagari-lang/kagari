@@ -6,6 +6,15 @@ license.workspace = true
 description = "Authored Kagari standard library sources for frontends"
 include = ["src/lib.rs", "**/*.kgr"]
 
+[features]
+default = ["collections", "math", "json", "random", "debug", "io"]
+collections = []
+math = []
+json = ["collections"]
+random = ["collections"]
+debug = []
+io = []
+
 [dependencies]
 kagari-base.workspace = true
 kagari-source.workspace = true

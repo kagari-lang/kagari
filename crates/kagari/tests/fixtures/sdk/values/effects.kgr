@@ -1,0 +1,21 @@
+use alloc::string::String;
+
+static var CALLS: i32 = 0;
+
+pub fn write(value: String) -> String {
+    CALLS += 1;
+    "long result"
+}
+
+pub fn calls() -> i32 {
+    CALLS
+}
+
+pub fn add(a: i32, b: i32) -> i32 {
+    CALLS += 1;
+    a + b
+}
+
+pub fn snapshot() -> [i32] {
+    [CALLS]
+}

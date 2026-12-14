@@ -22,9 +22,11 @@ use crate::{
         Bindings, LinkError,
         tests::{add_body, calling_product, emit, i32_constant, wire_draft},
     },
+    compact::{ConversionLimits, ConversionStage, Root, ValType, Value},
+    error::RuntimeErrorKind,
     heap::GcError,
     native::bundled::CompactProviders,
-    vm::{Fault, Limits},
+    vm::{Fault, RuntimeLimits},
 };
 
 use super::{
@@ -64,19 +66,34 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
         program.bind::<(), i32>("status::"),
         Err(BindError::Missing)
     ));
+    let dynamic = program.function("status").unwrap();
     let read = program.bind::<(), i32>("status").unwrap();
-    let mut frozen = program.runtime(Limits::default());
+    let mut frozen = program.runtime(RuntimeLimits::default());
     let shared = program.into_shared();
-    let mut first = shared.runtime(Limits::default());
-    let mut sibling = shared.runtime(Limits::default());
-    let mut foreign = unrelated.runtime(Limits::default());
-    assert_eq!(first.call(read, (), &cancel).unwrap(), -7);
+    let mut first = shared.runtime(RuntimeLimits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
+    let mut foreign = unrelated.runtime(RuntimeLimits::default());
+    assert_eq!(first.call_with_cancel(read, (), &cancel).unwrap(), -7);
     assert!(
-        matches!(foreign.call(read, (), &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
+        matches!(foreign.call_with_cancel(read, (), &cancel), Err(error) if matches!(error.fault, Fault::InvalidHandle))
     );
 
     let cancelled = CancellationToken::default();
     cancelled.cancel();
+    assert!(matches!(
+        first
+            .call_dynamic_with_cancel(&dynamic, &[], &cancelled)
+            .unwrap_err()
+            .fault,
+        Fault::Cancelled
+    ));
+    assert!(matches!(
+        foreign
+            .call_dynamic(&dynamic, &[Value::Bool(true)])
+            .unwrap_err()
+            .fault,
+        Fault::InvalidHandle
+    ));
     assert!(matches!(
         shared.prepare_update(aliased_entry(-11, true), &cancelled),
         Err(LinkError::Cancelled)
@@ -88,11 +105,15 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
     assert!(
         matches!(shared.publish(stale), Err(error) if matches!(error.fault, Fault::StaleImage))
     );
-    assert_eq!(first.call(read, (), &cancel).unwrap(), -19);
-    assert_eq!(sibling.call(read, (), &cancel).unwrap(), -19);
-    assert_eq!(frozen.call(read, (), &cancel).unwrap(), -7);
+    assert_eq!(first.call_with_cancel(read, (), &cancel).unwrap(), -19);
+    assert_eq!(sibling.call_with_cancel(read, (), &cancel).unwrap(), -19);
+    assert_eq!(frozen.call_with_cancel(read, (), &cancel).unwrap(), -7);
+    assert!(matches!(
+        first.call_dynamic(&dynamic, &[]).unwrap(),
+        Value::I32(-19)
+    ));
     let latest = shared.bind::<(), i32>("status").unwrap();
-    assert_eq!(sibling.call(latest, (), &cancel).unwrap(), 77);
+    assert_eq!(sibling.call_with_cancel(latest, (), &cancel).unwrap(), 77);
 }
 
 #[test]
@@ -108,13 +129,85 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let render = shared
         .bind::<(StringRoot, StringRoot), StringRoot>("render")
         .unwrap();
-    let mut first = shared.runtime(Limits::default());
-    let mut sibling = shared.runtime(Limits::default());
+    let mut first = shared.runtime(RuntimeLimits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
+    let dynamic = shared.function("render").unwrap();
+    let mut bounded = shared
+        .runtime(RuntimeLimits::default())
+        .with_conversion_limits(ConversionLimits {
+            max_string_bytes: 4,
+            ..ConversionLimits::default()
+        });
+    assert_eq!(
+        bounded.call_dynamic(&dynamic, &[]).unwrap_err().kind(),
+        RuntimeErrorKind::ArgumentCountMismatch {
+            expected: 2,
+            actual: 0
+        }
+    );
+    let wrong = [Value::String("12345".into()), Value::Bool(true)];
+    assert_eq!(
+        bounded.call_dynamic(&dynamic, &wrong).unwrap_err().kind(),
+        RuntimeErrorKind::ArgumentTypeMismatch {
+            index: 1,
+            expected: ValType::String,
+            actual: ValType::Bool
+        }
+    );
+    let input = [Value::String("a".into()), Value::String("12345".into())];
+    let error = bounded.call_dynamic(&dynamic, &input).unwrap_err();
+    assert_eq!(
+        error.conversion_stage(),
+        Some(ConversionStage::Input { index: 1 })
+    );
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    let short = [Value::String("a".into()), Value::String("b".into())];
+    let error = bounded.call_dynamic(&dynamic, &short).unwrap_err();
+    assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+    assert!(
+        matches!(first.call_dynamic(&dynamic, &short).unwrap(), Value::String(s) if s == "«a|b|a»")
+    );
+    // Preparing the second input crosses the collection threshold. The first
+    // input remains leased until execution, and the result survives later GC.
+    let keep = shared
+        .bind::<(String, String), Root<String>>("render")
+        .unwrap();
+    let reuse = shared
+        .bind::<(Root<String>, String), String>("render")
+        .unwrap();
+    let large = "x".repeat(512 * 1024);
+    let kept = first.call(keep, ("first".into(), large.clone())).unwrap();
+    let expected = format!("«first|{large}|first»");
+    assert_eq!(first.read_root(&kept).unwrap(), expected);
+    assert_eq!(
+        sibling.read_root(&kept).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_eq!(
+        sibling.call(reuse, (&kept, "b".into())).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    let small = first.root("a".to_owned()).unwrap();
+    assert_eq!(first.call(reuse, (&small, "b".into())).unwrap(), "«a|b|a»");
+    let over = bounded
+        .call(keep, ("a".into(), "12345".into()))
+        .unwrap_err();
+    assert_eq!(
+        over.conversion_stage(),
+        Some(ConversionStage::Input { index: 1 })
+    );
+    let held = bounded.call(keep, ("a".into(), "b".into())).unwrap();
+    assert_eq!(
+        bounded.read_root(&held).unwrap_err().conversion_stage(),
+        Some(ConversionStage::Output)
+    );
     let text = "a".repeat(4094) + "🦀";
     let left = first.root_string(&text, &cancel).unwrap();
     assert_eq!(first.string(&left).unwrap(), text);
     let right = first.root_string("κ", &cancel).unwrap();
-    let result = first.call(render, (&left, &right), &cancel).unwrap();
+    let result = first
+        .call_with_cancel(render, (&left, &right), &cancel)
+        .unwrap();
     drop((left, right));
 
     // Host allocation crosses the minimum threshold before copying. The
@@ -127,10 +220,12 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
         Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
     ));
     assert!(matches!(
-        sibling.call(render, (&result, &other), &cancel),
+        sibling.call_with_cancel(render, (&result, &other), &cancel),
         Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
     ));
-    let ok = sibling.call(render, (&other, &other), &cancel).unwrap();
+    let ok = sibling
+        .call_with_cancel(render, (&other, &other), &cancel)
+        .unwrap();
     assert_eq!(sibling.string(&ok).unwrap(), "«sibling|sibling|sibling»");
 }
 
@@ -147,11 +242,11 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     let render = shared
         .bind::<(StringRoot, StringRoot), StringRoot>("render")
         .unwrap();
-    let mut limited = shared.runtime(Limits {
+    let mut limited = shared.runtime(RuntimeLimits {
         max_heap_bytes: 9000,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let mut sibling = shared.runtime(Limits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
     let input = "x".repeat(1500);
     let left = limited.root_string(&input, &cancel).unwrap();
     let right = limited.root_string("|", &cancel).unwrap();
@@ -159,7 +254,7 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     // counting heap headers or temporary allocations.
     let ballast = limited.root_string(&"b".repeat(5000), &cancel).unwrap();
 
-    let Err(error) = limited.call(render, (&left, &right), &cancel) else {
+    let Err(error) = limited.call_with_cancel(render, (&left, &right), &cancel) else {
         panic!("the live roots plus the pending result exceed this actor's limit");
     };
     assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
@@ -172,7 +267,7 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     let other_left = sibling.root_string(&input, &cancel).unwrap();
     let other_right = sibling.root_string("|", &cancel).unwrap();
     let other_result = sibling
-        .call(render, (&other_left, &other_right), &cancel)
+        .call_with_cancel(render, (&other_left, &other_right), &cancel)
         .unwrap();
     assert_eq!(
         sibling.string(&other_result).unwrap(),
@@ -182,7 +277,9 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     // The old failure must not quarantine the actor. The next call needs a
     // collection to reclaim the dropped ballast before allocating its result.
     drop(ballast);
-    let result = limited.call(render, (&left, &right), &cancel).unwrap();
+    let result = limited
+        .call_with_cancel(render, (&left, &right), &cancel)
+        .unwrap();
     assert_eq!(
         limited.string(&result).unwrap(),
         sibling.string(&other_result).unwrap()

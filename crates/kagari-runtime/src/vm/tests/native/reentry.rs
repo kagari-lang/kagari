@@ -32,7 +32,7 @@ use crate::{
     heap::GcHeap,
     native::binding::{NativeBindings, typed},
     vm::{
-        Argument, CallFrame, Execution, Limits, Scratch, Value, Vm,
+        Argument, CallFrame, Execution, RuntimeLimits, Scratch, Value, Vm,
         tests::{assert_idle, compile, function, parameter},
     },
 };
@@ -326,7 +326,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
         &cancel,
     )
     .unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
 
     let mut outer = None;
@@ -383,6 +383,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
     };
     let mut scratch = Scratch::default();
     let Value::Ref(result) = (Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -420,7 +421,7 @@ fn rooted_callback_return_survives_gc_and_can_feed_a_scalar_callback() {
     let linked = StagedProgram::link(product, &cancel).unwrap();
     let [make, read] = identities.map(|identity| linked.function_ref(&identity).unwrap());
     let target = linked.image.body_index(make).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     vm.adopt().unwrap();
     let bytes = vm.heap.live_bytes();
     vm.with_execution([0, 0], &cancel, |execution| {
@@ -458,7 +459,7 @@ fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     let make = function(&product, "make_numbers").1;
     let linked = StagedProgram::link(product, &cancel).unwrap();
     let target = linked.function_ref(&make).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
     let panic_at_return = Cell::new(true);
     let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, op| {
@@ -469,6 +470,7 @@ fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     };
     let mut scratch = Scratch::default();
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         image: &linked.image,

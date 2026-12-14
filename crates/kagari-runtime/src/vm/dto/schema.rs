@@ -11,11 +11,14 @@ use kagari_exec::{
 
 use crate::{api::engine::registration::InstallError, code::LinkError};
 
-use super::derive::{DtoDefinition, DtoRegistration};
+use super::derive::{DerivedSchemas, DtoDefinition, DtoRegistration};
 
 /// Host-side registration carries no executable wire metadata or Rust object layout.
 #[derive(Debug, Default)]
-pub(crate) struct DtoSchemas(BTreeMap<DefinitionId, Schema>);
+pub(crate) struct DtoSchemas {
+    declarations: BTreeMap<DefinitionId, Schema>,
+    targets: BTreeMap<TypeId, DefinitionId>,
+}
 
 #[derive(Debug, Clone)]
 struct Schema {
@@ -25,8 +28,13 @@ struct Schema {
 }
 
 impl DtoSchemas {
+    /// Resolve the unique Rust data type proved by a derived registration.
+    pub(crate) fn target<T: 'static>(&self) -> Option<&DefinitionId> {
+        self.targets.get(&TypeId::of::<T>())
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.declarations.is_empty()
     }
 
     pub(crate) fn bind<T: 'static>(
@@ -41,15 +49,15 @@ impl DtoSchemas {
             || !matches!(definition.kind, TypeDefKind::Struct | TypeDefKind::Enum)
             || !definition.generic_params.is_empty()
             || !definition.bounds.is_empty()
-            || self.0.contains_key(id)
+            || self.declarations.contains_key(id)
             || self
-                .0
+                .declarations
                 .values()
                 .any(|other| other.carrier == TypeId::of::<T>())
         {
             return false;
         }
-        self.0.insert(
+        self.declarations.insert(
             id.clone(),
             Schema {
                 carrier: TypeId::of::<T>(),
@@ -65,29 +73,36 @@ impl DtoSchemas {
         root: &DefinitionId,
     ) -> Result<(), InstallError> {
         let derived = DtoRegistration::prepare::<T>(root)?;
-        let mut staged = BTreeMap::new();
+        self.bind_graph(root, TypeId::of::<S>(), derived)
+    }
+
+    pub(crate) fn bind_graph(
+        &mut self,
+        root: &DefinitionId,
+        carrier: TypeId,
+        derived: DerivedSchemas,
+    ) -> Result<(), InstallError> {
+        let mut staged = Self::default();
         for (id, data_type, definition) in derived {
             if id != *root
-                && self.0.get(&id).is_some_and(|record| {
+                && self.declarations.get(&id).is_some_and(|record| {
                     record.data_type == Some(data_type) && record.definition == definition
                 })
             {
                 continue;
             }
-            let carrier = if id == *root {
-                TypeId::of::<S>()
-            } else {
-                data_type
-            };
-            if self.0.contains_key(&id)
+            let carrier = if id == *root { carrier } else { data_type };
+            if self.declarations.contains_key(&id)
                 || self
-                    .0
+                    .declarations
                     .values()
+                    .chain(staged.declarations.values())
                     .any(|record| record.carrier == carrier || record.data_type == Some(data_type))
             {
                 return Err(InstallError::DtoSchema(id));
             }
-            staged.insert(
+            staged.targets.insert(data_type, id.clone());
+            staged.declarations.insert(
                 id,
                 Schema {
                     carrier,
@@ -96,13 +111,14 @@ impl DtoSchemas {
                 },
             );
         }
-        self.0.extend(staged);
+        self.declarations.extend(staged.declarations);
+        self.targets.extend(staged.targets);
         Ok(())
     }
 
     #[cfg(feature = "serde")]
     pub(crate) fn definition<T: 'static>(&self, id: &DefinitionId) -> Option<&TypeDef> {
-        let contract = self.0.get(id)?;
+        let contract = self.declarations.get(id)?;
         (contract.carrier == TypeId::of::<T>()).then_some(&contract.definition)
     }
 
@@ -110,13 +126,13 @@ impl DtoSchemas {
         &self,
         id: &DefinitionId,
     ) -> Option<&TypeDef> {
-        let contract = self.0.get(id)?;
+        let contract = self.declarations.get(id)?;
         (contract.carrier == TypeId::of::<S>() || contract.data_type == Some(TypeId::of::<T>()))
             .then_some(&contract.definition)
     }
 
     pub(crate) fn for_declaration(&self, id: &DefinitionId) -> Option<&TypeDef> {
-        self.0.get(id).map(|record| &record.definition)
+        self.declarations.get(id).map(|record| &record.definition)
     }
 
     pub(crate) fn admit(
@@ -124,8 +140,8 @@ impl DtoSchemas {
         modules: &[CompactModule],
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let mut admitted = BTreeMap::new();
-        for (id, schema) in &self.0 {
+        let mut admitted = Self::default();
+        for (id, schema) in &self.declarations {
             check(cancel)?;
             for module in modules {
                 check(cancel)?;
@@ -135,11 +151,14 @@ impl DtoSchemas {
                 if declared(module, id, cancel)? != Some(&schema.definition) {
                     return Err(LinkError::DtoSchema(id.clone()));
                 }
-                admitted.insert(id.clone(), schema.clone());
+                if let Some(data_type) = schema.data_type {
+                    admitted.targets.insert(data_type, id.clone());
+                }
+                admitted.declarations.insert(id.clone(), schema.clone());
                 break;
             }
         }
-        Ok(Self(admitted))
+        Ok(admitted)
     }
 }
 

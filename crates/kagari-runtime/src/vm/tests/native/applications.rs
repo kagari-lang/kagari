@@ -26,7 +26,7 @@ use crate::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
         ReferenceType, typed,
     },
-    vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
+    vm::{Argument, Fault, RuntimeLimits, Value, Vm, native::NativeCtx},
 };
 
 use super::{compile_with, declaration, function, native_import, param};
@@ -268,7 +268,7 @@ fn checked_native_calls_resolve_callback_result_adapter_and_inline_payload() {
         ["run", "update", "select_native"].map(|name| function(&verified, name).1);
     let linked = StagedProgram::link_with_bindings(verified, complete, &cancel).unwrap();
     let [run, update, select] = [run, update, select].map(|id| linked.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&run, &[Argument::Scalar(20)], &cancel),
         Ok(Value::Scalar(42))

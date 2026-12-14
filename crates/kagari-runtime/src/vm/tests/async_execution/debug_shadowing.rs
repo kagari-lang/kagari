@@ -1,6 +1,6 @@
 use super::{assert_scalar_outcome, compile, link, run_root};
 use crate::vm::{
-    Argument, Limits, Value, Vm,
+    Argument, RuntimeLimits, Value, Vm,
     driver::{DriveStatus, TaskHandle},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -21,7 +21,7 @@ fn shadowed_watch_only_references_across_await_follow_build_policy() {
             &cancel,
         );
         let (program, [delayed]) = link(product, ["delayed"], &cancel);
-        let mut vm = Vm::dedicated(program.image, Limits::default());
+        let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
         let [(first, finish_first), (second, finish_second)] =
             [(); 2].map(|()| vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap());
         let future = run_root(

@@ -3,8 +3,8 @@ use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 
 use super::{
-    Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Limits,
-    Opcode, Scratch, StagedProgram, TypedRoot, Value, Vm, assert_idle, compile_with_level,
+    Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Opcode,
+    RuntimeLimits, Scratch, StagedProgram, TypedRoot, Value, Vm, assert_idle, compile_with_level,
     function,
 };
 
@@ -16,7 +16,7 @@ fn setup<const N: usize>(level: OptLevel, names: [&str; N]) -> (Vm, [FunctionRef
     let identities = names.map(|name| function(&product, name).1);
     let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
     let slots = identities.map(|identity| image.function_ref(&identity).unwrap());
-    (Vm::dedicated(image.image, Limits::default()), slots)
+    (Vm::dedicated(image.image, RuntimeLimits::default()), slots)
 }
 
 fn reference(vm: &mut Vm, function: FunctionRef, args: &[Argument<'_>]) -> TypedRoot {
@@ -119,7 +119,7 @@ fn compound_field_store_reads_and_updates_the_current_child_after_rhs() {
             unsafe { vm.heap.collect(&[]) }.unwrap();
             assert_eq!(field(&mut vm, current, &root), expected);
 
-            let mut foreign = Vm::dedicated(vm.active.clone(), Limits::default());
+            let mut foreign = Vm::dedicated(vm.active.clone(), RuntimeLimits::default());
             let foreign_item = reference(&mut foreign, item, &[Argument::Scalar(200)]);
             let Err(error) = vm.run(
                 replace,
@@ -173,6 +173,7 @@ fn authored_repeats_preserve_element_evaluation_and_both_typed_tails() {
         let dst = repeat.a();
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,
@@ -233,6 +234,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
         };
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,
@@ -298,7 +300,7 @@ fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() 
     let [item, count, calculate, divide, increment, next] =
         [item, count, calculate, divide, increment, next]
             .map(|(_, id)| image.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let log = reference(&mut vm, item, &[Argument::Scalar(0)]);
     let args = |x, take| {
         [

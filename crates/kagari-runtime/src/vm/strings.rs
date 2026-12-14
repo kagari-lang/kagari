@@ -302,14 +302,14 @@ mod tests {
             storage::{ShortLiteral, StringBuilder},
             strings::StringLiteralPool,
         },
-        vm::{Execution, Fault, GcError, Limits, Scratch, Vm},
+        vm::{Execution, Fault, GcError, RuntimeLimits, Scratch, Vm},
     };
 
     #[test]
     fn string_equality_validates_both_operands() {
         let cancel = CancellationToken::default();
         let image = StagedProgram::link(verify(empty_product("string-equality")), &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image, Limits::default());
+        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
         let literal = StringLiteralPool::default().intern("valid").unwrap();
         vm.with_execution([0, 0], &cancel, |execution| {
             let nul = StringLiteralPool::default().intern("\0").unwrap();
@@ -374,7 +374,7 @@ mod tests {
     fn join_polls_with_output_size_before_allocating() {
         let cancel = CancellationToken::default();
         let image = StagedProgram::link(verify(empty_product("join_poll")), &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         let text = "魏".repeat(2049);
         let literal = StringLiteralPool::default().intern(&text).unwrap();
         // SAFETY: the literal is leased throughout, and the VM bank will root
@@ -392,6 +392,7 @@ mod tests {
         assert!(!vm.heap.collection_due());
         vm.heap.fail_mark_growth = true;
         let mut execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,

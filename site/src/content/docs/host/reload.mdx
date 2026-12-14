@@ -20,30 +20,33 @@ The actor initially reads 97. After `write`, the same binding reads 128578.
 Changing the initializer from `'a'` to `'z'` is rejected even though the cell
 has already been written. Changing only `read` to add one is compatible.
 
-For the source route, use the original `SourceSession` to
-<a href={source('crates/kagari/src/engine/source/exports.rs')}>check and stage the edit</a>:
-
-1. `check_file_replacement` checks a detached file against the captured inputs.
-2. `prepare_update` lowers the candidate against the `SharedProgram`'s retained
-   demands and stages it without changing the live installation.
-3. `program.publish(update)` checks the base again and commits the candidate.
-
-This **excerpt** from the test uses `Preparation::stage` to exercise both
-captured source and decoded source-free artifacts:
+The <a href={source('crates/kagari/tests/sdk.rs')}>SDK tests</a> exercise
+the same publication rules from a host. Start with a program created by
+`engine.compile(text)`. Keep the handle and replace the loose document.
 
 ```rust
-    let new_body = STATIC_CHAR.replace("u32::from(STATE)", "u32::from(STATE) + 1u32");
-    let update = preparation
-        .stage(&program, &session, &checked, &new_body, &cancel)
-        .unwrap();
-    program.publish(update).unwrap();
-    assert_eq!(actor.call(read, (), &cancel).unwrap(), 128579);
+use kagari::prelude::*;
+
+fn main() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile("pub fn read() -> i32 { 1 }")?.into_shared();
+    let read = program.bind::<(), i32>("read")?;
+    let mut actor = program.actor();
+    assert_eq!(actor.call(read, ())?, 1);
+    program.reload_source("pub fn read() -> i32 { 2 }")?;
+    assert_eq!(actor.call(read, ())?, 2);
+    Ok(())
+}
 ```
+
+For packages, batch edits with `reload_files`, reread the current package
+with `reload_package` or select a staged directory with `reload_package_from`.
+Successful binary publication with `reload_bytes` clears the source capture.
 
 ## Understand the publication boundary
 
-Publication is atomic for one shared installation. It does not run `main`,
-reset actor-local state or replace the host's source baseline. Staging checks
+Publication is atomic for one shared installation. It does not run `main`
+or reset actor-local state. A source commit advances the replay baseline. Staging checks
 compatibility, including retained calls, layouts and provider requirements.
 A stale or rejected update cannot overwrite the current generation. Actors
 adopt a published image on outer entry; publication does not redirect an active

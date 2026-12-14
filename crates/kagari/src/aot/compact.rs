@@ -4,7 +4,11 @@ use super::{
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::CompactArtifact, native::bundle, wire::MAX_FILE_BYTES};
+use kagari_bytecode::{
+    artifact::{ArtifactKind, CompactArtifact},
+    native::bundle,
+    wire::MAX_FILE_BYTES,
+};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
@@ -13,7 +17,7 @@ use kagari_exec::{
         NativeBundleManifest, symbol,
     },
 };
-use kagari_runtime::compact::{Engine, Program};
+use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
 use std::{path::Path, sync::Arc};
 
 /// The complete verified artifact and its optional per-body native implementation.
@@ -96,7 +100,7 @@ impl AotBundle {
         engine: &Engine,
         policy: AotPolicy,
         cancel: &CancellationToken,
-    ) -> Result<Program, AotError> {
+    ) -> Result<Program, AotAdmissionError> {
         let (program, _) = self.artifact.into_parts();
         // SAFETY: load associated this image with this exact verifier seal.
         unsafe {
@@ -107,7 +111,6 @@ impl AotBundle {
                 cancel,
             )
         }
-        .map_err(|error| AotError(error.to_string()))
     }
 }
 
@@ -139,6 +142,9 @@ fn verify_deployment(
     drop(image);
     let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
         .map_err(|error| AotError(error.to_string()))?;
+    if artifact.kind() != ArtifactKind::Package {
+        return Err(AotError("AOT bundle requires a bytecode package".into()));
+    }
     bundle::verify_bodies(&manifest, artifact.program(), cancel)
         .map_err(|error| AotError(error.to_string()))?;
     Ok((manifest, artifact))

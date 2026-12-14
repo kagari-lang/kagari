@@ -5,7 +5,7 @@ use kagari::engine::{
     source::{SourceSession, prepare},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::Limits;
+use kagari_runtime::compact::RuntimeLimits;
 use kagari_source::source::SourceFile;
 use tokio::{runtime::Builder, sync::mpsc, task};
 
@@ -23,7 +23,7 @@ fn task_owns_a_live_runtime_across_message_receive_awaits() {
         .unwrap()
         .link(prepare(&checked, &Default::default()).unwrap(), &cancel)
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let make = program.bind_struct::<()>("make", "Payload", &[]).unwrap();
     let healthy = program.bind::<(), i32>("healthy").unwrap();
     let payload = actor.call_struct(&make, (), &cancel).unwrap();
@@ -49,7 +49,7 @@ fn task_owns_a_live_runtime_across_message_receive_awaits() {
                 array = actor
                     .reflect_set_index::<i32>(&array, 0, previous + 1, &cancel)
                     .unwrap();
-                assert_eq!(actor.call(healthy, (), &cancel).unwrap(), 42);
+                assert_eq!(actor.call_with_cancel(healthy, (), &cancel).unwrap(), 42);
                 responses.send(previous + 1).await.unwrap();
             }
             (actor, array, cancel)
@@ -65,5 +65,5 @@ fn task_owns_a_live_runtime_across_message_receive_awaits() {
         actor.reflect_get_index::<i32>(&array, 0, &cancel).unwrap(),
         42
     );
-    assert_eq!(actor.call(healthy, (), &cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(healthy, (), &cancel).unwrap(), 42);
 }

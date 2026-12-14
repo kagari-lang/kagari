@@ -169,6 +169,17 @@ pub(super) fn decode(
     manifest: Option<&SourceManifest>,
 ) -> Result<CompactFunction, Error> {
     let cancel = input.cancel;
+    let value = decode_local(definitions, input, bounds)?;
+    function_metadata(&value, manifest, cancel)?;
+    Ok(value)
+}
+
+pub(super) fn decode_local(
+    definitions: &DefinitionDecoding,
+    input: &mut Input<'_, '_>,
+    bounds: &mut Bounds,
+) -> Result<CompactFunction, Error> {
+    let cancel = input.cancel;
     let count = input.record::<u32>()? as usize;
     bounds.words(count)?;
     let bytes = input.bytes(count * 4)?;
@@ -233,6 +244,5 @@ pub(super) fn decode(
         interface_calls,
         debug: FuncDebugInfo { origins, locals },
     };
-    function_metadata(&value, manifest, cancel)?;
     Ok(value)
 }

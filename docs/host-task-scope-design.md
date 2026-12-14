@@ -82,7 +82,7 @@ Create an actor with `program.runtime(Default::default())`, then use:
 - `program.bind::<(TaskScopeRoot,), R>(name)` to bind a synchronous handler;
   pass the rooted scope as an ordinary typed argument. The outer tuple is the
   argument list.
-- `runtime.call(handler, (&scope_handle,), cancel)` for that handler.
+- `runtime.call_with_cancel(handler, (&scope_handle,), cancel)` for that handler.
 - `runtime.drive_ready()` on a tick or host notification to advance queued work,
   or `runtime.drive_observed(observer)` for the same policy with observation.
 - `runtime.set_task_waker(waker)` to arm a one-shot host notification before
@@ -124,7 +124,7 @@ silently discard the only notification. Runtime stores readiness/result data;
 the mailbox is not result storage. Completion threads never resume script.
 
 For a typed async request, bind with `program.bind_async::<A, R>(name)` and call
-`runtime.submit(function, arguments, cancel)?`. Submission evaluates the factory
+`runtime.submit_with_cancel(function, arguments, cancel)?`. Submission evaluates the factory
 once and queues its cold Future; it does not run the resume body. The returned
 `Task<R>` exposes `outcome()` and `cancel()` but does not drive Runtime. Alternatively,
 `create_future` returns an unqueued Future for `scope.spawn(&mut runtime, &future)`.

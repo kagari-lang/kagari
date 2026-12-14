@@ -2,8 +2,8 @@ use super::compact::{self, Counter, READER};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
     compact::{
-        CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, Limits,
-        LinkError, NativeFault, NativeRef, SharedHost, SharedProgram, TypedFunc, UniqueHost,
+        CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, LinkError,
+        NativeFault, NativeRef, RuntimeLimits, SharedHost, SharedProgram, TypedFunc, UniqueHost,
         Update,
     },
     error::RuntimeErrorKind,
@@ -71,10 +71,10 @@ impl HostFn for ReentrantRead {
                         state.publication.lock().unwrap().take().unwrap(),
                     )
                 })?;
-                let mut peer = program.runtime(Limits::default());
-                assert_eq!(peer.call(answer, (), ctx.cancel()).unwrap(), 42);
+                let mut peer = program.runtime(RuntimeLimits::default());
+                assert_eq!(peer.call_with_cancel(answer, (), ctx.cancel()).unwrap(), 42);
                 program.publish(update).unwrap();
-                assert_eq!(peer.call(answer, (), ctx.cancel()).unwrap(), 43);
+                assert_eq!(peer.call_with_cancel(answer, (), ctx.cancel()).unwrap(), 43);
                 ctx.reenter(answer, ())
             }
             _ => Ok(amount),
@@ -132,7 +132,7 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
     let mutate = program.bind::<HostArgument, i32>("mutate").unwrap();
     let answer = program.bind::<(), i32>("answer").unwrap();
 
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });
@@ -156,24 +156,39 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
         .unwrap();
     let root = Arc::new(actor.root_host(&registration).unwrap());
     *retained.lock().unwrap() = Some(root.clone());
-    actor.call(save, (root.as_ref(),), &cancel).unwrap();
-    assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), 42);
-    assert_eq!(actor.call(saved, (22,), &cancel).unwrap(), 22);
-    assert_eq!(actor.call(mutate, (root.as_ref(),), &cancel).unwrap(), 1);
+    actor
+        .call_with_cancel(save, (root.as_ref(),), &cancel)
+        .unwrap();
+    assert_eq!(actor.call_with_cancel(saved, (21,), &cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(saved, (22,), &cancel).unwrap(), 22);
+    assert_eq!(
+        actor
+            .call_with_cancel(mutate, (root.as_ref(),), &cancel)
+            .unwrap(),
+        1
+    );
 
-    let error = actor.call(saved, (-1,), &cancel).unwrap_err();
+    let error = actor.call_with_cancel(saved, (-1,), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(error.to_string().contains("expected host trap"), "{error}");
-    assert_eq!(actor.call(mutate, (root.as_ref(),), &cancel).unwrap(), 2);
+    assert_eq!(
+        actor
+            .call_with_cancel(mutate, (root.as_ref(),), &cancel)
+            .unwrap(),
+        2
+    );
 
     drop(retained.lock().unwrap().take());
     drop(root);
     // Publish inside A's Host callback. B must adopt before A reenters Script.
-    assert_eq!(actor.call(saved, (23,), &cancel).unwrap(), 42);
-    assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), 43);
+    assert_eq!(actor.call_with_cancel(saved, (23,), &cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(saved, (21,), &cancel).unwrap(), 43);
 
     let root = actor.root_host(&registration).unwrap();
-    assert_eq!(actor.call(fresh, (&root, 21), &cancel).unwrap(), 43);
-    actor.call(clear, (), &cancel).unwrap();
-    assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), -1);
+    assert_eq!(
+        actor.call_with_cancel(fresh, (&root, 21), &cancel).unwrap(),
+        43
+    );
+    actor.call_with_cancel(clear, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(saved, (21,), &cancel).unwrap(), -1);
 }

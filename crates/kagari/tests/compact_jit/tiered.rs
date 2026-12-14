@@ -80,7 +80,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
             scope.spawn(|| {
                 let mut actor = program.runtime(Default::default());
                 for _ in 0..128 {
-                    assert_eq!(actor.call(step, (7, 2), &cancel).unwrap(), 9);
+                    assert_eq!(actor.call_with_cancel(step, (7, 2), &cancel).unwrap(), 9);
                 }
                 assert_eq!(actor.jit_entries(), 0);
             });
@@ -95,7 +95,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     assert!(old.check().is_err());
     let mut actor = program.runtime(Default::default());
     for _ in 0..128 {
-        assert_eq!(actor.call(step, (7, 2), &cancel).unwrap(), 5);
+        assert_eq!(actor.call_with_cancel(step, (7, 2), &cancel).unwrap(), 5);
     }
     assert_eq!(actor.jit_entries(), 0);
     release.send(true).unwrap();
@@ -104,7 +104,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     assert_eq!(program.tiered_stats().unwrap().entries, 0);
     release.send(true).unwrap();
     until(|| {
-        assert_eq!(actor.call(step, (7, 2), &cancel).unwrap(), 5);
+        assert_eq!(actor.call_with_cancel(step, (7, 2), &cancel).unwrap(), 5);
         actor.jit_entries() != 0
     });
     let stats = program.tiered_stats().unwrap();
@@ -115,7 +115,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     // storm, and no replacement of an active entry by failed code.
     let flag = program.bind::<(bool,), bool>("bool_identity").unwrap();
     for _ in 0..128 {
-        assert!(actor.call(flag, (true,), &cancel).unwrap());
+        assert!(actor.call_with_cancel(flag, (true,), &cancel).unwrap());
     }
     let failed = receive.recv_timeout(WAIT).unwrap();
     assert_ne!(failed, current);
@@ -123,9 +123,9 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     until(|| program.tiered_stats().unwrap().first_error.is_some());
     let before = actor.jit_entries();
     for _ in 0..128 {
-        assert!(!actor.call(flag, (false,), &cancel).unwrap());
+        assert!(!actor.call_with_cancel(flag, (false,), &cancel).unwrap());
     }
-    assert_eq!(actor.call(step, (7, 2), &cancel).unwrap(), 5);
+    assert_eq!(actor.call_with_cancel(step, (7, 2), &cancel).unwrap(), 5);
     assert_eq!(actor.jit_entries(), before + 1);
     assert!(
         program
@@ -138,7 +138,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
 
     let wide = program.bind::<(i64, i64), i64>("wide_add").unwrap();
     for _ in 0..128 {
-        assert_eq!(actor.call(wide, (1, 2), &cancel).unwrap(), 3);
+        assert_eq!(actor.call_with_cancel(wide, (1, 2), &cancel).unwrap(), 3);
     }
     let last = receive.recv_timeout(WAIT).unwrap();
     drop(program);

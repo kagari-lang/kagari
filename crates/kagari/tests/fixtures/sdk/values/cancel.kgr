@@ -1,0 +1,8 @@
+use alloc::string::String;
+
+use game::interrupt;
+
+pub fn consume(value: String) -> String {
+    interrupt();
+    value
+}

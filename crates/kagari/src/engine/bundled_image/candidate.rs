@@ -2,19 +2,20 @@
 
 use super::{
     CompactImage,
-    compact::{
-        check_standard_program, compile, core_owners, core_sources, standard_owners,
-        standard_sources,
-    },
+    compact::{compile, core_owners, core_sources, standard_sources},
     generate_compact,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{CompactArtifact, provider};
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_image::PAIR as CORE_PAIR;
-use kagari_exec::declarations::{
-    TypeDefKind,
-    native::{NativeStorageLayout, is_buffer_declaration},
+use kagari_core_source::LIBRARY as FOUNDATION;
+use kagari_exec::{
+    declarations::{
+        TypeDefKind,
+        native::{NativeStorageLayout, is_buffer_declaration},
+    },
+    exec_types::PublicItem,
 };
 use kagari_runtime::{
     compact::NativeLinkFault,
@@ -26,9 +27,11 @@ use kagari_runtime::{
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::source::SourceFile;
+use kagari_std_source::add_standard_defaults;
 use kagari_stdlib::{
     io,
-    portable::{PAIR as STANDARD_PAIR, compact_installation},
+    portable::{self, compact_installation},
+    selection::{Selection, StdModule},
 };
 use kagari_types::{language::binding::future_declaration, ty::TyKind};
 use std::sync::{Arc, Mutex};
@@ -39,7 +42,15 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
     let images = generate_compact(false, &cancel).expect("offline Core and Std pairs");
     assert_eq!(
         images.iter().map(|image| image.stem).collect::<Vec<_>>(),
-        ["core", "standard"]
+        [
+            "core",
+            "collections",
+            "math",
+            "json",
+            "random",
+            "debug",
+            "io"
+        ]
     );
     for image in images {
         let artifact = CompactArtifact::from_bytes(&image.bytes, &cancel).unwrap();
@@ -92,11 +103,12 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             );
         } else {
             assert_eq!(task_entries.count(), 0, "Std must not claim Core selectors");
-            assert!(
+            assert_eq!(
                 image
                     .map
                     .lines()
-                    .any(|line| line == "fn\tkagari-std\tio\tprintln\t0")
+                    .any(|line| line == "fn\tkagari-std\tio\tprintln\t0"),
+                image.stem == "io"
             );
         }
     }
@@ -106,16 +118,22 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
 fn offline_core_to_std_candidate() {
     let cancel = CancellationToken::default();
     let images = generate_compact(false, &cancel).expect("offline Core and Std pairs");
-    let [core_image, standard_image] = images.as_slice() else {
+    let [core_image, groups @ ..] = images.as_slice() else {
         panic!("expected Core and Std pairs");
     };
     let core_pair = pair(core_image);
-    let standard_pair = pair(standard_image);
+    let pairs = Selection::all()
+        .iter()
+        .zip(groups.iter().map(pair))
+        .collect::<Vec<_>>();
     let core_image = CompactArtifact::from_bytes(core_pair.0, &cancel).unwrap();
-    let standard_image = CompactArtifact::from_bytes(standard_pair.0, &cancel).unwrap();
     let foundation = provider::project(core_image.program(), core_owners(), &cancel).unwrap();
-    let std_evidence =
-        provider::project(standard_image.program(), standard_owners(), &cancel).unwrap();
+    let mut std_evidence = Vec::new();
+    for (group, (bytes, _)) in &pairs {
+        let artifact = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
+        std_evidence
+            .extend(provider::project(artifact.program(), &group.owners(), &cancel).unwrap());
+    }
     let messages = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&messages);
     let output = io::bindings(move |text, suffix| {
@@ -126,9 +144,18 @@ fn offline_core_to_std_candidate() {
         "memory://compact-bundled-providers.kgr",
         include_str!("../../../tests/fixtures/compact-bundled-providers.kgr"),
     ));
-    let sources = standard_sources(&core_sources(&cancel).unwrap(), &cancel).unwrap();
-    let checked =
-        check_standard_program(&mut SemanticDb::default(), sources, &root, &cancel).unwrap();
+    let sources =
+        standard_sources(&core_sources(&cancel).unwrap(), Selection::all(), &cancel).unwrap();
+    let mut assembly = sources.assembly();
+    assembly
+        .add_files([Arc::clone(&root)])
+        .add_common_aliases(&FOUNDATION.aliases());
+    add_standard_defaults(&mut assembly, [root.module_identity().package()]);
+    let checked = SemanticDb::default()
+        .snapshot(assembly.finish(&cancel).unwrap(), &cancel)
+        .unwrap()
+        .check_program(root.id(), &cancel)
+        .unwrap();
     // Neither the legacy embedded product nor a second Core sealing may supply
     // executable admission evidence implicitly.
     for (required, core, std) in [
@@ -150,14 +177,7 @@ fn offline_core_to_std_candidate() {
         .expect("offline Std application")
         .to_bytes(&cancel)
         .unwrap();
-    drop((
-        checked,
-        root,
-        foundation,
-        std_evidence,
-        core_image,
-        standard_image,
-    ));
+    drop((checked, root, foundation, std_evidence, core_image));
     let load = || {
         let (program, source) = CompactArtifact::from_bytes(&bytes, &cancel)
             .unwrap()
@@ -165,7 +185,12 @@ fn offline_core_to_std_candidate() {
         assert!(source.is_none());
         program
     };
-    let no_output = compact_installation(core_pair, standard_pair, None, &cancel).unwrap();
+    let no_io = pairs
+        .iter()
+        .copied()
+        .filter(|(group, _)| *group != StdModule::Io)
+        .collect::<Vec<_>>();
+    let no_output = compact_installation(core_pair, &no_io, None, &cancel).unwrap();
     let error = no_output
         .run_units([(load(), "providers")], &cancel)
         .unwrap_err();
@@ -175,14 +200,14 @@ fn offline_core_to_std_candidate() {
         "expected missing output binding: {error}"
     );
 
-    let providers = compact_installation(core_pair, standard_pair, Some(output), &cancel).unwrap();
+    let providers = compact_installation(core_pair, &pairs, Some(output), &cancel).unwrap();
     assert!(
         messages.lock().unwrap().is_empty(),
         "cold installation never calls the sink"
     );
     let task = compact_installation(
         core_pair,
-        standard_pair,
+        &pairs,
         Some(io::bindings(|_, _| panic!("task probe must not use I/O"))),
         &cancel,
     )
@@ -225,7 +250,7 @@ fn offline_core_to_std_candidate() {
 fn compact_installation_rejects_wrong_pair_and_swapped_selectors() {
     let cancel = CancellationToken::default();
     let (core_bytes, core_map) = CORE_PAIR;
-    let (_, standard_map) = STANDARD_PAIR;
+    let (_, standard_map) = portable::pair(StdModule::Io);
     let stale = core_map.replace("\tspawn\t0\t0\n", "\tspawn\t0\t1\n");
     assert_ne!(stale, core_map);
     let core_artifact = CompactArtifact::from_bytes(core_bytes, &cancel).unwrap();
@@ -276,10 +301,41 @@ fn compact_installation_rejects_wrong_pair_and_swapped_selectors() {
 }
 
 #[test]
+fn a_demanded_intrinsic_table_cannot_replace_an_authored_dependency_item() {
+    let cancel = CancellationToken::default();
+    let map = |group| {
+        portable::verified(group, &cancel)
+            .unwrap()
+            .program()
+            .program()
+            .modules
+            .iter()
+            .find(|module| {
+                module
+                    .identity
+                    .segments()
+                    .eq(["collections", "hash", "map"])
+            })
+            .unwrap()
+    };
+    let canonical = map(StdModule::Collections);
+    let mut dependent = map(StdModule::Json).clone();
+    assert!(runtime_image::dependency_matches(canonical, &dependent));
+    let index = dependent
+        .contract
+        .public_items
+        .iter()
+        .position(|item| matches!(item, PublicItem::Type(ty) if ty.name == "HashMap"))
+        .expect("the canonical map type");
+    dependent.contract.public_items.remove(index);
+    assert!(!runtime_image::dependency_matches(canonical, &dependent));
+}
+
+#[test]
 fn compact_installation_rejects_unselected_storage_and_stale_output() {
     let cancel = CancellationToken::default();
     let (core_bytes, core_map) = CORE_PAIR;
-    let (standard_bytes, standard_map) = STANDARD_PAIR;
+    let (standard_bytes, standard_map) = portable::pair(StdModule::Io);
     let core_artifact = CompactArtifact::from_bytes(core_bytes, &cancel).unwrap();
     // Std includes Alloc as a dependency, not as a provider it may select.
     let buffer = core_modules()
@@ -296,7 +352,8 @@ fn compact_installation_rejects_unselected_storage_and_stale_output() {
         Some(StandardImage {
             pair: (&standard_artifact, standard_map),
             modules: vec![buffer],
-            omit_output: false,
+            owners: StdModule::Io.owners(),
+            dependencies: Default::default(),
         }),
         &cancel,
     )
@@ -312,14 +369,19 @@ fn compact_installation_rejects_unselected_storage_and_stale_output() {
 
     let invalid_output = standard_map.replace("\tprintln\t0\n", "\tprintln\t1\n");
     assert_ne!(invalid_output, standard_map);
-    let error = compact_installation(CORE_PAIR, (standard_bytes, &invalid_output), None, &cancel)
-        .err()
-        .unwrap();
+    let error = compact_installation(
+        CORE_PAIR,
+        &[(StdModule::Io, (standard_bytes, &invalid_output))],
+        None,
+        &cancel,
+    )
+    .err()
+    .unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::MetadataConflict);
     assert!(
         error
             .to_string()
-            .contains("missing or repeated omitted Native target"),
+            .contains("missing or repeated checked Native target"),
         "{error}"
     );
 }

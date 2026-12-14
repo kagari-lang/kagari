@@ -5,7 +5,9 @@ use std::{fmt::Display, hint::black_box, time::Instant};
 
 use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{Engine, Limits, Program, Runtime, TypedFunc, jit::BackendCounts};
+use kagari_runtime::compact::{
+    Engine, Program, Runtime, RuntimeLimits, TypedFunc, jit::BackendCounts,
+};
 
 use crate::{Options, run_entry, verify_artifact};
 
@@ -82,7 +84,7 @@ fn invoke(
 ) -> i32 {
     match function {
         Some(function) => runtime
-            .call(function, (), cancel)
+            .call_with_cancel(function, (), cancel)
             .expect("Kagari named execution"),
         None => run_entry(runtime, cancel),
     }
@@ -159,7 +161,7 @@ pub(super) struct Comparison<'a> {
     jit: Program,
     aot: Option<aot::Deployment>,
     aot_requested: bool,
-    limits: Limits,
+    limits: RuntimeLimits,
     cancel: &'a CancellationToken,
 }
 
@@ -169,7 +171,7 @@ impl<'a> Comparison<'a> {
         engine: Engine,
         artifact: &[u8],
         report: Report<'_>,
-        limits: Limits,
+        limits: RuntimeLimits,
         cancel: &'a CancellationToken,
         aot_requested: bool,
     ) -> Self {

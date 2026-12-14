@@ -1,32 +1,74 @@
 # Kagari Bytecode Artifact Specification
 
-The `.kbc` v2 artifact is the source-independent executable emitted by the
-compiler and loaded by the SDK, CLI and Web. It contains verified Compact words
-and their executable contracts. The image can carry optional diagnostic source
-text. Native AOT deployment pairs the exact executable with a separately trusted
-platform image and manifest. See [bytecode](bytecode.md) and [AOT](aot.md).
+Kagari distributes linkable bytecode packages (`.kbc`) and runnable application
+archives (`.kapp`). Both use the same [Compact instructions](bytecode.md),
+source-free verification, Runtime and managed heap. Trusted [native AOT](aot.md)
+deployment remains separate.
+
+## What a file promises
+
+| Delivery | Contents | Loading |
+| --- | --- | --- |
+| Root package | Root modules, link manifest, any Host declaration evidence and additional concrete demands | Supply its exact dependency outputs explicitly. A library can have no entry. |
+| Dependency package | Modules and concrete bodies selected for this package by the checked build | Pass alongside its root. A companion cannot be run or disassembled alone. |
+| Application | One root with a verified zero-argument script `main` and all application packages, each once | Requires a matching standard installation. Reject extra dependencies and custom Host or Native services. |
+
+For example, when `server` uses `combat` and `loot` and both use `rules`,
+a package build emits four files. Both branches resolve the same `rules`
+records. An application build emits one file containing all four packages.
+Either form can import Core/Alloc and selected Std groups. A clean standard
+runner supplies these platform products and services. An embedding engine
+can restrict its selection. No artifact installs callbacks, enables IO, loads
+native libraries or causes a dependency search.
+
+A compiler splits an already checked graph. Use the companions from that
+build, in any order. Compiling the dependency as a separate root can produce
+different exports or concrete demands. The loader does not compile missing
+generic applications. A deployment that requires a custom game-server service
+uses a root package linked in the configured host. See
+[loading](module-loading.md) and [embedding](embedding-api.md).
 
 ## Current executable contract
 
-The wire encoder writes a `KBC2` marker, a little-endian `u16` ISA version of 2,
-then the root and bounded module and function tables. The public artifact envelope
-starts with `KBCE` and holds explicit executable and source section lengths. An
-empty source section is the default. Sections use the declared PortableDefinition
-identity table and bounded owner records. The executable fingerprint covers the
-canonical KBC2 payload. It provides consistency, with no claim of authentication.
+The [envelope](../../crates/kagari-bytecode/src/artifact/framing.rs) starts
+with `KBCE` and two little-endian u32 lengths for delivery and optional
+diagnostic source. Source is absent by default. The delivery tag is `KPKG`
+for a package root, `KLIB` for a companion, `KAPP` for an application or
+`KSYS` for an internal platform product. File entry points check the matching
+suffix. Byte inputs use the tag. Detecting a tag grants no verification authority.
 
-The writer and reader enforce finite sizes independently, including nested lists,
-portable identity expansion, source and update records. The entire artifact is
-limited to 64 MiB. Readers check for malformed or trailing bytes. Verification
-independently checks the decoded program's word grammar, instruction starts,
-branch targets, exact banks and types, initialized values and call windows,
-layouts, origins, publication evidence, and Native/Host requirements. Encoding a
-record cannot supply verification authority or bypass this verification.
+The [directory](../../crates/kagari-bytecode/src/wire/archive/directory.rs)
+holds the package identity, length-delimited graph manifest, section count,
+and an ordered table of BLAKE3 digests and contiguous payload-relative u32
+offsets and lengths. Each section holds a module or concrete function with
+its own portable definition table. A companion has no graph manifest.
+The manifest starts with `KBC2` and little-endian u16 ISA 2. Its remaining
+records use bounded independent [LZ4 blocks](https://github.com/lz4/lz4/blob/v1.10.0/doc/lz4_Block_format.md)
+of at most 64 KiB of expanded data each. Module and body sections are directly
+addressable without inflating the graph.
 
-The header checks reject a previous executable format before linking. ABI
-identifiers remain `kagari-runtime-abi-v139` and `kagari-runtime-helper-abi-v6`.
-See the [wire contract](../../crates/kagari-bytecode/src/wire.rs) and
-[artifact envelope](../../crates/kagari-bytecode/src/artifact/framing.rs).
+The manifest owns root selection, exported paths, source anchors, update
+evidence, placement order and typed imports by record digest. Each row names
+a local, project or platform supplier. Local code references slots in order of
+first use. The [linker](../../crates/kagari-bytecode/src/wire/archive/link.rs)
+collects the complete inventory before resolving edges. Relocation restores
+dependency indices, static initializers, method targets, call/closure/Future
+operands and source documents. Branch offsets and word PCs stay unchanged.
+The internal [canonical KBC2 encoding](../../crates/kagari-bytecode/src/wire.rs)
+of the resolved program determines the executable fingerprint. Installation
+IDs, live values and process pointers are never transported. Digests and the
+fingerprint check consistency and cannot authenticate the sender.
+
+Explicit inputs together are limited to 64 MiB and 1,024 dependency files.
+Expanded manifests, record data, canonical executable, nested counts and
+portable identity expansion are independently bounded. Reject truncation,
+overlap, duplicates, conflicting suppliers, unused inputs and trailing data.
+All members undergo independent whole-graph verification including word
+grammar, instruction starts, branch targets, banks and types, initialization,
+calls, layouts, origins, publication evidence, Native and Host requirements.
+The receiving engine checks actual bindings before publication.
+ABI identifiers remain `kagari-runtime-abi-v139` and
+`kagari-runtime-helper-abi-v6`. Rebuild obsolete whole-program products.
 
 ## Persistent static contracts
 
@@ -49,8 +91,8 @@ layout without exposing a public name or enabling its private methods.
 ## Offline disassembly validation
 
 `kg inspect` verifies the whole artifact before displaying a selected function or
-the whole product. The function selector resolves a checked public or main entry
-in that verified image. Output identifies executable word PCs and source origins.
+the whole product. The function selector resolves a qualified declaration name or a global
+function index in that verified image. Output identifies executable word PCs and source origins.
 A requested display filter cannot hide invalid members elsewhere in the artifact.
 
 ## SDK feature boundary
@@ -59,7 +101,16 @@ The bytecode verifier and interpreter have no dependency on source checking or
 code generation. The `source` feature adds `SourceSession`, verified preparation
 and artifact export. The `native` feature adds optional trusted scalar codegen.
 Platform AOT loading is independently gated. The embedded Core/Alloc pair supports
-artifact-only execution, with a separate optional Std image and bindings.
+artifact-only execution. Each optional Std group has a product and binding map.
+JSON and Random import Collections. The all-in-one selection uses those same
+six groups. For each platform record the packer checks the declaring group
+first, then other groups in the graph in name order. For example, JSON can
+supply a Collections specialization first requested by JSON. Reuse requires
+both a matching digest and identical local bytes. The logical declaration
+owner stays Collections. A Math-only graph never borrows JSON records.
+A consumer carries additional bodies and tables when its demands differ.
+The loader checks the supplier choice and the runtime verifies provider maps
+and actual installation authority.
 
 ## Compatibility rules
 

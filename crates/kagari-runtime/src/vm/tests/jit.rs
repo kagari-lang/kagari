@@ -59,7 +59,7 @@ use crate::{
     compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script, typed},
     vm::{
-        Argument, Fault, Limits, Returned, Value, Vm,
+        Argument, Fault, Returned, RuntimeLimits, Value, Vm,
         debug::DebugTarget,
         driver::{
             DriveStatus,
@@ -241,7 +241,7 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
         let current = || {
             // A fresh actor observes publication without retaining the retired image.
             program
-                .runtime(Limits::default())
+                .runtime(RuntimeLimits::default())
                 .run_entry(&cancel)
                 .unwrap()
                 .scalar::<i32>()
@@ -376,8 +376,8 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
         .unwrap()
         .into_shared();
     let old_owner = backend.last_owner();
-    let mut actor_a = program.runtime(Limits::default());
-    let mut actor_b = program.runtime(Limits::default());
+    let mut actor_a = program.runtime(RuntimeLimits::default());
+    let mut actor_b = program.runtime(RuntimeLimits::default());
     let observed = actor_a.start_entry(&cancel).unwrap();
     let mut leaf_return = None;
     assert_eq!(
@@ -508,9 +508,9 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     let abi_before = ABI_CALLS.with(Cell::get);
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),
-        Limits {
+        RuntimeLimits {
             frames: 0,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
     );
     let Err(error) = no_frames.run(entry, &[Argument::Scalar(37)], &cancel) else {
@@ -520,7 +520,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     assert_eq!(no_frames.jit_entries(), 0);
     assert_vm_idle(&no_frames, 0);
 
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let Err(error) = vm.run(entry, &[Argument::Scalar(37)], &cancel) else {
         panic!("stack rejection must not return a scalar or fall back to interpreting");
@@ -548,7 +548,7 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
     let end = body.words.len();
     assert_eq!((load_pc, return_pc, end), (0, 2, 4));
     let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     vm.with_execution([0, 257], &cancel, |execution| {
         execution.enter(FunctionRef::new(index), &[]).unwrap();
         let admitted = *execution.scratch.frames.last().unwrap();
@@ -588,7 +588,7 @@ fn native_scalar_return_records_its_pc_without_checking_cancellation() {
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
     let image_id = staged.image.image_id();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let abi_before = ABI_CALLS.with(Cell::get);
 
@@ -723,7 +723,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
     .unwrap();
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     for (args, at_back_edge, expected_span) in [
         ([1, 30], true, edge_span),
@@ -995,7 +995,7 @@ fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames()
     )
     .unwrap();
     let factory = staged.bind_export("branch").unwrap();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let branches = [17, 25].map(|seed| {
         let (pending, complete) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
@@ -1065,7 +1065,7 @@ fn native_provider_reentry_inherits_unobserved_jit_capability() {
     let (mut draft, target) = scalar_fixture();
     let bindings = add_reentry_fixture(&mut draft, target);
     let staged = link(draft, bindings, target, SHIM_STACK_BYTES, &cancel);
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let abi_before = ABI_CALLS.with(Cell::get);
 

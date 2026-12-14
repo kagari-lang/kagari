@@ -1,0 +1,6 @@
+use std::io::println;
+
+fn main() {
+    val total = combat::points() + loot::points();
+    println("score={total}");
+}

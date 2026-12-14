@@ -1,0 +1,9 @@
+use game::Session;
+
+pub fn read(session: Session) -> i32 {
+    5
+}
+
+fn main() -> i32 {
+    7
+}

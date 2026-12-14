@@ -136,7 +136,7 @@ fn work(
             ticks += 1;
             for actor in &mut actors {
                 let start = round.time_calls.then(Instant::now);
-                let result = actor.call(tick, (), &cancel).unwrap();
+                let result = actor.call_with_cancel(tick, (), &cancel).unwrap();
                 if let Some(start) = start {
                     calls_ns.push(start.elapsed().as_nanos());
                 }

@@ -96,10 +96,20 @@ fn interface_method_results_validate_nested_host_roots() {
     );
     *original_target.lock().unwrap() = Some(alternate.clone());
 
-    assert_eq!(actor.call(run, (&original_root,), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor
+            .call_with_cancel(run, (&original_root,), &cancel)
+            .unwrap(),
+        42
+    );
     assert_eq!(original_calls.load(Ordering::SeqCst), 2);
-    let returned = actor.call(project, (&original_root,), &cancel).unwrap();
-    assert_eq!(actor.call(run, (&returned,), &cancel).unwrap(), 42);
+    let returned = actor
+        .call_with_cancel(project, (&original_root,), &cancel)
+        .unwrap();
+    assert_eq!(
+        actor.call_with_cancel(run, (&returned,), &cancel).unwrap(),
+        42
+    );
     assert_eq!(original_calls.load(Ordering::SeqCst), 3);
     assert_eq!(alternate_calls.load(Ordering::SeqCst), 2);
 
@@ -111,7 +121,7 @@ fn interface_method_results_validate_nested_host_roots() {
     );
     *original_target.lock().unwrap() = Some(foreign);
     let error = actor
-        .call(project, (&original_root,), &cancel)
+        .call_with_cancel(project, (&original_root,), &cancel)
         .err()
         .unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
@@ -120,7 +130,7 @@ fn interface_method_results_validate_nested_host_roots() {
 
     *original_target.lock().unwrap() = Some(original.clone());
     let error = actor
-        .call(project, (&original_root,), &cancel)
+        .call_with_cancel(project, (&original_root,), &cancel)
         .err()
         .unwrap();
     assert_eq!(
@@ -133,7 +143,7 @@ fn interface_method_results_validate_nested_host_roots() {
     actor.remove_host::<Counter>(&alternate).unwrap();
     *original_target.lock().unwrap() = Some(alternate);
     let error = actor
-        .call(project, (&original_root,), &cancel)
+        .call_with_cancel(project, (&original_root,), &cancel)
         .err()
         .unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
@@ -147,6 +157,11 @@ fn interface_method_results_validate_nested_host_roots() {
         .register_host::<Counter, _>(&schema, CounterState::default())
         .unwrap();
     *original_target.lock().unwrap() = Some(Arc::new(healthy));
-    assert_eq!(actor.call(run, (&original_root,), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor
+            .call_with_cancel(run, (&original_root,), &cancel)
+            .unwrap(),
+        42
+    );
     assert_eq!(original_calls.load(Ordering::SeqCst), 8);
 }

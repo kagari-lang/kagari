@@ -1,0 +1,3 @@
+use crate::collections as _;
+
+pub use crate::collections::Vec;

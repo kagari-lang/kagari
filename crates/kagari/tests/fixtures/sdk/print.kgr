@@ -1,0 +1,9 @@
+use std::io::println;
+
+pub fn run() {
+    println("from sdk");
+}
+
+fn main() {
+    run();
+}

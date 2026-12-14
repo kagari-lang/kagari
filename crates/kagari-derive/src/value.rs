@@ -1,4 +1,5 @@
 //! Generated converters reuse the runtime's checked scoped struct/variant helpers.
+use crate::support::{Support, dto_name};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
@@ -7,14 +8,17 @@ use syn::{
 };
 
 pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    let support = Support::resolve()?;
+    let runtime = support.compact;
+    let script_ty = support.ty;
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
         return Err(Error::new_spanned(
             &input.generics,
             "KagariValue requires a finite nongeneric Rust type; use an explicit adapter for generic factories or borrowed data",
         ));
     }
-    let name = input.ident.unraw().to_string();
-    let mut script_name = name;
+    let mut name = None;
+    let mut path = None;
     for attribute in &input.attrs {
         if attribute.path().is_ident("repr") {
             attribute.parse_nested_meta(|meta| {
@@ -30,8 +34,13 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             })?;
         } else if attribute.path().is_ident("kagari") {
             attribute.parse_nested_meta(|meta| {
-                if !meta.path.is_ident("name") { return Err(meta.error("unsupported KagariValue attribute; only a short name override is supported")); }
-                script_name = meta.value()?.parse::<LitStr>()?.value();
+                if meta.path.is_ident("name") && name.is_none() {
+                    name = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("path") && path.is_none() {
+                    path = Some(meta.value()?.parse::<LitStr>()?);
+                } else {
+                    return Err(meta.error("expected a unique DTO name or path"));
+                }
                 Ok(())
             })?;
         } else if attribute.path().is_ident("serde") {
@@ -41,6 +50,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             ));
         }
     }
+    let (script_name, path) = dto_name(&input.ident, name, path)?;
     if script_name.contains('#') || parse_str::<Ident>(&script_name).is_err() {
         return Err(Error::new_spanned(
             &input.ident,
@@ -66,14 +76,14 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 let ty = &field.ty;
                 schemas.push(quote! { (#name, registration.field::<#ty>()?) });
                 encoders.push(quote! { fields.field(#name, self.#member)?; });
-                decoders.push(quote! { #member: fields.field::<#ty>(#name)? });
+                decoders.push(quote! { #member: fields.field::<#ty, _>(#name)? });
             }
             (
                 quote! { Struct },
-                quote! { Struct(vec![#(#schemas),*]) },
+                quote! { Struct(::std::vec![#(#schemas),*]) },
                 quote! {},
-                quote! { #(#encoders)* Ok(()) },
-                quote! { Ok(Self { #(#decoders),* }) },
+                quote! { #(#encoders)* ::core::result::Result::Ok(()) },
+                quote! { ::core::result::Result::Ok(Self { #(#decoders),* }) },
             )
         }
         Data::Enum(data) => {
@@ -107,11 +117,11 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     reject_attributes(&field.attrs)?;
                 }
                 let types: Vec<_> = fields.iter().map(|field| &field.ty).collect();
-                schemas.push(quote! { (#name, vec![#(registration.field::<#types>()?),*]) });
+                schemas.push(quote! { (#name, ::std::vec![#(registration.field::<#types>()?),*]) });
                 if matches!(variant.fields, Fields::Unit) {
                     names.push(quote! { Self::#member => #name });
-                    encoders.push(quote! { Self::#member => Ok(()) });
-                    decoders.push(quote! { Some(#name) => Ok(Self::#member) });
+                    encoders.push(quote! { Self::#member => ::core::result::Result::Ok(()) });
+                    decoders.push(quote! { ::core::option::Option::Some(#name) => ::core::result::Result::Ok(Self::#member) });
                 } else {
                     let indices = 0..fields.len();
                     let variables = indices
@@ -124,18 +134,18 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                         .map(|(index, field)| quote! { fields.element(#index, #field)?; });
                     names.push(quote! { Self::#member(..) => #name });
                     encoders
-                        .push(quote! { Self::#member(#(#variables),*) => { #(#writers)* Ok(()) } });
-                    decoders.push(quote! { Some(#name) => Ok(Self::#member(#(fields.element::<#types>(#indices)?),*)) });
+                        .push(quote! { Self::#member(#(#variables),*) => { #(#writers)* ::core::result::Result::Ok(()) } });
+                    decoders.push(quote! { ::core::option::Option::Some(#name) => ::core::result::Result::Ok(Self::#member(#(fields.element::<#types, _>(#indices)?),*)) });
                 }
             }
             (
                 quote! { Enum },
-                quote! { Enum(vec![#(#schemas),*]) },
-                quote! { fn variant(&self) -> Option<&'static str> { Some(match self { #(#names),* }) } },
+                quote! { Enum(::std::vec![#(#schemas),*]) },
+                quote! { fn variant(&self) -> ::core::option::Option<&'static str> { ::core::option::Option::Some(match self { #(#names),* }) } },
                 quote! { match self { #(#encoders),* } },
                 quote! { match fields.variant() {
                     #(#decoders,)*
-                    _ => Err(::kagari_runtime::compact::NativeFault::Failed("enum variant differs from the Rust DTO schema")),
+                    _ => ::core::result::Result::Err(#runtime::NativeFault::Failed("enum variant differs from the Rust DTO schema")),
                 } },
             )
         }
@@ -147,25 +157,34 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
-        impl ::kagari_runtime::compact::DtoDefinition for #ident {
-            const NAME: &'static str = #script_name;
-            const KIND: ::kagari_runtime::compact::DtoKind = ::kagari_runtime::compact::DtoKind::#kind;
+        impl #runtime::DtoDefinition for #ident {
+            type Codec = Self;
 
-            fn dto_shape(registration: &mut ::kagari_runtime::compact::DtoRegistration<'_>) -> Result<::kagari_runtime::compact::DtoShape, ::kagari_runtime::compact::InstallError> {
+            #path
+            const NAME: &'static str = #script_name;
+            const KIND: #runtime::DtoKind = #runtime::DtoKind::#kind;
+
+            fn dto_shape(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#runtime::DtoShape, #runtime::InstallError> {
                 let _ = &registration;
-                Ok(::kagari_runtime::compact::DtoShape::#shape)
+                ::core::result::Result::Ok(#runtime::DtoShape::#shape)
             }
         }
 
-        impl ::kagari_runtime::compact::DtoRecord for #ident {
+        impl #runtime::DtoFieldType for #ident {
+            fn dto_field_type(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#script_ty, #runtime::InstallError> {
+                registration.dependency::<Self>()
+            }
+        }
+
+        impl #runtime::DtoRecord for #ident {
             #select_variant
 
-            fn write(self, fields: &mut ::kagari_runtime::compact::DtoWriter<'_, '_, '_>) -> Result<(), ::kagari_runtime::compact::NativeFault> {
+            fn write(self, fields: &mut #runtime::DtoWriter<'_, '_, '_>) -> ::core::result::Result<(), #runtime::NativeFault> {
                 let _ = &fields;
                 #encode
             }
 
-            fn read(fields: &mut ::kagari_runtime::compact::DtoReader<'_, '_, '_>) -> Result<Self, ::kagari_runtime::compact::NativeFault> {
+            fn read(fields: &mut #runtime::DtoReader<'_, '_, '_>) -> ::core::result::Result<Self, #runtime::NativeFault> {
                 let _ = &fields;
                 #decode
             }

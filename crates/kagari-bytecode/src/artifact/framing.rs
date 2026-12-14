@@ -1,4 +1,4 @@
-//! `KBCE`, two little-endian `u32` section lengths, then `KBC2` and optional
+//! `KBCE`, two little-endian `u32` section lengths, an indexed delivery and optional
 //! fixed-integer source records. A zero source length means stripped. Neither
 //! framing nor source records are part of the executable fingerprint.
 

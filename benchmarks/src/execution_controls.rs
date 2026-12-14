@@ -39,7 +39,7 @@ impl Fixture {
             let (pending, input) = self.runtime.pending_scalar().unwrap();
             let task = self
                 .runtime
-                .submit(self.hold, (&pending,), &cancel)
+                .submit_with_cancel(self.hold, (&pending,), &cancel)
                 .unwrap();
             roots.push(Some(Parked { task, input }));
         }

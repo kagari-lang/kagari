@@ -8,7 +8,10 @@ use kagari_base::{
 };
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
-    compact::{DtoDecode, DtoEncode, DtoLimits, DtoRoot, DtoSchema, Limits, Program, SerdeDto},
+    compact::{
+        ConversionLimits, DtoDecode, DtoEncode, DtoRoot, DtoSchema, Program, RuntimeLimits,
+        SerdeDto,
+    },
     error::RuntimeErrorKind,
 };
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
@@ -120,7 +123,7 @@ fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
     let cancel = CancellationToken::default();
     let program = fixture(&cancel);
     let inspect = program.bind::<(DtoRoot<Value>,), i32>("inspect").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -149,7 +152,10 @@ fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
             .decode_dto(&root, Default::default(), &cancel)
             .unwrap()
             .0;
-        assert_eq!(actor.call(inspect, (&root,), &cancel).unwrap(), 20);
+        assert_eq!(
+            actor.call_with_cancel(inspect, (&root,), &cancel).unwrap(),
+            20
+        );
         assert_eq!(decoded.target_id, 8);
         assert_eq!(decoded.damage, 20);
         assert_eq!(decoded.local, LocalState);
@@ -259,7 +265,7 @@ fn serde_reports_nested_limits_without_recharging_completed_children() {
     let error = actor
         .encode_dto(
             value,
-            DtoLimits {
+            ConversionLimits {
                 max_string_bytes: 2,
                 ..Default::default()
             },
@@ -273,7 +279,7 @@ fn serde_reports_nested_limits_without_recharging_completed_children() {
     assert!(message.contains("element 2"), "{message}");
 
     let value = || SerdeDto::<TransformSchema, _>::new(Transformed { value: 2 });
-    let at_limit = DtoLimits {
+    let at_limit = ConversionLimits {
         max_nodes: 2,
         ..Default::default()
     };
@@ -286,7 +292,7 @@ fn serde_reports_nested_limits_without_recharging_completed_children() {
             .value,
         4
     );
-    let fewer = DtoLimits {
+    let fewer = ConversionLimits {
         max_nodes: 1,
         ..Default::default()
     };

@@ -1,6 +1,6 @@
 //! Prepare a finite Rust DTO dependency graph before installing any contracts.
 
-use std::{any::TypeId, collections::BTreeMap};
+use std::{any::TypeId, collections::BTreeMap, iter};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind};
@@ -24,8 +24,13 @@ use super::{
 
 /// Rust's static record description, independent of an individual value.
 pub trait DtoDefinition: 'static {
+    /// Select direct field conversion or the optional Serde representation.
+    type Codec;
+
     const NAME: &'static str;
     const KIND: DtoKind;
+    /// Optional canonical script path for explicit authorization.
+    const PATH: Option<&'static str> = None;
 
     fn dto_shape(registration: &mut DtoRegistration<'_>) -> Result<DtoShape, InstallError>;
 }
@@ -44,7 +49,7 @@ impl DtoKind {
         }
     }
 
-    fn ty(self, declaration: DefinitionId) -> Ty {
+    pub(crate) fn ty(self, declaration: DefinitionId) -> Ty {
         let nominal = NominalTy {
             declaration,
             arguments: Vec::new(),
@@ -117,10 +122,10 @@ struct Draft {
     body: Option<TypeDef>,
 }
 
-pub(super) type DerivedSchemas = Vec<(DefinitionId, TypeId, TypeDef)>;
+pub(crate) type DerivedSchemas = Vec<(DefinitionId, TypeId, TypeDef)>;
 
 impl<'a> DtoRegistration<'a> {
-    pub(super) fn prepare<T: DtoDefinition>(
+    pub(crate) fn prepare<T: DtoDefinition>(
         target: &'a DefinitionId,
     ) -> Result<DerivedSchemas, InstallError> {
         let owner = target
@@ -190,6 +195,15 @@ impl<'a> DtoRegistration<'a> {
     }
 
     fn target<T: DtoDefinition>(&self) -> Result<DefinitionId, InstallError> {
+        if let Some(path) = T::PATH {
+            let module = self.owner.module();
+            let expected = iter::once(module.package().as_str())
+                .chain(module.segments())
+                .chain([T::NAME]);
+            if !path.split("::").eq(expected) {
+                return Err(InstallError::DtoSchema(self.owner.clone()));
+            }
+        }
         self.owner
             .child(T::KIND.identity(), T::NAME, 0)
             .map_err(|_| InstallError::DtoSchema(self.owner.clone()))

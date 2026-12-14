@@ -167,7 +167,7 @@ pub(crate) enum HostPassing {
 }
 
 impl HostPassing {
-    fn style(&self) -> HostPassingStyle {
+    pub(crate) fn style(&self) -> HostPassingStyle {
         match self {
             Self::Owned => HostPassingStyle::Owned,
             Self::Shared(_) => HostPassingStyle::SharedBorrow,

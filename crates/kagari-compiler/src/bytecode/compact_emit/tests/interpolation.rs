@@ -324,7 +324,9 @@ fn builtin_interpolation_keeps_exact_format_modes() {
         .unwrap();
     let mut actor = program.runtime(Default::default());
     let left = actor.root_string("left\n", &cancel).unwrap();
-    let value = actor.call(render, (&left, -42), &cancel).unwrap();
+    let value = actor
+        .call_with_cancel(render, (&left, -42), &cancel)
+        .unwrap();
     assert_eq!(actor.string(&value).unwrap(), "«\"left\\n\"|-42»");
 }
 

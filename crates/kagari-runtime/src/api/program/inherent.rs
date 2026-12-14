@@ -1,12 +1,15 @@
 //! Cold bindings for public inherent Script members.
 
-use std::{marker::PhantomData, sync::Arc};
+use std::sync::Arc;
 
 use kagari_types::ty::Ty;
 use thiserror::Error;
 
 use crate::{
-    api::value::{FutureRoot, Parameter, Parameters, ValueType},
+    api::{
+        runtime::conversion::{CallParameters, CallResult},
+        value::{FutureRoot, Parameters, ValueType},
+    },
     code::{
         StagedProgram,
         reflection::{ReflectedStruct, TypeMetadataError},
@@ -38,7 +41,7 @@ pub enum InherentBindError {
 
 impl Program {
     /// Bind an existing public instance application. The Rust argument tuple excludes self.
-    pub fn bind_method<A: Parameters, R: ValueType>(
+    pub fn bind_method<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -52,7 +55,7 @@ impl Program {
             name,
             method_arguments,
         )?
-        .instance(R::ty())
+        .instance()
     }
 
     /// Bind an instance member whose existing body returns the exact Future.
@@ -70,12 +73,12 @@ impl Program {
             name,
             method_arguments,
         )?
-        .instance(FutureRoot::<R>::ty())
+        .instance()
         .map(AsyncStructMethod)
     }
 
     /// Bind an existing public associated Script function as an ordinary typed entry.
-    pub fn bind_associated_function<A: Parameters, R: ValueType>(
+    pub fn bind_associated_function<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -89,7 +92,7 @@ impl Program {
             name,
             method_arguments,
         )?
-        .associated(R::ty())
+        .associated()
     }
 
     /// Bind an associated Script function that returns the exact Future.
@@ -107,14 +110,14 @@ impl Program {
             name,
             method_arguments,
         )?
-        .associated(FutureRoot::<R>::ty())
+        .associated()
         .map(AsyncFunc)
     }
 }
 
 impl SharedProgram {
     /// Bind an instance member from the current committed image.
-    pub fn bind_method<A: Parameters, R: ValueType>(
+    pub fn bind_method<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -128,7 +131,7 @@ impl SharedProgram {
             name,
             method_arguments,
         )?
-        .instance(R::ty())
+        .instance()
     }
 
     /// Bind an instance Future factory from the current committed image.
@@ -146,12 +149,12 @@ impl SharedProgram {
             name,
             method_arguments,
         )?
-        .instance(FutureRoot::<R>::ty())
+        .instance()
         .map(AsyncStructMethod)
     }
 
     /// Bind an associated Script function from the current committed image.
-    pub fn bind_associated_function<A: Parameters, R: ValueType>(
+    pub fn bind_associated_function<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -165,7 +168,7 @@ impl SharedProgram {
             name,
             method_arguments,
         )?
-        .associated(R::ty())
+        .associated()
     }
 
     /// Bind an associated Future factory from the current committed image.
@@ -183,7 +186,7 @@ impl SharedProgram {
             name,
             method_arguments,
         )?
-        .associated(FutureRoot::<R>::ty())
+        .associated()
         .map(AsyncFunc)
     }
 }
@@ -216,31 +219,23 @@ impl MemberBinding {
         })
     }
 
-    fn associated<A: Parameters, R>(
+    fn associated<A: CallParameters, R: CallResult>(
         self,
-        result: Ty,
     ) -> Result<TypedFunc<A, R>, InherentBindError> {
         if self.has_receiver {
             return Err(InherentBindError::ReceiverKind);
         }
-        Ok(self.binding.typed(result)?)
+        Ok(self.binding.typed(None)?)
     }
 
-    fn instance<A: Parameters, R>(
+    fn instance<A: CallParameters, R: CallResult>(
         self,
-        result: Ty,
     ) -> Result<StructMethod<A, R>, InherentBindError> {
         if !self.has_receiver {
             return Err(InherentBindError::ReceiverKind);
         }
-        self.binding.check_signature(result, |parameters| {
-            matches!(parameters, [receiver, arguments @ ..] if receiver == self.layout.ty() && A::matches(arguments))
-        })?;
         Ok(StructMethod {
-            function: TypedFunc {
-                entry: self.binding.entry,
-                signature: PhantomData,
-            },
+            function: self.binding.typed(Some(self.layout.ty()))?,
             layout: Arc::new(self.layout),
         })
     }

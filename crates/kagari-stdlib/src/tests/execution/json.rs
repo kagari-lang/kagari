@@ -14,7 +14,7 @@ use kagari_exec::declarations::{
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
 use kagari_runtime::{
-    compact::{HostPackage, Limits, Program, StringRoot},
+    compact::{HostPackage, Program, RuntimeLimits, StringRoot},
     error::RuntimeErrorKind,
 };
 
@@ -74,7 +74,7 @@ fn json_program(bytes: &[u8], json: JsonLimits, cancel: &CancellationToken) -> P
 fn json_values_and_errors_follow_the_serde_dom_contract() {
     let cancel = CancellationToken::default();
     let program = json_program(&json_artifact(&cancel), JsonLimits::default(), &cancel);
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     for name in [
         "parse_grammar_and_location",
         "numeric_width_and_float_round_trip",
@@ -82,7 +82,7 @@ fn json_values_and_errors_follow_the_serde_dom_contract() {
         "depth_and_shared_graph",
     ] {
         let call = program.bind::<(), bool>(name).unwrap();
-        assert!(actor.call(call, (), &cancel).unwrap(), "{name}");
+        assert!(actor.call_with_cancel(call, (), &cancel).unwrap(), "{name}");
     }
 }
 
@@ -113,39 +113,43 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
         (input_limited, true, false),
         (output_limited, false, true),
     ] {
-        let mut actor = program.runtime(Limits::default());
+        let mut actor = program.runtime(RuntimeLimits::default());
         let input = program.bind::<(bool,), bool>("input_quota").unwrap();
-        assert!(actor.call(input, (input_limited,), &cancel).unwrap());
+        assert!(
+            actor
+                .call_with_cancel(input, (input_limited,), &cancel)
+                .unwrap()
+        );
         let output = program
             .bind::<(StringRoot, bool, bool, u64), bool>("output_size_counts_expanded_values")
             .unwrap();
         let leaf = actor.root_string("xxx", &cancel).unwrap();
         assert!(
             actor
-                .call(output, (&leaf, false, false, 20), &cancel)
+                .call_with_cancel(output, (&leaf, false, false, 20), &cancel)
                 .unwrap()
         );
         let escaped_len = if output_limited { 0 } else { 26 };
         assert!(
             actor
-                .call(output, (&leaf, true, false, escaped_len), &cancel)
+                .call_with_cancel(output, (&leaf, true, false, escaped_len), &cancel)
                 .unwrap()
         );
         if output_limited {
             assert!(
                 actor
-                    .call(output, (&leaf, false, true, 0), &cancel)
+                    .call_with_cancel(output, (&leaf, false, true, 0), &cancel)
                     .unwrap()
             );
             // The source fits, but staging even one extra copy would exhaust the heap.
-            let mut small = program.runtime(Limits {
+            let mut small = program.runtime(RuntimeLimits {
                 max_heap_bytes: 48 * 1024,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             });
             let large = small.root_string(&"x".repeat(32 * 1024), &cancel).unwrap();
             assert!(
                 small
-                    .call(output, (&large, false, false, 0), &cancel)
+                    .call_with_cancel(output, (&large, false, false, 0), &cancel)
                     .unwrap()
             );
         } else if !input_limited {
@@ -155,11 +159,11 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
             let text = actor
                 .root_string(&(" ".repeat(1 << 20) + "null"), &cancel)
                 .unwrap();
-            assert!(actor.call(parse, (&text,), &cancel).unwrap());
+            assert!(actor.call_with_cancel(parse, (&text,), &cancel).unwrap());
             let large = actor.root_string(&"x".repeat(524_281), &cancel).unwrap();
             assert!(
                 actor
-                    .call(output, (&large, true, false, (1 << 20) + 6), &cancel)
+                    .call_with_cancel(output, (&large, true, false, (1 << 20) + 6), &cancel)
                     .unwrap()
             );
         }
@@ -173,17 +177,19 @@ fn projection_preserves_actor_quota_failure_and_releases_partial_roots() {
     let parse = program
         .bind::<(StringRoot,), bool>("parse_request")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 12 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let input = format!("[{}0]", "0,".repeat(2047));
     let text = actor.root_string(&input, &cancel).unwrap();
-    let error = actor.call(parse, (&text,), &cancel).unwrap_err();
+    let error = actor
+        .call_with_cancel(parse, (&text,), &cancel)
+        .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     drop(text);
 
     let valid_input = " ".repeat(8 * 1024) + "null";
     let valid = actor.root_string(&valid_input, &cancel).unwrap();
-    assert!(actor.call(parse, (&valid,), &cancel).unwrap());
+    assert!(actor.call_with_cancel(parse, (&valid,), &cancel).unwrap());
 }

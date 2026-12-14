@@ -14,7 +14,7 @@ use kagari_exec::{
     updates::CallRequirement,
 };
 use kagari_runtime::{
-    compact::{Limits, LinkError, NativeLinkFault},
+    compact::{LinkError, NativeLinkFault, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::portable;
@@ -38,7 +38,11 @@ fn assert_vec_script_routes(verified: &VerifiedCompactProgram, cancel: &Cancella
         .find(|m| m.identity == owner)
         .unwrap();
     let vec_owner = ModuleIdentity::new("kagari-std", ["collections", "sequence", "vec"]).unwrap();
-    let implementation = program.modules.iter().find(|m| m.identity == vec_owner).unwrap();
+    let implementation = program
+        .modules
+        .iter()
+        .find(|m| m.identity == vec_owner)
+        .unwrap();
     let index = program
         .functions
         .iter()
@@ -172,16 +176,16 @@ fn source_free_native_bindings_execute_and_release_scopes() {
     let program = engine.link(verified, &cancel).unwrap();
     let methods = program.bind::<(), i32>("required_methods").unwrap();
     let vector = program.bind::<(), i32>("required_vec").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 64,
         max_heap_bytes: 8 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     // String, array and Vec allocations share this heap budget. Leaked roots,
     // retained cursors or unrefunded sort scratch would exhaust it across calls.
     for _ in 0..128 {
-        assert_eq!(actor.call(methods, (), &cancel).unwrap(), 42);
-        assert_eq!(actor.call(vector, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(methods, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(vector, (), &cancel).unwrap(), 42);
     }
 }
 
@@ -193,12 +197,12 @@ fn source_free_list_sorting_copies_or_mutates_as_requested() {
         .into_engine();
     let program = engine.link(fixture(&cancel), &cancel).unwrap();
     let sorting = program.bind::<(), bool>("required_list_sorting").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     for _ in 0..128 {
-        assert!(actor.call(sorting, (), &cancel).unwrap());
+        assert!(actor.call_with_cancel(sorting, (), &cancel).unwrap());
     }
 }
 
@@ -212,8 +216,11 @@ fn source_free_hash_collections_dispatch_through_dynamic_views() {
     let collections = program
         .bind::<(), i32>("required_hash_collections")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
-    assert_eq!(actor.call(collections, (), &cancel).unwrap(), 4313);
+    let mut actor = program.runtime(RuntimeLimits::default());
+    assert_eq!(
+        actor.call_with_cancel(collections, (), &cancel).unwrap(),
+        4313
+    );
 }
 
 #[test]
@@ -226,8 +233,8 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
     let run = program
         .bind::<(), bool>("required_deque_random_math")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
-    assert!(actor.call(run, (), &cancel).unwrap());
+    let mut actor = program.runtime(RuntimeLimits::default());
+    assert!(actor.call_with_cancel(run, (), &cancel).unwrap());
 
     for (name, message) in [
         (
@@ -240,7 +247,7 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
         ),
     ] {
         let call = program.bind::<(), bool>(name).unwrap();
-        let error = actor.call(call, (), &cancel).unwrap_err();
+        let error = actor.call_with_cancel(call, (), &cancel).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
         assert_eq!(error.to_string(), message);
     }
@@ -256,8 +263,8 @@ fn source_free_json_round_trips_an_explicit_conversion() {
     let run = program.bind::<(), bool>("required_json").unwrap();
     assert!(
         program
-            .runtime(Limits::default())
-            .call(run, (), &cancel)
+            .runtime(RuntimeLimits::default())
+            .call_with_cancel(run, (), &cancel)
             .unwrap()
     );
 }

@@ -32,7 +32,7 @@ use crate::{
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
     heap::GcSlot,
-    vm::{Argument, CallFrame, Fault, FaultOrigin, Limits, SharedProgram, Value, Vm},
+    vm::{Argument, CallFrame, Fault, FaultOrigin, RuntimeLimits, SharedProgram, Value, Vm},
 };
 
 use super::{SHIM_STACK_BYTES, StaticCode, assert_vm_idle, parameter};
@@ -331,7 +331,7 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     let exact = BodyIndex::new(EXACT_HELPER as u32);
     let args = &[Argument::Scalar(7), Argument::Scalar(8)];
     let linked = StagedProgram::link(verify(fixture(true)), &cancel).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
 
         // The unused reference slot in the helper still consumes stack budget.
@@ -363,7 +363,7 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
     emit(body, Opcode::EqI32, Operands::Abc { a: 2, b: 0, c: 0 });
     emit(body, Opcode::ReturnScalar, Operands::A { a: 2 });
     let linked = StagedProgram::link(verify(draft), &cancel).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     vm.with_execution([0, 0], &cancel, |execution| {
         assert!(matches!(
             execution.reenter_exact(exact, args),
@@ -435,10 +435,10 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         shared.publish(current).unwrap();
         let mut vm = Vm::dedicated(
             shared.snapshot(),
-            Limits {
+            RuntimeLimits {
                 bytes,
                 frames: 2,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             },
         );
         let scoped_base = vm.heap.scoped_base();

@@ -8,7 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{DriveStatus, Limits},
+    compact::{DriveStatus, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -37,15 +37,17 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     let caller = program
         .bind::<(i64, i64, i64, bool), i64>("caller")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let (first, second) = (6_000_000_001, -9_000_000_008);
 
     // Builtin formatting keeps middle in the interpreter; only leaf runs natively.
     assert_eq!(
-        actor.call(middle, (first, second, 1, 3), &cancel).unwrap(),
+        actor
+            .call_with_cancel(middle, (first, second, 1, 3), &cancel)
+            .unwrap(),
         2_999_999_999
     );
     assert_eq!(actor.jit_entries(), 1);
@@ -53,7 +55,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     for (through_middle, expected) in [(false, 17_000_000_009), (true, 12_000_000_007)] {
         let before = actor.jit_entries();
         let error = actor
-            .call(caller, (first, second, 0, through_middle), &cancel)
+            .call_with_cancel(caller, (first, second, 0, through_middle), &cancel)
             .unwrap_err();
         assert_eq!(
             actor.jit_entries() - before,
@@ -69,7 +71,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         // With exactly three VM frames available, a stranded frame breaks the mixed route.
         assert_eq!(
             actor
-                .call(caller, (first, second, 3, through_middle), &cancel)
+                .call_with_cancel(caller, (first, second, 3, through_middle), &cancel)
                 .unwrap(),
             expected
         );
@@ -127,35 +129,43 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
 
     // Every position matters: the outgoing values are (7, 2, 8, 9), not (9, 2, 9, 9).
     let entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
-    assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7298);
+    assert_eq!(
+        actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
+        7298
+    );
     assert_eq!(actor.jit_entries(), 3 + entries);
 
     // The same overflowing arguments must fail at admission or at the
     // callee's operation, in that order. A real nested entry warms Scratch.
     let wrapper = program.bind::<(i32, i32), i32>("through").unwrap();
-    let mut shallow = program.runtime(Limits {
+    let mut shallow = program.runtime(RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let args = (i32::MAX, 1);
-    let denied = shallow.call(wrapper, args, &cancel).unwrap_err();
+    let denied = shallow
+        .call_with_cancel(wrapper, args, &cancel)
+        .unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
     assert_eq!(at.function(), &through);
     assert_eq!(at.word_pc(), call_pc);
     assert_eq!(shallow.jit_entries(), 1);
 
-    let mut scalar = program.runtime(Limits {
+    let mut scalar = program.runtime(RuntimeLimits {
         frames: 2,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let trap = scalar.call(wrapper, args, &cancel).unwrap_err();
+    let trap = scalar.call_with_cancel(wrapper, args, &cancel).unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
     let at = trap.location().unwrap();
     assert_eq!(at.function(), &combine);
     assert_eq!(at.word_pc(), overflow_pc);
     assert_eq!(scalar.jit_entries(), 2);
-    assert_eq!(scalar.call(wrapper, (7, 2), &cancel).unwrap(), 9);
+    assert_eq!(
+        scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
+        9
+    );
     assert_eq!(scalar.jit_entries(), 2 + entries);
 
     // A scalar closure can substitute both through and combine while its
@@ -163,10 +173,10 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let saved = program.bind::<(i32, i32), i32>("saved").unwrap();
     let mut pinned = program.runtime(Default::default());
     pinned.start_backend_observation();
-    assert_eq!(pinned.call(saved, (7, 2), &cancel).unwrap(), 9);
+    assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
     pinned.take_backend_observation().unwrap();
     let before = pinned.jit_entries();
-    assert_eq!(pinned.call(saved, (7, 2), &cancel).unwrap(), 9);
+    assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
     assert_eq!(
         pinned.jit_entries() - before,
         if EXECUTION_CANCELLATION { 4 } else { 2 }
@@ -180,23 +190,32 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         .prepare_update(&program, &replacement, &lowering)
         .unwrap();
     program.publish(update).unwrap();
-    assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
+    assert_eq!(
+        actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
+        7280
+    );
     assert_eq!(actor.jit_entries(), 3 + 2 * entries);
     // Only the callee changed. The same actor and wrapper must now subtract.
-    assert_eq!(scalar.call(wrapper, (7, 2), &cancel).unwrap(), 5);
+    assert_eq!(
+        scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
+        5
+    );
     assert_eq!(scalar.jit_entries(), 2 + 2 * entries);
 
     // The retained closure must call the new through, which may inline
     // its own current combine. Using the retained proof would return 9.
     let before = pinned.jit_entries();
-    assert_eq!(pinned.call(saved, (7, 2), &cancel).unwrap(), 5);
+    assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
     assert_eq!(pinned.jit_entries() - before, 2 + entries);
 
     assert_eq!(
         program.publish(stale).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
-    assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
+    assert_eq!(
+        actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
+        7280
+    );
     assert_eq!(actor.jit_entries(), 3 + 3 * entries);
 }
 
@@ -224,17 +243,17 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     let interpreted = engine.link(reference, &cancel).unwrap();
     let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
     let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 2,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     actor.start_backend_observation();
-    assert_eq!(actor.call(outer, (5, 7), &cancel).unwrap(), 5);
+    assert_eq!(actor.call_with_cancel(outer, (5, 7), &cancel).unwrap(), 5);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
 
     let mut vm = interpreted.runtime(Default::default());
     let baseline = interpreted.bind::<(i32, i32), i32>("outer").unwrap();
-    assert_eq!(vm.call(baseline, (5, 7), &cancel).unwrap(), 5);
+    assert_eq!(vm.call_with_cancel(baseline, (5, 7), &cancel).unwrap(), 5);
     for (args, reason, pc) in [
         // Only the discarded product fails. No later miss can mask its deletion.
         ((715_827_883, 7), "integer overflow", multiply),
@@ -243,8 +262,8 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     ] {
         let before = actor.jit_entries();
         for error in [
-            actor.call(outer, args, &cancel).unwrap_err(),
-            vm.call(baseline, args, &cancel).unwrap_err(),
+            actor.call_with_cancel(outer, args, &cancel).unwrap_err(),
+            vm.call_with_cancel(baseline, args, &cancel).unwrap_err(),
         ] {
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
             assert_eq!(error.to_string(), reason);
@@ -253,7 +272,10 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
             assert_eq!(at.word_pc(), pc);
         }
         assert_eq!(actor.jit_entries() - before, 2);
-        assert_eq!(actor.call(outer, (-12, 3), &cancel).unwrap(), -2);
+        assert_eq!(
+            actor.call_with_cancel(outer, (-12, 3), &cancel).unwrap(),
+            -2
+        );
         assert_eq!(
             actor.jit_entries() - before,
             if EXECUTION_CANCELLATION { 4 } else { 3 }
@@ -261,15 +283,15 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     }
 
     let thrice = program.bind::<(i32, i32), i32>("thrice").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     actor.start_backend_observation();
-    assert_eq!(actor.call(thrice, (5, 11), &cancel).unwrap(), 4);
+    assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 5);
     let before = actor.jit_entries();
-    assert_eq!(actor.call(thrice, (5, 11), &cancel).unwrap(), 4);
+    assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
     assert_eq!(
         actor.jit_entries() - before,
         if EXECUTION_CANCELLATION { 5 } else { 1 }
@@ -287,12 +309,17 @@ fn certified_self_tail_call_reuses_one_native_frame() {
         .link(product, &cancel)
         .unwrap();
     let rotate = program.bind::<(i32, i32, i32), i32>("rotate").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
 
-    assert_eq!(actor.call(rotate, (101, 30, 7), &cancel).unwrap(), -23);
+    assert_eq!(
+        actor
+            .call_with_cancel(rotate, (101, 30, 7), &cancel)
+            .unwrap(),
+        -23
+    );
     assert_eq!(actor.jit_entries(), 1);
 }
 
@@ -314,18 +341,22 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
-            let mut actor = program.runtime(Limits {
+            let mut actor = program.runtime(RuntimeLimits {
                 frames: 100_000,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             });
-            let error = actor.call(recur, (100_000,), &cancel).unwrap_err();
+            let error = actor
+                .call_with_cancel(recur, (100_000,), &cancel)
+                .unwrap_err();
             assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
             assert_eq!(error.to_string(), "Native/Rust stack admission exhausted");
             assert!(actor.jit_entries() > 1);
-            assert_eq!(actor.call(recur, (3,), &cancel).unwrap(), 5);
+            assert_eq!(actor.call_with_cancel(recur, (3,), &cancel).unwrap(), 5);
 
             let before = actor.jit_entries();
-            let failed = actor.submit(scheduled, (100_000,), &cancel).unwrap();
+            let failed = actor
+                .submit_with_cancel(scheduled, (100_000,), &cancel)
+                .unwrap();
             assert_eq!(actor.jit_entries(), before);
             assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             let outcome = failed.outcome().unwrap();
@@ -335,7 +366,9 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             assert!(actor.jit_entries() > before + 1);
 
             let before = actor.jit_entries();
-            let cancelled = actor.submit(scheduled, (100_000,), &cancel).unwrap();
+            let cancelled = actor
+                .submit_with_cancel(scheduled, (100_000,), &cancel)
+                .unwrap();
             cancelled.cancel();
             assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             assert_eq!(
@@ -344,7 +377,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             );
             assert_eq!(actor.jit_entries(), before, "cancelled before native entry");
 
-            let recovered = actor.submit(scheduled, (3,), &cancel).unwrap();
+            let recovered = actor.submit_with_cancel(scheduled, (3,), &cancel).unwrap();
             assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
             assert_eq!(recovered.outcome().unwrap().result().unwrap(), 5);
             assert_eq!(actor.jit_entries() - before, 4, "four native recur frames");

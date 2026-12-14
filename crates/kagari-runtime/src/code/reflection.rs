@@ -2,6 +2,8 @@
 
 mod inherent;
 
+use std::collections::HashSet;
+
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::program::SlotBank;
 use kagari_bytecode::verify::layout::field_position;
@@ -153,6 +155,37 @@ impl StagedProgram {
         arguments: &[Ty],
     ) -> Result<ReflectedStruct, TypeMetadataError> {
         let (ty, fields) = self.public_struct_application(path, arguments)?;
+        Ok(self.reflected_layout(ty, fields))
+    }
+
+    /// Follow public module edges only. A public closed alias also authorizes
+    /// its exact target, without granting access to other instantiations.
+    pub(crate) fn exported_layout(&self, ty: &Ty) -> Option<ReflectedStruct> {
+        let TyKind::Struct(application) = ty.kind() else {
+            return None;
+        };
+        let graph = self.reload.facts.exports();
+        let mut pending = vec![&self.reload.root];
+        let mut visited = HashSet::new();
+        while let Some(module) = pending.pop() {
+            if !visited.insert(module) {
+                continue;
+            }
+            let namespace = graph.namespaces.get(module)?;
+            if namespace.types.values().any(|export| match export {
+                TypeExport::Declaration(id) => id == &application.declaration,
+                TypeExport::Closed(target) => target == ty,
+                TypeExport::OpenAlias { .. } => false,
+            }) {
+                let fields = self.image.code.aggregates.struct_fields(application)?;
+                return Some(self.reflected_layout(ty.clone(), fields));
+            }
+            pending.extend(namespace.modules.values());
+        }
+        None
+    }
+
+    fn reflected_layout(&self, ty: Ty, fields: &[StructFieldLayout]) -> ReflectedStruct {
         let mut counts = [0; 2];
         let fields = fields
             .iter()
@@ -168,11 +201,11 @@ impl StagedProgram {
                 })
             })
             .collect();
-        Ok(ReflectedStruct {
+        ReflectedStruct {
             lineage: self.image.code.lineage_id(),
             ty,
             fields,
-        })
+        }
     }
 
     fn public_struct_application(

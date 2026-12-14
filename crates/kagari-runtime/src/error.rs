@@ -2,7 +2,9 @@
 
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::api::runtime::dynamic::ValType;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeErrorKind {
     UnsupportedExecution,
     Cancelled,
@@ -17,10 +19,20 @@ pub enum RuntimeErrorKind {
     AllocationFailure,
     MetadataConflict,
     StaleHandle,
+    InvalidHandle,
+    ArgumentCountMismatch {
+        expected: usize,
+        actual: usize,
+    },
+    ArgumentTypeMismatch {
+        index: usize,
+        expected: ValType,
+        actual: ValType,
+    },
 }
 
 impl RuntimeErrorKind {
-    pub fn code(self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             Self::UnsupportedExecution => "KG_RUNTIME_UNSUPPORTED_EXECUTION",
             Self::Cancelled => "KG_RUNTIME_CANCELLED",
@@ -34,6 +46,9 @@ impl RuntimeErrorKind {
             Self::StackOverflow => "KG_RUNTIME_STACK_OVERFLOW",
             Self::AllocationFailure => "KG_RUNTIME_ALLOCATION_FAILURE",
             Self::MetadataConflict => "KG_RUNTIME_METADATA_CONFLICT",
+            Self::ArgumentCountMismatch { .. } => "KG_RUNTIME_ARGUMENT_COUNT_MISMATCH",
+            Self::ArgumentTypeMismatch { .. } => "KG_RUNTIME_ARGUMENT_TYPE_MISMATCH",
+            Self::InvalidHandle => "KG_RUNTIME_INVALID_HANDLE",
             Self::StaleHandle => "KG_RUNTIME_STALE_HANDLE",
         }
     }

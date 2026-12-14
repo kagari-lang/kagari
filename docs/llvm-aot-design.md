@@ -1,0 +1,425 @@
+# LLVM AOT for Kagari
+
+**Queued design, LA00–LA09.** No LLVM producer, new SDK option or language
+change is active. The [roadmap](implementation-roadmap.md#other-queued-designs)
+owns activation. [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
+[execution](spec/execution.md) and [module activation](spec/module-activation.md)
+remain authoritative. This proposal covers offline production builds.
+
+## Product decisions
+
+Compile on a build machine and ship target-specific machine code. A serving
+host uses the Kagari Runtime and its precise, nonmoving GC. It needs neither
+LLVM nor a source compiler. Optimize for steady-state performance, reliable
+startup and predictable updates. Report the cost paid by the build machine
+and the size and lifetime of deployed images.
+
+- Support **Static AOT** and **Reloadable AOT** through one producer and
+  execution contract. A server that needs live patches chooses Reloadable.
+  A fixed installation can choose Static to expose more direct calls.
+- Keep Rust embedding, typed Host access, script object identity, closures,
+  interfaces, async behavior and cancellation in both modes. Initially
+  keep the interpreter for unsupported bodies and scheduler-driven work.
+- Keep GC in both modes. A standalone executable can link the Runtime,
+  collector, required library code and metadata into the application.
+  Only consider removing the interpreter when every reachable route has a
+  supported implementation. No separate unmanaged language subset is planned.
+- Adopt Rust-style profile defaults for ordinary integer overflow through a
+  [separate language change](#integer-overflow-policy) shared by all engines.
+  LLVM can be prototyped under today's checked semantics.
+
+### Three independent choices
+
+| Choice | What it controls | First deployment |
+| --- | --- | --- |
+| Update mode | Whether the installation accepts script successors and which targets may be fixed | Static first, then Reloadable |
+| Packaging | How the host obtains the image and Runtime | Windows x64 MSVC DLL in a trusted bundle, with Rust hosting the Runtime |
+| Coverage | Which entrypoints require native code and which routes may interpret | Preserve existing entry requirements and allow mixed internal calls |
+
+A Static DLL may call interpreted code. A Reloadable deployment may publish
+an entirely native successor. A future static library linked into a Rust
+executable can still include an interpreter and collector. Before omitting
+the interpreter, prove coverage of dynamic targets, reflection, callbacks,
+async resumes, diagnostic routes and any permitted successors. Reject that
+packaging request if any route still requires bytecode execution.
+
+Today [`AotPolicy::RequireEntry`](spec/aot.md#build-load-and-publication)
+requires only the normal entry, rejects scheduler entry and rejects a
+bytecode-only successor. `AllowFallback` can admit a library without `main`
+and a compatible bytecode successor. Preserve these rules. A Static image
+must additionally reject every script update even under `AllowFallback`.
+A Reloadable image must still satisfy its host's entry requirement at each
+publication. A required entry does not guarantee native callees.
+
+## Build and deployment
+
+### Verified input
+
+```text
+.kgr -> checked compiler -> optimized typed MIR -> Compact artifact
+                                                        |
+.kbc ---------------------------------------------------+
+                                                        v
+                                           independent verification
+                                                        |
+                                      verified product + shared facts
+                                        /                         \
+                          interpreter linking             native projection
+                                                                  |
+                                                   LLVM IR -> object -> LLD
+                                                                  |
+                                       exact KBC + manifest + target image
+                                                                  |
+                                     trusted load -> link providers -> Runtime
+```
+
+Both source and source-free builds pass through the same verification
+boundary. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
+and its canonical call sites. Keep body slots, closure entry PCs, scalar
+widths, reference banks, call windows, exact fault origins and actual Return
+word PCs. A missing native body retains its bytecode implementation.
+LLVM consumes checked execution facts without consulting source analysis.
+
+The [earlier MIR proposal](compiler-mir-architecture-design.md#64-future-native-backends-cranelift-jit-and-llvm-aot-readiness)
+identifies a useful optimization experiment. Compare reconstructed SSA
+against a projection from optimized typed MIR on the same kernels. Measure
+compile time, duplicated work, lost loop or type information and final code.
+Only add the latter route if it recovers a material loss. The compiler
+would have to bind each projected body and operation to the exact verified
+artifact, including fused PCs, access, effects and reload dependencies.
+A matching name or source hash cannot establish that correspondence.
+Keep the verified route when the proof is incomplete. Avoid a second
+portable IR, a second verifier or a backend dependency on MIR.
+
+### Ownership
+
+| Owner | Responsibility |
+| --- | --- |
+| `kagari-compiler` | Source checking, specialization, typed MIR and Compact emission. Own correspondence for any future MIR-derived input. |
+| `kagari-bytecode` | Verify the entire artifact, derive product-local facts, project eligible bodies and independently verify manifest records. |
+| `kagari-exec` | Own shared executable facts, native entry and helper ABI, target layout contracts and address-free image metadata. |
+| `kagari-codegen` | Define the offline compiler handoff and errors when a second producer needs it. Return the object and per-body evidence. |
+| Proposed `kagari-codegen-llvm` | Generate and verify LLVM IR, optimize and emit object code, and establish machine-level requirements. No source, bytecode or Runtime dependency. |
+| `kagari` and `kg` | Choose producer and target, apply coverage policy, link, validate and publish. Keep file and process orchestration out of Runtime. |
+| `kagari-runtime` | Link providers, select implementations, admit frames, enforce limits, own roots, traps, leases and publication. |
+
+The current [builder](../crates/kagari/src/program/aot.rs) instantiates a
+specific producer and requires every projected body to have output.
+The [loader's eligibility check](../crates/kagari-bytecode/src/native/bundle.rs)
+already accepts sparse verified records. Compute an explicit emission set
+before invoking LLVM. Check the output against that set. An unsupported
+body may be omitted by policy. A failed compilation, missing selected body,
+invalid stack report or unexpected symbol fails the build. Never convert
+producer failures into silent interpretation.
+
+### Toolchain and target
+
+Start with a pinned external LLVM toolchain on the build host. Generate
+textual LLVM IR for inspection, use [`opt`](https://llvm.org/docs/CommandGuide/opt.html)
+for verification and optimization, [`llc`](https://llvm.org/docs/CommandGuide/llc.html)
+for native object emission and `lld-link` for Windows linking. Record exact
+tool versions, target triple, data layout, CPU baseline, features and flags
+in build evidence. Pin a tested distribution in LA00. Do not infer availability
+or compatibility from the LLVM version reported by `rustc`.
+
+Begin with one module per program, an unoptimized diagnostic build and
+an O2 release build. Use matching target settings throughout. Inspect IR
+before and after optimization and the linked code. If external tools cannot
+report reliable frame or symbol information, evaluate a build-only LLVM API
+integration before shipping. Keep LLVM libraries out of the serving host.
+
+Target `x86_64-pc-windows-msvc` with baseline SSE2 first. Reuse COFF, a
+definition file for exports and the current DLL contract with no entrypoint,
+default libraries or embedded Runtime. Audit generated dependencies including
+stack probes, memory intrinsics and math support. Reject unresolved helpers
+or a stronger CPU requirement. Never silently select the build CPU.
+
+### Published artifact
+
+```text
+game-logic/
+    program.kbc
+    program.dll
+    native.kgm
+```
+
+Keep the [manifest](../crates/kagari-exec/src/native_bundle.rs) bound to both
+exact digests, build and ABI contracts, target, effective cancellation policy
+and ordered sparse records. Each record identifies a function, owning module,
+entry PC, machine stack bound and text size. Export `kagari_compact_<function>`.
+Bind the proposed update mode to the image and enforce it at mount and
+successor preparation. Validate any new target or arithmetic requirements
+before loading. Keep existing version identifiers during unpublished work.
+Invalidate affected disposable products when contracts change.
+
+Publish only after link and validation succeed in a private staging directory.
+Cancellation or failure leaves the destination untouched. Install updates at
+distinct immutable paths. Verify metadata and eligibility before opening the
+library, resolve every admitted export and check providers for the complete
+artifact before execution. Reject incompatible inputs without changing the
+live installation. Retain the library with its exact code lease until the
+last owner releases it.
+
+Native images are trusted host code. Digests establish correspondence
+without authenticating the producer or proving machine-code safety. Preserve
+the [unsafe loading boundary](spec/aot.md#bundle-and-trust-contract).
+[Wasmtime 53.0.0-dev precompilation](https://docs.wasmtime.dev/api/wasmtime/struct.Engine.html#method.precompile_module)
+provides a build/serve separation precedent. Kagari also needs independently
+verified Compact fallback, installed Host contracts and retained generations.
+
+## Call selection and live updates
+
+| Operation | Static AOT | Reloadable AOT |
+| --- | --- | --- |
+| Ordinary script call | Direct call or inline when the target and type environment are proven fixed. | Select from the actor's adopted image. Use an embedded target only while its assumptions hold. |
+| Exact internal helper or literal | Use the executing image. | Use the executing body's exact lease even after adoption. |
+| Interface or closure call | Preserve real receiver, captures and provider checks. Specialize only proven targets. | Preserve the selected closure body and environment. Resolve ordinary inner calls against the adopted image. |
+| Update | Reject before changing state. Replacing a whole installation requires a new installation. | Stage a compatible successor and publish against its expected base. Actors adopt at their next outer entry. |
+
+For example, a v1 closure captures a multiplier of 2 and calls ordinary
+`damage(x)`. Let v1 return `x + 1` and v2 return `x + 3`. A closure
+computing `2 * damage(10)` returns 22 before adoption and 26 after adoption.
+Its captured multiplier stays 2. An actor still executing v1 sees 22.
+An unconditional inlined copy of v1 `damage` would break the later call.
+
+Use the [existing verified expressions](compiler-mir-modernization-plan.md#oc03oc04-current-image-substitution)
+to identify pure work. The active execution must independently establish
+target identity, stack capacity, observation, cancellation and exclusion
+eligibility. A synchronous activation has a stable adopted image. Test
+image assumptions at admission where sufficient. Test dynamic receivers
+at use. Private visibility alone never freezes an ordinary call.
+
+A retained caller can continue in native code and take the original call
+at its original PC with already evaluated arguments. Permit this on an
+uncommitted miss. After a write, callback or allocation, preserve the
+completed prefix and exact continuation or keep the original operation.
+No OSR, general deoptimization or restarting an entered body.
+
+### Deployment sequence
+
+1. Build and mount AOT v1. Retain a closure, a cold Future and an admitted
+   queued invocation. Confirm actual machine entry on eligible synchronous work.
+2. With fallback permitted, publish compatible bytecode v2. New ordinary
+   calls select v2. Previously selected bodies, providers and type environments
+   remain pinned. Their ordinary inner calls select v2 after adoption.
+   Current bytecode fallback offers no automatic reuse of unchanged v1 code.
+3. In LA06, stage a complete matching AOT successor offline and publish it
+   through the same [activation contract](spec/module-activation.md#publication-boundary).
+   Check the expected base, retained demands, lazy statics, required native
+   entries and provider compatibility before commit. Never compile on load.
+4. Reclaim obsolete images after all code owners release them. Test a lagging
+   actor, a stale sibling, cancellation, failed link and multiple generations.
+   Use [actual native retirement](performance-baseline.md#oc10-reload-and-retirement)
+   as the model for lifetime evidence.
+
+Defer reuse of individual functions across generations. Such reuse would
+need exact dependencies for inlined callees, layouts, provider and type
+environments, literals, relocations and execution policy. A slot or epoch
+alone is insufficient.
+
+## Integer overflow policy
+
+**Current behavior.** [Ordinary arithmetic](spec/value-semantics.md#explicit-integer-arithmetic)
+traps on overflow in every build. This remains true for LLVM prototypes
+until a separately authorized language migration changes the shared contract.
+No existing artifact may silently acquire different behavior.
+
+**Agreed direction.** Use Rust-style defaults for runtime integer addition,
+subtraction, multiplication, signed negation and the corresponding compound
+assignments. Permit an explicit project or build override. The following
+configuration is illustrative and is not available today.
+
+```toml
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+overflow-checks = false
+```
+
+| Operation | Checks enabled | Checks disabled |
+| --- | --- | --- |
+| Ordinary `+`, `-`, `*` and signed negation | Trap on overflow before committing the result | Wrap modulo 2^width and interpret with declared signedness |
+| Ordinary `/` or `%` by zero, signed `MIN / -1` or `MIN % -1` | Trap | Trap |
+| Existing `checked_*` methods | Return `Some` or `None` | Same |
+| Existing `wrapping_*`, `saturating_*` and `overflowing_*` methods | Use the method's explicit policy | Same |
+
+For an `i32` variable at its maximum, `balance += 1` leaves it unchanged
+on a checked trap. With checks disabled it commits `-2147483648`.
+`balance.checked_add(1)` on the original value returns `None` in either
+profile. Use explicit [numeric methods](spec/builtins.md#numeric-scalar-methods)
+where overflow is a business outcome.
+
+[Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html#overflow-checks)
+and [Rust operators](https://doc.rust-lang.org/reference/expressions/operator-expr.html#overflow)
+inform the defaults. Kagari retains script traps, its own fixed-width
+[shift rules](spec/value-semantics.md#fixed-width-bitwise-operations) and
+existing conversion rules. Keep literal and required constant diagnostics
+explicit. Decide any change to required constant evaluation separately.
+Optimization of a runtime expression must preserve its selected policy.
+
+Resolve the setting in the script build before optimization. Preserve
+the effective semantics through MIR, constant folding, fused steps,
+shared summaries, verified KBC, interpretation, JIT and AOT. An offline
+producer compiling KBC must honor that artifact. Changing LLVM optimization
+level or the Rust host profile cannot change a script result. Include the
+policy in cache keys and compatibility checks. Initially reject a live
+update that changes the installation's arithmetic policy. A future migration
+must specify encoding, update the semantic owners and all consumers together,
+invalidate affected products and test both policies through source-free
+execution and reload.
+
+Always check array bounds, allocation sizes, byte offsets, handle generations,
+Host conversions and Runtime resource arithmetic. Even a wrapping script index
+must pass the full-width bounds check before access.
+
+### LLVM lowering obligations
+
+Use the [LLVM language reference](https://llvm.org/docs/LangRef.html)
+and tool guides as rolling references reviewed on 2026-12-14. Recheck
+IR semantics against the distribution pinned in LA00.
+For checked arithmetic use the width- and signedness-correct
+`llvm.*.with.overflow` operation and a failure edge with its source origin.
+For wrapping operations use plain fixed-width `add`, `sub` and `mul`.
+Neither mode authorizes `nsw` or `nuw` without an independent proof.
+Guard invalid divisors and shift counts before issuing unsafe IR operations.
+Preserve floating-point, conversion and NaN behavior without fast-math
+assumptions.
+
+Keep observable order through inlining and [loop vectorization](https://llvm.org/docs/Vectorizers.html).
+If the third iteration overflows in a checked array update, preserve the
+first two stores and the original fault. Wrapping removes that arithmetic
+trap only. Aliases, bounds, calls and cancellation can still prevent
+reordering. Benchmark the policy change separately from backend gains.
+
+## Runtime and optimization boundaries
+
+### Entry, calls and faults
+
+Reuse the [native entry ABI](spec/jit.md#runtime-abi-and-safepoints).
+Every public entry accepts the scoped execution context and scalar arguments,
+and returns a status with a separate result channel. Publish the actual
+terminal Return word PC only on success. Runtime validates the instruction
+start, bank and result before use. Preserve the original failing word PC,
+sub-operation and logical caller chain. Do not publish a stale result after
+failure. Catch Rust panics on the Rust side of every potentially unwinding
+boundary. Sticky reentry failures survive a later successful callback.
+
+Within an image, use typed arguments and returns where proven safe. Preserve
+the external entry wrapper when taking an internal direct call. Inline only
+when logical admission and error propagation remain equivalent. Unknown
+calls remain conservative memory, allocation and reentry barriers. A readonly
+view does not prove absence of writes through another alias. Keep reflection,
+exported functions, callbacks, providers, statics and retained demands in
+the reachability analysis before dead-code elimination.
+
+Keep two independent limits.
+
+1. **Logical execution.** Admit frames and scratch bytes at the actual call
+   site, including inlined calls. A call on an untaken branch consumes no
+   depth. Preserve evaluation order, required polls, diagnostics, cleanup
+   and the existing certified self-tail rules.
+2. **Machine stack.** Derive a conservative bound from final machine code
+   after optimization, register allocation and linking. Include saved
+   registers, spills, alignment, outgoing arguments, adapters and native
+   callees before the next admission check. Check headroom before consuming
+   unsafe stack space. A check in the first IR block can run too late.
+   Keep recursive edges on Runtime admission until each cycle has a proven
+   pre-entry check. Reject unbounded dynamic frames or unknown stack use.
+
+LA00 must reconcile symbol extents and frame evidence with the actual
+[Windows x64 prolog and stack probes](https://learn.microsoft.com/en-us/cpp/build/prolog-and-epilog?view=msvc-170).
+Exercise optimized and unoptimized leaf, spill-heavy, large-frame and
+outgoing-call controls. Check [unwind metadata](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170)
+against disassembly. Account for helpers introduced by LLVM. Neither an
+IR stack-slot sum nor a single unwind record certifies the full call path.
+Do not publish an image without trustworthy bounds and a compatible probe
+implementation. Revalidate after changes to optimization or linking.
+
+### Roots and managed objects
+
+Start with the existing Runtime reference banks. Transfer references only
+through protected slots. Keep the caller's last-use argument live through
+fallible callee admission, and root a returned reference before releasing
+the callee. In `consume(make_object())` the first allocation inside
+`consume` can collect the temporary if the handoff is incomplete.
+
+Before any collecting operation or reentry, expose live references on all
+normal and exceptional paths, including suspended callers. Reacquire bank
+bases after growth. Release loans, roots, guards and leases exactly once
+on success, failure or cancellation. A nonmoving collector still requires
+liveness. Keep Rust Host state outside the script heap and preserve scoped
+loans, storage checks and external escape checks.
+
+When measured, extend to precise shadow slots in the actor's existing
+scanner. Recompute liveness on final control flow and make root publication
+visible to the optimizer. Evaluate [LLVM statepoints](https://llvm.org/docs/GarbageCollection.html)
+only if the simpler protocol leaves a measured cost. LLVM stack metadata
+alone cannot describe the actor's retained frames or Host scopes.
+
+Use verified layout and access facts for direct fields, arrays and enum
+payloads. Keep uncertain cases on checked helpers. A getter retains its
+declaring body's access rights. Prove aliasing, identity, escape and lifetime
+before replacing a temporary object by scalars. A local vector whose fields
+are read once may disappear. A captured mutable cell shared by closures
+must retain its observable identity. [Physical storage](spec/runtime.md#collection-pressure-and-failure)
+determines quota use. Admit all remaining allocations and backing growth.
+
+Preserve [execution cancellation](spec/execution.md#opt-in-execution-cancellation)
+at enabled calls and taken back edges, including transformed loops.
+Keep collection pressure separate. AOT scheduler work and async resumes
+stay interpreted initially. Native synchronous frames never suspend.
+
+## Implementation and evidence
+
+All phases are pending. LA00–LA02 establish a deployable scalar slice.
+They do not depend on completing the JIT redesign or changing overflow
+defaults. Keep source-free verification, the interpreter and existing
+deployment operational throughout.
+
+| Phase | Scope | Evidence before advancing |
+| --- | --- | --- |
+| LA00 | Pin external tools and target. Prototype the existing projection, IR verification and machine reports. | Inspect optimized IR, object and linked code. Establish stack bounds and valid dependencies. Measure compilation separately from execution. |
+| LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential results, exact intermediate failure PC, actual Return PC, cancellation and untaken branches. Exercise each arithmetic policy when it becomes available. |
+| LA02 | Ship a Static Windows bundle with explicit coverage and update rejection. | Load in an independent compiler-free Rust host. Prove real DLL entry and mixed fallback. Reject incorrect target, digest, slot, ownership, policy, missing symbol and failed publication. |
+| LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove actual cross-body native calls, logical depth, stack limits, retained diagnostics and recursion handling. |
+| LA04 | Add rooted managed operations, fields and arrays. | Force collection at argument and result handoff, bank growth and nested reentry. Check bounds, aliases, readonly access, completed writes and actor reuse. |
+| LA05 | Expand concrete generics, interface calls, closures, enums and installed adapters. | Exercise exact and polymorphic receivers, captures, Host rejection, provider panic, reflection and source-free fallback. |
+| LA06 | Implement Reloadable AOT and full-image successors. | Exercise the v1/v2 example, both entry policies, bytecode patches, retained computations, stale publication, cancellation and actual library release. |
+| LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Decide whether MIR-derived input is justified. |
+| LA08 | Extend deployment to Linux and assess additional targets and packaging. | Prove target-specific ABI, stack bounds, symbols, loader isolation, native execution and retirement on each supported platform. No implied cross-compilation support. |
+| LA09 | Evaluate profile-guided optimization and [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) for large programs. | Compare held-out workloads, build memory and time, text growth and update latency against one-module O2. Keep profiles tied to their exact inputs. |
+
+Build on the [deployment test](../scripts/check_aot.py), [standalone consumer](../crates/kagari/src/aot/compact/tests/consumer.rs)
+and [publication cases](../crates/kagari/src/program/aot/tests.rs). Preserve
+independent oracles and inspect actual native entry counts. A successful
+answer alone can hide fallback. Record observed coverage separately from
+unobserved timed runs. Run focused tests locally. CI owns exhaustive
+feature, backend and platform matrices.
+
+### Performance objectives
+
+These are proposed steady-state targets for comparable native work.
+No LLVM AOT speedup has been measured. Use optimized Rust with matched
+widths, overflow policy, inputs, results and comparable memory semantics.
+Explain any unmatched Runtime or GC cost. Report Static and Reloadable
+separately.
+
+| Workload | Target Kagari elapsed time / Rust elapsed time |
+| --- | ---: |
+| Numeric kernels | 1.0–1.2× |
+| Small calls and concrete generics | 1.0–1.3× |
+| Scalar arrays, field loops and removable temporaries | 1.0–1.5× |
+| Managed graphs and genuinely dynamic dispatch | 1.5–3.0× |
+
+Extend the [matched protocol](../benchmarks/README.md#beforeafter-workflow)
+and [official AWFY suite](../benchmarks/suites/awfy/README.md#official-size-comparison)
+with an explicitly identified LLVM producer before scoring it.
+Compare whole programs with warmed Java default, the interpreter and Lua.
+Report each case and coverage. Preserve official scoring rules and exclude
+mixed execution from pure native claims. Compare checked and wrapping
+runs independently. Record toolchain, machine, CPU features, build profile,
+parallelism, cache state, heap and cancellation settings. Separate source
+compilation, LLVM optimization, emission, link, load, first call, warm
+throughput, update cost, retained bytes and peak build memory. Investigate
+misses by mechanism before further tuning.

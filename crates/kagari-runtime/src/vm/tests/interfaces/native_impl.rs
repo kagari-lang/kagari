@@ -33,7 +33,7 @@ use crate::{
     native::binding::{
         Managed, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType, Script, typed,
     },
-    vm::{Argument, Limits, SharedProgram, Value, Vm, native::NativeCtx, tests::function},
+    vm::{Argument, RuntimeLimits, SharedProgram, Value, Vm, native::NativeCtx, tests::function},
 };
 
 use super::rooted;
@@ -186,7 +186,7 @@ fn concrete_native_impl_uses_the_same_binding_for_foreign_direct_and_vtable_call
     let [make, direct, bind, invoke] =
         [make, direct, bind, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let boxed = rooted(vm.run_named(&make, &[], &cancel).unwrap());
     let bound = rooted(
         vm.run_named(&bind, &[Argument::Ref(&boxed)], &cancel)

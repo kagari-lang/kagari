@@ -6,7 +6,7 @@ use crate::{
     api::{compact_fixture::compile_fixture, program::Program, tests::stripped, value::StringRoot},
     heap::GcError,
     native::bundled::CompactProviders,
-    vm::{ExecutionError, Fault, Limits, aggregate::ReflectionAccessError},
+    vm::{ExecutionError, Fault, RuntimeLimits, aggregate::ReflectionAccessError},
 };
 
 const URI: &str = "compact-kernel-index-reflection.kgr";
@@ -34,7 +34,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
         .unwrap();
     let number = program.bind::<(), i32>("number").unwrap();
     let label = program.bind::<(), StringRoot>("label").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let parent = actor.call_struct(&saved, (), &cancel).unwrap();
     let array = actor
         .reflect_indexed_field(&parent, "numbers", &cancel)
@@ -50,7 +50,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
     let updated = actor
         .reflect_set_index::<i32>(&array, 1, -41, &cancel)
         .unwrap();
-    assert_eq!(actor.call(number, (), &cancel).unwrap(), -41);
+    assert_eq!(actor.call_with_cancel(number, (), &cancel).unwrap(), -41);
     actor
         .reflect_set_index::<i32>(&updated, 1, 18, &cancel)
         .unwrap();
@@ -67,7 +67,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
     actor
         .reflect_set_index::<StringRoot>(&labels, 0, &source, &cancel)
         .unwrap();
-    let script_label = actor.call(label, (), &cancel).unwrap();
+    let script_label = actor.call_with_cancel(label, (), &cancel).unwrap();
     assert_eq!(actor.string(&script_label).unwrap(), text);
     assert_eq!(
         actor.reflect_type_of(&script_label).unwrap(),
@@ -104,7 +104,7 @@ fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
     let saved = program
         .bind_struct::<()>("saved", "Collections", &[])
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let parent = actor.call_struct(&saved, (), &cancel).unwrap();
     let array = actor
         .reflect_indexed_field(&parent, "numbers", &cancel)
@@ -184,7 +184,7 @@ fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
     assert_eq!(actor.string(&right).unwrap(), "right");
     assert!(actor.reflect_get_index::<bool>(&pair, 3, &cancel).unwrap());
 
-    let mut sibling = program.runtime(Limits::default());
+    let mut sibling = program.runtime(RuntimeLimits::default());
     let foreign = sibling.root_string("foreign", &cancel).unwrap();
     assert!(matches!(
         actor.reflect_type_of(&foreign),
@@ -249,9 +249,9 @@ fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
     let fresh = program
         .bind_struct::<(StringRoot,)>("fresh_with", "Collections", &[])
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 16 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let left = actor.root_string("managed left", &cancel).unwrap();
     let parent = actor.call_struct(&fresh, (&left,), &cancel).unwrap();

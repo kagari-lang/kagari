@@ -59,14 +59,16 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
 
     let (future_input, future_reply) = actor.pending_scalar::<i32>().unwrap();
     let (task_input, task_reply) = actor.pending_scalar::<i32>().unwrap();
-    actor.call(save_future, (&future_input,), &cancel).unwrap();
+    actor
+        .call_with_cancel(save_future, (&future_input,), &cancel)
+        .unwrap();
     assert!(
         actor
-            .call(save_task, (&scope_handle, &task_input), &cancel)
+            .call_with_cancel(save_task, (&scope_handle, &task_input), &cancel)
             .unwrap()
     );
     drop((future_input, task_input));
-    assert_eq!(actor.call(requests, (), &cancel).unwrap(), 0);
+    assert_eq!(actor.call_with_cancel(requests, (), &cancel).unwrap(), 0);
 
     let replacement = SOURCE
         .replace("    10\n", "    20\n")
@@ -88,28 +90,28 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
             .unwrap()
     };
     program.publish(update).unwrap();
-    actor.call(set_state, (5,), &cancel).unwrap();
+    actor.call_with_cancel(set_state, (5,), &cancel).unwrap();
 
-    let future = actor.submit(await_future, (), &cancel).unwrap();
-    let task = actor.submit(await_task, (), &cancel).unwrap();
+    let future = actor.submit_with_cancel(await_future, (), &cancel).unwrap();
+    let task = actor.submit_with_cancel(await_task, (), &cancel).unwrap();
     assert!(future.outcome().is_none());
     assert!(task.outcome().is_none());
-    assert_eq!(actor.call(requests, (), &cancel).unwrap(), 0);
+    assert_eq!(actor.call_with_cancel(requests, (), &cancel).unwrap(), 0);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
-    assert_eq!(actor.call(requests, (), &cancel).unwrap(), 2020);
+    assert_eq!(actor.call_with_cancel(requests, (), &cancel).unwrap(), 2020);
     assert!(future_reply.complete(20).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     // The retained block calls the current work body, then returns through its old body.
     assert_eq!(future.outcome().unwrap().result().unwrap(), 166);
-    assert_eq!(actor.call(state, (), &cancel).unwrap(), 6);
+    assert_eq!(actor.call_with_cancel(state, (), &cancel).unwrap(), 6);
     assert!(task.outcome().is_none());
 
-    actor.call(set_state, (50,), &cancel).unwrap();
+    actor.call_with_cancel(set_state, (50,), &cancel).unwrap();
     assert!(task_reply.complete(30).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     // The Task selected work before publication. Its inner calls use the current version.
     assert_eq!(task.outcome().unwrap().result().unwrap(), 121);
-    assert_eq!(actor.call(state, (), &cancel).unwrap(), 51);
-    assert_eq!(actor.call(requests, (), &cancel).unwrap(), 2020);
+    assert_eq!(actor.call_with_cancel(state, (), &cancel).unwrap(), 51);
+    assert_eq!(actor.call_with_cancel(requests, (), &cancel).unwrap(), 2020);
     scope.close(&mut actor).unwrap();
 }

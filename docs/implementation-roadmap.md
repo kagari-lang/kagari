@@ -358,7 +358,8 @@ bytecode/DLL/manifest bundle. A separate compiler-free host proved both caller
 and callee execute from the DLL. The Windows deployment job and JIT platform
 matrix still require remote CI execution.
 
-Linux AOT, cross-compilation, LLVM and wider native language coverage remain queued.
+Linux AOT, cross-compilation, [LLVM AOT](llvm-aot-design.md) and wider
+native language coverage remain queued.
 Before registry publication of an AOT-enabled Rust SDK, replace its conservative
 workspace-source build fingerprint inputs with an explicit packaged build contract;
 deployed host binaries already need no source checkout. Publication and that
@@ -2212,6 +2213,28 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
   [native expansion](review.md#native-expansion-gates) keep their existing owners;
   live lookup/current calls do not complete them or establish a speedup.
 
+## Rust embedding SDK
+
+The [embedding guide](spec/embedding-api.md) owns the SDK surface and
+the [architecture](architecture.md) defines publication ownership. The
+[SDK measurements](performance-baseline.md#rust-sdk-call-and-installation-costs)
+separate call overhead from startup and artifact sizes.
+
+## Modular bytecode and applications
+
+The [artifact specification](spec/artifacts.md) defines linkable `.kbc` packages,
+runnable `.kapp` applications and platform requirements. [Architecture](architecture.md#modular-delivery)
+owns record reuse and installation. See [CLI usage](spec/toolchain-tools.md#kbc-disassembly),
+[SDK usage](spec/embedding-api.md) and the
+[measurements](performance-baseline.md#modular-bytecode-measurements).
+
+The active [bytecode size and loading plan](bytecode-size-and-loading-plan.md)
+owns BL00–BL06. Separate platform declarations from consumer specializations
+and eliminate redundant evidence and encoding. The
+[loading measurements](bytecode-size-and-loading-plan.md#where-warm-loading-spends-time)
+prioritize module contracts over per-function caching. Track installation,
+load and update time alongside package, host, WASM and heap sizes.
+
 ## Other queued designs
 
 These are proposals, not active execution plans. Activation and exact sequencing
@@ -2219,7 +2242,7 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
-| [Rust embedding SDK](sdk-api-redesign.md) | UX01–UX07 cover the single-crate facade, typed and dynamic script calls, independent Std selection, provider registration, DTOs and coordinated reload. The current embedding spec remains authoritative. |
+| [LLVM AOT](llvm-aot-design.md) | LA00–LA09 start with a verified scalar Windows bundle and extend to managed calls, Reloadable deployment and optimization. Static and Reloadable builds retain Runtime and GC. The [integer overflow proposal](llvm-aot-design.md#integer-overflow-policy) requires a separate language change across all engines. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work

@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["source"]
-source = ["dep:kagari", "kagari/stdlib", "dep:kagari-source"]
+source = ["dep:kagari", "kagari/source", "kagari/stdlib", "dep:kagari-source"]
 
 [dependencies]
 kagari-base.workspace = true
@@ -24,7 +24,7 @@ serde_json = "1"
 
 [dev-dependencies]
 # Generate trusted Compact fixtures offline, including for artifact-only tests.
-kagari = { workspace = true, default-features = false, features = ["stdlib"] }
+kagari = { workspace = true, default-features = false, features = ["source", "stdlib"] }
 kagari-source.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

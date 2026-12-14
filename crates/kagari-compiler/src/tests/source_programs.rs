@@ -218,8 +218,8 @@ fn public_generic_dependency_functions_specialize_through_source_aliases() {
     let integer = program.bind::<(), i32>("integer").unwrap();
     let boolean = program.bind::<(), bool>("boolean").unwrap();
     let mut actor = program.runtime(Default::default());
-    assert_eq!(actor.call(integer, (), &cancel).unwrap(), 7);
-    assert!(actor.call(boolean, (), &cancel).unwrap());
+    assert_eq!(actor.call_with_cancel(integer, (), &cancel).unwrap(), 7);
+    assert!(actor.call_with_cancel(boolean, (), &cancel).unwrap());
 }
 
 #[test]

@@ -297,19 +297,24 @@ fn main() {
     let mut actor = program.runtime(Default::default());
     let registration = actor.register_host::<Counter, _>(&schema, 0_i32).unwrap();
     let durable = actor.root_host(&registration).unwrap();
-    let value = actor.call(run, (&durable,), &cancel).unwrap();
+    let value = actor.call_with_cancel(run, (&durable,), &cancel).unwrap();
     assert_eq!(value, 42);
-    assert_eq!(actor.call(durable_read, (&durable,), &cancel).unwrap(), 0);
+    assert_eq!(
+        actor
+            .call_with_cancel(durable_read, (&durable,), &cancel)
+            .unwrap(),
+        0
+    );
 
     let mut temporary = 17_i32;
     assert_eq!(
         actor
-            .scope_host(&projected, &mut temporary, (), &cancel)
+            .scope_host_with_cancel(&projected, &mut temporary, (), &cancel)
             .unwrap(),
         17
     );
     let error = actor
-        .scope_host(&boxed, &mut temporary, (), &cancel)
+        .scope_host_with_cancel(&boxed, &mut temporary, (), &cancel)
         .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure, "{error}");
     assert!(
@@ -323,7 +328,7 @@ fn main() {
     assert_eq!(temporary, 17);
     assert_eq!(
         actor
-            .scope_host(&projected, &mut temporary, (), &cancel)
+            .scope_host_with_cancel(&projected, &mut temporary, (), &cancel)
             .unwrap(),
         17
     );

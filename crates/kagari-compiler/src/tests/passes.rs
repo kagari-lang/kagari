@@ -152,7 +152,7 @@ fn statement_stops_follow_build_policy_without_changing_values_or_trap_effects()
         assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(4));
         let divide = program.bind::<(i32,), ()>("divide").unwrap();
         let effects = program.bind::<(), i32>("effects").unwrap();
-        let trap = actor.call(divide, (0,), &cancel).unwrap_err();
+        let trap = actor.call_with_cancel(divide, (0,), &cancel).unwrap_err();
         assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
         let location = trap.location().unwrap();
         assert_eq!(location.function().declaration.name(), Some("divide"));
@@ -161,9 +161,9 @@ fn statement_stops_follow_build_policy_without_changing_values_or_trap_effects()
             &source[span.start as usize..span.end as usize],
             "10 / divisor"
         );
-        assert_eq!(actor.call(effects, (), &cancel).unwrap(), 1);
-        actor.call(divide, (2,), &cancel).unwrap();
-        assert_eq!(actor.call(effects, (), &cancel).unwrap(), 3);
+        assert_eq!(actor.call_with_cancel(effects, (), &cancel).unwrap(), 1);
+        actor.call_with_cancel(divide, (2,), &cancel).unwrap();
+        assert_eq!(actor.call_with_cancel(effects, (), &cancel).unwrap(), 3);
     }
 }
 
@@ -617,17 +617,28 @@ fn local_snapshots_preserve_debug_homes_and_merge_only_agreeing_values() {
         let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
         let mut actor = linked.runtime(Default::default());
         let accumulate = linked.bind::<(i32,), i32>("accumulate").unwrap();
-        assert_eq!(actor.call(accumulate, (0,), &cancel).unwrap(), 0);
-        assert_eq!(actor.call(accumulate, (10,), &cancel).unwrap(), 24);
+        assert_eq!(
+            actor.call_with_cancel(accumulate, (0,), &cancel).unwrap(),
+            0
+        );
+        assert_eq!(
+            actor.call_with_cancel(accumulate, (10,), &cancel).unwrap(),
+            24
+        );
         for (name, then_value, else_value) in [
             ("agreed", 13, 13),
             ("divergent", 14, 15),
             ("across_call", 13, 13),
         ] {
             let choose = linked.bind::<(bool, i32), i32>(name).unwrap();
-            assert_eq!(actor.call(choose, (true, 10), &cancel).unwrap(), then_value);
             assert_eq!(
-                actor.call(choose, (false, 10), &cancel).unwrap(),
+                actor.call_with_cancel(choose, (true, 10), &cancel).unwrap(),
+                then_value
+            );
+            assert_eq!(
+                actor
+                    .call_with_cancel(choose, (false, 10), &cancel)
+                    .unwrap(),
                 else_value
             );
         }

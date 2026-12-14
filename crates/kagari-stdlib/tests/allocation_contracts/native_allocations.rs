@@ -221,7 +221,7 @@ where
     let mut actor = program.runtime(Default::default());
     let mut run = || {
         assert_eq!(
-            black_box(actor.call(function, args, cancel).unwrap()),
+            black_box(actor.call_with_cancel(function, args, cancel).unwrap()),
             expected
         );
     };

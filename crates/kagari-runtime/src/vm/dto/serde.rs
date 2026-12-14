@@ -5,6 +5,7 @@ mod writer;
 
 use std::{error::Error as StdError, fmt, marker::PhantomData};
 
+use kagari_exec::declarations::TypeDef;
 use kagari_types::{
     language::binding,
     ty::{Ty, TyKind},
@@ -19,7 +20,7 @@ use crate::{code::aggregate::FieldTag, vm::Fault};
 
 use super::{
     DtoLayout, DtoMember, DtoValue, at_member,
-    named::{DtoSchema, nominal},
+    named::{DtoSchema, RegisteredCodec, nominal},
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
 
@@ -69,6 +70,40 @@ impl<S: DtoSchema, T: DeserializeOwned + 'static> Decode for SerdeDto<S, T> {
             depth,
         })
         .map(Self::new)
+        .map_err(|error| error.0)
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeDto<(), T> {
+    fn encode(
+        value: T,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+        ty: Ty,
+        _: &TypeDef,
+    ) -> Result<DtoValue, Fault> {
+        value
+            .serialize(writer::Writer {
+                scope,
+                expected: &ty,
+                depth,
+            })
+            .map_err(|error| error.0)
+    }
+
+    fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+        ty: Ty,
+        _: &TypeDef,
+    ) -> Result<T, Fault> {
+        T::deserialize(reader::Reader {
+            scope,
+            expected: &ty,
+            value,
+            depth,
+        })
         .map_err(|error| error.0)
     }
 }

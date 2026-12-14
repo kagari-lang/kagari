@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use crate::vm::{Argument, Fault, Limits, Value, Vm, driver::DriveStatus};
+use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus};
 
 use super::{assert_scalar_outcome, compile, link, read_first, run_root};
 
@@ -20,7 +20,7 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
         ["input", "read_first", "produce", "observe"],
         &cancel,
     );
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     vm.heap.set_min_gc_threshold(usize::MAX);
     let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let value = run_root(&mut vm, &input, &[Argument::Scalar(3)], &cancel);
@@ -32,7 +32,7 @@ fn script_task_shares_one_traced_result_and_cancelled_waiter_detaches() {
         &cancel,
     );
     let scope = vm.open_task_scope();
-    let mut other = Vm::dedicated(image.image, Limits::default());
+    let mut other = Vm::dedicated(image.image, RuntimeLimits::default());
     let foreign = other.open_task_scope();
     assert!(matches!(
         vm.start_script_task(&foreign, &cold),
@@ -113,7 +113,7 @@ fn script_task_waiters_observe_cached_failure_from_the_producer() {
     let cancel = CancellationToken::default();
     let product = compile(URI, SOURCE, OptLevel::None, &cancel);
     let (image, [producer, observe]) = link(product, ["trap_after", "observe_scalar"], &cancel);
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     for cancelled in [false, true] {
         let scope = vm.open_task_scope();
         let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
@@ -174,7 +174,7 @@ fn script_task_wait_rejects_dependency_cycles_and_transfers_unit_and_scalars() {
         ],
         &cancel,
     );
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let scope = vm.open_task_scope();
     let links = [(); 3].map(|()| run_root(&mut vm, &new_link, &[], &cancel));
     let tasks = links.each_ref().map(|link| {

@@ -14,8 +14,8 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, DriveStatus, HostPackage, Limits, ManagedType, NativeCtx, NativeFault,
-        NativeFn, NativeRef, NativeTarget, Program, StringRoot, typed,
+        CompactProviders, DriveStatus, HostPackage, ManagedType, NativeCtx, NativeFault, NativeFn,
+        NativeRef, NativeTarget, Program, RuntimeLimits, StringRoot, typed,
     },
     error::RuntimeErrorKind,
     native_data,
@@ -123,13 +123,13 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     let queued = program
         .bind_async::<(StringRoot, u64), StringRoot>("run_queued")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let mut foreign = program.runtime(Limits::default());
+    let mut foreign = program.runtime(RuntimeLimits::default());
     let foreign_input = foreign.root_string("a", &cancel).unwrap();
-    let Err(error) = actor.call(run, (&foreign_input, 1), &cancel) else {
+    let Err(error) = actor.call_with_cancel(run, (&foreign_input, 1), &cancel) else {
         panic!("foreign input entered the Native callback");
     };
     assert!(
@@ -138,8 +138,12 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     );
 
     let input = actor.root_string("a", &cancel).unwrap();
-    let cancelled = actor.submit(queued, (&input, 64), &cancel).unwrap();
-    let surviving = actor.submit(queued, (&input, 1), &cancel).unwrap();
+    let cancelled = actor
+        .submit_with_cancel(queued, (&input, 64), &cancel)
+        .unwrap();
+    let surviving = actor
+        .submit_with_cancel(queued, (&input, 1), &cancel)
+        .unwrap();
     drop(input);
     cancelled.cancel();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -153,13 +157,13 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     drop(surviving);
 
     let input = actor.root_string("a", &cancel).unwrap();
-    let Err(trapped) = actor.call(run, (&input, 0), &cancel) else {
+    let Err(trapped) = actor.call_with_cancel(run, (&input, 0), &cancel) else {
         panic!("Native trap produced a String");
     };
     assert_eq!(trapped.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(trapped.to_string().contains("deliberate scratch trap"));
     let in_native = CancellationToken::default();
-    let result = actor.call(run, (&input, 64), &in_native);
+    let result = actor.call_with_cancel(run, (&input, 64), &in_native);
     if EXECUTION_CANCELLATION {
         let Err(error) = result else {
             panic!("enabled execution checks must cancel the Native return");
@@ -171,7 +175,9 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     assert!(in_native.check().is_err());
     assert_eq!(actor.string(&input).unwrap(), "a");
     for count in [1, 32, 1] {
-        let result = actor.call(run, (&input, count), &cancel).unwrap();
+        let result = actor
+            .call_with_cancel(run, (&input, count), &cancel)
+            .unwrap();
         assert_eq!(
             actor.string(&result).unwrap(),
             format!("a{}", "x".repeat(count as usize))

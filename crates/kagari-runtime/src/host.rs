@@ -43,7 +43,8 @@ use thiserror::Error;
 
 use self::store::{ScopedPayload, Slot};
 
-type DerivedFieldBinder = dyn FnOnce(&mut HostBindings, &HostFieldRef) -> Result<(), HostFault>;
+type DerivedFieldBinder =
+    dyn FnOnce(&mut HostBindings, &HostFieldRef) -> Result<(), HostFault> + Send + Sync;
 
 /// Rust field adapters for a Host payload. The installer supplies the exact
 /// script declaration and checks the adapters against its authorized fields.
@@ -79,6 +80,7 @@ pub trait HostType: Sized + Send + 'static {
 #[doc(hidden)]
 pub struct HostField<T> {
     pub(crate) name: &'static str,
+    pub(crate) definition: Option<FieldDef>,
     pub(crate) bind: Box<DerivedFieldBinder>,
     pub(crate) payload: PhantomData<fn(T)>,
 }

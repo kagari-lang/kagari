@@ -6,7 +6,7 @@ use kagari_bytecode::{
     artifact::CompactArtifact,
     verify::{VerifiedCompactProgram, VerifyError},
 };
-use kagari_runtime::compact::{Limits, LinkError, NativeLinkFault};
+use kagari_runtime::compact::{LinkError, NativeLinkFault, RuntimeLimits};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::{fs, path::Path, sync::OnceLock};
 
@@ -70,13 +70,13 @@ fn source_free_try_carriers_execute_with_selected_residual_calls() {
     let entry = program
         .bind::<(), i32>("native_propagation_values")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 64,
         max_heap_bytes: 8 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     for _ in 0..if cfg!(miri) { 1 } else { 16 } {
-        assert_eq!(actor.call(entry, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(entry, (), &cancel).unwrap(), 42);
     }
 }
 

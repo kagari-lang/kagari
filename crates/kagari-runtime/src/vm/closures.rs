@@ -328,7 +328,7 @@ mod tests {
             StagedProgram,
             tests::{add_body, emit, empty_product, verify},
         },
-        vm::{Limits, Vm},
+        vm::{RuntimeLimits, Vm},
     };
 
     use super::*;
@@ -369,9 +369,9 @@ mod tests {
         };
         let mut vm = Vm::dedicated(
             staged.image,
-            Limits {
+            RuntimeLimits {
                 max_heap_bytes,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             },
         );
         let ballast = vm.heap.alloc_leaf(0, &[17]).unwrap();

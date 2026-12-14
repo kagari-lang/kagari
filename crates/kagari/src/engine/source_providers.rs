@@ -32,7 +32,7 @@ use std::{
 };
 
 mod compact;
-#[cfg(feature = "stdlib")]
+#[cfg(feature = "std-modules")]
 mod standard;
 
 #[derive(Debug, Clone)]
@@ -92,7 +92,52 @@ impl SourceProviders {
     pub(super) fn extend(
         &self,
         source: SourceSnapshot,
+        evidence: Vec<ExecutableModule>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
+        self.merge(source, evidence, self.bundled.clone(), cancel)
+    }
+
+    pub(super) fn install(
+        &self,
+        source: SourceSnapshot,
+        evidence: Vec<ExecutableModule>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
+        let mut bundle = self.bundled.clone();
+        for package in source.package_ids() {
+            if !bundle.owners.insert(package.clone())
+                || bundle
+                    .aliases
+                    .insert(package.as_str().to_owned(), package.clone())
+                    .is_some()
+            {
+                return Err(EmbeddingError::Source {
+                    message: format!("duplicate provider package {package}"),
+                });
+            }
+        }
+        self.merge(source, evidence, bundle, cancel)
+    }
+
+    /// Export the frozen documents reached through host-facing aliases.
+    /// Foundation definitions are supplied by the tooling itself.
+    pub(super) fn declarations(&self) -> impl Iterator<Item = &Arc<SourceFile>> {
+        let packages = self.bundled.aliases.values().collect::<BTreeSet<_>>();
+        self.files
+            .values()
+            .filter(move |file| packages.contains(file.module_identity().package()))
+    }
+
+    pub(super) fn package_environment(&self) -> &PackageEnvironment {
+        &self.packages
+    }
+
+    fn merge(
+        &self,
+        source: SourceSnapshot,
         mut evidence: Vec<ExecutableModule>,
+        bundled: InstalledBundle,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut scopes = self.packages.scopes().clone();
@@ -158,7 +203,7 @@ impl SourceProviders {
             source,
             roots,
             standalone: true,
-            bundled: self.bundled.clone(),
+            bundled,
         };
         Self::new(capture, evidence.into(), cancel).map(Arc::new)
     }

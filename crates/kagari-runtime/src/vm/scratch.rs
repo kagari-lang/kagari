@@ -1,7 +1,7 @@
 use core::cell::Cell;
 use std::{mem, sync::Arc};
 
-use super::{CallFrame, ExecutionError, Fault, Limits, native::guard::GuardScope};
+use super::{CallFrame, ExecutionError, Fault, RuntimeLimits, native::guard::GuardScope};
 use crate::{code::CodeLease, heap::GcSlot};
 
 #[derive(Default)]
@@ -99,7 +99,7 @@ impl Scratch {
         refs: usize,
         scalars: usize,
         retain_image: bool,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Result<(), Fault> {
         // Plain options: a `Result` temporary carries drop glue into the path.
         let (Some(frames), Some(images)) = (
@@ -114,12 +114,17 @@ impl Scratch {
     /// Whether a call in the active image fits the current storage.
     /// The caller can commit lengths without growing or adding an image.
     #[inline]
-    pub(super) fn admits(&self, ends: [usize; 2], limits: Limits) -> bool {
+    pub(super) fn admits(&self, ends: [usize; 2], limits: RuntimeLimits) -> bool {
         self.admits_depth(ends, limits, 1)
     }
 
     #[inline]
-    pub(super) fn admits_depth(&self, ends: [usize; 2], limits: Limits, depth: usize) -> bool {
+    pub(super) fn admits_depth(
+        &self,
+        ends: [usize; 2],
+        limits: RuntimeLimits,
+        depth: usize,
+    ) -> bool {
         self.frames.len().checked_add(depth).is_some_and(|frames| {
             self.has_capacity(ends, frames, self.images.len())
                 && self.fits_limits(ends, frames, self.images.len(), limits)
@@ -132,7 +137,7 @@ impl Scratch {
         [refs, scalars]: [usize; 2],
         frames: usize,
         images: usize,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> bool {
         frames <= limits.frames
             && refs <= u32::MAX as usize
@@ -197,7 +202,7 @@ impl Scratch {
         [refs, scalars]: [usize; 2],
         frames: usize,
         images: usize,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Result<(), Fault> {
         if !self.fits_limits([refs, scalars], frames, images, limits) {
             return Err(Fault::StackOverflow);
@@ -385,7 +390,7 @@ mod tests {
             StagedProgram,
             tests::{calling_product, i32_constant, verify},
         },
-        vm::{Fault, Limits, Value, Vm},
+        vm::{Fault, RuntimeLimits, Value, Vm},
     };
 
     use super::{Loan, MAX_POOL_ENTRIES, POOL, REUSE_BYTES, Scratch, stack_bytes};
@@ -407,7 +412,7 @@ mod tests {
                 0,
                 REUSE_BYTES / size_of::<u64>() + 1,
                 false,
-                Limits::default(),
+                RuntimeLimits::default(),
             )
             .unwrap();
         assert!(!large.scratch().reusable());
@@ -422,7 +427,7 @@ mod tests {
             .unwrap()
             .image;
         let entry = image.entry().unwrap();
-        let mut vm = Vm::dedicated(image, Limits::default());
+        let mut vm = Vm::dedicated(image, RuntimeLimits::default());
         let scratch = vm.dedicated.as_mut().unwrap();
         scratch
             .scalars
@@ -437,7 +442,7 @@ mod tests {
     fn spare_capacity_still_counts_against_the_current_limits() {
         let mut scratch = Scratch::default();
         scratch
-            .reserve_chain([4, 8], 3, 2, Limits::default())
+            .reserve_chain([4, 8], 3, 2, RuntimeLimits::default())
             .unwrap();
         let committed = stack_bytes(
             scratch.refs.capacity(),
@@ -447,10 +452,10 @@ mod tests {
             scratch.guards.capacity(),
         )
         .unwrap();
-        let limits = Limits {
+        let limits = RuntimeLimits {
             bytes: committed,
             frames: 3,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         };
         scratch.reserve_chain([1, 1], 3, 2, limits).unwrap();
         assert!(matches!(
@@ -458,7 +463,7 @@ mod tests {
                 [1, 1],
                 3,
                 2,
-                Limits {
+                RuntimeLimits {
                     bytes: committed - 1,
                     ..limits
                 }
@@ -470,7 +475,7 @@ mod tests {
                 [1, 1],
                 3,
                 2,
-                Limits {
+                RuntimeLimits {
                     frames: 2,
                     ..limits
                 }
@@ -494,10 +499,12 @@ mod tests {
             .unwrap()
         }
         let mut scratch = Scratch::default();
-        scratch.reserve(4, 8, false, Limits::default()).unwrap();
-        let tight = Limits {
+        scratch
+            .reserve(4, 8, false, RuntimeLimits::default())
+            .unwrap();
+        let tight = RuntimeLimits {
             bytes: committed(&scratch),
-            ..Limits::default()
+            ..RuntimeLimits::default()
         };
         // The reserved capacity fits the new limit exactly.
         assert!(scratch.admits([1, 1], tight));
@@ -510,7 +517,7 @@ mod tests {
                 1,
                 1,
                 false,
-                Limits {
+                RuntimeLimits {
                     bytes: tight.bytes - 1,
                     ..tight
                 }
@@ -518,7 +525,7 @@ mod tests {
             Err(Fault::StackOverflow)
         ));
         assert!(matches!(
-            scratch.reserve(1, 1, false, Limits { frames: 0, ..tight }),
+            scratch.reserve(1, 1, false, RuntimeLimits { frames: 0, ..tight }),
             Err(Fault::StackOverflow)
         ));
         assert!(matches!(
@@ -526,9 +533,11 @@ mod tests {
             Err(Fault::StackOverflow)
         ));
         // A cleanup reservation consumes space before the first guard is pushed.
-        scratch.reserve_guard(Limits::default().bytes).unwrap();
+        scratch
+            .reserve_guard(RuntimeLimits::default().bytes)
+            .unwrap();
         assert!(!scratch.admits([1, 1], tight));
-        let tight = Limits {
+        let tight = RuntimeLimits {
             bytes: committed(&scratch),
             ..tight
         };
@@ -546,9 +555,9 @@ mod tests {
     fn committed_headroom_is_checked_before_fallible_growth() {
         let mut scratch = Scratch::default();
         scratch.scalars.try_reserve_exact(16).unwrap();
-        let limits = Limits {
+        let limits = RuntimeLimits {
             bytes: 16 * size_of::<u64>(),
-            ..Limits::default()
+            ..RuntimeLimits::default()
         };
         scratch.fail_frame_growth = true;
         assert!(matches!(
@@ -557,7 +566,7 @@ mod tests {
         ));
         assert!(scratch.fail_frame_growth);
         assert!(matches!(
-            scratch.reserve(0, 0, false, Limits::default()),
+            scratch.reserve(0, 0, false, RuntimeLimits::default()),
             Err(Fault::AllocationFailure)
         ));
         assert!(scratch.frames.is_empty());
@@ -570,17 +579,17 @@ mod tests {
         let mut cached = Loan::take(usize::MAX, [0, 0]);
         cached
             .scratch()
-            .reserve(8, 1, false, Limits::default())
+            .reserve(8, 1, false, RuntimeLimits::default())
             .unwrap();
         drop(cached);
 
         // The pooled entry still fits a single admission at this limit, but
         // keeping its spare ref capacity leaves no headroom for the chain.
         let banks = [3, 7];
-        let limits = Limits {
+        let limits = RuntimeLimits {
             frames: 3,
             bytes: stack_bytes(3, 7, 3, 2, 0).unwrap(),
-            ..Limits::default()
+            ..RuntimeLimits::default()
         };
         let mut loan = Loan::take_chain(limits.bytes, banks, 3, 2);
         let scratch = loan.scratch();

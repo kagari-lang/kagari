@@ -186,7 +186,10 @@ fn source_free_entries_call_inferred_scalars_and_a_shared_native_payload_loan() 
     for (name, expected) in [("raw_empty", 0), ("raw_scalar", 14), ("borrowed", 14)] {
         let entry = program.bind::<(i32,), i32>(name).unwrap();
         let previous = CALLBACKS.get();
-        assert_eq!(actor.call(entry, (2,), &cancel).unwrap(), expected);
+        assert_eq!(
+            actor.call_with_cancel(entry, (2,), &cancel).unwrap(),
+            expected
+        );
         assert_eq!(CALLBACKS.get() - previous, 2);
     }
 
@@ -196,7 +199,10 @@ fn source_free_entries_call_inferred_scalars_and_a_shared_native_payload_loan() 
     let mut cost = |count| {
         let before = CALLBACKS.get();
         let (counts, _) = measured(|| {
-            assert_eq!(actor.call(borrowed, (count,), &cancel).unwrap(), 7 * count);
+            assert_eq!(
+                actor.call_with_cancel(borrowed, (count,), &cancel).unwrap(),
+                7 * count
+            );
         });
         assert_eq!(CALLBACKS.get() - before, count as usize);
         counts
@@ -234,7 +240,7 @@ fn internal_script_and_native_calls() {
         let mut call = |calls| {
             let before = CALLBACKS.get();
             assert_eq!(
-                black_box(actor.call(function, (calls,), &cancel).unwrap()),
+                black_box(actor.call_with_cancel(function, (calls,), &cancel).unwrap()),
                 value * calls
             );
             assert_eq!(CALLBACKS.get() - before, (callbacks * calls) as usize);

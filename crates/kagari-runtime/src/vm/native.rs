@@ -55,7 +55,7 @@ use super::{
     backtrace::ErrorTrace,
     call::CallHandoff,
     driver::TaskOrigin,
-    dto::types::{Dto, DtoDecode, DtoEncode, DtoReference},
+    dto::types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
     poll_heap,
 };
 
@@ -246,10 +246,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// The decoder branded this reference with its original parameter ordinal.
-    fn argument_type<T: ReferenceType>(
-        &self,
-        value: &NativeRef<'call, Managed<T>>,
-    ) -> Result<&Ty, NativeFault> {
+    fn argument_type<T>(&self, value: &NativeRef<'call, Managed<T>>) -> Result<&Ty, NativeFault> {
         self.linked
             .signature
             .params
@@ -257,7 +254,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             .ok_or_else(|| Fault::InvalidEntry.into())
     }
 
-    pub(crate) fn root_argument<T: ReferenceType>(
+    pub(crate) fn root_argument<T>(
         &mut self,
         value: &NativeRef<'call, Managed<T>>,
     ) -> Result<TypedRoot, NativeFault> {
@@ -271,12 +268,18 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(TypedRoot { ty, root })
     }
 
+    pub(crate) fn conversion(&mut self) -> Conversion<'_, 'vm> {
+        Conversion::new(self.execution, self.execution.conversion_limits)
+    }
+
     /// Convert an owned Rust structural value to this call's exact rooted result.
     pub fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,
     ) -> Result<ManagedOutput<Dto<T>>, NativeFault> {
-        let root = self.execution.encode_dto(value, Default::default())?;
+        let root = self
+            .execution
+            .encode_dto(value, self.execution.conversion_limits)?;
         Ok(ManagedOutput::new(root).expect("the exact encoded DTO type"))
     }
 
@@ -286,7 +289,9 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         value: &NativeRef<'call, Managed<Dto<T>>>,
     ) -> Result<T, NativeFault> {
         let root = self.root_argument(value)?;
-        Ok(self.execution.decode_dto(root, Default::default())?)
+        Ok(self
+            .execution
+            .decode_dto(root, self.execution.conversion_limits)?)
     }
 
     /// Inspect an owned DTO's retained Native identity during this call.

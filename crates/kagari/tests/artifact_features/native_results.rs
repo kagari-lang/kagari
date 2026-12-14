@@ -21,9 +21,10 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, HostPackage, InstallError, Limits, LinkError, Managed,
-        ManagedOutput, ManagedType, NativeArray, NativeCtx, NativeFault, NativeFn, NativeLinkFault,
-        NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, TracedNative, typed,
+        CompactProviders, Engine, HostPackage, InstallError, LinkError, Managed, ManagedOutput,
+        ManagedType, NativeArray, NativeCtx, NativeFault, NativeFn, NativeLinkFault,
+        NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, RuntimeLimits, TracedNative,
+        typed,
     },
     native_data,
 };
@@ -531,19 +532,19 @@ fn concrete_native_results_construct_declared_interfaces(
     let engine = engine(&provider, &cancel);
     let program = engine.link(product, &cancel).unwrap().into_shared();
     let run = program.bind::<(), i32>("run").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 1024,
         ..Default::default()
     });
     for _ in 0..32 {
-        assert_eq!(actor.call(run, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(run, (), &cancel).unwrap(), 42);
     }
     let mut other = program.runtime(Default::default());
-    assert_eq!(other.call(run, (), &cancel).unwrap(), 42);
+    assert_eq!(other.call_with_cancel(run, (), &cancel).unwrap(), 42);
     let update = program.prepare_update(successor, &cancel).unwrap();
     program.publish(update).unwrap();
-    assert_eq!(actor.call(run, (), &cancel).unwrap(), 42);
-    assert_eq!(other.call(run, (), &cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(run, (), &cancel).unwrap(), 42);
+    assert_eq!(other.call_with_cancel(run, (), &cancel).unwrap(), 42);
 }
 
 #[test]
@@ -603,7 +604,7 @@ fn installation_and_link_reject_incompatible_native_results() {
     assert_eq!(
         valid
             .runtime(Default::default())
-            .call(run, (), &cancel)
+            .call_with_cancel(run, (), &cancel)
             .unwrap(),
         42
     );

@@ -30,7 +30,10 @@ impl Execution<'_> {
         arguments: &[Argument<'_>],
     ) -> Result<Value, NativeFault> {
         self.check_reentry_failure()?;
-        let slot = self.image.resolve_named(entry).ok_or(Fault::InvalidEntry)?;
+        let slot = self
+            .image
+            .resolve_named(entry)
+            .ok_or(Fault::InvalidHandle)?;
         let result = self.reenter_named(slot, arguments);
         self.check_reentry_failure()?;
         result.map_err(|error| {

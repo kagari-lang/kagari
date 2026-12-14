@@ -1,5 +1,6 @@
 //! Typed Native adapters and link-time matching against checked imports.
 
+mod callback;
 pub(crate) mod host;
 mod scalar;
 pub(crate) mod storage;
@@ -648,6 +649,13 @@ impl NativeBindings {
         self.providers.contains_key(id)
     }
 
+    /// SDK provider assembly installs all opaque owners before callbacks.
+    /// The linker checks the same payloads against each requested application.
+    pub(crate) fn admits_payloads(&self, operation: &Operation) -> bool {
+        matches!(&operation.0, Adapter::Exact { storage, .. }
+            if storage.iter().all(|usage| self.storage.admits(usage)))
+    }
+
     pub(crate) fn bind_operation<A>(
         &mut self,
         authorized: NativeDeclaration,
@@ -903,7 +911,7 @@ impl<'view, 'call, 'vm> Arguments<'view, 'call, 'vm> {
     }
 }
 
-mod carrier {
+pub(super) mod carrier {
     use std::convert::Infallible;
 
     use kagari_types::language::binding;

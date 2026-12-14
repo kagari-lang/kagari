@@ -1,8 +1,8 @@
 use super::{
-    Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, GcHeap, Limits,
-    MirLoweringOptions, Opcode, Origin, Scratch, SemanticDb, SourceFile, SourceSnapshot,
-    StagedProgram, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle, compact_emit,
-    function, lower_program_with_demands, wire,
+    Argument, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault, GcHeap,
+    MirLoweringOptions, Opcode, Origin, RuntimeLimits, Scratch, SemanticDb, SourceFile,
+    SourceSnapshot, StagedProgram, StaticCells, Value, VerifiedCompactProgram, Vm, assert_idle,
+    compact_emit, function, lower_program_with_demands, wire,
 };
 use kagari_core_source::include_foundation;
 use kagari_mir::passes::OptLevel;
@@ -71,7 +71,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             .collect();
         let image = StagedProgram::link(product, &cancel).unwrap();
         let entry = |name| image.function_ref(&identities[name]).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         let mask = image.image.function(entry("mask")).unwrap();
         assert_eq!(
             mask.packed_instructions()
@@ -89,11 +89,12 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         };
         let mut scratch = Scratch::default();
         let nan = Execution {
+            conversion_limits: Default::default(),
             image: &image.image,
             heap: &mut GcHeap::new(),
             statics: &mut StaticCells::default(),
             scratch: &mut scratch,
-            limits: Limits::default(),
+            limits: RuntimeLimits::default(),
             cancel: &cancel,
             host: None,
             tasks: None,

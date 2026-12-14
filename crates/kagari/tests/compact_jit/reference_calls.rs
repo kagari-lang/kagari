@@ -22,7 +22,7 @@ use kagari_exec::{
 use kagari_runtime::{
     compact::{
         ArrayRoot, CompactProviders, ErrorSource, HostDeclaration, HostFieldBinding, HostPackage,
-        HostRoot, IndexedRoot, Limits,
+        HostRoot, IndexedRoot, RuntimeLimits,
     },
     error::RuntimeErrorKind,
 };
@@ -71,16 +71,17 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let caller = program
         .bind::<(ArrayRoot<i32>, ArrayRoot<i32>, i32, bool), ArrayRoot<i32>>("caller")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
 
     for (mixed, bump, expected, spare_after) in [(false, 7, 52, 45), (true, 3, 51, 48)] {
-        let values = actor.call(make, (10,), &cancel).unwrap();
-        let spare = actor.call(make, (20,), &cancel).unwrap();
+        let values = actor.call_with_cancel(make, (10,), &cancel).unwrap();
+        let spare = actor.call_with_cancel(make, (20,), &cancel).unwrap();
         let before = actor.jit_entries();
-        let Err(error) = actor.call(caller, (&values, &spare, 0, mixed), &cancel) else {
+        let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, mixed), &cancel)
+        else {
             panic!("expected a leaf division trap (mixed={mixed})");
         };
         assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
@@ -93,36 +94,55 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
             source_expression(location.source().unwrap(), "reference-mixed.kgr", MIXED),
             "100 / divisor"
         );
-        assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), bump);
-        assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 20);
+        assert_eq!(
+            actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
+            bump
+        );
+        assert_eq!(
+            actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+            20
+        );
 
         if !mixed {
             // Retry with both windows already warm. A direct leaf must
             // materialize its failing frame after the first store.
-            let Err(error) = actor.call(caller, (&values, &spare, 0, false), &cancel) else {
+            let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, false), &cancel)
+            else {
                 panic!("warm leaf should trap");
             };
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
             let at = error.location().unwrap();
             assert_eq!(at.function(), &leaf);
             assert_eq!(at.word_pc(), divide_pc);
-            assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 20);
+            assert_eq!(
+                actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+                20
+            );
         }
 
         // The same actor must fit the retry into three frames. The returned
         // root must alias the original input, not just contain the same value.
         let before = actor.jit_entries();
         let returned = actor
-            .call(caller, (&values, &spare, 4, mixed), &cancel)
+            .call_with_cancel(caller, (&values, &spare, 4, mixed), &cancel)
             .unwrap();
         assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
-        assert_eq!(actor.call(read, (&returned,), &cancel).unwrap(), expected);
-        assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), spare_after);
+        assert_eq!(
+            actor.call_with_cancel(read, (&returned,), &cancel).unwrap(),
+            expected
+        );
+        assert_eq!(
+            actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+            spare_after
+        );
         let returned = IndexedRoot::from(returned);
         actor
             .reflect_set_index::<i32>(&returned, 0, 91, &cancel)
             .unwrap();
-        assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), 91);
+        assert_eq!(
+            actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
+            91
+        );
     }
 }
 
@@ -241,22 +261,27 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let escape = program
         .bind_scoped::<i32, (), HostRoot<Player>>("escape", &schema)
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
 
     // Both calls to interpreted middle return into native code; only escape
     // actually returns the scoped capability to the host boundary.
     let mut hp = 17;
-    assert_eq!(actor.scope_host(&scoped, &mut hp, (), &cancel).unwrap(), 17);
+    assert_eq!(
+        actor
+            .scope_host_with_cancel(&scoped, &mut hp, (), &cancel)
+            .unwrap(),
+        17
+    );
     assert_eq!(
         actor.jit_entries(),
         3,
         "scoped, leaf, and observe enter JIT"
     );
     let before = actor.jit_entries();
-    let Err(error) = actor.scope_host(&escape, &mut hp, (), &cancel) else {
+    let Err(error) = actor.scope_host_with_cancel(&escape, &mut hp, (), &cancel) else {
         panic!("a scoped Host loan escaped through a native result");
     };
     assert_eq!(
@@ -273,7 +298,9 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let mut next = 53;
     let before = actor.jit_entries();
     assert_eq!(
-        actor.scope_host(&scoped, &mut next, (), &cancel).unwrap(),
+        actor
+            .scope_host_with_cancel(&scoped, &mut next, (), &cancel)
+            .unwrap(),
         53
     );
     assert_eq!(actor.jit_entries() - before, 3);
@@ -283,7 +310,9 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     for (name, pc, expression) in stores {
         let store = program.bind_scoped::<i32, (), i32>(name, &schema).unwrap();
         let before = actor.jit_entries();
-        let error = actor.scope_host(&store, &mut hp, (), &cancel).unwrap_err();
+        let error = actor
+            .scope_host_with_cancel(&store, &mut hp, (), &cancel)
+            .unwrap_err();
         assert_eq!(actor.jit_entries() - before, 1, "{name}");
         assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
         assert_eq!(
@@ -315,7 +344,10 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.register_host::<Player, _>(&schema, 0_i32).unwrap();
-    assert_eq!(actor.call(array_ref_rw, (), &cancel).unwrap(), 8);
+    assert_eq!(
+        actor.call_with_cancel(array_ref_rw, (), &cancel).unwrap(),
+        8
+    );
     assert_eq!(actor.jit_entries(), 1, "array_ref_rw_host");
 }
 
@@ -384,9 +416,9 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
     for (uri, source, cases) in suites {
         let product = compile(uri, &source.replace("__N__", &MICRO_N.to_string()), &cancel);
         let program = engine.link(product, &cancel).unwrap();
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 32 * 1024,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         });
         for &(name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
@@ -400,7 +432,7 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
             };
             let before = actor.jit_entries();
             let result = actor
-                .call(function, (), &cancel)
+                .call_with_cancel(function, (), &cancel)
                 .unwrap_or_else(|error| panic!("run {name}: {error}"));
             assert_eq!(result, expected, "{name}");
             assert_eq!(actor.jit_entries() - before, entries, "{name}");
@@ -423,29 +455,37 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
     let put = program.bind::<(ArrayRoot<i32>, i64), ()>("put").unwrap();
     let unit = program.bind::<(u64, ()), ()>("unit_at").unwrap();
     let packed = program.bind::<(i8, u16, u64), i64>("packed").unwrap();
-    let mut actor = program.runtime(Limits::default());
-    let array = actor.call(make, (7,), &cancel).unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let array = actor.call_with_cancel(make, (7,), &cancel).unwrap();
     for (error, pc) in [
         (
-            actor.call(put, (&array, 1_i64 << 32), &cancel).unwrap_err(),
+            actor
+                .call_with_cancel(put, (&array, 1_i64 << 32), &cancel)
+                .unwrap_err(),
             write_pc,
         ),
         (
-            actor.call(put, (&array, -1), &cancel).unwrap_err(),
+            actor
+                .call_with_cancel(put, (&array, -1), &cancel)
+                .unwrap_err(),
             write_pc,
         ),
         (
-            actor.call(unit, (u64::MAX, ()), &cancel).unwrap_err(),
+            actor
+                .call_with_cancel(unit, (u64::MAX, ()), &cancel)
+                .unwrap_err(),
             unit_pc,
         ),
     ] {
         assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
         assert_eq!(error.location().unwrap().word_pc(), pc);
     }
-    assert_eq!(actor.call(read, (&array,), &cancel).unwrap(), 7);
-    actor.call(unit, (0, ()), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(read, (&array,), &cancel).unwrap(), 7);
+    actor.call_with_cancel(unit, (0, ()), &cancel).unwrap();
     assert_eq!(
-        actor.call(packed, (i8::MIN, u16::MAX, 0), &cancel).unwrap(),
+        actor
+            .call_with_cancel(packed, (i8::MIN, u16::MAX, 0), &cancel)
+            .unwrap(),
         65409
     );
     assert_eq!(actor.jit_entries(), 7);
@@ -466,16 +506,19 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
     let carry = program
         .bind::<(ArrayRoot<i32>, i32, u32), i64>("carry")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
-    let array = actor.call(make, (7,), &cancel).unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let array = actor.call_with_cancel(make, (7,), &cancel).unwrap();
     actor.start_backend_observation();
     let total = actor
-        .call(carry, (&array, i32::MIN, u32::MAX), &cancel)
+        .call_with_cancel(carry, (&array, i32::MIN, u32::MAX), &cancel)
         .unwrap();
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!(counts.jit, 6);
     assert_eq!(total, i64::from(i32::MIN) + i64::from(u32::MAX) + 132);
-    assert_eq!(actor.call(read, (&array,), &cancel).unwrap(), i32::MIN);
+    assert_eq!(
+        actor.call_with_cancel(read, (&array,), &cancel).unwrap(),
+        i32::MIN
+    );
 }
 
 #[test]
@@ -492,36 +535,43 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let write_read = program.bind::<(i32, i32), i32>("write_read").unwrap();
     let nested = program.bind::<(i32,), i32>("nested").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 2,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), 17);
-    let denied = actor.call(nested, (66,), &cancel).unwrap_err();
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
+    let denied = actor.call_with_cancel(nested, (66,), &cancel).unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("write_read"));
     assert_eq!(at.word_pc(), write_pc);
-    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), 17);
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
     actor.start_backend_observation();
-    assert_eq!(actor.call(write_read, (42, 2), &cancel).unwrap(), 21);
+    assert_eq!(
+        actor
+            .call_with_cancel(write_read, (42, 2), &cancel)
+            .unwrap(),
+        21
+    );
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
-    let trap = actor.call(write_read, (-21, 0), &cancel).unwrap_err();
+    let trap = actor
+        .call_with_cancel(write_read, (-21, 0), &cancel)
+        .unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(trap.location().unwrap().word_pc(), divide_pc);
     assert_eq!(
         actor.jit_entries() - before,
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
-    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), -21);
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), -21);
 
     let apply = program.bind::<(i32, i32), i32>("apply").unwrap();
     actor.start_backend_observation();
-    assert_eq!(actor.call(apply, (10, 4), &cancel).unwrap(), 25);
+    assert_eq!(actor.call_with_cancel(apply, (10, 4), &cancel).unwrap(), 25);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
-    assert_eq!(actor.call(apply, (-11, 5), &cancel).unwrap(), 3);
+    assert_eq!(actor.call_with_cancel(apply, (-11, 5), &cancel).unwrap(), 3);
     // The inherited method has the same ordinal in a different view.
     assert_eq!(
         actor.jit_entries() - before,
@@ -543,18 +593,18 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let fresh = program.bind::<(i32,), i32>("fresh").unwrap();
     let twice = program.bind::<(i32,), i32>("twice").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 16,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     // Warm the call windows and keep the only physical slot live.
-    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), 17);
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
     actor.start_backend_observation();
-    let error = actor.call(fresh, (71,), &cancel).unwrap_err();
+    let error = actor.call_with_cancel(fresh, (71,), &cancel).unwrap_err();
     assert_eq!(actor.take_backend_observation().unwrap().jit, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), pc);
-    let result = actor.call(fresh, (-82,), &cancel);
+    let result = actor.call_with_cancel(fresh, (-82,), &cancel);
     if EXECUTION_CANCELLATION {
         assert_eq!(
             result.unwrap_err().kind(),
@@ -564,19 +614,22 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
         assert_eq!(result.unwrap(), -82);
     }
     assert_eq!(
-        actor.call(twice, (42,), &cancel).unwrap_err().kind(),
+        actor
+            .call_with_cancel(twice, (42,), &cancel)
+            .unwrap_err()
+            .kind(),
         RuntimeErrorKind::ResourceLimitExceeded
     );
-    let mut roomy = program.runtime(Limits::default());
-    assert_eq!(roomy.call(fresh, (71,), &cancel).unwrap(), 71);
-    assert_eq!(roomy.call(twice, (-12,), &cancel).unwrap(), -24);
+    let mut roomy = program.runtime(RuntimeLimits::default());
+    assert_eq!(roomy.call_with_cancel(fresh, (71,), &cancel).unwrap(), 71);
+    assert_eq!(roomy.call_with_cancel(twice, (-12,), &cancel).unwrap(), -24);
     let earlier = program.bind::<(i32,), i32>("earlier").unwrap();
-    assert_eq!(roomy.call(earlier, (91,), &cancel).unwrap(), 13);
-    let mut shallow = program.runtime(Limits {
+    assert_eq!(roomy.call_with_cancel(earlier, (91,), &cancel).unwrap(), 13);
+    let mut shallow = program.runtime(RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let failure = shallow.call(fresh, (37,), &cancel).unwrap_err();
+    let failure = shallow.call_with_cancel(fresh, (37,), &cancel).unwrap_err();
     assert_eq!(failure.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(failure.location().unwrap().word_pc(), call);
 }
@@ -594,11 +647,17 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
     let routed = program.bind::<(bool,), i32>("routed").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.start_backend_observation();
-    assert_eq!(actor.call(routed, (false,), &cancel).unwrap(), 72);
+    assert_eq!(
+        actor.call_with_cancel(routed, (false,), &cancel).unwrap(),
+        72
+    );
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 7, 0));
     let before = actor.jit_entries();
-    assert_eq!(actor.call(routed, (true,), &cancel).unwrap(), 77);
+    assert_eq!(
+        actor.call_with_cancel(routed, (true,), &cancel).unwrap(),
+        77
+    );
     assert_eq!(
         actor.jit_entries() - before,
         if EXECUTION_CANCELLATION { 7 } else { 5 }
@@ -620,20 +679,28 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
     let handoff = program
         .bind::<(ArrayRoot<i32>, i32), ArrayRoot<i32>>("handoff")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
         max_heap_bytes: 32 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let spare = actor.call(make, (10,), &cancel).unwrap();
+    let spare = actor.call_with_cancel(make, (10,), &cancel).unwrap();
     actor.start_backend_observation();
-    let first = actor.call(handoff, (&spare, 5), &cancel).unwrap();
+    let first = actor
+        .call_with_cancel(handoff, (&spare, 5), &cancel)
+        .unwrap();
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 5, 0));
-    assert_eq!(actor.call(read, (&first,), &cancel).unwrap(), 20);
-    assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 19);
+    assert_eq!(
+        actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
+        20
+    );
+    assert_eq!(
+        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+        19
+    );
     let before = actor.jit_entries();
-    let Err(error) = actor.call(handoff, (&spare, 0), &cancel) else {
+    let Err(error) = actor.call_with_cancel(handoff, (&spare, 0), &cancel) else {
         panic!("expected checked division failure")
     };
     assert_eq!(actor.jit_entries() - before, 5);
@@ -641,26 +708,37 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
     let site = error.location().unwrap();
     assert_eq!(site.function().declaration.name(), Some("consume"));
     assert_eq!(site.word_pc(), pc);
-    assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 22);
-    let next = actor.call(handoff, (&spare, 3), &cancel).unwrap();
-    assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 35);
-    assert_eq!(actor.call(read, (&next,), &cancel).unwrap(), 20);
-    assert_eq!(actor.call(read, (&first,), &cancel).unwrap(), 20);
+    assert_eq!(
+        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+        22
+    );
+    let next = actor
+        .call_with_cancel(handoff, (&spare, 3), &cancel)
+        .unwrap();
+    assert_eq!(
+        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+        35
+    );
+    assert_eq!(actor.call_with_cancel(read, (&next,), &cancel).unwrap(), 20);
+    assert_eq!(
+        actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
+        20
+    );
 
     // Three packed arrays and the mixed Saved tail fit exactly.
     // Its reference array must fail before any change to spare.
-    let mut tight = program.runtime(Limits {
+    let mut tight = program.runtime(RuntimeLimits {
         max_heap_bytes: 80,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let held = tight.call(make, (9,), &cancel).unwrap();
+    let held = tight.call_with_cancel(make, (9,), &cancel).unwrap();
     for _ in 0..2 {
-        let Err(error) = tight.call(handoff, (&held, 1), &cancel) else {
+        let Err(error) = tight.call_with_cancel(handoff, (&held, 1), &cancel) else {
             panic!("expected quota failure at the reference array")
         };
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(error.location().unwrap().word_pc(), array_pc);
-        assert_eq!(tight.call(read, (&held,), &cancel).unwrap(), 9);
+        assert_eq!(tight.call_with_cancel(read, (&held,), &cancel).unwrap(), 9);
     }
 }
 
@@ -681,40 +759,47 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
         .bind::<(ArrayRoot<i32>, u64, i32, bool), i32>("attempt")
         .unwrap();
     for (frames, caller, call_pc) in [(1, "attempt", pc), (2, "select_wrapper", nested)] {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             frames,
             ..Default::default()
         });
-        let items = actor.call(make, (9,), &cancel).unwrap();
+        let items = actor.call_with_cancel(make, (9,), &cancel).unwrap();
         assert_eq!(
-            actor.call(attempt, (&items, 1, 1, false), &cancel).unwrap(),
+            actor
+                .call_with_cancel(attempt, (&items, 1, 1, false), &cancel)
+                .unwrap(),
             10
         );
         let denied = actor
-            .call(attempt, (&items, 1, 1, true), &cancel)
+            .call_with_cancel(attempt, (&items, 1, 1, true), &cancel)
             .unwrap_err();
         assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
         let at = denied.location().unwrap();
         assert_eq!(at.function().declaration.name(), Some(caller));
         assert_eq!(at.word_pc(), call_pc);
-        assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 11);
+        assert_eq!(
+            actor.call_with_cancel(read, (&items,), &cancel).unwrap(),
+            11
+        );
     }
 
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
         ..Default::default()
     });
-    let items = actor.call(make, (1,), &cancel).unwrap();
+    let items = actor.call_with_cancel(make, (1,), &cancel).unwrap();
     actor.start_backend_observation();
     assert_eq!(
-        actor.call(attempt, (&items, 0, 1, true), &cancel).unwrap(),
+        actor
+            .call_with_cancel(attempt, (&items, 0, 1, true), &cancel)
+            .unwrap(),
         3
     );
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     assert_eq!(
         actor
-            .call(attempt, (&items, u64::MAX, 0, true), &cancel)
+            .call_with_cancel(attempt, (&items, u64::MAX, 0, true), &cancel)
             .unwrap(),
         3
     );
@@ -723,7 +808,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
     let bounds = actor
-        .call(attempt, (&items, 1 << 32, 1, true), &cancel)
+        .call_with_cancel(attempt, (&items, 1 << 32, 1, true), &cancel)
         .unwrap_err();
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     let at = bounds.location().unwrap();
@@ -733,13 +818,13 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
         "items[index]"
     );
     let overflow = actor
-        .call(attempt, (&items, 0, i32::MAX, true), &cancel)
+        .call_with_cancel(attempt, (&items, 0, i32::MAX, true), &cancel)
         .unwrap_err();
     assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
     let at = overflow.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("select_value"));
     assert_eq!(at.word_pc(), add);
-    assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 5);
+    assert_eq!(actor.call_with_cancel(read, (&items,), &cancel).unwrap(), 5);
 }
 
 #[test]
@@ -757,14 +842,19 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
         .unwrap();
     let mut actor = program.runtime(Default::default());
     for observed in [true, false] {
-        let items = actor.call(make, (2,), &cancel).unwrap();
+        let items = actor.call_with_cancel(make, (2,), &cancel).unwrap();
         if observed {
             actor.start_backend_observation();
         }
         let before = actor.jit_entries();
         // First store publishes 16. The second call reads 21 from the
         // captured cell and 16 through the captured array alias.
-        assert_eq!(actor.call(accumulate, (&items, 7, 9), &cancel).unwrap(), 53);
+        assert_eq!(
+            actor
+                .call_with_cancel(accumulate, (&items, 7, 9), &cancel)
+                .unwrap(),
+            53
+        );
         assert_eq!(
             actor.jit_entries() - before,
             if observed || EXECUTION_CANCELLATION {
@@ -777,11 +867,14 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
             let counts = actor.take_backend_observation().unwrap();
             assert_eq!((counts.jit, counts.interpreted), (3, 0));
         }
-        assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 16);
+        assert_eq!(
+            actor.call_with_cancel(read, (&items,), &cancel).unwrap(),
+            16
+        );
     }
-    let items = actor.call(make, (2,), &cancel).unwrap();
+    let items = actor.call_with_cancel(make, (2,), &cancel).unwrap();
     let error = actor
-        .call(accumulate, (&items, 7, i32::MAX), &cancel)
+        .call_with_cancel(accumulate, (&items, 7, i32::MAX), &cancel)
         .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(
@@ -792,7 +885,10 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
         ),
         "total + items[0] + bias + input"
     );
-    assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 16);
+    assert_eq!(
+        actor.call_with_cancel(read, (&items,), &cancel).unwrap(),
+        16
+    );
 }
 
 #[test]
@@ -809,15 +905,18 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
         .link(product, &cancel)
         .unwrap();
     let from_buffer = program.bind::<(u64,), i32>("from_buffer").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 1,
         ..Default::default()
     });
     // The installed scalar Buffer adapter needs no child frame.
     // A failed fast bounds check must use the original Native call PC.
-    assert_eq!(actor.call(from_buffer, (1,), &cancel).unwrap(), -128);
+    assert_eq!(
+        actor.call_with_cancel(from_buffer, (1,), &cancel).unwrap(),
+        -128
+    );
     let bounds = actor
-        .call(from_buffer, ((1u64 << 32) + 1,), &cancel)
+        .call_with_cancel(from_buffer, ((1u64 << 32) + 1,), &cancel)
         .unwrap_err();
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     assert_eq!(bounds.location().unwrap().word_pc(), read_pc);
@@ -829,7 +928,10 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
         ),
         "buffer.read(index)"
     );
-    assert_eq!(actor.call(from_buffer, (1,), &cancel).unwrap(), -128);
+    assert_eq!(
+        actor.call_with_cancel(from_buffer, (1,), &cancel).unwrap(),
+        -128
+    );
 }
 
 #[test]
@@ -853,12 +955,12 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
     let exchange = program
         .bind::<(ArrayRoot<i32>, u64, u64), ArrayRoot<i32>>("retained_element")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 2,
         max_heap_bytes: 8192,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let item = actor.call(make, (0,), &cancel).unwrap();
+    let item = actor.call_with_cancel(make, (0,), &cancel).unwrap();
     for (write, pick, kind, pc, committed) in [
         (
             1u64 << 32,
@@ -869,17 +971,25 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
         ),
         (1, 0, RuntimeErrorKind::ScriptTrap, read_pc, 2),
     ] {
-        let Err(error) = actor.call(exchange, (&item, write, pick), &cancel) else {
+        let Err(error) = actor.call_with_cancel(exchange, (&item, write, pick), &cancel) else {
             panic!("expected buffer error")
         };
         assert_eq!(error.kind(), kind);
         assert_eq!(error.location().unwrap().word_pc(), pc);
-        assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), committed);
+        assert_eq!(
+            actor.call_with_cancel(read, (&item,), &cancel).unwrap(),
+            committed
+        );
     }
     // After detach returns, only the caller result keeps the stored array live.
-    let result = actor.call(exchange, (&item, 1, 1), &cancel).unwrap();
-    assert_eq!(actor.call(read, (&result,), &cancel).unwrap(), 13);
-    assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), 3);
+    let result = actor
+        .call_with_cancel(exchange, (&item, 1, 1), &cancel)
+        .unwrap();
+    assert_eq!(
+        actor.call_with_cancel(read, (&result,), &cancel).unwrap(),
+        13
+    );
+    assert_eq!(actor.call_with_cancel(read, (&item,), &cancel).unwrap(), 3);
 }
 
 #[test]
@@ -898,30 +1008,44 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
     let wide = program
         .bind::<(ArrayRoot<i32>, f64), f64>("wide_root")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
-    let item = actor.call(make, (0,), &cancel).unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let item = actor.call_with_cancel(make, (0,), &cancel).unwrap();
     for observed in [true, false] {
         if observed {
             actor.start_backend_observation();
         }
         assert_eq!(
-            actor.call(small, (&item, -0.0), &cancel).unwrap().to_bits(),
+            actor
+                .call_with_cancel(small, (&item, -0.0), &cancel)
+                .unwrap()
+                .to_bits(),
             (-0.0f32).to_bits()
         );
         assert_eq!(
-            actor.call(small, (&item, 2.0), &cancel).unwrap().to_bits(),
+            actor
+                .call_with_cancel(small, (&item, 2.0), &cancel)
+                .unwrap()
+                .to_bits(),
             0x3fb504f3
         );
         assert_eq!(
-            actor.call(wide, (&item, 2.0), &cancel).unwrap().to_bits(),
+            actor
+                .call_with_cancel(wide, (&item, 2.0), &cancel)
+                .unwrap()
+                .to_bits(),
             0x3ff6a09e667f3bcd
         );
-        assert!(actor.call(wide, (&item, -1.0), &cancel).unwrap().is_nan());
+        assert!(
+            actor
+                .call_with_cancel(wide, (&item, -1.0), &cancel)
+                .unwrap()
+                .is_nan()
+        );
         if observed {
             assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
         }
     }
-    assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), 8);
+    assert_eq!(actor.call_with_cancel(read, (&item,), &cancel).unwrap(), 8);
 }
 
 #[test]
@@ -938,22 +1062,26 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     let choose = program
         .bind::<(ArrayRoot<i32>, i32, i32, bool), i32>("choose")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
         max_heap_bytes: 8192,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let items = actor.call(make, (5,), &cancel).unwrap();
+    let items = actor.call_with_cancel(make, (5,), &cancel).unwrap();
     actor.start_backend_observation();
     assert_eq!(
-        actor.call(choose, (&items, 7, 2, true), &cancel).unwrap(),
+        actor
+            .call_with_cancel(choose, (&items, 7, 2, true), &cancel)
+            .unwrap(),
         16
     );
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!((counts.jit, counts.interpreted), (3, 0));
     let before = actor.jit_entries();
     assert_eq!(
-        actor.call(choose, (&items, 17, 4, false), &cancel).unwrap(),
+        actor
+            .call_with_cancel(choose, (&items, 17, 4, false), &cancel)
+            .unwrap(),
         13
     );
     assert_eq!(
@@ -961,7 +1089,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
         if EXECUTION_CANCELLATION { 3 } else { 2 }
     );
     let error = actor
-        .call(choose, (&items, 11, 0, true), &cancel)
+        .call_with_cancel(choose, (&items, 11, 0, true), &cancel)
         .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(
@@ -972,9 +1100,14 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
         ),
         "held[0] / divisor"
     );
-    assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 23);
     assert_eq!(
-        actor.call(choose, (&items, 9, 2, true), &cancel).unwrap(),
+        actor.call_with_cancel(read, (&items,), &cancel).unwrap(),
+        23
+    );
+    assert_eq!(
+        actor
+            .call_with_cancel(choose, (&items, 9, 2, true), &cancel)
+            .unwrap(),
         37
     );
 }

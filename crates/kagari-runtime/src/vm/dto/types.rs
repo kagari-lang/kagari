@@ -15,7 +15,7 @@ use crate::{
     vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag},
 };
 
-use super::{DtoAncestor, DtoLayout, DtoValue, enum_storage};
+use super::{DtoAncestor, DtoLayout, DtoValue, enum_storage, schema::DtoSchemas};
 
 /// An exact script-side type carried by an owned Rust DTO conversion.
 #[allow(
@@ -49,13 +49,13 @@ pub struct Dto<T>(PhantomData<fn() -> T>);
 
 /// Resource bounds for one directional conversion.
 #[derive(Debug, Clone, Copy)]
-pub struct DtoLimits {
+pub struct ConversionLimits {
     pub max_depth: usize,
     pub max_nodes: usize,
     pub max_string_bytes: usize,
 }
 
-impl Default for DtoLimits {
+impl Default for ConversionLimits {
     fn default() -> Self {
         Self {
             max_depth: 64,
@@ -83,13 +83,16 @@ pub(crate) trait Decode: Codec {
 pub(crate) struct Conversion<'scope, 'vm> {
     pub(super) execution: &'scope mut Execution<'vm>,
     pub(super) lease: Arc<CodeLease>,
-    limits: DtoLimits,
+    limits: ConversionLimits,
     nodes: usize,
     string_bytes: usize,
 }
 
 impl<'scope, 'vm> Conversion<'scope, 'vm> {
-    pub(super) fn new(execution: &'scope mut Execution<'vm>, limits: DtoLimits) -> Self {
+    pub(in crate::vm) fn new(
+        execution: &'scope mut Execution<'vm>,
+        limits: ConversionLimits,
+    ) -> Self {
         let lease = Arc::clone(execution.native_lease());
         Self {
             execution,
@@ -219,7 +222,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     }
 }
 
-fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
+pub(crate) fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
     match value {
         DtoValue::Ref(root, _) => Ok(root),
         DtoValue::Scalar { .. } => Err(Fault::InvalidAggregateLayout),
@@ -230,7 +233,7 @@ impl Execution<'_> {
     pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,
-        limits: DtoLimits,
+        limits: ConversionLimits,
     ) -> Result<TypedRoot, Fault> {
         reference(T::encode(value, &mut Conversion::new(self, limits), 0)?)
     }
@@ -238,7 +241,7 @@ impl Execution<'_> {
     pub(crate) fn decode_dto<T: DtoReference + DtoDecode>(
         &mut self,
         root: TypedRoot,
-        limits: DtoLimits,
+        limits: ConversionLimits,
     ) -> Result<T, Fault> {
         T::decode(
             DtoValue::from_root(root),
@@ -249,10 +252,39 @@ impl Execution<'_> {
 }
 
 impl Vm {
+    pub(crate) fn dto_schemas(&self) -> &DtoSchemas {
+        &self.active.code.dto_schemas
+    }
+
+    pub(crate) fn convert<T>(
+        &mut self,
+        cancel: &CancellationToken,
+        f: impl FnOnce(&mut Conversion<'_, '_>) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let limits = self.conversion_limits;
+        self.with_execution([0, 0], cancel, |execution| {
+            f(&mut Conversion::new(execution, limits))
+        })
+    }
+
+    pub(crate) fn encode_string_argument(
+        &mut self,
+        value: &str,
+        limits: ConversionLimits,
+        cancel: &CancellationToken,
+    ) -> Result<TypedRoot, Fault> {
+        self.with_execution([0, 0], cancel, |execution| {
+            let mut scope = Conversion::new(execution, limits);
+            scope.node(0)?;
+            scope.string_bytes(value.len())?;
+            reference(scope.make_string(value)?)
+        })
+    }
+
     pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,
-        limits: DtoLimits,
+        limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<TypedRoot, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
@@ -263,7 +295,7 @@ impl Vm {
     pub(crate) fn decode_dto<T: DtoReference + DtoDecode>(
         &mut self,
         root: TypedRoot,
-        limits: DtoLimits,
+        limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<T, Fault> {
         self.with_execution([0, 0], cancel, |execution| {

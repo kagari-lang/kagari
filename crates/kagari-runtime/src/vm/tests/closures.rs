@@ -6,9 +6,9 @@ use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, exec_types::Concrete
 use crate::code::{LinkError, NamedEntry};
 
 use super::{
-    Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap, Limits, Opcode,
-    Operands, Scratch, SharedProgram, StagedProgram, TypedRoot, Value, VerifiedCompactProgram, Vm,
-    assert_idle, compile_as, compile_draft,
+    Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcHeap, Opcode,
+    Operands, RuntimeLimits, Scratch, SharedProgram, StagedProgram, TypedRoot, Value,
+    VerifiedCompactProgram, Vm, assert_idle, compile_as, compile_draft,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-closures.kgr");
@@ -68,7 +68,7 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     let helper = functions[3].declaration.clone();
     let [make, make_named, call, _] = functions.map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before.clone()));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let generated = rooted(
         vm.run_named(&make, &[Argument::Scalar(10), Argument::Scalar(3)], &cancel)
             .unwrap(),
@@ -140,7 +140,7 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     let run = identity(&product, "ref_run");
     let image = StagedProgram::link(product, &cancel).unwrap();
     let function = image.function_ref(&run).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     let mut count = 0;
     let mut collect = |heap: &mut GcHeap, scratch: &mut Scratch, _: CallFrame, op| {
         if op == Opcode::CallClosure {
@@ -152,6 +152,7 @@ fn mutable_reference_capture_and_reference_user_argument_survive_pre_call_collec
     };
     let mut scratch = Scratch::default();
     let result = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -176,7 +177,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
     let product = compile_as(URI, SOURCE);
     let [make, call] = ["make", "invoke"].map(|name| identity(&product, name));
     let image = StagedProgram::link(product, &CancellationToken::default()).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     let make = image.bind_named(&make).unwrap();
     let call_slot = image.function_ref(&call).unwrap();
     let call = image.bind_named(&call).unwrap();
@@ -208,6 +209,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
         };
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,

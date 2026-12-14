@@ -12,11 +12,12 @@ use std::{
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{
     FieldDef, TypeDeclaration, TypeDefKind,
-    host::{HostFieldRef, HostTypeOwnership},
+    host::{HostFieldPolicy, HostFieldRef, HostTypeOwnership},
 };
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
+    visibility::Visibility,
 };
 
 use crate::{
@@ -87,12 +88,19 @@ impl HostBindings {
         self.fields.contains_key(id.field())
     }
 
+    /// Resolve an installed schema for a linked Host signature.
+    pub(crate) fn schema_for_declaration(
+        &self,
+        declaration: &DefinitionId,
+    ) -> Result<&Arc<HostSchema>, HostFault> {
+        self.schemas
+            .get(declaration)
+            .ok_or(HostFault::MissingSchema)
+    }
+
     /// Resolve a verified schema, including fieldless Host types used at ingress.
     pub(crate) fn schema(&self, verified: &TypeDeclaration) -> Result<&Arc<HostSchema>, HostFault> {
-        let schema = self
-            .schemas
-            .get(&verified.declaration)
-            .ok_or(HostFault::MissingSchema)?;
+        let schema = self.schema_for_declaration(&verified.declaration)?;
         if &schema.declaration != verified {
             return Err(HostFault::SchemaMismatch);
         }
@@ -264,6 +272,11 @@ impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
 }
 
 impl<T: Any + Send> HostField<T> {
+    /// A field without an exact inferred type requires explicit registration.
+    pub fn definition(&self) -> Option<&FieldDef> {
+        self.definition.as_ref()
+    }
+
     #[doc(hidden)]
     #[allow(
         private_bounds,
@@ -276,6 +289,13 @@ impl<T: Any + Send> HostField<T> {
     ) -> Self {
         Self {
             name,
+            definition: V::inferred_type().map(|ty| FieldDef {
+                host_policy: Some(HostFieldPolicy { readable: true }),
+                visibility: Visibility::Public,
+                name: name.into(),
+                ty,
+                mutable: set.is_some(),
+            }),
             bind: Box::new(move |bindings, field| {
                 let adapter = HostFieldBinding::new(move |value| Ok(V::clone(project(value))));
                 let adapter = match set {
@@ -291,6 +311,10 @@ impl<T: Any + Send> HostField<T> {
 }
 
 pub(crate) trait FieldCarrier: Sized + 'static {
+    fn inferred_type() -> Option<Ty> {
+        None
+    }
+
     fn matches(ty: &Ty) -> bool;
 
     fn encode(self) -> FieldValue;
@@ -299,6 +323,10 @@ pub(crate) trait FieldCarrier: Sized + 'static {
 }
 
 impl<T: Scalar> FieldCarrier for T {
+    fn inferred_type() -> Option<Ty> {
+        Some(Ty::builtin(T::TYPE))
+    }
+
     fn matches(ty: &Ty) -> bool {
         matches!(ty.kind(), TyKind::Builtin(kind) if *kind == T::TYPE)
     }
@@ -316,6 +344,10 @@ impl<T: Scalar> FieldCarrier for T {
 }
 
 impl FieldCarrier for String {
+    fn inferred_type() -> Option<Ty> {
+        Some(Ty::builtin(BuiltinType::String))
+    }
+
     fn matches(ty: &Ty) -> bool {
         matches!(HostRefKind::for_type(ty), Some(HostRefKind::String))
     }

@@ -1,12 +1,13 @@
 use crate::{
     args::{ProjectAction, ProjectArgs},
     compact::runtime_engine,
-    project::{locate, run_from},
+    project::{locate, output::Product, run_from},
 };
-use kagari_bytecode::artifact::CompactArtifact;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
 use std::{
     collections::BTreeSet,
-    fs,
+    fs, iter,
     path::{Path, PathBuf},
     process,
     time::{SystemTime, UNIX_EPOCH},
@@ -61,6 +62,31 @@ fn artifacts(directory: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
+fn load_product(product: &Product, cancel: &CancellationToken) -> CompactArtifact {
+    let files: Vec<_> = product
+        .dependencies
+        .iter()
+        .map(|(_, path)| fs::read(path).unwrap())
+        .collect();
+    let packages: Vec<_> = files.iter().map(Vec::as_slice).collect();
+    CompactArtifact::from_bytes_with_dependencies(
+        &fs::read(&product.path).unwrap(),
+        &packages,
+        cancel,
+    )
+    .unwrap()
+}
+
+fn product_files(products: &[Product]) -> BTreeSet<PathBuf> {
+    products
+        .iter()
+        .flat_map(|product| {
+            iter::once(product.path.clone())
+                .chain(product.dependencies.iter().map(|(_, path)| path.clone()))
+        })
+        .collect()
+}
+
 #[test]
 fn project_builds_select_roots_and_store_independent_artifacts() {
     let directory = fixture();
@@ -77,13 +103,17 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     let error = run_from(ProjectAction::Run, all.clone(), false, &directory).unwrap_err();
     assert_eq!(error.exit_code(), 2);
     assert!(error.to_string().contains("exactly one"));
+    let app = ProjectAction::Build(ArtifactKind::Application);
+    let error = run_from(app, all.clone(), false, &directory).unwrap_err();
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.to_string().contains("exactly one"));
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
     let tool = ProjectArgs {
         packages: vec!["tool".into()],
         ..Default::default()
     };
     assert!(
-        run_from(ProjectAction::Check, tool, false, &directory)
+        run_from(ProjectAction::Check, tool.clone(), false, &directory)
             .unwrap_err()
             .to_string()
             .contains("diagnostics")
@@ -93,19 +123,24 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         "pub fn tool() -> i32 { 19 }",
     )
     .unwrap();
-    run_from(ProjectAction::Build, all, false, &directory).unwrap();
+    let error = run_from(app, tool, false, &directory).unwrap_err();
+    assert!(error.to_string().contains("entry"), "{error}");
+    assert!(!directory.join("target/kagari/programs").exists());
+    let build = ProjectAction::Build(ArtifactKind::Package);
+    let products = run_from(build, all, false, &directory).unwrap();
     assert!(!directory.join("target/kagari/declarations").exists());
     let previous = artifacts(&directory);
     assert_eq!(
-        previous.len(),
+        products.len(),
         3,
-        "each selected root has a separate Program"
+        "each selected root has a separate program"
     );
+    assert_eq!(previous, product_files(&products));
     let cancel = Default::default();
     let engine = runtime_engine(&cancel).unwrap();
     let mut roots = BTreeSet::new();
-    for path in &previous {
-        let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
+    for product in &products {
+        let artifact = load_product(product, &cancel);
         let executable = artifact.program().program();
         assert!(roots.insert(executable.modules[executable.root.index()].identity.clone()));
         let (verified, _) = artifact.into_parts();
@@ -124,7 +159,10 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         };
         let expected = if entry == "tool" { 19 } else { 42 };
         let mut actor = program.runtime(Default::default());
-        assert_eq!(actor.call(handle, (), &cancel).unwrap(), expected);
+        assert_eq!(
+            actor.call_with_cancel(handle, (), &cancel).unwrap(),
+            expected
+        );
     }
     run_from(
         ProjectAction::Run,
@@ -163,8 +201,8 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         "edited source run still emits no artifact"
     );
     // A narrower approved input root does not change the lock's workspace-relative locators.
-    run_from(
-        ProjectAction::Build,
+    let edited = run_from(
+        build,
         ProjectArgs {
             input_root: Some(directory.clone()),
             locked: true,
@@ -176,15 +214,28 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     )
     .unwrap();
     let current = artifacts(&directory);
-    assert_eq!(current.len(), 4);
-    assert!(previous.is_subset(&current));
-    let new_path = current.difference(&previous).next().unwrap();
-    let artifact = CompactArtifact::from_bytes(&fs::read(new_path).unwrap(), &cancel).unwrap();
+    assert_eq!(
+        current,
+        previous.union(&product_files(&edited)).cloned().collect()
+    );
+    let [product] = edited.as_slice() else {
+        panic!("expected a single selected root")
+    };
+    assert_eq!(product.name, "app");
+    let [(dependency, path)] = product.dependencies.as_slice() else {
+        panic!("expected one rules dependency")
+    };
+    assert_eq!(dependency, "rules");
+    assert!(
+        !previous.contains(path),
+        "the edited rules body needs its own product"
+    );
+    let artifact = load_product(product, &cancel);
     let (verified, _) = artifact.into_parts();
     let program = engine.link(verified, &cancel).unwrap();
     let answer = program.bind::<(), i32>("answer").unwrap();
     let mut actor = program.runtime(Default::default());
-    assert_eq!(actor.call(answer, (), &cancel).unwrap(), 43);
+    assert_eq!(actor.call_with_cancel(answer, (), &cancel).unwrap(), 43);
     assert!(!directory.join("app/Kagari.lock").exists());
     assert!(!directory.join("app/src/target").exists());
 }
@@ -227,10 +278,15 @@ fn project_discovery_bounds_and_locked_failures_precede_compilation() {
         ..args
     };
     assert!(
-        run_from(ProjectAction::Build, unknown, false, &directory)
-            .unwrap_err()
-            .to_string()
-            .contains("unknown workspace package")
+        run_from(
+            ProjectAction::Build(ArtifactKind::Package),
+            unknown,
+            false,
+            &directory
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("unknown workspace package")
     );
     assert!(!directory.join("Kagari.lock").exists());
 }

@@ -16,9 +16,9 @@ use kagari_exec::declarations::{
     reference::ReferenceAccess,
 };
 use kagari_runtime::compact::{
-    CompactProviders, HostPackage, InstallError, Limits, LinkError, ManagedOutput, MutableReceiver,
-    NativeCtx, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeTarget, StringRoot,
-    typed,
+    CompactProviders, HostPackage, InstallError, LinkError, ManagedOutput, MutableReceiver,
+    NativeCtx, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeTarget, RuntimeLimits,
+    StringRoot, typed,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
@@ -122,16 +122,16 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let update = program
         .bind_scoped::<Player, (i32,), StringRoot>("update", &host)
         .unwrap();
-    let mut frozen = program.runtime(Limits::default());
+    let mut frozen = program.runtime(RuntimeLimits::default());
     let shared = program.into_shared();
-    let mut actor = shared.runtime(Limits::default());
+    let mut actor = shared.runtime(RuntimeLimits::default());
     drop(engine);
     let mut player = Player {
         hp: 10,
         label: "aé🙂z".into(),
     };
     let text = actor
-        .scope_host(&update, &mut player, (7,), &cancel)
+        .scope_host_with_cancel(&update, &mut player, (7,), &cancel)
         .unwrap();
     assert_eq!(actor.string(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 17);
@@ -141,12 +141,12 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
         .publish(shared.prepare_update(prepare(&successor), &cancel).unwrap())
         .unwrap();
     let text = actor
-        .scope_host(&update, &mut player, (2,), &cancel)
+        .scope_host_with_cancel(&update, &mut player, (2,), &cancel)
         .unwrap();
     assert_eq!(actor.string(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 119);
     let text = frozen
-        .scope_host(&update, &mut player, (2,), &cancel)
+        .scope_host_with_cancel(&update, &mut player, (2,), &cancel)
         .unwrap();
     assert_eq!(frozen.string(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 121);

@@ -60,7 +60,7 @@ fn applied_interface_associated_signatures_survive_the_artifact_boundary() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .call(main, (), &cancel)
+            .call_with_cancel(main, (), &cancel)
             .unwrap(),
         42
     );

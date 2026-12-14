@@ -1,8 +1,12 @@
+use crate::support::Support;
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{Data, DeriveInput, Error, Fields, Ident, Result, ext::IdentExt, spanned::Spanned};
 
 pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    let support = Support::resolve()?;
+    let runtime = support.compact;
+    let host_field = support.host_field;
     let ident = &input.ident;
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
         return Err(Error::new_spanned(
@@ -68,7 +72,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             }
         };
         descriptors.push(quote_spanned! {ty.span()=>
-            ::kagari_runtime::host::HostField::new::<#ty>(
+            #host_field::new::<#ty>(
                 #name,
                 |value: &Self| &value.#member,
                 #setter,
@@ -76,8 +80,8 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         });
     }
     Ok(quote! {
-        impl ::kagari_runtime::host::HostType for #ident {
-            fn host_fields() -> ::std::vec::Vec<::kagari_runtime::host::HostField<Self>> {
+        impl #runtime::HostType for #ident {
+            fn host_fields() -> ::std::vec::Vec<#host_field<Self>> {
                 ::std::vec![#(#descriptors),*]
             }
         }

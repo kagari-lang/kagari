@@ -29,28 +29,29 @@ Use `compile_source` or `compile_package` to check the client and
 `source::prepare` or `source::export` for direct execution or a portable
 artifact. The host still selects implementations separately.
 
-The [typed Native example](../crates/kagari/examples/typed_native.rs) pairs
-[authored text](../crates/kagari/examples/typed_native/text.kgr) with an
-independently checked `ExecutableModule`. The declaration is closed even
-though the result applies a generic enum:
-
-```text
-pub native fn split_once(text: String, separator: String) -> Option<(String, String)>;
-```
-
-After exporting the client, the example installs the selected contract and
-binds its exact declaration ID. The installation does not need the client
-source or compiler session:
+The [typed Native example](../crates/kagari/examples/typed_native.rs) uses the SDK
+to install a borrowed string callback and publish an independently checked
+closed declaration. Its return value is an owned optional pair.
 
 ```rust
-let providers = CompactProviders::core(&cancel).unwrap();
-let (engine, ()) = HostPackage::install_with_providers(
-    providers,
-    slice::from_ref(&contract),
-    &cancel,
-    |package| package.bind_native(&binding, typed::<SplitOnce>()),
-).unwrap();
+use kagari::Engine;
+
+fn install() -> kagari::Result<Engine> {
+    Engine::builder()
+        .module("application::text", |module| {
+            module.func("split_once", |text: &str, separator: &str| {
+                text.split_once(separator)
+                    .map(|(head, tail)| (head.to_owned(), tail.to_owned()))
+            })
+        })?
+        .build()
+}
 ```
+
+The host can export authored declarations to a dedicated tooling directory
+with `engine.export_declarations(dir)`. An artifact-only consumer registers
+the same callback and uses `engine.load_bytes(bytes)`. The installed provider
+must agree with the verified call signature, regardless of available source.
 
 ## Closed declarations and typed calls
 
@@ -186,10 +187,9 @@ The [generator](../crates/kagari/examples/generate_standard_image.rs) checks the
 bundled `library/core` source and binds fresh core evidence without using the old
 embedded core image. It writes [`core.kbc`](../crates/kagari-core-image/core.kbc)
 and the exact [`core.map`](../crates/kagari-core-image/core.map) together.
-The full run also generates the optional std
-[`standard.kbc`](../crates/kagari-stdlib/image/standard.kbc) and
-[`standard.map`](../crates/kagari-stdlib/image/standard.map). That std preparation
-attaches to Runtime's default built-in core seed.
+The full run also generates a [KBC and map per Std group](../crates/kagari-stdlib/image).
+Group installation shares the checked Core and Alloc seed and resolves
+collection dependencies before JSON and random.
 
 If the embedded core pair is stale and you are regenerating both sets, run the
 core-only step first so Cargo embeds the refreshed pair before generating std:
@@ -199,10 +199,10 @@ cargo run --locked -p kagari --no-default-features --features source --example g
 cargo run --locked -p kagari --features stdlib --example generate_standard_image
 ```
 
-The first command requires only `source` and touches neither std product. Add
+The first command requires only `source` and leaves all Std products unchanged. Add
 `-- --check` to check only the core pair. If the embedded core pair is current,
 the full command alone is sufficient. To
-check both generated image/map pairs without writing either one, run:
+check all generated image/map pairs without writing them, run:
 
 ```sh
 cargo run --locked -p kagari --features stdlib --example generate_standard_image -- --check

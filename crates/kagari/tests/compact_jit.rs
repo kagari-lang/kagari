@@ -51,7 +51,7 @@ fn warm_inline_call(
 ) -> u64 {
     actor.start_backend_observation();
     assert_eq!(
-        actor.call(function, (), cancel).unwrap(),
+        actor.call_with_cancel(function, (), cancel).unwrap(),
         expected,
         "{name}"
     );
@@ -139,13 +139,13 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
     let mut actor = program.runtime(Default::default());
     let entries = actor.jit_entries();
 
-    assert_eq!(actor.call(step, (-10, 3), &cancel).unwrap(), -7);
+    assert_eq!(actor.call_with_cancel(step, (-10, 3), &cancel).unwrap(), -7);
     assert_eq!(actor.jit_entries(), entries + 1);
 
     let inputs = (i32::MAX, 1);
-    let native = actor.call(step, inputs, &cancel).unwrap_err();
+    let native = actor.call_with_cancel(step, inputs, &cancel).unwrap_err();
     let interpreted = interpreter
-        .call(interpreted_step, inputs, &cancel)
+        .call_with_cancel(interpreted_step, inputs, &cancel)
         .unwrap_err();
     assert_eq!(actor.jit_entries(), entries + 2);
     assert_eq!(interpreter.jit_entries(), 0);
@@ -163,12 +163,15 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
         .prepare_update(&program, &replacement, &lowering)
         .unwrap();
     program.publish(update).unwrap();
-    assert_eq!(actor.call(step, (-10, 3), &cancel).unwrap(), -13);
+    assert_eq!(
+        actor.call_with_cancel(step, (-10, 3), &cancel).unwrap(),
+        -13
+    );
     assert_eq!(actor.jit_entries(), entries + 3);
 
     let update = program.prepare_update(draft, &cancel).unwrap();
     program.publish(update).unwrap();
-    assert_eq!(actor.call(step, (-10, 3), &cancel).unwrap(), -7);
+    assert_eq!(actor.call_with_cancel(step, (-10, 3), &cancel).unwrap(), -7);
     assert_eq!(actor.jit_entries(), entries + 4);
 
     let wide = program.bind::<(i64, i64), i64>("wide_add").unwrap();
@@ -178,12 +181,16 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
         .bind::<(bool, i64, f64, ()), f64>("other_scalars")
         .unwrap();
     assert_eq!(
-        actor.call(wide, (i64::MIN, 1), &cancel).unwrap(),
+        actor
+            .call_with_cancel(wide, (i64::MIN, 1), &cancel)
+            .unwrap(),
         i64::MIN + 1
     );
-    assert!(actor.call(flag, (true,), &cancel).unwrap());
-    actor.call(unit, ((),), &cancel).unwrap();
-    let float = actor.call(mixed, (true, 3, -0.0, ()), &cancel).unwrap();
+    assert!(actor.call_with_cancel(flag, (true,), &cancel).unwrap());
+    actor.call_with_cancel(unit, ((),), &cancel).unwrap();
+    let float = actor
+        .call_with_cancel(mixed, (true, 3, -0.0, ()), &cancel)
+        .unwrap();
     assert_eq!(float.to_bits(), (-0.0f64).to_bits());
     assert_eq!(actor.jit_entries(), entries + 8);
 }
@@ -205,11 +212,11 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
     let program = engine.link(product, &cancel).unwrap();
     let calls = program.bind::<(), i32>("calls").unwrap();
     let mut actor = program.runtime(Default::default());
-    assert_eq!(actor.call(calls, (), &cancel).unwrap(), 0);
+    assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 0);
     let entries = actor.jit_entries();
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1));
     assert_eq!(actor.jit_entries(), entries, "main stays interpreted");
-    assert_eq!(actor.call(calls, (), &cancel).unwrap(), 1);
+    assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 1);
     assert_eq!(
         actor.jit_entries(),
         entries + 1,

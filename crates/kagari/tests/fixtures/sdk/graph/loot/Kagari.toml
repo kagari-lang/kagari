@@ -1,0 +1,6 @@
+[package]
+name = "loot"
+version = "1.0.0"
+
+[dependencies]
+rules = { path = "../rules" }

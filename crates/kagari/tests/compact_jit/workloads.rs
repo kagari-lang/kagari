@@ -115,7 +115,7 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             };
             let before = actor.jit_entries();
             assert_eq!(
-                actor.call(function, (), &cancel).unwrap(),
+                actor.call_with_cancel(function, (), &cancel).unwrap(),
                 expected,
                 "{name}"
             );

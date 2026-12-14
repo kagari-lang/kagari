@@ -11,6 +11,9 @@ pub use crate::{
         program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update},
         runtime::{
             Outcome, Runtime, ScalarCompletion, StringCompletion, Task,
+            conversion::{CallParameters, CallResult, Root},
+            diagnostics::ConversionStage,
+            dynamic::{Func, ValType, Value},
             entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
         },
         value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
@@ -29,7 +32,7 @@ pub use crate::{
     },
     scalar::Scalar,
     vm::{
-        ExecutionError, Limits, Location,
+        ExecutionError, Location, RuntimeLimits,
         backtrace::{ErrorFrame, ErrorTrace},
         driver::{DriveStatus, TaskScope},
         native::NativeCtx,
@@ -64,7 +67,7 @@ pub use crate::{
     vm::dto::{
         derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
         named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto},
-        types::{Dto, DtoDecode, DtoEncode, DtoLimits, DtoReference, DtoType},
+        types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType},
     },
 };
 

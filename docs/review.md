@@ -2376,7 +2376,7 @@ These image sizes and registry observations belong to the original library
 split. They do not describe the current sealed engine or per-actor costs.
 
 - **Embedded image size.** [Core KBC](../crates/kagari-core-image/core.kbc)
-  was 357,178 bytes and [Std KBC](../crates/kagari-stdlib/image/standard.kbc)
+  was 357,178 bytes and the former combined Std KBC
   was 407,477 bytes. An embedding that links both images carries the Core
   dependency closure twice because the Std image includes its own verified
   copy. These are artifact sizes, not measured binary-size overhead.

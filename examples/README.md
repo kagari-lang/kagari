@@ -97,7 +97,7 @@ not standalone CLI programs.
 
 [host-interfaces.kgr](host-interfaces.kgr) demonstrates associated outputs on a
 Host handle, qualified projections and static/dynamic interface calls returning
-`42`. Run `cargo run -p kagari --example host_interfaces`: it installs `demo::Counter`
+`42`. Run `cargo run -p kagari --example host_interfaces --features stdlib`: it installs `demo::Counter`
 with its schema and bindings, compiles without invoking the callbacks, then executes
 the decoded artifact with a registered Host root. The script imports `Counter`;
 redeclaring it as `host struct Counter;` would not supply that schema. The
@@ -134,12 +134,44 @@ explicit workspace dependency inheritance, an external child module and multiple
 public host entries. Its README gives CLI check/build/run commands and a Rust host
 that invokes several exports from the same jointly compiled Program.
 
+To deliver the same workspace as bytecode, run this Rust example from the
+repository root with the SDK's `source` feature. The default member is
+`gameplay`. Its separate package needs the matching `combat-rules` input.
+The application includes both packages and needs no additional files.
+
+```rust
+use kagari::{ArtifactInput, Engine, Executable};
+
+fn main() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let manifest = "examples/package-workspace/Kagari.toml";
+    let packages = engine.export_package(manifest)?;
+    let dependencies: Vec<_> = packages[1..].iter().map(|p| p.bytes.as_slice()).collect();
+    let input = ArtifactInput::bytes(&packages[0].bytes).with_dependencies(&dependencies);
+    let program = engine.load(input)?.into_shared();
+    let damage = program.bind::<(i32,), i32>("damage")?;
+    let mut actor = program.actor();
+    assert_eq!(actor.call(damage, (21,))?, 42);
+
+    let app = engine.export_app(manifest)?;
+    program.reload_bytes(&app)?;
+    assert_eq!(actor.call(damage, (21,))?, 42);
+    Ok(())
+}
+```
+
+Only the producer needs source support. A separate host can load a saved
+application with `engine.load_file("gameplay.kapp")?`. Execution starts when
+the host calls a bound function or runs the entry. See the
+[SDK artifact API](../docs/spec/embedding-api.md#artifact-api) for file inputs,
+required providers and cancellation.
+
 ## Persistent state across hot reload
 
 Run the [persistent_static host](../crates/kagari/examples/persistent_static.rs):
 
 ```sh
-cargo run -p kagari --example persistent_static --no-default-features --features source
+cargo run -p kagari --example persistent_static --no-default-features --features source,stdlib
 ```
 
 The example increments a `static var` counter, mutates an object stored in
@@ -163,7 +195,7 @@ disk persistence or automatic snapshot/state migration. See the
 Run the deterministic [async_tasks host](../crates/kagari/examples/async_tasks/main.rs):
 
 ```text
-cargo run -p kagari --example async_tasks --no-default-features --features source
+cargo run -p kagari --example async_tasks --no-default-features --features source,stdlib
 ```
 
 Its [script](../crates/kagari/examples/async_tasks/script.kgr) uses a synchronous
@@ -175,10 +207,11 @@ executing script. A successful report returns `300`; a second Task is cancelled 
 scope close, cleanup completes without a remote reply, and a late reply is stale.
 The demo needs no network, timed sleeps, Actor framework or Tokio executor.
 
-To emit the same portable artifact and verify the standalone source-free host:
+This script needs custom native providers. Export a package and let the
+source-free host install those providers before loading it.
 
 ```text
-cargo run -p kagari --example async_tasks --no-default-features --features source -- target/fixtures/async_tasks.kbc
+cargo run -p kagari --example async_tasks --no-default-features --features source,stdlib -- target/fixtures/async_tasks.kbc
 uv run python scripts/check_features.py --async-only
 ```
 

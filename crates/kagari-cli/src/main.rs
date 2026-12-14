@@ -68,16 +68,27 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             checking::rule_help(Some(rule));
             Ok(())
         }
-        Command::BuildSource { source, output } => compact::build_source(&source, &output),
+        Command::BuildSource {
+            source,
+            output,
+            kind,
+        } => compact::build_source(&source, &output, kind),
         Command::RunSource { source } => {
             require_run_target(&source, false)?;
             compact::run_source(&source, cli.jit)
         }
-        Command::RunArtifact { artifact } => {
+        Command::RunArtifact {
+            artifact,
+            dependencies,
+        } => {
             require_run_target(&artifact, false)?;
-            compact::run_artifact(&artifact, cli.jit)
+            compact::run_artifact(&artifact, &dependencies, cli.jit)
         }
-        Command::Inspect { artifact, mode } => disassembly::run(&artifact, &mode),
+        Command::Inspect {
+            artifact,
+            dependencies,
+            mode,
+        } => disassembly::run(&artifact, &dependencies, &mode),
     }
 }
 
@@ -91,7 +102,7 @@ fn require_run_target(path: &Path, directory: bool) -> Result<(), CliError> {
     let expected = if directory && !metadata.is_dir() {
         "`kg run --aot <BUNDLE_DIR>` expects a trusted native bundle directory"
     } else if !directory && !metadata.is_file() {
-        "`kg run <FILE>` expects a regular .kgr or .kbc file; use `kg run --aot <BUNDLE_DIR>` for a trusted native bundle"
+        "`kg run <FILE>` expects a regular .kgr, .kbc or .kapp file; use `kg run --aot <BUNDLE_DIR>` for a trusted native bundle"
     } else {
         return Ok(());
     };
@@ -191,6 +202,7 @@ impl CliError {
 mod tests {
     use super::{Cli, Command};
     use clap::error::ErrorKind;
+    use kagari_bytecode::artifact::ArtifactKind;
     use rstest::rstest;
     use std::iter;
 
@@ -201,7 +213,8 @@ mod tests {
     #[rstest]
     #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {source: "main.kgr".into(), output: "release.aot".into()})]
     #[case::run_aot_bundle(&["run", "--aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
-    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {source: "main.kgr".into(), output: "main.kbc".into()})]
+    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {source: "main.kgr".into(), output: "main.kbc".into(), kind: ArtifactKind::Package})]
+    #[case::application(&["build", "--app", "main.kgr"], Command::BuildSource {source: "main.kgr".into(), output: "main.kapp".into(), kind: ArtifactKind::Application})]
     fn parses_pipeline_commands(#[case] args: &[&str], #[case] command: Command) {
         assert_eq!(
             parse(args),
@@ -222,7 +235,7 @@ mod tests {
 
     #[rstest]
     #[case::source_with_jit(&["run", "--jit", "main.kgr"], Command::RunSource {source: "main.kgr".into()}, true)]
-    #[case::artifact(&["run", "main.kbc"], Command::RunArtifact {artifact: "main.kbc".into()}, false)]
+    #[case::artifact(&["run", "main.kbc", "--dep", "a.kbc", "--dep", "b.kbc"], Command::RunArtifact {artifact: "main.kbc".into(), dependencies: vec!["a.kbc".into(),"b.kbc".into()]}, false)]
     fn parses_source_artifact_and_jit_run_modes(
         #[case] args: &[&str],
         #[case] command: Command,

@@ -21,8 +21,8 @@ use kagari_exec::{
     native_import::binding_id,
 };
 use kagari_runtime::compact::{
-    ArrayRoot, CompactProviders, HostCtx, HostDeclaration, HostFn, HostRoot, IndexedRoot, Limits,
-    NativeFault, NativeRef, Parameter, SharedHost,
+    ArrayRoot, CompactProviders, HostCtx, HostDeclaration, HostFn, HostRoot, IndexedRoot,
+    NativeFault, NativeRef, Parameter, RuntimeLimits, SharedHost,
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -191,9 +191,9 @@ fn main() {
     let program = engine.link(product, &cancel).unwrap();
     let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
     let run = program.bind::<(HostRoot<Channel>,), i32>("run").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let retained = Arc::new(Mutex::new(None));
     let channel = actor
@@ -206,11 +206,17 @@ fn main() {
         )
         .unwrap();
     let channel = actor.root_host(&channel).unwrap();
-    assert_eq!(actor.call(run, (&channel,), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor.call_with_cancel(run, (&channel,), &cancel).unwrap(),
+        42
+    );
     let first = IndexedRoot::from(retained.lock().unwrap().take().unwrap());
     // Repeated calls on the bounded actor force collection while `first` is live.
     for _ in 0..128 {
-        assert_eq!(actor.call(run, (&channel,), &cancel).unwrap(), 42);
+        assert_eq!(
+            actor.call_with_cancel(run, (&channel,), &cancel).unwrap(),
+            42
+        );
     }
     assert_eq!(
         actor.reflect_get_index::<i32>(&first, 0, &cancel).unwrap(),

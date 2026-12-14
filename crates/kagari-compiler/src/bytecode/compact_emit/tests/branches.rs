@@ -211,14 +211,24 @@ fn integer_branches_preserve_signed_order_without_complementing_nan() {
     let not_less = program.bind::<(f64, f64), i32>("not_less").unwrap();
     for (rhs, expected) in [(1.0, 0), (f64::NAN, 1)] {
         assert_eq!(
-            runtime.call(not_less, (0.0, rhs), &cancel).unwrap(),
+            runtime
+                .call_with_cancel(not_less, (0.0, rhs), &cancel)
+                .unwrap(),
             expected
         );
     }
     for (i, (bound, _)) in bounds.into_iter().enumerate() {
         let test = program.bind::<(i32,), i32>(&format!("bound_{i}")).unwrap();
-        assert_eq!(runtime.call(test, (bound - 1,), &cancel).unwrap(), 0);
-        assert_eq!(runtime.call(test, (bound,), &cancel).unwrap(), 1);
+        assert_eq!(
+            runtime
+                .call_with_cancel(test, (bound - 1,), &cancel)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            runtime.call_with_cancel(test, (bound,), &cancel).unwrap(),
+            1
+        );
     }
     for (i, (op, _, [less, equal, greater, unordered])) in cases.into_iter().enumerate() {
         let integer = program
@@ -230,7 +240,9 @@ fn integer_branches_preserve_signed_order_without_complementing_nan() {
             (i32::MAX, i32::MIN, greater),
         ] {
             assert_eq!(
-                runtime.call(integer, (lhs, rhs), &cancel).unwrap(),
+                runtime
+                    .call_with_cancel(integer, (lhs, rhs), &cancel)
+                    .unwrap(),
                 expected,
                 "{lhs} {op} {rhs}"
             );
@@ -239,7 +251,9 @@ fn integer_branches_preserve_signed_order_without_complementing_nan() {
             .bind::<(f64, f64), i32>(&format!("test_f64_{i}"))
             .unwrap();
         assert_eq!(
-            runtime.call(float, (0.0, f64::NAN), &cancel).unwrap(),
+            runtime
+                .call_with_cancel(float, (0.0, f64::NAN), &cancel)
+                .unwrap(),
             unordered,
             "0 {op} NaN"
         );

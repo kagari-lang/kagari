@@ -1,0 +1,10 @@
+use game::combat::{Player, config};
+
+use game::inventory::{length, read_level, score, total};
+
+pub fn hit(p: Player) -> i32 {
+    val c = config(read_level(p));
+    c.boost(length("five") + 1);
+    p.hp = p.hp - total("xx", score(c.multiplier()));
+    p.hp
+}

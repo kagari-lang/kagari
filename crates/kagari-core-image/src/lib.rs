@@ -6,10 +6,11 @@ use kagari_bytecode::{
     wire::CompactCodecError,
 };
 use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_image_data::CORE;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 /// Bundled Compact artifact and its selector map.
-pub const PAIR: (&[u8], &str) = (include_bytes!("../core.kbc"), include_str!("../core.map"));
+pub const PAIR: (&[u8], &str) = (CORE, include_str!("../core.map"));
 
 /// Independent verification of a fixed embedded image, shared by its readers.
 /// A cancelled or failed attempt does not publish a seal.

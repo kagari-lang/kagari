@@ -1,0 +1,492 @@
+//! Cross-boundary checks for the supported embedding surface.
+#![cfg(feature = "source")]
+
+use kagari::{
+    ArtifactKind, Error, PackageBytes, RuntimeErrorKind,
+    advanced::{CancellationToken, LinkError},
+    prelude::*,
+};
+use kagari_runtime::host::{HostField, HostType};
+#[cfg(feature = "stdlib")]
+use kagari_source::declaration_tree;
+#[cfg(feature = "stdlib")]
+use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+const ADD: &str = include_str!("fixtures/sdk/add.kgr");
+const V1: &str = include_str!("fixtures/embedding/source-updates/direct-v1.kgr");
+const V2: &str = include_str!("fixtures/embedding/source-updates/direct-v2.kgr");
+
+#[test]
+fn handles_are_reusable_within_one_installation() -> kagari::Result<()> {
+    fn shared<T: Send + Sync>() {}
+
+    fn send<T: Send>() {}
+    shared::<Engine>();
+    shared::<Program>();
+    shared::<SharedProgram>();
+    send::<Runtime>();
+    let engine = Engine::builder().build()?;
+    let program = engine.compile(ADD)?;
+    assert!(matches!(
+        engine.export_app_bytes(ADD),
+        Err(Error::Artifact(_))
+    ));
+    let add = program.bind::<(i32, i32), i32>("add")?;
+    let mut actor: kagari_runtime::compact::Runtime = program.actor();
+    assert_eq!(actor.call(add, (1, 2))?, 3);
+    assert_eq!(program.actor().call(add, (3, 4))?, 7);
+    let loaded = engine.load_bytes(&engine.export_bytes(ADD)?)?;
+    let mut foreign = loaded.actor();
+    assert_eq!(
+        foreign.call(add, (1, 2)).unwrap_err().kind(),
+        RuntimeErrorKind::InvalidHandle
+    );
+    let propagated = || -> kagari::Result<i32> { Ok(loaded.actor().call(add, (1, 2))?) };
+    assert!(
+        matches!(propagated(),Err(Error::Execution(error)) if error.kind()==RuntimeErrorKind::InvalidHandle)
+    );
+    let dynamic = loaded.function("add")?;
+    assert_eq!(dynamic.params(), &[ValType::I32, ValType::I32]);
+    assert_eq!(dynamic.return_type(), &ValType::I32);
+    assert!(matches!(
+        foreign.call_dynamic(&dynamic, &[Value::I32(7), Value::I32(9)])?,
+        Value::I32(16)
+    ));
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert!(
+        engine
+            .compile_with_cancel(ADD, &cancelled)
+            .is_err_and(|error| error.is_cancelled())
+    );
+    #[cfg(feature = "cancellation")]
+    assert_eq!(
+        actor
+            .call_with_cancel(add, (1, 2), &cancelled)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::Cancelled
+    );
+    assert_eq!(actor.call(add, (7, 9))?, 16);
+    Ok(())
+}
+
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+#[test]
+fn sdk_jit_enters_native_code() -> kagari::Result<()> {
+    let program = Engine::builder().with_jit().build()?.compile(ADD)?;
+    let mut actor = program.actor();
+    assert_eq!(
+        actor.call(program.bind::<(i32, i32), i32>("add")?, (1, 2))?,
+        3
+    );
+    assert!(actor.jit_entries() > 0);
+    Ok(())
+}
+
+#[test]
+fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile(V1)?;
+    let answer = program.function("answer")?;
+    let mut detached = program.actor();
+    let shared = program.into_shared();
+    let mut actor = shared.actor();
+    let bump = shared.bind::<(), i32>("bump")?;
+    assert_eq!(actor.call(bump, ())?, 1);
+    let bytes = engine.export_bytes(V1)?;
+    let stale = shared.prepare_update(&bytes)?;
+    let foreign = engine
+        .load_bytes(&bytes)?
+        .into_shared()
+        .prepare_update(&bytes)?;
+    assert!(matches!(
+        shared.publish(foreign),
+        Err(Error::UpdateConflict)
+    ));
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert!(
+        shared
+            .publish_with_cancel(shared.prepare_update(&bytes)?, &cancelled)
+            .is_err_and(|e| e.is_cancelled())
+    );
+    shared.clone().reload_source(V2)?;
+    assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
+    assert!(matches!(
+        detached.call_dynamic(&answer, &[])?,
+        Value::I32(1)
+    ));
+    assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(2)));
+    assert_eq!(actor.call(bump, ())?, 2);
+    assert_eq!(shared.actor().call(bump, ())?, 1);
+    shared.reload_bytes(&bytes)?;
+    assert!(matches!(actor.call_dynamic(&answer, &[])?, Value::I32(1)));
+    assert!(matches!(
+        shared.reload_source(V2),
+        Err(Error::MissingCompilationContext)
+    ));
+    Ok(())
+}
+
+#[test]
+fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk");
+    let shared = Engine::builder()
+        .build()?
+        .compile_package(root.join("v1/Kagari.toml"))?
+        .into_shared();
+    let value = shared.bind::<(), i32>("value")?;
+    let mut actor = shared.actor();
+    assert_eq!(actor.call(value, ())?, 12);
+    let a = "pub fn value() -> i32 { 3 }";
+    let b = "pub fn value() -> i32 { 4 }";
+    shared.reload_files([("src/a.kgr", a)])?;
+    assert!(matches!(
+        shared.reload_files([("src/a.kgr", b), ("./src/a.kgr", a)]),
+        Err(Error::Preparation(_))
+    ));
+    assert!(matches!(
+        shared.reload_files([
+            ("src/a.kgr", b),
+            ("src/b.kgr", "pub fn value() -> i32 { false }")
+        ]),
+        Err(Error::Preparation(_))
+    ));
+    shared.reload_files([("src/b.kgr", b)])?;
+    assert_eq!(actor.call(value, ())?, 34);
+    // Publication during acquisition must neither deadlock nor rebase this edit.
+    let racing = std::iter::once_with(|| {
+        shared.reload_files([("src/a.kgr", b)]).unwrap();
+        ("src/b.kgr", a)
+    });
+    assert!(matches!(
+        shared.reload_files(racing),
+        Err(Error::UpdateConflict)
+    ));
+    assert_eq!(actor.call(value, ())?, 44);
+    assert!(matches!(
+        shared.reload_package_from(root.join("different/Kagari.toml")),
+        Err(Error::Configuration(_))
+    ));
+    shared.reload_package()?;
+    assert_eq!(actor.call(value, ())?, 12);
+    shared.reload_package_from(root.join("v2/Kagari.toml"))?;
+    assert_eq!(actor.call(value, ())?, 90);
+    shared.reload_files([("src/a.kgr", a)])?;
+    assert_eq!(actor.call(value, ())?, 30);
+    shared.reload_package()?;
+    assert_eq!(actor.call(value, ())?, 90);
+    Ok(())
+}
+
+#[cfg(feature = "stdlib")]
+#[test]
+fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()> {
+    const GCD: &str = include_str!("fixtures/sdk/gcd.kgr");
+    const VEC: &str = include_str!("fixtures/sdk/vec.kgr");
+    const EXPLICIT: &str = include_str!("fixtures/sdk/vec-explicit.kgr");
+    const PRINT: &str = include_str!("fixtures/sdk/print.kgr");
+    let math = Engine::builder()
+        .with_std_modules([StdModule::Math])
+        .build()?;
+    let both = Engine::builder()
+        .with_std_modules([StdModule::Math, StdModule::Collections])
+        .build()?;
+    let output = Path::new(env!("CARGO_TARGET_TMPDIR")).join("math-declarations");
+    math.export_declarations(&output)?;
+    let documents = declaration_tree::load(&output, true).unwrap();
+    assert!(documents.iter().any(|doc| doc.module.path_eq(&["math"])));
+    assert!(
+        documents
+            .iter()
+            .all(|doc| doc.module.segment(0) != Some("collections"))
+    );
+    assert!(documents.iter().any(|doc| doc.module.path_eq(&["prelude"])
+        && doc.text.contains("FloatMath")
+        && !doc.text.contains("Vec")));
+    for engine in [&math, &both] {
+        let program = engine.compile(GCD)?;
+        assert_eq!(
+            program
+                .actor()
+                .call(program.bind::<(), u64>("gcd_test")?, ())?,
+            4
+        );
+    }
+    for source in [VEC, EXPLICIT] {
+        assert!(matches!(math.compile(source), Err(Error::Preparation(_))));
+        both.compile(source)?;
+    }
+    assert!(matches!(
+        Engine::builder().with_output(|_, _| Ok(())).build(),
+        Err(Error::Configuration(_))
+    ));
+    let output = Arc::new(Mutex::new(String::new()));
+    for (kind, builder) in [
+        (ArtifactKind::Package, Engine::builder().with_stdlib()),
+        (
+            ArtifactKind::Application,
+            Engine::builder().with_std_modules([
+                StdModule::Json,
+                StdModule::Io,
+                StdModule::Math,
+                StdModule::Collections,
+                StdModule::Random,
+                StdModule::Debug,
+            ]),
+        ),
+    ] {
+        let sink = output.clone();
+        let full = builder
+            .with_output(move |text, suffix| {
+                let mut out = sink.lock().unwrap();
+                out.push_str(text);
+                out.push_str(suffix);
+                Ok(())
+            })
+            .build()?;
+        full.compile(VEC)?;
+        let bytes = if kind == ArtifactKind::Package {
+            full.export_bytes(PRINT)?
+        } else {
+            full.export_app_bytes(PRINT)?
+        };
+        assert_eq!(ArtifactKind::detect(&bytes)?, kind);
+        let program = full.load_bytes(&bytes)?;
+        program.actor().call(program.bind::<(), ()>("run")?, ())?;
+        assert!(matches!(math.load_bytes(&bytes), Err(Error::Link(_))));
+        let live = math.compile("pub fn run() {}")?.into_shared();
+        let mut actor = live.actor();
+        let run = live.bind::<(), ()>("run")?;
+        assert!(matches!(live.reload_bytes(&bytes), Err(Error::Link(_))));
+        actor.call(run, ())?;
+    }
+    assert_eq!(*output.lock().unwrap(), "from sdk\nfrom sdk\n");
+    for groups in [
+        [StdModule::Json, StdModule::Random],
+        [StdModule::Random, StdModule::Json],
+    ] {
+        let engine = Engine::builder().with_std_modules(groups).build()?;
+        let program = engine.compile(include_str!("fixtures/sdk/random.kgr"))?;
+        assert_eq!(
+            program
+                .actor()
+                .call(program.bind::<(), u64>("count")?, ())?,
+            3
+        );
+    }
+    Ok(())
+}
+
+fn project_copy() -> kagari::Result<PathBuf> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/graph");
+    let project = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sdk-binary-publication");
+    for owner in ["", "combat", "loot", "rules"] {
+        let dest = project.join(owner);
+        fs::create_dir_all(dest.join("src"))?;
+        for name in ["Kagari.toml", "src/lib.kgr"] {
+            fs::copy(source.join(owner).join(name), dest.join(name))?;
+        }
+    }
+    Ok(project)
+}
+
+fn dependencies(packages: &[PackageBytes]) -> Vec<&[u8]> {
+    assert_eq!(packages.len(), 4);
+    assert!(packages[0].root);
+    assert!(packages[1..].iter().all(|p| !p.root));
+    assert_eq!(
+        packages
+            .iter()
+            .map(|p| &p.id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        4
+    );
+    packages[1..]
+        .iter()
+        .rev()
+        .map(|p| p.bytes.as_slice())
+        .collect()
+}
+
+#[test]
+fn package_and_application_reload_use_request_local_dependencies() -> kagari::Result<()> {
+    let project = project_copy()?;
+    let manifest = project.join("Kagari.toml");
+    let engine = Engine::builder().build()?;
+    let original = engine.compile_package(&manifest)?;
+    let score = original.bind::<(), i32>("score")?;
+    let mut frozen = original.actor();
+    let shared = original.into_shared();
+    let mut actor = shared.actor();
+    assert_eq!(actor.call(score, ())?, 42);
+
+    let packages = engine.export_package(&manifest)?;
+    let deps = dependencies(&packages);
+    let package = &packages[0].bytes;
+    let archive = engine.export_app(&manifest)?;
+    assert_eq!(ArtifactKind::detect(package)?, ArtifactKind::Package);
+    assert_eq!(ArtifactKind::detect(&archive)?, ArtifactKind::Application);
+    let package_file = project.join("server.kbc");
+    let app_file = project.join("server.kapp");
+    fs::write(&package_file, package)?;
+    fs::write(&app_file, &archive)?;
+    let selected = ArtifactInput::file(&package_file).with_dependencies(&deps);
+    let loaded = engine.load(selected)?;
+    let cancel = CancellationToken::default();
+    assert_eq!(loaded.actor().run_entry(&cancel)?.scalar::<i32>(), Some(42));
+    assert_eq!(
+        engine
+            .load_file(&app_file)?
+            .actor()
+            .run_entry(&cancel)?
+            .scalar::<i32>(),
+        Some(42)
+    );
+    assert!(matches!(
+        engine.load_file(&package_file),
+        Err(Error::Artifact(_))
+    ));
+    assert!(matches!(
+        engine.load(ArtifactInput::bytes(&archive).with_dependencies(&deps)),
+        Err(Error::Artifact(_))
+    ));
+
+    // An extension is a consistency check. Failed acquisition and resolution
+    // must leave the source replay and any live actors on their existing base.
+    fs::write(&app_file, package)?;
+    assert!(
+        matches!(shared.reload_file(&app_file), Err(Error::Configuration(message)) if message.contains(".kbc"))
+    );
+    fs::write(&app_file, &archive)?;
+    assert!(matches!(
+        shared.reload(ArtifactInput::bytes(package).with_dependencies(&deps[1..])),
+        Err(Error::Artifact(_))
+    ));
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert!(
+        shared
+            .reload_file_with_cancel(project.join("absent.kbc"), &cancelled)
+            .is_err_and(|error| error.is_cancelled())
+    );
+    assert_eq!(actor.call(score, ())?, 42);
+    shared.reload_package()?;
+
+    // Both clients call the same concrete generic from rules. Only the
+    // dependency body changes while the root and its public handle stay put.
+    let stale = shared.prepare_update(selected)?;
+    fs::write(
+        project.join("rules/src/lib.kgr"),
+        include_bytes!("fixtures/sdk/rules-v2.kgr"),
+    )?;
+    let replacement = engine.export_package(&manifest)?;
+    let next = dependencies(&replacement);
+    // Matching package names alone cannot satisfy the new dependency facts.
+    assert!(matches!(
+        shared.reload(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&deps)),
+        Err(Error::Artifact(_))
+    ));
+    assert_eq!(actor.call(score, ())?, 42);
+    shared.reload(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&next))?;
+    assert_eq!(actor.call(score, ())?, 44);
+    assert_eq!(frozen.call(score, ())?, 42);
+    assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
+    assert!(matches!(
+        shared.reload_package(),
+        Err(Error::MissingCompilationContext)
+    ));
+    assert!(matches!(
+        shared.reload_bytes(package),
+        Err(Error::Artifact(_))
+    ));
+    assert_eq!(actor.call(score, ())?, 44);
+    // Dropping both calls removes the concrete bonus<i32> body. This archive
+    // is valid on a fresh installation but cannot replace a live publication
+    // which has already admitted that demand.
+    for client in ["combat", "loot"] {
+        fs::write(
+            project.join(client).join("src/lib.kgr"),
+            include_bytes!("fixtures/sdk/no-bonus.kgr"),
+        )?;
+    }
+    let reduced = engine.export_app(&manifest)?;
+    assert_eq!(
+        engine
+            .load_bytes(&reduced)?
+            .actor()
+            .run_entry(&cancel)?
+            .scalar::<i32>(),
+        Some(4)
+    );
+    assert!(matches!(
+        shared.reload_bytes(&reduced),
+        Err(Error::Link(error)) if matches!(*error, LinkError::RetainedDemand(_))
+    ));
+    assert_eq!(actor.call(score, ())?, 44);
+    shared.reload_file(&app_file)?;
+    assert_eq!(actor.call(score, ())?, 42);
+    Ok(())
+}
+
+struct Session;
+
+impl HostType for Session {
+    fn host_fields() -> Vec<HostField<Self>> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn signature_only_host_requires_an_installation_even_without_field_access() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .module("game", |module| module.host_type::<Session>("Session"))?
+        .build()?;
+    let source = include_str!("fixtures/sdk/app-host.kgr");
+    let package = engine.export_bytes(source)?;
+    let mut actor = engine.load_bytes(&package)?.actor();
+    assert_eq!(
+        actor
+            .run_entry(&CancellationToken::default())?
+            .scalar::<i32>(),
+        Some(7)
+    );
+    assert!(matches!(
+        Engine::builder().build()?.load_bytes(&package),
+        Err(Error::Link(error)) if matches!(*error, LinkError::HostSchema { .. })
+    ));
+    assert!(matches!(
+        engine.export_app_bytes(source),
+        Err(Error::Artifact(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn custom_service_is_a_package_requirement_and_cannot_ship_in_an_application() -> kagari::Result<()>
+{
+    let engine = Engine::builder()
+        .module("game", |module| module.func("points", || 17_i32))?
+        .build()?;
+    let source = include_str!("fixtures/sdk/app-provider.kgr");
+    let bytes = engine.export_bytes(source)?;
+    let mut actor = engine.load_bytes(&bytes)?.actor();
+    assert_eq!(
+        actor
+            .run_entry(&CancellationToken::default())?
+            .scalar::<i32>(),
+        Some(17)
+    );
+    assert!(matches!(
+        engine.export_app_bytes(source),
+        Err(Error::Artifact(_))
+    ));
+    Ok(())
+}

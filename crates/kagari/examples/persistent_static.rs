@@ -31,7 +31,7 @@ pub fn late() -> i32 { LATE }
 
 fn call(actor: &mut Runtime, program: &SharedProgram, entry: &str) -> i32 {
     actor
-        .call(
+        .call_with_cancel(
             program.bind::<(), i32>(entry).unwrap(),
             (),
             &Default::default(),
@@ -89,7 +89,9 @@ fn main() {
     // CALLBACK retains its closure body, but its call to version selects V2.
     // A named function binding likewise follows the current implementation.
     assert_eq!(
-        runtime.call(retained_current_code, (), &cancel).unwrap(),
+        runtime
+            .call_with_cancel(retained_current_code, (), &cancel)
+            .unwrap(),
         23
     );
     println!(

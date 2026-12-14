@@ -6,17 +6,29 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+default = ["full"]
+full = ["collections", "math", "json", "random", "debug", "io"]
+collections = ["kagari-image-data/collections", "kagari-std-source?/collections"]
+math = ["kagari-image-data/math", "kagari-std-source?/math"]
+json = ["kagari-image-data/json", "collections", "dep:serde", "dep:serde_json", "kagari-std-source?/json"]
+random = ["kagari-image-data/random", "collections", "kagari-std-source?/random"]
+debug = ["kagari-image-data/debug", "kagari-std-source?/debug"]
+io = ["kagari-image-data/io", "kagari-std-source?/io"]
+source = ["dep:kagari-std-source", "dep:kagari-source"]
 cancellation = ["kagari-runtime/cancellation", "kagari-exec/cancellation"]
 
 [dependencies]
+kagari-image-data.workspace = true
 kagari-bytecode.workspace = true
 kagari-core-image.workspace = true
 kagari-base.workspace = true
 kagari-exec.workspace = true
 kagari-types.workspace = true
 kagari-runtime.workspace = true
-serde.workspace = true
-serde_json = "1"
+serde = {workspace = true, optional = true}
+serde_json = { version = "1", optional = true }
+kagari-std-source = { path = "../../library/std", default-features = false, optional = true }
+kagari-source = { workspace = true, optional = true }
 
 [dev-dependencies]
 kagari-core-source.workspace = true
@@ -33,8 +45,10 @@ kagari-compiler = { workspace = true, features = ["source"] }
 
 [[test]]
 name = "native_schema"
+required-features = ["full"]
 path = "tests/native_schema.rs"
 
 [[test]]
 name = "allocation_contracts"
+required-features = ["full"]
 path = "tests/allocation_contracts/main.rs"

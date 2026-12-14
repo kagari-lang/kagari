@@ -1,5 +1,5 @@
 use super::{assert_scalar_outcome, compile, function, link, run_root};
-use crate::vm::{Argument, ExecutionError, Fault, Limits, Value, Vm, driver::DriveStatus};
+use crate::vm::{Argument, ExecutionError, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     verify::VerifiedCompactProgram,
@@ -49,7 +49,7 @@ fn indirect_never_calls_preserve_the_original_trap(#[case] level: OptLevel) {
         ["via_closure", "via_interface", "get_marker"],
         &cancel,
     );
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     for ((entry, mark), site) in [(closure, 11), (interface, 22)].into_iter().zip(targets) {
         let Err(error) = vm.run_named(
             &entry,
@@ -84,7 +84,7 @@ fn never_await_preserves_the_producer_trap_across_parking() {
         ["stop_after", "await_future", "await_task", "get_marker"],
         &cancel,
     );
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let pending = |vm: &mut Vm| vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let (gate, unused) = pending(&mut vm);
     let cold = run_root(

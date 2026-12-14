@@ -16,7 +16,7 @@ use crate::{
     code::tests::wire_draft,
     heap::GcError,
     native::bundled::CompactProviders,
-    vm::{Fault, Limits, driver::DriveStatus},
+    vm::{Fault, RuntimeLimits, driver::DriveStatus},
 };
 
 use super::{compile, compile_fixture, stripped};
@@ -40,7 +40,7 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
     let mut library = engine
         .link(stripped(library, &cancel), &cancel)
         .unwrap()
-        .runtime(Limits::default());
+        .runtime(RuntimeLimits::default());
     assert!(
         matches!(library.run_entry(&cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry) && error.location.is_none())
     );
@@ -54,7 +54,7 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
         program.bind::<(), i32>("main"),
         Err(BindError::Missing)
     ));
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let sync = runtime.run_entry(&cancel).unwrap();
     assert_eq!(sync.scalar::<i32>(), Some(12));
     assert_eq!(sync.scalar::<u32>(), None);
@@ -74,7 +74,7 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
         )
         .unwrap()
         .into_shared();
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let queued = runtime.start_entry(&cancel).unwrap();
     let changed = SCALAR
         .replace("n + 3", "n + 2147483647")
@@ -103,7 +103,7 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
         "n + 2147483647"
     );
     let add = program.bind::<(i32,), i32>("add_three").unwrap();
-    let sync_error = runtime.call(add, (1,), &cancel).unwrap_err();
+    let sync_error = runtime.call_with_cancel(add, (1,), &cancel).unwrap_err();
     let sync_location = sync_error.location.unwrap();
     assert_eq!(location.image_id, sync_location.image_id);
     assert_eq!(location.pc, sync_location.pc);
@@ -121,7 +121,7 @@ fn running_entry_observes_local_or_forwarded_cancellation_and_owner_drop() {
     let program = Engine::default()
         .link(stripped(compile(LOOP_URI, LOOP, &cancel), &cancel), &cancel)
         .unwrap();
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let local = runtime.start_entry(&cancel).unwrap();
     let mut local_edge = None;
     assert_eq!(
@@ -215,7 +215,7 @@ fn propagated_err_payload_outlives_the_entry_result() {
     };
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(prepare(RESULT), &cancel).unwrap();
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let task = runtime.start_entry(&cancel).unwrap();
     let outcome = finish(&mut runtime, &task);
     let values = [
@@ -231,7 +231,7 @@ fn propagated_err_payload_outlives_the_entry_result() {
                 Ty::builtin(BuiltinType::String)
             )
         );
-        let mut sibling = program.runtime(Limits::default());
+        let mut sibling = program.runtime(RuntimeLimits::default());
         assert!(matches!(
             sibling.entry_failure(&value),
             Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
@@ -254,7 +254,7 @@ fn propagated_err_payload_outlives_the_entry_result() {
             &cancel,
         )
         .unwrap();
-    let mut runtime = success.runtime(Limits::default());
+    let mut runtime = success.runtime(RuntimeLimits::default());
     let value = runtime.run_entry(&cancel).unwrap();
     assert!(runtime.entry_failure(&value).unwrap().is_none());
 }

@@ -26,11 +26,8 @@ def run(
 def write_consumer_manifest(output: Path) -> None:
     manifest = ["[workspace]", "[package]", 'name = "kagari-aot-consumer"',
                 'version = "0.0.0"', 'edition = "2024"', "[dependencies]"]
-    for name in ["kagari", "kagari-base", "kagari-runtime", "kagari-stdlib"]:
-        options = f'path = {json.dumps(str(ROOT / "crates" / name))}'
-        if name == "kagari":
-            options += ', default-features = false, features = ["aot-load"]'
-        manifest.append(f'{name} = {{ {options} }}')
+    sdk_path = json.dumps(str(ROOT / "crates" / "kagari"))
+    manifest.append(f'kagari = {{ path = {sdk_path}, default-features = false, features = ["aot-load", "stdlib"] }}')
     manifest += ['[[bin]]', 'name = "kagari-aot-consumer"',
                  f'path = {json.dumps(str(ROOT / "crates/kagari/examples/aot_host.rs"))}',
                  "[profile.dev]", "opt-level = 1"]

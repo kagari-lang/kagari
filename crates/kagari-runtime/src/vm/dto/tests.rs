@@ -7,7 +7,7 @@ use crate::{
     },
     heap::{GcError, storage::StringBuilder},
     vm::{
-        Argument, Fault, Limits, TypedRoot, Value, Vm,
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm,
         tests::{function, link_core_fixture},
     },
 };
@@ -42,7 +42,7 @@ fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
         cancel,
     )
     .unwrap();
-    (Vm::dedicated(image.image, Limits::default()), layout)
+    (Vm::dedicated(image.image, RuntimeLimits::default()), layout)
 }
 
 fn string(vm: &mut Vm, text: &str) -> TypedRoot {
@@ -143,7 +143,7 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let (make, _) = function(&product, "graph");
     let ty = product.function(make).unwrap().signature.result.clone();
     let image = link_core_fixture(product, &cancel).image;
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let option = binding::option(ty.clone());
     let node = DtoLayout::new(
         ty.clone(),

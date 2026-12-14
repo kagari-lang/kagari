@@ -3,7 +3,7 @@ use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, Limits},
+    compact::{DtoRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
@@ -50,33 +50,36 @@ fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
     let pull = program.bind::<(), DtoRoot<Pair>>("pull").unwrap();
     let calls = program.bind::<(), i32>("calls").unwrap();
     let clear = program.bind::<(), ()>("clear").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
 
     for _ in 0..128 {
-        actor.call(start, (), &cancel).unwrap();
-        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 0);
-        let error = actor.call(pull, (), &cancel).err().expect("callback trap");
+        actor.call_with_cancel(start, (), &cancel).unwrap();
+        assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 0);
+        let error = actor
+            .call_with_cancel(pull, (), &cancel)
+            .err()
+            .expect("callback trap");
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(error.to_string(), "integer division by zero");
-        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 1);
+        assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 1);
 
-        let pair = actor.call(pull, (), &cancel).unwrap();
+        let pair = actor.call_with_cancel(pull, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&pair, Default::default(), &cancel)
                 .unwrap(),
             Some((200, 21))
         );
-        let end = actor.call(pull, (), &cancel).unwrap();
+        let end = actor.call_with_cancel(pull, (), &cancel).unwrap();
         assert_eq!(
             actor.decode_dto(&end, Default::default(), &cancel).unwrap(),
             None
         );
-        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 2);
-        actor.call(clear, (), &cancel).unwrap();
+        assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 2);
+        actor.call_with_cancel(clear, (), &cancel).unwrap();
     }
 }
 
@@ -108,11 +111,11 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     let retain = shared.bind::<(), ()>("retain").unwrap();
     let pull = shared.bind::<(), DtoRoot<Pair>>("pull").unwrap();
     let release = shared.bind::<(), ()>("release").unwrap();
-    let mut actor = shared.runtime(Limits {
+    let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
-    actor.call(retain, (), &cancel).unwrap();
+    actor.call_with_cancel(retain, (), &cancel).unwrap();
 
     let offset = "Vec::from([1])";
     let map_body = "item + offset[0]";
@@ -140,7 +143,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     drop(ballast);
     drop(actor.root_string(&pressure, &cancel).unwrap());
 
-    let pair = actor.call(pull, (), &cancel).unwrap();
+    let pair = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
         actor
             .decode_dto(&pair, Default::default(), &cancel)
@@ -148,8 +151,8 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
         Some((111, 131))
     );
 
-    actor.call(retain, (), &cancel).unwrap();
-    let pair = actor.call(pull, (), &cancel).unwrap();
+    actor.call_with_cancel(retain, (), &cancel).unwrap();
+    let pair = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
         actor
             .decode_dto(&pair, Default::default(), &cancel)
@@ -157,8 +160,8 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
         Some((1210, 1230))
     );
 
-    actor.call(release, (), &cancel).unwrap();
-    let end = actor.call(pull, (), &cancel).unwrap();
+    actor.call_with_cancel(release, (), &cancel).unwrap();
+    let end = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
         actor.decode_dto(&end, Default::default(), &cancel).unwrap(),
         None

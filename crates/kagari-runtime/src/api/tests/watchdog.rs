@@ -28,7 +28,7 @@ use crate::{
     api::engine::registration::HostPackage,
     host::HostError,
     native::{binding::NativeFault, bundled::CompactProviders},
-    vm::{ExecutionError, Fault, Limits, driver::DriveStatus},
+    vm::{ExecutionError, Fault, RuntimeLimits, driver::DriveStatus},
 };
 
 use super::{compile_fixture, stripped};
@@ -86,10 +86,10 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     let watched = program.bind::<(), ()>("watched").unwrap();
     let watched_task = program.bind_async::<(), ()>("watched_task").unwrap();
     let healthy = program.bind_async::<(), i32>("healthy").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let task = (!matches!(activation, Activation::Sync))
-        .then(|| actor.submit(watched_task, (), &cancel).unwrap());
-    let queued = actor.submit(healthy, (), &cancel).unwrap();
+        .then(|| actor.submit_with_cancel(watched_task, (), &cancel).unwrap());
+    let queued = actor.submit_with_cancel(healthy, (), &cancel).unwrap();
     let watchdog = actor.arm_watchdog();
 
     thread::scope(|scope| {
@@ -100,8 +100,8 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
             thread::sleep(DEADLINE);
             watchdog.expire();
             // The watched actor is still active and its expiry is live.
-            let mut sibling = program.runtime(Limits::default());
-            let task = sibling.submit(healthy, (), cancel).unwrap();
+            let mut sibling = program.runtime(RuntimeLimits::default());
+            let task = sibling.submit_with_cancel(healthy, (), cancel).unwrap();
             assert_eq!(sibling.drive_ready().unwrap(), DriveStatus::Idle);
             assert_eq!(task.outcome().unwrap().result().unwrap(), 42);
             finished.send(()).unwrap();
@@ -111,7 +111,7 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
                 matches!(actor.drive_ready(), Err(error) if matches!(error.fault, Fault::Cancelled))
             ),
             Activation::Sync => {
-                assert_watched_failure(&actor.call(watched, (), cancel).unwrap_err());
+                assert_watched_failure(&actor.call_with_cancel(watched, (), cancel).unwrap_err());
             }
         }
     });
@@ -127,13 +127,13 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     // timer must also be unable to cancel a subsequent, freshly armed drive.
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 42);
-    let cancelled = actor.submit(healthy, (), &cancel).unwrap();
+    let cancelled = actor.submit_with_cancel(healthy, (), &cancel).unwrap();
     cancelled.cancel();
-    let queued = actor.submit(healthy, (), &cancel).unwrap();
+    let queued = actor.submit_with_cancel(healthy, (), &cancel).unwrap();
     let stale = actor.arm_watchdog();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 42);
-    let next = actor.submit(healthy, (), &cancel).unwrap();
+    let next = actor.submit_with_cancel(healthy, (), &cancel).unwrap();
     let _current = actor.arm_watchdog();
     stale.expire();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);

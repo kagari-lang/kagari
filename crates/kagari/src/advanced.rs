@@ -1,0 +1,29 @@
+//! Explicit resource policies, source tooling and Runtime integration.
+pub use crate::program::reload::PreparedUpdate;
+pub use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+};
+pub use kagari_runtime::compact::{
+    BindError, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage,
+    FunctionMetadata, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema,
+    InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, SharedHost,
+    StructField, StructMethod, StructRoot, TypeMetadata, UniqueHost, Watchdog,
+};
+
+#[cfg(feature = "source")]
+pub use crate::engine::{
+    packages::PackageBuildSet,
+    source::{ArtifactOptions, SourceSession},
+};
+
+#[cfg(feature = "std-json")]
+pub use kagari_stdlib::portable::JsonLimits;
+
+#[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
+pub use crate::aot::{AotBundle, AotError, AotPolicy};
+
+#[cfg(feature = "source")]
+pub use kagari_package::project::{ProjectInputs, ProjectOptions};
+pub use kagari_runtime::compact::jit::BackendCounts;
+pub use kagari_types::ty::Ty;

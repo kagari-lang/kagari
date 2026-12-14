@@ -3,17 +3,15 @@
 //! Timings include the counting allocator's atomic bookkeeping overhead.
 mod memory;
 
-use kagari::{
-    Engine,
-    engine::{
-        source::{SourceSession, export},
-        with_jit,
-    },
+use kagari::engine::{
+    source::{SourceSession, export},
+    with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::source::{admission::CheckedCompilation, program::lower_program_with_demands};
 use kagari_mir::verify::verify_mir;
+use kagari_runtime::compact::Engine;
 use kagari_sema::db::SemanticDb;
 use kagari_source::{
     source::SourceFile,

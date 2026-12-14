@@ -18,7 +18,7 @@ use crate::{
         DriveStatus, Engine,
         jit::{BackendCounts, JitPreparation},
     },
-    vm::{Argument, Fault, Limits, SharedProgram, Value, Vm, tests::compile_draft},
+    vm::{Argument, Fault, RuntimeLimits, SharedProgram, Value, Vm, tests::compile_draft},
 };
 
 use super::{CANCEL_AT_RETURN, SHIM_STACK_BYTES, ScalarShim, StaticCode, jit_exclusion_fixture};
@@ -129,12 +129,12 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
         .unwrap()
         .into_shared();
     let named = program.bind::<(), i32>("other").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
     assert!(
         matches!(actor.start_entry(&cancel), Err(error) if matches!(error.fault, Fault::RequiredAotSchedulerEntry))
     );
-    assert_eq!(actor.call(named, (), &cancel).unwrap(), 7);
+    assert_eq!(actor.call_with_cancel(named, (), &cancel).unwrap(), 7);
 
     let interrupted = CancellationToken::default();
     CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));
@@ -190,7 +190,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
     let program = unsafe { Engine::default().link_aot(verified, native, false, &cancel) }.unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(37));
     assert_eq!(
@@ -238,7 +238,7 @@ fn aot_fallback_successor_uses_old_code_only_for_a_real_retained_closure() {
     let [make, invoke, other] =
         ["make", "invoke", "other"].map(|name| base.bind_export(name).unwrap());
     let publication = Arc::new(SharedProgram::new(base));
-    let mut vm = Vm::actor(publication.clone(), Limits::default());
+    let mut vm = Vm::actor(publication.clone(), RuntimeLimits::default());
     let Value::Ref(old_closure) = vm.run_named(&make, &[], &cancel).unwrap() else {
         panic!("expected a closure root")
     };

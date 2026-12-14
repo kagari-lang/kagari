@@ -67,6 +67,200 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## Rust SDK call and installation costs
+
+The December 14, 2026 Windows comparison used an Intel Core i7-10700F
+(16 logical processors), rustc 1.100.1 MSVC, Cargo dev with opt-level 1,
+default build parallelism, a single synchronous interpreter actor and no
+JIT. The comparison uses independent path consumers with default features
+disabled, `source` enabled, and `cancellation` either off or on. The new
+consumer also enables `derive` for the DTO sample. The baseline at
+`5af16022f` includes only the limits rename. It calls Runtime directly.
+The new consumer uses the [SDK surface](spec/embedding-api.md) and the
+same Runtime call path as a direct user.
+
+Each process warmed each operation once. Record median elapsed time per
+operation over five batches, then the median of three process runs per
+configuration, alternating checkout order. Black-box inputs and results.
+Count Rust allocation requests through a System allocator wrapper with a
+relaxed atomic counter. These timings include that bookkeeping. They do
+not measure retained memory, GC heap bytes or a production release build.
+The [add fixture](../crates/kagari/tests/fixtures/sdk/add.kgr) used the same
+source name and defaults in both builds. Bind once for repeated calls.
+
+| Warm operation | Batch | Before off | SDK off | Before on | SDK on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Install Core providers and source profile | 3 | 3.52 ms | 3.54 ms | 3.59 ms | 3.51 ms |
+| Fresh session, check, prepare and link | 3 | 53.02 ms | 50.62 ms | 51.71 ms | 51.82 ms |
+| Verify and link stripped KBC | 50 | 145 µs | 145 µs | 146 µs | 146 µs |
+| Bind typed add | 20,000 | 190 ns | 192 ns | 186 ns | 192 ns |
+| Typed call with reused token | 200,000 | 150 ns | 153 ns | 150 ns | 154 ns |
+| Typed call with fresh scope | 200,000 | 215 ns | 154 ns | 216 ns | 155 ns |
+| Dynamic call with fresh scope | 200,000 | unavailable | 204 ns | unavailable | 204 ns |
+
+The old fresh-scope row constructs a token for each invocation. The SDK
+uses `call` or `call_dynamic`. The reused-token row uses the original
+three-argument `call` or today's `call_with_cancel`. Scalar inputs were
+`(3i32, 4i32)` or the corresponding borrowed `Value` slice. The warm
+binding and repeated scalar paths averaged zero allocator requests except
+for one per old fresh token. The first implementation also allocated once
+per default call and twice more for dynamic argument vectors.
+[Cancellation state](../crates/kagari-base/src/cancellation.rs) now uses
+[Rust 1.100.1 OnceLock](https://doc.rust-lang.org/1.100.1/std/sync/struct.OnceLock.html)
+for each independent scope. Sharing or cancelling the token can allocate.
+[Dynamic preparation](../crates/kagari-runtime/src/api/runtime/dynamic.rs)
+keeps four inputs inline, with fallible spill and explicit temporary roots.
+
+At `981523fee` reused-token calls took 165 and 167 ns respectively. The
+consumer's LLVM IR (`cargo rustc -- --emit=llvm-ir`) still invoked fallible
+scalar preparation twice and iterated a mapped array to borrow the results.
+Inlining the direct carriers and projecting the fixed tuple positions lets
+the downstream consumer specialize those operations. The same ownership
+and error path remains for managed values. The final difference from the
+direct baseline was 3–4 ns on this machine. These observations apply to
+this small fixture and compiler profile.
+
+For the [one-field Score](../crates/kagari/tests/fixtures/sdk/values/provider.kgr)
+use the three bindings in [the value integration test](../crates/kagari/tests/sdk_values.rs).
+With 10,000 calls per batch, owned echo measured 2,142 / 2,212 ns
+(off / on, 17.004 allocations on average). Passing a previously rooted
+Score by reference and dropping the returned lease measured 459 / 471 ns
+(2 allocations). A final `read_root` snapshot measured 904 / 904 ns
+(8 allocations). For N calls on an existing root include N lease operations
+and one snapshot. Creating a fresh root costs extra. The retained identity
+has different semantics from N copies.
+
+**Build and storage.** Independent cold target directories with cached
+dependencies took 4m01s before and 3m26s after for the initial off-policy
+dev builds. Other Cargo builds ran concurrently. Those one-off observations
+predate tuning and cannot establish a build speedup. Final off-policy probe
+executables measured 16,424,448 and 16,842,240 bytes respectively. The new
+probe also exercised dynamic and derived DTO calls. Neither probe enabled
+Std. At `4de7dc9ed`, math-only embedded one 751,358-byte Std KBC. All six
+[Std group products](../crates/kagari-stdlib/image) totaled 5,493,988 KBC bytes
+versus 1,598,765 bytes for the previous combined product, excluding maps.
+Each group carried a verifiable prerequisite closure. The independent
+consumers in [check_features.py](../scripts/check_features.py) verify which
+products are actually present in math-only and full builds.
+
+## Modular bytecode measurements
+
+MB00 (`4de7dc9ed`) → MB06 (`d585c4a5a`). The six Std groups alone fell from
+5,493,988 to 1,358,629 KBC bytes (75.3% smaller). Counting Core/Alloc once,
+platform KBC bytes fell 69.1% for Full and 53.7% for Math. The Full host
+shrank 3,678,208 bytes. The Core-only host grew 456,704 bytes despite a
+smaller image. Hosts include linker and codec code.
+
+| Platform | KBC bytes | Map bytes | Frame + directory | Manifest | Local data | Module/function records |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Core + Alloc | 702,643 → 553,162 | 19,139 | 4,916 | 68,785 | 479,461 | 18/104 → 18/104 |
+| Plus Math | 1,454,001 → 673,691 | 22,594 | 5,152 | 148,652 | 519,887 | 39/208 → 22/105 |
+| Plus JSON + Collections | 3,040,412 → 1,348,358 | 19,966 | 11,475 | 290,488 | 1,046,395 | 73/464 → 40/244 |
+| Plus JSON + Random + Collections | 4,029,741 → 1,632,842 | 20,125 | 12,913 | 386,576 | 1,233,353 | 101/605 → 51/268 |
+| Plus all six groups | 6,196,631 → 1,911,791 | 23,912 | 13,620 | 605,659 | 1,292,512 | 160/921 → 59/275 |
+
+MB06 counts stored bytes and records including bootstrap clients. All images together resolve to 40 distinct module
+and 245 concrete function identities. Some identities have multiple concrete encodings. Compare section digest sets
+pairwise across the seven platform images and against both generations of each MB06 package and application. All
+intersections were empty. Aligning bootstrap optimization with consumer lowering raised Full's reused record count
+from 19 to 157 of 293. Searching required groups for matching specializations raised it to 193.
+
+| Root | Stripped package bytes with deps | Application bytes | Resolved modules/functions | Supplied by platform | Source-free host PE bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core | 2,285 → 2,055 | 2,055 | 1 / 2 | 0 / 0 | 7,524,864 → 7,981,568 |
+| Math | 692,965 → 187,932 | 187,932 | 38 / 105 | 17 / 103 | 8,467,968 → 8,292,352 |
+| JR | 1,212,241 → 568,963 | 568,963 | 46 / 238 | 17 / 182 | 11,052,032 → 9,260,032 |
+| Full | 1,287,882 → 685,595 | 685,595 | 51 / 242 | 17 / 176 | 13,362,688 → 9,684,480 |
+| Diamond | 1,192,624 → 502,059 | 501,462 | 48 / 232 | 17 / 226 | JR host |
+| Host | 3,667 → 3,396 | — | 3 / 2 | 0 / 0 | Core host |
+
+Diamond's 475,947-byte root imports 8,246, 9,620 and 8,246 bytes. One edit changed one module's constant table. 36
+of 37 local records (363,031 bytes) were unchanged. The successor still decoded, relocated and verified all 48
+modules and 232 functions before publication.
+
+**Workloads.** Give each root a public `probe() -> u64` returning 42 and `fn main() -> i32 { probe(); 1 }`. Use
+`memory:///main.kgr` for loose files. Core returns the literal. Math calls `gcd(84i64,42i64)`. Host calls
+`application::inventory::bonus(41u64)` registered as an increment. JR follows the
+[JSON and Random fixture](../crates/kagari/tests/fixtures/sdk/random.kgr), returning shuffled length + 39. Full
+replaces 39 with `gcd(78i64,39i64)`. The diamond uses four 1.0.0 packages with `src/lib.kgr` roots. Server sums
+combat and loot scores. Each calls `rules::mb_identity(rules::points())` from `../rules`, sharing one concrete
+generic body. Points returns 21 on parsing JSON `"1"`, zero otherwise. Increment the literal in Core, Host or Rules,
+or add one to each other result.
+
+**Method.** Windows 10 Pro 19045, i7-10700F (8C/16T), 64 GiB, Rust/Cargo 1.100.1 x86_64 MSVC. Build the temporary
+probe with `cargo build --locked --offline -p kagari --bin mb --no-default-features`, dev O1, default jobs, cached
+dependencies. Add `source,stdlib` for emission. Build separate hosts with no features, `std-math`,
+`std-json,std-random` or `stdlib`. Diamond installs JSON plus Collections on JR. Check embedded images and maps in
+instrumented PE files excluding PDBs. One interpreter actor, default limits, cancellation disabled. Medians (min–max
+where shown) of five fresh processes per workload, rotating workloads, alternating versions, warm filesystem,
+excluding build and launch. Start each pair below 38% sampled CPU usage. Background builds may still affect spread.
+
+| Root | Check ms | Lower + verify ms | Pack ms | Write µs | Read µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core | 62.4 → 58.2 | 1.37 → 1.23 | 0.11 → 0.139 | 445 → 354 | 130 → 139 |
+| Math | 183 → 204 | 170 → 177 | 23.5 → 28.4 | 598 → 468 | 397 → 185 |
+| JR | 364 → 373 | 341 → 334 | 44.2 → 55.6 | 878 → 666 | 658 → 417 |
+| Full | 419 → 408 | 347 → 341 | 50 → 60.1 | 970 → 715 | 502 → 256 |
+| Diamond | 359 → 347 | 320 → 329 | 46.1 → 58.1 | 841 → 1430 | 512 → 482 |
+| Host | 59.2 → 58.7 | 1.42 → 1.46 | 0.138 → 0.19 | 353 → 373 | 137 → 141 |
+
+In a fresh session time initial `compile_source` or `compile_package`, default `prepare`, then `from_verified` and
+`to_bytes` → `to_packages`. Compare root bytes with stripped `export`. Diamond `ProjectInputs::load` took 2.11 → 2.1
+ms separately.
+
+| Root | First install ms | Repeat install ms | First load ms | Repeat load ms | Stage ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core | 64.2 (62.9–76) → 73.4 (72.3–87.2) | 1.86 → 1.81 | 0.407 (0.398–0.653) → 0.528 (0.5–0.709) | 0.327 (0.225–0.498) → 0.345 (0.308–0.445) | 0.278 (0.264–0.305) → 0.376 (0.338–0.583) |
+| Math | 129 (128–151) → 151 (148–165) | 2.85 → 2.91 | 75.4 (72.7–78.9) → 87.5 (84.5–94.1) | 73.1 (70.9–77.6) → 84.8 (79.6–90) | 85.2 (83.6–100) → 98.2 (96–99.9) |
+| JR | 371 (357–412) → 403 (384–428) | 5.1 → 4.68 | 146 (134–188) → 184 (164–244) | 148 (140–156) → 165 (164–229) | 168 (152–178) → 178 (175–256) |
+| Full | 554 (547–611) → 619 (582–659) | 6.88 → 7.04 | 145 (141–151) → 173 (171–198) | 151 (140–157) → 174 (169–232) | 164 (158–212) → 196 (188–219) |
+| Diamond | 298 (278–315) → 297 (294–307) | 3.99 → 4.04 | 146 (136–155) → 166 (162–181) | 138 (132–143) → 175 (156–186) | 158 (151–164) → 193 (182–201) |
+| Host | 67.6 (65–85) → 75.1 (70.9–82.1) | 1.97 → 1.97 | 0.588 (0.528–0.615) → 0.71 (0.653–0.867) | 0.391 (0.335–0.46) → 0.541 (0.439–0.628) | 0.385 (0.372–0.404) → 0.509 (0.492–0.597) |
+
+Use `load_bytes` → `load` with explicit dependencies. After the call batch repeat construction, then load again on
+the original engine. Stage already-read bytes via `prepare_update`, publish and call the same handle and actor.
+Diamond returned 44 and the rest 43. Host failed to link without `bonus` and application packing rejected the custom
+service.
+
+| Root | Decode ms | Verify ms | Reader ms | Link ms | First µs | Steady µs | Publish µs | Next call µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Core | 0.0458 → 0.108 | 0.0773 → 0.0781 | 0.188 → 0.278 | 0.0396 → 0.0586 | 22.6 → 21.8 | 0.209 → 0.215 | 3.9 → 3.1 | 7.8 → 10.3 |
+| Math | 10.7 → 15.7 | 39.9 → 40.8 | 61.3 → 69.1 | 11.5 → 12.1 | 29.1 → 27.3 | 0.273 → 0.273 | 937 → 871 | 289 → 266 |
+| JR | 20.3 → 37.8 | 74.6 → 78.2 | 118 → 141 | 19.6 → 20.5 | 124 → 118 | 20.6 → 19.3 | 1340 → 1400 | 467 → 558 |
+| Full | 21 → 41.7 | 89.6 → 82.1 | 131 → 147 | 22.9 → 24.2 | 114 → 131 | 20.1 → 24.5 | 1430 → 1680 | 437 → 697 |
+| Diamond | 18.8 → 38.1 | 74.3 → 82 | 117 → 139 | 18.5 → 21 | 96.2 → 86.4 | 5.28 → 5.28 | 1410 → 1720 | 365 → 550 |
+| Host | 0.0672 → 0.162 | 0.121 → 0.121 | 0.231 → 0.34 | — | 28 → 28 | 0.252 → 0.27 | 3.4 → 4.7 | 7.8 → 10.5 |
+
+Time one bound call, then 10,000 black-boxed calls on Core, Math and Host or 100 otherwise. Report per call.
+Separately time `wire::decode` → `archive::decode` including relocation, then `VerifiedCompactProgram::new` and
+Runtime `link` except for SDK-only Host. Artifact reading includes verification and canonical encoding. Times
+overlap.
+
+| Root | Install KiB | Load KiB | Staged KiB | Released at publish / next call KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 4526/7207 → 3834/5545 | 5/27 → 6/29 | 5/27 → 6/29 | 3/2 → 4/2 |
+| Math | 8969/11648 → 7609/9303 | 1635/5518 → 1702/5903 | 1635/7717 → 1701/8023 | 1404/219 → 1425/258 |
+| JR | 26183/30027 → 21151/23993 | 2438/12094 → 2633/13489 | 2438/12537 → 2611/13469 | 1919/493 → 1963/604 |
+| Full | 39245/41947 → 32153/33869 | 2597/12387 → 2796/13851 | 2596/13138 → 2772/13835 | 2066/504 → 2111/617 |
+| Diamond | 19987/27263 → 16041/20498 | 2417/11562 → 2603/12454 | 2416/12244 → 2585/12877 | 1911/478 → 1955/587 |
+| Host | 4526/7208 → 3834/5547 | 8/39 → 9/43 | 8/39 → 9/43 | 6/2 → 6/2 |
+
+Retained / peak heap above each starting point using the
+[counting allocator](../crates/kagari/examples/architecture_baseline/memory.rs) with a relaxed atomic high-water
+mark. Timers include accounting. Publication leaves a snapshot on the old actor until the next call. Excludes mapped
+files, stack, allocator slack and OS caches.
+
+**Diamond application.** Starting from a prepared artifact, packing took 32.7 (28.9–48.3) ms, reading 321 (273–326)
+µs, initial load 162 (158–239) ms, repeat load 176 (159–198) ms and staging 177 (173–191) ms. Both delivery kinds
+had equal verified fingerprints and the same result before and after publication.
+
+**Regression.** Full's smaller input saved 246 µs in file reads while median repeat load grew 23 ms. Its isolated
+decode moved from 20.2–23.8 to 39.4–53.3 ms. The reader now expands a compressed manifest, decodes per-record
+definitions, checks canonical local bytes and resolves symbolic imports. The individual costs remain unisolated.
+Installed record seals avoid some re-encoding, but verification and linking still consume the entire graph. A change
+to one module gets no proportional staging benefit. Full's steady sample spans 19.7–25.3 µs versus 19.8–20.4
+previously. It cannot isolate an interpreter change.
+
 ## OC10 integrated comparison
 
 Initial A at `7e0acd701`, final B at `c313ad10e`, clean main.

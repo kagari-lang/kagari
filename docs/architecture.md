@@ -41,7 +41,7 @@ retain their code while ordinary calls select current implementations.
 [`kagari-web`](../crates/kagari-web/README.md) compiles the existing compiler and
 interpreter to `wasm32-unknown-unknown`; it is not a WASM code-generation backend.
 Its default `source` feature enables virtual-source compilation, while an
-independent no-default-features product loads validated `.kbc` without frontend
+independent no-default-features product loads validated `.kbc` or `.kapp` without frontend
 or native/AOT dependencies. SDK `web` is an independent platform capability,
 forwarding the browser measurement clock without changing deterministic script
 inputs. Both source and artifact-only Web products explicitly enable `cancellation`
@@ -116,6 +116,38 @@ dependencies. Check/lint use ordinary closure capture and keep lock publication
 separate. See [HIR optional facts](architecture/hir.md#optional-source-tool-facts)
 and [formatter architecture](architecture/syntax.md#formatting).
 
+## Modular delivery
+
+The compiler closes generic and interface demands before emission. Bytecode
+partitions this checked graph into package-owned records and a root link
+manifest. The [artifact contract](spec/artifacts.md) defines both delivery
+kinds. A separate [image-data leaf](../crates/kagari-image-data/src/lib.rs)
+makes immutable platform bytes available to the source-free linker without a
+dependency on Runtime, Std adapters or the compiler. A Bytecode-only build
+enables no platform features. Cargo features select available bytes. The
+engine independently selects and authorizes installed providers.
+
+The [Java SE 21 class format](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-4.html)
+and [resolution rules](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.4.3)
+separate local code from symbolic references. Kagari groups modules by
+package and resolves imports eagerly so an embedding host can reject an
+incomplete successor before publication. A [JAR manifest](https://docs.oracle.com/en/java/javase/21/docs/specs/jar/jar.html)
+can declare an entry and an external class path. A Kagari application
+closes all business dependencies at build time.
+
+Offline generation builds Core/Alloc first, then Std in prerequisite order.
+Only earlier products of that generation can supply external records. During
+loading, each compiled-in image owns a lazily initialized immutable directory
+over its static bytes. The directory stores neither callbacks nor publication
+authority. A section can retain a successful check of the canonical encoding
+for its exact immutable bytes and record kind. A cancelled or failed check
+does not initialize it. Relocation, full graph verification and Runtime
+admission still check each candidate and its actual bindings.
+The [linker](../crates/kagari-bytecode/src/wire/archive/link.rs) constructs
+a fresh Compact graph per candidate. No actor resolves package names on calls.
+Binary reload validates the complete successor against the retained demand
+set, including demands from older executions.
+
 ## Offline bytecode inspection
 
 [`kg inspect`](spec/toolchain-tools.md#kbc-disassembly) is separate from both source
@@ -123,31 +155,20 @@ tools and runtime preparation. The bytecode crate owns selection, identity/type
 presentation, reference resolution and instruction rendering; CLI owns file IO,
 arguments, buffering, final flush and diagnostics.
 
-`kagari_bytecode::disassembly::PreparedDisassembly::from_bytes` reuses bounded KBC
-decoding and complete envelope/bytecode verification under current compatibility
-defaults. It owns an immutable `VerifiedBytecodeProgram`, a small header summary
-and a MIR-presence flag. The decoded envelope and optional opaque MIR buffer are
-released before preparation returns. It does not clone the whole verified program
-just to preserve the header, construct a runtime, install providers or depend on
-source analysis, compiler lowering, MIR interpretation or code generation. The CLI
-binary may link those systems for its other commands; they are not this library's
-inspection boundary.
+[`PreparedDisassembly`](../crates/kagari-bytecode/src/disassembly.rs)
+accepts one file through `from_bytes` or a root and explicit companions through
+`from_bytes_with_dependencies`. Both paths verify the entire graph including
+any diagnostic attachment. Inspection retains the `VerifiedCompactProgram`,
+executable fingerprint, source presence and delivery summary. It drops
+attached source and needs no running engine or callbacks.
 
-`program()` borrows immutable evidence. `select()` resolves exact raw qualified
-names or artifact-local `@m:f` slots. `write_summary()`, `write_directory()` and
-`write_disassembly()` borrow the prepared value and stream to a caller-owned
-fallible `std::io::Write`; full rendering resolves selection before any output.
-The library stops on the first writer error and neither owns stdout nor flushes
-the caller's writer. CLI handles bounded file reads, final flush and status-1 IO
-errors, including broken pipes, without a buffered-drop retry.
+`write_directory` lists the resolved functions in global slot order.
+`write_disassembly` resolves an optional exact qualified name or `@<index>`
+before writing. This index is local to the linked graph. The renderer uses
+function-local word PCs and retained source origins. Both operations stream
+to a caller-owned writer and propagate the first IO error. The CLI handles
+final flush and broken pipes.
 
-Each rendering operation owns small borrowed resolution/reference indexes, jump
-labels and per-function debug location/range indexes. References are collected
-once from selected bodies and descriptor dependencies, not by traversing callee
-instructions. There is no persistent cache, duplicate decoded IR, semantic
-inference engine or CFG reconstruction. In particular, paths expose retained
-`PathRecord` facts rather than reconstructing host schema declarations. Debug
-annotations never become authoritative execution types or entry-slot mappings.
 The [artifact validation boundary](spec/artifacts.md#offline-disassembly-validation)
 and [output contract](spec/bytecode.md#disassembly-output) define these guarantees
 and the deliberate absence of raw-invalid inspection and source decompilation.
@@ -281,7 +302,8 @@ its current body. See [publication](architecture/runtime/reload.md).
 | kagari-exec | Executable declarations and envelopes, checked call/layout/operation contracts, linked verification and the physical `abi` module |
 | kagari-mir | Typed CFGs, verification, bounded analyses/passes and portable encoding |
 | kagari-compiler | Checked source lowering, specialization, bytecode emission and native input correspondence |
-| kagari-bytecode | Compact words, independent verification, bounded v2 codec and artifact envelope |
+| kagari-image-data | Feature-selected static bytes for Core/Alloc and Std, independent of verification and binding authority |
+| kagari-bytecode | Compact words, bounded record codecs, package and application linking and independent verification |
 | kagari-codegen | Compilation-only interface for projected Compact native facts |
 | kagari-codegen-cranelift | Shared scalar JIT/object emission and executable code ownership |
 | kagari-runtime | Linked program, actor VM, paged heap, Host and Native boundaries, and task driver |
@@ -1489,12 +1511,23 @@ and [Host interop](spec/host-interop.md).
 
 ## Embedding API
 
-The SDK composes `SourceSession`, the Runtime-owned `Engine`, verified `Program`
-and actor-local `Runtime`. `SharedProgram` adds compatible publication. A
-bound `TypedFunc` or `AsyncFunc` can be used by sibling actors, subject to exact
-argument, result and actor-root checks. Application registration and reflection
-use the checked declaration/type/field contract, with scoped access to Rust
-payloads. See [embedding](spec/embedding-api.md).
+The [SDK](spec/embedding-api.md) owns three embedding types. An immutable
+`Engine` shares a sealed Runtime engine, actor defaults and optional source
+provider evidence. It opens an isolated `SourceSession` per compilation.
+`Program` owns a detached linked image and immutable checked inputs for replay.
+`SharedProgram` adds a revision coordinator shared by clones. Runtime owns
+the actor, typed and dynamic handles, root leases and checked execution. Its
+source-free contracts have no dependency on SDK compilation.
+
+During update preparation the SDK captures the baseline and Runtime pins its
+committed base. The builder checks that the baseline is still current before
+input acquisition. Source lowering receives that base's retained demands and
+headers. All I/O, compilation, verification and linking occur outside the
+coordinator lock. Commit rechecks revision identity and cancellation under the
+lock, publishes through Runtime and swaps the prebuilt replay state. The
+retired capture is released after unlocking. Actors never take this lock.
+Dropping the last program handle releases replay inputs independently of live
+actors and their provider leases.
 
 ## Debugger and Tooling
 

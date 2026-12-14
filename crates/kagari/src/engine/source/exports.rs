@@ -23,8 +23,11 @@ use kagari_compiler::{
         provenance::collect_authored_sources,
     },
 };
-use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_exec::source::{SourceDocument, SourcePackage};
+use kagari_exec::{
+    declarations::executable::ExecutableModule, exec_types::named::NamedDeclaration,
+    updates::DemandEnvelope,
+};
 use kagari_mir::{passes::PassOptions, program::VerifiedMirProgram};
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
@@ -145,9 +148,7 @@ impl SourceSession {
     ) -> Result<Update, SourceUpdateError> {
         program.prepare_update_with(&lowering.cancel, |demands, headers| {
             self.require_shared_capture(candidate)?;
-            let compilation = candidate.compilation_input(&lowering.cancel)?;
-            let mir = lower_mir(candidate, &compilation, lowering, Some((demands, headers)))?;
-            Ok(emit_verified(mir, lowering)?)
+            Ok(prepare_retained(candidate, lowering, demands, headers)?)
         })
     }
 
@@ -190,6 +191,17 @@ pub fn export(checked: &CheckedModule, options: ArtifactOptions) -> CompileResul
             CompactArtifactError::Source(error) => error.into(),
             error => compact_error("source attachment", error, cancel),
         })
+}
+
+pub(super) fn prepare_retained(
+    candidate: &CheckedModule,
+    lowering: &MirLoweringOptions,
+    demands: &DemandEnvelope,
+    headers: &[NamedDeclaration],
+) -> CompileResult<VerifiedCompactProgram> {
+    let compilation = candidate.compilation_input(&lowering.cancel)?;
+    let mir = lower_mir(candidate, &compilation, lowering, Some((demands, headers)))?;
+    emit_verified(mir, lowering)
 }
 
 fn emit_verified(
@@ -260,7 +272,7 @@ mod tests {
     use crate::engine::{core_engine, source::SourceSession};
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        artifact::{CompactArtifact, CompactArtifactError},
+        artifact::{ArtifactKind, CompactArtifact, CompactArtifactError},
         source_package::SourcePackageError,
         word::{Operands, decode_at},
     };
@@ -391,7 +403,10 @@ mod tests {
             )
         };
         assert_eq!(&stripped[..4], b"KBCE");
-        assert_eq!(&stripped[12..18], b"KBC2\x02\x00");
+        assert_eq!(
+            ArtifactKind::detect(&stripped).unwrap(),
+            ArtifactKind::Package
+        );
         let artifact = CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
         assert!(artifact.source_package().is_none());
         let program = artifact.program().program();

@@ -16,7 +16,7 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::compact::{
     CompactProviders, Host, HostCtx, HostDeclaration, HostFault, HostFn, HostOutput, HostPackage,
-    HostRoot, InstallError, Limits, NativeFault, NativeRef, StringRoot,
+    HostRoot, InstallError, NativeFault, NativeRef, RuntimeLimits, StringRoot,
 };
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_source::source::SourceFile;
@@ -95,18 +95,20 @@ fn derived_host_fields_execute_through_the_compact_package() {
     let update = shared
         .bind_scoped::<RustPlayer, (i32,), i32>("update", &schema)
         .unwrap();
-    let mut runtime = shared.runtime(Limits::default());
+    let mut runtime = shared.runtime(RuntimeLimits::default());
     let mut player = RustPlayer {
         label: "keeper 🦀".into(),
         internal: vec![1, 2],
         hp: 3,
     };
 
-    let label = runtime.scope_host(&read, &mut player, (), &cancel).unwrap();
+    let label = runtime
+        .scope_host_with_cancel(&read, &mut player, (), &cancel)
+        .unwrap();
     assert_eq!(runtime.string(&label).unwrap(), "keeper 🦀");
     assert_eq!(
         runtime
-            .scope_host(&update, &mut player, (-17,), &cancel)
+            .scope_host_with_cancel(&update, &mut player, (-17,), &cancel)
             .unwrap(),
         -17
     );
@@ -121,9 +123,16 @@ fn derived_host_fields_execute_through_the_compact_package() {
     let retained = shared
         .bind::<(HostRoot<Player>,), HostRoot<Player>>("retained")
         .unwrap();
-    let alias = runtime.call(retained, (&old,), &cancel).unwrap();
-    assert_eq!(runtime.call(set, (&alias, 42), &cancel).unwrap(), 42);
-    let mut sibling = shared.runtime(Limits::default());
+    let alias = runtime
+        .call_with_cancel(retained, (&old,), &cancel)
+        .unwrap();
+    assert_eq!(
+        runtime
+            .call_with_cancel(set, (&alias, 42), &cancel)
+            .unwrap(),
+        42
+    );
+    let mut sibling = shared.runtime(RuntimeLimits::default());
     let Err(error) = sibling.root_host(&root) else {
         panic!("another actor rooted the registered payload");
     };
@@ -141,14 +150,21 @@ fn derived_host_fields_execute_through_the_compact_package() {
             },
         )
         .unwrap();
-    let error = runtime.call(set, (&old, 17), &cancel).unwrap_err();
+    let error = runtime
+        .call_with_cancel(set, (&old, 17), &cancel)
+        .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(
         error.to_string().contains("stale Host capability"),
         "{error}"
     );
     let current = runtime.root_host(&replacement).unwrap();
-    assert_eq!(runtime.call(set, (&current, 2), &cancel).unwrap(), 2);
+    assert_eq!(
+        runtime
+            .call_with_cancel(set, (&current, 2), &cancel)
+            .unwrap(),
+        2
+    );
 }
 
 #[test]

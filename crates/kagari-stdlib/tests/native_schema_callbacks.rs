@@ -14,8 +14,8 @@ use kagari_exec::{
     native_import::binding_id,
 };
 use kagari_runtime::compact::{
-    Dto, DtoRoot, DtoSchema, Limits, Managed, ManagedOutput, ManagedType, NamedDto, NativeCtx,
-    NativeFault, NativeFn, NativeRef, NativeRoot, NativeTarget, Parameter, typed,
+    Dto, DtoRoot, DtoSchema, Managed, ManagedOutput, ManagedType, NamedDto, NativeCtx, NativeFault,
+    NativeFn, NativeRef, NativeRoot, NativeTarget, Parameter, RuntimeLimits, typed,
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
@@ -182,11 +182,11 @@ fn typed_native_callbacks_isolate_dto_data_and_share_native_identity() {
     let linked = engine.link(verified, &cancel).unwrap();
     type ResultFields = (i32, i32, u64);
     let main = linked.bind::<(), DtoRoot<ResultFields>>("main").unwrap();
-    let mut actor = linked.runtime(Limits {
+    let mut actor = linked.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
-    let output = actor.call(main, (), &cancel).unwrap();
+    let output = actor.call_with_cancel(main, (), &cancel).unwrap();
     assert_eq!(
         actor
             .decode_dto(&output, Default::default(), &cancel)

@@ -2,8 +2,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef};
 use kagari_runtime::compact::{
-    CompactProviders, DebugPoint, DriveStatus, FutureRoot, Limits, Location, ReflectionAccessError,
-    Step, StepMode, StringRoot,
+    CompactProviders, DebugPoint, DriveStatus, FutureRoot, Location, ReflectionAccessError,
+    RuntimeLimits, Step, StepMode, StringRoot,
 };
 use kagari_source::source::SourceFile;
 
@@ -37,9 +37,11 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
     let delayed = program
         .bind_async::<(FutureRoot<i32>, i32), i32>("delayed")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let (pending, complete) = actor.pending_scalar::<i32>().unwrap();
-    let task = actor.submit(delayed, (&pending, 11), &cancel).unwrap();
+    let task = actor
+        .submit_with_cancel(delayed, (&pending, 11), &cancel)
+        .unwrap();
     let target = task.debug_target();
     let mut awaiting = None;
     let status = actor
@@ -80,7 +82,7 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
         .unwrap()
         .indexed_root()
         .unwrap();
-    let mut sibling = program.runtime(Limits::default());
+    let mut sibling = program.runtime(RuntimeLimits::default());
     assert!(
         sibling
             .watch_parked(target, 0, "watched")
@@ -145,7 +147,7 @@ fn source_free_facade_reflects_a_declared_field_and_replaces_tuple_by_value() {
     let fresh = program
         .bind_struct::<()>("fresh", "Collections", &[])
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let root = actor.call_struct(&fresh, (), &cancel).unwrap();
     assert_eq!(actor.reflect_type_of(&root).unwrap(), &fields.ty);
     assert!(matches!(

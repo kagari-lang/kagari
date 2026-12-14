@@ -105,14 +105,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut callbacks = None;
         for iteration in 0..WARMUP + samples {
             let start = Instant::now();
-            let result = runtime.call(entry, (elements,), &cancel);
+            let result = runtime.call_with_cancel(entry, (elements,), &cancel);
             let elapsed = start.elapsed().as_nanos();
             let checksum = result.map_err(|error| format!("{name} call {iteration}: {error:?}"))?;
             assert_eq!(checksum, expected, "{name} call {iteration} checksum");
             if name == "custom" {
                 let actual = (
-                    runtime.call(hash_calls, (), &cancel)?,
-                    runtime.call(eq_calls, (), &cancel)?,
+                    runtime.call_with_cancel(hash_calls, (), &cancel)?,
+                    runtime.call_with_cancel(eq_calls, (), &cancel)?,
                 );
                 assert_eq!(
                     actual,

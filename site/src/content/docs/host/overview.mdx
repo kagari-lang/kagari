@@ -7,16 +7,14 @@ import { page, source } from '@site/links.mjs';
 import SourceExample from '@components/SourceExample.astro';
 
 Suppose your Rust application receives a comma-separated message and lets a script
-choose how to split it. Rust supplies the text operation; Kagari supplies a public
-wrapper; Rust receives an optional pair of owned strings. Start with the source checkout
-from <a href={page('start/installation')}>installation</a>: Kagari is unpublished,
-so this guide uses the workspace SDK and its maintained examples, not a promised
-registry release or a separate generated host project.
+choose how to split it. Rust supplies the text operation. Kagari supplies a public
+wrapper. Rust receives an optional pair of owned strings. Start with the source checkout
+from <a href={page('start/installation')}>installation</a> and the workspace SDK.
 
 ## Run a complete small host
 
 This canonical example includes every import, registration and execution step.
-Run the command from the repository root:
+Run the command from the repository root.
 
 <SourceExample
   path="crates/kagari/examples/typed_native.rs"
@@ -26,24 +24,26 @@ Run the command from the repository root:
 
 The Rust callback splits `hello,雪,` at the first comma, leaving the trailing
 comma in the second field. The script wrapper calls that installed function
-once per input. Rust decodes the rooted `Option<(String, String)>` result into
-owned data. The second input has no separator, so the result is `None`, not an
-execution failure. Nothing in this example benchmarks runtime
-startup or requires a native code generator.
+once per input. The typed call decodes the owned `Option<(String, String)>`.
+The second input has no separator, so the result is `None`.
 
 ## Follow preparation, loading and execution
 
-1. **Select declarations.** `SourceSession::core` with `with_providers` selects
-   `application::text` from `text.kgr` and its contract. No stdlib is needed.
-2. **Compile source.** The caller snapshot supplies an `application` package alias.
-   `compile_snapshot` checks the script and `export` produces a portable artifact.
-   The script's in-memory URI is not a required disk file.
-3. **Install and link.** `HostPackage::install_with_providers` binds the Rust
-   adapter. `engine.link` checks the verified artifact against the providers and
-   returns a `Program` without invoking the wrapper.
+1. **Install providers.** `Engine::builder().module(...)` registers the
+   callback in `application::text`. Building the engine resolves declarations,
+   the package alias and the matching Rust implementation.
+2. **Compile source.** `engine.export_bytes` checks the client and emits a
+   portable artifact with the source text stripped.
+3. **Load the program.** `engine.load_bytes` independently verifies and links
+   the bytes against the installed providers.
 4. **Call explicitly.** `program.bind` checks the public `split_text` signature.
-   `program.runtime` creates an actor with independent mutable state. For this
-   signature, `actor.call` returns a root and `actor.decode_dto` reads the owned result.
+   `program.actor()` creates an actor with independent mutable state.
+   Reuse the same binding for both inputs.
+
+To run loose source directly, use `engine.compile(text)`. Core and Alloc
+are included. Select optional features and providers separately. For example,
+enable `std-math` and use `with_std_modules([StdModule::Math])` on the builder.
+Enable `stdlib` and use `with_stdlib()` for all six groups.
 
 Source compilation requires the SDK's `source` feature. A host loading a verified
 artifact instead needs neither the frontend nor packaged `.kgr` files. It runs

@@ -1,0 +1,10 @@
+use game::Score;
+
+pub fn echo(value: Score) -> Score {
+    value
+}
+
+pub fn increment(value: Score) -> Score {
+    value.points += 1;
+    value
+}

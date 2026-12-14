@@ -8,9 +8,9 @@ use crate::code::{LinkError, aggregate::AggregateSite};
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
-    FunctionRef, GcError, GcHeap, Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram,
-    Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as,
-    compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
+    FunctionRef, GcError, GcHeap, Opcode, Operands, RuntimeLimits, Scratch, SharedProgram,
+    StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle,
+    compile, compile_as, compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
 };
 use kagari_mir::passes::OptLevel;
 use kagari_types::ty::TyKind;
@@ -49,7 +49,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         .identity
         .clone();
     let image = StagedProgram::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     let scratch = vm.dedicated.as_deref_mut().unwrap();
     let mut consumed = None;
     let mut collected_with_staging = false;
@@ -110,6 +110,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         consumed = Some((frame.body, unused));
     };
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -154,7 +155,7 @@ fn wide_field_update_does_not_alias_the_first_scalar() {
     let update = wire_body(&product, "update");
     let ty = product.function(update).unwrap().signature.params[0].clone();
     let image = StagedProgram::link(product, &cancel).unwrap().image;
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let mut values = [0; 257];
     values[256] = 256;
     // SAFETY: Wide has only i32 fields, and no collection precedes rooting.
@@ -186,7 +187,7 @@ fn tuples_reconstruct_only_the_assigned_value_and_trace_shared_fields() {
         };
         let (escape, read) = (identity("escape"), identity("read"));
         let image = StagedProgram::link(product, &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         assert!(matches!(
             vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
             Value::Scalar(832_432)
@@ -359,7 +360,7 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     emit(probe, Opcode::ReturnScalar, Operands::A { a: 0 });
 
     let image = StagedProgram::link(verify(edited), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let Value::Ref(packet) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!("expected Data packet");
     };
@@ -467,7 +468,7 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
 
     let image = StagedProgram::link(verify(edited), &cancel).unwrap().image;
     let ordinal = FunctionRef::new(ordinal);
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let Value::Ref(empty) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!()
     };
@@ -497,9 +498,9 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
     };
     let mut vm = Vm::dedicated(
         image.clone(),
-        Limits {
+        RuntimeLimits {
             max_heap_bytes: cap,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
     );
     let Value::Ref(found) = vm.run(make, &[Argument::Scalar(1)], &cancel).unwrap() else {
@@ -519,9 +520,9 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
 
     let mut vm = Vm::dedicated(
         image,
-        Limits {
+        RuntimeLimits {
             max_heap_bytes: bytes - 1,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
     );
     assert!(
@@ -536,7 +537,7 @@ fn recursive_array_payload_preserves_a_cycle_and_mutation_through_the_returned_a
     let product = compile_with_level("ring.kgr", AGGREGATES, OptLevel::Release);
     let [ring, cut, linked] = ["ring", "cut", "linked"].map(|name| wire_body(&product, name));
     let image = StagedProgram::link(product, &cancel).unwrap().image;
-    let mut vm = Vm::dedicated(image, Limits::default());
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let Value::Ref(head) = vm.run(ring, &[], &cancel).unwrap() else {
         panic!()
     };
@@ -574,7 +575,7 @@ fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     let make = before.bind_named(&make).unwrap();
     let read = before.bind_named(&read).unwrap();
     let shared = Arc::new(SharedProgram::new(before.clone()));
-    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let Value::Ref(old_packet) = actor
         .run_named(&make, &[Argument::Scalar(0)], &cancel)
         .unwrap()

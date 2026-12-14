@@ -1,0 +1,7 @@
+pub fn score() -> i32 {
+    combat::points() + loot::points()
+}
+
+fn main() -> i32 {
+    score()
+}

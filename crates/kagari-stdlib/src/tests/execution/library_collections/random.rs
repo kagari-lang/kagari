@@ -37,12 +37,12 @@ fn seeded_stream_commits_only_complete_samples_across_aliases() {
     );
     assert_eq!(
         WORDS,
-        [(); 8].map(|()| actor.call(next, (), &cancel).unwrap())
+        [(); 8].map(|()| actor.call_with_cancel(next, (), &cancel).unwrap())
     );
 
     let mut actor = program.runtime(Default::default());
     for bounds in [(0, 0), (i64::MAX, i64::MIN)] {
-        let error = actor.call(sample, bounds, &cancel).unwrap_err();
+        let error = actor.call_with_cancel(sample, bounds, &cancel).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
         assert_eq!(
             error.to_string(),
@@ -52,30 +52,34 @@ fn seeded_stream_commits_only_complete_samples_across_aliases() {
     // For this span, the first seed-zero word is exactly the acceptance threshold.
     assert_eq!(
         actor
-            .call(sample, (i64::MIN, 3_236_015_134_823_734_305), &cancel)
+            .call_with_cancel(sample, (i64::MIN, 3_236_015_134_823_734_305), &cancel)
             .unwrap(),
         -3_236_015_134_823_734_305
     );
     for word in &WORDS[1..6] {
-        assert_eq!(actor.call(next, (), &cancel).unwrap(), *word);
+        assert_eq!(actor.call_with_cancel(next, (), &cancel).unwrap(), *word);
     }
     // At the widest span, the seventh word's offset exceeds i64::MAX.
     assert_eq!(
-        actor.call(sample, (i64::MIN, i64::MAX), &cancel).unwrap(),
+        actor
+            .call_with_cancel(sample, (i64::MIN, i64::MAX), &cancel)
+            .unwrap(),
         6_590_051_340_644_581_998
     );
-    assert_eq!(actor.call(next, (), &cancel).unwrap(), WORDS[7]);
+    assert_eq!(actor.call_with_cancel(next, (), &cancel).unwrap(), WORDS[7]);
 
     let mut actor = program.runtime(Default::default());
     // This span rejects six words, then commits all seven advances at once.
     assert_eq!(
-        actor.call(sample, (i64::MIN, 1), &cancel).unwrap(),
+        actor
+            .call_with_cancel(sample, (i64::MIN, 1), &cancel)
+            .unwrap(),
         -2_633_320_696_210_193_811
     );
-    assert_eq!(actor.call(next, (), &cancel).unwrap(), WORDS[7]);
+    assert_eq!(actor.call_with_cancel(next, (), &cancel).unwrap(), WORDS[7]);
 
     let mut actor = program.runtime(Default::default());
-    let task = actor.submit(reject, (), &cancel).unwrap();
+    let task = actor.submit_with_cancel(reject, (), &cancel).unwrap();
     let mut interrupted = false;
     let status = actor
         .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
@@ -99,5 +103,5 @@ fn seeded_stream_commits_only_complete_samples_across_aliases() {
     } else {
         WORDS[7]
     };
-    assert_eq!(actor.call(next, (), &cancel).unwrap(), expected);
+    assert_eq!(actor.call_with_cancel(next, (), &cancel).unwrap(), expected);
 }

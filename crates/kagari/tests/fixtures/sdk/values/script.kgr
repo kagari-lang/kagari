@@ -1,0 +1,7 @@
+pub struct Score {
+    pub var points: i32,
+}
+
+pub fn echo(value: Score) -> Score {
+    value
+}

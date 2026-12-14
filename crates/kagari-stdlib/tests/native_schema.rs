@@ -24,8 +24,9 @@ use kagari_derive::KagariValue;
 use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_runtime::{
     compact::{
-        CompactProviders, DtoLimits, DtoReader, DtoRecord, DtoRoot, DtoSchema, DtoWriter, Engine,
-        HostPackage, InstallError, Limits, LinkError, NamedDto, NativeFault, Parameter, Program,
+        CompactProviders, ConversionLimits, DtoReader, DtoRecord, DtoRoot, DtoSchema, DtoWriter,
+        Engine, HostPackage, InstallError, LinkError, NamedDto, NativeFault, Parameter, Program,
+        RuntimeLimits,
     },
     error::RuntimeErrorKind,
 };
@@ -210,7 +211,10 @@ fn source_free_registration_reconciles_recursive_fields_and_exact_mutability() {
     let root = actor
         .encode_dto(tree(), Default::default(), &cancel)
         .unwrap();
-    assert_eq!(actor.call(inspect, (&root,), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor.call_with_cancel(inspect, (&root,), &cancel).unwrap(),
+        42
+    );
 
     let TyKind::Struct(reference) = DtoRoot::<TreeValue>::ty().kind().clone() else {
         panic!("expected the declared struct");
@@ -263,7 +267,7 @@ fn owned_recursive_values_and_enum_payloads_survive_script_mutation_and_collecti
         .unwrap();
     let program = program(&cancel);
     let edit = program.bind::<(DtoRoot<TreeValue>,), ()>("edit").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -281,7 +285,7 @@ fn owned_recursive_values_and_enum_payloads_survive_script_mutation_and_collecti
             .unwrap(),
         before
     );
-    actor.call(edit, (&root,), &cancel).unwrap();
+    actor.call_with_cancel(edit, (&root,), &cancel).unwrap();
     for _ in 0..256 {
         actor
             .encode_dto(before.clone(), Default::default(), &cancel)
@@ -329,7 +333,7 @@ fn char_structural_dtos_preserve_their_generic_container_applications() {
         let rooted = actor
             .encode_dto(input, Default::default(), &cancel)
             .unwrap();
-        let copied = actor.call(call, (&rooted,), &cancel).unwrap();
+        let copied = actor.call_with_cancel(call, (&rooted,), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&copied, Default::default(), &cancel)
@@ -363,11 +367,11 @@ impl DtoRecord for Incomplete {
 fn dto_exits_retire_failed_conversion_roots_without_consuming_the_actor() {
     let cancel = CancellationToken::default();
     let program = program(&cancel);
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
-    let restricted = DtoLimits {
+    let restricted = ConversionLimits {
         max_depth: 2,
         ..Default::default()
     };

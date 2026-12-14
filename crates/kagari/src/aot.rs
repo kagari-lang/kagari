@@ -3,6 +3,7 @@ mod compact;
 
 pub use compact::AotBundle;
 
+use crate::{Engine, Program, Result as SdkResult};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::native::NativeCodeOwner;
 use libloading::Library;
@@ -108,5 +109,25 @@ impl TestDirectory {
 impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Engine {
+    /// Admit an already authenticated and loaded native bundle.
+    /// The resulting program inherits actor limits and has no source baseline.
+    pub fn link_aot(
+        &self,
+        bundle: AotBundle,
+        policy: AotPolicy,
+        cancel: &CancellationToken,
+    ) -> SdkResult<Program> {
+        cancel.check()?;
+        let inner = bundle.link(&self.0.engine, policy, cancel)?;
+        Ok(Program {
+            inner,
+            limits: self.0.limits,
+            #[cfg(feature = "source")]
+            replay: None,
+        })
     }
 }

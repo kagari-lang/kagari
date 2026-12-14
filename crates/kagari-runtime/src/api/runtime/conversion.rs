@@ -1,0 +1,425 @@
+//! Sealed argument preparation for synchronous calls. Ordinary roots and
+//! scalars keep their exact direct representation, even in a mixed tuple.
+
+use std::{fmt, marker::PhantomData};
+
+use kagari_base::cancellation::CancellationToken;
+use kagari_types::ty::Ty;
+
+use crate::{
+    api::value::{
+        ArrayRoot, DtoRoot, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot, TaskScopeRoot,
+        ValueType, sealed,
+    },
+    native::{binding::host::HostDeclaration, managed::ManagedType},
+    vm::{
+        Argument, ExecutionError, Fault, TypedRoot, Value, Vm,
+        dto::{
+            DtoValue,
+            derive::DtoDefinition,
+            named::{RegisteredCodec, decode_registered, encode_registered},
+            schema::DtoSchemas,
+            types::{
+                Codec, Conversion, Decode, DtoDecode, DtoEncode, DtoReference, Encode, reference,
+            },
+        },
+    },
+};
+
+use super::{Runtime, diagnostics::ConversionStage};
+
+pub(in crate::api) enum Prepared<'a> {
+    Direct(Argument<'a>),
+    Owned(TypedRoot),
+}
+
+impl Prepared<'_> {
+    #[inline]
+    pub(in crate::api) fn argument(&self) -> Argument<'_> {
+        match self {
+            Self::Direct(value) => *value,
+            Self::Owned(root) => Argument::Ref(root),
+        }
+    }
+}
+
+/// One sealed mapping to a public argument, with no VM carrier exposed.
+#[allow(private_bounds, reason = "only Runtime can construct arguments")]
+pub trait CallArgument: for<'a> Input<Arg<'a> = Self::Given<'a>> {
+    type Given<'a>;
+}
+
+/// A synchronous tuple of directly carried, owned or borrowed arguments.
+#[allow(private_bounds, reason = "execution and argument banks stay private")]
+pub trait CallParameters: for<'a> Invoke<Args<'a> = Self::Arguments<'a>> {
+    type Arguments<'a>;
+}
+
+/// A directly carried or converted synchronous result.
+#[allow(private_bounds, reason = "only Runtime can decode script values")]
+pub trait CallResult: Output + Sized + 'static {}
+
+pub(in crate::api) trait Input {
+    type Arg<'a>;
+
+    fn accepts_input(ty: &Ty, schemas: &DtoSchemas) -> bool;
+
+    fn prepare<'a>(
+        input: Self::Arg<'a>,
+        vm: &mut Vm,
+        cancel: &CancellationToken,
+        index: usize,
+    ) -> Result<Prepared<'a>, Fault>;
+}
+
+pub(in crate::api) trait Output: Sized {
+    fn accepts_result(ty: &Ty, schemas: &DtoSchemas) -> bool;
+
+    fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault>;
+}
+
+pub(in crate::api) trait Invoke {
+    type Args<'a>;
+
+    fn accepts(types: &[Ty], schemas: &DtoSchemas) -> bool;
+
+    fn execute(
+        inputs: Self::Args<'_>,
+        vm: &mut Vm,
+        cancel: &CancellationToken,
+        leading: Option<&TypedRoot>,
+        run: impl FnOnce(&mut Vm, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+    ) -> Result<Value, ExecutionError>;
+}
+
+impl CallParameters for () {
+    type Arguments<'a> = ();
+}
+
+impl Invoke for () {
+    type Args<'a> = ();
+
+    fn accepts(types: &[Ty], _: &DtoSchemas) -> bool {
+        types.is_empty()
+    }
+
+    fn execute(
+        (): (),
+        vm: &mut Vm,
+        _: &CancellationToken,
+        leading: Option<&TypedRoot>,
+        run: impl FnOnce(&mut Vm, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+    ) -> Result<Value, ExecutionError> {
+        match leading {
+            Some(root) => run(vm, &[Argument::Ref(root)]),
+            None => run(vm, &[]),
+        }
+    }
+}
+
+macro_rules! tuple {
+    ($($idx:literal $arg:ident: $ty:ident),+) => {
+        impl<$($ty: CallArgument),+> CallParameters for ($($ty,)+) {
+            type Arguments<'a> = ($($ty::Given<'a>,)+);
+        }
+
+        impl<$($ty: CallArgument),+> Invoke for ($($ty,)+) {
+            type Args<'a> = <Self as CallParameters>::Arguments<'a>;
+
+            fn accepts(types: &[Ty], schemas: &DtoSchemas) -> bool {
+                matches!(types, [$($arg,)+] if $($ty::accepts_input($arg, schemas))&&+)
+            }
+
+            fn execute(
+                ($($arg,)+): Self::Args<'_>,
+                vm: &mut Vm,
+                cancel: &CancellationToken,
+                leading: Option<&TypedRoot>,
+                run: impl FnOnce(&mut Vm, &[Argument<'_>]) -> Result<Value, ExecutionError>,
+            ) -> Result<Value, ExecutionError> {
+                let prepared = [$($ty::prepare($arg, vm, cancel, $idx)?,)+];
+                match leading {
+                    Some(root) => run(vm, &[Argument::Ref(root), $(prepared[$idx].argument()),+]),
+                    None => run(vm, &[$(prepared[$idx].argument()),+]),
+                }
+            }
+        }
+    };
+}
+
+tuple!(0 a: A);
+tuple!(0 a: A, 1 b: B);
+tuple!(0 a: A, 1 b: B, 2 c: C);
+tuple!(0 a: A, 1 b: B, 2 c: C, 3 d: D);
+
+macro_rules! direct_input {
+    ($ty:ty $(, $param:ident: $bound:ident)?) => {
+        impl $(<$param: $bound>)? CallArgument for $ty {
+            type Given<'a> = <Self as Parameter>::Input<'a>;
+        }
+
+        impl $(<$param: $bound>)? Input for $ty {
+            type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+            fn accepts_input(ty: &Ty, _: &DtoSchemas) -> bool {
+                *ty == <Self as Parameter>::ty()
+            }
+
+            // Expose the infallible direct carrier to downstream tuple monomorphizations.
+            #[inline]
+            fn prepare<'a>(input: Self::Arg<'a>, _: &mut Vm, _: &CancellationToken, _: usize)
+                -> Result<Prepared<'a>, Fault> {
+                Ok(Prepared::Direct(<Self as sealed::Parameter>::argument(input)))
+            }
+        }
+    };
+}
+
+macro_rules! direct {
+    ($($ty:ty $([$param:ident: $bound:ident])?),+ $(,)?) => {$(
+        direct_input!($ty $(, $param: $bound)?);
+
+        impl $(<$param: $bound>)? CallResult for $ty {}
+
+        impl $(<$param: $bound>)? Output for $ty {
+            fn accepts_result(ty: &Ty, _: &DtoSchemas) -> bool {
+                *ty == <Self as Parameter>::ty()
+            }
+
+            #[inline]
+            fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+                Ok(<Self as sealed::ValueType>::read(&value))
+            }
+        }
+    )+};
+}
+
+direct_input!(TaskScopeRoot);
+direct!(
+    (), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, StringRoot,
+    ArrayRoot<T> [T: ValueType], FutureRoot<T> [T: ValueType], DtoRoot<T> [T: DtoReference],
+    NativeRoot<T> [T: ManagedType], HostRoot<T> [T: HostDeclaration],
+);
+
+pub(in crate::api) trait Owned: Sized + 'static {
+    fn target(schemas: &DtoSchemas) -> Option<Ty>;
+
+    fn encode_owned(self, scope: &mut Conversion<'_, '_>) -> Result<DtoValue, Fault>;
+
+    fn decode_owned(value: DtoValue, scope: &mut Conversion<'_, '_>) -> Result<Self, Fault>;
+}
+
+impl<T: DtoDefinition> Owned for T
+where
+    T::Codec: RegisteredCodec<T>,
+{
+    fn target(schemas: &DtoSchemas) -> Option<Ty> {
+        schemas.target::<T>().map(|id| T::KIND.ty(id.clone()))
+    }
+
+    fn encode_owned(self, scope: &mut Conversion<'_, '_>) -> Result<DtoValue, Fault> {
+        encode_registered(self, scope, 0)
+    }
+
+    fn decode_owned(value: DtoValue, scope: &mut Conversion<'_, '_>) -> Result<Self, Fault> {
+        decode_registered(value, scope, 0)
+    }
+}
+
+macro_rules! structural {
+    ($ty:ty $(, $param:ident)*) => {
+        impl<$($param: DtoEncode + DtoDecode),*> Owned for $ty {
+            fn target(_: &DtoSchemas) -> Option<Ty> {
+                Some(<Self as Codec>::ty())
+            }
+
+            fn encode_owned(self, scope: &mut Conversion<'_, '_>) -> Result<DtoValue, Fault> {
+                <Self as Encode>::encode(self, scope, 0)
+            }
+
+            fn decode_owned(value: DtoValue, scope: &mut Conversion<'_, '_>) -> Result<Self, Fault> {
+                <Self as Decode>::decode(value, scope, 0)
+            }
+        }
+    };
+}
+
+structural!(String);
+structural!(Option<T>, T);
+structural!(Result<T, E>, T, E);
+structural!((A,), A);
+structural!((A, B), A, B);
+structural!((A, B, C), A, B, C);
+structural!((A, B, C, D), A, B, C, D);
+
+impl<T: Owned> CallArgument for T {
+    type Given<'a> = Self;
+}
+
+impl<T: Owned> Input for T {
+    type Arg<'a> = T;
+
+    fn accepts_input(ty: &Ty, schemas: &DtoSchemas) -> bool {
+        T::target(schemas).as_ref() == Some(ty)
+    }
+
+    fn prepare<'a>(
+        input: T,
+        vm: &mut Vm,
+        cancel: &CancellationToken,
+        index: usize,
+    ) -> Result<Prepared<'a>, Fault> {
+        encode(vm, input, cancel, index).map(Prepared::Owned)
+    }
+}
+
+impl<T: Owned> CallResult for T {}
+
+impl<T: Owned> Output for T {
+    fn accepts_result(ty: &Ty, schemas: &DtoSchemas) -> bool {
+        T::accepts_input(ty, schemas)
+    }
+
+    fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault> {
+        let Value::Ref(root) = value else {
+            return Err(Fault::InvalidEntry);
+        };
+        decode(vm, root, cancel)
+    }
+}
+
+fn encode<T: Owned>(
+    vm: &mut Vm,
+    value: T,
+    cancel: &CancellationToken,
+    index: usize,
+) -> Result<TypedRoot, Fault> {
+    vm.convert(cancel, |scope| reference(value.encode_owned(scope)?))
+        .map_err(|e| ConversionStage::Input { index }.failure(e))
+}
+
+fn decode<T: Owned>(vm: &mut Vm, root: TypedRoot, cancel: &CancellationToken) -> Result<T, Fault> {
+    vm.convert(cancel, |scope| {
+        T::decode_owned(DtoValue::from_root(root), scope)
+    })
+    .map_err(|e| ConversionStage::Output.failure(e))
+}
+
+/// An actor-local lease on a value with an owned conversion. Pass by shared
+/// reference to reuse the same script object, or copy via Runtime::read_root.
+pub struct Root<T> {
+    value: TypedRoot,
+    data: PhantomData<fn() -> T>,
+}
+
+impl<T> Root<T> {
+    fn new(value: TypedRoot) -> Self {
+        Self {
+            value,
+            data: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for Root<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Root")
+            .field("ty", self.value.ty())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Owned> CallArgument for Root<T> {
+    type Given<'a> = &'a Self;
+}
+
+impl<T: Owned> Input for Root<T> {
+    type Arg<'a> = &'a Self;
+
+    fn accepts_input(ty: &Ty, schemas: &DtoSchemas) -> bool {
+        T::accepts_input(ty, schemas)
+    }
+
+    fn prepare<'a>(
+        input: Self::Arg<'a>,
+        vm: &mut Vm,
+        _: &CancellationToken,
+        _: usize,
+    ) -> Result<Prepared<'a>, Fault> {
+        check_root(vm, input)?;
+        Ok(Prepared::Direct(Argument::Ref(&input.value)))
+    }
+}
+
+fn check_root<T: Owned>(vm: &Vm, root: &Root<T>) -> Result<(), Fault> {
+    // Root slab validation checks the owning actor and live slot generation.
+    // An actor cannot change lineages, even when adopting a new publication.
+    vm.heap.root_slot(root.value.root())?;
+    if !T::accepts_input(root.value.ty(), vm.dto_schemas()) {
+        return Err(Fault::InvalidAggregateLayout);
+    }
+    Ok(())
+}
+
+impl<T: Owned> CallResult for Root<T> {}
+
+impl<T: Owned> Output for Root<T> {
+    fn accepts_result(ty: &Ty, schemas: &DtoSchemas) -> bool {
+        T::accepts_input(ty, schemas)
+    }
+
+    fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+        let Value::Ref(root) = value else {
+            return Err(Fault::InvalidEntry);
+        };
+        Ok(Self::new(root))
+    }
+}
+
+#[allow(
+    private_bounds,
+    reason = "root operations are restricted to Runtime's sealed reference codecs"
+)]
+impl Runtime {
+    /// Convert once and keep the resulting object alive on this actor.
+    pub fn root<T: Owned>(&mut self, value: T) -> Result<Root<T>, ExecutionError> {
+        self.root_with_cancel(value, &CancellationToken::default())
+    }
+
+    /// Convert and root a value under the supplied cancellation token.
+    pub fn root_with_cancel<T: Owned>(
+        &mut self,
+        value: T,
+        cancel: &CancellationToken,
+    ) -> Result<Root<T>, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.admit(cancel)?;
+            Ok(Root::new(encode(vm, value, cancel, 0)?))
+        })
+    }
+
+    /// Copy the current contents of a live root into an owned Rust value.
+    pub fn read_root<T: Owned>(&mut self, value: &Root<T>) -> Result<T, ExecutionError> {
+        self.read_root_with_cancel(value, &CancellationToken::default())
+    }
+
+    /// Validate and copy a root under the supplied cancellation token.
+    pub fn read_root_with_cancel<T: Owned>(
+        &mut self,
+        value: &Root<T>,
+        cancel: &CancellationToken,
+    ) -> Result<T, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.admit(cancel)?;
+            check_root(vm, value)?;
+            Ok(decode(
+                vm,
+                TypedRoot {
+                    ty: value.value.ty().clone(),
+                    root: value.value.root().clone(),
+                },
+                cancel,
+            )?)
+        })
+    }
+}

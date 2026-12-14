@@ -1,10 +1,13 @@
 //! Standalone consumer: run a stripped artifact with `jit` and either cancellation policy.
-use kagari::engine::{core_engine, with_jit,with_tiered_jit};
+use kagari::engine::{core_engine, with_jit, with_tiered_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
-use std::{env,fs,thread,time::{Instant, Duration}};
+use std::{
+    env, fs, thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
@@ -59,7 +62,12 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
     );
 
     let before_fallback = actor.jit_entries();
-    assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
+    assert_eq!(
+        actor
+            .call_with_cancel(fallback, (9, -7, 1), &cancel)
+            .unwrap(),
+        -7
+    );
     assert_eq!(
         actor.jit_entries(),
         before_fallback,
@@ -68,24 +76,33 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
 }
 
 #[test]
-fn stripped_product_compiles_a_hot_entry_without_a_frontend(){
-    let cancel=CancellationToken::default();
-    let path=env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
-    let (product,source)=CompactArtifact::from_bytes(&fs::read(path).unwrap(),&cancel).unwrap().into_parts();
+fn stripped_product_compiles_a_hot_entry_without_a_frontend() {
+    let cancel = CancellationToken::default();
+    let path = env::var_os("KAGARI_JIT_ARTIFACT").expect("run check_features.py --jit-only");
+    let (product, source) = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel)
+        .unwrap()
+        .into_parts();
     assert!(source.is_none());
-    let program=with_tiered_jit(core_engine(&cancel).unwrap()).unwrap().link(product,&cancel).unwrap();
-    let step=program.bind::<(i32,i32),i32>("step").unwrap();
-    let mut actor=program.runtime(Default::default());
-    assert_eq!(actor.call(step,(5,6),&cancel).unwrap(),11);
-    assert_eq!(actor.jit_entries(),0);
-    let start=Instant::now();
-    while actor.jit_entries()==0 {
-        assert_eq!(actor.call(step,(8,9),&cancel).unwrap(),17);
-        assert!(start.elapsed()<Duration::from_secs(20),"{:?}",program.tiered_stats());
+    let program = with_tiered_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let step = program.bind::<(i32, i32), i32>("step").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call_with_cancel(step, (5, 6), &cancel).unwrap(), 11);
+    assert_eq!(actor.jit_entries(), 0);
+    let start = Instant::now();
+    while actor.jit_entries() == 0 {
+        assert_eq!(actor.call_with_cancel(step, (8, 9), &cancel).unwrap(), 17);
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            program.tiered_stats()
+        );
         thread::yield_now();
     }
-    let stats=program.tiered_stats().unwrap();
-    assert_eq!((stats.entries,stats.batches),(1,1));
-    assert!(stats.code_bytes>0);
-    assert_eq!(actor.jit_entries(),1);
+    let stats = program.tiered_stats().unwrap();
+    assert_eq!((stats.entries, stats.batches), (1, 1));
+    assert!(stats.code_bytes > 0);
+    assert_eq!(actor.jit_entries(), 1);
 }

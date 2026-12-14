@@ -28,7 +28,7 @@ use crate::{
         NativeLinkFault, NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
         storage::NativeStorageFault, typed,
     },
-    vm::{Argument, Limits, TypedRoot, Value, Vm, native::NativeCtx},
+    vm::{Argument, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx},
 };
 
 use super::{compile_file, declaration, function, native_import, param, verify};
@@ -406,8 +406,8 @@ fn receiver_policy_is_linked_to_the_typed_adapter_and_mutation_survives_the_loan
 
     let linked = engine.link(load(), &cancel).unwrap();
     let entry = linked.bind::<(i32,), i32>("exercise_loans").unwrap();
-    let mut runtime = linked.runtime(Limits::default());
-    assert_eq!(runtime.call(entry, (3,), &cancel).unwrap(), 38);
+    let mut runtime = linked.runtime(RuntimeLimits::default());
+    assert_eq!(runtime.call_with_cancel(entry, (3,), &cancel).unwrap(), 38);
 }
 
 #[test]
@@ -420,7 +420,7 @@ fn traced_native_edit_roots_the_displaced_sole_edge_across_collection() {
         ["install_child", "replace_child"].map(|name| function(&verified, name).1);
     let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
     let [install, replace] = [install, replace].map(|id| linked.bind_named(&id).unwrap());
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     let holder = payload(&mut vm, Holder(NativeEdge::EMPTY));
     let old = payload(&mut vm, Child(0b001));
     assert!(matches!(

@@ -12,8 +12,8 @@ use kagari_base::{
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
     compact::{
-        DtoFieldType, DtoRegistration, DtoRoot, DtoSchema, InstallError, Limits, Program, SerdeDto,
-        SerdeFieldType,
+        DtoFieldType, DtoRegistration, DtoRoot, DtoSchema, InstallError, Program, RuntimeLimits,
+        SerdeDto, SerdeFieldType,
     },
     error::RuntimeErrorKind,
 };
@@ -100,7 +100,7 @@ fn a_panicking_owned_visitor_retires_partial_graphs_before_the_next_call() {
     let cancel = CancellationToken::default();
     let program = fixture(&cancel);
     let read = program.bind::<(DtoRoot<Value>,), i32>("inspect").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -117,7 +117,7 @@ fn a_panicking_owned_visitor_retires_partial_graphs_before_the_next_call() {
             )))
             .is_err()
         );
-        assert_eq!(actor.call(read, (&root,), &cancel).unwrap(), 1);
+        assert_eq!(actor.call_with_cancel(read, (&root,), &cancel).unwrap(), 1);
     }
     let root = actor
         .encode_dto(graph(), Default::default(), &cancel)
@@ -139,7 +139,7 @@ fn serde_owned_graph_rejects_actual_cycles_through_recursive_enums() {
     let root = actor
         .encode_dto(graph(), Default::default(), &cancel)
         .unwrap();
-    actor.call(cycle, (&root,), &cancel).unwrap();
+    actor.call_with_cancel(cycle, (&root,), &cancel).unwrap();
     let failure = actor
         .decode_dto(&root, Default::default(), &cancel)
         .err()
@@ -150,7 +150,7 @@ fn serde_owned_graph_rejects_actual_cycles_through_recursive_enums() {
         message.contains("cycle") && message.contains("field children"),
         "{message}"
     );
-    actor.call(clear, (&root,), &cancel).unwrap();
+    actor.call_with_cancel(clear, (&root,), &cancel).unwrap();
     let recovered = actor
         .decode_dto(&root, Default::default(), &cancel)
         .unwrap()

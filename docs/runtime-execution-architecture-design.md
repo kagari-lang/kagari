@@ -3,7 +3,7 @@
 This design reference records the starting tradeoffs and primary-source research
 for the Compact migration. The [Runtime architecture](architecture/runtime.md)
 describes implemented ownership. [Remaining implementation work](implementation-roadmap.md#compact-runtime-follow-ups)
-and the speculative modular archive in §11 have separate scope. Historical
+and [modular delivery](architecture.md#modular-delivery) have separate scope. Historical
 benchmarks and implementation checkpoints are recorded in Git and the
 [performance baseline](performance-baseline.md).
 
@@ -2083,115 +2083,11 @@ maintained in [Runtime architecture](architecture/runtime.md) and the
 [execution specification](spec/execution.md). Deferred feature ownership is in
 the [roadmap](implementation-roadmap.md#compact-runtime-follow-ups).
 
-## 11. Post-RE04 Follow-Up: Modular `.kbc` Archive and Delta Reload
+## 11. Modular delivery and reload
 
-> **Scope boundary:** `RE01`–`RE02` require **no changes** to the existing
-> `.kbc` format; `RE03` pairs with [`MC03`](compiler-mir-architecture-design.md#6-compile-time-kbc-emission--fast-on-verifier-mc03)
-> to emit compact Dual-Bank `CompactOp(u32)` bytecode directly from the
-> compiler. Packaging `.kbc` into a modular per-module delta archive is a
-> **post-RE04 follow-up** that naturally pairs with replacing the unmaintained
-> `bincode` codec
-> ([codec follow-up](frontend-and-identity-architecture-plan.md#follow-up-after-fa03--replace-the-unmaintained-artifact-codec))
-> and the on-disk incremental build cache
-> ([incremental cache follow-up](frontend-and-identity-architecture-plan.md#8-post-fa06-follow-up-on-disk-red-green-incremental-cache-deferred)).
-
-### Why Split Compile Cache, Module Blobs, and Delivery Archive
-
-Today [`KbcArtifact`](../crates/kagari-bytecode/src/artifact.rs) serializes a
-whole program into a single monolithic `bincode` blob that bundles transitive
-dependency bytecode (`core`, `alloc`, `std`) directly inside every output. That
-makes small user `.kbc` artifacts carry ~400 KB of duplicated foundation/stdlib
-code, forces full re-serialization on one-module edits, and forces reload
-to decode, verify, and prepare unchanged modules.
-
-To keep user mental models unambiguous while supporting fast incremental builds
-and delta hot reload, **only two on-disk artifacts ever exist** (never loose
-per-module `.kbc` files); per-module `ModuleBlob`s are strictly **internal
-sections inside a `.kbc` archive**, never a separate shipped file format:
-
-| Artifact / Concept | On-Disk Form? | Owner & Lifetime | Purpose |
-| --- | --- | --- | --- |
-| **1. Incremental build cache** (`.kagari-cache/`) | Yes — build-dir cache (`dep_graph.bin` + `blobs.bin`, `.gitignore`d) | Compiler-internal, disposable, **never shipped** (analogous to `target/debug/incremental/`) | Per-`DefinitionId` body & per-`CompiledInstanceKey` red-green dependency tracking for fast recompilation. |
-| **2. Delivery archive** (`*.kbc`) | Yes — **sole shipped output file** | Consumed directly by `Engine::load_kbc` and hot reload (analogous to Java `.jar`, without ZIP overhead) | Single-file distribution with zero decompression overhead and O(1) slice access. |
-| **3. `ModuleBlob` (internal section)** | **No standalone disk file** | Byte slice embedded inside `*.kbc` (analogous to a `.class` entry *inside* a `.jar`) | Independent per-`ModuleIdentity` verification, BLAKE3 content hashing, and O(M) delta reload. |
-
-### Flat-Indexed `.kbc` Archive Layout
-
-Rather than wrapping modules in a ZIP container (which adds deflate overhead and
-prevents direct slice/mmap access), a modular `.kbc` is a **single flat-indexed
-archive**:
-
-```text
-+-------------------------------------------------------------------+
-| KbcHeader (fixed-size)                                            |
-|   magic = b"KBC\0", format_version, flags (e.g. HAS_DEBUG),       |
-|   package_id, dir_offset, deps_offset, debug_offset, total_len    |
-+-------------------------------------------------------------------+
-| ModuleDirectory (compact index table)                             |
-|   [0] ModuleIdentity("game::combat")                              |
-|       content_hash: [u8; 32] (BLAKE3 of ModuleBlob bytes)         |
-|       offset: u32, len: u32                                       |
-|   [1] ModuleIdentity("game::ui")                                  |
-|       content_hash: [u8; 32], offset: u32, len: u32               |
-|   ...                                                             |
-+-------------------------------------------------------------------+
-| ExternalDeps (contract digests ONLY — no bundled dep bytecode)    |
-|   - core  @ abi_digest_core  (satisfied by Engine built-in core)  |
-|   - std   @ abi_digest_std   (satisfied by Engine / standard.kbc) |
-|   - host  @ abi_digest_host  (satisfied by registered HostPackage)|
-+-------------------------------------------------------------------+
-| ModuleBlob[0]  (independent, self-contained, postcard-encoded)    |
-|   types / structs / enums / traits / impls / consts / functions   |
-|   local string & constant pool + symbolic cross-module refs       |
-+-------------------------------------------------------------------+
-| ModuleBlob[1]  ...                                                |
-+-------------------------------------------------------------------+
-| Optional DebugSection (omitted when stripped)                     |
-|   source file paths, line/column maps, local variable names       |
-+-------------------------------------------------------------------+
-```
-
-### Key Architectural Properties
-
-1. **No dependency bytecode duplication:** `standard.kbc` contains only `std`
-   `ModuleBlob`s plus an `ExternalDeps` digest referencing `core`. A user game
-   or plugin `.kbc` contains only user `ModuleBlob`s plus digests referencing
-   `core`, `std`, and the host's `HostPackage` ABI. On load, `Engine` checks
-   the `ExternalDeps` digests against its built-in `core`/`std` and registered
-   `HostPackage`s (rejecting mismatches with a clear link diagnostic).
-2. **O(M) hash-diff delta hot reload (following the §3 staging/commit contract):**
-   When `shared.stage_reload(&new_program)` builds a `ReloadCandidate` against a
-   newly built `.kbc` (or standalone `rt.reload(&new_program)` performs the
-   equivalent baseline-validated reload on a local installation):
-   - **Unchanged hash:** skip decoding, verification, and bytecode preparation
-     completely; reuse existing `Arc<PreparedFunc>`s and `active_funcs` slots.
-   - **Changed hash:** decode, verify, and prepare *only* the modified
-     `ModuleBlob`s into the candidate `ProgramImage`. Staging never publishes;
-     `shared.commit(candidate)` publishes the new `Arc<ProgramImage>` atomically
-     on `SharedProgram` per §3, each actor adopts it at its next host top-level
-     boundary, and GC reclaims only the superseded `Arc<PreparedFunc>`s from
-     `ProgramState::retained_images` once no live frames/closures/Futures
-     reference them.
-   - **Link-time cross-module resolution:** cross-module calls and type
-     references inside a `ModuleBlob` stay symbolic (by canonical
-     `ModuleIdentity` + item name/signature) and are resolved into O(1)
-     `FuncId`/`TypeId` indices once at load/reload time, so recompiling one
-     module never invalidates unrelated `ModuleBlob`s.
-3. **Zero-decompression random access and clean debug stripping:** Reading
-   `KbcHeader` + `ModuleDirectory` locates any module slice directly in O(1)
-   without decompressing an entire archive, enabling lazy module loading if
-   desired. Because `DebugSection` lives in a separate trailing section,
-   `KbcOptions::strip_debug()` can drop paths/line tables for production builds
-   without changing any `ModuleBlob` payload or its `content_hash`. (Whole-file
-   compression such as zstd remains an optional outer transport layer when
-   disk/network bandwidth matters more than load latency.)
-4. **Monomorphized generic specializations:** Because all executable script
-   generics are monomorphized at compile time, each concrete specialization
-   carries its structured `CompiledInstanceKey` (`ConcreteFunctionIdentity`)
-   and is deduplicated by key at archive/load time if multiple modules
-   instantiate the same concrete type arguments.
-5. **Zero public API churn:** The user-facing facade in §6.6 stays unchanged —
-   `Program::save_kbc`, `Engine::load_kbc`, `Engine::load_kbc_bytes`,
-   `SharedProgram::reload`, and `Runtime::reload` continue to operate on a
-   single `.kbc` artifact while gaining smaller bundles and automatic delta
-   reload underneath.
+[Linkable packages and runnable applications](spec/artifacts.md) share one
+linker and verifier. A `.kbc` root takes its companion packages explicitly.
+A `.kapp` contains all business packages. Both can import platform records.
+[Installation](architecture.md#modular-delivery) checks providers before
+[publication](spec/module-activation.md). A binary update supplies the
+complete successor and retains the same call selection rules as source reload.

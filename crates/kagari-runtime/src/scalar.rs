@@ -1,10 +1,14 @@
+use crate::api::runtime::conversion::{CallArgument, CallResult};
+
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 /// A Rust scalar with an exact Compact value type and bank representation.
-pub trait Scalar: sealed::Sealed + Sized + 'static {
+pub trait Scalar:
+    sealed::Sealed + for<'a> CallArgument<Given<'a> = Self> + CallResult + Sized + 'static
+{
     const TYPE: BuiltinType;
 
     fn encode(self) -> u64;

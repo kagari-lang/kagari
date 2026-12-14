@@ -19,10 +19,13 @@ use crate::{
         value::{ArrayRoot, FutureRoot, Parameters, ValueType},
     },
     code::reflection::{FieldSelection, ReflectedStruct, TypeMetadataError},
-    vm::{Argument, ExecutionError, Fault, TypedRoot, Value, aggregate::ReflectionAccessError},
+    vm::{ExecutionError, Fault, TypedRoot, Value, Vm, aggregate::ReflectionAccessError},
 };
 
-use super::{Runtime, Task};
+use super::{
+    Runtime, Task,
+    conversion::{CallParameters, CallResult},
+};
 
 /// A live actor lease with the exact public struct layout checked at binding.
 /// Neither a raw heap slot nor a type name can construct this capability.
@@ -65,6 +68,30 @@ pub enum StructFieldBindError {
 }
 
 impl StructRoot {
+    pub(super) fn new(
+        vm: &Vm,
+        layout: &Arc<ReflectedStruct>,
+        root: TypedRoot,
+    ) -> Result<Self, Fault> {
+        let generation = vm.struct_generation(layout, &root)?;
+        Ok(Self {
+            root,
+            generation,
+            layout: layout.clone(),
+        })
+    }
+
+    pub(super) fn ty(&self) -> &Ty {
+        self.root.ty()
+    }
+
+    pub(super) fn checked_root(&self, vm: &Vm) -> Result<&TypedRoot, Fault> {
+        if vm.struct_generation(&self.layout, &self.root)? != self.generation {
+            return Err(Fault::StaleImage);
+        }
+        Ok(&self.root)
+    }
+
     /// Bind a public field to the actual allocation generation of this root.
     pub fn bind_field<T: ValueType>(
         &self,
@@ -171,7 +198,7 @@ impl Runtime {
         cancel: &CancellationToken,
     ) -> Result<StructRoot, ExecutionError> {
         if !self.vm.owns_struct_layout(&function.layout) {
-            return Err(Fault::InvalidEntry.into());
+            return Err(Fault::InvalidHandle.into());
         }
         let args = A::encode(inputs);
         let value = self.with_execution_cancel(cancel, |vm, cancel| {
@@ -180,38 +207,38 @@ impl Runtime {
         let Value::Ref(root) = value else {
             return Err(Fault::InvalidAggregateLayout.into());
         };
-        let generation = self.vm.struct_generation(&function.layout, &root)?;
-        Ok(StructRoot {
-            root,
-            layout: function.layout.clone(),
-            generation,
-        })
+        Ok(StructRoot::new(&self.vm, &function.layout, root)?)
     }
 
     /// Call the current body of a checked Script method on this actor's struct.
-    pub fn call_method<A: Parameters, R: ValueType>(
+    pub fn call_method<A: CallParameters, R: CallResult>(
         &mut self,
         receiver: &StructRoot,
         method: &StructMethod<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, ExecutionError> {
+        self.call_method_with_cancel(receiver, method, inputs, &CancellationToken::default())
+    }
+
+    /// Call a checked Script method with the supplied cancellation token.
+    pub fn call_method_with_cancel<A: CallParameters, R: CallResult>(
+        &mut self,
+        receiver: &StructRoot,
+        method: &StructMethod<A, R>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<R, ExecutionError> {
-        if receiver.layout.lineage() != method.layout.lineage() {
-            return Err(Fault::InvalidAggregateLayout.into());
-        }
-        self.vm.check_struct_root(&method.layout, &receiver.root)?;
-        let tail = A::encode(inputs);
-        let tail = tail.as_ref();
-        let mut arguments = Vec::new();
-        arguments
-            .try_reserve_exact(tail.len() + 1)
-            .map_err(|_| Fault::AllocationFailure)?;
-        arguments.push(Argument::Ref(&receiver.root));
-        arguments.extend_from_slice(tail);
-        let result = self.with_execution_cancel(cancel, |vm, cancel| {
-            vm.run_named(&method.function.entry, &arguments, cancel)
-        })?;
-        Ok(R::read(&result))
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            let slot = vm.select_named(&method.function.entry, cancel)?;
+            if receiver.layout.lineage() != method.layout.lineage() {
+                return Err(Fault::InvalidAggregateLayout.into());
+            }
+            vm.check_struct_root(&method.layout, &receiver.root)?;
+            let result = A::execute(inputs, vm, cancel, Some(&receiver.root), |vm, args| {
+                vm.run_current(slot, args, cancel)
+            })?;
+            Ok(R::finish(result, vm, cancel)?)
+        })
     }
 
     /// Evaluate the current method body once to obtain its exact Future.
@@ -222,7 +249,7 @@ impl Runtime {
         inputs: A::Inputs<'_>,
         cancel: &CancellationToken,
     ) -> Result<FutureRoot<R>, ExecutionError> {
-        self.call_method(receiver, &method.0, inputs, cancel)
+        self.call_method_with_cancel(receiver, &method.0, inputs, cancel)
     }
 
     /// Evaluate the method factory and admit the resulting Future before returning.

@@ -143,7 +143,10 @@ fn run(program: &Program, jit: bool, case: Case, cancel: &CancellationToken, che
     } = case;
     let function = program.bind::<(i32, i32), i32>(entry).unwrap();
     let mut vm = program.runtime(Default::default());
-    let invoke = |vm: &mut Runtime, mode| vm.call(function, (mode, input), cancel).unwrap();
+    let invoke = |vm: &mut Runtime, mode| {
+        vm.call_with_cancel(function, (mode, input), cancel)
+            .unwrap()
+    };
     if matches!(mode, HIT..=REPLACE | REUSE) && entry.starts_with("map_") {
         assert_eq!(invoke(&mut vm, FILL), N);
         assert_eq!(invoke(&mut vm, HIT), (0..N).map(|i| i % 97).sum::<i32>());

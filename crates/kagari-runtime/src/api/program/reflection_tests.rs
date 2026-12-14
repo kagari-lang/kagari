@@ -15,7 +15,7 @@ use crate::{
         },
         tests::authored,
     },
-    vm::Limits,
+    vm::RuntimeLimits,
 };
 
 use super::{BindError, Program};
@@ -144,8 +144,14 @@ fn compact_reflection_follows_committed_aliases_without_retargeting_retained_bin
     assert_ne!(current.declaration, saved.declaration);
     assert_eq!(shared.function_metadata("first"), Ok(saved));
     assert_eq!(shared.public_type("mirror::IntCell", &[]), Ok(applied));
-    let mut runtime = shared.runtime(Limits::default());
+    let mut runtime = shared.runtime(RuntimeLimits::default());
     let rebound = shared.bind::<(i32,), i32>("api::selected").unwrap();
-    assert_eq!(runtime.call(retained, (10,), &cancel).unwrap(), 11);
-    assert_eq!(runtime.call(rebound, (10,), &cancel).unwrap(), 12);
+    assert_eq!(
+        runtime.call_with_cancel(retained, (10,), &cancel).unwrap(),
+        11
+    );
+    assert_eq!(
+        runtime.call_with_cancel(rebound, (10,), &cancel).unwrap(),
+        12
+    );
 }

@@ -70,12 +70,20 @@ fn core_only_script_and_native_calls() {
     let script = program.bind::<(), i32>("script").unwrap();
     let native = program.bind::<(), i32>("main").unwrap();
     let cases: [CallCase<'_>; 3] = [
-        ("empty", &|actor| actor.call(empty, (), &cancel).unwrap()),
+        ("empty", &|actor| {
+            actor.call_with_cancel(empty, (), &cancel).unwrap()
+        }),
         ("script", &|actor| {
-            assert_eq!(black_box(actor.call(script, (), &cancel).unwrap()), 42)
+            assert_eq!(
+                black_box(actor.call_with_cancel(script, (), &cancel).unwrap()),
+                42
+            )
         }),
         ("native", &|actor| {
-            assert_eq!(black_box(actor.call(native, (), &cancel).unwrap()), 42)
+            assert_eq!(
+                black_box(actor.call_with_cancel(native, (), &cancel).unwrap()),
+                42
+            )
         }),
     ];
     const CALLS: usize = 10_000;

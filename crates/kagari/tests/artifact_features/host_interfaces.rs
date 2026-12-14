@@ -40,7 +40,7 @@ fn exercise(
         .unwrap();
     let root = actor.root_host(&registration).unwrap();
     assert!(trace.lock().unwrap().is_empty());
-    assert_eq!(actor.call(run, (&root,), cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(run, (&root,), cancel).unwrap(), 42);
     assert_eq!(*trace.lock().unwrap(), expected);
 }
 
@@ -310,6 +310,6 @@ fn dynamic_host_calls_enforce_permissions_and_registered_output_contracts() {
         .unwrap();
     let root = actor.root_host(&registration).unwrap();
     assert!(trace.lock().unwrap().is_empty());
-    assert_eq!(actor.call(run, (&root,), &cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(run, (&root,), &cancel).unwrap(), 42);
     assert_eq!(*trace.lock().unwrap(), [42]);
 }

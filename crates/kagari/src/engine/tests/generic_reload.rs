@@ -95,8 +95,8 @@ fn persistent_static_char_preserves_state_and_rejects_integer_retyping(
     let mut actor = program.runtime(Default::default());
     let read = program.bind::<(), u32>("read").unwrap();
     let write = program.bind::<(), ()>("write").unwrap();
-    assert_eq!(actor.call(read, (), &cancel).unwrap(), 97);
-    actor.call(write, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 97);
+    actor.call_with_cancel(write, (), &cancel).unwrap();
 
     let changed_recipe = STATIC_CHAR.replace("'a'", "'z'");
     assert!(matches!(
@@ -105,14 +105,14 @@ fn persistent_static_char_preserves_state_and_rejects_integer_retyping(
             UpdateError::InitializerChange { declaration },
         ))) if declaration.name() == Some("STATE")
     ));
-    assert_eq!(actor.call(read, (), &cancel).unwrap(), 128578);
+    assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128578);
 
     let new_body = STATIC_CHAR.replace("u32::from(STATE)", "u32::from(STATE) + 1u32");
     let update = preparation
         .stage(&program, &session, &checked, &new_body, &cancel)
         .unwrap();
     program.publish(update).unwrap();
-    assert_eq!(actor.call(read, (), &cancel).unwrap(), 128579);
+    assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128579);
 
     let Err(error) = preparation.stage(&program, &session, &checked, STATIC_RETYPED, &cancel)
     else {
@@ -123,9 +123,9 @@ fn persistent_static_char_preserves_state_and_rejects_integer_retyping(
             if declaration.name() == Some("STATE")),
         "{error:?}"
     );
-    assert_eq!(actor.call(read, (), &cancel).unwrap(), 128579);
+    assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128579);
     let mut new_actor = program.runtime(Default::default());
-    assert_eq!(new_actor.call(read, (), &cancel).unwrap(), 98);
+    assert_eq!(new_actor.call_with_cancel(read, (), &cancel).unwrap(), 98);
 }
 
 #[rstest]
@@ -147,9 +147,14 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
     let save = program.bind::<(), ()>("save").unwrap();
     let release = program.bind::<(), ()>("release").unwrap();
     let evaluate = program.bind::<(i32, bool), i32>("evaluate").unwrap();
-    actor.call(save, (), &cancel).unwrap();
+    actor.call_with_cancel(save, (), &cancel).unwrap();
     for mode in 0..4 {
-        assert_eq!(actor.call(evaluate, (mode, false), &cancel).unwrap(), 1);
+        assert_eq!(
+            actor
+                .call_with_cancel(evaluate, (mode, false), &cancel)
+                .unwrap(),
+            1
+        );
     }
 
     let update = Preparation::CapturedSource
@@ -160,19 +165,36 @@ fn retained_generic_default_and_override_closures_use_current_operations_after_r
         // Compare a bound operation, a static default, and both early and
         // late interface boxes created by the specialized callback.
         for mode in 0..4 {
-            assert_eq!(actor.call(evaluate, (mode, fresh), &cancel).unwrap(), 0);
+            assert_eq!(
+                actor
+                    .call_with_cancel(evaluate, (mode, fresh), &cancel)
+                    .unwrap(),
+                0
+            );
         }
         // The callback's own authored body stays selected when it was created.
         assert_eq!(
-            actor.call(evaluate, (4, fresh), &cancel).unwrap(),
+            actor
+                .call_with_cancel(evaluate, (4, fresh), &cancel)
+                .unwrap(),
             i32::from(fresh)
         );
     }
 
-    actor.call(release, (), &cancel).unwrap();
-    assert_eq!(actor.call(evaluate, (4, false), &cancel).unwrap(), -1);
-    actor.call(save, (), &cancel).unwrap();
-    assert_eq!(actor.call(evaluate, (4, false), &cancel).unwrap(), 1);
+    actor.call_with_cancel(release, (), &cancel).unwrap();
+    assert_eq!(
+        actor
+            .call_with_cancel(evaluate, (4, false), &cancel)
+            .unwrap(),
+        -1
+    );
+    actor.call_with_cancel(save, (), &cancel).unwrap();
+    assert_eq!(
+        actor
+            .call_with_cancel(evaluate, (4, false), &cancel)
+            .unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -186,10 +208,12 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
     let save = program.bind::<(), ()>("save").unwrap();
     let release = program.bind::<(), ()>("release").unwrap();
     let evaluate = program.bind::<(bool, bool), i32>("evaluate").unwrap();
-    actor.call(save, (), &cancel).unwrap();
+    actor.call_with_cancel(save, (), &cancel).unwrap();
     for (stopped, result) in [(false, 42), (true, 0)] {
         assert_eq!(
-            actor.call(evaluate, (stopped, false), &cancel).unwrap(),
+            actor
+                .call_with_cancel(evaluate, (stopped, false), &cancel)
+                .unwrap(),
             result
         );
     }
@@ -201,14 +225,21 @@ fn retained_generic_try_calls_use_current_carrier_operations() {
     for fresh in [false, true] {
         for (stopped, result) in [(false, 43), (true, 0)] {
             assert_eq!(
-                actor.call(evaluate, (stopped, fresh), &cancel).unwrap(),
+                actor
+                    .call_with_cancel(evaluate, (stopped, fresh), &cancel)
+                    .unwrap(),
                 result
             );
         }
     }
-    actor.call(release, (), &cancel).unwrap();
+    actor.call_with_cancel(release, (), &cancel).unwrap();
     for stopped in [false, true] {
-        assert_eq!(actor.call(evaluate, (stopped, false), &cancel).unwrap(), -1);
+        assert_eq!(
+            actor
+                .call_with_cancel(evaluate, (stopped, false), &cancel)
+                .unwrap(),
+            -1
+        );
     }
 }
 
@@ -227,16 +258,25 @@ fn retained_factory_and_probe_select_current_operations() {
     let save = program.bind::<(), ()>("save").unwrap();
     let release = program.bind::<(), ()>("release").unwrap();
     let evaluate = program.bind::<(bool,), i32>("evaluate").unwrap();
-    actor.call(save, (), &cancel).unwrap();
-    assert_eq!(actor.call(evaluate, (false,), &cancel).unwrap(), 1);
+    actor.call_with_cancel(save, (), &cancel).unwrap();
+    assert_eq!(
+        actor.call_with_cancel(evaluate, (false,), &cancel).unwrap(),
+        1
+    );
 
     let update = Preparation::StrippedArtifact
         .stage(&program, &session, &checked, AFTER, &cancel)
         .unwrap();
     program.publish(update).unwrap();
     for fresh in [false, true] {
-        assert_eq!(actor.call(evaluate, (fresh,), &cancel).unwrap(), 0);
+        assert_eq!(
+            actor.call_with_cancel(evaluate, (fresh,), &cancel).unwrap(),
+            0
+        );
     }
-    actor.call(release, (), &cancel).unwrap();
-    assert_eq!(actor.call(evaluate, (false,), &cancel).unwrap(), -1);
+    actor.call_with_cancel(release, (), &cancel).unwrap();
+    assert_eq!(
+        actor.call_with_cancel(evaluate, (false,), &cancel).unwrap(),
+        -1
+    );
 }

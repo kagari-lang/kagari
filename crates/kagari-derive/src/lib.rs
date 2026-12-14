@@ -2,6 +2,7 @@
 mod host;
 mod native;
 mod schema;
+mod support;
 mod value;
 use proc_macro::TokenStream;
 use syn::{DeriveInput, Error, parse_macro_input};
@@ -27,8 +28,8 @@ pub fn native_data(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Describe an opaque Compact Native carrier with an explicit
-/// `#[kagari(target = path::TO_NATIVE_TARGET)]` constant descriptor.
+/// Identify an opaque Native carrier by `#[kagari(path = "game::damage::Config")]`
+/// or an explicit `#[kagari(target = path::TO_NATIVE_TARGET)]` descriptor.
 #[proc_macro_derive(KagariType, attributes(kagari))]
 pub fn kagari_type(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

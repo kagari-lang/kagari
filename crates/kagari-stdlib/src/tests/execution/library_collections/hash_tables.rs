@@ -2,7 +2,7 @@ use super::{linked_compact, verified_compact};
 use crate::{authored_standard, portable, tests::execution::common::compile_compact};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, ExecutionError, Limits, Runtime, TypedFunc},
+    compact::{DtoRoot, ExecutionError, Runtime, RuntimeLimits, TypedFunc},
     error::RuntimeErrorKind,
 };
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
@@ -42,7 +42,7 @@ fn assert_entries(
     cancel: &CancellationToken,
 ) {
     let mut next = || {
-        let item = actor.call(read, (), cancel).unwrap();
+        let item = actor.call_with_cancel(read, (), cancel).unwrap();
         actor.decode_dto(&item, Default::default(), cancel).unwrap()
     };
     let mut entries = [next().unwrap(), next().unwrap()];
@@ -70,9 +70,9 @@ fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode
             .bind::<(), DtoRoot<Option<(String, u8)>>>("ref_key")
             .unwrap();
         let mut actor = program.runtime(Default::default());
-        actor.call(start, (), &cancel).unwrap();
+        actor.call_with_cancel(start, (), &cancel).unwrap();
         assert_entries(&mut actor, read, &cancel);
-        let item = actor.call(ref_key, (), &cancel).unwrap();
+        let item = actor.call_with_cancel(ref_key, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&item, Default::default(), &cancel)
@@ -93,17 +93,17 @@ fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
         .unwrap();
     let ballast = "x".repeat(4096);
     let with_ballast = |bytes| {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: bytes,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         });
-        actor.call(start, (), &cancel).unwrap();
+        actor.call_with_cancel(start, (), &cancel).unwrap();
         let root = actor.root_string(&ballast, &cancel);
         (actor, root)
     };
     let pair_fits = |bytes| {
         let (mut actor, root) = with_ballast(bytes);
-        let result = root.and_then(|_keep| actor.call(plain_pair, (), &cancel));
+        let result = root.and_then(|_keep| actor.call_with_cancel(plain_pair, (), &cancel));
         match result {
             Ok(pair) => {
                 assert_eq!(
@@ -134,7 +134,7 @@ fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
     // The same tuple fits by itself; the additional Some allocation does not.
     let (mut actor, root) = with_ballast(high);
     let keep = root.unwrap();
-    let Err(error) = actor.call(read, (), &cancel) else {
+    let Err(error) = actor.call_with_cancel(read, (), &cancel) else {
         panic!("the pair fits but its Some wrapper must exceed quota");
     };
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
@@ -217,8 +217,10 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
 
     for guarded_write in [true, false] {
         let mut actor = program.runtime(Default::default());
-        actor.call(start, (), &cancel).unwrap();
-        let error = actor.call(attempt, (guarded_write,), &cancel).unwrap_err();
+        actor.call_with_cancel(start, (), &cancel).unwrap();
+        let error = actor
+            .call_with_cancel(attempt, (guarded_write,), &cancel)
+            .unwrap_err();
         if guarded_write {
             assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure, "{error}");
             assert_eq!(
@@ -233,15 +235,15 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
                 Some("fail_eq")
             );
         }
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
                 .unwrap(),
             (true, guarded_write)
         );
-        assert!(actor.call(original, (), &cancel).unwrap());
-        let value = actor.call(overwrite, (), &cancel).unwrap();
+        assert!(actor.call_with_cancel(original, (), &cancel).unwrap());
+        let value = actor.call_with_cancel(overwrite, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&value, Default::default(), &cancel)
@@ -281,11 +283,11 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
         (2, (true, 528, 0, 0)),
         (3, (true, 528, 0, 0)),
     ] {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
             ..Default::default()
         });
-        let result = actor.call(attempt, (mode,), &cancel);
+        let result = actor.call_with_cancel(attempt, (mode,), &cancel);
         match mode {
             // Value equality cleared the right table after the probe released it.
             1 => assert!(result.unwrap()),
@@ -293,7 +295,7 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
             2 => assert!(!result.unwrap()),
             _ => assert_invalidated_cursor(result.unwrap_err(), "comparison"),
         }
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
@@ -317,17 +319,23 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
     for (edit, operation) in [(0, "map insert"), (1, "map remove"), (2, "map clear")] {
         let mut actor = program.runtime(Default::default());
         assert!(
-            actor.call(edit_map, (edit,), &cancel).unwrap(),
+            actor.call_with_cancel(edit_map, (edit,), &cancel).unwrap(),
             "{operation}"
         );
-        assert_invalidated_cursor(actor.call(read_map, (), &cancel).unwrap_err(), operation);
+        assert_invalidated_cursor(
+            actor.call_with_cancel(read_map, (), &cancel).unwrap_err(),
+            operation,
+        );
     }
 
     let remove_set = program.bind::<(), bool>("remove_set").unwrap();
     let read_set = program.bind::<(), ()>("read_set_cursor").unwrap();
     let mut actor = program.runtime(Default::default());
-    assert!(actor.call(remove_set, (), &cancel).unwrap());
-    assert_invalidated_cursor(actor.call(read_set, (), &cancel).unwrap_err(), "set remove");
+    assert!(actor.call_with_cancel(remove_set, (), &cancel).unwrap());
+    assert_invalidated_cursor(
+        actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
+        "set remove",
+    );
 }
 
 #[test]
@@ -345,25 +353,39 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
 
     // The live 48 rows fit; adding row 49 needs 128 rather than 64 buckets.
     // Reads must still fit while the old index survives a failed staged rebuild.
-    let mut limited = program.runtime(Limits {
+    let mut limited = program.runtime(RuntimeLimits {
         max_heap_bytes: 5 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    assert_eq!(limited.call(start, (), &cancel).unwrap(), 48);
+    assert_eq!(limited.call_with_cancel(start, (), &cancel).unwrap(), 48);
     for _ in 0..2 {
-        let error = limited.call(grow, (), &cancel).unwrap_err();
+        let error = limited.call_with_cancel(grow, (), &cancel).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(error.to_string(), "actor managed heap limit exceeded");
-        assert!(limited.call(entries_match, (false,), &cancel).unwrap());
+        assert!(
+            limited
+                .call_with_cancel(entries_match, (false,), &cancel)
+                .unwrap()
+        );
     }
-    assert!(limited.call(read_old_cursor, (), &cancel).unwrap());
+    assert!(
+        limited
+            .call_with_cancel(read_old_cursor, (), &cancel)
+            .unwrap()
+    );
 
-    let mut unbounded = program.runtime(Limits::default());
-    assert_eq!(unbounded.call(start, (), &cancel).unwrap(), 48);
-    unbounded.call(grow, (), &cancel).unwrap();
-    assert!(unbounded.call(entries_match, (true,), &cancel).unwrap());
+    let mut unbounded = program.runtime(RuntimeLimits::default());
+    assert_eq!(unbounded.call_with_cancel(start, (), &cancel).unwrap(), 48);
+    unbounded.call_with_cancel(grow, (), &cancel).unwrap();
+    assert!(
+        unbounded
+            .call_with_cancel(entries_match, (true,), &cancel)
+            .unwrap()
+    );
     assert_invalidated_cursor(
-        unbounded.call(read_old_cursor, (), &cancel).unwrap_err(),
+        unbounded
+            .call_with_cancel(read_old_cursor, (), &cancel)
+            .unwrap_err(),
         "growing insert",
     );
 }
@@ -383,27 +405,27 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     let stored = shared
         .bind::<(), DtoRoot<Option<String>>>("stored_literal")
         .unwrap();
-    let mut actor = shared.runtime(Limits {
+    let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 8192,
         ..Default::default()
     });
     let read_effects = |actor: &mut Runtime| {
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         actor
             .decode_dto(&snapshot, Default::default(), &cancel)
             .unwrap()
     };
     let read_entry = |actor: &mut Runtime| {
-        let value = actor.call(lookup, (), &cancel).unwrap();
+        let value = actor.call_with_cancel(lookup, (), &cancel).unwrap();
         actor
             .decode_dto(&value, Default::default(), &cancel)
             .unwrap()
     };
-    actor.call(start, (), &cancel).unwrap();
-    actor.call(reset, (), &cancel).unwrap();
+    actor.call_with_cancel(start, (), &cancel).unwrap();
+    actor.call_with_cancel(reset, (), &cancel).unwrap();
     assert_eq!(read_entry(&mut actor), Some(42));
     assert_eq!(read_effects(&mut actor), (1, 1));
-    actor.call(reset, (), &cancel).unwrap();
+    actor.call_with_cancel(reset, (), &cancel).unwrap();
 
     // Change the selected Hash/Eq bodies, not the key relation or a helper they call.
     for old in ["HASH_EFFECT |= 1;", "EQ_EFFECT |= 1;", OLD_LITERAL] {
@@ -421,8 +443,8 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
 
     // Adopt the new publication and allocate several times the heap budget
     // before reading the old key. No cursor or external key root was kept.
-    assert_eq!(actor.call(pressure, (), &cancel).unwrap(), 528);
-    let key = actor.call(stored, (), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(pressure, (), &cancel).unwrap(), 528);
+    let key = actor.call_with_cancel(stored, (), &cancel).unwrap();
     assert_eq!(
         actor
             .decode_dto(&key, Default::default(), &cancel)

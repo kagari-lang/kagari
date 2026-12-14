@@ -23,6 +23,33 @@ macro_rules! module {
     };
 }
 
+/// Compose only the implementation imports and names available in this installation.
+pub const fn prelude(collections: bool, math: bool) -> &'static str {
+    match (collections, math) {
+        #[cfg(feature = "collections")]
+        (true, false) => concat!(
+            include_str!("../std/prelude.kgr"),
+            "\n",
+            include_str!("prelude-collections.kgr")
+        ),
+        #[cfg(feature = "math")]
+        (false, true) => concat!(
+            include_str!("../std/prelude.kgr"),
+            "\n",
+            include_str!("prelude-math.kgr")
+        ),
+        #[cfg(all(feature = "collections", feature = "math"))]
+        (true, true) => concat!(
+            include_str!("../std/prelude.kgr"),
+            "\n",
+            include_str!("prelude-collections.kgr"),
+            "\n",
+            include_str!("prelude-math.kgr")
+        ),
+        _ => include_str!("../std/prelude.kgr"),
+    }
+}
+
 pub const LIBRARY: LibrarySource = LibrarySource {
     packages: &[PackageSource {
         id: STD_PACKAGE_ID,
@@ -31,36 +58,54 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "array"),
             module!("std", "char"),
             module!("std", "cmp"),
+            #[cfg(feature = "collections")]
             module!("std", "collections"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "comparison"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "formatting"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "hash"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "hash", "map"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "hash", "set"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "sequence"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "sequence", "deque"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "sequence", "vec"),
             module!("std", "convert"),
+            #[cfg(feature = "debug")]
             module!("std", "debug"),
             module!("std", "default"),
             module!("std", "fmt"),
             module!("std", "future"),
             module!("std", "hash"),
             module!("std", "iter"),
+            #[cfg(feature = "json")]
             module!("std", "json"),
+            #[cfg(feature = "math")]
             module!("std", "math"),
+            #[cfg(feature = "math")]
             module!("std", "math", "f32"),
+            #[cfg(feature = "math")]
             module!("std", "math", "f64"),
             module!("std", "num"),
             module!("std", "ops"),
             module!("std", "option"),
+            #[cfg(feature = "random")]
             module!("std", "random"),
             module!("std", "result"),
             module!("std", "str"),
             module!("std", "string"),
             module!("std", "task"),
         ],
-        offered_prelude: Some(module!("std", "prelude")),
+        offered_prelude: Some(ModuleSource {
+            text: prelude(cfg!(feature = "collections"), cfg!(feature = "math")),
+            ..module!("std", "prelude")
+        }),
     }],
 };
 
@@ -69,7 +114,10 @@ pub const OUTPUT: LibrarySource = LibrarySource {
     packages: &[PackageSource {
         id: STD_PACKAGE_ID,
         alias: None,
-        ordinary_modules: &[module!("std", "io")],
+        ordinary_modules: &[
+            #[cfg(feature = "io")]
+            module!("std", "io"),
+        ],
         offered_prelude: None,
     }],
 };
@@ -124,7 +172,13 @@ pub fn add_standard<'a>(
     add_standard_defaults(assembly, recipients);
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "collections",
+    feature = "math",
+    feature = "json",
+    feature = "io"
+))]
 mod tests {
     use super::{LIBRARY, OUTPUT, STD_PACKAGE_ID};
 

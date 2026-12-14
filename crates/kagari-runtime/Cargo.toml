@@ -17,6 +17,7 @@ kagari-bytecode.workspace = true
 kagari-core-image.workspace = true
 kagari-exec.workspace = true
 kagari-types.workspace = true
+smallvec.workspace = true
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
 

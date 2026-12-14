@@ -20,6 +20,7 @@
 //! Decoding checks shape and bounds, not word grammar, instruction starts,
 //! origin coverage, call-window state or executable semantics.
 
+pub(crate) mod archive;
 mod bounds;
 mod function;
 mod io;
@@ -32,7 +33,7 @@ use self::{
     bounds::Bounds,
     io::{Input, Output},
 };
-use crate::program::{CompactProgram, ModuleRef};
+use crate::program::{CompactFunction, CompactModule, CompactProgram, ModuleRef};
 use bincode::{Error as BinError, ErrorKind as BinErrorKind};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -40,15 +41,16 @@ use kagari_base::{
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
         wire::{
-            DefinitionEncoding, MAX_PORTABLE_IDENTITY_RECORDS, PortableDefinitionError,
-            PortableDefinitionTable,
+            DefinitionDecoding, DefinitionEncoding, MAX_PORTABLE_IDENTITY_RECORDS,
+            PortableDefinitionError, PortableDefinitionTable,
         },
     },
 };
 use kagari_exec::{
-    exports::wire::ProgramExportsRecord,
-    source::wire::SourceManifestRecord,
+    exports::{ProgramExports, wire::ProgramExportsRecord},
+    source::{manifest::SourceManifest, wire::SourceManifestRecord},
     updates::{
+        UpdateEvidence,
         limits::{Budget, Limits, UpdateError},
         wire::UpdateEvidenceRecord,
     },
@@ -77,6 +79,8 @@ pub enum CompactCodecError {
     Limit(&'static str),
     #[error("invalid compact KBC record: {0}")]
     Invalid(&'static str),
+    #[error("artifact dependency: {0}")]
+    Dependency(String),
     #[error("noncanonical portable definition table")]
     NoncanonicalDefinitions,
     #[error(transparent)]
@@ -130,6 +134,23 @@ fn encode_records(
         bytes: Vec::new(),
         cancel,
     };
+    encode_header(program, encoding, &mut out)?;
+    for value in &program.modules {
+        module::encode(value, encoding, &mut out)?;
+    }
+    for value in &program.functions {
+        function::encode(value, encoding, &mut out)?;
+    }
+    check_cancel(cancel)?;
+    Ok(out.bytes)
+}
+
+fn encode_header(
+    program: &CompactProgram,
+    encoding: &DefinitionEncoding,
+    out: &mut Output<'_>,
+) -> Result<(), Error> {
+    let cancel = out.cancel;
     out.bytes(&MAGIC)?;
     out.record(&ISA_VERSION)?;
     out.record(&(
@@ -158,14 +179,7 @@ fn encode_records(
         )
         .map_err(evidence_error)?,
     )?;
-    for value in &program.modules {
-        module::encode(value, encoding, &mut out)?;
-    }
-    for value in &program.functions {
-        function::encode(value, encoding, &mut out)?;
-    }
-    check_cancel(cancel)?;
-    Ok(out.bytes)
+    Ok(())
 }
 
 /// Decode an unverified product. Rejects wrong ISA, trailing bytes, noncanonical
@@ -179,27 +193,17 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
         return Err(Error::BadMagic);
     };
     let mut input = Input::new(bytes, cancel);
-    let version = input.record()?;
-    if version != ISA_VERSION {
-        return Err(Error::UnsupportedIsa(version));
-    }
-    let (root, modules, functions): (ModuleRef, u32, u32) = input.record()?;
-    let mut bounds = Bounds::new(root, modules as usize, functions as usize)?;
-    let table = input.definitions()?;
-    let definitions = table.decode()?;
-    check_cancel(cancel)?;
-    let exports = input
-        .record::<ProgramExportsRecord>()?
-        .decode(&definitions, cancel)?;
-    let source_manifest = input
-        .record::<Option<SourceManifestRecord>>()?
-        .map(|manifest| manifest.decode(&definitions, cancel))
-        .transpose()?;
-    let update_evidence = input
-        .record::<UpdateEvidenceRecord>()?
-        .decode(&definitions, &mut evidence_budget(cancel)?)
-        .map_err(evidence_error)?;
-    bounds.evidence(&update_evidence, cancel)?;
+    let Header {
+        root,
+        mut bounds,
+        table,
+        definitions,
+        exports,
+        source_manifest,
+        update_evidence,
+    } = decode_header(&mut input)?;
+    let modules = bounds.modules;
+    let functions = bounds.functions;
     let modules = (0..modules)
         .map(|_| module::decode(&definitions, &mut input, &mut bounds))
         .collect::<Result<_, _>>()?;
@@ -232,6 +236,50 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
     Ok(program)
 }
 
+struct Header {
+    root: ModuleRef,
+    bounds: Bounds,
+    table: PortableDefinitionTable,
+    definitions: DefinitionDecoding,
+    exports: ProgramExports,
+    source_manifest: Option<SourceManifest>,
+    update_evidence: UpdateEvidence,
+}
+
+fn decode_header(input: &mut Input<'_, '_>) -> Result<Header, Error> {
+    let cancel = input.cancel;
+    let version = input.record()?;
+    if version != ISA_VERSION {
+        return Err(Error::UnsupportedIsa(version));
+    }
+    let (root, modules, functions): (ModuleRef, u32, u32) = input.record()?;
+    let bounds = Bounds::new(root, modules as usize, functions as usize)?;
+    let table = input.definitions()?;
+    let definitions = table.decode()?;
+    check_cancel(cancel)?;
+    let exports = input
+        .record::<ProgramExportsRecord>()?
+        .decode(&definitions, cancel)?;
+    let source_manifest = input
+        .record::<Option<SourceManifestRecord>>()?
+        .map(|manifest| manifest.decode(&definitions, cancel))
+        .transpose()?;
+    let update_evidence = input
+        .record::<UpdateEvidenceRecord>()?
+        .decode(&definitions, &mut evidence_budget(cancel)?)
+        .map_err(evidence_error)?;
+    bounds.evidence(&update_evidence, cancel)?;
+    Ok(Header {
+        root,
+        bounds,
+        table,
+        definitions,
+        exports,
+        source_manifest,
+        update_evidence,
+    })
+}
+
 fn check_cancel(cancel: &CancellationToken) -> Result<(), Error> {
     cancel.check().map_err(|_| Error::Cancelled)
 }
@@ -253,6 +301,15 @@ fn encoding(
     program: &CompactProgram,
     cancel: &CancellationToken,
 ) -> Result<DefinitionEncoding, Error> {
+    definitions_for(Some(program), &program.modules, &program.functions, cancel)
+}
+
+fn definitions_for(
+    graph: Option<&CompactProgram>,
+    modules: &[CompactModule],
+    functions: &[CompactFunction],
+    cancel: &CancellationToken,
+) -> Result<DefinitionEncoding, Error> {
     check_cancel(cancel)?;
     let mut references = HashSet::new();
     let mut visit = |id: &DefinitionId| {
@@ -268,14 +325,16 @@ fn encoding(
         }
         Ok(())
     };
-    program.exports.visit_definition_ids(&mut visit, cancel)?;
-    if let Some(manifest) = &program.source_manifest {
-        manifest.visit_definition_ids(&mut visit, cancel)?;
+    if let Some(program) = graph {
+        program.exports.visit_definition_ids(&mut visit, cancel)?;
+        if let Some(manifest) = &program.source_manifest {
+            manifest.visit_definition_ids(&mut visit, cancel)?;
+        }
+        program
+            .update_evidence
+            .visit_definition_ids(&mut visit, cancel)?;
     }
-    program
-        .update_evidence
-        .visit_definition_ids(&mut visit, cancel)?;
-    for module in &program.modules {
+    for module in modules {
         module.contract.visit_definition_ids(&mut visit, cancel)?;
         module
             .external_types
@@ -295,7 +354,7 @@ fn encoding(
             .host_fields
             .visit_definition_ids(&mut visit, cancel)?;
     }
-    for function in &program.functions {
+    for function in functions {
         function.identity.visit_definition_ids(&mut visit, cancel)?;
         function
             .signature

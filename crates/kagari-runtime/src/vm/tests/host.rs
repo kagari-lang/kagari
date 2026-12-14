@@ -31,8 +31,8 @@ use crate::{
     code::{Bindings, BodyIndex, LinkError, NamedEntry, ProgramImage, StagedProgram},
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
-        Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Limits, Location,
-        RunOutcome, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
+        Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
+        RuntimeLimits, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
         scratch::Scratch,
     },
 };
@@ -144,7 +144,7 @@ impl AuthoredHost {
             StagedProgram::link_with_bindings(verified, Bindings::host(bindings), cancel).unwrap();
         let entries = identities.map(|identity| linked.bind_named(&identity).unwrap());
         (
-            Vm::dedicated(linked.image, Limits::default()),
+            Vm::dedicated(linked.image, RuntimeLimits::default()),
             entries,
             schema,
         )
@@ -252,7 +252,7 @@ fn source_free_host_proxy_preserves_readonly_alias_during_script_execution() {
         StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let read = linked.bind_named(&read).unwrap();
     let update = linked.bind_named(&update).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     let handle = vm.insert_host(&schema, 10_i32).unwrap();
     let writable = vm.host_root(handle, schema.ty()).unwrap();
     let readonly = vm.host_root(handle.readonly(), schema.ty()).unwrap();
@@ -365,7 +365,7 @@ fn scoped_script_preparation_cancellation_obeys_execution_policy() {
         StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
     let slot = linked.function_ref(&update).unwrap();
     let update = linked.bind_named(&update).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     let mut hp = 10_i32;
     let result = vm.run_scoped_host(
         &schema,
@@ -437,7 +437,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
     let (bindings, schema) = authored.install(|_| {}, |_, _| {});
     let linked =
         StagedProgram::link_with_bindings(verified, Bindings::host(bindings), &cancel).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     let durable = vm.insert_host(&schema, 12_i32).unwrap();
     let durable = vm.host_root(durable, schema.ty()).unwrap();
 
@@ -471,6 +471,7 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                     }
                 };
                 let mut execution = Execution {
+                    conversion_limits: Default::default(),
                     native: None,
                     observation: None,
                     tasks: None,
@@ -724,6 +725,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
         let during_store = CancellationToken::default();
         let mut scratch = Scratch::default();
         let execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,
@@ -861,6 +863,7 @@ fn probe_storage_operand(
         }
     };
     let result = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

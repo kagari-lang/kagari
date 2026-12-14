@@ -3,4 +3,4 @@
 
 # Compare generated selector maps byte-for-byte on every platform.
 crates/kagari-core-image/core.map text eol=lf
-crates/kagari-stdlib/image/standard.map text eol=lf
+crates/kagari-stdlib/image/*.map text eol=lf

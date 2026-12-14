@@ -4,8 +4,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{CompactArtifact, CompactArtifactError},
-    wire,
+    artifact::{CompactArtifact, CompactArtifactError, encode_unverified},
     word::CompactOp,
 };
 use kagari_runtime::compact::{DriveStatus, FutureRoot};
@@ -39,11 +38,7 @@ fn compact_artifact_load_checks_non_entry_code_and_source_before_replacing_actor
         .find(|body| body.identity.declaration.name() == Some("spin"))
         .unwrap();
     spin.words[0] = CompactOp(u32::MAX);
-    let executable = wire::encode(&draft, &cancel).unwrap();
-    let mut corrupt_body = b"KBCE".to_vec();
-    corrupt_body.extend((executable.len() as u32).to_le_bytes());
-    corrupt_body.extend(0u32.to_le_bytes());
-    corrupt_body.extend(executable);
+    let corrupt_body = encode_unverified(&draft, &cancel).unwrap();
     assert!(matches!(
         CompactArtifact::from_bytes(&corrupt_body, &cancel),
         Err(CompactArtifactError::Verification(_))
@@ -72,7 +67,7 @@ fn compact_artifact_load_checks_non_entry_code_and_source_before_replacing_actor
 
 #[test]
 fn owned_string_response_does_not_keep_the_actors_result_root() {
-    use kagari_runtime::compact::Limits;
+    use kagari_runtime::compact::RuntimeLimits;
 
     let cancel = CancellationToken::default();
     let text = include_str!("../../tests/fixtures/compact-output.kgr");
@@ -84,9 +79,9 @@ fn owned_string_response_does_not_keep_the_actors_result_root() {
     let mut browser = BrowserSession::new().unwrap();
     let program = browser.session.engine.link(verified, &cancel).unwrap();
     let limit = 128 * 1024;
-    browser.session.runtime = Some(program.runtime(Limits {
+    browser.session.runtime = Some(program.runtime(RuntimeLimits {
         max_heap_bytes: limit,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     }));
     assert_eq!(response(browser.start())["status"], "runnable");
     let complete = finish(&mut browser);
@@ -199,7 +194,9 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
         .unwrap();
     let mut runtime = program.runtime(Default::default());
     let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
-    let waiter = runtime.submit(wait, (&pending,), &cancel).unwrap();
+    let waiter = runtime
+        .submit_with_cancel(wait, (&pending,), &cancel)
+        .unwrap();
     drop(pending);
     browser.session.runtime = Some(runtime);
     assert_eq!(response(browser.start())["status"], "runnable");
@@ -232,7 +229,9 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
     assert!(!complete.complete(7).unwrap());
 
     let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
-    let retired = runtime.submit(wait, (&pending,), &cancel).unwrap();
+    let retired = runtime
+        .submit_with_cancel(wait, (&pending,), &cancel)
+        .unwrap();
     drop(pending);
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(response(browser.reset())["status"], "idle");
