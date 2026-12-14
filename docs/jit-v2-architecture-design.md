@@ -4384,3 +4384,67 @@ Eight codegen cases, 13 SDK cases and four with cancellation passed,
 including exact trap sites, signed elements, high indices, effect
 order, pending roots, source-free execution and reentry. Structure,
 format, workspace Clippy and diff passed. Full matrices remain in CI.
+
+### JV22 Promote complete private scalar layouts
+
+Extend [JV07's private field promotion](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+from one slot to a complete admitted layout. As in
+[Rust 1.90 SROA](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs),
+account for all uses before splitting. Kagari additionally requires
+a same-module, non-suspending ordinary body, no observed stop, exact
+semantic scalar types, no escape even via edge arguments and a direct
+write. This consumes an already verified source body, never imported
+KBC. A wrapper storing a reference still needs independent admission.
+
+```mermaid
+flowchart LR
+    V[Verified MIR after local copies] --> U[Complete use counts]
+    U -->|Private scalar fields| S[One temporary home per slot]
+    S --> P[Existing SSA placement]
+    P -->|All promoted| M[Scalar joins and edge arguments]
+    P -->|Soft skip| R[Restore original columns and replace sites]
+    U -->|Other use| O[Original operations]
+    R --> O
+    O --> B[Ordinary verification and Compact emission]
+    M --> B
+    B --> I[Interpreter]
+    B --> J[Verified native projection]
+```
+
+For `Pair { right: b(), left: a() }` keep evaluation in that order,
+then initialize the homes in layout order. A swap on a back edge
+passes the two old SSA values simultaneously. Temporary homes occupy
+unused bits in existing verifier words. Expand each affected block once,
+preserving scopes and spans. Preflight all expansion work before moving
+any column. On a placement skip remove the inserted rows before undoing
+the replacements. Both paths discard all temporary homes. No new opcode,
+permanent metadata or Runtime cost. Saved storage follows the
+[physical heap rule](spec/runtime.md).
+
+Strengthened the existing field test with the reversed initializer and
+swap. The old implementation passed zero instead of two arguments.
+The skip case now checks two shifting sites in one block. Independent
+review checked complete uses, owner, admission, placement and rollback.
+Six MIR cases and eight SDK cases passed, including actual native
+execution, alias invalidation, traps, source forms and pending GC.
+Structure, format, workspace Clippy and diff passed.
+
+Four JV14 pairs with separately emitted KBC against JV21. Nine of 46
+products changed under each policy, all sharing the data module, up
+16–22 B. Checked flat fields VM 422.23 → 290.02 µs (287.88–292.67),
+JIT 31.27 → 31.23. Wrapping VM 423.23 → 291.60. The body fell from
+372 to 172 B, stack bound 176 → 128 B. Checked CLIF, VCode and text
+contain no heap access in the loop. The nested wrapper retained its
+allocation and 176.50 µs execution. Packed, Option and Result bytes
+were identical across producers, so no attribution for Result's
+131.98 → 124.21 change. All 14 full AWFY KBCs matched JV20 exactly.
+
+Combined JV21–22 vs JV20, same full AWFY screen with both engines and
+independent producers. All native probes passed. Paired micro / macro /
+all JIT ratios 0.985 / 0.993 / 0.988, VM 1.000 / 0.997 / 0.999.
+NBody 97.97 → 87.11 ms, Queens 103.61 → 105.76, Havlak still 960.24.
+The 204.33 ms JIT geometric mean is 8.60 times the JV08 HotSpot
+reference (separate runs). The main constraint is still managed work.
+Production inventory 120,638 effective lines (+1,100 since the audit),
+including 12,709 in MIR and 4,309 in the backend. Continue with matched
+collection controls and removal of the direct-call shadow.

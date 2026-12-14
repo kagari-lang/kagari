@@ -155,14 +155,30 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
         DefinitionKind::Struct,
         "Counter",
     );
-    let field = AggregateFieldRef {
+    let field = |slot| AggregateFieldRef {
         owner: owner.clone(),
-        slot: 0,
+        slot,
     };
-    let read = |dst| I::ReadAggregateField {
+    let read = |dst, slot| I::ReadAggregateField {
         dst: int(dst),
         base: object(2),
-        field: field.clone(),
+        field: field(slot),
+    };
+    let write = |base, slot, src| I::WriteAggregateField {
+        base: object(base),
+        field: field(slot),
+        value: int(src),
+    };
+    let make = |dst| I::MakeStruct {
+        dst: object(dst),
+        structure: owner.clone(),
+        fields: [1, 0]
+            .into_iter()
+            .map(|slot| StructFieldInit {
+                slot,
+                value: int(slot),
+            })
+            .collect(),
     };
     let cond = value(4, ValueType::Bool);
     let join = Terminator::Jump(BlockId::new(3));
@@ -171,16 +187,7 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
             vec![
                 literal(0, 10),
                 literal(1, 20),
-                I::MakeStruct {
-                    dst: object(2),
-                    structure: owner.clone(),
-                    fields: [StructFieldInit {
-                        slot: 0,
-                        value: int(0),
-                    }]
-                    .into_iter()
-                    .collect(),
-                },
+                make(2),
                 I::Move {
                     dst: object(3),
                     src: object(2),
@@ -189,8 +196,8 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
                     dst: cond,
                     constant: Constant::Bool(true),
                 },
-                read(5),
-                read(6),
+                read(5, 0),
+                read(6, 0),
             ],
             Terminator::Branch {
                 cond,
@@ -198,47 +205,33 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
                 else_block: BlockId::new(2),
             },
         ),
-        block(
-            vec![I::WriteAggregateField {
-                base: object(3),
-                field: field.clone(),
-                value: int(1),
-            }],
-            join.clone(),
-        ),
+        block(vec![write(3, 0, 1)], join.clone()),
         block(vec![], join),
-        block(vec![read(7)], Terminator::Return(Some(int(7)))),
+        block(vec![read(7, 0)], Terminator::Return(Some(int(7)))),
     ];
     let span = blocks[0].instruction_spans[6];
     let scalar = Ty::builtin(BuiltinType::I32);
-    let structure = Ty::structure(owner.clone());
-    let mut module = module(
-        blocks,
-        vec![
-            scalar.clone(),
-            scalar.clone(),
-            structure.clone(),
-            structure,
-            Ty::builtin(BuiltinType::Bool),
-            scalar.clone(),
-            scalar.clone(),
-            scalar.clone(),
-        ],
-        dependency,
-    );
+    let mut types = vec![scalar.clone(); 8];
+    types[2] = Ty::structure(owner.clone());
+    types[3] = types[2].clone();
+    types[4] = Ty::builtin(BuiltinType::Bool);
+    let mut module = module(blocks, types, dependency);
+    let names = ["count", "next"];
     module.structures.push(StructLayout {
         declaration: owner.declaration.clone(),
         arguments: vec![],
-        fields: vec![StructFieldLayout {
-            visibility: Visibility::Public,
-            declaration: owner
-                .declaration
-                .child(DefinitionKind::Field, "count", 0)
-                .unwrap(),
-            name: "count".into(),
-            ty: scalar,
-            mutable: true,
-        }],
+        fields: names
+            .map(|name| StructFieldLayout {
+                visibility: Visibility::Public,
+                declaration: owner
+                    .declaration
+                    .child(DefinitionKind::Field, name, 0)
+                    .unwrap(),
+                name: name.into(),
+                ty: scalar.clone(),
+                mutable: true,
+            })
+            .into(),
     });
     module.abi.private_types.push(TypeDeclaration {
         declaration: owner.declaration.clone(),
@@ -247,13 +240,15 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
             kind: TypeDefKind::Struct,
             generic_params: vec![],
             bounds: vec![],
-            fields: vec![FieldDef {
-                name: "count".into(),
-                ty: Ty::builtin(BuiltinType::I32),
-                visibility: Visibility::Public,
-                mutable: true,
-                host_policy: None,
-            }],
+            fields: names
+                .map(|name| FieldDef {
+                    name: name.into(),
+                    ty: Ty::builtin(BuiltinType::I32),
+                    visibility: Visibility::Public,
+                    mutable: true,
+                    host_policy: None,
+                })
+                .into(),
             variants: vec![],
         },
     });
@@ -273,19 +268,24 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
         else_block: BlockId::new(2),
     });
     blocks[2].terminator = Some(Terminator::Return(Some(int(7))));
-    // Without the alias this same loop can carry a scalar through the
-    // join. The branch with an unreachable block must still verify when
-    // SSA placement declines the entire function.
+    // With no alias, swap the two fields across the backedge. Initializers
+    // arrive in reverse order, so both entry and backedge values matter.
     let mut private = loop_input.clone();
-    let entry = &mut private.functions[0].blocks[0];
-    entry.instructions.remove(3);
-    entry.instruction_spans.remove(3);
-    entry.instruction_scopes.remove(3);
-    let I::WriteAggregateField { base, .. } = &mut private.functions[0].blocks[1].instructions[0]
-    else {
-        panic!("fixture write");
-    };
-    *base = object(2);
+    let blocks = &mut private.functions[0].blocks;
+    let entry = &mut blocks[0];
+    for i in [6, 3] {
+        entry.instructions.remove(i);
+        entry.instruction_spans.remove(i);
+        entry.instruction_scopes.remove(i);
+    }
+    blocks[1] = block(
+        vec![write(2, 0, 6), write(2, 1, 7)],
+        Terminator::Jump(BlockId::new(3)),
+    );
+    blocks[3] = block(
+        vec![read(7, 0), read(6, 1)],
+        blocks[3].terminator.clone().unwrap(),
+    );
     let mut observed = private.clone();
     observed.functions[0].debug.statement_spans =
         vec![observed.functions[0].blocks[0].instruction_spans[2]];
@@ -295,27 +295,43 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
         I::MakeStruct { .. }
     ));
     let mut skipped = private.clone();
+    // Two sites in one block make the second insertion shift by one.
+    let entry = &mut skipped.functions[0].blocks[0];
+    let mut ops = entry.instructions.clone();
+    ops.extend([make(3), write(3, 1, 0)]);
+    *entry = block(ops, Terminator::Jump(BlockId::new(3)));
     skipped.functions[0]
         .blocks
         .push(block(vec![], Terminator::Jump(BlockId::new(2))));
-    let (skipped, _) = transform(skipped);
-    assert!(skipped.functions[0].locals.is_empty());
+    let (after, _) = transform(skipped.clone());
+    let restored = &after.functions[0];
+    let original = &skipped.functions[0];
+    assert!(restored.locals.is_empty());
+    assert_eq!(restored.semantic, original.semantic);
+    for (after, before) in restored.blocks.iter().zip(&original.blocks) {
+        assert_eq!(after.instruction_spans, before.instruction_spans);
+        assert_eq!(after.instruction_scopes, before.instruction_scopes);
+    }
+    let blocks = &restored.blocks;
+    assert!(matches!(blocks[0].instructions[2], I::MakeStruct { .. }));
     assert!(matches!(
-        skipped.functions[0].blocks[0].instructions[2],
-        I::MakeStruct { .. }
+        blocks[0].instructions[..],
+        [.., I::MakeStruct { dst, .. }, I::WriteAggregateField { base, .. }]
+        if dst == object(3) && base == dst
     ));
     assert!(matches!(
-        skipped.functions[0].blocks[1].instructions[0],
-        I::WriteAggregateField { .. }
+        blocks[1].instructions[..],
+        [I::WriteAggregateField { .. }, I::WriteAggregateField { .. }]
     ));
     let (promoted, _) = transform(private);
     let body = &promoted.functions[0];
     assert!(body.locals.is_empty());
-    assert_eq!(body.blocks[0].edge_arguments[0], [int(0)]);
-    assert_eq!(body.blocks[1].edge_arguments[0], [int(1)]);
-    let [carried] = body.blocks[3].parameters[..] else {
-        panic!("missing loop field");
+    assert!(body.semantic.locals.is_empty());
+    assert_eq!(body.blocks[0].edge_arguments[0], [int(0), int(1)]);
+    let [carried, next] = body.blocks[3].parameters[..] else {
+        panic!("missing loop fields");
     };
+    assert_eq!(body.blocks[1].edge_arguments[0], [next, carried]);
     assert!(
         matches!(body.blocks[2].terminator,Some(Terminator::Return(Some(value))) if value==carried)
     );

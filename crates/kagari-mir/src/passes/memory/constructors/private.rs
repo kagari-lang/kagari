@@ -3,13 +3,14 @@
 //! all joins and loops. No pointer or alias can observe the new home.
 use super::{Constructor, Layouts, Point, admit, count_uses, same_type};
 use crate::{
-    function::{MirFunction, MirLocal},
+    function::{BasicBlock, MirFunction, MirLocal},
     ids::{LocalId, TempId},
     instruction::{Instruction, MirValue},
-    passes::{Work, promotion},
+    passes::{Work, compaction, promotion},
     verify::MirVerificationError,
 };
 use kagari_base::identity::DefinitionKind;
+use kagari_types::ty::NominalTy;
 use std::{collections::HashMap, mem};
 
 pub(super) fn promote(
@@ -43,6 +44,13 @@ struct Accesses {
     sites: Vec<Point>,
 }
 
+struct Extra {
+    block: usize,
+    pos: usize,
+    local: LocalId,
+    src: MirValue,
+}
+
 fn replace(
     function: &mut MirFunction,
     layouts: &Layouts<'_>,
@@ -61,10 +69,10 @@ fn replace(
                     dst,
                     fields,
                     structure,
-                } if fields.len() == 1
+                } if !fields.is_empty()
                     && structure.declaration.module() == function.instance.module() =>
                 {
-                    origins.push(((block, pos), dst.temp));
+                    origins.push(((block, pos), dst.temp, fields.len()));
                     continue;
                 }
                 Instruction::ReadAggregateField { base, .. } => (*base, false),
@@ -82,8 +90,16 @@ fn replace(
     }
     let uses = count_uses(function, work)?;
     let original = function.locals.len();
+    // Keep the complete set of temporary homes within the current verifier bitsets.
+    let temps = function.temps.len();
+    let limit = usize::from(u16::MAX).min((temps + original).next_multiple_of(64) - temps);
     let mut undo = Vec::new();
-    for ((block, pos), temp) in origins {
+    let mut extras = Vec::new();
+    for ((block, pos), temp, width) in origins {
+        let home = function.locals.len();
+        if home >= limit || work.used >= ceiling {
+            break;
+        }
         work.charge(1)?;
         let Some(access) = bases.get(&temp) else {
             continue;
@@ -91,66 +107,70 @@ fn replace(
         if !access.writes || access.sites.len() != uses[temp.index()] {
             continue;
         }
-        let home = function.locals.len();
-        // Bound temporary width by the existing verifier bitsets.
-        if home >= usize::from(u16::MAX) || (function.temps.len() + home).is_multiple_of(64) {
-            break;
-        }
-        if function
-            .debug
-            .observes_statement(function.blocks[block].instruction_spans[pos])
+        if width > limit - home
+            || function
+                .debug
+                .observes_statement(function.blocks[block].instruction_spans[pos])
         {
             continue;
         }
         let op = &function.blocks[block].instructions[pos];
-        let Some(Constructor::Struct { fields, .. }) =
+        let Some(Constructor::Struct { owner, fields }) =
             admit(op, &function.semantic, layouts, work)?
         else {
             continue;
         };
-        let Some(initial) = fields[0] else {
-            continue;
-        };
-        if !eligible(function, initial, &access.sites, work)? {
+        if !eligible(function, owner, &fields, &access.sites, work)? {
             continue;
         }
-        let local = LocalId::new(home);
-        let ty = function.semantic.registers[&initial.temp.index()].clone();
-        function.locals.push(MirLocal {
-            name: String::new(),
-            ty: initial.ty,
-        });
-        function.semantic.locals.insert(home, ty);
-        undo.push((
-            (block, pos),
-            mem::replace(
-                &mut function.blocks[block].instructions[pos],
-                Instruction::StoreLocal {
+        // Inputs have already executed in source order. Admission gives us
+        // exactly one SSA value per layout slot, even for reordered initializers.
+        for (slot, initial) in fields.into_iter().enumerate() {
+            work.charge(1)?;
+            let src = initial.expect("complete admitted layout");
+            let local = LocalId::new(home + slot);
+            let ty = function.semantic.registers[&src.temp.index()].clone();
+            function.locals.push(MirLocal {
+                name: String::new(),
+                ty: src.ty,
+            });
+            function.semantic.locals.insert(local.index(), ty);
+            if slot == 0 {
+                let op = &mut function.blocks[block].instructions[pos];
+                undo.push((
+                    (block, pos),
+                    mem::replace(op, Instruction::StoreLocal { local, src }),
+                ));
+            } else {
+                extras.push(Extra {
+                    block,
+                    pos,
                     local,
-                    src: initial,
-                },
-            ),
-        ));
+                    src,
+                });
+            }
+        }
         for &(b, i) in &access.sites {
             work.charge(1)?;
             let op = &mut function.blocks[b].instructions[i];
             let next = match *op {
-                Instruction::ReadAggregateField { dst, .. } => {
-                    Instruction::LoadLocal { local, dst }
-                }
-                Instruction::WriteAggregateField { value, .. } => {
-                    Instruction::StoreLocal { local, src: value }
-                }
+                Instruction::ReadAggregateField { dst, ref field, .. } => Instruction::LoadLocal {
+                    local: LocalId::new(home + field.slot),
+                    dst,
+                },
+                Instruction::WriteAggregateField {
+                    value, ref field, ..
+                } => Instruction::StoreLocal {
+                    local: LocalId::new(home + field.slot),
+                    src: value,
+                },
                 _ => unreachable!("recorded direct field access"),
             };
             undo.push(((b, i), mem::replace(op, next)));
         }
     }
     if !undo.is_empty() {
-        // The raw module can be discarded on a hard error. A normal
-        // placement skip must preserve the exact original instructions,
-        // spans and effect summary, including in unreachable blocks.
-        if !promotion::try_commit(function, original, ceiling, work)? {
+        if !place(function, original, &extras, ceiling, work)? {
             for ((block, pos), op) in undo {
                 work.charge(1)?;
                 function.blocks[block].instructions[pos] = op;
@@ -165,21 +185,97 @@ fn replace(
     Ok(())
 }
 
+// All points still use original coordinates. Preflight the three columns
+// (allocation and writes) together, then expand each affected block once.
+fn place(
+    function: &mut MirFunction,
+    original: usize,
+    extras: &[Extra],
+    ceiling: usize,
+    work: &mut Work<'_>,
+) -> Result<bool, MirVerificationError> {
+    let groups = || extras.chunk_by(|a, b| a.block == b.block);
+    let mut available = ceiling.saturating_sub(work.used);
+    for group in groups() {
+        let rows = function.blocks[group[0].block].instructions.len() + group.len();
+        let Some(left) = available.checked_sub(6 * rows) else {
+            return Ok(false);
+        };
+        available = left;
+    }
+    for group in groups() {
+        expand(&mut function.blocks[group[0].block], group, work)?;
+    }
+    if promotion::try_commit(function, original, ceiling, work)? {
+        return Ok(true);
+    }
+    // A soft skip must restore original coordinates before undo, even
+    // in unreachable blocks. A hard error discards the unpublished module.
+    for group in groups() {
+        let indices = group
+            .iter()
+            .enumerate()
+            .map(|(offset, extra)| extra.pos + 1 + offset);
+        compaction::compact_block(&mut function.blocks[group[0].block], indices, work)?;
+    }
+    Ok(false)
+}
+
+fn expand(
+    block: &mut BasicBlock,
+    extras: &[Extra],
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    let size = block.instructions.len() + extras.len();
+    work.charge(3 * size)?;
+    let rows = mem::take(&mut block.instructions)
+        .into_iter()
+        .zip(mem::take(&mut block.instruction_spans))
+        .zip(mem::take(&mut block.instruction_scopes));
+    block.instructions.reserve_exact(size);
+    block.instruction_spans.reserve_exact(size);
+    block.instruction_scopes.reserve_exact(size);
+    let mut pending = extras.iter().peekable();
+    for (pos, ((op, span), scope)) in rows.enumerate() {
+        let mut push = |instruction| {
+            block.instructions.push(instruction);
+            block.instruction_spans.push(span);
+            block.instruction_scopes.push(scope);
+        };
+        work.charge(3)?;
+        push(op);
+        while let Some(extra) = pending.next_if(|extra| extra.pos == pos) {
+            work.charge(3)?;
+            push(Instruction::StoreLocal {
+                local: extra.local,
+                src: extra.src,
+            });
+        }
+    }
+    debug_assert!(pending.next().is_none());
+    Ok(())
+}
+
 fn eligible(
     function: &MirFunction,
-    initial: MirValue,
+    owner: &NominalTy,
+    fields: &[Option<MirValue>],
     sites: &[Point],
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
     for &(b, i) in sites {
         work.charge(1)?;
         let block = &function.blocks[b];
-        let other = match block.instructions[i] {
-            Instruction::ReadAggregateField { dst, .. } => dst,
-            Instruction::WriteAggregateField { value, .. } => value,
+        let (field, other) = match &block.instructions[i] {
+            Instruction::ReadAggregateField { field, dst, .. } => (field, *dst),
+            Instruction::WriteAggregateField { field, value, .. } => (field, *value),
             _ => return Ok(false),
         };
-        if !same_type(&function.semantic, initial, other)
+        let Some(&Some(initial)) = fields.get(field.slot) else {
+            return Ok(false);
+        };
+        if &field.owner != owner
+            || !same_type(&function.semantic, initial, other)
             || function
                 .debug
                 .observes_statement(block.instruction_spans[i])
