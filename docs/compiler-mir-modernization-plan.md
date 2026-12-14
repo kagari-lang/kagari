@@ -1,6 +1,7 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
 **CM00–CM05 implemented. CM06 compiler scaling remains open.**
+[IE14–IE23](#ie14ie23-inlining-reload-and-abstraction-costs) is active.
 [IE06–IE13](#ie06ie13-arm64-interpreter-study) reached 1.0343× PUC Lua 5.4.9
 in the [14-case live comparison](performance-baseline.md#ie13-final-m1-max-comparison) on M1 Max.
 See the [integration decision](#ie13-integration-decision) for limits.
@@ -19,7 +20,53 @@ First generate fewer instructions with existing operations, then reduce the
 cost of executing the remaining ones. Keep the register VM, separate Scalar
 and Ref banks, independently verified Compact programs and a portable Rust
 interpreter. Native execution is a compatibility boundary, not a performance
-target or deliverable of this plan.
+target of the original phases. IE18 also requires isolated JIT experiments.
+
+## IE14–IE23 Inlining, reload and abstraction costs
+
+Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.
+Autonomous research, reversible experiments and verified phase commits are
+in scope. No publication, changes to public semantics or weakening of
+validation. Keep the full interpreter as the semantic reference. Separate
+fixed-target upper bounds from candidates preserving all contracts.
+
+| Phase | Question and evidence required |
+| --- | --- |
+| IE14 | Freeze the actual worker. Measure official live VM/Lua pairs and internal costs with independent oracles, separate counters and native route checks. |
+| IE15 | Measure call removal vs subsequent optimization on small functions and hot algorithms. Check actual MIR, KBC, code and storage. |
+| IE16 | Compare image isolation with dependencies, guards, stable operations and mixed-age specialization. Execute old closure 11 → 12 vs new 102, retained tasks, conflict and adoption cases. Measure staged update, retention and release. |
+| IE17 | Separate physical work from logical depth, scratch limits, origins, cancellation, GC and cleanup. Preserve effect order on failure. |
+| IE18 | Compare typed MIR, verified linked operations and Cranelift call lowering. Measure a bounded real candidate against the simpler alternatives. |
+| IE19 | Recount remaining moves. Compare destination constraints, windows and consumer strategies. Distinguish physical capacity, accessible extent and live roots. |
+| IE20 | Compare type-directed reference projection and private temporary elimination. Audit identity, providers, nesting and allocation observability. |
+| IE21 | Attribute Std collections, Buffer, Guard, Native leaves and higher-order calls separately from SOM. |
+| IE22 | Reassess portable execution, ARM64 handoffs and byte conversions. Compare platform maintenance models. Windows execution needs a Windows host. |
+| IE23 | Test interactions, remove superseded paths, independently review the result, rerun official and paired controls and publish limits and remaining decisions. |
+
+Use [benchmark controls](../benchmarks/README.md) and the
+[local acceptance rules](../AGENTS.md) at implementation checkpoints.
+One timing job at a time, no concurrent builds. Escalate targeted tests
+to all development workloads and independent alternating full VM workers
+before adopting substantial changes. Only full official 14-case live pairs
+support a Lua aggregate. The stretch range of 1.10–1.20× is a diagnostic.
+Close on measured diminishing returns or a concrete contract boundary.
+Keep compiler, verification, linking, adoption, first use, steady execution
+and memory evidence separate. Full workspace tests and platform matrices
+stay with CI.
+
+### IE14 starting boundaries
+
+For `sum(p) = add(p.x, p.y)`, MIR release promotion, copies, memory,
+CFG, CSE and LICM run within a body before dead cleanup and fresh
+verification. Compact fixes the parameter prefix per bank and allocates
+temporaries from live intervals. Two independently verified outgoing
+writes survive. The linker maps the named target to a stable slot. The
+actor selects the body, checks admission and reuses outgoing storage as
+the callee prefix. A retained caller can have a different lease from
+that selection. The native projection also calls back through Runtime.
+Inlining before verification would lose the ordinary edge unless the
+product retained equivalent evidence. Start with controls that expose
+all three costs and keep an unmodified executable for later pairing.
 
 ## 1. Evidence and diagnosis
 

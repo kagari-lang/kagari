@@ -1276,6 +1276,14 @@ is claimed.
 
 ## Interpreter performance follow-up
 
+Active from 2026-12-14, [IE14–IE23](compiler-mir-modernization-plan.md#ie14ie23-inlining-reload-and-abstraction-costs)
+is authorized for autonomous research and verified phase commits. Establish
+abstraction costs and inlining ceilings, test reload and logical frames,
+compare compiler, linker and JIT approaches, then revisit argument slots,
+enum storage, library calls and platform dispatch before integrated review.
+Keep public language and activation contracts unchanged. The interpreter
+owns the performance target. JIT measurements are separate.
+
 The [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
 owns CM00–CM06. CM00–CM05 are implemented. The [earlier CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
 leaves compiler scaling open. The [IE06–IE13 study](compiler-mir-modernization-plan.md#ie06ie13-arm64-interpreter-study)
