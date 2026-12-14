@@ -5661,3 +5661,70 @@ then checks a negative signed remainder on the wrapping artifact.
 Rechecked these changes under both builds. Fixture format and local
 gates passed. Effective production +44. Other targets and broad
 suites remain with CI. Next remove caller-side return selection.
+
+### JV44 Give the callee its own return source
+
+In List's recursive `tak`, four returns select roots 3, 2, 1 and 5.
+The caller only needs the destination. [JitSlot](../crates/kagari-exec/src/jit.rs)
+replaces the independent destination options, split return variants
+and separate enum input. Its local index always belongs to the frame
+of the enclosing instruction. The existing verified bytecode still
+owns signature, bank, slot, initialization and instruction origins.
+Use one return reader in both the private core and Region. Remove
+the per-call terminal vector, repeated scans and the four-exit limit.
+A function with no successful return can propagate failure normally.
+
+[OpenJDK 17.0.7 JavaCalls](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/runtime/javaCalls.cpp#L394-L415)
+protects object results across a potentially collecting transition.
+Kagari can keep the original root until handoff. The value register
+is usable for a reference only with a pending child on a closed
+machine edge. It never becomes a C scalar. The [callback](../crates/kagari-runtime/src/vm/jit/direct.rs)
+takes the control word and scalar bits or zero, removing the output
+pointer. The [image ABI](architecture/runtime/calls.md#same-image-machine-calls)
+proof requires an exact linked target and a nonzero high half on
+every failed exit. Neither arbitrary native entries nor new status
+producers inherit the proof.
+
+JV30 paired screens. With dynamic PC matching retained, just moving
+source selection cut List 135.81 → 130.48 ms. Removing the callback
+pointer then left List, Towers, JSON and Richards within 1.1%.
+Eliminating runtime matches while still admitting one to four returns
+changed List by −0.4% and Permute by +2.0%. Across those steps
+original-suite native text 155056 → 149600 → 149592 → 149000 B.
+
+After unifying slots and allowing arbitrary exit counts within the
+existing body size limit, two full JV30 rounds vs JV43, all native.
+Ratio 0.987. List 134.57 → 130.71 ms, DeltaBlue 112.37 → 102.49,
+Richards 307.92 → 296.15, CD 244.66 → 233.41 and Havlak 355.78 →
+341.90. Permute +1.8%. Warmed JV08 ratios 4.59 / 7.04 / 5.35.
+List, Towers and Havlak, 12312 → 11480, 11060 → 10940, 141092 →
+136908 B. Same direct entries and publications, including 4296001
+and 6001 in List. The four return paths are visible in CLIF at
+the callee. AArch64 VCode for `tak` 3880 → 3204 B, CSEL 18 → 6, CSET 52 →
+40 but LDR 151 → 155. Counts include cold code.
+
+Folding a published child or nonzero status into one branch reuses
+the C adapter's status extraction. The original suite fell from
+151616 B after wider eligibility to 150336 B. Final JV30 full screen
+vs JV43, all native, 0.982. DeltaBlue 116.60 → 100.56 ms (0.828–0.901),
+List 133.88 → 130.48, Towers 119.03 → 120.62 (+1.3%) and Permute flat.
+Warmed JV08 ratios 4.53 / 7.00 / 5.29. Final relocated `tak`
+3148 B with 36 CSET and six CSEL. Four more LDR than JV43.
+
+Same separate link allocation probe as JV41, across all 14 artifacts
+and changes JV42–44. Requested bytes 436.62 → 434.63 MB, requests
+1039686 → 1055338 (+1.5%), worst peak net 8.47 → 7.31 MB (Bounce),
+reported native bytes 730672 → 688732. Allocation counts include
+compiler work, exclude mapped code and actor execution.
+
+Independent review checked return origins, high status, reference
+handoff and invalid exits. The [SDK test](../crates/kagari/tests/compact_jit/reference_calls.rs)
+reuses one warmed call, selecting the other array, doubling it
+through an alias, then mutating it through reflection. Also passed
+a temporary six-exit variation with a verified count above four.
+Seven bytecode, five backend, eight Runtime, sixteen SDK and five
+cancellation tests passed. Repeated three backend and twelve SDK
+cases after the status change. Local gates and fixture format passed.
+Windows AOT tests are target-gated, broad coverage remains with CI.
+Production −70 effective lines to 119268. Next close the gaps in
+equivalent CLIF controls before further call and heap changes.

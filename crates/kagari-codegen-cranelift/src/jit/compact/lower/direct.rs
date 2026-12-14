@@ -14,7 +14,7 @@ use cranelift_codegen::ir::{
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{DirectCall, JitBanks, JitCapacity, JitVmCtx};
+use kagari_exec::jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx};
 use std::{collections::BTreeMap, mem::offset_of};
 
 pub(super) struct DirectCalls {
@@ -56,7 +56,6 @@ impl DirectCalls {
 /// The root addresses are usable on return only if the child is still pending.
 struct Child {
     roots: ir::Value,
-    top: ir::Value,
     inputs: Vec<ir::Value>,
 }
 
@@ -67,17 +66,21 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         self.stage_sources(&site.sources, site.params[0], site.bases, site.snapshot)?;
+        let result = match site.result {
+            JitSlot::Scalar(slot) => Some(slot),
+            _ => None,
+        };
         if let Some(offset) = site.snapshot {
             self.call(
                 site.pc,
                 offset,
                 usize::from(site.params[1]),
-                site.result,
+                result,
                 false,
                 cancel,
             )
         } else {
-            self.call_with_banks(site.pc, site.result)
+            self.call_with_banks(site.pc, result)
         }
     }
 
@@ -195,7 +198,7 @@ impl BodyLowering<'_> {
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
         let frame = self.enter_child(site, credit, target.words)?;
         let (bits, terminal) = self.invoke_child(function, &frame);
-        let Child { roots, top, .. } = frame;
+        let roots = frame.roots;
         let pending = self.builder.ins().load(
             self.pointer,
             flags,
@@ -204,21 +207,26 @@ impl BodyLowering<'_> {
         );
         // A stateful transfer consumes the entire pending chain. A
         // later nested call restores zero before returning here.
-        let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, pending, 0);
-        let (valid, returned) = self.terminal(site, terminal)?;
-        let success = self.builder.ins().band(live, valid);
+        let published = self.builder.ins().icmp_imm_u(IntCC::Equal, pending, 0);
+        let published = self.builder.ins().uextend(types::I32, published);
+        // This private call links to an exact generated body. Only its
+        // verified Returns produce a zero status. On any other exit,
+        // Runtime owns publication of the failure, even for a low PC of 0.
+        let status = abi::status(&mut self.builder, terminal);
+        let finish = self.builder.ins().bor(status, published);
         let ordinary = self.builder.create_block();
         let publish = self.builder.create_block();
         self.builder.set_cold_block(publish);
-        self.builder
-            .ins()
-            .brif(success, ordinary, &[], publish, &[]);
+        self.builder.ins().brif(finish, publish, &[], ordinary, &[]);
 
         self.builder.switch_to_block(publish);
-        let status = abi::status(&mut self.builder, terminal);
-        let out = self.result_address();
-        self.builder.ins().store(flags, bits, out, 0);
-        self.finish_child(status, terminal, out);
+        // Published references are read from their original rooted source.
+        let scalar = if matches!(site.result, JitSlot::Scalar(_)) {
+            bits
+        } else {
+            self.builder.ins().iconst(types::I64, 0)
+        };
+        self.finish_child(terminal, scalar);
         let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
 
@@ -226,15 +234,13 @@ impl BodyLowering<'_> {
         // Only this edge guarantees the caller root base is still live.
         let previous = self.builder.ins().iadd_imm_s(pending, -1);
         self.set_banks(site, previous, roots);
-        if let (Some(offset), Some(dst)) = (returned, site.root_result) {
-            let address = self.builder.ins().iadd(top, offset);
-            let value = self.builder.ins().load(self.pointer, flags, address, 0);
-            self.store_root(roots, dst, value)?;
+        if let JitSlot::Root(dst) = site.result {
+            self.store_root(roots, dst, bits)?;
         }
         self.clear_outgoing(roots, site.first_out, site.clear)?;
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
-        if let Some(dst) = site.result {
+        if let JitSlot::Scalar(dst) = site.result {
             self.write_bits(dst, bits)?;
         }
         self.builder.ins().jump(join, &[]);
@@ -305,7 +311,7 @@ impl BodyLowering<'_> {
         self.builder.ins().store(flags, pc, address, 0);
         let pending = self.builder.ins().iadd_imm_u(previous, 1);
         self.set_banks(site, pending, top);
-        Ok(Child { roots, top, inputs })
+        Ok(Child { roots, inputs })
     }
 
     fn invoke_child(&mut self, function: ir::FuncRef, frame: &Child) -> (ir::Value, ir::Value) {
@@ -320,44 +326,6 @@ impl BodyLowering<'_> {
         self.builder.ins().store(flags, count, self.vmctx, offset);
         let results = self.builder.inst_results(call);
         (results[0], results[1])
-    }
-
-    fn terminal(
-        &mut self,
-        site: &DirectCall,
-        pc: ir::Value,
-    ) -> Result<(ir::Value, Option<ir::Value>), BackendCompileError> {
-        let mut valid = None;
-        let mut offset = None;
-        for &(word, slot) in &site.terminals {
-            let matches = self
-                .builder
-                .ins()
-                .icmp_imm_u(IntCC::Equal, pc, i64::from(word));
-            valid = Some(if let Some(other) = valid {
-                self.builder.ins().bor(other, matches)
-            } else {
-                matches
-            });
-            if site.root_result.is_some() {
-                let index = slot
-                    .filter(|&src| src < u32::from(site.extents[0]))
-                    .ok_or_else(|| internal_error("invalid direct return slot"))?;
-                let here = self
-                    .builder
-                    .ins()
-                    .iconst(self.pointer, i64::from(index) * 8);
-                offset = Some(if let Some(other) = offset {
-                    self.builder.ins().select(matches, here, other)
-                } else {
-                    here
-                });
-            }
-        }
-        Ok((
-            valid.ok_or_else(|| internal_error("missing direct return"))?,
-            offset,
-        ))
     }
 
     fn populate(
@@ -442,11 +410,11 @@ impl BodyLowering<'_> {
         }
     }
 
-    fn finish_child(&mut self, status: ir::Value, terminal: ir::Value, out: ir::Value) {
+    fn finish_child(&mut self, terminal: ir::Value, scalar: ir::Value) {
         let signature = *self.direct_calls.finish.get_or_insert_with(|| {
             let mut sig = Signature::new(self.builder.func.signature.call_conv);
             sig.params
-                .extend([self.pointer, types::I32, self.pointer, self.pointer].map(AbiParam::new));
+                .extend([self.pointer, types::I64, types::I64].map(AbiParam::new));
             sig.returns.push(AbiParam::new(types::I32));
             self.builder.import_signature(sig)
         });
@@ -459,7 +427,7 @@ impl BodyLowering<'_> {
         let call = self.builder.ins().call_indirect(
             signature,
             function,
-            &[self.runtime, status, terminal, out],
+            &[self.runtime, terminal, scalar],
         );
         let status = self.builder.inst_results(call)[0];
         self.check_status(status);

@@ -3,7 +3,7 @@ use super::*;
 use kagari_exec::{heap::ArrayKind, jit::Transfer};
 
 #[test]
-fn jit_projection_marshals_only_scalar_locals_and_returns_refs_by_pc() {
+fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     let cancel = CancellationToken::default();
     let mut program = program();
     add_body(&mut program, 0, "managed", String);
@@ -174,8 +174,20 @@ fn jit_projection_marshals_only_scalar_locals_and_returns_refs_by_pc() {
             },
         ]
     );
-    assert_eq!(recursive.terminator, ScalarTerminator::ReturnRef { pc: 19 });
-    assert_eq!(base.terminator, ScalarTerminator::ReturnRef { pc: 20 });
+    assert_eq!(
+        recursive.terminator,
+        ScalarTerminator::Return {
+            pc: 19,
+            value: JitSlot::Root(4)
+        }
+    );
+    assert_eq!(
+        base.terminator,
+        ScalarTerminator::Return {
+            pc: 20,
+            value: JitSlot::Root(0)
+        }
+    );
 
     // Only r3 has one constructor. Snapshot its dynamic count immediately
     // after successful allocation. The later second writer rules out r2.

@@ -201,7 +201,7 @@ impl NativeDispatch {
             for (index, block) in body.blocks.iter_mut().enumerate().rev() {
                 poll(cancel)?;
                 let returns = match block.terminator {
-                    ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => true,
+                    ScalarTerminator::Return { .. } => true,
                     ScalarTerminator::Jump { target, .. } if target != 0 => false,
                     ScalarTerminator::Branch { yes, no, .. } if yes != 0 && no != 0 => false,
                     ScalarTerminator::Trap { .. } => false,

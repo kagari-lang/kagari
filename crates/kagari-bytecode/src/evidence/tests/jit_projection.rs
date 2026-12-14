@@ -27,7 +27,7 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
-    jit::{JitInstruction, ScalarCondition, ScalarOperand, ScalarTerminator},
+    jit::{JitInstruction, JitSlot, ScalarCondition, ScalarOperand, ScalarTerminator},
     numeric_exec::{
         NumericConversion,
         payload::operation::{FloatType, ScalarOperation, ShiftKind},
@@ -168,7 +168,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
         block.terminator,
         ScalarTerminator::Return {
             pc: 9,
-            value: Some(3)
+            value: JitSlot::Scalar(3)
         }
     ));
     assert!(matches!(
@@ -235,7 +235,10 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     ));
     assert!(matches!(
         call.terminator,
-        ScalarTerminator::Return { pc: 2, value: None }
+        ScalarTerminator::Return {
+            pc: 2,
+            value: JitSlot::Empty
+        }
     ));
     let unit = project(&program, FunctionRef::new(2), Canonical, &cancel)
         .unwrap()
@@ -246,7 +249,10 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     };
     assert!(matches!(
         block.terminator,
-        ScalarTerminator::Return { pc: 0, value: None }
+        ScalarTerminator::Return {
+            pc: 0,
+            value: JitSlot::Empty
+        }
     ));
     assert!(block.instructions.is_empty());
 
@@ -398,7 +404,7 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
         block.terminator,
         ScalarTerminator::Return {
             pc: 7,
-            value: Some(1)
+            value: JitSlot::Scalar(1)
         }
     ));
     let mixed = project(&program, FunctionRef::new(1), Canonical, &cancel)
@@ -526,7 +532,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         recursive.terminator,
         ScalarTerminator::Return {
             pc: 5,
-            value: Some(1)
+            value: JitSlot::Scalar(1)
         }
     ));
 
@@ -566,7 +572,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         ret.terminator,
         ScalarTerminator::Return {
             pc: 5,
-            value: Some(1)
+            value: JitSlot::Scalar(1)
         }
     ));
 }
@@ -840,7 +846,7 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
         ret.terminator,
         ScalarTerminator::Return {
             pc: 16,
-            value: Some(0)
+            value: JitSlot::Scalar(0)
         }
     ));
     assert!(matches!(
@@ -1072,7 +1078,7 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
             case.terminator,
             ScalarTerminator::Return {
                 pc: 3,
-                value: Some(1)
+                value: JitSlot::Scalar(1)
             }
         ));
     }

@@ -30,7 +30,7 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
+        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
         ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
@@ -437,10 +437,6 @@ impl BodyLowering<'_> {
                 self.for_loop(pc, index, limit, step, predicate, [back, exit])?;
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
-            ScalarTerminator::ReturnRef { pc } => {
-                // The result remains in Runtime's root bank until return admission.
-                self.return_value(pc, None)?;
-            }
             ScalarTerminator::Trap { pc } => {
                 let status = self.trap_status(ScalarTrap::Trap, pc)?;
                 self.builder.ins().jump(self.error, &[status.into()]);
@@ -617,10 +613,22 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(next);
     }
 
-    fn return_value(&mut self, pc: usize, value: Option<u32>) -> Result<(), BackendCompileError> {
-        let bits = value.map(|slot| self.read_bits(slot)).transpose()?;
+    fn result_word(&mut self, slot: JitSlot) -> Result<ir::Value, BackendCompileError> {
+        match slot {
+            JitSlot::Empty => Ok(self.builder.ins().iconst(types::I64, 0)),
+            JitSlot::Scalar(src) => self.read_bits(src),
+            JitSlot::Root(src) => {
+                let roots = self.roots();
+                self.load_root(roots, src)
+            }
+        }
+    }
+
+    fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
         if let Some(out) = self.out {
-            if let Some(value) = bits {
+            // The C entry publishes a reference only by its verified PC.
+            if let JitSlot::Scalar(src) = slot {
+                let value = self.read_bits(src)?;
                 self.builder
                     .ins()
                     .store(MemFlagsData::trusted(), value, out, 0);
@@ -628,7 +636,7 @@ impl BodyLowering<'_> {
             let pc = self.builder.ins().iconst(self.pointer, pc as i64);
             abi::publish(&mut self.builder, self.vmctx, pc);
         } else {
-            let bits = bits.unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0));
+            let bits = self.result_word(slot)?;
             let code = self.builder.ins().iconst(types::I64, pc as i64);
             self.builder.ins().return_(&[bits, code]);
         }

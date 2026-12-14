@@ -12,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
-    jit::{JitBody, JitInstruction, JitVmCtx, ScalarTerminator},
+    jit::{JitBody, JitInstruction, JitSlot, JitVmCtx, ScalarTerminator},
 };
 use std::{iter::repeat_n, mem::offset_of};
 
@@ -151,7 +151,10 @@ pub(super) fn adapter(
     if body.blocks.iter().any(|block| {
         matches!(
             block.terminator,
-            ScalarTerminator::Return { value: Some(_), .. }
+            ScalarTerminator::Return {
+                value: JitSlot::Scalar(_),
+                ..
+            }
         )
     }) {
         b.ins().store(MemFlagsData::trusted(), bits, out, 0);

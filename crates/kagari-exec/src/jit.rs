@@ -204,6 +204,15 @@ pub struct ClosureInputs {
     pub scalars: u8,
 }
 
+/// Zero or one word in a projected frame, indexed within its bank.
+/// Calls name a caller destination. Returns and payloads name a source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitSlot {
+    Empty,
+    Scalar(u32),
+    Root(u32),
+}
+
 /// Verified placement of a synchronous call. Read live captures before
 /// user parameters, including when constructing a private native frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,15 +220,12 @@ pub struct DirectCall {
     pub captures: Option<ClosureInputs>,
     pub pc: usize,
     pub target: usize,
-    pub result: Option<u32>,
-    pub root_result: Option<u32>,
+    pub result: JitSlot,
     /// Relative scalar offset on the native caller stack. None selects
     /// both prepared banks of the current frame.
     pub snapshot: Option<u32>,
     /// Complete adjacent argument copies, roots first, otherwise empty.
     pub sources: Box<[u32]>,
-    /// Original Return word PCs with their root source, if any.
-    pub terminals: Box<[(u32, Option<u32>)]>,
     pub bases: [u32; 2],
     pub params: [u8; 2],
     pub ends: [u32; 2],
@@ -258,7 +264,8 @@ pub enum FieldShape {
 pub enum EnumOp {
     Construct {
         tag: u16,
-        payload: EnumInput,
+        /// A root payload denotes a directly represented reference.
+        payload: JitSlot,
         first_out: u32,
         clear: u8,
     },
@@ -275,13 +282,6 @@ pub enum EnumOp {
     Direct {
         receiver: u32,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnumInput {
-    Empty,
-    Scalar(u32),
-    Direct(u32),
 }
 
 /// How to obtain the tag when the slot is not immediate.
@@ -433,13 +433,10 @@ pub enum ScalarTerminator {
         back: usize,
         exit: usize,
     },
+    /// A root source stays protected until the caller owns its result.
     Return {
         pc: usize,
-        value: Option<u32>,
-    },
-    /// The verified return slot remains in the rooted Runtime bank.
-    ReturnRef {
-        pc: usize,
+        value: JitSlot,
     },
     Trap {
         pc: usize,
@@ -617,9 +614,11 @@ pub struct JitVmCtx {
     pub capacity: JitCapacity,
     /// Native child entries started within this invocation.
     pub direct_entries: u64,
-    /// Complete a published child or propagate its error. Required for
-    /// direct calls. Like call and effect, this must contain any unwind.
-    pub finish: Option<unsafe extern "C" fn(*mut c_void, i32, usize, *mut u64) -> i32>,
+    /// Complete a published child or propagate its error. The control
+    /// word holds either the return PC or a nonzero status in the high
+    /// half. Only a scalar result supplies the second word. Like call
+    /// and effect, this must contain any unwind.
+    pub finish: Option<unsafe extern "C" fn(*mut c_void, u64, u64) -> i32>,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,

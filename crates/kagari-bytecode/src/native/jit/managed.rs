@@ -5,7 +5,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::opaque_storage_reference,
     heap::ArrayKind,
-    jit::{EnumInput, EnumOp, FieldLayout, FieldShape, JitInstruction, TagStorage, Transfer},
+    jit::{EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, TagStorage, Transfer},
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
@@ -121,12 +121,12 @@ impl<'a> Layouts<'a> {
                 let counts = plan.variants[variant as usize].counts;
                 let payload = if plan.storage.direct_tag() == Some(tag) {
                     // The only direct carriers are exact struct or array values.
-                    EnumInput::Direct(ref_base)
+                    JitSlot::Root(ref_base)
                 } else if inline_variant(counts, plan.storage == EnumStorage::Scalar) {
                     if counts[1] == 0 {
-                        EnumInput::Empty
+                        JitSlot::Empty
                     } else {
-                        EnumInput::Scalar(scalar_base)
+                        JitSlot::Scalar(scalar_base)
                     }
                 } else {
                     return Ok(None);

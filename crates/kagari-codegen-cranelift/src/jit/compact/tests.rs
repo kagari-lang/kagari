@@ -18,10 +18,10 @@ use kagari_exec::{
         JitInstruction::{
             Call, CallWithBanks, Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StageBank,
         },
-        JitVmCtx, PollSite,
+        JitSlot, JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
-        ScalarTerminator::{Branch, ForLoop, Jump, Return, ReturnRef, Switch, Trap},
+        ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
         ScalarTrap,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
@@ -280,7 +280,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                     instructions: vec![],
                     terminator: Return {
                         pc: 17,
-                        value: None,
+                        value: JitSlot::Empty,
                     },
                 }],
             },
@@ -293,7 +293,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                     instructions: vec![],
                     terminator: Return {
                         pc: 29,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 }],
             },
@@ -304,7 +304,10 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![],
-                    terminator: ReturnRef { pc: 43 },
+                    terminator: Return {
+                        pc: 43,
+                        value: JitSlot::Root(0),
+                    },
                 }],
             },
         ],
@@ -356,7 +359,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                     }],
                     terminator: Return {
                         pc: 12,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 }],
             },
@@ -403,7 +406,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                     ],
                     terminator: Return {
                         pc: 8,
-                        value: Some(2),
+                        value: JitSlot::Scalar(2),
                     },
                 }],
             },
@@ -420,7 +423,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                     }],
                     terminator: Return {
                         pc: 1,
-                        value: Some(1),
+                        value: JitSlot::Scalar(1),
                     },
                 }],
             },
@@ -486,7 +489,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
                 instructions,
                 terminator: Return {
                     pc: 12,
-                    value: Some(0),
+                    value: JitSlot::Scalar(0),
                 },
             }],
         }],
@@ -535,7 +538,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         instructions: vec![],
                         terminator: Return {
                             pc: 6,
-                            value: Some(0),
+                            value: JitSlot::Scalar(0),
                         },
                     },
                 ],
@@ -562,7 +565,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         instructions: vec![],
                         terminator: Return {
                             pc: 10,
-                            value: Some(0),
+                            value: JitSlot::Scalar(0),
                         },
                     },
                 ],
@@ -659,7 +662,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     instructions: vec![],
                     terminator: Return {
                         pc: 33,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 },
                 JitBlock {
@@ -724,14 +727,14 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     instructions: vec![],
                     terminator: Return {
                         pc: 20,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 },
                 JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: 21,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 },
                 JitBlock {
@@ -815,7 +818,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                 ],
                 terminator: Return {
                     pc: return_pc,
-                    value: Some(1),
+                    value: JitSlot::Scalar(1),
                 },
             }],
         }],
@@ -871,7 +874,10 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
                         output: None,
                     },
                 ],
-                terminator: ReturnRef { pc: 30 },
+                terminator: Return {
+                    pc: 30,
+                    value: JitSlot::Root(0),
+                },
             }],
         }],
     );
@@ -940,7 +946,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 ],
                 terminator: Return {
                     pc: 15,
-                    value: Some(0),
+                    value: JitSlot::Scalar(0),
                 },
             }],
         }],
@@ -1058,14 +1064,14 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     ],
                     terminator: Return {
                         pc: fallback_pc,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 },
                 JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: base_pc,
-                        value: Some(0),
+                        value: JitSlot::Scalar(0),
                     },
                 },
             ],

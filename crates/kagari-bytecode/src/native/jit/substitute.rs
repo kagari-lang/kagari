@@ -12,7 +12,7 @@ use kagari_exec::{
     inline::ScalarExpr,
     jit::{
         BankArgs, ClosureInputs, DirectCall, FieldShape, InlineArgs, InlineBody, InlineCall,
-        JitCapacity, JitInstruction, Prefix, Transfer,
+        JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -68,15 +68,15 @@ impl Projection<'_> {
         {
             return None;
         }
-        let (pc, scalar_result, snapshot) = match *op {
-            JitInstruction::CallWithBanks { pc, scalar_result } => (pc, scalar_result, None),
+        let (pc, snapshot) = match *op {
+            JitInstruction::CallWithBanks { pc, .. } => (pc, None),
             JitInstruction::Call {
                 pc,
-                result,
                 arg_base,
                 arg_count,
                 self_tail: false,
-            } => (pc, result, Some((arg_base, arg_count))),
+                ..
+            } => (pc, Some((arg_base, arg_count))),
             _ => return None,
         };
         let (target, ref_base, scalar_base, result, captures) = match self.code[index].operands {
@@ -129,29 +129,12 @@ impl Projection<'_> {
         {
             return None;
         }
-        let mut terminals = Vec::new();
-        for op in code {
-            let returned = match (result, op.opcode, op.operands) {
-                (ResultSlot::Ref(_), Opcode::ReturnRef, Operands::A { a }) => Some(a),
-                (ResultSlot::Scalar(_), Opcode::ReturnScalar, _)
-                | (ResultSlot::Unit, Opcode::ReturnUnit, _) => None,
-                (_, Opcode::ReturnRef | Opcode::ReturnScalar | Opcode::ReturnUnit, _) => {
-                    return None;
-                }
-                _ => continue,
-            };
-            if terminals.len() == 4 {
-                return None;
-            }
-            terminals.push((op.start_pc as u32, returned));
-        }
-        if terminals.is_empty() {
-            return None;
-        }
-        let root_result = if let ResultSlot::Ref(dst) = result {
-            Some(dst)
-        } else {
-            None
+        // The seal matches destinations and every return to the signature.
+        // The private callee owns source selection, including multiple exits.
+        let result = match result {
+            ResultSlot::Unit => JitSlot::Empty,
+            ResultSlot::Scalar(slot) => JitSlot::Scalar(slot),
+            ResultSlot::Ref(slot) => JitSlot::Root(slot),
         };
         let first_out = caller.refs.len() as u32;
         let (refs, scalars) = callee.param_counts();
@@ -181,10 +164,8 @@ impl Projection<'_> {
             sources,
             pc,
             target: target as usize,
-            result: scalar_result,
-            root_result,
+            result,
             snapshot: snapshot.map(|(offset, _)| offset),
-            terminals: terminals.into(),
             bases,
             params: [refs as u8, scalars as u8],
             ends: [rend, send],

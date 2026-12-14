@@ -2,12 +2,11 @@
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
 use super::{BodyLowering, call::capacity, scalar_type};
-use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{DirectCall, JitBody, ScalarTerminator};
+use kagari_exec::jit::{DirectCall, JitBody, JitSlot, ScalarTerminator};
 use std::mem;
 
 pub(super) struct Region {
@@ -143,13 +142,13 @@ impl BodyLowering<'_> {
         let parent = self.region.replace(region);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
-        let bits = self.region_body(body, site, miss, cancel)?;
+        let bits = self.region_body(body, miss, cancel)?;
         self.region = parent;
         self.slots = slots;
         self.blocks = blocks;
-        if let Some(dst) = site.result {
+        if let JitSlot::Scalar(dst) = site.result {
             self.write_bits(dst, bits)?;
-        } else if let Some(dst) = site.root_result {
+        } else if let JitSlot::Root(dst) = site.result {
             self.store_root(roots, dst, bits)?;
         }
         self.clear_outgoing(roots, site.first_out, site.clear)
@@ -158,7 +157,6 @@ impl BodyLowering<'_> {
     fn region_body(
         &mut self,
         body: &JitBody,
-        site: &DirectCall,
         miss: ir::Block,
         cancel: &CancellationToken,
     ) -> Result<ir::Value, BackendCompileError> {
@@ -175,22 +173,7 @@ impl BodyLowering<'_> {
                 self.instruction(op, cancel)?;
             }
             let value = match block.terminator {
-                ScalarTerminator::Return {
-                    value: Some(slot), ..
-                } => self.read_bits(slot)?,
-                ScalarTerminator::Return { value: None, .. } => {
-                    self.builder.ins().iconst(types::I64, 0)
-                }
-                ScalarTerminator::ReturnRef { pc } => {
-                    let src = site
-                        .terminals
-                        .iter()
-                        .find(|(word, _)| *word as usize == pc)
-                        .and_then(|(_, src)| *src)
-                        .ok_or_else(|| internal_error("missing return slot"))?;
-                    let roots = self.roots();
-                    self.load_root(roots, src)?
-                }
+                ScalarTerminator::Return { value, .. } => self.result_word(value)?,
                 _ => {
                     debug_assert!(self.region.as_ref().unwrap().writes.is_empty());
                     self.terminator(&block.terminator, cancel)?;

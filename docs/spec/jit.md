@@ -143,9 +143,13 @@ outgoing window. Preserve partially staged arguments across any
 non-consuming operation. It must retain the precise
 parent PC and all live bank contents. Before any collection, reentry or
 error inspection, publish every pending frame in order. On success the
-verified terminal determines the result slot. An internal return must
+verified terminal determines the result slot. A private caller may
+take a copy of the selected reference only while the child is pending.
+Protect the result before clearing its source. An internal return must
 leave the outer entry's sentinel untouched. A materialized child returns
-via Runtime. Count each actual native entry, including faulted children.
+via Runtime, which resolves references by the actual verified return PC.
+Neither path exposes a reference through the C scalar output.
+Count each actual native entry, including faulted children.
 Backend observation selects the ordinary route.
 
 For generated closures a bounded group of code targets can share the

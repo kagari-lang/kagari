@@ -1,7 +1,7 @@
 use super::*;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{JitBlock, JitEntry, JitVmCtx},
+    jit::{JitBlock, JitEntry, JitSlot, JitVmCtx},
 };
 use std::sync::atomic::AtomicUsize;
 
@@ -53,7 +53,10 @@ fn empty() -> JitBody {
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
             instructions: vec![],
-            terminator: ScalarTerminator::Return { pc: 0, value: None },
+            terminator: ScalarTerminator::Return {
+                pc: 0,
+                value: JitSlot::Empty,
+            },
         }],
     }
 }

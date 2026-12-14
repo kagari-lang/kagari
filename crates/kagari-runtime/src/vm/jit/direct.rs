@@ -3,9 +3,9 @@
 use super::{Invocation, Stopped, scalar_trap};
 use crate::{
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, ReturnTo, call::CallHandoff},
+    vm::{CallFrame, Execution, Fault, call::CallHandoff},
 };
-use kagari_bytecode::word::{Opcode, ResultSlot};
+use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
@@ -140,16 +140,12 @@ pub(super) unsafe fn publish(
 ///
 /// # Safety
 /// The caller passes its active invocation with either a live pending
-/// call or a published child frame, and valid scalar storage on success.
-pub(super) unsafe extern "C" fn finish(
-    runtime: *mut c_void,
-    status: i32,
-    pc: usize,
-    out: *mut u64,
-) -> i32 {
+/// call or a published child frame and the exact child control word.
+pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
     // SAFETY: generated code releases the invocation for this callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     state.helper(|e, _| {
+        let status = (control >> 32) as i32;
         if let Some((trap, word)) = ScalarTrap::from_status(status) {
             e.advance(word);
             return Err(scalar_trap(trap));
@@ -159,13 +155,7 @@ pub(super) unsafe extern "C" fn finish(
         }
         let child = *e.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
         let body = e.image.code.body(child.body).ok_or(Fault::InvalidEntry)?;
-        let result = if matches!(child.destination(), ReturnTo::Caller(ResultSlot::Scalar(_))) {
-            // SAFETY: the selected entry wrote its result on success.
-            unsafe { out.read() }
-        } else {
-            0
-        };
-        let value = e.return_from_jit(body, pc, result)?;
+        let value = e.return_from_jit(body, control as u32 as usize, result)?;
         e.return_to_caller(child, value)?;
         Ok(JIT_STATUS_OK)
     })

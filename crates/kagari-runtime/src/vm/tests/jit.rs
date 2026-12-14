@@ -33,7 +33,7 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitVmCtx, PollSite,
+        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx, PollSite,
         ScalarTerminator, ScalarTrap,
     },
     native_import::{NativeImport, binding_id},
@@ -140,7 +140,7 @@ unsafe impl JitPreparation for ScalarShim {
                 instructions: vec![],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
-                    value: Some(0),
+                    value: JitSlot::Scalar(0),
                 },
             }],
         };
@@ -931,7 +931,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
                     instructions: vec![JitInstruction::Copy { dst: 1, src: 0 }],
                     terminator: ScalarTerminator::Return {
                         pc: 1,
-                        value: Some(1)
+                        value: JitSlot::Scalar(1)
                     },
                 }],
             })

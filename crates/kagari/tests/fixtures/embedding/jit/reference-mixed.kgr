@@ -15,6 +15,9 @@ pub fn read(values: [i32]) -> i32 {
 fn leaf(values: [i32], spare: [i32], divisor: i32, bump: i32) -> [i32] {
     values[0] = bump;
     spare[0] += 100 / divisor;
+    if divisor < 0 {
+        return spare;
+    }
     values
 }
 

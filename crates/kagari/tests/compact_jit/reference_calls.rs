@@ -63,6 +63,13 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
+    let mut returns = instructions(&product, "leaf")
+        .iter()
+        .filter(|op| op.opcode == Opcode::ReturnRef);
+    assert_ne!(
+        returns.next().unwrap().operands,
+        returns.next().unwrap().operands
+    );
     let leaf = product
         .function(function_ref(&product, "leaf"))
         .unwrap()
@@ -146,6 +153,32 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
             actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
             91
         );
+
+        if !mixed {
+            // Same hot edge, different return slot. The in-place add now
+            // doubles spare itself, and the returned root must alias it.
+            let before = actor.jit_entries();
+            let other = actor
+                .call_with_cancel(caller, (&values, &spare, -4, false), &cancel)
+                .unwrap();
+            assert_eq!(actor.jit_entries() - before, 2);
+            assert_eq!(
+                actor.call_with_cancel(read, (&other,), &cancel).unwrap(),
+                40
+            );
+            let other = IndexedRoot::from(other);
+            actor
+                .reflect_set_index::<i32>(&other, 0, 83, &cancel)
+                .unwrap();
+            assert_eq!(
+                actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+                83
+            );
+            assert_eq!(
+                actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
+                7
+            );
+        }
     }
 }
 

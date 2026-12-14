@@ -7,6 +7,7 @@ use kagari_exec::{
     jit::{
         JitBlock, JitBody,
         JitInstruction::{Call, Numeric, Stage},
+        JitSlot,
         ScalarOperand::Slot,
         ScalarTerminator::Return,
     },
@@ -55,7 +56,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                 ],
                 terminator: Return {
                     pc: 10,
-                    value: None,
+                    value: JitSlot::Empty,
                 },
             }],
         }),
@@ -67,7 +68,10 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
                 instructions: Vec::new(),
-                terminator: Return { pc: 0, value: None },
+                terminator: Return {
+                    pc: 0,
+                    value: JitSlot::Empty,
+                },
             }],
         }),
     ];

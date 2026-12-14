@@ -631,7 +631,10 @@ mod native_return {
     };
     use kagari_exec::{
         abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
-        jit::{JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitVmCtx, ScalarTerminator},
+        jit::{
+            JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
+            ScalarTerminator,
+        },
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -667,7 +670,10 @@ mod native_return {
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![JitInstruction::Constant { dst: 0, bits: 7 }],
-                    terminator: ScalarTerminator::Return { pc: 1, value: None },
+                    terminator: ScalarTerminator::Return {
+                        pc: 1,
+                        value: JitSlot::Empty,
+                    },
                 }],
             };
             assert_eq!(projected, Some(&expected));

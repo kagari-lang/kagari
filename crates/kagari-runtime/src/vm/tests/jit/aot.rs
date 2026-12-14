@@ -9,7 +9,10 @@ use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     exec_types::GeneratedEntry,
     ids::FunctionRef,
-    jit::{JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitVmCtx, ScalarTerminator},
+    jit::{
+        JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx,
+        ScalarTerminator,
+    },
 };
 
 use crate::{
@@ -82,7 +85,7 @@ fn image(
                 instructions: vec![JitInstruction::Constant { dst: 0, bits }],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
-                    value: Some(0)
+                    value: JitSlot::Scalar(0)
                 },
             }]
         );

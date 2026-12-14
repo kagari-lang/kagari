@@ -49,8 +49,9 @@ from that call's arguments. A successful nested return makes the result
 reachable from the caller before the child disappears.
 
 [Direct projection](../../../crates/kagari-bytecode/src/native/jit/substitute.rs)
-keeps the wire target, signature placement, result bank and exact Return
-positions. The [image compiler](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+keeps the wire target, argument placement and result destination.
+Each projected return names its own source and exact PC. The
+[image compiler](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs)
 declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
 module. A different image, exclusion, observer, enabled cancellation or
@@ -133,11 +134,13 @@ adds a private signature and a C adapter for surviving machine targets
 and callers expanding a loop. This keeps the external result pointer
 out of the expanded loop. Other bodies need only a C entry.
 For `inc(5)` this lets a generated caller pass context, remaining
-capacity and the value 5 directly. The child returns a scalar word
-and a control word. A return PC occupies its low 32 bits on success.
-A nonzero status occupies its high 32 bits on failure. A child never
-publishes a PC for its caller. A C adapter publishes its own result
-only on success. A reference stays in its protected bank throughout.
+capacity and the value 5 directly. The child returns one value word
+and one control word. A return PC occupies the low 32 control bits
+on success. A nonzero status occupies the high 32 bits on failure.
+The value word can hold scalar bits, a copy of a still rooted
+reference or zero for Unit. A child never publishes a PC for its
+caller. A C adapter publishes its own PC only on success and can
+write only a scalar to the output pointer.
 Wider inputs and loop parameters use a bank pointer instead of scalar
 words. No private signature crosses an image or AOT boundary.
 
@@ -161,7 +164,7 @@ flowchart LR
     A -->|Yes| F[Initialize child roots and pass scalar arguments]
     F --> P[Append parent PC to spare frame storage]
     P --> C[Private entry with remaining credit]
-    C -->|Unpublished success| R[Validate returned PC and transfer result]
+    C -->|Unpublished success| R[Protect result and retire outgoing roots]
     C -->|Stateful transition or failure| M[Publish frames oldest first]
     B --> M
     M --> S[Commit windows, copy youngest scalars and clear skipped roots]
@@ -206,11 +209,23 @@ scanner, type environments, guard ownership and error handling.
 Publication resets the pending count. Subsequent execution uses the renewed
 Scratch bases. A published child returns via ordinary Runtime validation.
 
-If the pending count is nonzero at successful return, no collecting
-or reentrant operation intervened. Match the actual Return PC against
-the projected terminal set, copy a reference directly to the caller's
-protected destination, clear outgoing roots and restore the parent
-root base and depth. A numerical trap instead publishes pending frames and advances
+The [verifier](../../../crates/kagari-bytecode/src/verify/structure/ops.rs)
+checks each return against the signature and requires a source origin.
+The projected return names the bank and local slot. For example, a
+function returning either of two arrays reads the selected root at
+that exit. The caller knows just the destination. The private target
+is a fixed function in this module. Only its verified returns can
+produce zero status. Closure dispatch must first match that exact
+target in the current image.
+
+When the pending count is still nonzero on success, no collecting
+or reentrant operation intervened. Restore the parent root base and
+depth, protect the returned word at its destination and then clear
+outgoing roots. On publication or failure the completion callback
+receives the control word and only a scalar result, zero otherwise.
+For a published reference, Runtime validates the actual PC, origin
+and opcode and reads the original root from Scratch. A numerical
+trap instead publishes pending frames and advances
 to the failing instruction. Earlier writes are final. Each invocation
 contains failures inside Rust callbacks. A stopped chain unwinds with
 status alone and its first failure wins.

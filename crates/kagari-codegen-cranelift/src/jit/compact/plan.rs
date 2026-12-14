@@ -160,7 +160,7 @@ fn qualify(
                 demand.has_loop |= poll.is_some();
                 false
             }
-            ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => {
+            ScalarTerminator::Return { .. } => {
                 returns = true;
                 can_commit
             }

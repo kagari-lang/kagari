@@ -25,8 +25,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        InlineArgs, InlineBody, InlineCall, JitBlock, JitBody, JitInstruction, ScalarCondition,
-        ScalarOperand, ScalarTerminator,
+        InlineArgs, InlineBody, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
+        ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -494,11 +494,18 @@ impl Projection<'_> {
                     default,
                 }
             }
-            (Opcode::ReturnScalar, Operands::A { a }) => {
-                ScalarTerminator::Return { pc, value: Some(a) }
-            }
-            (Opcode::ReturnRef, Operands::A { .. }) => ScalarTerminator::ReturnRef { pc },
-            (Opcode::ReturnUnit, Operands::None) => ScalarTerminator::Return { pc, value: None },
+            (Opcode::ReturnScalar, Operands::A { a }) => ScalarTerminator::Return {
+                pc,
+                value: JitSlot::Scalar(a),
+            },
+            (Opcode::ReturnRef, Operands::A { a }) => ScalarTerminator::Return {
+                pc,
+                value: JitSlot::Root(a),
+            },
+            (Opcode::ReturnUnit, Operands::None) => ScalarTerminator::Return {
+                pc,
+                value: JitSlot::Empty,
+            },
             (Opcode::Trap, Operands::None) => ScalarTerminator::Trap { pc },
             _ => return Ok(None),
         }))

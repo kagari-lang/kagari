@@ -56,7 +56,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                 ],
                 terminator: Return {
                     pc: 44,
-                    value: Some(0),
+                    value: JitSlot::Scalar(0),
                 },
             }],
         }],
@@ -98,7 +98,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
 
 #[test]
 fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
-    unsafe extern "C" fn unexpected_finish(_: *mut c_void, _: i32, _: usize, _: *mut u64) -> i32 {
+    unsafe extern "C" fn unexpected_finish(_: *mut c_void, _: u64, _: u64) -> i32 {
         JIT_STATUS_ENGINE_FAULT
     }
 
@@ -126,7 +126,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 }],
                 terminator: Return {
                     pc: 19,
-                    value: None,
+                    value: JitSlot::Empty,
                 },
             },
             JitBlock {
@@ -139,11 +139,9 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         captures: None,
         pc: 3,
         target: 0,
-        result: None,
-        root_result: None,
+        result: JitSlot::Empty,
         snapshot: Some(0),
         sources: Box::new([0]),
-        terminals: Box::new([(19, None)]),
         bases: [0, 1],
         params: [0, 1],
         ends: [1, 1],
@@ -248,7 +246,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                 }],
                 terminator: Return {
                     pc: 5,
-                    value: Some(0),
+                    value: JitSlot::Scalar(0),
                 },
             }],
         }],

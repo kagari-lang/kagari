@@ -20,7 +20,7 @@ use kagari_exec::{
         named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
-    jit::{JitInstruction, ScalarOperand, ScalarTerminator},
+    jit::{JitInstruction, JitSlot, ScalarOperand, ScalarTerminator},
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
@@ -101,7 +101,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         body.blocks[0].terminator,
         ScalarTerminator::Return {
             pc: 6,
-            value: Some(0)
+            value: JitSlot::Scalar(0)
         }
     );
 }
@@ -231,7 +231,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         closure.blocks[0].terminator,
         ScalarTerminator::Return {
             pc: 2,
-            value: Some(1)
+            value: JitSlot::Scalar(1)
         }
     );
 }

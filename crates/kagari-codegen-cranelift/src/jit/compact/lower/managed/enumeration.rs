@@ -3,7 +3,7 @@ use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, t
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap,
-    jit::{EnumInput, EnumOp, TagStorage},
+    jit::{EnumOp, JitSlot, TagStorage},
 };
 
 use super::BodyLowering;
@@ -27,9 +27,9 @@ impl BodyLowering<'_> {
             // domains to i32::MIN..=u32::MAX. No operation here can collect.
             let prefix = heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT);
             let word = match payload {
-                EnumInput::Empty => self.builder.ins().iconst(self.pointer, prefix as i64),
-                EnumInput::Direct(slot) => self.load_root(roots, slot)?,
-                EnumInput::Scalar(slot) => {
+                JitSlot::Empty => self.builder.ins().iconst(self.pointer, prefix as i64),
+                JitSlot::Root(slot) => self.load_root(roots, slot)?,
+                JitSlot::Scalar(slot) => {
                     let bank = self.scalar_bank();
                     let bits = self.load_staged(bank, slot)?;
                     let high = self
