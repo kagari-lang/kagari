@@ -4,6 +4,10 @@ pub fn arithmetic_f32(value: f32, scale: f32, offset: f32) -> f32 {
     -(value * scale + offset - value) / scale
 }
 
+pub fn reflect(value: f64, offset: f64) -> f64 {
+    value * -1.0f64 + offset
+}
+
 pub fn remainder_f32(left: f32, right: f32) -> f32 {
     left % right
 }

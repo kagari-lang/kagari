@@ -1,4 +1,4 @@
-//! Bounded integer facts on the finalized SSA graph, including guarded
+//! Bounded scalar facts on the finalized SSA graph, including guarded
 //! substitutions and their ordinary fallback edges. No fact survives compilation.
 
 #[cfg(test)]
@@ -10,7 +10,7 @@ use cranelift_codegen::{
     ir::{
         DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value, ValueDef,
         condcodes::IntCC,
-        types::{I32, I64},
+        types::{F32, F64, I32, I64},
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -106,7 +106,11 @@ fn applicable(func: &Function) -> bool {
             let data = &dfg.insts[inst];
             candidate |= matches!(
                 data.opcode(),
-                Opcode::SaddOverflow | Opcode::SsubOverflow | Opcode::SmulOverflow | Opcode::Srem
+                Opcode::SaddOverflow
+                    | Opcode::SsubOverflow
+                    | Opcode::SmulOverflow
+                    | Opcode::Srem
+                    | Opcode::Fadd
             );
             if data.opcode().is_branch() {
                 for edge in data.branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
@@ -144,7 +148,7 @@ pub(super) fn simplify(
                 let data = dfg.insts[inst];
                 for (index, &result) in dfg.inst_results(inst).iter().enumerate() {
                     let ty = dfg.value_type(result);
-                    let next = if index == 0 && matches!(ty, I32 | I64) {
+                    let next = if index == 0 && matches!(ty, I32 | I64 | F32 | F64) {
                         evaluate(dfg, &facts, data, ty)
                     } else {
                         Interval::full(ty)
@@ -167,6 +171,13 @@ pub(super) fn simplify(
 fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type) -> Interval {
     let full = Interval::full(ty);
     match data {
+        // Float facts describe the *bits*. Propagate constants through
+        // block parameters, without evaluating any float arithmetic.
+        InstructionData::LoadNoOffset {
+            opcode: Opcode::Bitcast,
+            arg,
+            ..
+        } if matches!((ty, dfg.value_type(arg)), (F32, I32) | (F64, I64)) => facts[arg],
         InstructionData::UnaryImm {
             opcode: Opcode::Iconst,
             imm,
@@ -240,7 +251,12 @@ fn propagate(dfg: &DataFlowGraph, facts: &mut Facts, data: InstructionData) -> b
             // this edge's bound. For i < n, i + 1 remains safe even if n is
             // unconstrained. Neither the exit nor the first step assumes it.
             let current = facts[param];
-            if current.lo < current.hi {
+            // Forwarding another block parameter cannot create a new
+            // endpoint. Widen at producers, never at copies of their join.
+            // Cycles that fail to stabilize still lose the entire proof.
+            if current.lo < current.hi
+                && source.is_some_and(|v| matches!(dfg.value_def(v), ValueDef::Result(..)))
+            {
                 if incoming.lo < current.lo {
                     incoming.lo = full.lo;
                 }
@@ -268,13 +284,29 @@ fn rewrite(func: &mut Function, facts: &Facts) {
             for v in func.dfg.inst_values(inst) {
                 uses[v] = uses[v].saturating_add(1);
             }
-            if matches!(func.dfg.insts[inst].opcode(), Opcode::Brif | Opcode::Srem) {
+            if matches!(
+                func.dfg.insts[inst].opcode(),
+                Opcode::Brif | Opcode::Srem | Opcode::Fadd
+            ) {
                 candidates.push(inst);
             }
         }
     }
     for inst in candidates {
         match func.dfg.insts[inst] {
+            InstructionData::Binary {
+                opcode: Opcode::Fadd,
+                args: [x, y],
+            } => {
+                for (term, other) in [(x, y), (y, x)] {
+                    if uses[term] == 1
+                        && let Some(value) = negated(&func.dfg, facts, term)
+                    {
+                        func.replace(inst).fsub(other, value);
+                        break;
+                    }
+                }
+            }
             InstructionData::Binary {
                 opcode: Opcode::Srem,
                 args: [lhs, rhs],
@@ -313,6 +345,36 @@ fn rewrite(func: &mut Function, facts: &Facts) {
             }
             _ => {}
         }
+    }
+}
+
+// Multiplication by -1 flips the sign exactly, including both zeros and
+// infinities. Preserve a rounding operation, even for arithmetic NaNs.
+// The original product is single-use and becomes dead after substitution.
+fn negated(dfg: &DataFlowGraph, facts: &Facts, term: Value) -> Option<Value> {
+    let ValueDef::Result(def, 0) = dfg.value_def(term) else {
+        return None;
+    };
+    match dfg.insts[def] {
+        InstructionData::Unary {
+            opcode: Opcode::Fneg,
+            arg,
+        } => Some(arg),
+        InstructionData::Binary {
+            opcode: Opcode::Fmul,
+            args: [a, b],
+        } => {
+            let bits = match dfg.value_type(term) {
+                F64 => (-1.0f64).to_bits() as i64,
+                F32 => i64::from((-1.0f32).to_bits() as i32),
+                _ => return None,
+            };
+            let minus_one = Interval { lo: bits, hi: bits };
+            [(a, b), (b, a)]
+                .into_iter()
+                .find_map(|(factor, value)| (facts[factor] == minus_one).then_some(value))
+        }
+        _ => None,
     }
 }
 

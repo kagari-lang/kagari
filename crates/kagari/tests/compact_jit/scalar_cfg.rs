@@ -304,6 +304,27 @@ fn scalar_float_ops_preserve_ieee_values_and_conversion_boundaries() {
             .map(|result| result.unwrap().to_bits()),
         [(-0.0f32).to_bits(); 2]
     );
+    for (input, offset, expected) in [
+        (0.0, -0.0, -0.0),
+        (-0.0, -0.0, 0.0),
+        (f64::from_bits(1), 0.0, -f64::from_bits(1)),
+        (f64::INFINITY, 1.0, f64::NEG_INFINITY),
+    ] {
+        assert_eq!(
+            backends
+                .call::<_, f64>("reflect", (input, offset))
+                .map(|r| r.unwrap().to_bits()),
+            [expected.to_bits(); 2]
+        );
+    }
+    for input in [f64::INFINITY, f64::from_bits(0x7ff0_0000_0000_0001)] {
+        assert!(
+            backends
+                .call::<_, f64>("reflect", (input, f64::INFINITY))
+                .into_iter()
+                .all(|r| r.unwrap().is_nan())
+        );
+    }
     backends.returns("remainder_f64", (-f64::MAX, 3.0f64), -2.0f64);
     backends.returns("unordered", (f64::NAN, 1.0f64), true);
     backends.returns("unordered", (-1.0f64, 1.0f64), false);

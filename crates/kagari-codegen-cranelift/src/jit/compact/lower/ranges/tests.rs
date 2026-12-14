@@ -2,7 +2,7 @@ use super::*;
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
-        AbiParam,
+        AbiParam, MemFlagsData,
         Opcode::{Iadd, Imul, Isub, SaddOverflow, SmulOverflow, Srem, SsubOverflow, Urem},
     },
     settings, verify_function,
@@ -19,6 +19,9 @@ fn loop_ops(ty: Type, start: i64, step: i64, seed: i64) -> [Opcode; 5] {
     let limit = func.dfg.append_block_param(entry, ty);
     let index = func.dfg.append_block_param(head, ty);
     let state = func.dfg.append_block_param(head, ty);
+    // The slow-path join forwards an unchanged induction value. It
+    // must retain a bound already established on the previous back edge.
+    let forwarded = func.dfg.append_block_param(multiply, ty);
     let last = func.dfg.append_block_param(done, ty);
     let mut c = FuncCursor::new(&mut func);
     c.insert_block(entry);
@@ -29,7 +32,8 @@ fn loop_ops(ty: Type, start: i64, step: i64, seed: i64) -> [Opcode; 5] {
     c.insert_block(head);
     let factor = c.ins().iconst(ty, -3);
     let (product, overflow) = c.ins().smul_overflow(state, factor);
-    c.ins().brif(overflow, error, &[], multiply, &[]);
+    c.ins()
+        .brif(overflow, error, &[], multiply, &[index.into()]);
     c.insert_block(multiply);
     let origin = c.ins().iconst(ty, 7);
     let (delta, overflow) = c.ins().ssub_overflow(origin, product);
@@ -38,7 +42,7 @@ fn loop_ops(ty: Type, start: i64, step: i64, seed: i64) -> [Opcode; 5] {
     let modulus = c.ins().iconst(ty, 127);
     let updated = c.ins().srem(delta, modulus);
     let step = c.ins().iconst(ty, step);
-    let (next, overflow) = c.ins().sadd_overflow(index, step);
+    let (next, overflow) = c.ins().sadd_overflow(forwarded, step);
     c.ins().brif(overflow, error, &[], check, &[]);
     c.insert_block(check);
     let again = c.ins().icmp(IntCC::SignedLessThan, next, limit);
@@ -110,4 +114,45 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     assert_eq!(op(small), Opcode::Band);
     assert_eq!(op(signed), Opcode::Srem);
     assert_eq!(op(unknown), Opcode::Srem);
+}
+
+#[test]
+fn negative_factor_needs_all_incoming_bits_and_a_single_consumer() {
+    let mut func = Function::new();
+    func.signature.params.push(AbiParam::new(F32));
+    func.signature.returns.push(AbiParam::new(F32));
+    let entry = func.dfg.make_block();
+    let join = func.dfg.make_block();
+    let value = func.dfg.append_block_param(entry, F32);
+    let factor = func.dfg.append_block_param(join, F32);
+    let mixed = func.dfg.append_block_param(join, F32);
+    let mut c = FuncCursor::new(&mut func);
+    c.insert_block(entry);
+    let bits = c.ins().iconst(I32, i64::from((-1.0f32).to_bits() as i32));
+    let negative = c.ins().bitcast(F32, MemFlagsData::new(), bits);
+    let x = c.ins().bitcast(I32, MemFlagsData::new(), value);
+    c.ins().brif(
+        x,
+        join,
+        &[negative.into(), negative.into()],
+        join,
+        &[negative.into(), value.into()],
+    );
+
+    c.insert_block(join);
+    let product = c.ins().fmul(factor, value);
+    let difference = c.ins().fadd(value, product);
+    let unknown = c.ins().fmul(value, mixed);
+    let opaque = c.ins().fadd(unknown, difference);
+    let shared = c.ins().fmul(value, factor);
+    let first = c.ins().fadd(shared, opaque);
+    let second = c.ins().fadd(first, shared);
+    c.ins().return_(&[second]);
+    simplify(&mut func, &CancellationToken::default()).unwrap();
+    verify_function(&func, &settings::Flags::new(settings::builder())).unwrap();
+    let op = |v| func.dfg.insts[func.dfg.value_def(v).unwrap_inst()].opcode();
+    assert_eq!(op(difference), Opcode::Fsub);
+    for sum in [opaque, first, second] {
+        assert_eq!(op(sum), Opcode::Fadd);
+    }
 }

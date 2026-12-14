@@ -4186,3 +4186,36 @@ skips), structure, fmt, workspace Clippy and diff passed. Windows x64
 MSVC AOT execution, other machines and full suites remain CI work.
 The eight-crate inventory is now 120,221 non-test src and 90,511 test
 lines (+683 production since JV08, including the intervening JIT work).
+
+### JV19 Preserve facts across scalar joins
+
+The same loop index reaches the fast and fallback returns of an
+inlined call. Passing that index through another block does not produce
+a new endpoint. Widen at instruction results and merge forwarded block
+arguments directly. Keep the JV17 scan limit and require convergence.
+An additional forwarding edge in the existing induction test reproduced
+the lost bound before the change.
+
+Carry integer bit patterns across same-width floating bitcasts in this
+same analysis. Follow LLVM 20.1.8's [negative unit product](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/InstCombine/InstCombineMulDivRem.cpp#L873-L876)
+and [negated summand](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/InstCombine/InstCombineAddSub.cpp#L1816-L1819)
+rules together. For `x * -1 + y`, the sign flip is exact, including
+both zeros and infinities. Use `y - x` only for a single-use term
+when every incoming factor has the exact bits. Keep one arithmetic
+operation for NaNs under [Kagari's rules](spec/value-semantics.md#utilities-bounds-and-exact-bits).
+No arbitrary reassociation, contraction or change to bit transport.
+
+JV18 → JV19, four pairs per policy on the JV17 protocol. Checked
+branches 233.50 → 220.98 µs (1.08× raw), calls 8.04 → 8.06 (1.28×).
+Wrapping calls 12.75 → 6.52 (6.46–6.58, 1.02×). Final AArch64 text
+uses one unsigned divide, down from two signed divides, 288 → 276 B.
+The float loop takes 110.35 → 46.71 (46.67–46.79) with checks and
+109.00 → 46.85 (46.83–47.08) without. Both match the JV18 controls
+within 2%. The unused multiply in CLIF is absent from VCode and native
+text, now 76 B versus 88 B. The loop executes one dependent subtract.
+
+Three range tests with CLIF verification, six actual-native SDK cases
+with and without cancellation, checksums, route probes, structure, fmt,
+workspace Clippy and diff passed. Coverage includes conflicting phi
+inputs, multiple uses, signed zero, subnormal, infinity and signaling
+NaN. Full suites and other platforms remain CI work.
