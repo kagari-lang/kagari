@@ -1,19 +1,23 @@
-//! Bounded local artifact input and fallible buffered output for offline inspection.
+//! Fallible buffered output for offline inspection.
 
-use crate::{CliError, args::DisassemblyMode};
-use kagari_bytecode::{disassembly::PreparedDisassembly, wire::MAX_FILE_BYTES};
+use crate::{CliError, args::DisassemblyMode, compact::input::Artifacts};
+use kagari_bytecode::disassembly::{DisassemblyError, PreparedDisassembly};
 use std::{
-    fs::File,
-    io::{self, BufWriter, Error, ErrorKind, Read, Write},
-    path::Path,
+    io::{self, BufWriter, Write},
+    path::{Path, PathBuf},
 };
 
-pub(crate) fn run(path: &Path, mode: &DisassemblyMode) -> Result<(), CliError> {
-    run_with_writer(path, mode, &mut io::stdout().lock())
+pub(crate) fn run(
+    path: &Path,
+    dependencies: &[PathBuf],
+    mode: &DisassemblyMode,
+) -> Result<(), CliError> {
+    run_with_writer(path, dependencies, mode, &mut io::stdout().lock())
 }
 
 pub(crate) fn run_with_writer(
     path: &Path,
+    dependencies: &[PathBuf],
     mode: &DisassemblyMode,
     writer: &mut impl Write,
 ) -> Result<(), CliError> {
@@ -21,50 +25,23 @@ pub(crate) fn run_with_writer(
         DisassemblyMode::Function(selector) => Some(selector.as_str()),
         _ => None,
     };
-    let bytes = read_artifact(path, MAX_FILE_BYTES as u64)?;
-    let prepared = PreparedDisassembly::from_bytes(&bytes, &Default::default())
-        .map_err(|error| CliError::message(1, error.to_string()))?;
+    let input = Artifacts::read(path, dependencies)?;
+    let prepared = PreparedDisassembly::from_bytes_with_dependencies(
+        &input.root,
+        &input.dependencies(),
+        &Default::default(),
+    )
+    .map_err(|error| match error {
+        DisassemblyError::Artifact(error) => input.diagnostic("inspect", error),
+        other => CliError::message(1, other.to_string()),
+    })?;
+    drop(input);
     buffered_output(writer, |writer| match mode {
         DisassemblyMode::ListFunctions => prepared.write_directory(writer).map_err(output_error),
         _ => prepared
             .write_disassembly(writer, selector)
             .map_err(|error| CliError::message(1, error.to_string())),
     })
-}
-
-pub(crate) fn read_artifact(path: &Path, limit: u64) -> Result<Vec<u8>, CliError> {
-    let read = || -> io::Result<Vec<u8>> {
-        let file = File::open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "inspect requires one regular local file",
-            ));
-        }
-        read_bounded(file, limit)
-    };
-    read().map_err(|error| {
-        CliError::message(
-            1,
-            format!(
-                "cannot read artifact \"{}\": {}",
-                path.to_string_lossy().escape_default(),
-                error.to_string().escape_default(),
-            ),
-        )
-    })
-}
-
-fn read_bounded(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(Error::new(
-            ErrorKind::InvalidData,
-            format!("artifact exceeds size limit ({limit} bytes)"),
-        ));
-    }
-    Ok(bytes)
 }
 
 fn buffered_output<W: Write>(
@@ -90,46 +67,8 @@ fn output_error(error: io::Error) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{buffered_output, output_error, read_artifact, read_bounded};
-    use std::{
-        io::{self, Cursor, Read, Write},
-        path::Path,
-    };
-
-    #[test]
-    fn bounded_input_accepts_limit_and_consumes_only_one_sentinel() {
-        const LIMIT: u64 = 32;
-        for length in [0, 1, LIMIT as usize] {
-            let input = vec![42; length];
-            assert_eq!(read_bounded(input.as_slice(), LIMIT).unwrap(), input);
-        }
-        let mut input = Cursor::new(vec![42; LIMIT as usize + 16]);
-        let error = read_bounded(&mut input, LIMIT).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(input.position(), LIMIT + 1);
-
-        let mut endless = io::repeat(42);
-        assert_eq!(
-            read_bounded(&mut endless, LIMIT).unwrap_err().kind(),
-            io::ErrorKind::InvalidData,
-        );
-    }
-
-    struct ReadFailure;
-
-    impl Read for ReadFailure {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::other("read failed"))
-        }
-    }
-
-    #[test]
-    fn bounded_input_preserves_reader_errors() {
-        assert_eq!(
-            read_bounded(ReadFailure, 32).unwrap_err().to_string(),
-            "read failed",
-        );
-    }
+    use super::{buffered_output, output_error};
+    use std::io::{self, Write};
 
     #[derive(Default)]
     struct Output {
@@ -213,20 +152,5 @@ mod tests {
                     .contains("closed pipe\\n\\u{1b}[31m\\u{202e}\\u{200d}")
             );
         }
-    }
-
-    #[test]
-    fn file_diagnostics_escape_control_and_unicode_format_characters() {
-        // NUL makes this an invalid path on every supported platform.
-        let error =
-            read_artifact(Path::new("missing\0\n\u{1b}[31m\u{202e}\u{200d}.kbc"), 32).unwrap_err();
-        assert_eq!(error.exit_code(), 1);
-        assert!(
-            error
-                .to_string()
-                .contains("missing\\u{0}\\n\\u{1b}[31m\\u{202e}\\u{200d}.kbc")
-        );
-        assert!(error.to_string().is_ascii());
-        assert!(!error.to_string().contains('\n'));
     }
 }

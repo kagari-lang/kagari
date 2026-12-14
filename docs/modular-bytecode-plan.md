@@ -1,9 +1,91 @@
 # Modular bytecode packages and application archives
 
-**Active, MB00–MB06.** The [roadmap](implementation-roadmap.md#modular-bytecode-and-applications)
-tracks progress. At activation [KBC](spec/artifacts.md) carries a complete Compact
-program. The two delivery contracts, commands and API changes below are planned.
-They replace the single-output proposal in the Runtime design.
+**Active, MB00–MB06.** [Roadmap](implementation-roadmap.md#modular-bytecode-and-applications)
+and [current artifact contract](spec/artifacts.md). The design below records
+the original scope. This checkpoint takes precedence over proposed details.
+
+## Integration checkpoint
+
+- MB00 captured the [whole-program baseline](performance-baseline.md#modular-bytecode-measurements)
+  for Core, selected Std, the full profile, a four-package diamond with shared
+  generic demand, a single-module update and a custom provider.
+- MB01–MB02 split the existing verified graph. Local module and concrete
+  function records use separate definition tables and first-use import slots.
+  The root manifest owns exact content references, target placement, exports,
+  source anchors and update evidence. Package companions carry the records
+  selected by that checked root. A separately compiled root can have different
+  demands. This phase does not introduce a binary-only frontend.
+- MB03–MB04 switched KBC and the platform images, added application export
+  and explicit dependency loading and migrated SDK, CLI, Web and AOT. The raw
+  image-data leaf breaks the dependency cycle between the bytecode linker and
+  the verified provider products. Rust adapters and callback authority stay at
+  installation. The [artifact spec](spec/artifacts.md) owns framing and limits.
+- MB05 uses a complete successor and the existing transactional publication
+  boundary. Only immutable platform section directories and byte-local
+  canonicality checks are shared. The linker reconstructs slots, verifies
+  current dependencies and checks the retained demand envelope for each
+  candidate. No cache of actor or installation state is introduced.
+- MB06 is in local acceptance. CI owns the full workspace, OS, backend and Web
+  matrices. Local sampling targets malformed sections, relocation, cross-build
+  closure identity, copied applications, exact provider maps, on-host Web
+  admission, AOT correspondence and source-free consumers.
+
+### Findings and repairs
+
+The initial modular layout took 4,038,851 bytes over the seven tracked images.
+The uncompressed link manifests accounted for 2,591,123 bytes. Independent
+64 KiB [LZ4 blocks](https://github.com/lz4/lz4/blob/v1.10.0/doc/lz4_Block_format.md)
+with [bounded decoding](https://docs.rs/lz4_flex/0.14.0/lz4_flex/block/fn.decompress_into.html)
+reduced the total to 2,133,538 bytes. Only the manifest needs decompression.
+The loader validates canonical logical records directly. An encoder may choose
+different matches on 32- and 64-bit targets, so recompressing to compare the
+container would reject portable inputs. A literal-only alternative encoding
+exercises that boundary.
+
+The bootstrap used unoptimized lowering and emission while the SDK defaulted
+to Release. Only 19 of 293 records in the initial full-profile probe matched
+platform records. Matching the SDK policy reduced the seven products to
+1,911,791 bytes before maps. The offline generator now reads its own earlier
+products. Rebuilding first with changed code against the old embedded provider
+set exposed two stale candidate tests with a missing Collections-to-Core
+record. Regenerate the seven images and maps together before retesting.
+
+Initial cross-target feature checks needed the pinned wasm-bindgen crates.
+The isolated Web and CLI source paths also lacked an explicit SDK source
+feature. Both now request it. The dependency boundary checks pass, including
+source-free Web. In-flight Cargo jobs retained pre-compression dependencies
+and failed to resolve lz4_flex. Fresh jobs after the lockfile update own the
+affected reruns.
+
+A full selection originally checked only the declaring group for each
+concrete body. For example, JSON first demands some Collections functions.
+The final packer checks other selected platform products in a stable order
+after the declaring group. It requires identical local bytes and a matching
+digest. It never expands the selection. Across all seven products the 334
+stored records have distinct digests. In the full-profile sample 193 of
+293 records now come from the platform. The remaining 100 records include
+graph-specific specializations and evidence.
+
+### Local validation
+
+The final joint sample passed 29 cases across Bytecode, the SDK, CLI, AOT
+correspondence and Web on the host. It includes portable LZ4 decoding,
+relocated closures, a stripped Future, exact provider maps, the four-package
+diamond, a copied application, failed publication, retained generic demands
+and a signature-only Host type. The offline image comparison passed. All
+ten affected source fixtures passed formatter checks. The Core-only consumer
+passed all four cases without a compiler, including package-to-application
+reload. The independent Math-only and full Std consumers verified the
+embedded image and map inventory and ran stripped outputs. Workspace
+structure checks, Rust formatting, all-target Clippy with warnings denied,
+browser script syntax, local links and whitespace checks passed. Browser
+execution and the complete platform and feature matrices remain CI work.
+
+The first joint link encountered a Windows sharing violation on the IDE's
+loaded build of the derive DLL. Renaming the ignored build output allowed a
+fresh link. Intermediate artifacts from earlier supplier policies failed the
+Core consumer's supplier check. New emission and independent consumption
+resolved the mismatch. Neither condition required a compatibility reader.
 
 ## What a file promises
 

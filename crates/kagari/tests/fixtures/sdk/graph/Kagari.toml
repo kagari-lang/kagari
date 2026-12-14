@@ -1,0 +1,7 @@
+[package]
+name = "server"
+version = "1.0.0"
+
+[dependencies]
+combat = { path = "combat" }
+loot = { path = "loot" }

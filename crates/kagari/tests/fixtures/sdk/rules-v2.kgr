@@ -1,0 +1,7 @@
+pub fn base() -> i32 {
+    2
+}
+
+pub fn bonus<T>(ignored: T) -> i32 {
+    base()
+}

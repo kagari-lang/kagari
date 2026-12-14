@@ -6,13 +6,12 @@ use crate::Error;
 #[cfg(feature = "source")]
 use crate::declaration_export::{self, ModuleDecl};
 use crate::{
-    ModuleBuilder, NativeBundle, NativeModule, Program, Result, RuntimeLimits,
+    ModuleBuilder, NativeBundle, NativeModule, Result, RuntimeLimits,
     error::EmbeddingError,
     module::{self, DtoAuthorization},
     program::Limits,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::{self, CompactProviders, ConversionLimits};
 #[cfg(feature = "std-io")]
 use kagari_stdlib::io;
@@ -73,27 +72,6 @@ impl Engine {
     /// Begin a fresh installation with no optional providers selected.
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()
-    }
-
-    /// Verify and link a KBC artifact without retaining source attachments.
-    pub fn load_bytes(&self, bytes: &[u8]) -> Result<Program> {
-        self.load_bytes_with_cancel(bytes, &CancellationToken::default())
-    }
-
-    /// Use the same token for decoding, verification and linking.
-    pub fn load_bytes_with_cancel(
-        &self,
-        bytes: &[u8],
-        cancel: &CancellationToken,
-    ) -> Result<Program> {
-        let (verified, _) = CompactArtifact::from_bytes(bytes, cancel)?.into_parts();
-        let inner = self.0.engine.link(verified, cancel)?;
-        Ok(Program {
-            inner,
-            limits: self.0.limits,
-            #[cfg(feature = "source")]
-            replay: None,
-        })
     }
 }
 

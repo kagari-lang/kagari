@@ -14,11 +14,36 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Distributing bytecode
+
+For a project where `server` depends on `combat` and `loot`, both of which
+depend on `rules`, the default build reports a root file and three dependency
+files. The example uses short names for the paths printed by the build.
+
+```sh
+kg build -p server -o server.kbc
+kg run server.kbc --dep combat.kbc --dep loot.kbc --dep rules.kbc
+kg build -p server --app -o server.kapp
+kg run server.kapp
+```
+
+Pass each reported dependency file once, in any order. Use the files grouped
+under the same root in the build report. A separate build of `rules` as a root
+can select different exports and generic instances. No command searches a
+directory for missing dependencies. A copied `.kapp` needs only a compatible
+runner with the required standard platform services. The application accepts
+no `--dep` arguments. Renaming a package to `.kapp` fails the header check.
+
+For one standalone file, `kg build --app main.kgr` writes `main.kapp` next
+to the source. Use `kg build main.kgr` to emit a package, including a library
+without an entry.
+
 ## Native execution options
 
 With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact
-code from source, and `kg run --jit <FILE.kbc>` independently verifies an existing
-Compact artifact. Both link through the SDK's Compact JIT and require the normal
+code from source. For existing bytecode, `kg run --jit <ROOT.kbc>` with any
+required `--dep` files or `kg run --jit <APP.kapp>` verifies the complete graph.
+Both routes link through the SDK's Compact JIT and require the normal
 artifact entry to be JIT-compiled. An unsupported entry returns a preparation
 error before the script runs; other bodies may still be interpreted. Without the
 `jit` feature, `--jit` is a usage error. Use `kg run <FILE.kbc>` for ordinary
@@ -298,14 +323,20 @@ kg inspect artifact.kbc
 kg inspect artifact.kbc --list-functions
 kg inspect artifact.kbc --function 'game::add_one'
 kg inspect artifact.kbc --function '@3' > function.txt
+kg inspect server.kbc --dep combat.kbc --dep loot.kbc --dep rules.kbc
+kg inspect server.kapp --list-functions
 ```
 
-`inspect` takes one explicit regular local file. It performs no source compilation,
-project/configuration discovery, package resolution, directory recursion, source
-lookup, provider installation or execution. It does not accept stdin or fetch URLs.
+`inspect` takes one root file and the same explicit `--dep` files as `run`.
+All inputs must be regular local files. Inspection resolves bytecode references
+using only those inputs and the runner's standard platform records. It does no
+project discovery, source lookup, source compilation, provider installation
+or execution. It does not accept stdin or fetch URLs.
 All modes use the same [complete offline artifact validation](artifacts.md#offline-disassembly-validation)
-before emitting normal output; selecting one function cannot hide invalid code in
-another function.
+before emitting normal output. Selecting one function cannot hide invalid code in
+another function. Missing dependencies produce a diagnostic without a verified
+listing. The summary identifies the delivery kind, root, entry and graph size,
+including the contributing dependency and platform records.
 
 - The default prints every script bytecode function in stored program body order,
   including private and generated bodies. Offsets within a body are word PCs.

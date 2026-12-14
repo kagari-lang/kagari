@@ -3,8 +3,11 @@
 `kagari-web` builds an actual `cdylib` plus a native-testable `rlib`. Only
 `wasm32-unknown-unknown` exports wasm-bindgen bindings. Default `source` forwards
 `kagari/source`; `--no-default-features` has no compiler/frontend and **no JS
-`compile` method**. Both use the runtime's `web` clock, verified Compact `.kbc` v2,
-and the actor-owned interpreter. Source mode uses the SDK with defaults disabled.
+`compile` method**. Both use the runtime's `web` clock and the actor-owned
+interpreter. Source mode uses the SDK with defaults disabled.
+`load_artifact` accepts a single [verified package or application](../../docs/spec/artifacts.md).
+For projects with package dependencies, use `kg build --app` and pass the
+`.kapp` bytes. The adapter accepts no additional dependency files.
 
 ## Platform model and references
 

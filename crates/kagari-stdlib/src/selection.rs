@@ -3,7 +3,8 @@
 use crate::namespaces;
 use kagari_base::identity::ModuleIdentity;
 use kagari_core_image::EmbeddedImage;
-use std::{collections::BTreeSet, iter};
+use kagari_image_data::IMAGES;
+use std::{collections::BTreeSet, iter, sync::OnceLock};
 
 macro_rules! groups {
     ($( $group:ident => $name:literal $(requires $dependency:ident)? ),* $(,)?) => {
@@ -33,9 +34,10 @@ macro_rules! groups {
             pub(crate) fn embedded(self) -> (&'static EmbeddedImage, &'static [u8], &'static str) {
                 match self {
                     $(#[cfg(feature = $name)] Self::$group => {
-                        const BYTES: &[u8] = include_bytes!(concat!("../image/", $name, ".kbc"));
-                        static IMAGE: EmbeddedImage = EmbeddedImage::new(BYTES);
-                        (&IMAGE, BYTES, include_str!(concat!("../image/", $name, ".map")))
+                        static IMAGE: OnceLock<EmbeddedImage> = OnceLock::new();
+                        let bytes = IMAGES.iter().find(|(name, _)| *name == $name)
+                            .expect("Std feature includes its image").1;
+                        (IMAGE.get_or_init(|| EmbeddedImage::new(bytes)), bytes, include_str!(concat!("../image/", $name, ".map")))
                     },)*
                 }
             }

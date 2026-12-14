@@ -6,6 +6,7 @@ mod selection;
 
 use std::{
     io::{self, Write},
+    mem,
     ops::Range,
 };
 
@@ -26,12 +27,13 @@ use self::{
     selection::definition_name,
 };
 
-/// A source-free view of one fully checked `.kbc` v2 envelope.
+/// A source-free view of one fully checked package graph or application.
 #[derive(Debug)]
 pub struct PreparedDisassembly {
     program: VerifiedCompactProgram,
     fingerprint: u64,
     attached_source: bool,
+    summary: Vec<String>,
 }
 
 #[derive(Debug, Error)]
@@ -59,13 +61,24 @@ impl PreparedDisassembly {
     /// Check the full envelope and every body before accepting any filter.
     /// Neither verification nor inspection needs a host or opens source paths.
     pub fn from_bytes(bytes: &[u8], cancel: &CancellationToken) -> Result<Self, DisassemblyError> {
-        let artifact = CompactArtifact::from_bytes(bytes, cancel)?;
+        Self::from_bytes_with_dependencies(bytes, &[], cancel)
+    }
+
+    /// Resolve explicitly supplied packages before selecting any output.
+    pub fn from_bytes_with_dependencies(
+        bytes: &[u8],
+        deps: &[&[u8]],
+        cancel: &CancellationToken,
+    ) -> Result<Self, DisassemblyError> {
+        let mut artifact = CompactArtifact::from_bytes_with_dependencies(bytes, deps, cancel)?;
+        let summary = mem::take(&mut artifact.summary);
         let fingerprint = artifact.executable_fingerprint();
         let (program, source) = artifact.into_parts();
         Ok(Self {
             program,
             fingerprint,
             attached_source: source.is_some(),
+            summary,
         })
     }
 
@@ -143,6 +156,9 @@ impl PreparedDisassembly {
                 "stripped"
             }
         )?;
+        for line in &self.summary {
+            writeln!(writer, "{line}")?;
+        }
         writeln!(writer, "executable_fingerprint: {:016x}", self.fingerprint)?;
         writeln!(
             writer,
@@ -158,6 +174,9 @@ impl PreparedDisassembly {
                 .as_ref()
                 .map_or_else(|| "none".into(), |id| context.definition(id))
         )?;
+        for module in &program.modules {
+            writeln!(writer, "module: {}", context.module(&module.identity))?;
+        }
         writeln!(
             writer,
             "modules: {}, functions: {}",

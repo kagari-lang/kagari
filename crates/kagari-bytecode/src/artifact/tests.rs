@@ -1,4 +1,4 @@
-use super::{CompactArtifact, CompactArtifactError, framing};
+use super::{CompactArtifact, CompactArtifactError, encode_unverified, framing};
 use crate::{
     disassembly::{DisassemblyError, PreparedDisassembly},
     evidence::project_evidence,
@@ -9,8 +9,8 @@ use crate::{
     },
     source_package::SourcePackageError,
     verify::{VerifiedCompactProgram, VerifyError},
-    wire::{self, CompactCodecError},
-    word::{Opcode, Operands, encode},
+    wire::CompactCodecError,
+    word::{Opcode, Operands, decode_at, encode},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -39,6 +39,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
+use lz4_flex::block::decompress_into;
+use std::iter::repeat_n;
 
 // The exact non-ASCII byte offsets and CRLF are part of the source contract.
 const TEXT: &str = "// π\r\nfn run() -> i32 { let f = || {}; 7 }\r\n";
@@ -281,10 +283,65 @@ fn export(program: CompactProgram, cancel: &CancellationToken) -> CompactArtifac
 }
 
 #[test]
+fn closure_relocation_follows_the_target_after_reordering() {
+    let cancel = CancellationToken::default();
+    let (mut program, _) = fixture(&cancel);
+    let before = export(program.clone(), &cancel).to_bytes(&cancel).unwrap();
+    program.functions.swap(0, 1);
+    // The extension word of MakeClosure names the original target.
+    program.functions[1].words[1].0 = 0;
+    project_evidence(&mut program, &cancel).unwrap();
+    let after = export(program, &cancel).to_bytes(&cancel).unwrap();
+    for (bytes, caller, target) in [(&before, 0, 1), (&after, 1, 0)] {
+        let loaded = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
+        let words = &loaded.program().program().functions[caller].words;
+        assert!(matches!(decode_at(words,0).unwrap().operands,
+            Operands::MakeClosure{target: actual,..} if actual == target));
+        assert_eq!(loaded.to_bytes(&cancel).unwrap(), *bytes);
+    }
+}
+
+#[test]
+fn canonicality_does_not_depend_on_the_compressors_match_choices() {
+    let cancel = CancellationToken::default();
+    let (program, _) = fixture(&cancel);
+    let artifact = export(program, &cancel);
+    let original = artifact.to_bytes(&cancel).unwrap();
+    let mut payload = framing::decode(&original).unwrap().0.to_vec();
+    let manifest_length = 12 + u64::from_le_bytes(payload[4..12].try_into().unwrap()) as usize;
+    let start = manifest_length + 4;
+    let size = u32::from_le_bytes(payload[manifest_length..start].try_into().unwrap()) as usize;
+    let expanded = u32::from_le_bytes(payload[start + 6..start + 10].try_into().unwrap()) as usize;
+    assert!((15..65536).contains(&expanded));
+    let mut block = vec![0; expanded];
+    let actual = decompress_into(&payload[start + 14..start + size], &mut block).unwrap();
+    assert_eq!(actual, expanded);
+    // LZ4 permits one all-literal sequence. This intentionally differs from
+    // the producer so loading works across 32- and 64-bit match finders.
+    let mut literal = vec![0xf0];
+    let extra = expanded - 15;
+    literal.extend(repeat_n(255, extra / 255));
+    literal.push((extra % 255) as u8);
+    literal.extend(block);
+    assert!(literal.len() > size - 14);
+    payload[manifest_length..start].copy_from_slice(&((literal.len() + 14) as u32).to_le_bytes());
+    payload[start + 10..start + 14].copy_from_slice(&(literal.len() as u32).to_le_bytes());
+    payload.splice(start + 14..start + size, literal);
+    let bytes = framing::encode(&payload, None, &cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert_eq!(
+        loaded.executable_fingerprint(),
+        artifact.executable_fingerprint()
+    );
+    assert_eq!(loaded.to_bytes(&cancel).unwrap(), original);
+}
+
+#[test]
 fn source_is_explicit_and_keeps_the_exact_executable_payload() {
     let cancel = CancellationToken::default();
     let (program, mut package) = fixture(&cancel);
-    let executable = wire::encode(&program, &cancel).unwrap();
+    let raw = encode_unverified(&program, &cancel).unwrap();
+    let executable = framing::decode(&raw).unwrap().0;
     let artifact = export(program, &cancel);
     package.executable_fingerprint = artifact.executable_fingerprint();
     assert_eq!(
@@ -292,10 +349,7 @@ fn source_is_explicit_and_keeps_the_exact_executable_payload() {
         package.executables
     );
     let stripped = artifact.to_bytes(&cancel).unwrap();
-    assert_eq!(
-        framing::decode(&stripped).unwrap(),
-        (executable.as_slice(), None)
-    );
+    assert_eq!(framing::decode(&stripped).unwrap(), (executable, None));
     let stripped_artifact = CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
     assert!(stripped_artifact.source_package().is_none());
     assert_eq!(
@@ -375,7 +429,8 @@ fn attachment_must_match_anchors_and_generated_and_native_associations() {
     let (program, mut package) = fixture(&cancel);
     let artifact = export(program.clone(), &cancel);
     package.executable_fingerprint = artifact.executable_fingerprint();
-    let executable = wire::encode(&program, &cancel).unwrap();
+    let raw = encode_unverified(&program, &cancel).unwrap();
+    let executable = framing::decode(&raw).unwrap().0;
     let mut rewritten = package.clone();
     rewritten.documents[0].text.replace_range(3..5, "μ");
     rewritten.documents[0].fingerprint = text_fingerprint(&rewritten.documents[0].text);
@@ -392,7 +447,7 @@ fn attachment_must_match_anchors_and_generated_and_native_associations() {
         (truncated, SourcePackageError::DeclarationMismatch),
         (misclassified, SourcePackageError::OriginMismatch),
     ] {
-        let bytes = framing::encode(&executable, Some(&candidate), &cancel).unwrap();
+        let bytes = framing::encode(executable, Some(&candidate), &cancel).unwrap();
         assert!(
             matches!(CompactArtifact::from_bytes(&bytes, &cancel), Err(CompactArtifactError::Source(error)) if error == expected)
         );
@@ -491,8 +546,9 @@ fn load_keeps_wire_bounds_and_independent_verification() {
 
     // An executable with wire-valid words but no required return origin is not verified.
     program.functions[1].debug.origins.clear();
-    let executable = wire::encode(&program, &cancel).unwrap();
-    let invalid = framing::encode(&executable, Some(&package), &cancel).unwrap();
+    let raw = encode_unverified(&program, &cancel).unwrap();
+    let executable = framing::decode(&raw).unwrap().0;
+    let invalid = framing::encode(executable, Some(&package), &cancel).unwrap();
     assert!(matches!(
         CompactArtifact::from_bytes(&invalid, &cancel),
         Err(CompactArtifactError::Verification(

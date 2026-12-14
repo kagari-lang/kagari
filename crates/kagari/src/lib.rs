@@ -27,8 +27,12 @@ pub mod advanced;
 mod failure;
 pub mod prelude;
 
-pub use engine::builder::{Engine, EngineBuilder};
+pub use engine::{
+    builder::{Engine, EngineBuilder},
+    input::ArtifactInput,
+};
 pub use failure::{Error, Result};
+pub use kagari_bytecode::artifact::{ArtifactKind, PackageBytes};
 pub use kagari_runtime::{
     compact::{
         AsyncFunc, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx, NativeFault,

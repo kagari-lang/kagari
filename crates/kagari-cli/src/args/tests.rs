@@ -1,6 +1,7 @@
 use super::{Cli, Command, DisassemblyMode, FormatArgs, ProjectAction, ProjectArgs};
 use crate::report::MessageFormat;
 use clap::{Error, error::ErrorKind};
+use kagari_bytecode::artifact::ArtifactKind;
 use kagari_lint::{policy::Level, registry::LintId};
 use rstest::rstest;
 use std::iter;
@@ -26,6 +27,7 @@ fn inspection_preserves_raw_selectors(
         parse(&args).unwrap().command,
         Command::Inspect {
             artifact: "file.kbc".into(),
+            dependencies: Vec::new(),
             mode
         },
     );
@@ -65,7 +67,7 @@ fn argument_errors_do_not_echo_control_characters(#[case] args: &[&str]) {
 }
 
 #[rstest]
-#[case::frozen_build(&["build", "--frozen", "-p", "game", "--manifest-path", "project/Kagari.toml"], Command::Project { action: ProjectAction::Build, options: ProjectArgs { packages: vec!["game".into()], locked: true, offline: true, manifest: Some("project/Kagari.toml".into()), ..Default::default() } })]
+#[case::frozen_build(&["build", "--frozen", "-p", "game", "--manifest-path", "project/Kagari.toml"], Command::Project { action: ProjectAction::Build(ArtifactKind::Package), options: ProjectArgs { packages: vec!["game".into()], locked: true, offline: true, manifest: Some("project/Kagari.toml".into()), ..Default::default() } })]
 #[case::json_source_check(&["check", "main.kgr", "--message-format", "json"], Command::Check { source: "main.kgr".into(), format: MessageFormat::Json })]
 #[case::fmt_dash(&["fmt", "-", "--max-width", "80"], Command::Format { source: "-".into(), options: FormatArgs { max_width: Some(80), ..Default::default() } })]
 #[case::fmt_stdin_flag(&["fmt", "--stdin"], Command::Format { source: "-".into(), options: FormatArgs::default() })]
@@ -79,6 +81,10 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
 #[case::workspace_and_package(&["build", "--workspace", "-p", "game"])]
 #[case::missing_manifest_value(&["run", "--manifest-path"])]
 #[case::build_requires_source(&["build", "main.kbc"])]
+#[case::wrong_output_kind(&["build", "--app", "main.kgr", "-o", "main.kbc"])]
+#[case::application_rejects_aot(&["build", "--app", "--aot", "main.kgr", "-o", "bundle"])]
+#[case::source_rejects_dependencies(&["run", "main.kgr", "--dep", "dep.kbc"])]
+#[case::project_rejects_dependencies(&["run", "--dep", "dep.kbc"])]
 #[case::aot_requires_output(&["build", "--aot", "main.kgr"])]
 #[case::aot_build_requires_source(&["build", "--aot", "-o", "bundle"])]
 #[case::aot_run_requires_directory_operand(&["run", "--aot"])]

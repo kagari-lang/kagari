@@ -108,10 +108,19 @@ async function browserCase(test) {
     const bytes = new Uint8Array(await result.arrayBuffer());
     const header = new DataView(bytes.buffer);
     equal(new TextDecoder().decode(bytes.subarray(0, 4)), 'KBCE', 'artifact envelope');
+    equal(header.getUint32(4, true), bytes.length - 12, 'package payload length');
     equal(header.getUint32(8, true), 0, 'stripped source');
-    equal(new TextDecoder().decode(bytes.subarray(12, 16)), 'KBC2', 'Compact executable');
-    equal(header.getUint16(16, true), 2, 'Compact ISA version');
-    return bytes;
+    equal(new TextDecoder().decode(bytes.subarray(12, 16)), 'KPKG', 'root package');
+    // The package ID is a length-prefixed string followed by a sized graph.
+    const idLength = Number(header.getBigUint64(16, true));
+    check(idLength > 0 && idLength <= bytes.length - 28, 'package ID length');
+    const graph = 28 + idLength;
+    const graphLength = header.getUint32(graph - 4, true);
+    check(graphLength >= 6 && graphLength <= bytes.length - graph, 'graph length');
+    equal(new TextDecoder().decode(bytes.subarray(graph, graph + 4)), 'KBC2', 'Compact graph');
+    const isaOffset = graph + 4;
+    equal(header.getUint16(isaOffset, true), 2, 'Compact ISA version');
+    return { bytes, isaOffset };
   };
   step('construct BrowserSession');
   // The installation is built into the adapter, independently of application bytes.
@@ -231,7 +240,8 @@ async function browserCase(test) {
     evidence = { count: count.output.length, messagesAtByteLimit: bytes.output.length, bytesPerMessage: 4096 };
   } else if (test.kind === 'artifact') {
     step('load native artifact');
-    expectStatus(response(session.load_artifact(await artifactBytes()), 'artifact load'), 'ready', 'native artifact');
+    const { bytes } = await artifactBytes();
+    expectStatus(response(session.load_artifact(bytes), 'artifact load'), 'ready', 'native artifact');
     const result = expectStatus(await finish(), 'complete', 'source-free execution');
     equal(result.output, test.output, 'native/browser output agreement');
     equal(result.result, test.result, 'native/browser fixed64 agreement');
@@ -239,11 +249,11 @@ async function browserCase(test) {
     evidence = result;
   } else if (test.kind === 'corruption') {
     step('corrupt artifact validation');
-    const bytes = await artifactBytes();
+    const { bytes, isaOffset } = await artifactBytes();
     expectStatus(response(session.load_artifact(bytes), 'valid baseline'), 'ready', 'baseline load');
     const magic = bytes.slice(); magic[0] ^= 255;
     const unsupported = bytes.slice();
-    new DataView(unsupported.buffer).setUint16(16, 65535, true);
+    new DataView(unsupported.buffer).setUint16(isaOffset, 65535, true);
     const rejected = [];
     for (const [label, input] of [['magic', magic], ['truncated', bytes.subarray(0, 32)], ['unsupported ISA', unsupported]]) {
       const value = expectStatus(response(session.load_artifact(input), label), 'error', label);

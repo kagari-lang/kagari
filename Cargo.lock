@@ -621,9 +621,12 @@ name = "kagari-bytecode"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "blake3",
  "kagari-base",
  "kagari-exec",
+ "kagari-image-data",
  "kagari-types",
+ "lz4_flex",
  "serde",
  "smallvec",
  "thiserror",
@@ -710,6 +713,7 @@ dependencies = [
  "kagari-base",
  "kagari-bytecode",
  "kagari-exec",
+ "kagari-image-data",
 ]
 
 [[package]]
@@ -766,6 +770,10 @@ dependencies = [
  "smallvec",
  "thiserror",
 ]
+
+[[package]]
+name = "kagari-image-data"
+version = "0.1.0"
 
 [[package]]
 name = "kagari-lint"
@@ -882,6 +890,7 @@ dependencies = [
  "kagari-core-source",
  "kagari-derive",
  "kagari-exec",
+ "kagari-image-data",
  "kagari-mir",
  "kagari-runtime",
  "kagari-sema",
@@ -1041,6 +1050,12 @@ dependencies = [
  "cc",
  "which",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
 
 [[package]]
 name = "mach2"

@@ -1,7 +1,7 @@
 # Kagari Compact bytecode
 
 The verified executable uses `CompactOp(u32)` words, exact typed scalar and
-reference banks, and a bounded `.kbc` v2 wire format. [Artifact contracts](artifacts.md)
+reference banks, and bounded `.kbc` and `.kapp` delivery of the v2 ISA. [Artifact contracts](artifacts.md)
 own the file envelope, source attachment and limits. This document describes the
 current encoder, verified operands and Runtime handoff.
 
@@ -747,17 +747,19 @@ and [AOT validation](aot.md#bundle-and-trust-contract).
 
 [`kg inspect`](toolchain-tools.md#kbc-disassembly) renders the complete current
 instruction model from a [fully validated artifact](artifacts.md#offline-disassembly-validation).
-It is instruction inspection, not source reconstruction. Full output contains an
-artifact summary, referenced descriptors and selected function bodies; directory
-mode retains only the summary and compact headers.
+Both output modes identify the delivery kind, root, entry, linked modules,
+external suppliers and executable fingerprint. Full output adds referenced
+descriptors and selected function bodies. Directory mode adds compact headers.
+A global function slot is valid only within this resolved graph.
 
 ### Instructions and artifact-local references
 
 Every selected instruction is printed once in stored order, including unreachable
-instructions. Its number is a **zero-based function-local instruction index**, not
-a file byte offset or machine PC. Decimal indices have at least four digits and
-expand as needed; jump destinations have `L<index>` labels and visible numeric
-targets. Explicit mnemonics and operands distinguish instruction variants and nested
+instructions. Its number is the **zero-based function-local word PC**.
+A multiword instruction advances the PC by its encoded width. Decimal PCs
+have at least four digits and expand as needed. Relative jumps retain their
+signed word offsets across package relocation.
+Explicit mnemonics and operands distinguish instruction variants and nested
 call/numeric/iteration operations, including unified slots, typed constant operands,
 predicate polarity, branch arms, optional
 results, ordered arguments, captures, generic arguments and member ordinals. There

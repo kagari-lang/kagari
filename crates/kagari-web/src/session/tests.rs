@@ -4,8 +4,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::{CompactArtifact, CompactArtifactError},
-    wire,
+    artifact::{CompactArtifact, CompactArtifactError, encode_unverified},
     word::CompactOp,
 };
 use kagari_runtime::compact::{DriveStatus, FutureRoot};
@@ -39,11 +38,7 @@ fn compact_artifact_load_checks_non_entry_code_and_source_before_replacing_actor
         .find(|body| body.identity.declaration.name() == Some("spin"))
         .unwrap();
     spin.words[0] = CompactOp(u32::MAX);
-    let executable = wire::encode(&draft, &cancel).unwrap();
-    let mut corrupt_body = b"KBCE".to_vec();
-    corrupt_body.extend((executable.len() as u32).to_le_bytes());
-    corrupt_body.extend(0u32.to_le_bytes());
-    corrupt_body.extend(executable);
+    let corrupt_body = encode_unverified(&draft, &cancel).unwrap();
     assert!(matches!(
         CompactArtifact::from_bytes(&corrupt_body, &cancel),
         Err(CompactArtifactError::Verification(_))

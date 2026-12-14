@@ -4,21 +4,23 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use std::{env, fs};
 
-fn load(artifact_env: &str) -> Program {
+fn load(artifact_env: &str) -> (Program, CompactArtifact) {
     let cancel = CancellationToken::default();
     let path = env::var_os(artifact_env).expect("run check_features.py --core-only");
     let bytes = fs::read(path).unwrap();
     let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(artifact.source_package().is_none());
-    Engine::builder()
+    let program = Engine::builder()
         .build()
         .unwrap()
         .load_bytes(&bytes)
-        .unwrap()
+        .unwrap();
+    (program, artifact)
 }
 
 fn run_core_fixture(artifact_env: &str) -> Option<bool> {
     load(artifact_env)
+        .0
         .actor()
         .run_entry(&CancellationToken::default())
         .unwrap()
@@ -27,7 +29,8 @@ fn run_core_fixture(artifact_env: &str) -> Option<bool> {
 
 #[test]
 fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Result<()> {
-    let program = load("KAGARI_DYNAMIC_ARTIFACT");
+    let (program, package) = load("KAGARI_DYNAMIC_ARTIFACT");
+    let program = program.into_shared();
     let mut actor = program.actor();
     let step = program.function("step")?;
     assert_eq!(step.params(), &[ValType::I32, ValType::I32]);
@@ -36,10 +39,13 @@ fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Resul
         actor.call_dynamic(&step, &[Value::I32(39), Value::I32(3)])?,
         Value::I32(42)
     ));
-    assert_eq!(
-        actor.call(program.bind::<(i32, i32), i32>("step")?, (39, 3))?,
-        42
-    );
+    // Repack the verified graph and publish it with no compiler linked.
+    let typed = program.bind::<(i32, i32), i32>("step")?;
+    let cancel = CancellationToken::default();
+    let application = package.to_application_bytes(&cancel)?;
+    program.reload_bytes(&application)?;
+    assert_eq!(actor.call(typed, (39, 3))?, 42);
+    assert_eq!(actor.run_entry(&cancel)?.scalar::<i32>(), Some(42));
     let mixed = program.function("other_scalars")?;
     assert!(matches!(
         actor.call_dynamic(

@@ -27,7 +27,7 @@ cancellation and reload. See the [Rust examples](crates/kagari/examples).
 
 ## Project Status
 
-Kagari is still an early language, but the repository now contains an end-to-end implementation slice. The implemented pipeline includes parsing, semantic analysis, IR lowering, bytecode lowering and verification, `.kbc` artifact construction and validation, VM execution, hot-reload validation metadata, host registration boundaries, cooperative cancellation, debugger hooks, and an optional baseline Cranelift JIT backend.
+Kagari is still an early language, but the repository now contains an end-to-end implementation slice. The implemented pipeline includes parsing, semantic analysis, IR lowering, bytecode lowering and verification, `.kbc` package and `.kapp` application builds, VM execution, hot-reload validation metadata, host registration boundaries, cooperative cancellation, debugger hooks, and an optional baseline Cranelift JIT backend.
 
 This currently means:
 
@@ -98,7 +98,7 @@ the [roadmap](docs/implementation-roadmap.md) records pending work.
 - `kagari-exec`: executable declarations, checked calls/layouts, portable verification and the physical ABI
 - `kagari-mir`: concrete CFGs, verification, analyses and optimization passes
 - `kagari-compiler`: checked source-to-MIR and MIR-to-bytecode lowering, native links
-- `kagari-bytecode`: interpreter model, validation, codec and `.kbc` envelope
+- `kagari-bytecode` owns the interpreter model, verification, package linking and application packing
 - `kagari-codegen`: verified MIR compilation interface
 - `kagari-codegen-cranelift`: optional scalar native compiler and code-memory ownership
 - `kagari-runtime`: canonical Program/Runtime, interpreter/debugger, async tasks, GC, Host/Native APIs and reload
@@ -114,7 +114,8 @@ The project currently uses the following naming conventions:
 - Source file extension: `.kgr`
 - Rust SDK package and import: `kagari`
 - CLI executable: `kg` (Cargo package `kagari-cli`)
-- Bytecode artifact extension: `.kbc`
+- Linkable bytecode packages use `.kbc`
+- Runnable bytecode applications use `.kapp`
 
 These names are intended to serve as the baseline vocabulary for the future toolchain, module system, and build outputs.
 
@@ -132,6 +133,8 @@ cargo run -p kagari-cli -- lint path/to/main.kgr -D warnings
 cargo run -p kagari-cli -- build path/to/main.kgr
 cargo run -p kagari-cli -- run path/to/main.kgr
 cargo run -p kagari-cli -- run path/to/main.kbc
+cargo run -p kagari-cli -- build --app path/to/main.kgr
+cargo run -p kagari-cli -- run path/to/main.kapp
 ```
 
 For source-tool/project commands, omit the file to select project members;
@@ -140,25 +143,34 @@ For source-tool/project commands, omit the file to select project members;
 rules. See [source tools](docs/spec/toolchain-tools.md) for configuration, JSON,
 suppressions, source acquisition and writeback guarantees.
 
-Every action requires a subcommand; start with `kg --help`. `kg build FILE.kgr`
-creates `FILE.kbc` next to the source unless `-o` overrides the path. `kg run`
-accepts a `.kgr` source file or a `.kbc` artifact; native bundles require an
-[explicit `--aot` flag](docs/spec/aot.md#cli-and-verification).
-Installed interfaces determine available APIs; execution supports cancellation and a runtime call-depth limit.
-Use `kg run --jit FILE.kgr` for source-backed JIT with the `jit` feature;
-`--no-jit` forces interpreter execution. `.kbc` artifacts are bytecode-only until
-MC03: `kg run --jit FILE.kbc` exits 2 instead of falling back, while ordinary
-`kg run FILE.kbc` still validates and interprets the artifact. `kg build --aot`
-compiles source, not a `.kbc` file; the SDK's `AotBuild::compile` consumes the
-source-backed `Compilation` with paired verified bytecode and retained MIR.
+Start with `kg --help`. For a standalone file, `kg build FILE.kgr` writes
+`FILE.kbc` next to the source. Add `--app` to write `FILE.kapp`, or use `-o`
+to choose an output path with the corresponding extension.
 
-Inspect an existing artifact without source files, installed host providers or
-execution:
+- **Package** builds support libraries without an entry and scripts for custom
+  hosts. For projects, `kg build` reports each root and its dependency paths.
+  Supply each dependency file from that build once, as in
+  `kg run server.kbc --dep combat.kbc --dep rules.kbc`.
+- **Application** builds require a root `main`. Use `kg build --app -o server.kapp`
+  to pack a project's script dependencies into one file. Copy it to a compatible
+  Kagari installation and run `kg run server.kapp` without source or extra
+  packages. The runner supplies the required standard platform services.
+
+See [distributing bytecode](docs/spec/toolchain-tools.md#distributing-bytecode)
+for a multi-package example. With the `jit` feature, `kg run --jit` requests
+native compilation for source or verified bytecode. `--no-jit` forces the
+interpreter. Trusted native bundles have their own
+[`kg build --aot` and `kg run --aot` commands](docs/spec/aot.md#cli-and-verification).
+
+Use `kg inspect` to inspect verified bytecode without source, live host callbacks
+or execution.
 
 ```sh
 kg inspect path/to/main.kbc --list-functions
 kg inspect path/to/main.kbc --function '@3'
 kg inspect path/to/main.kbc > main.disasm.txt
+kg inspect server.kbc --dep combat.kbc --dep rules.kbc
+kg inspect server.kapp --list-functions
 ```
 
 Choose a slot from the listing, or pass an exact raw qualified name to `--function`.
@@ -202,7 +214,7 @@ The current codebase includes:
 - Lexer, parser, AST, HIR lowering, name resolution, builtin metadata, and semantic checks
 - Bounded lowering from checked source to concrete verified MIR, sealed analyses and bytecode
 - Source-defined core protocols, generic iteration and propagation, with optional native library implementations
-- `.kbc` artifact metadata, validation, and current Rust serialization helpers
+- Source-free `.kbc` package loading and `.kapp` application validation
 - Runtime values, host function/type registration, declared access checks, cancellation, module epochs, and reload validation
 - A bytecode VM with debugger hooks, breakpoint resolution, stepping state, watch evaluation, and adapter-boundary request/event types
 - An optional verified-MIR Cranelift compiler behind `CodegenBackend`, with runtime-owned invocation

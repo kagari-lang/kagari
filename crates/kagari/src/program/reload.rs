@@ -2,16 +2,12 @@
 use super::SharedProgram;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::{Candidate, Replay};
-use crate::{Error, Result};
+use crate::{ArtifactInput, Error, Result};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    artifact::CompactArtifact, verify::VerifiedCompactProgram, wire::MAX_FILE_BYTES,
-};
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{exec_types::named::NamedDeclaration, updates::DemandEnvelope};
 use kagari_runtime::compact::Update;
 use std::{
-    fs::File,
-    io::Read,
     mem,
     path::Path,
     sync::{Arc, MutexGuard},
@@ -29,24 +25,6 @@ pub struct PreparedUpdate {
     base: Arc<Baseline>,
     next: Arc<Baseline>,
     update: Update,
-}
-
-pub(crate) fn read_bounded(path: &Path, max: usize, cancel: &CancellationToken) -> Result<Vec<u8>> {
-    cancel.check()?;
-    let mut file = File::open(path)?;
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 16 * 1024];
-    loop {
-        cancel.check()?;
-        let len = file.read(&mut chunk)?;
-        if len == 0 {
-            return Ok(bytes);
-        }
-        if len > max - bytes.len() {
-            return Err(Error::Configuration("input exceeds byte limit".into()));
-        }
-        bytes.extend_from_slice(&chunk[..len]);
-    }
 }
 
 impl SharedProgram {
@@ -85,18 +63,24 @@ impl SharedProgram {
         })
     }
 
-    /// Stage a complete KBC successor. Publishing it discards source replay.
-    pub fn prepare_update(&self, bytes: &[u8]) -> Result<PreparedUpdate> {
-        self.prepare_update_with_cancel(bytes, &CancellationToken::default())
+    /// Stage a complete package graph or application. Accepts a byte slice
+    /// directly, or an explicit input with a root and its dependency bytes.
+    pub fn prepare_update<'a>(
+        &self,
+        input: impl Into<ArtifactInput<'a>>,
+    ) -> Result<PreparedUpdate> {
+        self.prepare_update_with_cancel(input, &CancellationToken::default())
     }
 
-    /// Pin the base before decoding the supplied artifact.
-    pub fn prepare_update_with_cancel(
+    /// Pin the base before reading files or verifying any candidate input.
+    pub fn prepare_update_with_cancel<'a>(
         &self,
-        bytes: &[u8],
+        input: impl Into<ArtifactInput<'a>>,
         cancel: &CancellationToken,
     ) -> Result<PreparedUpdate> {
-        self.stage(cancel, |_, _, _| binary(bytes, cancel))
+        self.stage(cancel, |_, _, _| {
+            Ok((input.into().verify(cancel)?, Baseline::default()))
+        })
     }
 
     /// Commit a prepared successor exactly once, rejecting stale or foreign drafts.
@@ -122,42 +106,44 @@ impl SharedProgram {
         Ok(())
     }
 
-    /// Verify and publish complete KBC bytes.
+    /// Publish a complete package graph or application. A successful binary
+    /// publication discards source replay, even when source text is attached.
+    pub fn reload(&self, input: ArtifactInput<'_>) -> Result<()> {
+        self.reload_with_cancel(input, &CancellationToken::default())
+    }
+
+    /// Check cancellation through acquisition, verification, linking and publication.
+    pub fn reload_with_cancel(
+        &self,
+        input: ArtifactInput<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.publish_with_cancel(self.prepare_update_with_cancel(input, cancel)?, cancel)
+    }
+
+    /// Reload self-contained bytes, using the header to select the format.
     pub fn reload_bytes(&self, bytes: &[u8]) -> Result<()> {
-        self.reload_bytes_with_cancel(bytes, &CancellationToken::default())
+        self.reload(ArtifactInput::bytes(bytes))
     }
 
-    /// Verify and publish KBC with cooperative cancellation.
+    /// Reload bytes without acquiring additional dependency inputs.
     pub fn reload_bytes_with_cancel(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<()> {
-        self.publish_with_cancel(self.prepare_update_with_cancel(bytes, cancel)?, cancel)
+        self.reload_with_cancel(ArtifactInput::bytes(bytes), cancel)
     }
 
-    /// Acquire a KBC file and publish it against the initial revision.
-    pub fn reload_kbc_file(&self, path: impl AsRef<Path>) -> Result<()> {
-        self.reload_kbc_file_with_cancel(path, &CancellationToken::default())
+    /// Reload one file. Its extension must agree with the package or application header.
+    pub fn reload_file(&self, path: impl AsRef<Path>) -> Result<()> {
+        self.reload(ArtifactInput::file(&path))
     }
 
-    /// Pin the base before reading the file.
-    pub fn reload_kbc_file_with_cancel(
+    /// Pin the base before opening the file, then verify and publish the replacement.
+    pub fn reload_file_with_cancel(
         &self,
         path: impl AsRef<Path>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        let draft = self.stage(cancel, |_, _, _| {
-            binary(
-                &read_bounded(path.as_ref(), MAX_FILE_BYTES, cancel)?,
-                cancel,
-            )
-        })?;
-        self.publish_with_cancel(draft, cancel)
+        self.reload_with_cancel(ArtifactInput::file(&path), cancel)
     }
-}
-
-fn binary(bytes: &[u8], cancel: &CancellationToken) -> Result<(VerifiedCompactProgram, Baseline)> {
-    Ok((
-        CompactArtifact::from_bytes(bytes, cancel)?.into_parts().0,
-        Baseline::default(),
-    ))
 }
 
 #[cfg(feature = "source")]

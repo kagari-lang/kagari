@@ -61,8 +61,8 @@ and [examples](../../crates/kagari/examples).
 ## Build features and installation
 
 Core and Alloc are included. Defaults enable `source` and `native`. A host
-using only stripped KBC can turn defaults off. Select optional features on
-the same dependency, including when the dependency is renamed. Add `derive`
+loading only binary packages or applications can turn defaults off. Select
+optional features on the same dependency, including when it is renamed. Add `derive`
 for `HostType`, `NativeData`, `KagariType` and `KagariValue`. Enable `serde`
 as well for `KagariSchema`. Derive expansions use the SDK's hidden support
 module so the host need not depend directly on implementation crates.
@@ -90,7 +90,8 @@ Building with a sink requires I/O. Its default sink writes to stdout.
 `with_json_limits` sets the adapter's byte limits. The selected documents,
 aliases, prelude and installed bindings agree for checking and linking.
 Each group has a [verified product and map](../../crates/kagari-stdlib/image).
-These independent products can repeat prerequisite bytes on disk.
+Products may import records from Core/Alloc or another selected group. The
+engine still validates the required bindings against this installation.
 
 Use `with_jit()` under `jit` to request native execution for eligible bodies.
 Initialization can fail at build time. `link_aot` takes a previously authenticated
@@ -240,8 +241,9 @@ public metadata and access of the selected actor object.
 1. Build an engine once. Use `compile`, `compile_file` or `compile_package` with
    `source`. The package route accepts one root beneath the selected manifest
    directory. Use explicit project inputs for workspace selection or wider trees.
-2. Use `export_bytes` for stripped KBC and `load_bytes` to verify and link.
-   A source attachment allows inspection only. For individual compilation steps,
+2. To distribute a program, choose a [package or application](#artifact-api).
+   Loading returns a linked `Program` without invoking its entry. An optional
+   source attachment allows inspection only. For individual compilation steps,
    open `engine.source_session(None)` with the same frozen provider profile.
 3. Create an actor. Bind typed functions or use `run_entry` and `start_entry`
    for the checked main entry. Use `bind_async` and `submit` for async work.
@@ -333,9 +335,14 @@ the executable image.
 
 ## Hot reload API
 
-`SharedProgram::prepare_update` validates a replacement for the current linked
-installation. `publish` rechecks the expected current base, then publishes
-atomically. Preserved statics and capabilities remain actor-local. An older
+`SharedProgram::prepare_update` accepts borrowed bytes or an `ArtifactInput`.
+It pins the current revision before file IO and validates the complete successor
+against that revision. Every binary update must supply all required dependency
+packages and retain the concrete generic bodies needed by earlier publications.
+A graph that works for a fresh installation can fail this check.
+
+`publish` rechecks the expected current base, then publishes atomically.
+Preserved statics and capabilities remain actor-local. An older
 execution or pending Future retains its body and environment, while ordinary
 inner calls select current implementations. See [module activation](module-activation.md).
 
@@ -351,10 +358,12 @@ publication boundary. Clones coordinate through the same revision.
 | `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the active manifest directory. Unknown, ambiguous, duplicate and provider targets fail the batch. |
 | `reload_package()` | Reacquire the manifest and dependency closure from disk, replacing in-memory edits. |
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
-| `reload_bytes(bytes)`, `reload_kbc_file(path)` | Verify a complete compatible successor and clear source replay, even with attached source. |
+| `reload_bytes(bytes)`, `reload_file(path)` | Load one binary without external package inputs. |
+| `reload(input)` | Replace the complete graph using the [same inputs as initial loading](#artifact-api). |
 
-An artifact-only installation has no replay state. Source edits after binary
-publication return `MissingCompilationContext`. A failed candidate leaves the
+An artifact-only installation has no replay state. Successful binary publication
+clears source replay even when source is attached. Subsequent source edits return
+`MissingCompilationContext`. A failed or cancelled candidate leaves the
 last successful inputs and implementation intact. Two drafts prepared against
 the same base cannot both commit. Foreign or stale drafts return
 `UpdateConflict`. Prepare a new candidate explicitly after resolving a conflict.
@@ -378,11 +387,40 @@ Source updating requires the checked, replayable source capture and environment.
 
 ## Artifact API
 
-`CompactArtifact::from_bytes` decodes and verifies the complete `.kbc` v2 product.
-The source attachment is optional. `into_parts` yields the verified executable and
-attachment for whichever consumer uses them. Core/Alloc and optional Std provider
-images are separate paired products. Default CLI and artifact-only Web execution
-consume the same verified executable and provider contracts.
+Choose a package when the host supplies dependencies or custom services.
+Choose an application to ship a runnable script and all its project dependencies
+in a single file. Both forms require a matching installation of any standard
+groups they use. Neither carries live Rust callbacks.
+
+| Distribution | One document | Manifest selecting one root |
+| --- | --- | --- |
+| Package (`.kbc`), entry optional | `engine.export_bytes(text)` | `engine.export_package(manifest)` |
+| Application (`.kapp`), requires `main` and rejects custom Host and Native requirements | `engine.export_app_bytes(text)` | `engine.export_app(manifest)` |
+
+These exports require `source` and return stripped bytes. The manifest package
+export returns a `Vec<kagari::PackageBytes>` with the root first. Each item has
+an `id`, a `root` flag and its own `bytes`. Keep the matching dependency bytes
+with the root. Two revisions with the same package name may require different
+records. See the [workspace example](../../examples/README.md#packages-and-workspaces).
+
+For one binary, use `engine.load_bytes(bytes)` or `engine.load_file(path)`.
+`kagari::ArtifactKind::detect(bytes)` reads the header for routing. Loading
+verifies the complete graph. Files must also use the matching extension.
+For an external dependency set, pass `engine.load(input)` with
+`ArtifactInput::bytes(root).with_dependencies(deps)` or
+`ArtifactInput::file(path).with_dependencies(deps)`. Supply all dependency
+package bytes as `&[&[u8]]` in any order, excluding the root. The loader
+borrows these inputs for this request only. It never searches adjacent files
+or reuses a previous selection. Applications reject external package inputs.
+
+These binary export, load and reload operations accept a final cancellation token
+through their `_with_cancel` variants. For a file root this covers acquisition,
+verification and linking. A token observed after publication cannot undo it.
+
+At the Bytecode layer, use `CompactArtifact::from_bytes` for a single input or
+`from_bytes_with_dependencies` for a package graph. `into_parts` separates
+the verified executable from the optional diagnostic attachment. The engine
+still checks the actual providers before handing the host a program.
 
 ## JIT control
 

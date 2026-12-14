@@ -175,7 +175,14 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
-declaration = "pub use engine::builder::{Engine, EngineBuilder};"
+declaration = "pub use kagari_bytecode::artifact::{ArtifactKind, PackageBytes};"
+reason = "Embedding hosts can inspect package and application headers and handle the per-package export results through the SDK without depending on a second crate."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use engine::{ builder::{Engine, EngineBuilder}, input::ArtifactInput, };"
 reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
 evidence = "docs/spec/embedding-api.md"
 
@@ -224,7 +231,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/prelude.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ AsyncFunc, DriveStatus, Engine, EngineBuilder, Executable, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, SharedProgram, Task, TypedFunc, ValType, Value, };"
+declaration = "pub use crate::{ ArtifactInput, AsyncFunc, DriveStatus, Engine, EngineBuilder, Executable, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, SharedProgram, Task, TypedFunc, ValType, Value, };"
 reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
 evidence = "docs/spec/embedding-api.md"
 

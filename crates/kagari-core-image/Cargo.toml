@@ -6,6 +6,7 @@ license.workspace = true
 description = "Verified executable evidence for the bundled Kagari core and alloc sources"
 
 [dependencies]
+kagari-image-data = { workspace = true, features = ["foundation"] }
 kagari-bytecode.workspace = true
 kagari-base.workspace = true
 kagari-exec.workspace = true

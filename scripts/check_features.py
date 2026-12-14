@@ -71,6 +71,7 @@ def check_shared_layer_boundaries(output: Path) -> None:
     # "Base-only" restricts the shared layer; peers such as format still use syntax.
     allowed = {
         "base": {"base"},
+        "image-data": {"image-data"},
         "types": {"base", "types"},
         "exec": {"base", "types", "exec"},
         **dict.fromkeys(sorted(base_tools - {"format"}), base_layer),
@@ -98,7 +99,7 @@ def check_shared_layer_boundaries(output: Path) -> None:
         output, "compact-fuzz-production", "kagari-syntax-fuzz", edges="normal,build",
         features=("--no-default-features", "--features", "compact,fuzzing"), all_targets=True, offline=False,
     )
-    permitted = {f"kagari-{name}" for name in base_layer | {"bytecode", "types", "exec"}}
+    permitted = {f"kagari-{name}" for name in base_layer | {"bytecode", "types", "exec", "image-data"}}
     unexpected = {name for name in compact if name.startswith("kagari-")} - permitted
     assert "kagari-bytecode" in compact and not unexpected, ("compact-fuzz", unexpected)
     print(f"{len(allowed) + 1} base, frontend, fuzz and Exec normal/build dependency graphs pass", flush=True)
@@ -137,7 +138,7 @@ def check_semantic_feature_boundaries(output: Path) -> None:
 
 
 def check_sdk_execution_boundaries(output: Path, source: set[str], compiling: set[str]) -> None:
-    shared = {"kagari-runtime", "kagari-core-image", "kagari-bytecode", "kagari-exec"}
+    shared = {"kagari-runtime", "kagari-core-image", "kagari-image-data", "kagari-bytecode", "kagari-exec"}
     backend = {"kagari-codegen", "kagari-codegen-cranelift"}
     cases = (
         ("interpreted", (), set(), compiling | {"libloading"}),
@@ -196,7 +197,7 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
     }
     compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
     check_sdk_execution_boundaries(output, source, compiling)
-    execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image"}
+    execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image", "kagari-image-data"}
     constraints = {
         "mir": source | execution | {"kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"},
         "bytecode": source | compiling | {"kagari-core-image"},
@@ -682,7 +683,7 @@ if __name__ == "__main__":
     mode.add_argument("--boundaries-only", dest="mode", action="store_const", const="boundaries",
                       help="check workspace dependency boundaries without compiling or running tests")
     mode.add_argument("--core-only", dest="mode", action="store_const", const="core",
-                      help="emit Point and String fixtures and run stripped KBC v2 without source or stdlib")
+                      help="emit Core fixtures and run stripped KBC packages without source or stdlib")
     mode.add_argument("--async-only", dest="mode", action="store_const", const="async",
                       help="run only the source-free async consumer contract, not the CI feature matrix")
     mode.add_argument("--numeric-only", dest="mode", action="store_const", const="numeric",

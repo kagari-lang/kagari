@@ -10,6 +10,7 @@ use crate::{
     checking, compact, print_source_error,
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,
@@ -26,7 +27,13 @@ use std::{
 
 pub(crate) fn run(action: ProjectAction, args: ProjectArgs, jit: bool) -> Result<(), CliError> {
     let cwd = env::current_dir().map_err(io_error)?;
-    run_from(action, args, jit, &cwd)
+    for product in run_from(action, args, jit, &cwd)? {
+        println!("built {}: {}", product.name, product.path.display());
+        for (name, path) in product.dependencies {
+            println!("  dependency {name}: {}", path.display());
+        }
+    }
+    Ok(())
 }
 
 fn run_from(
@@ -34,9 +41,10 @@ fn run_from(
     args: ProjectArgs,
     jit: bool,
     cwd: &Path,
-) -> Result<(), CliError> {
+) -> Result<Vec<output::Product>, CliError> {
     if action == ProjectAction::Check {
-        return checking::project(&args, cwd);
+        checking::project(&args, cwd)?;
+        return Ok(Vec::new());
     }
     let cancel = CancellationToken::default();
     let (source, directory) = locate(&args, cwd)?;
@@ -59,10 +67,15 @@ fn run_from(
     if project.programs().is_empty() {
         return Err(CliError::message(2, "no packages selected"));
     }
-    if (action == ProjectAction::Run || args.output.is_some()) && project.programs().len() != 1 {
+    if (matches!(
+        action,
+        ProjectAction::Run | ProjectAction::Build(ArtifactKind::Application)
+    ) || args.output.is_some())
+        && project.programs().len() != 1
+    {
         return Err(CliError::message(
             2,
-            "run and --output require exactly one selected package; use -p NAME",
+            "run, --app and --output require exactly one selected package; use -p NAME",
         ));
     }
     project
@@ -76,31 +89,30 @@ fn run_from(
         .map_err(package_error)?;
     let workspace = source.root().join(&project.workspace().directory);
     let session = compact::source_session(&cancel)?;
+    let mut products = Vec::new();
+    let output = args.output.map(|path| cwd.join(path));
     for inputs in project.programs().values() {
         let checked = session
             .compile_package(inputs, &cancel)
             .map_err(|error| print_source_error(&session, error))?;
-        let name = inputs.root().family.name();
-        if action == ProjectAction::Run {
-            return compact::run_checked(&session, &checked, jit, &cancel);
-        }
-        let bytes = compact::export(&session, &checked, &cancel)?;
-        let path = if let Some(path) = &args.output {
-            let path = cwd.join(path);
-            fs::write(&path, &bytes).map_err(io_error)?;
-            path
-        } else {
-            output::publish(
-                &workspace,
-                checked
-                    .package_fingerprint()
-                    .expect("checked package inputs"),
-                &bytes,
-            )?
+        let ProjectAction::Build(kind) = action else {
+            compact::run_checked(&session, &checked, jit, &cancel)?;
+            return Ok(Vec::new());
         };
-        println!("built {name}: {}", path.display());
+        let artifact = compact::export_artifact(&session, &checked, &cancel)?;
+        products.push(output::build(
+            &workspace,
+            output.as_deref(),
+            inputs,
+            checked
+                .package_fingerprint()
+                .expect("checked package inputs"),
+            &artifact,
+            kind,
+            &cancel,
+        )?);
     }
-    Ok(())
+    Ok(products)
 }
 
 /// The CLI admits explicitly declared local inputs on the invoking filesystem

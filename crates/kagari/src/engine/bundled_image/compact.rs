@@ -1,7 +1,11 @@
 //! Offline Compact bootstrap; the live library and embedded products are not inputs.
 
 use super::{CompactImage, SealedProviders, map, seal_image_providers, source_error};
-use crate::{CompileResult, engine::source::assembly_error, error::EmbeddingError};
+use crate::{
+    CompileResult,
+    engine::source::{ArtifactOptions, assembly_error},
+    error::EmbeddingError,
+};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::{CompactArtifact, provider},
@@ -59,7 +63,7 @@ pub(super) fn generate(
             let (image, _) = encode(
                 group.name(),
                 &standard,
-                Some(&foundation),
+                Some((&foundation, &images)),
                 closure(),
                 documents::owners(group),
                 cancel,
@@ -238,20 +242,28 @@ fn check_root(
 fn encode<'a>(
     stem: &'static str,
     input: &PreparedImage,
-    foundation: Option<&[ExecutableModule]>,
+    foundation: Option<(&[ExecutableModule], &[CompactImage])>,
     closure: impl IntoIterator<Item = &'a ModuleIdentity>,
     owners: impl IntoIterator<Item = &'a ModuleIdentity>,
     cancel: &CancellationToken,
 ) -> CompileResult<(CompactImage, Vec<ExecutableModule>)> {
+    let products = foundation
+        .map(|(_, images)| images)
+        .unwrap_or_default()
+        .iter()
+        .map(|image| (image.stem, image.bytes.as_slice()))
+        .collect::<Vec<_>>();
+    let foundation = foundation.map(|(modules, _)| modules);
     let sealed = input.sealed.evidence.as_ref();
     let (core, standard) = match foundation {
         Some(core) => (core, sealed),
         None => (sealed, &[][..]),
     };
     let artifact = compile(&input.checked, core, standard, cancel)?;
-    let bytes = artifact.to_bytes(cancel).map_err(source_error)?;
     // Derive the handoff and the map from exactly the bytes the consumer sees.
-    let decoded = CompactArtifact::from_bytes(&bytes, cancel).map_err(source_error)?;
+    let (bytes, decoded) = artifact
+        .build_provider(stem, &products, cancel)
+        .map_err(source_error)?;
     if decoded.source_package().is_some() {
         return Err(source_error("bundled image must be source-free"));
     }
@@ -315,9 +327,13 @@ pub(super) fn compile(
 ) -> CompileResult<CompactArtifact> {
     let checked = CheckedCompilation::from_image_sources(checked, core, standard, cancel)
         .map_err(source_error)?;
-    let mir =
-        lower_program_with_demands(&checked, &Default::default(), None).map_err(source_error)?;
-    let emitted = compact_emit::emit(&mir, cancel).map_err(source_error)?;
+    // Match the public artifact producer. Different optimization policies
+    // give the same declarations incompatible words and module tables.
+    let mut lowering = ArtifactOptions::default().lowering;
+    lowering.cancel = cancel.clone();
+    let mir = lower_program_with_demands(&checked, &lowering, None).map_err(source_error)?;
+    let emitted = compact_emit::emit_with_level(&mir, lowering.optimization.level, cancel)
+        .map_err(source_error)?;
     let verified = VerifiedCompactProgram::new(emitted, cancel).map_err(source_error)?;
     CompactArtifact::from_verified(verified, cancel).map_err(source_error)
 }

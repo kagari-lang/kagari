@@ -1,0 +1,5 @@
+use game::points;
+
+fn main() -> i32 {
+    points()
+}

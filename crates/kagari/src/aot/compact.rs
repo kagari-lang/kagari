@@ -4,7 +4,11 @@ use super::{
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{artifact::CompactArtifact, native::bundle, wire::MAX_FILE_BYTES};
+use kagari_bytecode::{
+    artifact::{ArtifactKind, CompactArtifact},
+    native::bundle,
+    wire::MAX_FILE_BYTES,
+};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
@@ -138,6 +142,9 @@ fn verify_deployment(
     drop(image);
     let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
         .map_err(|error| AotError(error.to_string()))?;
+    if artifact.kind() != ArtifactKind::Package {
+        return Err(AotError("AOT bundle requires a bytecode package".into()));
+    }
     bundle::verify_bodies(&manifest, artifact.program(), cancel)
         .map_err(|error| AotError(error.to_string()))?;
     Ok((manifest, artifact))

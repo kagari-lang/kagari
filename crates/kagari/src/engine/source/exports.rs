@@ -272,7 +272,7 @@ mod tests {
     use crate::engine::{core_engine, source::SourceSession};
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        artifact::{CompactArtifact, CompactArtifactError},
+        artifact::{ArtifactKind, CompactArtifact, CompactArtifactError},
         source_package::SourcePackageError,
         word::{Operands, decode_at},
     };
@@ -403,7 +403,10 @@ mod tests {
             )
         };
         assert_eq!(&stripped[..4], b"KBCE");
-        assert_eq!(&stripped[12..18], b"KBC2\x02\x00");
+        assert_eq!(
+            ArtifactKind::detect(&stripped).unwrap(),
+            ArtifactKind::Package
+        );
         let artifact = CompactArtifact::from_bytes(&stripped, &cancel).unwrap();
         assert!(artifact.source_package().is_none());
         let program = artifact.program().program();

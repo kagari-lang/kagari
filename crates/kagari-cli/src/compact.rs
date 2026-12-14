@@ -1,11 +1,13 @@
 //! Source and artifact execution through the bundled providers.
 
+pub(crate) mod input;
 #[cfg(test)]
 mod tests;
 
+use self::input::Artifacts;
 use crate::{
-    CliError, disassembly::read_artifact, output_bindings, print_embedding_error,
-    print_source_error, read_source, write_source_artifact,
+    CliError, output_bindings, print_embedding_error, print_source_error, read_source,
+    write_source_artifact,
 };
 #[cfg(feature = "jit")]
 use kagari::engine::with_jit;
@@ -15,11 +17,12 @@ use kagari::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    artifact::CompactArtifact, verify::VerifiedCompactProgram, wire::MAX_FILE_BYTES,
+    artifact::{ArtifactKind, CompactArtifact},
+    verify::VerifiedCompactProgram,
 };
 use kagari_runtime::compact::{Engine, Program};
 use kagari_stdlib::portable;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) mod entry;
 
@@ -39,11 +42,17 @@ pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliEr
     .map_err(|error| print_embedding_error(EmbeddingError::Registration { error }))
 }
 
-pub(crate) fn build_source(path: &Path, output: &Path) -> Result<(), CliError> {
+pub(crate) fn build_source(path: &Path, output: &Path, kind: ArtifactKind) -> Result<(), CliError> {
     let cancel = CancellationToken::default();
     let source = source_session(&cancel)?;
     let checked = check_file(&source, path, &cancel)?;
-    write_source_artifact(output, &export(&source, &checked, &cancel)?)
+    let artifact = export_artifact(&source, &checked, &cancel)?;
+    let bytes = match kind {
+        ArtifactKind::Package => artifact.to_bytes(&cancel),
+        ArtifactKind::Application => artifact.to_application_bytes(&cancel),
+    }
+    .map_err(|error| CliError::message(1, error.to_string()))?;
+    write_source_artifact(output, &bytes)
 }
 
 pub(crate) fn run_source(path: &Path, jit: bool) -> Result<(), CliError> {
@@ -80,16 +89,6 @@ pub(crate) fn export_artifact(
         .map_err(|error| print_source_error(engine, error))
 }
 
-pub(crate) fn export(
-    engine: &SourceSession,
-    checked: &CheckedModule,
-    cancel: &CancellationToken,
-) -> Result<Vec<u8>, CliError> {
-    export_artifact(engine, checked, cancel)?
-        .to_bytes(cancel)
-        .map_err(|error| CliError::message(1, error.to_string()))
-}
-
 pub(crate) fn run_checked(
     source: &SourceSession,
     checked: &CheckedModule,
@@ -103,13 +102,19 @@ pub(crate) fn run_checked(
     entry::run(&link(engine, program, jit, cancel)?, false, cancel)
 }
 
-pub(crate) fn run_artifact(path: &Path, jit: bool) -> Result<(), CliError> {
+pub(crate) fn run_artifact(
+    path: &Path,
+    dependencies: &[PathBuf],
+    jit: bool,
+) -> Result<(), CliError> {
     require_jit_feature(jit)?;
     let cancel = CancellationToken::default();
-    let bytes = read_artifact(path, MAX_FILE_BYTES as u64)?;
-    let (program, _) = CompactArtifact::from_bytes(&bytes, &cancel)
-        .map_err(|error| CliError::message(1, format!("cannot load Compact artifact: {error}")))?
-        .into_parts();
+    let input = Artifacts::read(path, dependencies)?;
+    let (program, _) =
+        CompactArtifact::from_bytes_with_dependencies(&input.root, &input.dependencies(), &cancel)
+            .map_err(|error| input.diagnostic("load", error))?
+            .into_parts();
+    drop(input);
     let engine = runtime_engine(&cancel)?;
     entry::run(&link(engine, program, jit, &cancel)?, false, &cancel)
 }

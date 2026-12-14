@@ -1,0 +1,15 @@
+[package]
+name = "kagari-image-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Feature-selected, immutable bytecode inputs for the platform linker"
+
+[features]
+foundation = []
+collections = ["foundation"]
+math = ["foundation"]
+json = ["foundation"]
+random = ["foundation"]
+debug = ["foundation"]
+io = ["foundation"]

@@ -4,9 +4,12 @@ use super::{
     ArtifactOptions, CheckedModule, SourceSession, exports,
     inputs::{CheckedInputs, SourceEdit, SourceTextBudget, copy_source_text, source_error},
 };
-use crate::{Engine, Error, Program, Result, module, program::reload::read_bounded};
+use crate::{Engine, Error, Program, Result, engine::input::read_bounded, module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{
+    artifact::{CompactArtifact, PackageBytes},
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     exec_types::named::NamedDeclaration, source::MAX_SOURCE_BYTES, updates::DemandEnvelope,
 };
@@ -69,12 +72,13 @@ impl Engine {
 
     /// Compile one document using the supplied cancellation token throughout.
     pub fn compile_with_cancel(&self, text: &str, cancel: &CancellationToken) -> Result<Program> {
-        self.link_source(
-            self.loose(
-                "memory:///main.kgr",
-                copy_source_text(text, cancel)?,
-                cancel,
-            )?,
+        self.link_source(self.document(text, cancel)?, cancel)
+    }
+
+    fn document(&self, text: &str, cancel: &CancellationToken) -> Result<Candidate> {
+        self.loose(
+            "memory:///main.kgr",
+            copy_source_text(text, cancel)?,
             cancel,
         )
     }
@@ -136,15 +140,16 @@ impl Engine {
         manifest: impl AsRef<Path>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        cancel.check()?;
-        let location = Location::new(manifest.as_ref(), None)?;
-        self.link_source(
-            location.acquire(&self.source_session(Some("/"))?, cancel)?,
-            cancel,
-        )
+        self.link_source(self.project(manifest.as_ref(), cancel)?, cancel)
     }
 
-    /// Export a stripped, independently verifiable KBC artifact.
+    fn project(&self, manifest: &Path, cancel: &CancellationToken) -> Result<Candidate> {
+        cancel.check()?;
+        let location = Location::new(manifest, None)?;
+        location.acquire(&self.source_session(Some("/"))?, cancel)
+    }
+
+    /// Export a stripped package for one loose document. An entry is optional.
     pub fn export_bytes(&self, text: &str) -> Result<Vec<u8>> {
         self.export_bytes_with_cancel(text, &CancellationToken::default())
     }
@@ -155,16 +160,71 @@ impl Engine {
         text: &str,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
-        let candidate = self.loose(
-            "memory:///main.kgr",
-            copy_source_text(text, cancel)?,
-            cancel,
-        )?;
-        Ok(exports::export(&candidate.0, options(cancel))?.to_bytes(cancel)?)
+        Ok(self
+            .document(text, cancel)?
+            .artifact(cancel)?
+            .to_bytes(cancel)?)
+    }
+
+    /// Pack a standalone application from one loose document. Requires a
+    /// runnable entry and rejects dependencies on custom host services.
+    pub fn export_app_bytes(&self, text: &str) -> Result<Vec<u8>> {
+        self.export_app_bytes_with_cancel(text, &CancellationToken::default())
+    }
+
+    /// Check, emit and pack a loose application with cooperative cancellation.
+    pub fn export_app_bytes_with_cancel(
+        &self,
+        text: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        Ok(self
+            .document(text, cancel)?
+            .artifact(cancel)?
+            .to_application_bytes(cancel)?)
+    }
+
+    /// Export each package selected by one manifest root, with the root first.
+    /// Supply the remaining package bytes explicitly when loading that root.
+    pub fn export_package(&self, manifest: impl AsRef<Path>) -> Result<Vec<PackageBytes>> {
+        self.export_package_with_cancel(manifest, &CancellationToken::default())
+    }
+
+    /// Acquire and emit the selected package graph under one cancellation token.
+    pub fn export_package_with_cancel(
+        &self,
+        manifest: impl AsRef<Path>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<PackageBytes>> {
+        Ok(self
+            .project(manifest.as_ref(), cancel)?
+            .artifact(cancel)?
+            .to_packages(cancel)?)
+    }
+
+    /// Pack one runnable manifest root and its script dependencies into an application.
+    pub fn export_app(&self, manifest: impl AsRef<Path>) -> Result<Vec<u8>> {
+        self.export_app_with_cancel(manifest, &CancellationToken::default())
+    }
+
+    /// Acquire, check and pack an application with cooperative cancellation.
+    pub fn export_app_with_cancel(
+        &self,
+        manifest: impl AsRef<Path>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        Ok(self
+            .project(manifest.as_ref(), cancel)?
+            .artifact(cancel)?
+            .to_application_bytes(cancel)?)
     }
 }
 
 impl Candidate {
+    fn artifact(self, cancel: &CancellationToken) -> Result<CompactArtifact> {
+        Ok(exports::export(&self.0, options(cancel))?)
+    }
+
     fn capture(self) -> Replay {
         Replay {
             inputs: self.0.inputs().clone(),

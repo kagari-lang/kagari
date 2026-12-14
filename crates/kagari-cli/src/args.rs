@@ -9,6 +9,7 @@ use clap::{
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
+use kagari_bytecode::artifact::ArtifactKind;
 use kagari_format::Newline;
 use kagari_lint::{
     policy::{Level, Policy},
@@ -66,15 +67,18 @@ pub(crate) enum Command {
     BuildSource {
         source: PathBuf,
         output: PathBuf,
+        kind: ArtifactKind,
     },
     RunSource {
         source: PathBuf,
     },
     RunArtifact {
         artifact: PathBuf,
+        dependencies: Vec<PathBuf>,
     },
     Inspect {
         artifact: PathBuf,
+        dependencies: Vec<PathBuf>,
         mode: DisassemblyMode,
     },
     Project {
@@ -94,7 +98,7 @@ pub(crate) enum DisassemblyMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectAction {
     Check,
-    Build,
+    Build(ArtifactKind),
     Run,
 }
 
@@ -133,8 +137,8 @@ const TOP_HELP: &str = "\
 {usage-heading} {usage}
 
 Core:
-  run      Run a project, source file, or compiled artifact
-  build    Compile without running
+  run      Run a project, source file, package or application
+  build    Compile to a .kbc package or a .kapp application
   check    Check source without building or running it
 
 Code Quality:
@@ -158,9 +162,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Operation {
-    /// Run a project, source file, or compiled artifact.
+    /// Run a project, source file, bytecode package or application.
     Run(RunArgs),
-    /// Compile without running.
+    /// Compile to a linkable bytecode package or a runnable application.
     Build(BuildArgs),
     /// Check source without building or running it.
     Check(CheckArgs),
@@ -168,7 +172,7 @@ enum Operation {
     Fmt(FmtArgs),
     /// Check required language rules and report optional lint findings.
     Lint(LintArgs),
-    /// Validate and disassemble one local bytecode artifact without execution.
+    /// Verify and disassemble bytecode without executing it.
     Inspect(InspectArgs),
 }
 
@@ -226,18 +230,22 @@ struct Resolution {
 
 #[derive(Args)]
 #[command(
-    after_help = "Without a target, run the selected project's main entry. A .kgr target is compiled before running, and a .kbc target is validated and run without source."
+    after_help = "Without a target, run the selected project's main entry. Bytecode runs without source. Use the dependency files reported for this root by the same build, e.g. kg run server.kbc --dep combat.kbc --dep rules.kbc. A .kapp already includes its application packages."
 )]
 struct RunArgs {
-    /// A .kgr source file, .kbc artifact, or bundle directory (with --aot only).
+    /// A .kgr source, .kbc package, .kapp application or trusted --aot directory.
     #[arg(conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
     target: Option<PathBuf>,
+
+    /// Supply a .kbc dependency of a package (repeatable).
+    #[arg(long = "dep", value_name = "PACKAGE.kbc", requires = "target", conflicts_with = "aot", value_parser = file_path())]
+    dependencies: Vec<PathBuf>,
 
     /// Load and execute a trusted native bundle directory (Cargo feature: aot).
     #[arg(long, requires = "target", conflicts_with_all = ["jit", "no_jit"])]
     aot: bool,
 
-    /// Request JIT execution from source, not .kbc artifacts (Cargo feature: jit).
+    /// Request JIT execution (Cargo feature: jit).
     #[arg(long, overrides_with = "no_jit")]
     jit: bool,
 
@@ -254,18 +262,22 @@ struct RunArgs {
 
 #[derive(Args)]
 #[command(
-    after_help = "A standalone build defaults to <stem>.kbc next to the source. Project builds default to <workspace>/target/kagari/programs."
+    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/programs. Pass each reported dependency path to run or inspect with --dep PATH. Use -p NAME to select one application root."
 )]
 struct BuildArgs {
     /// A standalone .kgr source file. Omit to build the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
     target: Option<PathBuf>,
 
+    /// Pack one root with main and all its application dependencies into a .kapp.
+    #[arg(long, conflicts_with = "aot")]
+    app: bool,
+
     /// Build a native bundle (Cargo feature: aot). KAGARI_AOT_LINKER selects the linker.
     #[arg(long, requires_all = ["target", "output"])]
     aot: bool,
 
-    /// Override the output path. Requires one selected package for a project build, or an output directory with --aot.
+    /// Override one root output path. Dependency packages keep their default paths. With --aot, supply a directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
 
@@ -353,10 +365,17 @@ struct LintArgs {
 }
 
 #[derive(Args)]
+#[command(
+    after_help = "Inspect a root package with all dependency files reported for that root by the same build. A .kapp needs no dependency files. Even a single function selection verifies the complete graph."
+)]
 struct InspectArgs {
-    /// A local bytecode artifact.
-    #[arg(value_name = "ARTIFACT.kbc", value_parser = file_path())]
+    /// A .kbc package or .kapp application.
+    #[arg(value_name = "ARTIFACT", value_parser = file_path())]
     artifact: PathBuf,
+
+    /// Supply a .kbc dependency for complete package verification (repeatable).
+    #[arg(long = "dep", value_name = "PACKAGE.kbc", value_parser = file_path())]
+    dependencies: Vec<PathBuf>,
 
     /// List function headers without disassembling their bodies.
     #[arg(long, conflicts_with = "function")]
@@ -408,12 +427,21 @@ impl RunArgs {
             }
         } else if let Some(source) = self.target {
             match source.extension().and_then(OsStr::to_str) {
-                Some("kgr") => Command::RunSource { source },
-                Some("kbc") => Command::RunArtifact { artifact: source },
+                Some("kgr") if self.dependencies.is_empty() => Command::RunSource { source },
+                Some("kgr") => {
+                    return Err(Error::raw(
+                        ErrorKind::InvalidValue,
+                        "--dep requires a .kbc package target",
+                    ));
+                }
+                Some("kbc" | "kapp") => Command::RunArtifact {
+                    artifact: source,
+                    dependencies: self.dependencies,
+                },
                 _ => {
                     return Err(Error::raw(
                         ErrorKind::InvalidValue,
-                        "run expects a .kgr source or .kbc artifact file; use `kg run --aot <BUNDLE_DIR>` for a trusted native bundle",
+                        "run expects a .kgr source, .kbc package or .kapp application file; use `kg run --aot <BUNDLE_DIR>` for a trusted native bundle",
                     ));
                 }
             }
@@ -432,9 +460,23 @@ impl RunArgs {
 
 impl BuildArgs {
     fn into_command(self) -> Result<Command, Error> {
+        let kind = if self.app {
+            ArtifactKind::Application
+        } else {
+            ArtifactKind::Package
+        };
+        if !self.aot
+            && let Some(path) = &self.output
+            && path.extension() != Some(OsStr::new(kind.extension()))
+        {
+            return Err(Error::raw(
+                ErrorKind::InvalidValue,
+                format!("this build requires a .{} output path", kind.extension()),
+            ));
+        }
         let Some(source) = self.target else {
             return Ok(Command::Project {
-                action: ProjectAction::Build,
+                action: ProjectAction::Build(kind),
                 options: ProjectArgs {
                     output: self.output,
                     ..self.selection.project(self.resolution)
@@ -449,8 +491,11 @@ impl BuildArgs {
             })
         } else {
             Ok(Command::BuildSource {
-                output: self.output.unwrap_or_else(|| source.with_extension("kbc")),
+                output: self
+                    .output
+                    .unwrap_or_else(|| source.with_extension(kind.extension())),
                 source,
+                kind,
             })
         }
     }
@@ -561,6 +606,7 @@ impl InspectArgs {
         };
         Command::Inspect {
             artifact: self.artifact,
+            dependencies: self.dependencies,
             mode,
         }
     }

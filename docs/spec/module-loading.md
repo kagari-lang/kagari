@@ -10,7 +10,7 @@ publication equally for source-built and source-free programs.
 - make module identity stable across source loading, bytecode artifacts, hot reload, and diagnostics
 - keep import resolution deterministic
 - support single-file scripts and package-style projects
-- allow `.kbc` artifacts to replace source parsing when valid
+- load verified package graphs (`.kbc`) and applications (`.kapp`) without parsing source
 - make static storage installation-owned and checked, with no implicit initialization on import
 - keep host embedding policy in control of file-system access
 
@@ -86,7 +86,10 @@ cannot extend or replace them.
 
 ## Bytecode Artifact Loading
 
-A complete `.kbc` Program can be loaded without source or package configuration.
+A linkable `.kbc` root and its explicit package dependencies form one Program.
+A `.kapp` includes the application packages and requires a root entry. Both
+forms load without source or package configuration. They still require their
+declared platform contracts. Only a package graph can require custom services.
 Bounded decoding and executable verification validate its identities, formats,
 root/member graph, public exports, layouts and call contracts before publication.
 Required Native/Host bindings must match installed contracts, including Runtime's
@@ -125,31 +128,41 @@ for help, formatting, linting and offline inspection.
 
 - `kg check [FILE.kgr]` checks a file or the selected package closures;
   `kg check --syntax-only <FILE.kgr>` parses just that file.
-- `kg build` writes a complete artifact for each selected package without running
-  it. `kg build <FILE.kgr> [-o <OUT.kbc>]` builds a standalone artifact instead.
-  Without `-o`, the standalone artifact is `<stem>.kbc` next to the source file.
+- `kg build` emits one linkable root package per selection. Under each root the
+  CLI reports the paths of its required dependency files. A shared dependency
+  appears once per graph even when several packages import it.
+- `kg build --app [-o <OUT.kapp>]` packages one selected root with its application
+  dependencies. This requires a valid `main` and supports only standard platform
+  requirements. The result runs with a compatible Kagari installation.
+- `kg build [--app] <FILE.kgr>` compiles a standalone source. The default output
+  is `<stem>.kbc` next to the source, or `<stem>.kapp` with `--app`. Explicit
+  bytecode output paths must have the extension for the selected kind.
 - `kg run` compiles and invokes the selected project's separate `main` entry;
   `kg run <FILE.kgr>` compiles and runs a standalone source file.
-- `kg run <FILE.kbc>` validates and interprets an existing artifact without reading
-  package manifests or source files.
+- `kg run <ROOT.kbc> [--dep <PACKAGE.kbc>]...` and `kg run <APP.kapp>` validate
+  and execute the root entry without reading manifests or source files. Use the
+  same inputs with [`kg inspect`](toolchain-tools.md#kbc-disassembly) for offline
+  validation and disassembly without execution.
 - `kg build --aot <FILE.kgr> -o <OUT_DIR>` builds a native bundle;
   `kg run --aot <BUNDLE_DIR>` is the only route that loads one. It is an explicit
   [trust decision](aot.md#bundle-and-trust-contract), not directory auto-detection.
 
-Without `--aot`, an explicit `run` target must be a regular `.kgr` or `.kbc` file;
-unsupported extensions and directory operands are usage errors (exit 2). Missing
-or unreadable inputs and invalid artifact contents are input failures (exit 1).
-`--jit` and `--no-jit` apply only to `run` without `--aot`. With the CLI `jit`
-feature, `--jit` requests native preparation for source input. During MC01–MC02,
-`kg run --jit <FILE.kbc>` is a usage error (exit 2), not interpreter fallback;
-see [native execution options](toolchain-tools.md#native-execution-options).
+Without `--aot`, an explicit `run` target must be a regular `.kgr`, `.kbc` or
+`.kapp` file. Unsupported extensions and directory operands are usage errors
+(exit 2). Bytecode commands compare each file's suffix against its header.
+Mismatches, missing or unreadable files and invalid graphs fail before execution
+(exit 1). `--dep` accepts only package files and cannot supplement a `.kapp`.
+`--jit` and `--no-jit` apply only to `run` without `--aot`. The CLI `jit`
+feature enables native preparation for both source and verified bytecode.
+See [native execution options](toolchain-tools.md#native-execution-options).
 Project options cannot be combined with an explicit target.
 
 For project commands, find the nearest `Kagari.toml` from the invoking directory,
 or use `--manifest-path <Kagari.toml>`. The package loader discovers the owning
 workspace and applies member/default-member rules. `-p` / `--package NAME` may be
 repeated; `--workspace` selects all members and is mutually exclusive with `-p`.
-`run` requires exactly one selected package. Building a library requires no `main`.
+Project `run`, `build --app` and `build -o PATH` each require exactly one selected
+package. Building a library as a package requires no `main`.
 
 The shared root `Kagari.lock` covers all workspace members even when only one is
 checked/built. `--locked` prohibits graph changes and requires a lock; `--offline`
@@ -163,18 +176,14 @@ Embedding hosts supply their own approved providers. Only declared module trees
 and dependencies are captured, with the loader's canonical-path and resource limits.
 Workspace ownership, dependency names and source visibility remain package/HIR rules.
 
-Project `build` writes complete `.kbc` products under the shared
-`<workspace>/target/kagari/programs` directory. Source/package `run` prepares
-verified code directly: it publishes no incidental artifact and prints no `built`
-path. Both use the same package acquisition, lockfile policy and structured
-registrations. Neither reads or writes generated Native declarations; `run --output`
-is invalid. Products are addressed by checked source/selection/alias inputs,
-registration contracts, query limits, the compiler contract identifier and emitted bytes.
-Matching complete inputs and output bytes can share a file; edits retain earlier
-products. Publication of shared
-products is atomic and checks existing bytes before reuse. This is output storage,
-not a cache that skips source checking or compilation. `build -o PATH` selects an
-explicit output and therefore requires exactly one selected package.
+Project `build` defaults to `<workspace>/target/kagari/programs`. An explicit
+`-o PATH` overrides only the selected root's path. Dependency files stay in
+shared storage. Publication there is atomic and checks existing bytes before
+reuse. See [build inputs and updates](packages.md#build-inputs-and-updates) for
+output identity. Source and project `run` prepare verified code directly without
+publishing a build product or printing a `built` path. Both project commands use
+the same package acquisition, lockfile policy and structured registrations.
+Neither reads or writes generated Native declarations. `run --output` is invalid.
 
 Module reload remains a host-managed embedding operation. CLI convenience behavior
 must not define different language semantics from embedding behavior.
@@ -205,7 +214,7 @@ defines compatibility for retained modules and public paths.
 The reload candidate may come from:
 
 - changed source
-- changed `.kbc` artifact
+- a changed `.kbc` root with its matching dependencies, or a changed `.kapp`
 - host-supplied virtual source
 - generated module content
 
