@@ -805,6 +805,49 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
 }
 
 #[test]
+fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let divide = opcode_pc(&product, "guarded_child", Opcode::NumericBinary);
+    let leave = instructions(&product, "guarded_child")
+        .iter()
+        .rfind(|op| op.opcode == Opcode::CallNative)
+        .unwrap()
+        .start_pc;
+    let program = link_jit(product, &cancel);
+    let call = program.bind::<(i32,), i32>("guard_call").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    // First reserve two scopes. Only one is explicitly closed. A pending
+    // child must restore the other on return before the caller checks it.
+    actor.start_backend_observation();
+    assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!(seen.interpreted, 0);
+    assert!(seen.jit >= 2);
+    assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
+    // A balanced entry scope may stay pending across the branch.
+    assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
+    for (mode, kind, pc) in [
+        (0, RuntimeErrorKind::ScriptTrap, divide),
+        (-1, RuntimeErrorKind::HostCallFailure, leave),
+    ] {
+        let error = actor.call_with_cancel(call, (mode,), &cancel).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("guarded_child"));
+        assert_eq!(at.word_pc(), pc);
+        if mode == -1 {
+            assert_eq!(
+                error.to_string(),
+                "native call failed: collection access conflict"
+            );
+        }
+        // The same two static owners must already be writable on entry.
+        assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
+    }
+}
+
+#[test]
 fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);

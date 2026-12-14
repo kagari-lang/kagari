@@ -16,6 +16,7 @@ use crate::{
     vm::{
         Argument, Returned, RuntimeLimits, Vm,
         jit::{invoke_effect_for_test, invoke_poll_for_test},
+        native::guard::GuardOperation::{Leave, Probe},
         tests::{assert_idle, interpolation::root_string, parameter},
     },
 };
@@ -153,6 +154,15 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         spare[0].write(0);
         spare[1].write(COUNT);
         spare[2].write(0);
+
+        // Open a scope in the pending middle frame. Its nested child
+        // cannot release it, even though neither frame is published yet.
+        scratch.reserve_guard(execution.limits.bytes).unwrap();
+        let scope = execution.heap.scoped_reserve(1).unwrap();
+        execution.heap.scoped_truncate(scope);
+        let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();
+        execution.try_guard_leaf(owner, Probe, 1).unwrap();
+        assert!(execution.try_guard_leaf(owner, Leave, 2).is_none());
         make_collection_due(execution.heap);
         let before = execution.heap.live_bytes();
         // SAFETY: both verified call windows and their gaps are initialized.
@@ -194,9 +204,14 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             execution.scratch.refs,
             [replacement, null, replacement, array, null, null]
         );
+        assert_eq!(execution.heap.scoped_base(), scope + 1);
+        assert_eq!(execution.heap.scoped_slot(scope), owner);
         execution
             .return_to_caller(resumed, Returned::Ref(array))
             .unwrap();
+        assert_eq!(execution.heap.scoped_base(), scope);
+        // SAFETY: no collection since the last live Guard root was dropped.
+        assert_eq!(unsafe { execution.heap.scalars(owner) }.unwrap(), [0]);
         assert_eq!(
             execution.scratch.refs,
             [replacement, array, null, null, null, null, null, null]

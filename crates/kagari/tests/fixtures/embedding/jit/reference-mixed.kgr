@@ -1,4 +1,4 @@
-use alloc::buffer::Buffer;
+use alloc::buffer::{Buffer, Guard};
 
 use core::cmp::PartialOrd;
 
@@ -168,6 +168,44 @@ pub fn accumulate(items: [i32], bias: i32, delta: i32) -> i32 {
     items[0] = add(4);
     total += 5;
     add(delta)
+}
+
+static val OWNER: Guard = Guard::new();
+
+static val OTHER: Guard = Guard::new();
+
+fn early_child(owner: Guard, other: Guard) -> i32 {
+    other.probe();
+    owner.exclusive();
+    owner.leave();
+    17
+}
+
+fn guarded_child(owner: Guard, other: Guard, mode: i32) -> i32 {
+    owner.exclusive();
+    val value = 42 / mode;
+    val receiver = if mode < 0 {
+        other
+    } else {
+        owner
+    };
+    receiver.leave();
+    value
+}
+
+pub fn guard_call(mode: i32) -> i32 {
+    val owner = OWNER;
+    val other = OTHER;
+    owner.check_write();
+    other.check_write();
+    val value = if mode == 2 {
+        early_child(owner, other)
+    } else {
+        guarded_child(owner, other, mode)
+    };
+    owner.check_write();
+    other.check_write();
+    value
 }
 
 pub fn from_buffer(count: u64, index: u64) -> i32 {

@@ -77,7 +77,34 @@ impl Execution<'_> {
         owner: GcSlot,
         operation: GuardOperation,
     ) -> Result<(), Fault> {
-        let depth = self.scratch.frames.len();
+        self.guard_at(owner, operation, self.scratch.frames.len())
+    }
+
+    /// A miss cannot change either allocation or a Guard word. Growth and
+    /// resource failures belong to the original Native call at its own PC.
+    pub(in crate::vm) fn try_guard_leaf(
+        &mut self,
+        owner: GcSlot,
+        operation: GuardOperation,
+        pending: usize,
+    ) -> Option<()> {
+        if self.scratch.reentry_failure.is_some()
+            || (!matches!(operation, GuardOperation::Leave)
+                && (self.scratch.guards.len() == self.scratch.guards.capacity()
+                    || !self.heap.has_scoped_slot()))
+        {
+            return None;
+        }
+        let depth = self.scratch.frames.len().checked_add(pending)?;
+        self.guard_at(owner, operation, depth).ok()
+    }
+
+    fn guard_at(
+        &mut self,
+        owner: GcSlot,
+        operation: GuardOperation,
+        depth: usize,
+    ) -> Result<(), Fault> {
         if depth <= self.scratch.reentry_floor {
             return Err(Fault::InvalidEntry);
         }
@@ -109,7 +136,9 @@ impl Execution<'_> {
             root,
             previous,
         });
-        self.scratch.frames[depth - 1].set_guarded(true);
+        if let Some(frame) = self.scratch.frames.get_mut(depth - 1) {
+            frame.set_guarded(true);
+        }
         Ok(())
     }
 
@@ -138,10 +167,23 @@ impl Execution<'_> {
             root += 1;
         }
         self.heap.scoped_truncate(root);
-        if guards.last().is_none_or(|scope| scope.depth != depth) {
-            self.scratch.frames[depth - 1].set_guarded(false);
+        if guards.last().is_none_or(|scope| scope.depth != depth)
+            && let Some(frame) = self.scratch.frames.get_mut(depth - 1)
+        {
+            frame.set_guarded(false);
         }
         Ok(())
+    }
+
+    /// A collecting call, reentry or fault materializes every pending frame.
+    /// Active scopes already own their roots and logical frame depths.
+    pub(in crate::vm) fn publish_guards(&mut self, floor: usize) {
+        for scope in self.scratch.guards.iter().rev() {
+            if scope.depth <= floor {
+                break;
+            }
+            self.scratch.frames[scope.depth - 1].set_guarded(true);
+        }
     }
 
     /// Retire only exiting frames, before their roots or frame indices can be

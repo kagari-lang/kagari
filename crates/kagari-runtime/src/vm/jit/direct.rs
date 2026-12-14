@@ -126,6 +126,7 @@ pub(super) unsafe fn publish(
         scratch.refs.set_len(ends[0]);
         scratch.scalars.set_len(ends[1]);
     }
+    e.publish_guards(depth);
     Ok(())
 }
 

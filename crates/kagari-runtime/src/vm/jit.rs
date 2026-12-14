@@ -512,6 +512,19 @@ unsafe extern "C" fn native_leaf(
                 // SAFETY: the constructor takes a single staged u64.
                 e.heap.try_new_buffer(buffer.kind, unsafe { args.read() })
             }
+            NativeInvoker::Guard(operation) => {
+                let receiver = banks.roots.wrapping_add(ref_base as usize);
+                // SAFETY: this installed Unit operation takes one rooted
+                // Guard. Read it before committing an acquisition or release.
+                let (owner, committed) = unsafe {
+                    (
+                        receiver.cast::<GcSlot>().read(),
+                        NonNull::new(receiver.read())?,
+                    )
+                };
+                e.try_guard_leaf(owner, *operation, banks.pending)?;
+                Some(committed.as_ptr().cast())
+            }
             NativeInvoker::Buffer(buffer) => {
                 let [refs, scalars] = linked.argument_counts;
                 let roots = banks.roots.wrapping_add(ref_base as usize);

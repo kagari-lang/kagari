@@ -2,14 +2,17 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
-    word::{Opcode, ResultSlot},
+    word::{Opcode, ResultSlot, read::PreparedInstruction},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     declarations::native::BufferMethod,
     heap::ArrayKind,
     ids::FunctionRef,
-    jit::{Allocation, InstalledOp, JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive},
+    jit::{
+        Allocation, InstalledOp, JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive,
+        ScalarTerminator,
+    },
 };
 
 use crate::{
@@ -19,6 +22,7 @@ use crate::{
         array::PreparedBuffer,
         binding::{NativeInvoker, PreparedNativeResult, PreparedRefResult},
     },
+    vm::native::guard::GuardOperation,
 };
 
 use super::{
@@ -189,102 +193,138 @@ impl NativeDispatch {
             if clear > 16 {
                 continue;
             }
-            for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+            // A pending child can return without visiting Runtime. Match
+            // acquisitions with distinct later releases in the same block.
+            // Only a non-repeating entry may consume the surplus guaranteed
+            // by every normal exit. Block zero is processed last.
+            let mut guaranteed = None;
+            for (index, block) in body.blocks.iter_mut().enumerate().rev() {
                 poll(cancel)?;
-                if let JitInstruction::Effect {
-                    pc,
-                    inputs: [None, None],
-                    output: None,
-                } = *op
-                    && let Some(plan) = allocation(bodies, prepared, pc, clear as u8)
-                {
-                    *op = JitInstruction::Allocate(Box::new(plan));
-                    continue;
-                }
-                // Fixed constructors observe heap pressure, but are not
-                // cancellation points. Native calls keep their own polls.
-                if EXECUTION_CANCELLATION {
-                    continue;
-                }
-                let JitInstruction::CallWithBanks { pc, .. } = *op else {
-                    continue;
+                let returns = match block.terminator {
+                    ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => true,
+                    ScalarTerminator::Jump { target, .. } if target != 0 => false,
+                    ScalarTerminator::Branch { yes, no, .. } if yes != 0 && no != 0 => false,
+                    ScalarTerminator::Trap { .. } => false,
+                    _ => {
+                        guaranteed = Some(0);
+                        false
+                    }
                 };
-                let wire = prepared.instruction(pc);
-                if wire.opcode() != Opcode::CallNative {
-                    continue;
+                let mut leaves = if index == 0 {
+                    guaranteed.unwrap_or(0)
+                } else {
+                    0
+                };
+                for op in block.instructions.iter_mut().rev() {
+                    poll(cancel)?;
+                    match *op {
+                        JitInstruction::Effect {
+                            pc,
+                            inputs: [None, None],
+                            output: None,
+                        } => {
+                            if let Some(plan) = allocation(bodies, prepared, pc, clear as u8) {
+                                *op = JitInstruction::Allocate(Box::new(plan));
+                            }
+                        }
+                        // Native calls keep their own cancellation polls.
+                        JitInstruction::CallWithBanks { pc, .. } if !EXECUTION_CANCELLATION => {
+                            let wire = prepared.instruction(pc);
+                            if let Some(kind) = self.primitive(wire, &mut leaves) {
+                                *op = JitInstruction::Primitive {
+                                    pc,
+                                    kind,
+                                    receiver: wire.a(),
+                                    scalar_base: wire.b(),
+                                    first_out: prepared.local_refs as u32,
+                                    clear: clear as u8,
+                                };
+                            }
+                        }
+                        _ => {}
+                    }
                 }
-                let slot = wire.extension().function_target();
-                let linked = self.get(slot);
-                let kind = match (&linked.invoker, wire.direct_result()) {
-                    (
-                        NativeInvoker::StringSlice(_)
-                        | NativeInvoker::Buffer(PreparedBuffer {
-                            operation: BufferMethod::New,
-                            ..
-                        }),
-                        Some(ResultSlot::Ref(dst)),
-                    ) if matches!(
-                        linked.result,
-                        PreparedNativeResult::Ref {
-                            encoding: PreparedRefResult::Direct,
-                            vtable: None
-                        }
-                    ) =>
-                    {
-                        InstalledOp::NativeLeaf {
-                            slot,
-                            dst: Some(dst),
-                        }
-                    }
-                    (NativeInvoker::Sqrt(width), Some(ResultSlot::Scalar(dst))) => {
-                        InstalledOp::Sqrt(*width, dst)
-                    }
-                    (NativeInvoker::Scalar(kind), Some(ResultSlot::Scalar(dst))) => {
-                        InstalledOp::Scalar(*kind, dst)
-                    }
-                    (NativeInvoker::Buffer(buffer), Some(result)) => {
-                        match (buffer.operation, buffer.kind, result) {
-                            (
-                                BufferMethod::Copy
-                                | BufferMethod::Release
-                                | BufferMethod::Swap
-                                | BufferMethod::ShiftLeft,
-                                _,
-                                ResultSlot::Unit,
-                            ) if matches!(linked.result, PreparedNativeResult::Unit) => {
-                                InstalledOp::NativeLeaf { slot, dst: None }
-                            }
-                            (BufferMethod::Capacity, _, ResultSlot::Scalar(dst)) => {
-                                InstalledOp::Scalar(ScalarPrimitive::ArrayLength, dst)
-                            }
-                            (BufferMethod::Read, ArrayKind::Ref, ResultSlot::Ref(dst)) => {
-                                InstalledOp::ReadRoot(dst)
-                            }
-                            (_, ArrayKind::Unit | ArrayKind::Never, _) => continue,
-                            (BufferMethod::Read, element, ResultSlot::Scalar(dst))
-                                if element != ArrayKind::Ref =>
-                            {
-                                InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
-                            }
-                            (BufferMethod::Write, element, ResultSlot::Unit) => {
-                                InstalledOp::Write(element)
-                            }
-                            _ => continue,
-                        }
-                    }
-                    _ => continue,
-                };
-                *op = JitInstruction::Primitive {
-                    pc,
-                    kind,
-                    receiver: wire.a(),
-                    scalar_base: wire.b(),
-                    first_out: prepared.local_refs as u32,
-                    clear: clear as u8,
-                };
+                if returns {
+                    guaranteed = Some(guaranteed.unwrap_or(leaves).min(leaves));
+                }
             }
         }
         Ok(())
+    }
+
+    fn primitive(&self, wire: PreparedInstruction, leaves: &mut usize) -> Option<InstalledOp> {
+        if wire.opcode() != Opcode::CallNative {
+            return None;
+        }
+        let result = wire.direct_result()?;
+        let slot = wire.extension().function_target();
+        let linked = self.get(slot);
+        Some(match (&linked.invoker, result) {
+            (
+                NativeInvoker::StringSlice(_)
+                | NativeInvoker::Buffer(PreparedBuffer {
+                    operation: BufferMethod::New,
+                    ..
+                }),
+                ResultSlot::Ref(dst),
+            ) if matches!(
+                linked.result,
+                PreparedNativeResult::Ref {
+                    encoding: PreparedRefResult::Direct,
+                    vtable: None
+                }
+            ) =>
+            {
+                InstalledOp::NativeLeaf {
+                    slot,
+                    dst: Some(dst),
+                }
+            }
+            (NativeInvoker::Sqrt(width), ResultSlot::Scalar(dst)) => InstalledOp::Sqrt(*width, dst),
+            (NativeInvoker::Scalar(kind), ResultSlot::Scalar(dst)) => {
+                InstalledOp::Scalar(*kind, dst)
+            }
+            (NativeInvoker::Guard(operation), ResultSlot::Unit)
+                if matches!(linked.result, PreparedNativeResult::Unit) =>
+            {
+                match operation {
+                    GuardOperation::Leave => *leaves += 1,
+                    GuardOperation::Probe | GuardOperation::Exclusive => {
+                        *leaves = leaves.checked_sub(1)?;
+                    }
+                }
+                InstalledOp::NativeLeaf { slot, dst: None }
+            }
+            (NativeInvoker::Buffer(buffer), result) => {
+                match (buffer.operation, buffer.kind, result) {
+                    (
+                        BufferMethod::Copy
+                        | BufferMethod::Release
+                        | BufferMethod::Swap
+                        | BufferMethod::ShiftLeft,
+                        _,
+                        ResultSlot::Unit,
+                    ) if matches!(linked.result, PreparedNativeResult::Unit) => {
+                        InstalledOp::NativeLeaf { slot, dst: None }
+                    }
+                    (BufferMethod::Capacity, _, ResultSlot::Scalar(dst)) => {
+                        InstalledOp::Scalar(ScalarPrimitive::ArrayLength, dst)
+                    }
+                    (BufferMethod::Read, ArrayKind::Ref, ResultSlot::Ref(dst)) => {
+                        InstalledOp::ReadRoot(dst)
+                    }
+                    (_, ArrayKind::Unit | ArrayKind::Never, _) => return None,
+                    (BufferMethod::Read, element, ResultSlot::Scalar(dst))
+                        if element != ArrayKind::Ref =>
+                    {
+                        InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
+                    }
+                    (BufferMethod::Write, element, ResultSlot::Unit) => InstalledOp::Write(element),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
     }
 }
 

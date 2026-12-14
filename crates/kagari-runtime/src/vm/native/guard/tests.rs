@@ -164,6 +164,8 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
             Err(Fault::InvalidEntry)
         ));
         execution.enter(main, &[]).unwrap();
+        assert!(execution.try_guard_leaf(owner, Probe, 0).is_none());
+        assert_eq!(state(execution.heap, owner), 0);
         assert!(matches!(
             execution.guard_operation(owner, Probe),
             Err(Fault::StackOverflow)

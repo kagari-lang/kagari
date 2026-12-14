@@ -5301,3 +5301,61 @@ three MIR, two codegen, twelve SDK and four cancellation cases passed.
 Fixture format, structure, Rust format, workspace Clippy and diff passed
 after shortening a pointer import. Eight crates +53 production and +7
 test lines. Windows AOT execution and broad validation remain CI work.
+
+### JV37 Recover synchronous scopes with pending frames
+
+A HashMap hit enters a probe, hashes and compares the key, then
+leaves. The equality callback can inspect aliases or fail. Do not
+remove the scope even for scalar keys. [OpenJDK 17.0.7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/graphKit.cpp#L3249-L3267)
+keeps monitor state available for [reconstruction](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/runtime/deoptimization.cpp#L1350-L1369).
+Kagari has no concurrent lock or deoptimization. The scope is real
+throughout. Attribute it to [logical depth](architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services)
+and reconstruct only the existing guarded-frame bit on publication.
+Reuse the JV36 Unit call and ordinary owner, quota, reentry and unwind
+checks. No extra ABI state, dispatch cache or scope representation.
+
+```mermaid
+flowchart LR
+    P[Linked Guard operation] --> B{Proven discharge or leave}
+    B -->|No| O[Original call at verified PC]
+    B -->|Yes| L{Eligible invocation and reserved space}
+    L -->|No| O
+    L -->|Yes| S[Shared owner and depth check]
+    S -->|Miss before commit| O
+    S -->|Hit| G[Update real scope and root]
+    G -->|Success with no open scope| R[Pending return]
+    G -->|Observable transition| F[Publish frames and guarded flags]
+    O --> F
+    F --> C[Normal cleanup]
+```
+
+JV12 pairs with all map phases. Matching only inside a block
+reduced full map 1067 → 720 µs, replace 239 → 80, hit 269 → 245.
+A reverse block-number scan missed the lookup's join. The projected
+edges are 0 → 1 or 2, 2 → 1 or 3, 3 → 1. A full postorder traversal
+reduced hit 251 → 70, miss 245 → 74, full 719 → 356. The retained
+single scan borrows only releases guaranteed on every normal exit
+of a non-repeating entry. Ratios vs postorder 1.019 hit and 1.021
+full, within the 2–4% shift of unaffected controls. No extra graph
+or per-block vectors. Inline the two capacity checks (full 357 → 350).
+Discard a specialized root push, within 1% of that result.
+
+Final six pairs vs JV36 on 1000 keys. JIT full 1063 → 350 µs
+(347.83–352.50), reuse 1032 → 316, hit 266 → 69, miss 267 → 73,
+replace 238 → 79. VM full 2264 → 2279, replace +1.2%. Link 98.91 →
+98.85 ms. Still far from the differently scoped open map at 30 µs
+and the hashed method control at 107. Both stayed within 0.5%.
+Full publishes 10010 → 58 children and executes 6–8 ordinary calls.
+Hits publish 3000 → 0. Each lookup and insert gains two indirect sites
+in CLIF, VCode and AArch64, total +252 B. All 211 finalized bodies
+of the hit worker match postorder exactly.
+
+Independent review checked out-of-order release, reacquisition,
+publication and reentry. Separate the two-open early return from
+[the pending divide and wrong-owner exits](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+so the latter actually exercise an entry acquisition and a shared
+release. Check fault PCs and reuse of both owners. Four Runtime,
+seven SDK and two cancellation cases passed. Five library cases
+cover failed equality callbacks, nested guards, source-free loading
+and reload. Fixture format and all four local gates passed. Production
++88, test +51 effective lines. Platform and exhaustive checks remain CI.

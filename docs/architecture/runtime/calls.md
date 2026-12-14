@@ -220,6 +220,25 @@ signals Unit success and never becomes a result root. A committed edit
 cannot be replayed. Writes that introduce elements still require their
 own storage and retention checks.
 
+A synchronous [Guard](../runtime.md#arrays-buffers-and-guards) release
+still requires the actual owner at the current logical frame depth.
+An acquisition may stay pending only with space for both the GuardScope
+and its scoped root. A miss publishes the call chain first. Reverse
+instruction order pairs each open with a distinct later release in the
+same block. Only block zero can also use the minimum remaining releases
+over all normal returns, and only when no edge can re-enter it. Switch
+and counted-loop terminators conservatively disable this last step.
+
+The [scope](../../../crates/kagari-runtime/src/vm/native/guard.rs)
+holds the actual root, previous state and depth (published plus pending).
+A release of another owner at the same depth is valid only for a scope
+it holds. It reduces the total at this depth by one. A pending child
+starts with zero scopes, so every fast normal return has zero left.
+A failure or a stateful callback instead publishes outstanding callers
+and marks the corresponding frames from the active scope suffix. Normal
+return and unwind then use the ordinary cleanup. No duplicate scope
+stack or object address is stored in generated code.
+
 No leaf may change bank addresses or collect. A miss leaves
 both arguments and heap ownership intact. Only the ordinary Native
 call can grow the heap, collect, or report a range or quota fault.

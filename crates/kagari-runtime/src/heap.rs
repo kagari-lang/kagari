@@ -630,7 +630,12 @@ impl GcHeap {
         self.scoped.len()
     }
 
+    pub(super) fn has_scoped_slot(&self) -> bool {
+        self.scoped.len() < self.scoped.capacity()
+    }
+
     /// Append empty, GC-visible slots without leasing a `RootSlab` entry.
+    #[inline]
     pub(super) fn scoped_reserve(&mut self, count: usize) -> Result<usize, GcError> {
         self.check_quarantine()?;
         let base = self.scoped_base();

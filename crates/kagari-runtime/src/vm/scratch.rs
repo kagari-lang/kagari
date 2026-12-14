@@ -241,6 +241,7 @@ impl Scratch {
         grow(&mut self.images, images, &mut headroom)
     }
 
+    #[inline]
     pub(super) fn reserve_guard(&mut self, bytes: usize) -> Result<(), Fault> {
         if self.guards.len() < self.guards.capacity() {
             return Ok(());
