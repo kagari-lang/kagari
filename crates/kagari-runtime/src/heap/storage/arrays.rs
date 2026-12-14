@@ -8,8 +8,9 @@ use std::{
 
 use crate::heap::{
     GcError, GcSlot,
-    arrays::{ArrayInit, ArrayKind, ArrayValue},
+    arrays::{ArrayInit, ArrayValue, admits},
 };
+use kagari_exec::heap::ArrayKind;
 
 use super::{GC_LARGE, GcPtr, HEADER_SIZE, ObjHeader, ObjKind};
 
@@ -204,7 +205,7 @@ impl Array {
     ) -> Result<(), GcError> {
         self.shift_range(start, count)?;
         let valid = match &value {
-            ArrayValue::Scalar(bits) => self.kind.admits(*bits),
+            ArrayValue::Scalar(bits) => admits(self.kind, *bits),
             ArrayValue::Ref(child) => self.kind == ArrayKind::Ref && !child.is_null(),
         };
         if !valid {

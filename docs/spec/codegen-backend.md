@@ -12,8 +12,10 @@ address-free AOT manifest. Runtime owns live admission, bindings and execution.
 ## Verified handoff
 
 The SDK `jit` feature projects reachable blocks with typed scalar operations,
-branch destinations and Runtime helper sites from verified bodies in function
-index order.
+branch destinations, root-bank operations, checked field and array layouts
+and Runtime helper sites from verified bodies in function index order.
+A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
+It has no serialization format.
 `CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
 unsupported indices empty. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
@@ -51,7 +53,10 @@ width-exact checked arithmetic, shifts and conversions. Floating remainder uses
 an ABI leaf helper. Script, closure, interface and Native call sites re-enter
 Runtime for target selection and admission; certified scalar self-tail calls
 may reuse their frame. An admitted generated closure receives the verified
-scalar capture prefix followed by scalar user arguments. Generated code
-delegates managed operations, Host fields and static access to Runtime by
-verified word PC; it neither embeds GC pointers nor reads heap layouts. The
-interpreter remains the semantic reference.
+scalar capture prefix followed by scalar user arguments. Generated code can directly
+access verified banks and object tails under the [heap contract](../../crates/kagari-exec/src/heap.rs).
+All addresses originate in the current Runtime invocation. Only non-collecting
+operations can borrow them. Generated code must commit each operation once,
+renew bases after callbacks and delegate unproved stores, allocations, Host
+fields and static access to Runtime by verified word PC. The interpreter
+remains the semantic reference.

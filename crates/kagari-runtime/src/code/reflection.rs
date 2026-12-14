@@ -4,6 +4,7 @@ mod inherent;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_bytecode::program::SlotBank;
+use kagari_bytecode::verify::layout::field_position;
 use kagari_exec::{
     declarations::TypeDefKind,
     exec_types::{PublicItem, named::NamedContract},
@@ -20,7 +21,7 @@ use kagari_types::{
 };
 use thiserror::Error;
 
-use super::{StagedProgram, aggregate::field_position};
+use super::StagedProgram;
 
 /// The authored target and signature, not the spelling of the public path or a call slot.
 #[derive(Debug, Clone, PartialEq, Eq)]

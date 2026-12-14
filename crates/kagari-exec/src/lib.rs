@@ -9,6 +9,7 @@ pub mod decode_limits;
 pub mod effects;
 pub mod exec_types;
 pub mod exports;
+pub mod heap;
 pub mod host;
 pub mod ids;
 pub mod inline;

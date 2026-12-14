@@ -11,7 +11,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
-use kagari_exec::jit::{JitEntry, JitEntryFn, JitImage, ScalarBody};
+use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage};
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -24,7 +24,7 @@ use std::{
 unsafe impl CompactJitCompiler for CraneliftBackend {
     fn compile_jit(
         &self,
-        bodies: &[Option<ScalarBody>],
+        bodies: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<JitImage, BackendCompileError> {
         check_cancel(cancel)?;

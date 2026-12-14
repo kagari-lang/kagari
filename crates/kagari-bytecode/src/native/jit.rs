@@ -1,8 +1,11 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
+mod managed;
+
 #[cfg(test)]
 mod tests;
 
+use self::managed::Layouts;
 use super::scalar::ProjectionError;
 use crate::{
     program::{SlotBank, SlotType, SwitchTable, TypedConstant},
@@ -21,7 +24,7 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        InlineCall, ScalarBlock, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
+        InlineCall, JitBlock, JitBody, JitInstruction, ScalarCondition, ScalarOperand,
         ScalarTerminator,
     },
 };
@@ -50,8 +53,8 @@ pub enum CallPolicy {
 /// Direct and exact helper calls do not require a projectable callee. Runtime
 /// resolves the call at its original PC from the caller's lease.
 ///
-/// Fault and poll PCs are Compact word starts. The consumer polls on return
-/// before reading the result. For `ForLoop`, it commits the checked step before
+/// Fault and poll PCs are Compact word starts. Returns record their own PC without
+/// polling. For `ForLoop`, it commits the checked step before
 /// testing and polling the taken back edge, whose origin is the offset word.
 ///
 /// Returns an error for cancellation or an invalid function reference.
@@ -60,7 +63,7 @@ pub fn project(
     id: FunctionRef,
     calls: CallPolicy,
     cancel: &CancellationToken,
-) -> Result<Option<ScalarBody>, ProjectionError> {
+) -> Result<Option<JitBody>, ProjectionError> {
     check(cancel)?;
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
@@ -96,8 +99,9 @@ pub fn project(
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
     let entry_pc = closure.map_or(0, ClosureEntry::entry_pc);
-    let projection = Projection {
+    let mut projection = Projection {
         calls,
+        managed: Layouts::new(program.layout(owner), function),
         program,
         code,
         constants,
@@ -112,7 +116,7 @@ pub fn project(
         return Ok(None);
     };
     check(cancel)?;
-    Ok(Some(ScalarBody {
+    Ok(Some(JitBody {
         slots,
         param_count,
         outgoing_scalars: usize::from(function.max_out_scalars),
@@ -149,6 +153,7 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
+    managed: Layouts<'a>,
     calls: CallPolicy,
     program: &'a VerifiedCompactProgram,
     code: &'a [DecodedInstruction],
@@ -220,7 +225,7 @@ impl Projection<'_> {
         Ok(blocks)
     }
 
-    fn blocks(&self, entry_pc: usize) -> Result<Option<Vec<ScalarBlock>>, ProjectionError> {
+    fn blocks(&mut self, entry_pc: usize) -> Result<Option<Vec<JitBlock>>, ProjectionError> {
         let mut starts = self.block_starts(self.index(entry_pc)?)?;
         // IDs are assigned when a reachable edge first names a block. Building
         // in that order gives dense indices without emitting any dead blocks.
@@ -243,7 +248,7 @@ impl Projection<'_> {
                     self.inline_call(instruction, &projected, &instructions, &mut budget)
                 {
                     instructions.truncate(instructions.len() - usize::from(site.count));
-                    instructions.push(ScalarInstruction::Inline(site));
+                    instructions.push(JitInstruction::Inline(site));
                 } else {
                     instructions.push(projected);
                 }
@@ -256,7 +261,7 @@ impl Projection<'_> {
                     };
                 }
             };
-            blocks.push(ScalarBlock {
+            blocks.push(JitBlock {
                 instructions,
                 terminator,
             });
@@ -385,12 +390,12 @@ impl Projection<'_> {
     }
 
     fn instruction(
-        &self,
+        &mut self,
         instruction: DecodedInstruction,
-    ) -> Result<Option<ScalarInstruction>, ProjectionError> {
+    ) -> Result<Option<JitInstruction>, ProjectionError> {
         let pc = instruction.start_pc;
         Ok(Some(match (instruction.opcode, instruction.operands) {
-            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => ScalarInstruction::Constant {
+            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => JitInstruction::Constant {
                 dst,
                 bits: i64::from(imm) as u64,
             },
@@ -400,16 +405,20 @@ impl Projection<'_> {
                     .get(index as usize)
                     .and_then(TypedConstant::scalar_bits)
                     .ok_or(ProjectionError::Function(self.id))?;
-                ScalarInstruction::Constant { dst: reg, bits }
+                JitInstruction::Constant { dst: reg, bits }
             }
-            (Opcode::MoveScalar, Operands::Ab { a, b }) => {
-                ScalarInstruction::Copy { dst: a, src: b }
-            }
+            (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
             (Opcode::MoveToOutScalar, Operands::Ab { a, b }) if !self.managed_staging => {
-                ScalarInstruction::Stage {
+                JitInstruction::Stage {
                     outgoing: a - self.scalar_locals,
                     src: b,
                 }
+            }
+            (Opcode::MoveToOutScalar, Operands::Ab { a, b }) => {
+                JitInstruction::StageBank { dst: a, src: b }
+            }
+            (Opcode::MoveRef | Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
+                JitInstruction::CopyRoot { dst: a, src: b }
             }
             (Opcode::CallDirect | Opcode::CallHelper, Operands::CallDirect { result, .. })
             | (Opcode::CallNative, Operands::CallNative { result, .. })
@@ -454,7 +463,9 @@ impl Projection<'_> {
                 return self.scalar_call(instruction, scalar_base, result, signature);
             }
             _ => {
-                if let Some(effect) = project_effect(instruction) {
+                if let Some(access) = self.managed.project(instruction, self.cancel)? {
+                    access
+                } else if let Some(effect) = project_effect(instruction) {
                     effect
                 } else {
                     return Ok(project_numeric(instruction));
@@ -468,8 +479,8 @@ impl Projection<'_> {
     fn inline_call(
         &self,
         op: DecodedInstruction,
-        projected: &ScalarInstruction,
-        block: &[ScalarInstruction],
+        projected: &JitInstruction,
+        block: &[JitInstruction],
         budget: &mut usize,
     ) -> Option<InlineCall> {
         if self.calls == CallPolicy::Canonical
@@ -481,7 +492,7 @@ impl Projection<'_> {
         let Operands::CallDirect { target, .. } = op.operands else {
             return None;
         };
-        let ScalarInstruction::Call {
+        let JitInstruction::Call {
             pc,
             arg_base,
             arg_count,
@@ -500,7 +511,7 @@ impl Projection<'_> {
         let mut args = [0; InlineCall::MAX_ARGS];
         let stages = &block[block.len().checked_sub(arg_count)?..];
         for (index, stage) in stages.iter().enumerate() {
-            let ScalarInstruction::Stage { outgoing, src } = *stage else {
+            let JitInstruction::Stage { outgoing, src } = *stage else {
                 return None;
             };
             if outgoing != arg_base + index as u32 {
@@ -532,7 +543,7 @@ impl Projection<'_> {
         scalar_base: u32,
         result: ResultSlot,
         signature: &Signature,
-    ) -> Result<Option<ScalarInstruction>, ProjectionError> {
+    ) -> Result<Option<JitInstruction>, ProjectionError> {
         // The seal checked the bases and result against this concrete signature.
         let pc = instruction.start_pc;
         if !signature.result.is_never() && scalar_type(&signature.result).is_none() {
@@ -560,7 +571,7 @@ impl Projection<'_> {
                 .self_tail_calls
                 .binary_search_by_key(&pc, |site| site.call_pc)
                 .is_ok();
-        Ok(Some(ScalarInstruction::Call {
+        Ok(Some(JitInstruction::Call {
             pc,
             arg_base,
             arg_count,
@@ -570,9 +581,9 @@ impl Projection<'_> {
     }
 }
 
-fn banked_call(pc: usize, result: ResultSlot) -> ScalarInstruction {
+fn banked_call(pc: usize, result: ResultSlot) -> JitInstruction {
     // Runtime consumes both windows at this PC and keeps ref results rooted.
-    ScalarInstruction::CallWithBanks {
+    JitInstruction::CallWithBanks {
         pc,
         scalar_result: match result {
             ResultSlot::Scalar(slot) => Some(slot),
@@ -590,14 +601,11 @@ fn scalar_type(ty: &Ty) -> Option<ValueType> {
     }
 }
 
-fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> {
+fn project_effect(instruction: DecodedInstruction) -> Option<JitInstruction> {
     // Pack only scalar locals, in wire order. Constructors with window operands
     // consume Runtime's already-staged slots rather than marshalling their bases.
     let (inputs, output) = match (instruction.opcode, instruction.operands) {
-        (
-            Opcode::MoveToOutScalar | Opcode::MakeCellScalar | Opcode::WriteCellScalar,
-            Operands::Ab { b: src, .. },
-        )
+        (Opcode::MakeCellScalar | Opcode::WriteCellScalar, Operands::Ab { b: src, .. })
         | (Opcode::SetStructFieldScalar, Operands::StructFieldWrite { src, .. })
         | (Opcode::HostSetFieldScalar, Operands::Field { value: src, .. })
         | (Opcode::StoreStaticScalar, Operands::Index { reg: src, .. })
@@ -633,9 +641,7 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
             Operands::Abc { a: dst, .. },
         ) => ([None, None], Some(dst)),
         (
-            Opcode::MoveToOutRef
-            | Opcode::MoveRef
-            | Opcode::MakeCellRef
+            Opcode::MakeCellRef
             | Opcode::ReadCellRef
             | Opcode::WriteCellRef
             | Opcode::UpcastInterface
@@ -668,16 +674,16 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
         | (Opcode::SetStructFieldRef, Operands::StructFieldWrite { .. }) => ([None, None], None),
         _ => return None,
     };
-    Some(ScalarInstruction::Effect {
+    Some(JitInstruction::Effect {
         pc: instruction.start_pc,
         inputs,
         output,
     })
 }
 
-fn project_numeric(instruction: DecodedInstruction) -> Option<ScalarInstruction> {
+fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {
     let numeric = scalar_operation(instruction)?;
-    Some(ScalarInstruction::Numeric {
+    Some(JitInstruction::Numeric {
         pc: instruction.start_pc,
         op: numeric.op,
         dst: numeric.dst,

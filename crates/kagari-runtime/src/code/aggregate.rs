@@ -13,6 +13,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     program::{CompactModule, SlotBank, SlotType},
+    verify::layout::{EnumPlan, EnumStorage, ModuleLayout, TailPlan, inline_variant},
     word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{
@@ -24,7 +25,6 @@ use kagari_exec::{
 use kagari_types::{
     language::binding,
     range::RangeKind,
-    scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
 
@@ -149,68 +149,6 @@ pub(crate) struct NativeOptionLayout {
     pub(crate) storage: EnumStorage,
 }
 
-/// The empty variant always fits the 64-bit managed immediate. Payloads
-/// require the linked application's scalar encoding proof.
-pub(crate) fn inline_variant(counts: [usize; 2], inline_payloads: bool) -> bool {
-    cfg!(target_pointer_width = "64") && (counts == [0, 0] || inline_payloads)
-}
-
-/// Storage for nonempty variants of one exact nominal application. Empty
-/// variants always use the existing immediate on 64-bit targets. The sole
-/// reference variant can reuse a non-null, non-immediate object slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EnumStorage {
-    Boxed,
-    Scalar,
-    Direct(u8),
-}
-
-impl EnumStorage {
-    pub(crate) fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> Self {
-        if !cfg!(target_pointer_width = "64") {
-            return Self::Boxed;
-        }
-        let mut storage = None;
-        for (index, payload) in variants.enumerate() {
-            match payload {
-                [] => {}
-                [ty] if storage.is_none()
-                    && matches!(ty.kind(), TyKind::Struct(_) | TyKind::Array(_))
-                    && index < usize::from(u8::MAX) =>
-                {
-                    storage = Some(Self::Direct(index as u8))
-                }
-                [ty] if !matches!(storage, Some(Self::Direct(_)))
-                    && matches!(
-                        ty.kind(),
-                        TyKind::Builtin(
-                            BuiltinType::Unit
-                                | BuiltinType::Bool
-                                | BuiltinType::I8
-                                | BuiltinType::I16
-                                | BuiltinType::I32
-                                | BuiltinType::U8
-                                | BuiltinType::U16
-                                | BuiltinType::U32
-                        )
-                    ) =>
-                {
-                    storage = Some(Self::Scalar)
-                }
-                _ => return Self::Boxed,
-            }
-        }
-        storage.unwrap_or(Self::Scalar)
-    }
-
-    pub(crate) fn direct_tag(self) -> Option<u16> {
-        match self {
-            Self::Direct(tag) => Some(u16::from(tag)),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct LayoutKey {
     declaration: DefinitionId,
@@ -288,42 +226,23 @@ impl AggregateContracts {
     pub(super) fn module(
         &mut self,
         module: &CompactModule,
+        plans: ModuleLayout,
         cancel: &CancellationToken,
     ) -> Result<ModuleAggregates, LinkError> {
-        let mut structures = Vec::with_capacity(module.structures.len());
-        let mut enums = Vec::with_capacity(module.enumerations.len());
+        let ModuleLayout { structures, enums } = plans;
         for layout in &module.structures {
             poll(cancel)?;
             self.insert(&layout.declaration, &layout.arguments, || {
                 LayoutContract::Struct(layout.fields.clone())
             });
-            structures.push(TailPlan::new(
-                layout.fields.iter().map(|field| &field.ty),
-                cancel,
-            )?);
         }
-        for layout in &module.enumerations {
+        for (layout, plan) in module.enumerations.iter().zip(&enums) {
             poll(cancel)?;
-            let LayoutContract::Enum(contract) =
-                self.insert(&layout.declaration, &layout.arguments, || {
-                    LayoutContract::Enum(EnumContract {
-                        variants: layout.variants.clone(),
-                        storage: EnumStorage::classify(
-                            layout.variants.iter().map(|v| v.payload.as_slice()),
-                        ),
-                    })
+            self.insert(&layout.declaration, &layout.arguments, || {
+                LayoutContract::Enum(EnumContract {
+                    variants: layout.variants.clone(),
+                    storage: plan.storage,
                 })
-            else {
-                unreachable!("verified enum application")
-            };
-            let mut variants = Vec::with_capacity(layout.variants.len());
-            for variant in &layout.variants {
-                poll(cancel)?;
-                variants.push(TailPlan::new(variant.payload.iter(), cancel)?);
-            }
-            enums.push(EnumPlan {
-                variants,
-                storage: contract.storage,
             });
         }
         Ok(ModuleAggregates { structures, enums })
@@ -543,11 +462,6 @@ pub(super) struct ModuleAggregates {
     enums: Vec<EnumPlan>,
 }
 
-struct EnumPlan {
-    variants: Vec<TailPlan>,
-    storage: EnumStorage,
-}
-
 impl ModuleAggregates {
     /// After relocation the extension already holds the field's bank offset.
     /// Reuse the primary C data byte for enum reads only. Zero selects ordinary
@@ -607,17 +521,19 @@ impl ModuleAggregates {
                 }
             }
             Operands::StructFieldWrite { layout, field, .. } => {
-                self.structures[layout as usize].field(field, FieldTag::Struct)
+                field_site(&self.structures[layout as usize], field, FieldTag::Struct)
             }
             Operands::AggregateRead { layout, member, .. } => {
                 let index = layout as usize;
                 match member {
                     AggregateMember::Field(field) => {
-                        self.structures[index].field(field, FieldTag::Struct)
+                        field_site(&self.structures[index], field, FieldTag::Struct)
                     }
-                    AggregateMember::Payload { variant, field } => self.enums[index].variants
-                        [variant as usize]
-                        .field(field, FieldTag::Enum(variant as u16)),
+                    AggregateMember::Payload { variant, field } => field_site(
+                        &self.enums[index].variants[variant as usize],
+                        field,
+                        FieldTag::Enum(variant as u16),
+                    ),
                     AggregateMember::Tag => AggregateSite::EnumTag {
                         variants: self.enums[index].variants.len(),
                     },
@@ -656,7 +572,8 @@ impl TupleSites {
                 let TyKind::Tuple(fields) = refs[receiver as usize].semantic_type().kind() else {
                     unreachable!("verified tuple value");
                 };
-                entry.insert(TailPlan::new(fields.iter(), cancel)?)
+                entry
+                    .insert(TailPlan::new(fields.iter(), cancel).map_err(|_| LinkError::Cancelled)?)
             }
         };
         Ok(Some(match operands {
@@ -664,45 +581,13 @@ impl TupleSites {
                 tag: 0,
                 counts: tail.counts,
             },
-            Operands::TupleField { field, .. } => tail.field(field, FieldTag::Tuple),
+            Operands::TupleField { field, .. } => field_site(tail, field, FieldTag::Tuple),
             _ => unreachable!("tuple site"),
         }))
     }
 }
 
-/// Advance the verified dual-bank layout by one field in declaration order.
-pub(crate) fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
-    let bank = SlotBank::for_value(ty);
-    let count = &mut counts[match bank {
-        SlotBank::Ref => 0,
-        SlotBank::Scalar => 1,
-    }];
-    let offset = *count;
-    *count += 1;
-    (bank, offset)
-}
-
-struct TailPlan {
-    counts: [usize; 2],
-    fields: Vec<(SlotBank, usize)>,
-}
-
-impl TailPlan {
-    fn new<'a>(
-        types: impl ExactSizeIterator<Item = &'a Ty>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        let mut counts = [0; 2];
-        let mut fields = Vec::with_capacity(types.len());
-        for ty in types {
-            poll(cancel)?;
-            fields.push(field_position(&mut counts, ty));
-        }
-        Ok(Self { counts, fields })
-    }
-
-    fn field(&self, field: u32, tag: FieldTag) -> AggregateSite {
-        let (bank, offset) = self.fields[field as usize];
-        AggregateSite::Field { tag, bank, offset }
-    }
+fn field_site(tail: &TailPlan, field: u32, tag: FieldTag) -> AggregateSite {
+    let (bank, offset) = tail.field(field).expect("verified field");
+    AggregateSite::Field { tag, bank, offset }
 }

@@ -5,8 +5,8 @@ use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
     abi::representation::ValueType::F64,
     jit::{
-        ScalarBlock, ScalarBody,
-        ScalarInstruction::{Call, Numeric, Stage},
+        JitBlock, JitBody,
+        JitInstruction::{Call, Numeric, Stage},
         ScalarOperand::Slot,
         ScalarTerminator::Return,
     },
@@ -26,11 +26,11 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     );
 
     let bodies = [
-        Some(ScalarBody {
+        Some(JitBody {
             slots: vec![F64, F64],
             param_count: 2,
             outgoing_scalars: 1024,
-            blocks: vec![ScalarBlock {
+            blocks: vec![JitBlock {
                 instructions: vec![
                     Numeric {
                         pc: 5,
@@ -59,11 +59,11 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             }],
         }),
         None,
-        Some(ScalarBody {
+        Some(JitBody {
             slots: Vec::new(),
             param_count: 0,
             outgoing_scalars: 0,
-            blocks: vec![ScalarBlock {
+            blocks: vec![JitBlock {
                 instructions: Vec::new(),
                 terminator: Return { pc: 0, value: None },
             }],

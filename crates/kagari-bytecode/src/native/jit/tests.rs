@@ -20,7 +20,7 @@ use kagari_exec::{
         named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
-    jit::{ScalarInstruction, ScalarTerminator},
+    jit::{JitInstruction, ScalarTerminator},
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
@@ -73,22 +73,22 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
     assert_eq!(
         body.blocks[0].instructions,
         [
-            ScalarInstruction::Stage {
+            JitInstruction::Stage {
                 outgoing: 1,
                 src: 0
             },
-            ScalarInstruction::Call {
+            JitInstruction::Call {
                 pc: 1,
                 arg_base: 1,
                 arg_count: 1,
                 result: Some(0),
                 self_tail: false
             },
-            ScalarInstruction::Stage {
+            JitInstruction::Stage {
                 outgoing: 0,
                 src: 0
             },
-            ScalarInstruction::Call {
+            JitInstruction::Call {
                 pc: 4,
                 arg_base: 0,
                 arg_count: 1,
@@ -206,16 +206,16 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     assert_eq!(
         creator.blocks[0].instructions,
         [
-            effect(0, Some(0), None),
-            ScalarInstruction::CallWithBanks {
+            JitInstruction::StageBank { dst: 2, src: 0 },
+            JitInstruction::CallWithBanks {
                 pc: 1,
                 scalar_result: Some(0)
             },
-            effect(3, None, None),
-            effect(4, Some(0), None),
+            JitInstruction::CopyRoot { dst: 2, src: 0 },
+            JitInstruction::StageBank { dst: 2, src: 0 },
             effect(5, None, None),
-            effect(7, Some(1), None),
-            ScalarInstruction::CallWithBanks {
+            JitInstruction::StageBank { dst: 2, src: 1 },
+            JitInstruction::CallWithBanks {
                 pc: 8,
                 scalar_result: Some(1)
             },
@@ -305,8 +305,8 @@ fn jit_projection_effect_packets_use_locals_not_receivers_metadata_or_windows() 
     }
 }
 
-fn effect(pc: usize, input: Option<u32>, output: Option<u32>) -> ScalarInstruction {
-    ScalarInstruction::Effect {
+fn effect(pc: usize, input: Option<u32>, output: Option<u32>) -> JitInstruction {
+    JitInstruction::Effect {
         pc,
         inputs: [input, None],
         output,

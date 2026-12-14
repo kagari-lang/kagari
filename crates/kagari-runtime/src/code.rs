@@ -22,7 +22,7 @@ use kagari_bytecode::{
     },
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError, inline::InlineTarget,
+        VerifyError, inline::InlineTarget, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -33,6 +33,7 @@ use kagari_bytecode::{
 use kagari_exec::{
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
+    heap::ArrayKind,
     ids::FunctionRef,
     jit::JitImage,
     numeric_exec::payload::operation::ScalarOperation,
@@ -63,7 +64,6 @@ use super::{
     compact::jit::{JitPreparationConfig, JitPreparationError},
     heap::{
         GcError, GcSlot,
-        arrays::ArrayKind,
         strings::{Literal, StringLiteralPool},
     },
     host::{BoundHostField, HostBindings, HostFault},
@@ -628,6 +628,7 @@ impl StagedProgram {
         let (compiled, jit) = code.prepare(&product, wire_entry, cancel)?;
         let VerifiedCompactParts {
             mut program,
+            layouts,
             decoded,
             owners,
             vtable_abis,
@@ -659,6 +660,7 @@ impl StagedProgram {
             .unwrap_or_default();
         let mut modules = link_modules(
             &program.modules,
+            layouts,
             &mut aggregates,
             &mut literals,
             &host,
@@ -1342,13 +1344,14 @@ struct LinkModule<'a> {
 
 fn link_modules<'a>(
     product_modules: &'a [CompactModule],
+    layouts: Vec<ModuleLayout>,
     aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
     host: &'a HostInstallation,
     cancel: &CancellationToken,
 ) -> Result<Vec<LinkModule<'a>>, LinkError> {
     let mut modules = Vec::with_capacity(product_modules.len());
-    for module in product_modules {
+    for (module, layout) in product_modules.iter().zip(layouts) {
         poll(cancel)?;
 
         let mut constants = Vec::with_capacity(module.constants.len());
@@ -1362,7 +1365,7 @@ fn link_modules<'a>(
         }
         modules.push(LinkModule {
             constants: Arc::from(constants),
-            aggregates: aggregates.module(module, cancel)?,
+            aggregates: aggregates.module(module, layout, cancel)?,
             host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });
     }

@@ -1,0 +1,379 @@
+//! Short, non-collecting accesses to admitted Runtime banks.
+//! Never retain a base or interior pointer across a callback.
+use std::mem::offset_of;
+
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_exec::{
+    heap::{self, ArrayKind},
+    jit::{FieldLayout, JitBanks, Transfer},
+};
+
+use super::BodyLowering;
+use crate::internal_error;
+
+fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
+    slot.checked_mul(width)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| internal_error("Compact bank offset exceeds CLIF range"))
+}
+
+impl BodyLowering<'_> {
+    fn roots(&mut self) -> ir::Value {
+        self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.runtime,
+            offset_of!(JitBanks, roots) as i32,
+        )
+    }
+
+    fn load_root(&mut self, roots: ir::Value, src: u32) -> Result<ir::Value, BackendCompileError> {
+        Ok(self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            roots,
+            offset(src, self.pointer.bytes())?,
+        ))
+    }
+
+    fn store_root(
+        &mut self,
+        roots: ir::Value,
+        dst: u32,
+        value: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        self.builder.ins().store(
+            MemFlagsData::trusted(),
+            value,
+            roots,
+            offset(dst, self.pointer.bytes())?,
+        );
+        Ok(())
+    }
+
+    pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
+        let roots = self.roots();
+        let value = self.load_root(roots, src)?;
+        self.store_root(roots, dst, value)
+    }
+
+    pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
+        let (ty, value) = self.read(src)?;
+        let bits = self.pack_scalar(ty, value);
+        let base = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.runtime,
+            offset_of!(JitBanks, scalars) as i32,
+        );
+        self.builder
+            .ins()
+            .store(MemFlagsData::trusted(), bits, base, offset(dst, 8)?);
+        Ok(())
+    }
+}
+
+impl BodyLowering<'_> {
+    fn require(&mut self, condition: ir::Value, miss: ir::Block) {
+        let next = self.builder.create_block();
+        self.builder.ins().brif(condition, next, &[], miss, &[]);
+        self.builder.switch_to_block(next);
+    }
+
+    fn object(
+        &mut self,
+        roots: ir::Value,
+        receiver: u32,
+        miss: ir::Block,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let ptr = self.load_root(roots, receiver)?;
+        let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, ptr, 0);
+        let low = self.builder.ins().band_imm_s(ptr, heap::INLINE as i64);
+        let even = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
+        let object = self.builder.ins().band(live, even);
+        self.require(object, miss);
+        Ok(ptr)
+    }
+
+    fn fallback(
+        &mut self,
+        miss: ir::Block,
+        pc: usize,
+        index: Option<u32>,
+        transfer: Transfer,
+    ) -> Result<(), BackendCompileError> {
+        let join = self.builder.create_block();
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(miss);
+        let mut inputs = [index, None];
+        let output = match transfer {
+            Transfer::WriteScalar(src) => {
+                inputs[usize::from(index.is_some())] = Some(src);
+                None
+            }
+            Transfer::ReadScalar(dst) => Some(dst),
+            Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => None,
+        };
+        self.effect(pc, inputs, output)?;
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(join);
+        Ok(())
+    }
+
+    fn write_bits(&mut self, dst: u32, bits: ir::Value) -> Result<(), BackendCompileError> {
+        let (ty, _) = self.slot(dst)?;
+        let value = self.unpack_scalar(ty, bits)?;
+        self.write(dst, ty, value)
+    }
+
+    fn read_bits(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
+        let (ty, value) = self.read(src)?;
+        Ok(self.pack_scalar(ty, value))
+    }
+
+    fn store_edge(
+        &mut self,
+        roots: ir::Value,
+        src: u32,
+        object: ir::Value,
+        offset: i32,
+        miss: ir::Block,
+    ) -> Result<(), BackendCompileError> {
+        let child = self.load_root(roots, src)?;
+        let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
+        self.require(present, miss);
+        self.builder
+            .ins()
+            .store(MemFlagsData::trusted(), child, object, offset);
+        Ok(())
+    }
+
+    pub(super) fn field(
+        &mut self,
+        pc: usize,
+        receiver: u32,
+        layout: FieldLayout,
+        transfer: Transfer,
+    ) -> Result<(), BackendCompileError> {
+        let miss = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+        let roots = self.roots();
+        let ptr = self.object(roots, receiver, miss)?;
+        // Read a fully initialized header. Large allocations can still
+        // have compact tails. Only mutability and tuple bits matter here.
+        let header = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::new(), ptr, 0);
+        let flags = if matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_)) {
+            heap::IMMORTAL | heap::TUPLE
+        } else {
+            heap::TUPLE
+        };
+        let mask = !0xff_i64 | i64::from(flags);
+        let expected = (i64::from(layout.refs) << 32)
+            | (i64::from(layout.scalars) << 48)
+            | (i64::from(heap::FIELDS) << 8)
+            | if layout.tuple {
+                i64::from(heap::TUPLE)
+            } else {
+                0
+            };
+        let shape = self.builder.ins().band_imm_s(header, mask);
+        let valid = self.builder.ins().icmp_imm_s(IntCC::Equal, shape, expected);
+        self.require(valid, miss);
+        let reference = matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_));
+        let (start, count) = if reference {
+            (0, layout.refs)
+        } else {
+            (layout.refs, layout.scalars)
+        };
+        if layout.ordinal >= count
+            || (layout.tuple
+                && matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_)))
+        {
+            return Err(internal_error("invalid managed field transfer"));
+        }
+        let offset = heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal));
+        match transfer {
+            Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
+            Transfer::ReadRoot(dst) => {
+                let value =
+                    self.builder
+                        .ins()
+                        .load(self.pointer, MemFlagsData::trusted(), ptr, offset);
+                self.store_root(roots, dst, value)?;
+            }
+            Transfer::ReadScalar(dst) => {
+                let bits =
+                    self.builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), ptr, offset);
+                self.write_bits(dst, bits)?;
+            }
+            Transfer::WriteScalar(src) => {
+                let bits = self.read_bits(src)?;
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), bits, ptr, offset);
+            }
+        }
+        self.fallback(miss, pc, None, transfer)
+    }
+}
+
+impl BodyLowering<'_> {
+    pub(super) fn array(
+        &mut self,
+        pc: usize,
+        receiver: u32,
+        index: u32,
+        kind: ArrayKind,
+        transfer: Transfer,
+    ) -> Result<(), BackendCompileError> {
+        if kind == ArrayKind::Never
+            || (kind == ArrayKind::Ref)
+                != matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_))
+        {
+            return Err(internal_error("invalid managed array transfer"));
+        }
+        let miss = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+        let roots = self.roots();
+        let ptr = self.object(roots, receiver, miss)?;
+        let header = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::new(), ptr, 0);
+        let shape = self.builder.ins().band_imm_u(header, 0xffff_ff00_i64);
+        let expected = (i64::from(kind as u16) << 16) | (i64::from(heap::ARRAY) << 8);
+        let valid = self.builder.ins().icmp_imm_u(IntCC::Equal, shape, expected);
+        let length = self.builder.ins().ushr_imm_u(header, 32);
+        // Negative and high-bit indices fail before any narrowing or scaling.
+        let position = self.read_bits(index)?;
+        let in_range = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, position, length);
+        let valid = self.builder.ins().band(valid, in_range);
+        self.require(valid, miss);
+        let width = kind.width();
+        let base = if width == 0 {
+            ptr
+        } else {
+            let offset = self
+                .builder
+                .ins()
+                .ishl_imm_u(position, i64::from(width.trailing_zeros()));
+            self.builder.ins().iadd(ptr, offset)
+        };
+        match transfer {
+            Transfer::WriteRoot(src) => self.store_edge(roots, src, base, heap::HEADER, miss)?,
+            Transfer::ReadRoot(dst) => {
+                let child = self.builder.ins().load(
+                    self.pointer,
+                    MemFlagsData::trusted(),
+                    base,
+                    heap::HEADER,
+                );
+                let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
+                self.require(present, miss);
+                self.store_root(roots, dst, child)?;
+            }
+            Transfer::ReadScalar(dst) => {
+                let bits = if width == 0 {
+                    self.builder.ins().iconst(types::I64, 0)
+                } else {
+                    let raw = self.builder.ins().load(
+                        element_type(kind)?,
+                        MemFlagsData::trusted(),
+                        base,
+                        heap::HEADER,
+                    );
+                    self.extend_element(kind, raw)
+                };
+                self.write_bits(dst, bits)?;
+            }
+            Transfer::WriteScalar(src) => {
+                let bits = self.read_bits(src)?;
+                self.store_element(kind, base, bits, miss)?;
+            }
+        }
+        self.fallback(miss, pc, Some(index), transfer)
+    }
+
+    fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value) -> ir::Value {
+        if kind.width() == 8 {
+            raw
+        } else if kind.signed() {
+            self.builder.ins().sextend(types::I64, raw)
+        } else {
+            self.builder.ins().uextend(types::I64, raw)
+        }
+    }
+
+    fn store_element(
+        &mut self,
+        kind: ArrayKind,
+        base: ir::Value,
+        bits: ir::Value,
+        miss: ir::Block,
+    ) -> Result<(), BackendCompileError> {
+        // Preserve the Runtime store contract after the index check.
+        let raw = match kind {
+            ArrayKind::Unit | ArrayKind::Bool => {
+                let valid = self.builder.ins().icmp_imm_u(
+                    IntCC::UnsignedLessThanOrEqual,
+                    bits,
+                    i64::from(kind == ArrayKind::Bool),
+                );
+                self.require(valid, miss);
+                if kind == ArrayKind::Unit {
+                    return Ok(());
+                }
+                self.builder.ins().ireduce(types::I8, bits)
+            }
+            ArrayKind::Char => {
+                let valid =
+                    self.builder
+                        .ins()
+                        .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, bits, 0x10ffff);
+                let relative = self.builder.ins().iadd_imm_s(bits, -0xd800);
+                let scalar = self.builder.ins().icmp_imm_u(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    relative,
+                    0x800,
+                );
+                let valid = self.builder.ins().band(valid, scalar);
+                self.require(valid, miss);
+                self.builder.ins().ireduce(types::I32, bits)
+            }
+            ArrayKind::I64 | ArrayKind::U64 | ArrayKind::F64 => bits,
+            _ => {
+                let raw = self.builder.ins().ireduce(element_type(kind)?, bits);
+                // Canonical signed i32 and f32 bits are guaranteed by pack_scalar.
+                if !matches!(kind, ArrayKind::I32 | ArrayKind::F32) {
+                    let roundtrip = self.extend_element(kind, raw);
+                    let valid = self.builder.ins().icmp(IntCC::Equal, bits, roundtrip);
+                    self.require(valid, miss);
+                }
+                raw
+            }
+        };
+        self.builder
+            .ins()
+            .store(MemFlagsData::trusted(), raw, base, heap::HEADER);
+        Ok(())
+    }
+}
+
+fn element_type(kind: ArrayKind) -> Result<ir::Type, BackendCompileError> {
+    match kind.width() {
+        1 => Ok(types::I8),
+        2 => Ok(types::I16),
+        4 => Ok(types::I32),
+        8 => Ok(types::I64),
+        _ => Err(internal_error("unexpected packed element width")),
+    }
+}

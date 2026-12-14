@@ -1,6 +1,7 @@
 //! Lower verified Compact bodies to the shared native entry ABI.
 mod call;
 mod effect;
+mod managed;
 mod numeric;
 
 use self::{call::CallLowering, effect::EffectLowering, numeric::Exit};
@@ -20,7 +21,7 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitVmCtx, PollSite, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
+        JitBody, JitInstruction, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
         ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
@@ -30,7 +31,7 @@ use std::mem::{offset_of, size_of};
 pub(crate) fn define(
     module: &mut impl Module,
     symbol: Option<&str>,
-    body: &ScalarBody,
+    body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
@@ -145,7 +146,7 @@ struct BodyLowering<'a> {
 impl BodyLowering<'_> {
     fn emit_body(
         &mut self,
-        body: &ScalarBody,
+        body: &JitBody,
         args: ir::Value,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
@@ -205,11 +206,11 @@ impl BodyLowering<'_> {
 
     fn instruction(
         &mut self,
-        instruction: &ScalarInstruction,
+        instruction: &JitInstruction,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {
-            ScalarInstruction::Constant { dst, bits } => {
+            JitInstruction::Constant { dst, bits } => {
                 let (ty, _) = self.slot(dst)?;
                 if (ty == ValueType::Unit && bits != 0) || (ty == ValueType::Bool && bits > 1) {
                     return Err(internal_error("invalid Compact JIT scalar constant"));
@@ -218,11 +219,11 @@ impl BodyLowering<'_> {
                 let value = self.unpack_scalar(ty, bits)?;
                 self.write(dst, ty, value)?;
             }
-            ScalarInstruction::Copy { dst, src } => {
+            JitInstruction::Copy { dst, src } => {
                 let (ty, value) = self.read(src)?;
                 self.write(dst, ty, value)?;
             }
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc,
                 op,
                 dst,
@@ -234,19 +235,34 @@ impl BodyLowering<'_> {
                 let (ty, value) = self.numeric(Exit::Trap(pc), op, lhs, rhs)?;
                 self.write(dst, ty, value)?;
             }
-            ScalarInstruction::Stage { outgoing, src } => self.stage(outgoing, src)?,
-            ScalarInstruction::Call {
+            JitInstruction::Array {
+                pc,
+                receiver,
+                index,
+                kind,
+                transfer,
+            } => self.array(pc, receiver, index, kind, transfer)?,
+            JitInstruction::Field {
+                pc,
+                receiver,
+                layout,
+                transfer,
+            } => self.field(pc, receiver, layout, transfer)?,
+            JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
+            JitInstruction::StageBank { dst, src } => self.stage_bank(dst, src)?,
+            JitInstruction::Stage { outgoing, src } => self.stage(outgoing, src)?,
+            JitInstruction::Call {
                 pc,
                 arg_base,
                 arg_count,
                 result,
                 self_tail,
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
-            ScalarInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
-            ScalarInstruction::CallWithBanks { pc, scalar_result } => {
+            JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
+            JitInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;
             }
-            ScalarInstruction::Effect { pc, inputs, output } => self.effect(pc, inputs, output)?,
+            JitInstruction::Effect { pc, inputs, output } => self.effect(pc, inputs, output)?,
         }
         Ok(())
     }

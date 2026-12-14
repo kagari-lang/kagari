@@ -633,10 +633,7 @@ mod native_return {
     use kagari_exec::{
         abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
         ids::FunctionRef,
-        jit::{
-            JitEntry, JitImage, JitVmCtx, ScalarBlock, ScalarBody, ScalarInstruction,
-            ScalarTerminator,
-        },
+        jit::{JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitVmCtx, ScalarTerminator},
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -666,12 +663,12 @@ mod native_return {
         ) -> Result<JitImage, JitPreparationError> {
             let projected = project(product, FunctionRef::new(0), CallPolicy::Canonical, cancel)
                 .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
-            let expected = ScalarBody {
+            let expected = JitBody {
                 slots: vec![ValueType::I32],
                 param_count: 0,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
-                    instructions: vec![ScalarInstruction::Constant { dst: 0, bits: 7 }],
+                blocks: vec![JitBlock {
+                    instructions: vec![JitInstruction::Constant { dst: 0, bits: 7 }],
                     terminator: ScalarTerminator::Return { pc: 1, value: None },
                 }],
             };

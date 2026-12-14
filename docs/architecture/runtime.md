@@ -87,6 +87,21 @@ With cancellation enabled only one logical call can be substituted here.
 A miss leaves the original call intact. Success clears the complete
 outgoing reference suffix before publishing the result.
 
+The [layout pass](../../crates/kagari-bytecode/src/verify/layout.rs) assigns
+each verified nominal field its offset in the reference or scalar bank.
+Native projection borrows the tables, then the linker takes them for
+relocation. Their lifetime ends at link. Exact nominal access is checked
+before either consumer uses these offsets. A live compact receiver still
+needs the checked [header and tail layout](../../crates/kagari-exec/src/heap.rs).
+For example, in a struct with two scalar fields surrounding one reference,
+the second scalar is at byte 24 on the supported 64-bit targets. The
+eight-byte header precedes the one reference and both scalars. Runtime
+owns allocation and tracing. [Direct code](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+borrows addresses only between callbacks. It shares the rooted Scratch
+windows and the [Host storage rule](../../crates/kagari-runtime/src/vm/host.rs).
+A new GC barrier or a new transparent carrier would require reviewing
+the edge-store projection at this boundary.
+
 The [JIT projection](../../crates/kagari-bytecode/src/native/jit.rs)
 can defer adjacent scalar staging to a cold fallback for the same proof.
 Only unobserved active JIT entries without Host, exclusions, managed banks

@@ -14,11 +14,11 @@ use kagari_bytecode::word::{
     Opcode,
     read::{Dispatch, PreparedInstruction},
 };
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, heap::ArrayKind};
 
 use crate::{
     code::{PreparedFunc, numeric::keys},
-    heap::{GcHeap, arrays::ArrayKind, storage::arm64 as layout},
+    heap::{GcHeap, storage::arm64 as layout},
     vm::scratch::Registers,
 };
 

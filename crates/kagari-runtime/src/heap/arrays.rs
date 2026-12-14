@@ -3,90 +3,28 @@
 //! containment. A physical kind alone cannot distinguish two managed types.
 //! No operation lends a tail or roots a returned slot across a safepoint.
 
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
-
 use crate::scalar::Scalar;
+use kagari_exec::heap::ArrayKind;
 
 use super::{GcError, GcHeap, GcSlot, page::SLOT_SIZES, storage::arrays::ArrayLayout};
 
 #[cfg(test)]
 mod tests;
 
-/// Stored in the array header, never serialized as executable type evidence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u16)]
-pub(crate) enum ArrayKind {
-    Never,
-    Unit,
-    Bool,
-    Char,
-    I8,
-    I16,
-    I32,
-    I64,
-    U8,
-    U16,
-    U32,
-    U64,
-    F32,
-    F64,
-    Ref,
-}
-
-impl ArrayKind {
-    pub(crate) fn for_element(element: &Ty) -> Self {
-        let TyKind::Builtin(builtin) = element.kind() else {
-            return Self::Ref;
-        };
-        match builtin {
-            BuiltinType::Never => Self::Never,
-            BuiltinType::Unit => Self::Unit,
-            BuiltinType::Bool => Self::Bool,
-            BuiltinType::Char => Self::Char,
-            BuiltinType::I8 => Self::I8,
-            BuiltinType::I16 => Self::I16,
-            BuiltinType::I32 => Self::I32,
-            BuiltinType::I64 => Self::I64,
-            BuiltinType::U8 => Self::U8,
-            BuiltinType::U16 => Self::U16,
-            BuiltinType::U32 => Self::U32,
-            BuiltinType::U64 => Self::U64,
-            BuiltinType::F32 => Self::F32,
-            BuiltinType::F64 => Self::F64,
-            BuiltinType::String => Self::Ref,
-        }
-    }
-
-    pub(super) fn width(self) -> usize {
-        match self {
-            Self::Never | Self::Unit => 0,
-            Self::Bool | Self::I8 | Self::U8 => 1,
-            Self::I16 | Self::U16 => 2,
-            Self::Char | Self::I32 | Self::U32 | Self::F32 => 4,
-            Self::I64 | Self::U64 | Self::F64 => 8,
-            Self::Ref => size_of::<GcSlot>(),
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn admits(self, bits: u64) -> bool {
-        match self {
-            Self::Never | Self::Ref => false,
-            Self::Unit => <()>::decode(bits).is_some(),
-            Self::Bool => bool::decode(bits).is_some(),
-            Self::Char => char::decode(bits).is_some(),
-            Self::I8 => i8::decode(bits).is_some(),
-            Self::I16 => i16::decode(bits).is_some(),
-            Self::I32 => i32::decode(bits).is_some(),
-            Self::U8 => u8::decode(bits).is_some(),
-            Self::U16 => u16::decode(bits).is_some(),
-            Self::U32 => u32::decode(bits).is_some(),
-            Self::F32 => f32::decode(bits).is_some(),
-            Self::I64 | Self::U64 | Self::F64 => true,
-        }
+pub(super) fn admits(kind: ArrayKind, bits: u64) -> bool {
+    match kind {
+        ArrayKind::Never | ArrayKind::Ref => false,
+        ArrayKind::Unit => <()>::decode(bits).is_some(),
+        ArrayKind::Bool => bool::decode(bits).is_some(),
+        ArrayKind::Char => char::decode(bits).is_some(),
+        ArrayKind::I8 => i8::decode(bits).is_some(),
+        ArrayKind::I16 => i16::decode(bits).is_some(),
+        ArrayKind::I32 => i32::decode(bits).is_some(),
+        ArrayKind::U8 => u8::decode(bits).is_some(),
+        ArrayKind::U16 => u16::decode(bits).is_some(),
+        ArrayKind::U32 => u32::decode(bits).is_some(),
+        ArrayKind::F32 => f32::decode(bits).is_some(),
+        ArrayKind::I64 | ArrayKind::U64 | ArrayKind::F64 => true,
     }
 }
 
@@ -130,14 +68,14 @@ impl GcHeap {
     ) -> Result<GcSlot, E> {
         let (kind, count) = match init {
             ArrayInit::Scalars(kind, values)
-                if kind != ArrayKind::Ref && values.iter().all(|&bits| kind.admits(bits)) =>
+                if kind != ArrayKind::Ref && values.iter().all(|&bits| admits(kind, bits)) =>
             {
                 (kind, values.len())
             }
             ArrayInit::Refs(values) if !values.iter().any(|slot| slot.is_null()) => {
                 (ArrayKind::Ref, values.len())
             }
-            ArrayInit::RepeatScalar(kind, bits, count) if kind.admits(bits) => {
+            ArrayInit::RepeatScalar(kind, bits, count) if admits(kind, bits) => {
                 (kind, count as usize)
             }
             ArrayInit::RepeatRef(slot, count) if !slot.is_null() => {

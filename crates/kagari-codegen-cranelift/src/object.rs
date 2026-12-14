@@ -20,7 +20,7 @@ use kagari_codegen::{
     object::{NativeObjectProduct, ObjectBody},
 };
 use kagari_exec::{
-    jit::ScalarBody,
+    jit::JitBody,
     native_bundle::{TARGET, symbol},
 };
 
@@ -30,7 +30,7 @@ impl CraneliftBackend {
     /// Use `for_aot`; all Runtime services are reached through the invocation context.
     pub fn emit_compact_object(
         &self,
-        bodies: &[Option<ScalarBody>],
+        bodies: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<NativeObjectProduct, BackendCompileError> {
         let (object, bodies) = self.compile_object(bodies, cancel)?;
@@ -41,7 +41,7 @@ impl CraneliftBackend {
 
     fn compile_object(
         &self,
-        bodies: &[Option<ScalarBody>],
+        bodies: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<(ObjectProduct, Vec<Option<ObjectBody>>), BackendCompileError> {
         check_cancel(cancel)?;

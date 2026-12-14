@@ -1,0 +1,81 @@
+//! In-process storage contract for non-collecting managed accesses.
+//! Runtime checks the offsets against its physical structs. Portable
+//! artifacts never contain a native pointer or a physical displacement.
+
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
+
+/// Common header on the supported little-endian 64-bit native targets.
+pub const HEADER: i32 = 8;
+pub const FLAGS: usize = 0;
+pub const KIND: usize = 1;
+pub const TAG: usize = 2;
+pub const AUX: usize = 4;
+pub const FIELDS: u8 = 0;
+pub const ARRAY: u8 = 1;
+pub const IMMORTAL: u8 = 1 << 3;
+pub const TUPLE: u8 = 1 << 4;
+pub const INLINE: usize = 1;
+
+/// Stored in the array header, never serialized as executable type evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub enum ArrayKind {
+    Never,
+    Unit,
+    Bool,
+    Char,
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    F32,
+    F64,
+    Ref,
+}
+
+impl ArrayKind {
+    pub fn for_element(element: &Ty) -> Self {
+        let TyKind::Builtin(builtin) = element.kind() else {
+            return Self::Ref;
+        };
+        match builtin {
+            BuiltinType::Never => Self::Never,
+            BuiltinType::Unit => Self::Unit,
+            BuiltinType::Bool => Self::Bool,
+            BuiltinType::Char => Self::Char,
+            BuiltinType::I8 => Self::I8,
+            BuiltinType::I16 => Self::I16,
+            BuiltinType::I32 => Self::I32,
+            BuiltinType::I64 => Self::I64,
+            BuiltinType::U8 => Self::U8,
+            BuiltinType::U16 => Self::U16,
+            BuiltinType::U32 => Self::U32,
+            BuiltinType::U64 => Self::U64,
+            BuiltinType::F32 => Self::F32,
+            BuiltinType::F64 => Self::F64,
+            BuiltinType::String => Self::Ref,
+        }
+    }
+
+    pub fn width(self) -> usize {
+        match self {
+            Self::Never | Self::Unit => 0,
+            Self::Bool | Self::I8 | Self::U8 => 1,
+            Self::I16 | Self::U16 => 2,
+            Self::Char | Self::I32 | Self::U32 | Self::F32 => 4,
+            Self::I64 | Self::U64 | Self::F64 => 8,
+            Self::Ref => size_of::<usize>(),
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
+    }
+}

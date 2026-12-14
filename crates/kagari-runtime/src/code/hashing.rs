@@ -1,12 +1,13 @@
 //! Prepare verified structural hash fields in authored order.
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::verify::layout::field_position;
 use kagari_exec::abi::representation::{ValueType, builtin_representation};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
-use super::{LinkError, aggregate::field_position, poll};
+use super::{LinkError, poll};
 
 #[derive(Debug)]
 pub(crate) struct HashPlan(pub(crate) Box<[HashAtom]>);

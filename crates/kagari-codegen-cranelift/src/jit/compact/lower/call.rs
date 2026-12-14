@@ -17,7 +17,7 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     inline::{Input, MAX_STEPS, Right, Step},
-    jit::{InlineCall, JIT_STATUS_TAIL, JitVmCtx, ScalarBody},
+    jit::{InlineCall, JIT_STATUS_TAIL, JitBody, JitVmCtx},
 };
 use std::mem::{offset_of, size_of};
 
@@ -38,7 +38,7 @@ impl CallLowering {
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
         vmctx: ir::Value,
-        body: &ScalarBody,
+        body: &JitBody,
     ) -> Result<Self, BackendCompileError> {
         let result_offset = body
             .outgoing_scalars

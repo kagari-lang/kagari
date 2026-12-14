@@ -1,3 +1,5 @@
+mod managed;
+
 use super::{add_body, emit, module, program};
 use crate::{
     evidence::project_evidence,
@@ -22,7 +24,7 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
-    jit::{ScalarCondition, ScalarInstruction, ScalarOperand, ScalarTerminator},
+    jit::{JitInstruction, ScalarCondition, ScalarOperand, ScalarTerminator},
     numeric_exec::{
         NumericConversion,
         payload::operation::{FloatType, ScalarOperation, ShiftKind},
@@ -168,11 +170,11 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     assert!(matches!(
         block.instructions.as_slice(),
         [
-            ScalarInstruction::Constant {
+            JitInstruction::Constant {
                 dst: 5,
                 bits: I64_BITS
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 2,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I64,
@@ -182,11 +184,11 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
                 lhs: ScalarOperand::Slot(1),
                 rhs: Some(ScalarOperand::Slot(5))
             },
-            ScalarInstruction::Constant {
+            JitInstruction::Constant {
                 dst: 6,
                 bits: 0xffff_ffff_ffff_fff9
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 4,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::I32,
@@ -196,18 +198,18 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
                 lhs: ScalarOperand::Slot(4),
                 rhs: Some(ScalarOperand::Immediate(-3))
             },
-            ScalarInstruction::Constant {
+            JitInstruction::Constant {
                 dst: 7,
                 bits: NAN_BITS
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 6,
                 op: ScalarOperation::FloatMul(FloatType::F64),
                 dst: 7,
                 lhs: ScalarOperand::Slot(3),
                 rhs: Some(ScalarOperand::Slot(7))
             },
-            ScalarInstruction::Copy { dst: 3, src: 7 },
+            JitInstruction::Copy { dst: 3, src: 7 },
         ]
     ));
     let caller = project(&program, FunctionRef::new(1), Canonical, &cancel)
@@ -219,7 +221,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     };
     assert!(matches!(
         call.instructions.as_slice(),
-        [ScalarInstruction::Call {
+        [JitInstruction::Call {
             pc: 0,
             arg_base: 0,
             arg_count: 0,
@@ -368,18 +370,18 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
     assert!(matches!(
         block.instructions.as_slice(),
         [
-            ScalarInstruction::Call {
+            JitInstruction::Call {
                 pc: 0,
                 arg_base: 0,
                 arg_count: 0,
                 result: Some(0),
                 self_tail: false,
             },
-            ScalarInstruction::Stage {
+            JitInstruction::Stage {
                 outgoing: 1,
                 src: 0
             },
-            ScalarInstruction::Call {
+            JitInstruction::Call {
                 pc: 4,
                 arg_base: 1,
                 arg_count: 1,
@@ -402,9 +404,9 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
         mixed.blocks[0].instructions,
         [
             effect(0, [None, None], None),
-            ScalarInstruction::Constant { dst: 0, bits: 7 },
-            effect(2, [Some(0), None], None),
-            ScalarInstruction::CallWithBanks {
+            JitInstruction::Constant { dst: 0, bits: 7 },
+            JitInstruction::StageBank { dst: 2, src: 0 },
+            JitInstruction::CallWithBanks {
                 pc: 3,
                 scalar_result: Some(1)
             },
@@ -416,131 +418,6 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
             .unwrap()
             .is_none()
     );
-}
-
-#[test]
-fn jit_projection_marshals_only_scalar_locals_and_returns_refs_by_pc() {
-    let cancel = CancellationToken::default();
-    let mut program = program();
-    add_body(&mut program, 0, "managed", String);
-    let params = [String, I32, String, U64];
-    let NamedContract::Function(declaration) =
-        &mut program.modules[0].contract.named_declarations[0].contract
-    else {
-        panic!("function fixture");
-    };
-    declaration.signature.params = ["text", "value", "other", "count"]
-        .into_iter()
-        .zip(params)
-        .map(|(name, ty)| Param {
-            name: name.into(),
-            ty: Ty::builtin(ty),
-            mutable: false,
-        })
-        .collect();
-    let function = &mut program.functions[0];
-    function.signature.params = params.map(Ty::builtin).into();
-    program.update_evidence.bodies[0].signature = function.signature.clone();
-    function.refs = [
-        Ty::builtin(String),
-        Ty::builtin(String),
-        Ty::array(Box::new(Ty::builtin(I32))),
-        Ty::array(Box::new(Ty::builtin(String))),
-        Ty::builtin(String),
-    ]
-    .map(SlotType::Value)
-    .into();
-    function.scalars = [I32, U64, Bool, I32]
-        .map(|ty| SlotType::Value(Ty::builtin(ty)))
-        .into();
-    function.max_out_refs = 2;
-    function.max_out_scalars = 2;
-    let abc = |a, b, c| Operands::Abc { a, b, c };
-    for (opcode, operands) in [
-        (Opcode::LoadImmI, Operands::Imm { dst: 3, imm: 0 }),
-        (Opcode::MoveRef, Operands::Ab { a: 4, b: 0 }),
-        (Opcode::MoveToOutScalar, Operands::Ab { a: 4, b: 0 }),
-        (
-            Opcode::MakeArrayScalar,
-            Operands::MakeArray {
-                dst: 2,
-                base: 4,
-                count: 1,
-            },
-        ),
-        (Opcode::ArraySetScalar, abc(2, 3, 0)),
-        (Opcode::ArrayGetScalar, abc(2, 3, 0)),
-        (Opcode::ArrayRepeatScalar, abc(2, 0, 1)),
-        (Opcode::ArrayRepeatRef, abc(3, 4, 1)),
-        (Opcode::ArraySetRef, abc(3, 3, 1)),
-        (Opcode::ArrayGetRef, abc(3, 3, 4)),
-        (Opcode::StringEq, abc(2, 4, 0)),
-        (
-            Opcode::JumpIfTrue,
-            Operands::Branch {
-                condition: 2,
-                offset: 8,
-            },
-        ),
-        (Opcode::MoveToOutRef, Operands::Ab { a: 5, b: 4 }),
-        (Opcode::MoveToOutScalar, Operands::Ab { a: 4, b: 0 }),
-        (Opcode::MoveToOutRef, Operands::Ab { a: 6, b: 1 }),
-        (Opcode::MoveToOutScalar, Operands::Ab { a: 5, b: 1 }),
-        (
-            Opcode::CallDirect,
-            Operands::CallDirect {
-                ref_base: 5,
-                scalar_base: 4,
-                result: ResultSlot::Ref(4),
-                target: 0,
-            },
-        ),
-        (Opcode::ReturnRef, Operands::A { a: 4 }),
-        (Opcode::ReturnRef, Operands::A { a: 0 }),
-    ] {
-        emit(function, opcode, operands);
-    }
-    project_evidence(&mut program, &cancel).unwrap();
-    let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    let body = project(&program, FunctionRef::new(0), Canonical, &cancel)
-        .unwrap()
-        .unwrap();
-    assert_eq!(body.param_count, 2);
-    assert_eq!(body.outgoing_scalars, 2);
-    let [entry, base, recursive] = body.blocks.as_slice() else {
-        panic!("expected entry, base case, and recursive block");
-    };
-    assert_eq!(
-        entry.instructions,
-        [
-            ScalarInstruction::Constant { dst: 3, bits: 0 },
-            effect(1, [None, None], None),
-            effect(2, [Some(0), None], None),
-            effect(3, [None, None], None),
-            effect(5, [Some(3), Some(0)], None),
-            effect(6, [Some(3), None], Some(0)),
-            effect(7, [Some(0), Some(1)], None),
-            effect(8, [Some(1), None], None),
-            effect(9, [Some(3), None], None),
-            effect(10, [Some(3), None], None),
-            effect(11, [None, None], Some(2)),
-        ]
-    );
-    assert_eq!(
-        recursive.instructions,
-        [
-            effect(13, [None, None], None),
-            effect(14, [Some(0), None], None),
-            effect(15, [None, None], None),
-            effect(16, [Some(1), None], None),
-            ScalarInstruction::CallWithBanks {
-                pc: 17,
-                scalar_result: None
-            },
-        ]
-    );
-    assert_eq!(recursive.terminator, ScalarTerminator::ReturnRef { pc: 19 });
-    assert_eq!(base.terminator, ScalarTerminator::ReturnRef { pc: 20 });
 }
 
 #[test]
@@ -600,15 +477,15 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     assert_eq!(
         recursive.instructions,
         [
-            ScalarInstruction::Stage {
+            JitInstruction::Stage {
                 outgoing: 0,
                 src: 0
             },
-            ScalarInstruction::Stage {
+            JitInstruction::Stage {
                 outgoing: 1,
                 src: 1
             },
-            ScalarInstruction::Call {
+            JitInstruction::Call {
                 pc: 3,
                 arg_base: 0,
                 arg_count: 2,
@@ -644,7 +521,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     };
     assert!(matches!(
         recursive.instructions.last(),
-        Some(ScalarInstruction::Call {
+        Some(JitInstruction::Call {
             pc: 3,
             self_tail: false,
             ..
@@ -774,20 +651,20 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
     assert!(matches!(
         block.instructions.as_slice(),
         [
-            ScalarInstruction::Constant { dst: 0, bits: 240 },
-            ScalarInstruction::Constant { dst: 1, bits: 4 },
-            ScalarInstruction::Constant {
+            JitInstruction::Constant { dst: 0, bits: 240 },
+            JitInstruction::Constant { dst: 1, bits: 4 },
+            JitInstruction::Constant {
                 dst: 2,
                 bits: 0x8000_0000
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 3,
                 dst: 0,
                 op: ScalarOperation::BitXor(IntegerType::U8),
                 lhs: ScalarOperand::Slot(0),
                 rhs: Some(ScalarOperand::Slot(0)),
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 5,
                 dst: 0,
                 op: ScalarOperation::Shift {
@@ -797,7 +674,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
                 lhs: ScalarOperand::Slot(0),
                 rhs: Some(ScalarOperand::Slot(1)),
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 7,
                 dst: 3,
                 op: ScalarOperation::FloatToInteger {
@@ -807,15 +684,15 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
                 lhs: ScalarOperand::Slot(2),
                 rhs: None,
             },
-            ScalarInstruction::Numeric {
+            JitInstruction::Numeric {
                 pc: 9,
                 dst: 3,
                 op: ScalarOperation::IntegerNeg(IntegerType::I16),
                 lhs: ScalarOperand::Slot(3),
                 rhs: None,
             },
-            ScalarInstruction::Constant { dst: 4, .. },
-            ScalarInstruction::Numeric {
+            JitInstruction::Constant { dst: 4, .. },
+            JitInstruction::Numeric {
                 pc: 12,
                 dst: 4,
                 op: ScalarOperation::Integer {
@@ -921,7 +798,7 @@ fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
     ));
     assert!(matches!(
         header.instructions.as_slice(),
-        [ScalarInstruction::Numeric { pc: 5, .. }]
+        [JitInstruction::Numeric { pc: 5, .. }]
     ));
     assert!(matches!(
         header.terminator,
@@ -1038,7 +915,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     };
     assert!(matches!(
         entry.instructions.as_slice(),
-        [ScalarInstruction::Constant { dst: 256, bits: 7 }]
+        [JitInstruction::Constant { dst: 256, bits: 7 }]
     ));
     assert!(matches!(
         entry.terminator,
@@ -1049,7 +926,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     ));
     assert!(matches!(
         loop_body.instructions.as_slice(),
-        [ScalarInstruction::Constant { dst: 0, bits: 7 }]
+        [JitInstruction::Constant { dst: 0, bits: 7 }]
     ));
     assert!(matches!(
         loop_body.terminator,
@@ -1065,7 +942,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     ));
     assert!(matches!(
         exit.instructions.as_slice(),
-        [ScalarInstruction::Call {
+        [JitInstruction::Call {
             pc: 6,
             arg_base: 0,
             arg_count: 0,
@@ -1158,7 +1035,7 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
         ));
         assert!(matches!(
             case.instructions.as_slice(),
-            [ScalarInstruction::Constant {
+            [JitInstruction::Constant {
                 dst: 1,
                 bits: 0x1_f980
             }]
@@ -1173,8 +1050,8 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
     }
 }
 
-fn effect(pc: usize, inputs: [Option<u32>; 2], output: Option<u32>) -> ScalarInstruction {
-    ScalarInstruction::Effect { pc, inputs, output }
+fn effect(pc: usize, inputs: [Option<u32>; 2], output: Option<u32>) -> JitInstruction {
+    JitInstruction::Effect { pc, inputs, output }
 }
 
 fn add_hash_contract(program: &mut CompactProgram) {

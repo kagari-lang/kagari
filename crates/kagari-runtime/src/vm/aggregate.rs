@@ -1,6 +1,7 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::verify::layout::inline_variant;
 use kagari_bytecode::{
     program::SlotBank,
     word::{Opcode, read::PreparedInstruction},
@@ -13,7 +14,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
-        aggregate::{AggregateSite, FieldTag, field_operand, inline_variant},
+        aggregate::{AggregateSite, FieldTag, field_operand},
         reflection::{FieldSelection, ReflectedStruct},
     },
     heap::{GcError, GcHeap, GcSlot},

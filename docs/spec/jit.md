@@ -56,16 +56,26 @@ cancellation retain individual calls.
 
 For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or
-outgoing reference windows, Runtime stages both banks in its rooted frame
-storage. Runtime resolves the target and checks the shared logical call windows
+outgoing reference windows, generated code stages both banks directly in Runtime's rooted
+frame storage. Runtime resolves the target and checks the shared logical call windows
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.
 
 References never travel through the scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
-external return applies the Host escape check. Heap operations reuse Runtime's
-existing helpers with the same roots, Host checks and fault origins; only their
-scalar inputs and outputs cross the native helper boundary. GC checks occur only
+external return applies the Host escape check. The Runtime invocation begins with
+`JitBanks`. It lends the current frame's initialized roots and scalar slots
+until the next callback. A callback that returns success restores the frame
+and renews both bases. All live references are visible to the ordinary
+collector on every such transfer. No interior address survives a transfer.
+
+On little-endian 64-bit targets, direct compact fields and packed array
+elements require independent receiver and member proofs and a matching
+live layout. All guards precede a write. A miss runs the original effect
+with the same fault PC. A direct edge write additionally requires that the
+verified carrier cannot be a Host proxy or a tuple. Runtime retains the
+complete storage check for other carriers. Only scalar inputs and results
+cross the native effect packet boundary. GC checks occur only
 before managed allocation/backing growth with complete roots, including when the
 unlimited-quota estimate is zero (`collection_due_for(0)`). Pure loops, calls,
 copies and returns do not query heap pressure. Garbage from the final allocation

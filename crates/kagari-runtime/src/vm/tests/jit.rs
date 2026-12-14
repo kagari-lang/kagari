@@ -34,7 +34,7 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        JitEntry, JitImage, JitVmCtx, PollSite, ScalarBlock, ScalarBody, ScalarInstruction,
+        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitVmCtx, PollSite,
         ScalarTerminator, ScalarTrap,
     },
     native_import::{NativeImport, binding_id},
@@ -133,11 +133,11 @@ unsafe impl JitPreparation for ScalarShim {
     ) -> Result<JitImage, JitPreparationError> {
         let body = project(product, self.target, CallPolicy::Canonical, cancel)
             .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
-        let expected = ScalarBody {
+        let expected = JitBody {
             slots: vec![ValueType::I32],
             param_count: 1,
             outgoing_scalars: 0,
-            blocks: vec![ScalarBlock {
+            blocks: vec![JitBlock {
                 instructions: vec![],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
@@ -927,12 +927,12 @@ unsafe impl JitPreparation for BranchIdentityShim {
             .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
         assert_eq!(
             projected,
-            Some(ScalarBody {
+            Some(JitBody {
                 slots: vec![ValueType::I32, ValueType::I32],
                 param_count: 1,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
-                    instructions: vec![ScalarInstruction::Copy { dst: 1, src: 0 }],
+                blocks: vec![JitBlock {
+                    instructions: vec![JitInstruction::Copy { dst: 1, src: 0 }],
                     terminator: ScalarTerminator::Return {
                         pc: 1,
                         value: Some(1)

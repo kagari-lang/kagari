@@ -3,6 +3,7 @@
 pub(super) mod closures;
 mod flow;
 pub mod inline;
+pub mod layout;
 mod liveness;
 mod origins;
 mod product;
@@ -13,7 +14,7 @@ mod tail;
 #[cfg(test)]
 mod tests;
 
-use self::{product::Product, structure::verify_function};
+use self::{layout::ModuleLayout, product::Product, structure::verify_function};
 use crate::{
     catalog, evidence,
     program::ModuleRef,
@@ -192,6 +193,7 @@ pub struct KnownReceiver {
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
     program: CompactProgram,
+    layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
     owners: Vec<ModuleRef>,
@@ -209,6 +211,7 @@ pub struct VerifiedCompactProgram {
 #[non_exhaustive]
 pub struct VerifiedCompactParts {
     pub program: CompactProgram,
+    pub layouts: Vec<ModuleLayout>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
     /// Receiver sources in function and instruction order. No wire metadata.
@@ -270,10 +273,17 @@ impl VerifiedCompactProgram {
         }
         evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
 
+        let layouts = program
+            .modules
+            .iter()
+            .map(|m| ModuleLayout::derive(m, cancel))
+            .collect::<Result<_, _>>()
+            .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, cancel)?;
         budget.check()?;
         Ok(Self {
             inline_targets,
+            layouts,
             program,
             decoded,
             known_receivers,
@@ -285,10 +295,15 @@ impl VerifiedCompactProgram {
         })
     }
 
+    pub(crate) fn layout(&self, module: ModuleRef) -> &ModuleLayout {
+        &self.layouts[module.index()]
+    }
+
     /// Consume the seal and transfer its executable and derived tables to a linker.
     pub fn into_parts(self) -> VerifiedCompactParts {
         VerifiedCompactParts {
             program: self.program,
+            layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,
             owners: self.owners,

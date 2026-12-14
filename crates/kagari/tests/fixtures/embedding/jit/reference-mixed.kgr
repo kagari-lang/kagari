@@ -33,3 +33,20 @@ pub fn caller(values: [i32], spare: [i32], divisor: i32, mixed: bool) -> [i32] {
     result[0] += spare[0];
     result
 }
+
+pub fn put(values: [i32], position: i64) {
+    values[position] = 19;
+}
+
+pub fn unit_at(position: u64, value: ()) ->() {
+    val units = [value];
+    units[position]
+}
+
+pub fn packed(signed: i8, unsigned: u16, index: u64) -> i64 {
+    val bytes = [0i8, 1i8];
+    val words = [0u16, 1u16];
+    bytes[index] = signed;
+    words[index] = unsigned;
+    (bytes[0] as i64) + (bytes[1] as i64) + (words[0] as i64) + (words[1] as i64)
+}

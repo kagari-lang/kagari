@@ -11,8 +11,9 @@ use crate::{
     heap::page::{PAGE_BYTES, PageHeader},
     host::HostHandle,
 };
+use kagari_exec::heap::{self, ArrayKind};
 
-use super::{GcError, GcHeap, GcSlot, InterfaceReceiver, arrays::ArrayKind};
+use super::{GcError, GcHeap, GcSlot, InterfaceReceiver};
 
 pub(super) mod arrays;
 pub(crate) mod native;
@@ -22,9 +23,9 @@ type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
 const GC_MARKED: u8 = 1 << 0;
 // Bit 1 is reserved for the optional generational collector's GC_OLD.
 const GC_LARGE: u8 = 1 << 2;
-const GC_IMMORTAL: u8 = 1 << 3;
+const GC_IMMORTAL: u8 = heap::IMMORTAL;
 // Semantic flag, independent of collector state and physical tail kind.
-const TUPLE_VALUE: u8 = 1 << 4;
+const TUPLE_VALUE: u8 = heap::TUPLE;
 const INTERFACE_SCALAR: u16 = 1;
 
 /// Owns exactly one allocator block and its deallocation layout.
@@ -208,7 +209,21 @@ pub(super) struct SlotWord {
 unsafe impl Send for SlotWord {}
 
 const _: () = assert!(align_of::<ObjHeader>() >= 2);
-const INLINE: usize = 1;
+const INLINE: usize = heap::INLINE;
+const _: () = {
+    assert!(HEADER_SIZE == heap::HEADER as usize);
+    if cfg!(target_pointer_width = "64") {
+        assert!(DIRECT_REFS == HEADER_SIZE && DIRECT_SCALARS == HEADER_SIZE);
+        assert!(size_of::<GcSlot>() == 8 && align_of::<u64>() == 8);
+    }
+    assert!(size_of::<GcSlot>() == size_of::<usize>());
+    assert!(offset_of!(ObjHeader, gc_color) == heap::FLAGS);
+    assert!(offset_of!(ObjHeader, kind) == heap::KIND);
+    assert!(offset_of!(ObjHeader, layout_tag) == heap::TAG);
+    assert!(offset_of!(ObjHeader, aux) == heap::AUX);
+    assert!(ObjKind::Fields as u8 == heap::FIELDS);
+    assert!(ObjKind::Array as u8 == heap::ARRAY);
+};
 const HAS_PAYLOAD: usize = 1 << 1;
 const TAG_SHIFT: u32 = 2;
 // Keep the sign bit of the 33-bit payload at the top of the word. The extra

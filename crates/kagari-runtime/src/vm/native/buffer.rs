@@ -1,13 +1,10 @@
 //! Sealed Alloc Buffer primitives. The caller supplies a verified live argument
 //! window and must publish the returned carrier before another safepoint.
 
-use kagari_exec::declarations::native::BufferMethod as BufferOperation;
+use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 
 use crate::{
-    heap::{
-        GcError,
-        arrays::{ArrayKind, ArrayValue},
-    },
+    heap::{GcError, arrays::ArrayValue},
     native::array::PreparedBuffer,
     vm::{
         Execution, Fault, Returned,

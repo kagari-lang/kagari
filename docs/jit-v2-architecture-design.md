@@ -1270,3 +1270,99 @@ compiler forwarding checks passed, including the enabled-cancellation
 call/workload subset. Fixture formatting, structure, workspace formatting,
 workspace Clippy and diff checks passed after formatting the new test.
 No additional unsafe or wire fields. Full matrices remain in CI.
+
+## JV02 Rooted transfers and compact tails
+
+The verified projection now evolves in place as `JitBody`. Both native
+producers use it. Compact remains the only portable program. Relocation
+and native projection consume one [declaration-order layout](../crates/kagari-bytecode/src/verify/layout.rs)
+per verified nominal application in each module. Move its construction
+from link to the end of verification, borrow it during projection and move
+it to link. Fields now take an 8-byte bank/ordinal pair instead of 16 on
+arm64. Tuple sites derive the same mapping once per used receiver per
+consumer. Do not retain it in the image. Exec describes the in-process
+[header and packed elements](../crates/kagari-exec/src/heap.rs).
+Runtime asserts them against storage and retains exclusive ownership.
+
+Compare HotSpot 17.0.7+7 C2 [array addressing](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse2.cpp)
+and [field access](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse3.cpp).
+C2 builds typed addresses after resolution and checks, then issues
+decorated heap accesses through its barrier machinery. Kagari has no
+moving or concurrent collector, compressed references, or JVM exception
+reexecution. The reference bank already contains every root. Read the
+current frame bases through the `repr(C)` prefix of the activation. Only
+use the addresses between callbacks. After a successful callback, even
+a cold static initializer or nested Host call, renew both bases inside
+the panic boundary. Caller and child overlap only per existing verified
+windows. Faults and panic never resume generated accesses. No extra
+root stack or Rust unsafe block is needed.
+
+For `values[i] += 1`, read a rooted live pointer after excluding null
+and immediate words. Check array kind, element tag and unsigned full
+64-bit index against the zero-extended count before addressing. Unit
+has no bytes but still checks the index. Preserve raw float bits and
+signed extension. For a field, mask only irrelevant GC flags. Match
+both counts, kind, tag and tuple status and reject immutable writes.
+The checked field ordinal selects a bank. Any miss goes to the original
+effect with its original PC and inputs before committing. A successful
+load and a subsequent store repeat guards at this checkpoint. No
+interior pointers survive either branch of a helper transition.
+
+The [storage rule](../crates/kagari-runtime/src/vm/host.rs) checks the
+object itself for a Host proxy and follows immutable tuple edges only.
+A struct, fixed array or string is neither. An enum is immediate, a
+box, or an exact struct or array. A box's contents were checked at
+construction. Use the sealed store source to prove these cases, even
+inside Host execution. Keep Host values, tuples and unknown carriers
+entirely on the Runtime path, including the ordering of index conversion,
+retention and range checks. This proof does not permit escaping to Rust,
+parking or borrowing. Revisit it if the collector gains write barriers
+or an enum can directly wrap another kind of object.
+
+Each row compares adjacent release candidates in its own ABBA session
+with opposite orders and frozen micro KBC. Units are ns per iteration.
+These controls separate mechanisms. Do not multiply the ratios.
+
+| Change | Probe | Before | After |
+|---|---|---:|---:|
+| Direct mixed staging and root moves | Five reference arguments | 195.46 | 126.03 |
+| Same | i32 array still using helpers | 54.94 | 57.97 |
+| Compact fields | Read | 27.27 | 1.46 |
+| Same | Read, recurrence and store | 60.68 | 6.75 |
+| Same | Getter | 151.23 | 97.11 |
+| Packed elements | i32 read and write | 57.19 | 3.08 |
+| Same | Index | 29.26 | 2.00 |
+| Same | Ref read with Runtime store | 56.99 | 30.08 |
+| Conditional store without Host | Ref read and write | 30.15 | 3.19 |
+| Same | In Host context | 33.72 | 35.26 |
+| Replace dynamic flag with exact carrier proof | Ordinary / Host | 3.35 / 36.42 | 2.95 / 2.95 |
+
+Reject the Host flag. Its refresh adds state and misses the common
+case of storing an ordinary object inside Host execution. The static
+version also reduced data-suite text from 124,252 to 123,352 B.
+The earlier field step raised forms preparation from 17.95 to 20.05 ms
+and text from 42,096 to 48,208 B. Packed elements added 2,892 B and
+1.90 ms in the i32 data-suite pair. Unobserved warm diagnostics showed
+only one allocation effect in the 5,000-step field recurrence, down
+from 10,002 effects. The 50,003-step i32 array retained one repeat
+effect with two inputs, eliminating 50,006 get and 50,003 set effects.
+Both runs had zero interpreted entries. On ARM64 the field body grew
+596 to 696 B with 34 rather than 40 SP references and a 112 B frame.
+The hot loop now reaches `ldr x5, [x0, #8]`, checked multiply/add,
+`sdiv`, `msub` and a checked store. For arrays the hot load is
+`ldrsw x14, [x0, #8]` after full-width comparisons. Cold packet blocks
+grew the body from 760 to 1,348 B at the same frame size. Reducing
+those repeated guards and cold blocks is a concrete follow-up.
+
+Independent review prompted shared tail assertions, removal of obsolete
+move callbacks and an actual native test that swaps both bank pointers
+inside a call. Only the new windows receive the continuation's writes.
+The SDK checks alias preservation, original fault PCs, failed negative
+and high-bit indices, Unit bounds, i8 and u16 extension, Host escape,
+reentry and retained closures. 1 backend, 11 projection, 10 SDK and 17
+Runtime tests passed locally. The original structure check found two
+long paths and an oversized test. Split the managed projection scenario
+at its owner and corrected the imports. Structure, fixture formatting,
+workspace fmt, Clippy and diff checks passed. Windows DLL and Linux
+execution remain pending. Enum operations, literals, coverage gaps and
+remaining callback costs continue in JV02.

@@ -1,9 +1,9 @@
 //! Prepare the element bank and result contract for a concrete Core array operation.
 
-use crate::heap::arrays::ArrayKind;
 use kagari_bytecode::program::SlotBank;
 use kagari_exec::{
     declarations::native::{BufferMethod, is_buffer_declaration},
+    heap::ArrayKind,
     native_import::{NativeImport, callables::NativeCallableApplication},
 };
 use kagari_types::{

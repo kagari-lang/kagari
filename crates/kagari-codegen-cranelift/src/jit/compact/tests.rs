@@ -12,10 +12,12 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        ABSENT_SCALAR, EffectScalars, JIT_STATUS_TAIL, JitEntryFn, JitVmCtx, PollSite, ScalarBlock,
-        ScalarBody,
+        ABSENT_SCALAR, EffectScalars, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitEntryFn,
+        JitInstruction::{
+            Call, CallWithBanks, Constant, Copy, CopyRoot, Effect, Numeric, Stage, StageBank,
+        },
+        JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
-        ScalarInstruction::{Call, CallWithBanks, Constant, Copy, Effect, Numeric, Stage},
         ScalarOperand::{Immediate, Slot},
         ScalarTerminator::{Branch, ForLoop, Jump, Return, ReturnRef, Switch, Trap},
         ScalarTrap,
@@ -212,6 +214,13 @@ unsafe extern "C" fn trace_effect(
     JIT_STATUS_OK
 }
 
+#[repr(C)]
+struct BankTrace {
+    banks: JitBanks,
+    next: JitBanks,
+    trace: CallTrace,
+}
+
 unsafe extern "C" fn trace_banked_call(
     runtime: *mut c_void,
     pc: usize,
@@ -223,7 +232,10 @@ unsafe extern "C" fn trace_banked_call(
     }
     // SAFETY: the banked call test supplies exclusive trace state; the call ABI
     // supplies the writable result word.
-    unsafe { (&mut *runtime.cast::<CallTrace>()).respond(pc, out) }
+    let state = unsafe { &mut *runtime.cast::<BankTrace>() };
+    mem::swap(&mut state.banks, &mut state.next);
+    // SAFETY: this callback owns the result slot through return.
+    unsafe { state.trace.respond(pc, out) }
 }
 
 fn instruction(pc: usize) -> usize {
@@ -245,7 +257,7 @@ fn host_module() -> CodeMemory {
     CodeMemory(Mutex::new(Some(JITModule::new(jit))))
 }
 
-fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [ScalarBody; N]) -> [JitEntryFn; N] {
+fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [JitEntryFn; N] {
     let module = owner.0.get_mut().unwrap().as_mut().unwrap();
     let cancel = CancellationToken::default();
     let ids = bodies.map(|body| lower::define(module, None, &body, &cancel).unwrap().0);
@@ -263,11 +275,11 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
     let entries = compile(
         &mut owner,
         [
-            ScalarBody {
+            JitBody {
                 slots: vec![],
                 param_count: 0,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
+                blocks: vec![JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: 17,
@@ -275,11 +287,11 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                     },
                 }],
             },
-            ScalarBody {
+            JitBody {
                 slots: vec![I64],
                 param_count: 1,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
+                blocks: vec![JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: 29,
@@ -287,11 +299,11 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                     },
                 }],
             },
-            ScalarBody {
+            JitBody {
                 slots: vec![],
                 param_count: 0,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
+                blocks: vec![JitBlock {
                     instructions: vec![],
                     terminator: ReturnRef { pc: 43 },
                 }],
@@ -327,11 +339,11 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
     let [integer, float] = compile(
         &mut owner,
         [
-            ScalarBody {
+            JitBody {
                 slots: vec![I64, I64],
                 param_count: 2,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
+                blocks: vec![JitBlock {
                     instructions: vec![Numeric {
                         pc: 9,
                         op: ScalarOperation::Integer {
@@ -348,11 +360,11 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                     },
                 }],
             },
-            ScalarBody {
+            JitBody {
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
                 outgoing_scalars: 0,
-                blocks: vec![ScalarBlock {
+                blocks: vec![JitBlock {
                     instructions: vec![
                         Copy { dst: 2, src: 0 },
                         Constant {
@@ -443,11 +455,11 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![I32],
             param_count: 1,
             outgoing_scalars: 0,
-            blocks: vec![ScalarBlock {
+            blocks: vec![JitBlock {
                 instructions,
                 terminator: Return {
                     pc: 12,
@@ -478,12 +490,12 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     let [counted, aliased] = compile(
         &mut owner,
         [
-            ScalarBody {
+            JitBody {
                 slots: vec![I64, I64],
                 param_count: 2,
                 outgoing_scalars: 0,
                 blocks: vec![
-                    ScalarBlock {
+                    JitBlock {
                         instructions: vec![],
                         terminator: ForLoop {
                             predicate: LoopPredicate::Less,
@@ -495,7 +507,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                             exit: 1,
                         },
                     },
-                    ScalarBlock {
+                    JitBlock {
                         instructions: vec![],
                         terminator: Return {
                             pc: 6,
@@ -504,12 +516,12 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                     },
                 ],
             },
-            ScalarBody {
+            JitBody {
                 slots: vec![I32],
                 param_count: 1,
                 outgoing_scalars: 0,
                 blocks: vec![
-                    ScalarBlock {
+                    JitBlock {
                         instructions: vec![],
                         terminator: ForLoop {
                             predicate: LoopPredicate::Less,
@@ -521,7 +533,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                             exit: 1,
                         },
                     },
-                    ScalarBlock {
+                    JitBlock {
                         instructions: vec![],
                         terminator: Return {
                             pc: 10,
@@ -577,12 +589,12 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![I32, Bool],
             param_count: 2,
             outgoing_scalars: 0,
             blocks: vec![
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
@@ -593,7 +605,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                         no: 3,
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Branch {
                         condition: Truthy(1),
@@ -601,7 +613,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                         no: 4,
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![Numeric {
                         pc: 30,
                         op: ScalarOperation::Integer {
@@ -617,14 +629,14 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                         poll: Some(32),
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: 33,
                         value: Some(0),
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Jump {
                         target: 3,
@@ -668,12 +680,12 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![U64],
             param_count: 1,
             outgoing_scalars: 0,
             blocks: vec![
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Switch {
                         slot: 0,
@@ -681,21 +693,21 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                         default: 3,
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: 20,
                         value: Some(0),
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: 21,
                         value: Some(0),
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Trap { pc: 22 },
                 },
@@ -741,11 +753,11 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let return_pc = 41;
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![I32, F64, Bool],
             param_count: 3,
             outgoing_scalars: 4,
-            blocks: vec![ScalarBlock {
+            blocks: vec![JitBlock {
                 instructions: vec![
                     // A base of zero would read this decoy instead of the first argument.
                     Stage {
@@ -813,11 +825,11 @@ fn compact_jit_effect_packets_marshal_typed_bits_without_a_return_effect() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![I32, F32],
             param_count: 2,
             outgoing_scalars: 0,
-            blocks: vec![ScalarBlock {
+            blocks: vec![JitBlock {
                 instructions: vec![
                     Effect {
                         pc: 10,
@@ -884,15 +896,22 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![F64],
             param_count: 0,
-            outgoing_scalars: 0,
-            blocks: vec![ScalarBlock {
-                instructions: vec![CallWithBanks {
-                    pc: 12,
-                    scalar_result: Some(0),
-                }],
+            outgoing_scalars: 1,
+            blocks: vec![JitBlock {
+                instructions: vec![
+                    CopyRoot { src: 0, dst: 1 },
+                    Constant { dst: 0, bits: 31 },
+                    StageBank { src: 0, dst: 1 },
+                    CallWithBanks {
+                        pc: 12,
+                        scalar_result: Some(0),
+                    },
+                    CopyRoot { src: 0, dst: 1 },
+                    StageBank { src: 0, dst: 1 },
+                ],
                 terminator: Return {
                     pc: 15,
                     value: Some(0),
@@ -900,30 +919,52 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             }],
         }],
     );
-    let run = |reply| {
-        let mut trace = CallTrace {
-            polls: PollTrace {
-                sites: Vec::new(),
-                stop_at: None,
+    let result = (-0.0f64).to_bits();
+    let run = |reply, success| {
+        // Opaque inline words. Deliberately change both bases at the call.
+        let a = ptr::without_provenance_mut(1);
+        let b = ptr::without_provenance_mut(5);
+        let mut roots = [a, ptr::null_mut()];
+        let mut scalars = [0, 0];
+        let mut moved = [b, ptr::null_mut()];
+        let mut grown = [0, 0];
+        let mut trace = BankTrace {
+            banks: JitBanks {
+                roots: roots.as_mut_ptr(),
+                scalars: scalars.as_mut_ptr(),
             },
-            calls: Vec::new(),
-            reply,
+            next: JitBanks {
+                roots: moved.as_mut_ptr(),
+                scalars: grown.as_mut_ptr(),
+            },
+            trace: CallTrace {
+                polls: PollTrace {
+                    sites: Vec::new(),
+                    stop_at: None,
+                },
+                calls: Vec::new(),
+                reply,
+            },
         };
         let context = JitVmCtx::new(
             ptr::from_mut(&mut trace).cast(),
-            trace_call_poll,
+            unexpected_poll,
             trace_banked_call,
             unexpected_effect,
         );
-        (invoke_native(entry, &[], context), trace.polls.sites)
+        let outcome = invoke_native(entry, &[], context);
+        assert_eq!(roots, [a, a]);
+        assert_eq!(scalars, [0, 31]);
+        assert_eq!(moved, [b, if success { b } else { ptr::null_mut() }]);
+        assert_eq!(grown, [0, if success { result } else { 0 }]);
+        (outcome, trace.trace.polls.sites)
     };
-    let result = (-0.0f64).to_bits();
     assert_eq!(
-        run(CallReply::Scalar(result)),
+        run(CallReply::Scalar(result), true),
         ((JIT_STATUS_OK, result), vec![instruction(12)])
     );
     assert_eq!(
-        run(CallReply::Tail),
+        run(CallReply::Tail, false),
         ((JIT_STATUS_TAIL, UNWRITTEN), vec![instruction(12)])
     );
 }
@@ -936,12 +977,12 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let base_pc = 53;
     let [entry] = compile(
         &mut owner,
-        [ScalarBody {
+        [JitBody {
             slots: vec![F64, F64, I32],
             param_count: 3,
             outgoing_scalars: 3,
             blocks: vec![
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
@@ -952,7 +993,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                         no: 1,
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![
                         Numeric {
                             pc: 42,
@@ -989,7 +1030,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                         value: Some(0),
                     },
                 },
-                ScalarBlock {
+                JitBlock {
                     instructions: vec![],
                     terminator: Return {
                         pc: base_pc,

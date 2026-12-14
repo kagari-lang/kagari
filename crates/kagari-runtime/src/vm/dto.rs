@@ -4,16 +4,14 @@ use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
+use kagari_bytecode::verify::layout::{EnumStorage, field_position, inline_variant};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 use crate::{
-    code::{
-        CodeLease,
-        aggregate::{EnumStorage, FieldTag, field_position, inline_variant},
-    },
+    code::{CodeLease, aggregate::FieldTag},
     heap::GcSlot,
     native::binding::NativeLinkFault,
     scalar::Scalar,

@@ -4,32 +4,33 @@ use std::{ffi::c_void, sync::Arc};
 use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
     decode_limits::MAX_INSTRUCTIONS,
+    heap::ArrayKind,
     inline::ScalarExpr,
     numeric_exec::payload::operation::ScalarOperation,
     operations::LoopPredicate,
 };
 
-/// One projected synchronous body. Only scalar locals are represented here;
+/// One projected synchronous body. Scalars are locals, roots are bank indices;
 /// the scalar ingress prefix contains captures followed by parameters, excluding
 /// references owned by Runtime.
 #[derive(Debug, PartialEq, Eq)]
-pub struct ScalarBody {
+pub struct JitBody {
     pub slots: Vec<ValueType>,
     /// Number of initialized scalar ingress slots (including closure captures).
     pub param_count: usize,
     pub outgoing_scalars: usize,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
-    pub blocks: Vec<ScalarBlock>,
+    pub blocks: Vec<JitBlock>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ScalarBlock {
-    pub instructions: Vec<ScalarInstruction>,
+pub struct JitBlock {
+    pub instructions: Vec<JitInstruction>,
     pub terminator: ScalarTerminator,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScalarInstruction {
+pub enum JitInstruction {
     Constant {
         dst: u32,
         bits: u64,
@@ -44,6 +45,32 @@ pub enum ScalarInstruction {
         dst: u32,
         lhs: ScalarOperand,
         rhs: Option<ScalarOperand>,
+    },
+    /// Fixed array access. The exact verified element type fixes the stride.
+    Array {
+        pc: usize,
+        receiver: u32,
+        index: u32,
+        kind: ArrayKind,
+        transfer: Transfer,
+    },
+    /// Compact fields with checked counts. Wide or mismatched receivers
+    /// use the original effect at this PC before committing any write.
+    Field {
+        pc: usize,
+        receiver: u32,
+        layout: FieldLayout,
+        transfer: Transfer,
+    },
+    /// Copy between slots of the admitted root bank, including outgoing arguments.
+    CopyRoot {
+        dst: u32,
+        src: u32,
+    },
+    /// Write the canonical scalar carrier directly into a mixed outgoing window.
+    StageBank {
+        dst: u32,
+        src: u32,
     },
     /// Stage one canonical scalar into the outgoing bank, relative to its start.
     Stage {
@@ -73,6 +100,25 @@ pub enum ScalarInstruction {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     },
+}
+
+/// Shape and bank-local ordinal from the declaring function's verified layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldLayout {
+    pub refs: u16,
+    pub scalars: u16,
+    pub ordinal: u16,
+    pub tuple: bool,
+}
+
+/// Each payload names a local in the corresponding bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transfer {
+    ReadScalar(u32),
+    ReadRoot(u32),
+    WriteScalar(u32),
+    /// The verified source is incapable of carrying a Host proxy or tuple.
+    WriteRoot(u32),
 }
 
 /// A direct scalar call with bounded adjacent snapshots. Source indices
@@ -106,7 +152,7 @@ pub enum ScalarCondition {
     LessI32 { lhs: u32, rhs: ScalarOperand },
 }
 
-/// Targets index `ScalarBody::blocks`. PCs identify the original verified instruction.
+/// Targets index `JitBody::blocks`. PCs identify the original verified instruction.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScalarTerminator {
     Jump {
@@ -241,9 +287,22 @@ pub const ABSENT_SCALAR: u32 = u32::MAX;
 
 pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize, *mut EffectScalars) -> i32;
 
+/// Prefix of the Runtime invocation for entries that use managed operations.
+/// Both bases address the current frame's initialized, admitted windows.
+/// A root is an opaque pointer-sized word, including inline enum data.
+/// Only generated code between helpers may use these exclusive projections.
+/// Every successful callback renews both bases before native execution resumes.
+#[repr(C)]
+pub struct JitBanks {
+    pub roots: *mut *mut c_void,
+    pub scalars: *mut u64,
+}
+
 /// An actor-local, synchronous invocation context. Its pointers may not escape.
 #[repr(C)]
 pub struct JitVmCtx {
+    /// Unique callback state. Entries accessing managed slots require
+    /// a valid JitBanks prefix for the exact projected body.
     pub runtime: *mut c_void,
     /// Checks cancellation only at an encoded loop `PollSite`; never collects.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
@@ -328,7 +387,13 @@ impl JitEntry {
     /// # Safety
     /// The caller must retain the image owner, admit the exact body and stack,
     /// supply its readable parameter prefix and a disjoint writable answer,
-    /// and keep the invocation context valid until control returns.
+    /// and keep the invocation context valid until control returns. For
+    /// managed operations this includes the JitBanks contract. No Rust
+    /// borrow may access those slots while generated code uses them. Live
+    /// receivers must belong to this actor or its immutable literal leases
+    /// and match the admitted layouts. The caller must supply the checked
+    /// projection for that exact image. All heap and bank addresses expire
+    /// on any transition that can collect, relocate storage or reenter.
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
         // SAFETY: the caller supplies the admitted invocation for this entry.
         unsafe { (self.function)(ctx, args, out) }

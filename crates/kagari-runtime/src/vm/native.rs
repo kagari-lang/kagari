@@ -12,6 +12,7 @@ pub(crate) mod traced;
 use std::{cmp::Ordering, slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::verify::layout::EnumStorage;
 use kagari_bytecode::{
     program::SlotBank,
     word::{ResultSlot, read::PreparedInstruction},
@@ -30,10 +31,7 @@ use crate::{
         runtime::{ScalarCompletion, StringCompletion},
         value::{NativeRoot, StringRoot},
     },
-    code::{
-        CodeLease, NativeMemberEntry, PreparedFunc,
-        aggregate::{EnumStorage, NativeOptionLayout},
-    },
+    code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
         GcError, GcSlot,
         roots::Root,

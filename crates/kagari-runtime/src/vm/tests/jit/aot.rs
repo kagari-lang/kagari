@@ -9,9 +9,7 @@ use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     exec_types::GeneratedEntry,
     ids::FunctionRef,
-    jit::{
-        JitEntry, JitEntryFn, JitImage, JitVmCtx, ScalarBlock, ScalarInstruction, ScalarTerminator,
-    },
+    jit::{JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitVmCtx, ScalarTerminator},
 };
 
 use crate::{
@@ -80,8 +78,8 @@ fn image(
         assert_eq!(projected.slots, [ValueType::I32]);
         assert_eq!(
             projected.blocks,
-            [ScalarBlock {
-                instructions: vec![ScalarInstruction::Constant { dst: 0, bits }],
+            [JitBlock {
+                instructions: vec![JitInstruction::Constant { dst: 0, bits }],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
                     value: Some(0)

@@ -4,11 +4,12 @@ mod traced_storage;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
+use kagari_bytecode::verify::layout::EnumStorage;
 
 use crate::{
     code::{
         StagedProgram,
-        aggregate::{EnumStorage, NativeOptionLayout},
+        aggregate::NativeOptionLayout,
         tests::{empty_product, verify},
     },
     heap::{GcError, GcHeap, storage::StringBuilder},

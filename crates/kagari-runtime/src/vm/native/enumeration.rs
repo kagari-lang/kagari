@@ -3,11 +3,12 @@
 use std::marker::PhantomData;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_bytecode::verify::layout::field_position;
 use kagari_exec::layout::EnumVariantLayout;
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    code::aggregate::{EnumContract, FieldTag, field_position},
+    code::aggregate::{EnumContract, FieldTag},
     native::binding::{
         Managed, ManagedOutput, NativeEnum, NativeFault, NativeNominalSchema, NativeRef,
         ReferenceType, nominal_declaration,

@@ -53,18 +53,16 @@ impl Execution<'_> {
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
         match instruction.opcode() {
-            Opcode::ReturnUnit | Opcode::ReturnScalar | Opcode::ReturnRef => {
+            Opcode::MoveRef
+            | Opcode::MoveToOutRef
+            | Opcode::MoveToOutScalar
+            | Opcode::ReturnUnit
+            | Opcode::ReturnScalar
+            | Opcode::ReturnRef => {
                 return Err(Fault::InvalidEntry);
             }
             Opcode::LoadString | Opcode::LoadStringWide => {
                 self.scratch.refs[r(instruction.a())] = body.literal_slot(instruction.index());
-            }
-            Opcode::MoveRef | Opcode::MoveToOutRef => {
-                self.scratch.refs[r(instruction.a())] = self.scratch.refs[r(instruction.b())];
-            }
-            Opcode::MoveToOutScalar => {
-                let s = |slot: u32| scalar_base + slot as usize;
-                self.scratch.scalars[s(instruction.a())] = self.scratch.scalars[s(instruction.b())];
             }
             op @ (Opcode::LoadStaticScalar
             | Opcode::LoadStaticRef

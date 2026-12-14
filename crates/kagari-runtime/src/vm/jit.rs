@@ -18,7 +18,7 @@ use kagari_exec::{
     abi::native_call::{
         EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
     },
-    jit::{JIT_STATUS_TAIL, JitEntry, JitVmCtx, PollSite, ScalarTrap},
+    jit::{JIT_STATUS_TAIL, JitBanks, JitEntry, JitVmCtx, PollSite, ScalarTrap},
 };
 use kagari_types::{
     arithmetic::ArithmeticError,
@@ -144,13 +144,6 @@ impl Execution<'_> {
             .compiled
             .entry(frame.body)
             .expect("selected native entry");
-        // No slice borrow of either bank crosses the call. The entry loads its
-        // prefix before its first helper, after which Scratch may relocate.
-        let args = self
-            .scratch
-            .scalars
-            .as_ptr()
-            .wrapping_add(frame.scalar_base as usize);
         let state = self
             .native
             .as_deref_mut()
@@ -196,9 +189,11 @@ impl Execution<'_> {
             (0, 0)
         };
         let mut state = Invocation {
+            banks: self.jit_banks(),
             execution: self,
             stopped: None,
         };
+        let args = state.banks.scalars.cast_const();
         let mut context = JitVmCtx::new(
             ptr::from_mut(&mut state).cast(),
             native_poll,
@@ -209,7 +204,9 @@ impl Execution<'_> {
         context.inline_slots = slots;
         let mut result = 0;
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
-        // remains readable up to the first helper and the result is disjoint.
+        // and roots are exclusively projected from initialized Scratch.
+        // No slice survives entry. The prefix is refreshed after callbacks.
+        // The argument pointer is consumed before the first helper.
         // The entry never retains pointers or unwinds through the ABI.
         let status = unsafe { native.invoke(&mut context, args, &mut result) };
         if let Some(stopped) = state.stopped {
@@ -320,7 +317,29 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
     check_stack(frame, remaining_stack())
 }
 
+impl Execution<'_> {
+    fn jit_banks(&mut self) -> JitBanks {
+        let scratch = &mut *self.scratch;
+        let frame = scratch.frames.last().expect("admitted native frame");
+        JitBanks {
+            roots: scratch
+                .refs
+                .as_mut_ptr()
+                .wrapping_add(frame.ref_base as usize)
+                .cast(),
+            scalars: scratch
+                .scalars
+                .as_mut_ptr()
+                .wrapping_add(frame.scalar_base as usize),
+        }
+    }
+}
+
+/// Generated code sees only the JitBanks prefix. Reentry has its own
+/// invocation and may move either backing vector.
+#[repr(C)]
 struct Invocation<'run, 'vm> {
+    banks: JitBanks,
     execution: &'run mut Execution<'vm>,
     stopped: Option<Stopped>,
 }
@@ -340,7 +359,13 @@ impl Invocation<'_, '_> {
         }
         let mut origin = FaultOrigin::Instruction;
         self.stopped = Some(
-            match catch_unwind(AssertUnwindSafe(|| run(self.execution, &mut origin))) {
+            match catch_unwind(AssertUnwindSafe(|| {
+                let status = run(self.execution, &mut origin)?;
+                if status == JIT_STATUS_OK {
+                    self.banks = self.execution.jit_banks();
+                }
+                Ok(status)
+            })) {
                 Ok(Ok(status)) => return status,
                 Ok(Err(fault)) => Stopped::Fault(fault, origin),
                 Err(payload) => Stopped::Panic(payload),
@@ -397,6 +422,7 @@ unsafe extern "C" fn native_call(
 #[cfg(test)]
 pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite) -> i32 {
     let mut state = Invocation {
+        banks: execution.jit_banks(),
         execution,
         stopped: None,
     };
@@ -414,6 +440,7 @@ pub(super) unsafe fn invoke_effect_for_test(
     packet: &mut EffectScalars,
 ) -> i32 {
     let mut state = Invocation {
+        banks: execution.jit_banks(),
         execution,
         stopped: None,
     };

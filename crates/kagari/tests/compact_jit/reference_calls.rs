@@ -383,3 +383,46 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
         }
     }
 }
+
+#[test]
+fn packed_access_checks_full_indices_and_recovers_signed_elements() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let write_pc = opcode_pc(&product, "put", Opcode::ArraySetScalar);
+    let unit_pc = opcode_pc(&product, "unit_at", Opcode::ArrayGetScalar);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let put = program.bind::<(ArrayRoot<i32>, i64), ()>("put").unwrap();
+    let unit = program.bind::<(u64, ()), ()>("unit_at").unwrap();
+    let packed = program.bind::<(i8, u16, u64), i64>("packed").unwrap();
+    let mut actor = program.runtime(Limits::default());
+    let array = actor.call(make, (7,), &cancel).unwrap();
+    for (error, pc) in [
+        (
+            actor.call(put, (&array, 1_i64 << 32), &cancel).unwrap_err(),
+            write_pc,
+        ),
+        (
+            actor.call(put, (&array, -1), &cancel).unwrap_err(),
+            write_pc,
+        ),
+        (
+            actor.call(unit, (u64::MAX, ()), &cancel).unwrap_err(),
+            unit_pc,
+        ),
+    ] {
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+    }
+    assert_eq!(actor.call(read, (&array,), &cancel).unwrap(), 7);
+    actor.call(unit, (0, ()), &cancel).unwrap();
+    assert_eq!(
+        actor.call(packed, (i8::MIN, u16::MAX, 0), &cancel).unwrap(),
+        65409
+    );
+    assert_eq!(actor.jit_entries(), 7);
+}
