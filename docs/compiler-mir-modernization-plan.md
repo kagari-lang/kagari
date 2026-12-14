@@ -1,7 +1,9 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
 **CM00–CM05 implemented. CM06 compiler scaling remains open.**
-[IE14–IE23](#ie14ie23-inlining-reload-and-abstraction-costs) is active.
+[IE14–IE23](#ie14ie23-inlining-reload-and-abstraction-costs)
+[completed local acceptance](#ie23-integrated-decision) with
+[1.0384× Lua and 1.0087× paired interpreter speed](performance-baseline.md#ie23-integrated-comparison).
 [IE06–IE13](#ie06ie13-arm64-interpreter-study) reached 1.0343× PUC Lua 5.4.9
 in the [14-case live comparison](performance-baseline.md#ie13-final-m1-max-comparison) on M1 Max.
 See the [integration decision](#ie13-integration-decision) for limits.
@@ -400,6 +402,19 @@ segment breaks. B → C saves another 1.37 ns. C → D saves 4.42 ns.
 None is a pure cycle cost for one opcode. With getter, the direct call
 disappears but 50,003 field reads survive **even in D**. B increases
 dispatches from 350,031 to 450,035 yet beats A.
+
+**Compilation control.** Rebuild those twelve micro products in fresh
+processes A D D A with the same experimental Release compiler, one
+process per set, no KBC reuse. Check each byte against the timed inputs.
+Cumulative source-to-artifact ms A 4,081/4,053 vs D 4,109/4,054.
+Process maximum resident bytes from `/usr/bin/time -l` A
+111,935,488/110,690,304 vs D 112,607,232/110,985,216. D also logs
+copied edges. Preparation sums in the earlier mirrored VM run
+635/620 vs 620/616 ms and link 95.84/92.15 vs 92.37/91.92 ms.
+Total KBC bytes A–D 16,265,874 / 16,327,880 / 16,306,296 / 16,235,080,
+including repeated libraries. No large cost on these small inputs.
+Do not extrapolate to CFG expansion, which hit the work bound and
+grew some algorithm products materially, or to retained heap.
 
 Separate diagnostic builds counted successful class/individual object
 reservations, GC entry, argument gap and reference tail fills, and
@@ -1392,6 +1407,63 @@ the stale route count in the CI step title without changing its command.
 Structure, Rust and fixture format, workspace all-target Clippy and
 diff checks pass. No new unsafe block or re-export. Windows and other
 platforms, full tests, full backend coverage and CI remain unrun.
+
+### IE23 Integrated decision
+
+**Accepted locally on macOS ARM64.** Use the [full measurements](performance-baseline.md#ie23-integrated-comparison)
+and [review](runtime-architecture-review.md#15-calls-and-abstraction-costs).
+Keep C3, local reference-array consumption (including interpolation) and E.
+Retain the shared Rust interpreter, CLI controls, cost fixtures and boundary
+tests. No experimental switch, second instruction stream, changed public
+semantics, generator, startup code writer, JIT specialization or platform
+requirement. Refresh local products when comparing implementations. Format
+and ABI IDs are unchanged.
+
+**Selection witness.** Repeat the typed reload control with a temporary
+trace on leaf admission. The first generated A caller is eligible but
+misses. Its retained invocation in B has a noncurrent frame lease and
+bypasses the action. The new B caller hits the action with value 2.
+The original assertions remain 11, 12, 102. Remove the trace. Run
+a compiled nested-call witness separately in the Release VM and check
+its result. In an unobserved diagnostic run with C3, 50,002 of 50,004
+direct calls in step_call and field_getter avoid a physical frame,
+150,009 of 200,013 in step_forward. No hits in the two propagation
+chains, vec_get or vec_each. The canonical observer still sees every
+boundary. The successful leaf removes one physical level only, with
+no change to the logical graph, backtrace policy or maximum admitted
+depth. A warm call can succeed without a child frame even though
+a depth violation at that same PC still precedes arithmetic.
+
+**Review.** Independently check retained routes against original
+admission, lane and liveness rules. The second review's successful-depth,
+dirty array, display and upper-half comparison gaps are closed in
+IE19 and IE22. A direct action reads staged lanes after target lookup.
+There is still one exceptional miss path into canonical execution.
+No spill-free claim for the larger drive loop. Branch and instruction
+placement remain potential confounders. No control with a faster scalar
+case also justified the second representation or a new recovery contract.
+The integrated case for retaining the changes rests on reproducible
+small-call, wide-window and specific numeric effects. The full macro
+pair is essentially flat. Neither a fixed-target ceiling nor a private
+carrier experiment is a production speedup.
+
+**Acceptance scope.** Reuse IE14–IE22 focused test results and the
+final structure, fixture, format, workspace Clippy and diff checks.
+Both live comparisons passed all 14 oracles and exclusive VM probes.
+No known integration failures. Other targets, exhaustive feature and
+backend combinations and full-workspace tests remain CI work. Close
+IE14–IE23 here. The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up)
+keeps CM06 scaling open and separates any future heap-limit decision
+from a possible next step on optimizing admitted bodies.
+
+**Size review.** Compare the changed Rust files to `b509dba64` using
+the structure checker's lexical comment masking. Drop empty lines,
+trim exterior whitespace and compare line sequences within each file
+with Python SequenceMatcher, autojunk disabled. Production +201/−27,
+test paths +213/−24, benchmark Rust +31/−3. The largest affected file
+is code.rs at 1,155 effective lines. No new exception. The assembly
+growth is separate. Revisit the whitelist of pure operations if
+maintaining two versions of any checked operation stops being tenable.
 
 ## 1. Evidence and diagnosis
 

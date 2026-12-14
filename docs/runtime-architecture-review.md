@@ -1,5 +1,9 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **IE23.** [Calls and abstraction costs](#15-calls-and-abstraction-costs)
+> updates §14 with the retained leaf, array and numeric changes and
+> the unresolved heap-limit decision.
+
 > **M1 Max follow-up.** The [closing review](#14-interpreter-convergence-on-apple-arm64)
 > supersedes earlier descriptions of the execution loop, managed layout
 > and Native returns. The [measured result](performance-baseline.md#ie13-final-m1-max-comparison)
@@ -3145,3 +3149,44 @@ collections with Rust would change a contract. None was adopted. The
 experiments do not establish a general speed estimate for those changes.
 Keep the original [compiler scale limits](compiler-mir-modernization-plan.md#integrated-evaluation)
 open independently of interpreter throughput.
+
+## 15. Calls and abstraction costs
+
+[IE14–IE23](compiler-mir-modernization-plan.md#ie23-integrated-decision)
+revisited the open mechanisms in §14. The [paired measurements](performance-baseline.md#ie23-integrated-comparison)
+support three narrow changes. First, a verified scalar leaf can read
+staged inputs in place. It needs no child window when the entire body
+can finish without exposing intermediate state. Second, a reference
+literal whose operands already occupy consecutive locals needs no
+outgoing copies. Shrinking that window also avoids repeatedly restoring
+its suffix on unrelated returns. Third, measured byte conversions and
+checked u64 addition fit the existing Apple segment. Other narrow
+operators can regress. Keep measuring the Rust handoff, especially for
+mixed widths. A new port should start with Rust and repeat the IE22
+procedure on that target before duplicating any assembly.
+
+The largest remaining opportunity is expressing a whole sequence of
+small, typed operations without paying for every intermediate script
+boundary, temporary carrier and general callback. In particular, a
+missing allocation does not imply cheap propagation. Even immediate
+Option values cross branches and calls. In pointer chains a single
+dependent load per link matters even with few allocations. Sealed
+Buffer calls are only part of the cost of a validated Script iterator.
+Keep ownership with the [library](architecture/runtime.md#library-owned-collections).
+
+A broader optimizer would need to preserve the original edge and
+demand, authored access scope, fault location, logical resource checks,
+GC visibility and the choice of code at an ordinary call. Prepare at
+the image boundary before ABI staging. Reuse typed simplifications for
+the interpreter and JIT. Compare the result against canonical execution
+on retained frames before introducing a second execution representation.
+The current [call contract](architecture/runtime/calls.md) needs no
+OSR, reverse graph or full deoptimizer. The isolated native experiment
+makes a stronger case for removing packets and runtime crossings than
+for replacing indirect branches alone.
+
+Keep the present heap charging behavior until the owner decides whether
+a transparent carrier may alter success at a fixed heap limit. See
+[the threshold witness](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination).
+There is no measured reason here to freeze ordinary calls, waive depth
+checks, expose null to scripts, disable backtraces or change arithmetic.

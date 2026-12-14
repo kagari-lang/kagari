@@ -39,6 +39,202 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## IE23 integrated comparison
+
+Same [IE14 protocol and hardware](#ie14-m1-max-controls-2026-12-14).
+Apple M1 Max, macOS arm64, Rust 1.100.0, workspace Release, default jobs,
+single-threaded execution with normal GC. Build source, jit and stdlib
+with vendored PUC Lua 5.4.9. Run
+`uv run python scripts/bench.py run awfy --full --engines vm,lua`.
+Clean `9844580d7`, worker SHA-256
+`487c3fbf59bab5e2c90c4aaa2d5e5ea367753525527b1fe208b8d452e3f72010`,
+identical workload hash to clean `b509dba64`. Both sessions have 56
+process results with the expected routes and all oracles passing.
+Separate probes for all 14 VM cases in each show only interpretation.
+Final wall 264.75 s including Cargo 9.84 s, 14/14 KBC hits 0.02 s and
+254.63 s workers. Load averages 9.65/10.81/12.13 to 2.11/6.76/10.08.
+No reported thermal or power warnings. No concurrent builds or benchmarks.
+
+Two separate live sessions, ms. A and B denote initial and final VM,
+Lua the final Lua. A/B compares session medians. Lua columns use the
+corresponding live Lua process each round and take the median ratio
+per case, then geometric means. Final round ratios are shown separately.
+Seven leads each, with Permute replacing CD. Permute crosses parity
+between rounds. The change from 1.0441× to 1.0384× is within the
+observed round variation. Lua time itself went from 708.81 to 691.95 ms
+GM. Do not use the two sessions to estimate the causal effect of a patch.
+
+| Case | A | B | Lua | A/B | Initial Lua/A | Final Lua/B | Round 1 | Round 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 318.5842 | 317.6400 | 506.8659 | 1.0030 | 1.5984 | 1.5958 | 1.5882 | 1.6035 |
+| mandelbrot | 187.8115 | 195.7575 | 181.8769 | 0.9594 | 0.9778 | 0.9308 | 0.8932 | 0.9684 |
+| nbody | 377.3251 | 380.3170 | 396.7333 | 0.9921 | 1.1282 | 1.0434 | 1.0300 | 1.0568 |
+| queens | 529.9436 | 504.6671 | 479.6100 | 1.0501 | 0.9751 | 0.9502 | 0.9707 | 0.9297 |
+| permute | 653.6575 | 635.0995 | 651.1619 | 1.0292 | 0.9984 | 1.0261 | 0.9432 | 1.1091 |
+| list | 691.3557 | 695.5558 | 550.4620 | 0.9940 | 0.8034 | 0.7916 | 0.7429 | 0.8404 |
+| towers | 1027.2469 | 1021.7691 | 672.4296 | 1.0054 | 0.6567 | 0.6581 | 0.6622 | 0.6539 |
+| bounce | 605.5694 | 545.8670 | 638.6661 | 1.1094 | 1.0661 | 1.1697 | 1.1978 | 1.1416 |
+| storage | 1083.7839 | 1053.3469 | 1357.0912 | 1.0289 | 1.2575 | 1.2884 | 1.2846 | 1.2922 |
+| json | 637.9700 | 633.1792 | 597.0324 | 1.0076 | 0.9260 | 0.9430 | 0.9337 | 0.9522 |
+| richards | 1778.9886 | 1760.5844 | 2637.5971 | 1.0105 | 1.4546 | 1.4981 | 1.5011 | 1.4951 |
+| deltablue | 455.7541 | 439.0639 | 352.0662 | 1.0380 | 0.8127 | 0.8019 | 0.8004 | 0.8033 |
+| cd | 1248.3850 | 1240.3653 | 1222.3789 | 1.0065 | 1.0104 | 0.9855 | 0.9856 | 0.9854 |
+| havlak | 1876.1603 | 1815.5527 | 2322.9437 | 1.0334 | 1.3628 | 1.2795 | 1.2806 | 1.2784 |
+| Micro | 535.8960 | 526.2850 | 536.2085 | 1.0183 | 1.0218 | 1.0192 | 1.0014 | 1.0357 |
+| Macro | 1039.1171 | 1019.6566 | 1095.0023 | 1.0191 | 1.0855 | 1.0739 | 1.0720 | 1.0758 |
+| All | 678.8739 | 666.5062 | 691.9537 | 1.0186 | 1.0441 | 1.0384 | 1.0261 | 1.0499 |
+
+### Paired interpreter effect
+
+Use independently preserved A and B executables with the exact above
+hashes and matching KBC for each. Match hashes retrospectively against
+both live runs. Keep the full suite order. For each case start four
+fresh processes A B B A, each invoking the benchmark worker with
+`awfy vm full 2 3 0 false <name> <passes> <kbc>`. Two warmups and
+three samples, one invocation apiece, verified route, input and checksum.
+No probes in timing. Take the median of each process, then median of
+the two processes per worker in ms. Last columns pair first A with
+first B and last A with last B. Geometric means weight each case once.
+
+| Case | A | B | A/B | First | Last |
+|---|---:|---:|---:|---:|---:|
+| sieve | 316.9614 | 316.9094 | 1.0002 | 1.0051 | 0.9953 |
+| mandelbrot | 192.3830 | 194.3489 | 0.9899 | 0.9786 | 1.0019 |
+| nbody | 372.6444 | 376.8517 | 0.9888 | 0.9800 | 0.9978 |
+| queens | 520.3328 | 508.6577 | 1.0230 | 1.0226 | 1.0233 |
+| permute | 637.9675 | 635.8494 | 1.0033 | 1.0013 | 1.0054 |
+| list | 692.5218 | 699.4438 | 0.9901 | 0.9895 | 0.9907 |
+| towers | 1033.2959 | 1019.8211 | 1.0132 | 1.0140 | 1.0125 |
+| bounce | 604.5473 | 547.1751 | 1.1049 | 1.1039 | 1.1058 |
+| storage | 1092.3690 | 1070.9077 | 1.0200 | 1.0278 | 1.0123 |
+| json | 636.4207 | 635.9563 | 1.0007 | 1.0027 | 0.9988 |
+| richards | 1771.9136 | 1773.2336 | 0.9993 | 0.9961 | 1.0024 |
+| deltablue | 460.4274 | 455.9161 | 1.0099 | 1.0173 | 1.0024 |
+| cd | 1247.2779 | 1263.1490 | 0.9874 | 0.9911 | 0.9838 |
+| havlak | 1898.9893 | 1904.4754 | 0.9971 | 1.0085 | 0.9857 |
+| Micro | 534.5651 | 527.0441 | 1.0143 | 1.0130 | 1.0156 |
+| Macro | 1042.2376 | 1043.4259 | 0.9989 | 1.0031 | 0.9946 |
+| All | 678.5157 | 672.6370 | 1.0087 | 1.0095 | 1.0080 |
+
+Load 24.47/19.67/15.50 to 3.78/10.80/12.59, no reported thermal
+warnings. Absolute process gap divided by mean, median across cases
+0.415% A and 0.441% B, maximum 4.15% and 6.49% on Mandelbrot.
+Bounce time −9.49% and CD +1.27%. Macro essentially unchanged.
+A separate grouped development ABBA with one warmup and three calibrated
+45 ms samples gave **+1.69%** GM time, including B Richards 36.13/49.93 ms
+and Json 19.98/23.71 ms. Keep the independent full-size comparison as
+the primary estimate. These are two pairs, with uncontrolled scheduling,
+temperature, frequency, layout and background activity. They support a
+specific Bounce effect much more strongly than a broad improvement.
+
+### Abstraction and preparation costs
+
+Repeat the [micro and forms protocol](#abstraction-contrasts-before-expansion)
+on the same extended harness. VM ns per operation, three process medians
+after three warmups and eleven samples. Final range across processes.
+The matched forms use a different recurrence. Diagnosis and observation
+are outside timing. Every JIT probe on these independent runs used native
+execution. No JIT timings enter the interpreter score.
+
+| Input | Initial | Final | Final range |
+|---|---:|---:|---:|
+| step_flat | 3.21 | 3.18 | 3.17–3.19 |
+| step_call | 25.33 | 13.42 | 13.41–13.50 |
+| step_generic | 26.06 | 14.60 | 14.54–14.69 |
+| step_forward | 86.68 | 56.06 | 55.61–56.19 |
+| field_direct | 5.39 | 5.36 | 5.35–5.50 |
+| field_getter | 27.79 | 16.94 | 16.89–17.40 |
+| field_methods | 48.32 | 37.98 | 37.82–38.04 |
+| option_branch | 7.74 | 7.86 | 7.75–8.01 |
+| option_chain | 87.23 | 86.81 | 85.97–87.13 |
+| result_branch | 8.79 | 9.52 | 9.48–9.61 |
+| result_chain | 94.43 | 93.74 | 93.73–93.84 |
+| closure_captured_read | 55.28 | 53.40 | 53.21–53.57 |
+| array_index | 8.16 | 8.15 | 8.13–8.16 |
+| buffer_read | 20.49 | 21.53 | 21.51–21.54 |
+| vec_index | 88.82 | 85.01 | 84.58–85.18 |
+| vec_get | 137.84 | 133.46 | 133.15–134.22 |
+| vec_iter | 176.20 | 167.98 | 167.18–168.36 |
+| vec_each | 247.54 | 240.95 | 240.31–241.18 |
+| vec_push_pop | 355.13 | 327.46 | 327.42–327.93 |
+| forms_direct | 10.59 | 10.66 | 10.66–10.87 |
+| forms_helper | 31.94 | 32.19 | 32.03–32.44 |
+| forms_concrete_generic | 29.51 | 20.82 | 20.81–20.83 |
+| forms_capture_cell | 85.46 | 84.67 | 84.67–84.80 |
+| forms_interface | 79.46 | 78.63 | 77.90–79.09 |
+| forms_native | 20.84 | 21.23 | 21.20–21.43 |
+| forms_byte_state | 107.63 | 114.49 | 114.14–114.63 |
+
+Run `uv run python scripts/bench.py count micro` separately, 46/46
+checksums for VM and Lua. Cumulative sampled phases in seconds excluding
+warmups, one process each. Source to product 17.0956 → 17.2102,
+prepare 2.4417 → 2.4634, link 0.3795 → 0.3873, runtime init 0.0001 both.
+These mixed compilation totals do not isolate link classification.
+
+Repeat the [update experiment](#ie16ie18-reload-and-reselection) with
+16 extra callers, 64 unrelated bodies, 198 linked functions, five edits
+per kind per process, A B B A. Medians of ten per kind and worker.
+JIT B isolated, five per kind, JIT preparation included within link.
+Stage and earlier columns in ms, later columns in µs.
+
+| Edit | Check | Admit | MIR | Emit | Verify | Link | JIT | Stage | Publish | Adopt delta | First | Steady |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| VM A leaf | 47.295 | 1.552 | 45.322 | 4.699 | 16.317 | 9.075 | 0.000 | 124.587 | 250.396 | 5.375 | 191.730 | 188.438 |
+| VM A cold | 47.193 | 1.545 | 45.181 | 4.644 | 16.133 | 9.129 | 0.000 | 124.092 | 236.000 | 5.188 | 190.000 | 189.354 |
+| VM A generic | 47.382 | 1.536 | 45.164 | 4.664 | 16.253 | 9.079 | 0.000 | 124.178 | 232.750 | 5.146 | 189.542 | 188.292 |
+| VM B leaf | 48.126 | 1.554 | 45.656 | 4.749 | 16.174 | 9.097 | 0.000 | 125.823 | 241.270 | 5.313 | 145.958 | 144.479 |
+| VM B cold | 47.819 | 1.556 | 45.397 | 4.604 | 16.439 | 9.157 | 0.000 | 124.506 | 249.770 | 5.417 | 145.146 | 143.771 |
+| VM B generic | 47.814 | 1.613 | 45.367 | 4.699 | 16.351 | 9.089 | 0.000 | 125.171 | 244.938 | 5.375 | 145.771 | 147.562 |
+| JIT B leaf | 47.906 | 1.582 | 45.792 | 4.666 | 16.390 | 29.498 | 19.851 | 145.892 | 270.875 | 25.959 | 846.958 | 842.583 |
+| JIT B cold | 47.771 | 1.635 | 45.786 | 4.779 | 16.292 | 29.298 | 20.099 | 146.224 | 251.292 | 25.043 | 834.625 | 832.000 |
+| JIT B generic | 47.962 | 1.593 | 45.395 | 4.669 | 16.415 | 29.393 | 20.087 | 145.160 | 245.042 | 21.249 | 855.750 | 841.167 |
+
+Observation reports 8,193 canonical interpreted frames, or 8,193 JIT
+frames with 196 native bodies and 60,124 text bytes. No mixed routes.
+The weak owner markers all released. Same fixed vocabulary allocation
+experiment over 36 post-bootstrap edits each, retired requested bytes
+271,117 → 271,072, steady live 15,074,023 → 15,073,933. Flat within
+each run. This is allocator accounting for this workload, not process
+RSS or a general bound on retained generations or interned names.
+
+### Static and dynamic accounting
+
+Compare all 14 verified full KBC inputs including repeated libraries.
+All hashes change, including shared interpolation code. The final
+worker and IE19 C3 have byte-identical KBC inputs. Use the
+[flow diagnostic](compiler-mir-modernization-plan.md#ie19-producer-placement-and-sliding-calls)
+on each set. Count each final body definition once per product.
+Start blocks at entry, targets and the next instruction after any
+successor set other than a single fallthrough. Both have 3,778 bodies,
+13,802 blocks by this measure, 4,096 direct sites, 12,036 reference
+and 9,261 scalar locals. Outgoing capacities 4,214 → 4,078 references
+and 3,186 scalars. This is reserved space summed across bodies, not
+simultaneous live edges. KBC 19,368,392 → 19,349,308 B. Instruction
+words 80,832 → 80,465. Decoded records 56,961 → 56,594, saving 4,404 B
+at 12 B each. All 367 removed records are outgoing reference moves.
+No persistent inline map, new field per frame or additional stream.
+
+Use the same diagnostic worker on both products to isolate emission.
+Outgoing moves 537,935,801 → 537,394,396. Local Ref/Scalar moves
+34,497,014/16,583,420, direct calls 162,685,263 and Native calls
+40,680,900 unchanged. Both use leaf selection in this diagnostic.
+Reconstruct the initial dispatch count by restoring the three successful
+child sequences inspected with `kg inspect`. Queens 1,000 single returns,
+DeltaBlue 60,140 increments and 36,014 field reads each with a return.
+Thus another 97,154 physical frames and 193,308 child instructions
+avoided. Dispatches 3,476,307,543 (reconstructed) → 3,475,572,830
+(counted). The 541,405 omitted copies remove one reference source read
+and one staging write apiece. No reduction in mandatory verification,
+root checks or Native crossings. Window restoration and traceable
+references are distinguished in [IE19](compiler-mir-modernization-plan.md#ie19-consumers-and-outgoing-capacity).
+
+Mach-O worker bytes 25,592,752 → 25,624,416 including fixture growth.
+With identical fixtures 25,625,728 → 25,624,416. Matched text
+12,961,640 → 12,963,560 B, Rust drive 15,512 → 17,128 B with
+234 → 295 static SP references. The final ARM segment including its
+table occupies 3,544 B. See [IE22](compiler-mir-modernization-plan.md#ie22-portable-selection-and-arm64-numeric-exits)
+for machine checks and mixed-width regressions.
+
 ## IE14 M1 Max controls 2026-12-14
 
 Clean `b509dba64`, Apple M1 Max (10 cores, 32 GiB), macOS 26.6.2 25G83,

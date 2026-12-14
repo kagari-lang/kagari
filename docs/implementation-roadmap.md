@@ -1276,13 +1276,18 @@ is claimed.
 
 ## Interpreter performance follow-up
 
-Active from 2026-12-14, [IE14–IE23](compiler-mir-modernization-plan.md#ie14ie23-inlining-reload-and-abstraction-costs)
-is authorized for autonomous research and verified phase commits. Establish
-abstraction costs and inlining ceilings, test reload and logical frames,
-compare compiler, linker and JIT approaches, then revisit argument slots,
-enum storage, library calls and platform dispatch before integrated review.
-Keep public language and activation contracts unchanged. The interpreter
-owns the performance target. JIT measurements are separate.
+[IE14–IE23](compiler-mir-modernization-plan.md#ie23-integrated-decision)
+completed local interpreter acceptance on M1 Max on 2026-12-14.
+The [full comparison](performance-baseline.md#ie23-integrated-comparison)
+measured 1.0384× Lua vs a fresh 1.0441× control and 1.0087× paired VM speed.
+Keep linked scalar leaves, contiguous local reference inputs and
+bounded ARM64 numeric coverage. The 1.10× challenge remains unmet.
+[Remaining work](runtime-architecture-review.md#15-calls-and-abstraction-costs)
+includes mixed-width regressions, other-platform measurement and
+the product decision on physical heap thresholds for reference options.
+For broader cross-function optimization first preserve access, origin
+and admission on an image-owned edge shared by VM and native lowering.
+The JIT prototypes were isolated. No new release or language contract.
 
 The [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
 owns CM00–CM06. CM00–CM05 are implemented. The [earlier CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
