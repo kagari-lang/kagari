@@ -198,8 +198,8 @@ pub(crate) enum ConstructorUse {
     /// The only read is an adjacent outgoing move. Elision also needs
     /// a single unsplit block and an admitted getter.
     Outgoing,
-    /// A sole definition of a non-parameter root with direct member uses.
-    Local,
+    /// A single fixed-array constructor with direct indexed uses.
+    Array,
 }
 
 /// An immutable compact product with independently verified tables and code.

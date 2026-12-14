@@ -306,12 +306,12 @@ fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
         .iter()
         .flat_map(|b| &b.instructions)
         .filter_map(|op| match op {
-            JitInstruction::BindAllocation { root, length } => Some((*root, *length)),
+            JitInstruction::BindArrayLength { root, length } => Some((*root, *length)),
             _ => None,
         })
         .collect::<Vec<_>>();
     if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-        assert_eq!(bindings, [(2, Some(ScalarOperand::Immediate(1)))]);
+        assert_eq!(bindings, [(2, ScalarOperand::Immediate(1))]);
     } else {
         assert!(bindings.is_empty());
     }

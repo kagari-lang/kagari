@@ -135,6 +135,7 @@ unsafe impl JitPreparation for ScalarShim {
             overflow: Default::default(),
             slots: vec![ValueType::I32],
             param_count: 1,
+            local_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
                 instructions: vec![],
@@ -926,6 +927,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
                 overflow: Default::default(),
                 slots: vec![ValueType::I32, ValueType::I32],
                 param_count: 1,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![JitInstruction::Copy { dst: 1, src: 0 }],

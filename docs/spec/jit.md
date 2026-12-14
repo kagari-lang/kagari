@@ -206,19 +206,20 @@ Runtime with the activation and word PC and reloads a scalar output from
 the renewed bank only after success. A certified self-tail restart renews
 the bases as well.
 
-For a direct use of a freshly constructed struct or fixed array, the
-verifier can establish the representation once. A non-parameter root
-must have exactly one reachable writer, including hidden writes. Its
-constructor must dominate the use. The successful constructor establishes
-the base and, for an array, snapshots its length at that execution.
-The bank retains the object across every collecting call. The
-[nonmoving collector](runtime.md#managed-graph-and-access) keeps
-that base valid only while the same root continuously holds the object.
-This guarantee covers neither a bank address nor an interior pointer.
-Re-executing the constructor refreshes both values. A copied alias can
-still refer to an older allocation. Mutation through any alias remains
-visible, and reference stores retain their carrier and Host restrictions.
-An array index still needs a full-width unsigned bounds proof.
+Each real frame keeps its local roots current in the bank on every
+definition. Generated code may reuse those words until the next stateful
+transition. A successful effect, ordinary call or published return renews
+both the bank base and the local words. A successful poll and a certified
+noncollecting leaf leave them unchanged. Use the current root to read the
+payload. Aliased mutation remains visible and reference stores retain
+their carrier and Host restrictions.
+
+A non-parameter fixed array root with exactly one reachable writer,
+including hidden writes, may also carry its immutable length across
+transitions. The successful constructor must dominate every direct use.
+Each execution snapshots the new count, even if a copied alias still
+names an earlier allocation. An index still needs a full-width unsigned
+bounds proof.
 
 Enum values retain their exact application-specific encoding. A direct
 constructor publishes its result before clearing the entire outgoing root

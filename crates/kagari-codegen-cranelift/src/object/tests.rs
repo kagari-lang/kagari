@@ -31,6 +31,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             overflow: Default::default(),
             slots: vec![F64, F64],
             param_count: 2,
+            local_refs: 0,
             outgoing_scalars: 1024,
             blocks: vec![JitBlock {
                 instructions: vec![
@@ -65,6 +66,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             overflow: Default::default(),
             slots: Vec::new(),
             param_count: 0,
+            local_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
                 instructions: Vec::new(),

@@ -38,6 +38,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             overflow: Default::default(),
             slots: vec![I32; 3],
             param_count: 3,
+            local_refs: 0,
             outgoing_scalars: 3,
             blocks: vec![JitBlock {
                 instructions: vec![
@@ -108,6 +109,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         overflow: Default::default(),
         slots: vec![Bool],
         param_count: 1,
+        local_refs: 1,
         outgoing_scalars: 0,
         blocks: vec![
             JitBlock {
@@ -150,23 +152,40 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         first_out: 0,
         clear: 0,
     };
-    let parent = JitBody {
-        overflow: Default::default(),
-        slots: vec![Bool],
-        param_count: 0,
-        outgoing_scalars: 1,
-        blocks: vec![JitBlock {
-            instructions: vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))],
-            terminator: Trap { pc: 5 },
-        }],
+    let parent = |banked| {
+        let mut site = site.clone();
+        if banked {
+            site.snapshot = None;
+            site.bases[0] = 2;
+            site.first_out = 2;
+        }
+        let mut instructions = vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))];
+        if banked {
+            // Child root zero is disjoint from parent root zero even
+            // though its physical window is part of the same bank.
+            instructions.push(CopyRoot { src: 0, dst: 1 });
+        }
+        JitBody {
+            overflow: Default::default(),
+            slots: vec![Bool],
+            param_count: 0,
+            local_refs: if banked { 2 } else { 0 },
+            outgoing_scalars: 1,
+            blocks: vec![JitBlock {
+                instructions,
+                terminator: Trap { pc: 5 },
+            }],
+        }
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(leaf), Some(parent)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(leaf), Some(parent(false)), Some(parent(true))],
+            &CancellationToken::default(),
+        )
         .unwrap();
     assert!(image.largest_frame() >= image.entry(0).unwrap().stack_bytes());
-    let entry = image.entry(1).unwrap();
-    let mut roots = [ptr::null_mut(); 1];
+    let mut roots = [ptr::null_mut(); 3];
     let mut scalars = [0u64; 2];
     let mut sites = [u32::MAX];
     let mut banks = JitBanks {
@@ -196,11 +215,16 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         let actual = unsafe { child.invoke(&mut ctx, [flag].as_ptr(), &mut out) };
         assert_eq!((actual, ctx.return_pc, out), (expected, pc, UNWRITTEN));
     }
-    for (owner, available, count, status) in [
-        (42, 0, 0, JIT_STATUS_ENGINE_FAULT),
-        (41, 1, 0, JIT_STATUS_ENGINE_FAULT),
-        (42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
+    let held = ptr::without_provenance_mut(5);
+    for (caller, owner, available, count, status) in [
+        (1, 42, 0, 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 41, 1, 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
+        (2, 42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
     ] {
+        let entry = image.entry(caller).unwrap();
+        roots = [held, ptr::null_mut(), ptr::null_mut()];
+        banks.roots = roots.as_mut_ptr();
         let mut ctx = JitVmCtx::new(
             ptr::from_mut(&mut banks).cast(),
             unexpected_poll,
@@ -221,6 +245,9 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         assert_eq!(out, UNWRITTEN);
         assert_eq!(ctx.direct_entries, count);
         assert_eq!(banks.pending, 0);
+        if caller == 2 {
+            assert_eq!(roots[..2], [held, held]);
+        }
         assert_eq!(sites[0], if count == 0 { u32::MAX } else { 3 });
     }
 }
@@ -234,6 +261,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 0,
+            local_refs: 1,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 instructions: vec![Primitive {

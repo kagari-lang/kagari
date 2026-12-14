@@ -275,6 +275,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![],
@@ -288,6 +289,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 overflow: Default::default(),
                 slots: vec![I64],
                 param_count: 1,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![],
@@ -301,6 +303,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
+                local_refs: 1,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![],
@@ -313,21 +316,26 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         ],
     );
     let args = [(-37i64) as u64];
+    let mut roots = [ptr::without_provenance_mut(1)];
+    let mut banks = JitBanks {
+        roots: roots.as_mut_ptr(),
+        ..JitBanks::default()
+    };
     for (entry, pc, expected) in [
         (entries[0], 17, UNWRITTEN),
         (entries[1], 29, args[0]),
         (entries[2], 43, UNWRITTEN),
     ] {
         let mut context = JitVmCtx::new(
-            ptr::null_mut(),
+            ptr::from_mut(&mut banks).cast(),
             unexpected_poll,
             unexpected_call,
             unexpected_effect,
         );
         assert_eq!(context.return_pc, usize::MAX);
         let mut out = UNWRITTEN;
-        // SAFETY: the exact generated bodies need no Runtime state or helper;
-        // scalar ingress and the result slot are live and disjoint.
+        // SAFETY: the activated bank covers the reference body. The input
+        // and output words are disjoint and all helpers reject.
         let status = unsafe { entry(&mut context, args.as_ptr(), &mut out) };
         assert_eq!(status, JIT_STATUS_OK);
         assert_eq!(out, expected);
@@ -345,6 +353,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![Numeric {
@@ -367,6 +376,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 overflow: Default::default(),
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![
@@ -414,6 +424,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 overflow: Default::default(),
                 slots: vec![I32, I64],
                 param_count: 1,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![Hash {
@@ -484,6 +495,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
+            local_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
                 instructions,
@@ -520,6 +532,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
@@ -547,6 +560,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 overflow: Default::default(),
                 slots: vec![I32],
                 param_count: 1,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
@@ -621,6 +635,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
             overflow: Default::default(),
             slots: vec![I32, Bool],
             param_count: 2,
+            local_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![
                 JitBlock {
@@ -713,6 +728,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
+            local_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![
                 JitBlock {
@@ -787,6 +803,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             overflow: Default::default(),
             slots: vec![I32, F64, Bool],
             param_count: 3,
+            local_refs: 0,
             outgoing_scalars: 4,
             blocks: vec![JitBlock {
                 instructions: vec![
@@ -860,6 +877,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
             overflow: Default::default(),
             slots: vec![I32, F32],
             param_count: 2,
+            local_refs: 1,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
                 instructions: vec![
@@ -886,11 +904,12 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let expected = [(10, args), (20, [UNWRITTEN, result])];
     let run = |stop_at| {
         let mut old = [0u64; 2];
+        let mut roots = [ptr::without_provenance_mut(1)];
         let mut new = [UNWRITTEN; 2];
         let mut trace = EffectTrace {
             banks: JitBanks {
                 sites: ptr::null_mut(),
-                roots: ptr::null_mut(),
+                roots: roots.as_mut_ptr(),
                 scalars: old.as_mut_ptr(),
                 ..JitBanks::default()
             },
@@ -931,6 +950,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             overflow: Default::default(),
             slots: vec![F64],
             param_count: 0,
+            local_refs: 1,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 instructions: vec![
@@ -1017,6 +1037,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             overflow: Default::default(),
             slots: vec![F64, F64, I32],
             param_count: 3,
+            local_refs: 0,
             outgoing_scalars: 3,
             blocks: vec![
                 JitBlock {

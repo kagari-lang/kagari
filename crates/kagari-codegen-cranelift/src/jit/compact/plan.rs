@@ -31,6 +31,9 @@ pub(super) enum Call {
 pub(super) struct Plan {
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
+    /// A whole-body proof for successful substitutions only. An
+    /// independently lowered body without this scan stays conservative.
+    pub(super) deferred_roots: bool,
 }
 
 // Word PC within this caller, then the concrete target in the same image.
@@ -73,10 +76,15 @@ pub(super) fn prepare(
         if *overflow.get_or_insert(body.overflow) != body.overflow {
             return Err(internal_error("mixed integer policies in one JIT image"));
         }
+        plans[i].deferred_roots = true;
         let mut remaining = REGION_BUDGET;
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check_cancel(cancel)?;
             let sites = match op {
+                JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
+                    plans[i].deferred_roots = false;
+                    continue;
+                }
                 JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
                 JitInstruction::Dispatch(group) => group,
                 _ => continue,

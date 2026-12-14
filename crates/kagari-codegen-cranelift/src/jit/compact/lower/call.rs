@@ -171,8 +171,8 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid Compact JIT scalar call window"));
         }
-        if self_tail && arg_count != self.calls.param_count {
-            return Err(internal_error("invalid Compact JIT self-tail arity"));
+        if self_tail && (arg_count != self.calls.param_count || !self.root_vars.is_empty()) {
+            return Err(internal_error("invalid Compact JIT self-tail frame"));
         }
         let out = self.result_address();
         let args = if arg_count == 0 {
@@ -190,7 +190,7 @@ impl BodyLowering<'_> {
         } else {
             self.invoke_call(pc, args, out)
         };
-        self.check_status(status);
+        self.resume(status)?;
         self.load_scalar_result(result, out)
     }
 
@@ -276,8 +276,15 @@ impl BodyLowering<'_> {
         let (roots, scalars) = sources
             .split_at_checked(usize::from(refs))
             .ok_or_else(|| internal_error("invalid root count"))?;
-        for (i, &src) in roots.iter().enumerate() {
-            self.copy_root(bases[0] + i as u32, src)?;
+        if !roots.is_empty() {
+            // Reconstruct the call from the published local words. The
+            // fallback is outside private expansion. Its arguments need
+            // no live SSA copies across the fast edge.
+            let base = self.roots();
+            for (i, &src) in roots.iter().enumerate() {
+                let word = self.bank_word(base, src)?;
+                self.store_word(base, bases[0] + i as u32, word)?;
+            }
         }
         for (i, &src) in scalars.iter().enumerate() {
             if let Some(first) = snapshot {
@@ -376,7 +383,7 @@ impl BodyLowering<'_> {
         // Null selects Runtime's staged banks, never the scalar self-tail route.
         let args = self.builder.ins().iconst(self.pointer, 0);
         let status = self.invoke_call(pc, args, out);
-        self.check_status(status);
+        self.resume(status)?;
         self.load_scalar_result(result, out)
     }
 

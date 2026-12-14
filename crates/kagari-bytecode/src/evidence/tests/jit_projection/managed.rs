@@ -198,9 +198,9 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
         expected.insert(
             8,
-            JitInstruction::BindAllocation {
+            JitInstruction::BindArrayLength {
                 root: 3,
-                length: Some(ScalarOperand::Slot(1)),
+                length: ScalarOperand::Slot(1),
             },
         );
     }

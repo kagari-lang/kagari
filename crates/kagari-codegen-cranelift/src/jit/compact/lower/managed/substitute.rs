@@ -5,7 +5,6 @@ use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{BankArgs, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
 };
@@ -17,12 +16,11 @@ impl BodyLowering<'_> {
         args: &BankArgs,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
-        let mut roots = self.roots();
         if let InlineBody::Forward { src, result } | InlineBody::Fresh { src, result, .. } =
             site.body
         {
             if let InlineBody::Fresh { root, .. } = site.body {
-                self.clear_outgoing(roots, root, 1)?;
+                self.clear_outgoing(root, 1)?;
             }
             let (ty, value) = self.read(src)?;
             self.write(result, ty, value)?;
@@ -41,7 +39,7 @@ impl BodyLowering<'_> {
                     receiver: local,
                     scalar: false,
                 } if receiver == 0 => {
-                    let ptr = self.interface_receiver(roots, local, false, miss)?;
+                    let ptr = self.interface_receiver(local, false, miss)?;
                     self.require_object(ptr, miss);
                     ptr
                 }
@@ -59,7 +57,7 @@ impl BodyLowering<'_> {
                             .get(index as usize)
                             .ok_or_else(|| internal_error("invalid receiver index"))?
                     };
-                    self.load_root(roots, source)?
+                    self.load_root(source)?
                 }
             };
             match transfer {
@@ -71,7 +69,7 @@ impl BodyLowering<'_> {
                     let index = src
                         .try_into()
                         .map_err(|_| internal_error("invalid store source"))?;
-                    let bits = self.bank_parameter(roots, args, index, miss)?;
+                    let bits = self.bank_parameter(args, index, miss)?;
                     // Last fallible guard precedes this sole visible effect.
                     self.payload_store(object, offset, bits);
                 }
@@ -87,24 +85,19 @@ impl BodyLowering<'_> {
                     .types
                     .get(usize::from(index))
                     .ok_or_else(|| internal_error("unknown bank argument"))?;
-                let bits = this.bank_parameter(roots, args, index, miss)?;
+                let bits = this.bank_parameter(args, index, miss)?;
                 Ok((ty, this.unpack_scalar(ty, bits)?))
             })?;
             let result = site
                 .result()
                 .ok_or_else(|| internal_error("missing banked result"))?;
             self.write(result, ty, value)?;
-            if EXECUTION_CANCELLATION && args.clear != 0 {
-                // Do not retain a bank base across the call poll.
-                roots = self.roots();
-            }
         }
-        self.clear_outgoing(roots, args.first_out, args.clear)
+        self.retire_inline(args.first_out, args.clear)
     }
 
     fn bank_parameter(
         &mut self,
-        roots: ir::Value,
         args: &BankArgs,
         index: u16,
         miss: ir::Block,
@@ -113,7 +106,7 @@ impl BodyLowering<'_> {
             Prefix::Closure { receiver, scalars } => {
                 if index < u16::from(scalars) {
                     // The exact constructor has only scalar captures.
-                    let ptr = self.load_root(roots, receiver)?;
+                    let ptr = self.load_root(receiver)?;
                     return Ok(self.builder.ins().load(
                         types::I64,
                         MemFlagsData::trusted(),
@@ -128,7 +121,7 @@ impl BodyLowering<'_> {
                 scalar: true,
             } => {
                 if index == 0 {
-                    return self.interface_receiver(roots, receiver, true, miss);
+                    return self.interface_receiver(receiver, true, miss);
                 }
                 1
             }
@@ -148,12 +141,11 @@ impl BodyLowering<'_> {
 
     fn interface_receiver(
         &mut self,
-        roots: ir::Value,
         receiver: u32,
         scalar: bool,
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
-        let ptr = self.object(roots, receiver, miss)?;
+        let ptr = self.object(receiver, miss)?;
         // The verified constructor fixes the application or all applications
         // give the same plan. The aux word is a lineage-local ID.
         let header = self

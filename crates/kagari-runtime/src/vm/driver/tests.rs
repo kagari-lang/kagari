@@ -667,6 +667,7 @@ mod native_return {
                 overflow: Default::default(),
                 slots: vec![ValueType::I32],
                 param_count: 0,
+                local_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
                     instructions: vec![JitInstruction::Constant { dst: 0, bits: 7 }],

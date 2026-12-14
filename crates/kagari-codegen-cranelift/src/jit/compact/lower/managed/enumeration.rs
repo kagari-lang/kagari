@@ -15,7 +15,6 @@ impl BodyLowering<'_> {
         dst: u32,
         op: EnumOp,
     ) -> Result<(), BackendCompileError> {
-        let roots = self.roots();
         if let EnumOp::Construct {
             tag,
             payload,
@@ -28,7 +27,7 @@ impl BodyLowering<'_> {
             let prefix = heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT);
             let word = match payload {
                 JitSlot::Empty => self.builder.ins().iconst(self.pointer, prefix as i64),
-                JitSlot::Root(slot) => self.load_root(roots, slot)?,
+                JitSlot::Root(slot) => self.load_root(slot)?,
                 JitSlot::Scalar(slot) => {
                     let bank = self.scalar_bank();
                     let bits = self.load_staged(bank, slot)?;
@@ -41,20 +40,20 @@ impl BodyLowering<'_> {
                         .bor_imm_u(high, (prefix | heap::HAS_PAYLOAD) as i64)
                 }
             };
-            self.store_root(roots, dst, word)?;
-            self.clear_outgoing(roots, first_out, clear)?;
+            self.store_root(dst, word)?;
+            self.clear_outgoing(first_out, clear)?;
             return Ok(());
         }
         let miss = self.miss_block();
         let output = match op {
             EnumOp::Construct { .. } => unreachable!(),
             EnumOp::Direct { receiver } => {
-                let object = self.object(roots, receiver, miss)?;
-                self.store_root(roots, dst, object)?;
+                let object = self.object(receiver, miss)?;
+                self.store_root(dst, object)?;
                 None
             }
             EnumOp::Scalar { receiver, tag } => {
-                let word = self.load_root(roots, receiver)?;
+                let word = self.load_root(receiver)?;
                 let prefix =
                     heap::INLINE | heap::HAS_PAYLOAD | (usize::from(tag) << heap::TAG_SHIFT);
                 let mask = (1_i64 << heap::PAYLOAD_SHIFT) - 1;
@@ -77,7 +76,7 @@ impl BodyLowering<'_> {
                 variants,
                 expected,
             } => {
-                let word = self.load_root(roots, receiver)?;
+                let word = self.load_root(receiver)?;
                 let tag = self.enum_tag(word, storage, miss);
                 let valid = self.builder.ins().icmp_imm_u(
                     IntCC::UnsignedLessThan,

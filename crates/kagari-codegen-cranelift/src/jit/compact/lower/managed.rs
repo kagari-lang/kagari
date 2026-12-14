@@ -22,15 +22,6 @@ use kagari_exec::{
 use super::BodyLowering;
 use crate::internal_error;
 
-/// The live bank owns the allocation across callbacks. Only its nonmoving
-/// base and immutable extent are SSA values. Never carry a bank or an
-/// interior pointer through a call.
-#[derive(Clone, Copy)]
-pub(super) enum AllocationValue {
-    Struct(ir::Value),
-    Array { ptr: ir::Value, length: ir::Value },
-}
-
 fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
     slot.checked_mul(width)
         .and_then(|n| i32::try_from(n).ok())
@@ -38,40 +29,21 @@ fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
 }
 
 impl BodyLowering<'_> {
-    pub(super) fn bind_allocation(
+    pub(super) fn bind_array_length(
         &mut self,
         root: u32,
-        length: Option<ScalarOperand>,
+        count: ScalarOperand,
     ) -> Result<(), BackendCompileError> {
-        // Definite initialization and a sole writer make this instruction
-        // dominate every direct use. A new loop iteration executes this
-        // load again, even when the previous object escaped through an alias.
-        let roots = self.roots();
-        let ptr = self.bank_word(roots, root)?;
-        let value = match length {
-            None => AllocationValue::Struct(ptr),
-            Some(count) => {
-                let length = match count {
-                    ScalarOperand::Slot(slot) => self.read_bits(slot)?,
-                    ScalarOperand::Immediate(n) => {
-                        self.builder.ins().iconst(types::I64, i64::from(n))
-                    }
-                };
-                AllocationValue::Array { ptr, length }
-            }
+        // The sole writer dominates each direct use. Re-executing the
+        // constructor in a loop captures the new allocation's count.
+        let length = match count {
+            ScalarOperand::Slot(slot) => self.read_bits(slot)?,
+            ScalarOperand::Immediate(n) => self.builder.ins().iconst(types::I64, i64::from(n)),
         };
-        if self.region.is_some() || self.allocations.insert(root, value).is_some() {
-            return Err(internal_error("invalid Compact allocation binding"));
+        if self.region.is_some() || self.array_lengths.insert(root, length).is_some() {
+            return Err(internal_error("invalid Compact array binding"));
         }
         Ok(())
-    }
-
-    fn allocation_value(&self, root: u32) -> Option<AllocationValue> {
-        // Substitutions have a different local numbering space.
-        if self.region.is_some() {
-            return None;
-        }
-        self.allocations.get(&root).copied()
     }
 
     /// A helper borrows the existing live frame. Synchronize only the
@@ -104,7 +76,7 @@ impl BodyLowering<'_> {
             .ins()
             .call_indirect(signature, callback, &[self.runtime, pc]);
         let status = self.builder.inst_results(call)[0];
-        self.check_status(status);
+        self.resume(status)?;
         if let Some(dst) = output {
             // A successful stateful helper has published every pending frame.
             let base = self.physical_scalars();
@@ -149,7 +121,7 @@ impl BodyLowering<'_> {
         self.builder.ins().select(pending, staged, physical)
     }
 
-    pub(super) fn roots(&mut self) -> ir::Value {
+    fn physical_roots(&mut self) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
@@ -158,14 +130,36 @@ impl BodyLowering<'_> {
         )
     }
 
-    pub(super) fn load_root(
-        &mut self,
-        roots: ir::Value,
-        src: u32,
-    ) -> Result<ir::Value, BackendCompileError> {
-        if let Some(region) = &self.region {
-            return Ok(self.builder.use_var(region.roots[src as usize]));
+    pub(super) fn refresh_roots(&mut self) -> Result<(), BackendCompileError> {
+        debug_assert!(self.region.is_none());
+        if !self.root_vars.is_empty() {
+            let roots = self.physical_roots();
+            self.builder.def_var(self.root_base, roots);
+            for i in 0..self.root_vars.len() {
+                let value = self.bank_word(roots, i as u32)?;
+                self.builder.def_var(self.root_vars[i], value);
+            }
         }
+        Ok(())
+    }
+
+    pub(super) fn roots(&mut self) -> ir::Value {
+        debug_assert!(self.region.is_none());
+        if self.root_vars.is_empty() {
+            self.physical_roots()
+        } else {
+            self.builder.use_var(self.root_base)
+        }
+    }
+
+    pub(super) fn load_root(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
+        if let Some(&var) = self.root_vars.get(src as usize) {
+            return Ok(self.builder.use_var(var));
+        }
+        if self.region.is_some() {
+            return Err(internal_error("unknown private root"));
+        }
+        let roots = self.roots();
         self.bank_word(roots, src)
     }
 
@@ -199,14 +193,13 @@ impl BodyLowering<'_> {
 
     pub(super) fn clear_outgoing(
         &mut self,
-        roots: ir::Value,
         first: u32,
         count: u8,
     ) -> Result<(), BackendCompileError> {
         if count != 0 {
             let null = self.builder.ins().iconst(self.pointer, 0);
             for i in 0..u32::from(count) {
-                self.store_root(roots, first + i, null)?;
+                self.store_root(first + i, null)?;
             }
         }
         Ok(())
@@ -214,18 +207,33 @@ impl BodyLowering<'_> {
 
     pub(super) fn store_root(
         &mut self,
-        roots: ir::Value,
         dst: u32,
         value: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        if let Some(region) = &self.region {
-            self.builder.def_var(region.roots[dst as usize], value);
-            return Ok(());
+        if let Some(&var) = self.root_vars.get(dst as usize) {
+            self.builder.def_var(var, value);
+            if self.region.is_some() {
+                return Ok(());
+            }
+        } else if self.region.is_some() {
+            return Err(internal_error("unknown private root"));
         }
+        // Real frames always publish before the next operation, including
+        // a trap, callback, nested entry or direct child return.
+        let roots = self.roots();
+        self.store_word(roots, dst, value)
+    }
+
+    pub(super) fn store_word(
+        &mut self,
+        bank: ir::Value,
+        dst: u32,
+        value: ir::Value,
+    ) -> Result<(), BackendCompileError> {
         self.builder.ins().store(
             MemFlagsData::trusted(),
             value,
-            roots,
+            bank,
             offset(dst, self.pointer.bytes())?,
         );
         Ok(())
@@ -244,14 +252,12 @@ impl BodyLowering<'_> {
             base,
             offset(index, 16)? + 8,
         );
-        let roots = self.roots();
-        self.store_root(roots, dst, value)
+        self.store_root(dst, value)
     }
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
-        let roots = self.roots();
-        let value = self.load_root(roots, src)?;
-        self.store_root(roots, dst, value)
+        let value = self.load_root(src)?;
+        self.store_root(dst, value)
     }
 
     pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
@@ -276,13 +282,8 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(next);
     }
 
-    fn object(
-        &mut self,
-        roots: ir::Value,
-        receiver: u32,
-        miss: ir::Block,
-    ) -> Result<ir::Value, BackendCompileError> {
-        let ptr = self.load_root(roots, receiver)?;
+    fn object(&mut self, receiver: u32, miss: ir::Block) -> Result<ir::Value, BackendCompileError> {
+        let ptr = self.load_root(receiver)?;
         self.require_object(ptr, miss);
         Ok(ptr)
     }
@@ -331,13 +332,12 @@ impl BodyLowering<'_> {
 
     fn store_edge(
         &mut self,
-        roots: ir::Value,
         src: u32,
         object: ir::Value,
         offset: i32,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
-        let child = self.load_root(roots, src)?;
+        let child = self.load_root(src)?;
         let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
         self.require(present, miss);
         self.payload_store(object, offset, child);
@@ -352,23 +352,18 @@ impl BodyLowering<'_> {
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
         let offset = displacement(layout, transfer)?;
-        let roots = self.roots();
-        let ptr = match self.allocation_value(receiver) {
-            Some(AllocationValue::Struct(ptr)) if layout.shape == FieldShape::Struct => ptr,
-            Some(_) => return Err(internal_error("invalid bound field receiver")),
-            None => self.load_root(roots, receiver)?,
-        };
+        let ptr = self.load_root(receiver)?;
         let miss = self.variant_guard(ptr, layout);
         match transfer {
             Transfer::WriteRoot(src) => {
                 // Displacement permits a root write only on an ordinary Struct.
                 let miss = self.miss_block();
-                self.store_edge(roots, src, ptr, offset, miss)?;
+                self.store_edge(src, ptr, offset, miss)?;
                 return self.fallback(miss, pc, None, transfer);
             }
             Transfer::ReadRoot(dst) => {
                 let value = self.field_word(ptr, offset);
-                self.store_root(roots, dst, value)?;
+                self.store_root(dst, value)?;
             }
             Transfer::ReadScalar(dst) => {
                 let bits = self.field_word(ptr, offset);
@@ -390,7 +385,6 @@ impl BodyLowering<'_> {
     /// on every backedge, even when the target remains the same.
     pub(super) fn captures(
         &mut self,
-        roots: ir::Value,
         inputs: ClosureInputs,
     ) -> Result<(Vec<ir::Value>, Vec<ir::Value>), BackendCompileError> {
         let refs = u16::from(inputs.refs);
@@ -398,7 +392,7 @@ impl BodyLowering<'_> {
         if refs + scalars == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        let ptr = self.load_root(roots, inputs.receiver)?;
+        let ptr = self.load_root(inputs.receiver)?;
         let mut load = |i| {
             self.builder.ins().load(
                 types::I64,
@@ -467,25 +461,24 @@ impl BodyLowering<'_> {
             return Err(internal_error("invalid managed array transfer"));
         }
         let miss = self.miss_block();
-        let roots = self.roots();
         let position = self.read_bits(index)?;
-        let base = match self.allocation_value(receiver) {
-            Some(AllocationValue::Array { ptr, length }) => {
-                let valid = self
-                    .builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThan, position, length);
-                self.require(valid, miss);
-                self.element_address(ptr, position, kind)
-            }
-            None => {
-                let ptr = self.object(roots, receiver, miss)?;
-                self.element(ptr, position, kind, miss)
-            }
-            _ => return Err(internal_error("invalid bound array receiver")),
+        let ptr = self.load_root(receiver)?;
+        // An expansion has a separate numbering space.
+        let base = if self.region.is_none()
+            && let Some(&length) = self.array_lengths.get(&receiver)
+        {
+            let valid = self
+                .builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThan, position, length);
+            self.require(valid, miss);
+            self.element_address(ptr, position, kind)
+        } else {
+            self.require_object(ptr, miss);
+            self.element(ptr, position, kind, miss)
         };
         match transfer {
-            Transfer::WriteRoot(src) => self.store_edge(roots, src, base, 0, miss)?,
+            Transfer::WriteRoot(src) => self.store_edge(src, base, 0, miss)?,
             Transfer::ReadRoot(dst) => {
                 let child = self
                     .builder
@@ -493,7 +486,7 @@ impl BodyLowering<'_> {
                     .load(self.pointer, MemFlagsData::trusted(), base, 0);
                 let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
                 self.require(present, miss);
-                self.store_root(roots, dst, child)?;
+                self.store_root(dst, child)?;
             }
             Transfer::ReadScalar(dst) => {
                 let bits = self.load_element(base, kind)?;
@@ -586,7 +579,6 @@ impl BodyLowering<'_> {
             offset_of!(JitVmCtx, installed_primitives) as i32,
         );
         self.require(active, miss);
-        let roots = self.roots();
         let scalar = match kind {
             InstalledOp::NativeLeaf { slot, dst } => {
                 // Inputs already occupy the ordinary call windows. A miss
@@ -616,7 +608,7 @@ impl BodyLowering<'_> {
                 let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
                 self.require(valid, miss);
                 if let Some(dst) = dst {
-                    self.store_root(roots, dst, slot)?;
+                    self.store_root(dst, slot)?;
                 }
                 None
             }
@@ -636,7 +628,7 @@ impl BodyLowering<'_> {
                 kind @ (ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength),
                 dst,
             ) => {
-                let ptr = self.object(roots, receiver, miss)?;
+                let ptr = self.object(receiver, miss)?;
                 let expected = if kind == ScalarPrimitive::StringLength {
                     heap::STRING
                 } else {
@@ -664,7 +656,7 @@ impl BodyLowering<'_> {
                 Some(dst)
             }
             kind => {
-                let ptr = self.object(roots, receiver, miss)?;
+                let ptr = self.object(receiver, miss)?;
                 let bank = self.scalar_bank();
                 let position = self.load_staged(bank, index)?;
                 match kind {
@@ -685,7 +677,7 @@ impl BodyLowering<'_> {
                         // A vacant Buffer slot is a canonical provider error.
                         let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
                         self.require(valid, miss);
-                        self.store_root(roots, dst, edge)?;
+                        self.store_root(dst, edge)?;
                         None
                     }
                     InstalledOp::Write(element) => {
@@ -693,7 +685,7 @@ impl BodyLowering<'_> {
                         if element == ArrayKind::Ref {
                             // Admission excludes any reachable Host proxy.
                             // Storage and parking checks are both vacuous.
-                            self.store_edge(roots, receiver + 1, base, 0, miss)?;
+                            self.store_edge(receiver + 1, base, 0, miss)?;
                         } else {
                             let bits = self.load_staged(bank, index + 1)?;
                             self.store_element(element, base, bits, miss)?;
@@ -704,7 +696,7 @@ impl BodyLowering<'_> {
                 }
             }
         };
-        self.clear_outgoing(roots, first_out, clear)?;
+        self.clear_outgoing(first_out, clear)?;
         self.recover(miss, |this| this.call_with_banks(pc, scalar))
     }
 
@@ -790,15 +782,14 @@ impl BodyLowering<'_> {
         text: bool,
         invert: bool,
     ) -> Result<(), BackendCompileError> {
-        let roots = self.roots();
         let (same, miss) = if text {
             let miss = self.miss_block();
-            let a = self.object(roots, left, miss)?;
-            let b = self.object(roots, right, miss)?;
+            let a = self.object(left, miss)?;
+            let b = self.object(right, miss)?;
             (self.text_equal(a, b, miss), Some(miss))
         } else {
-            let a = self.load_root(roots, left)?;
-            let b = self.load_root(roots, right)?;
+            let a = self.load_root(left)?;
+            let b = self.load_root(right)?;
             (self.builder.ins().icmp(IntCC::Equal, a, b), None)
         };
         let value = if invert {

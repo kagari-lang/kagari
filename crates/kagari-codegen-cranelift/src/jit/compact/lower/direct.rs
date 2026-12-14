@@ -60,6 +60,20 @@ struct Child {
 }
 
 impl BodyLowering<'_> {
+    // A fresh frame has an empty outgoing window. Only a surviving
+    // CopyRoot can leave arguments staged across instructions. Real
+    // children and slow calls clear their own window on completion.
+    pub(super) fn retire_inline(
+        &mut self,
+        first: u32,
+        count: u8,
+    ) -> Result<(), BackendCompileError> {
+        if self.region.is_some() || self.direct_calls.plan.deferred_roots {
+            return Ok(());
+        }
+        self.clear_outgoing(first, count)
+    }
+
     pub(super) fn fallback_call(
         &mut self,
         site: &DirectCall,
@@ -226,7 +240,7 @@ impl BodyLowering<'_> {
         } else {
             self.builder.ins().iconst(types::I64, 0)
         };
-        self.finish_child(terminal, scalar);
+        self.finish_child(terminal, scalar)?;
         let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
 
@@ -235,9 +249,9 @@ impl BodyLowering<'_> {
         let previous = self.builder.ins().iadd_imm_s(pending, -1);
         self.set_banks(site, previous, roots);
         if let JitSlot::Root(dst) = site.result {
-            self.store_root(roots, dst, bits)?;
+            self.store_root(dst, bits)?;
         }
-        self.clear_outgoing(roots, site.first_out, site.clear)?;
+        self.clear_outgoing(site.first_out, site.clear)?;
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
         if let JitSlot::Scalar(dst) = site.result {
@@ -280,14 +294,13 @@ impl BodyLowering<'_> {
             self.scalar_stage()
         };
         let (captured_refs, captured_scalars) = match site.captures {
-            Some(inputs) => self.captures(roots, inputs)?,
+            Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
         };
         let inputs = self.populate(
             site,
             credit,
             words,
-            roots,
             [top, args],
             [&captured_refs, &captured_scalars],
         )?;
@@ -333,7 +346,6 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         credit: ir::Value,
         words: Option<usize>,
-        roots: ir::Value,
         banks: [ir::Value; 2],
         captures: [&[ir::Value]; 2],
     ) -> Result<Vec<ir::Value>, BackendCompileError> {
@@ -377,7 +389,7 @@ impl BodyLowering<'_> {
                         .next()
                         .ok_or_else(|| internal_error("missing deferred argument"))?;
                     if bank == 0 {
-                        self.load_root(roots, src)?
+                        self.load_root(src)?
                     } else {
                         self.read_bits(src)?
                     }
@@ -385,7 +397,9 @@ impl BodyLowering<'_> {
                 if bank == 1 && words.is_some() {
                     inputs.push(value);
                 } else {
-                    self.store_root(banks[bank], i as u32, value)?;
+                    // Child indices (including its scalar stage) are never
+                    // definitions of the suspended caller's local roots.
+                    self.store_word(banks[bank], i as u32, value)?;
                 }
             }
         }
@@ -410,7 +424,11 @@ impl BodyLowering<'_> {
         }
     }
 
-    fn finish_child(&mut self, terminal: ir::Value, scalar: ir::Value) {
+    fn finish_child(
+        &mut self,
+        terminal: ir::Value,
+        scalar: ir::Value,
+    ) -> Result<(), BackendCompileError> {
         let signature = *self.direct_calls.finish.get_or_insert_with(|| {
             let mut sig = Signature::new(self.builder.func.signature.call_conv);
             sig.params
@@ -430,6 +448,6 @@ impl BodyLowering<'_> {
             &[self.runtime, terminal, scalar],
         );
         let status = self.builder.inst_results(call)[0];
-        self.check_status(status);
+        self.resume(status)
     }
 }

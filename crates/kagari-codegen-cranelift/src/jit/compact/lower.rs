@@ -7,10 +7,7 @@ mod numeric;
 mod ranges;
 mod region;
 
-use self::{
-    call::CallLowering, direct::DirectCalls, managed::AllocationValue, numeric::Exit,
-    region::Region,
-};
+use self::{call::CallLowering, direct::DirectCalls, numeric::Exit, region::Region};
 use super::{abi, check_cancel, plan::Plan};
 use crate::internal_error;
 use cranelift_codegen::{
@@ -30,8 +27,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
-        ScalarTerminator, ScalarTrap,
+        DirectCall, JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition,
+        ScalarOperand, ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -107,7 +104,10 @@ pub(super) fn define_linked(
 
     let calls = CallLowering::new(&mut builder, module, vmctx, credit, body, cancel)?;
 
+    let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
+        root_base,
+        root_vars: Vec::new(),
         builder,
         overflow: body.overflow,
         slots: Vec::with_capacity(body.slots.len()),
@@ -119,7 +119,7 @@ pub(super) fn define_linked(
         effects: None,
         direct_calls,
         region: None,
-        allocations: BTreeMap::new(),
+        array_lengths: BTreeMap::new(),
         bodies,
 
         out,
@@ -210,6 +210,8 @@ struct BodyLowering<'a> {
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     slots: Vec<(ValueType, Variable)>,
+    root_base: Variable,
+    root_vars: Vec<Variable>,
     blocks: Vec<ir::Block>,
     vmctx: ir::Value,
     pointer: ir::Type,
@@ -218,7 +220,7 @@ struct BodyLowering<'a> {
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls,
     region: Option<Region>,
-    allocations: BTreeMap<u32, AllocationValue>,
+    array_lengths: BTreeMap<u32, ir::Value>,
     bodies: &'a [Option<JitBody>],
     out: Option<ir::Value>,
     error: ir::Block,
@@ -231,6 +233,12 @@ impl BodyLowering<'_> {
         ingress: Ingress,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        // Bound reload work at each continuation. Cover every local of
+        // an admitted direct child. Wider bodies keep the rest in Scratch.
+        for _ in 0..body.local_refs.min(DirectCall::BANK_LIMIT) {
+            self.root_vars.push(self.builder.declare_var(self.pointer));
+        }
+        self.refresh_roots()?;
         for (index, &ty) in body.slots.iter().enumerate() {
             check_cancel(cancel)?;
             let var = self.builder.declare_var(scalar_type(ty)?);
@@ -380,8 +388,8 @@ impl BodyLowering<'_> {
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
-            JitInstruction::BindAllocation { root, length } => {
-                self.bind_allocation(root, length)?
+            JitInstruction::BindArrayLength { root, length } => {
+                self.bind_array_length(root, length)?
             }
             JitInstruction::Primitive {
                 pc,
@@ -593,10 +601,7 @@ impl BodyLowering<'_> {
             self.builder
                 .ins()
                 .icmp_imm_s(IntCC::NotEqual, status, i64::from(JIT_STATUS_OK));
-        self.stop_if(failed, status);
-    }
 
-    fn stop_if(&mut self, condition: ir::Value, status: ir::Value) {
         let next = self.builder.create_block();
         // A successful slow callback still needs to restore its result
         // before joining the hot path. Keep that private continuation cold.
@@ -609,7 +614,7 @@ impl BodyLowering<'_> {
         }
         self.builder
             .ins()
-            .brif(condition, self.error, &[status.into()], next, &[]);
+            .brif(failed, self.error, &[status.into()], next, &[]);
         self.builder.switch_to_block(next);
     }
 
@@ -617,11 +622,15 @@ impl BodyLowering<'_> {
         match slot {
             JitSlot::Empty => Ok(self.builder.ins().iconst(types::I64, 0)),
             JitSlot::Scalar(src) => self.read_bits(src),
-            JitSlot::Root(src) => {
-                let roots = self.roots();
-                self.load_root(roots, src)
-            }
+            JitSlot::Root(src) => self.load_root(src),
         }
+    }
+
+    // A successful poll preserves the activation. A stateful continuation
+    // may have a different bank and new local results even on the cold edge.
+    fn resume(&mut self, status: ir::Value) -> Result<(), BackendCompileError> {
+        self.check_status(status);
+        self.refresh_roots()
     }
 
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {

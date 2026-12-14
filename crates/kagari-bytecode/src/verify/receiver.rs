@@ -43,11 +43,8 @@ pub(super) fn constructor(op: Opcode) -> bool {
     )
 }
 
-fn direct_receiver(op: DecodedInstruction) -> Option<u32> {
+fn array_receiver(op: DecodedInstruction) -> Option<u32> {
     match op.operands {
-        Operands::AggregateRead { receiver, .. } | Operands::StructFieldWrite { receiver, .. } => {
-            Some(receiver)
-        }
         Operands::Abc { a, .. }
             if matches!(
                 op.opcode,
@@ -83,7 +80,7 @@ impl Local {
         // A copy made on a previous iteration can still name an older
         // object. Bind only the destination itself, never such a copy.
         (self.accessed && matches!(self.writer, Definition::Single(i) if i as usize == ordinal))
-            .then_some(ConstructorUse::Local)
+            .then_some(ConstructorUse::Array)
     }
 }
 
@@ -122,7 +119,7 @@ pub(super) fn collect(
             if !reachable {
                 continue;
             }
-            if let Some(root) = direct_receiver(code[ordinal]) {
+            if let Some(root) = array_receiver(code[ordinal]) {
                 locals[root as usize].accessed = true;
             }
             if let Some(slot) = effect.temporary_write

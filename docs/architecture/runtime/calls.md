@@ -178,6 +178,16 @@ initialized roots may extend beyond the vector length into admitted spare
 capacity. Empty user windows start at the parent's outgoing base even
 with captures.
 
+The backend mirrors a bounded prefix of the current local roots in SSA.
+Every definition also updates its physical slot. A stateful callback can
+replace the bank or its contents, so its successful continuation reads a
+fresh prefix. Prefilling child slot zero writes the child's window and
+leaves parent local zero unchanged. A private expansion has independent
+SSA slots and cannot collect. A miss reconstructs its arguments from the
+parent's physical locals. A successful expansion can omit outgoing root
+clears only when the window is known empty or private. Real children and
+ordinary calls still retire the full window.
+
 Scalar locals are SSA values. A machine entry takes up to two words in
 registers or reads its full parameter prefix from the supplied snapshot
 or bank before it can write any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)

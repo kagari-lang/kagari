@@ -10,7 +10,6 @@ use kagari_exec::jit::{DirectCall, JitBody, JitSlot, ScalarTerminator};
 use std::mem;
 
 pub(super) struct Region {
-    pub(super) roots: Vec<Variable>,
     pub(super) staged: Vec<Variable>,
     pub(super) miss: ir::Block,
     // Compile-time only. Values and guards are emitted in program order.
@@ -96,17 +95,16 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
-        let roots = self.roots();
         let [refs, scalars] = site.extents.map(usize::from);
+        let mut root_vars = Vec::with_capacity(refs);
         let mut region = Region {
-            roots: Vec::with_capacity(refs),
             staged: Vec::with_capacity(scalars),
             writes: Vec::new(),
             miss,
         };
         let (root_args, scalar_args) = site.sources.split_at(usize::from(site.params[0]));
         let (ref_prefix, scalar_prefix) = match site.captures {
-            Some(inputs) => self.captures(roots, inputs)?,
+            Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
         };
         for index in 0..refs {
@@ -114,10 +112,10 @@ impl BodyLowering<'_> {
             if let Some(&word) = ref_prefix.get(index) {
                 self.builder.def_var(v, word);
             } else if let Some(&src) = root_args.get(index - ref_prefix.len()) {
-                let word = self.load_root(roots, src)?;
+                let word = self.load_root(src)?;
                 self.builder.def_var(v, word);
             }
-            region.roots.push(v);
+            root_vars.push(v);
         }
         for _ in 0..scalars {
             region.staged.push(self.builder.declare_var(types::I64));
@@ -140,18 +138,20 @@ impl BodyLowering<'_> {
             .map(|_| self.builder.create_block())
             .collect();
         let parent = self.region.replace(region);
+        let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
         let bits = self.region_body(body, miss, cancel)?;
         self.region = parent;
+        self.root_vars = root_vars;
         self.slots = slots;
         self.blocks = blocks;
         if let JitSlot::Scalar(dst) = site.result {
             self.write_bits(dst, bits)?;
         } else if let JitSlot::Root(dst) = site.result {
-            self.store_root(roots, dst, bits)?;
+            self.store_root(dst, bits)?;
         }
-        self.clear_outgoing(roots, site.first_out, site.clear)
+        self.retire_inline(site.first_out, site.clear)
     }
 
     fn region_body(

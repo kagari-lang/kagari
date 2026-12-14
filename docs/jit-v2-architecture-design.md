@@ -4614,3 +4614,81 @@ with and without cancellation via `scripts/check_features.py --jit-only`.
 Windows object execution is target-gated. Local gates passed, production
 −17 effective lines. Next unify local roots with private expanded roots
 and remeasure the existing field forwarding rule.
+
+### JV50 Share root SSA between frames and expansions
+
+```mermaid
+flowchart LR
+    P[Verified local prefix] --> V[Current SSA values]
+    V -->|real definition| R[Physical roots]
+    R -->|call miss| C[Stage original inputs]
+    R -->|successful Runtime resume| V
+    V -->|expand arguments| E[Private SSA slots]
+    E -->|success| V
+```
+
+Use [Cranelift 0.137.1 sealed block joins](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/ssa.rs#L191-L218)
+for local references as for scalars. [Runtime](architecture/runtime/calls.md)
+still owns exact roots and publication. Mirror the first 32 locals,
+covering every direct child. Wider bodies read the suffix in place.
+This replaces JV20's struct base binding and its pointer lifetime
+exception. Only [immutable extents](spec/jit.md) cross transitions.
+A linked scan can prove every outgoing copy deferred. Successful
+expansions then need no clearing. Any surviving outgoing copy defeats
+that proof. Standalone lowering defaults to clearing. Machine children
+can overwrite the outgoing window even without copies.
+
+In a five-reference call, retaining all recovery operands in SSA
+caused loop spills (JV38 four pairs, 40.21 → 71.62 µs). Suppressing
+empty clears alone gave 71.46 → 71.58. Reconstructing the miss from
+the written-through local bank restored 39.75. Then suppressing the
+five redundant stores gave 39.04 → 31.27. Restricting SSA to
+field, array and copy inputs cut preparation growth on a 17-case
+screen to 5.5% from 7.3% but cost 12.5% on Richards and 14% on Bounce
+versus the full prefix. List improved 2.6%. Keep one prefix policy.
+
+JV38 vs JV49, four pairs of 12 checked kernels, µs. Reference array
+41.21 → 31.94, five arguments 40.10 → 32.00, interface 106.46 → 91.06,
+Vec get / iter / each 147.90 → 141.19 / 295.00 → 256.54 / 428.88 →
+376.77. One argument and direct fields within 1%. Preparation sum
+263.96 → 283.08 ms, text 520548 → 517048 B. With wrapping arithmetic
+the corresponding five arguments took 39.02 → 15.85 and the reference
+array 40.06 → 31.31, preparation 251.35 → 271.57 ms. Compare only
+identical policies. The wrapping and AWFY runs preceded the conservative
+standalone default. The linked scan and emitted linked paths agree.
+
+Full JV30 screen, two pairs, every route full native. Overall B/A
+**0.874**. NBody 51.39 → 31.68 ms, Bounce 60.92 → 46.82, Richards
+248.60 → 164.56 (0.661–0.663), CD 219.69 → 186.12, Havlak 317.21 →
+290.19, Mandelbrot +1.2%. Against JV08 warmed HotSpot, micro / macro /
+all **3.295 / 5.385 / 3.927**. In separate diagnostic builds NBody.advance
+and Ball.bounce both lost 120 B of ARM64 text. The latter lost 30
+loads. Neither changed warm direct entries or publications.
+
+Independent review covered physical slot initialization, misses,
+publication, sparse images, standalone entries and the array proof.
+Strengthened the renewed-bank and child-zero / parent-zero witnesses.
+Seven backend, seven bytecode, seven Runtime, 18 SDK and nine
+cancellation checks passed. Compiler-free JIT consumers passed in both cancellation
+configurations. Windows execution remains with CI. Local gates passed.
+Production +11 effective lines. Next remove repeated window descriptors
+and compare
+field forwarding against ordinary root SSA.
+
+#### Remaining machine calls and publication
+
+In a separate JV49 build, increment a per-site atomic counter on
+each executed machine call keyed by caller wire ID, PC and actual
+target. On entry to effect and ordinary call callbacks attribute
+pending depth to the instruction about to publish. Count leaf returns
+and misses separately. Check sums against direct entries and published
+frames over the unobserved full-size warm invocation. Exclude diagnostic
+timing. These counts locate work, not its cycle cost.
+
+| Case | Direct children | Published frames | Concentration |
+| --- | ---: | ---: | --- |
+| Richards | 20820201 | 425 | 6579000 each in take_message and four-way dispatch |
+| Havlak | 12869321 | 275595 | 12301 MakeStruct callbacks publish 220621 frames, 199375 from dfs |
+| CD | 8312972 | 289393 | 1566708 LoadStaticRef callbacks publish 222588 frames |
+| DeltaBlue | 5641408 | 90005 | 108023 LoadStaticRef callbacks publish 71624 frames |
+| JSON | 6435201 | 662435 | 449200 Native string comparisons publish 391000 frames, 240800 slice misses publish 173900 |

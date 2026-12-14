@@ -24,9 +24,8 @@ impl BodyLowering<'_> {
         );
         let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, reserve, 0);
         self.require(enabled, miss);
-        let roots = self.roots();
         for i in 0..plan.counts[0] {
-            let word = self.load_root(roots, plan.bases[0] + u32::from(i))?;
+            let word = self.load_root(plan.bases[0] + u32::from(i))?;
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
             self.require(valid, miss);
         }
@@ -54,15 +53,19 @@ impl BodyLowering<'_> {
             if count == 0 {
                 continue;
             }
-            let base = if bank == 0 { roots } else { self.scalar_bank() };
+            let base = if bank == 0 {
+                self.roots()
+            } else {
+                self.scalar_bank()
+            };
             for index in 0..count {
                 let word = self.bank_word(base, plan.bases[bank] + u32::from(index))?;
                 self.builder.ins().store(flags, word, slot, offset);
                 offset += 8;
             }
         }
-        self.store_root(roots, plan.dst, slot)?;
-        self.clear_outgoing(roots, plan.first_out, plan.clear)?;
+        self.store_root(plan.dst, slot)?;
+        self.clear_outgoing(plan.first_out, plan.clear)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
         self.effect(plan.pc, [None, None], None)?;

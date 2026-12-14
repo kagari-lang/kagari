@@ -12,8 +12,8 @@ use crate::{
     protocol_exec::hashing::ScalarHash,
 };
 
-/// One projected synchronous body. Scalars are locals, roots are bank indices;
-/// the scalar ingress prefix contains captures followed by parameters, excluding
+/// One projected synchronous body. Root indices name initialized bank storage.
+/// The scalar ingress prefix contains captures followed by parameters, excluding
 /// references owned by Runtime.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
@@ -22,6 +22,9 @@ pub struct JitBody {
     pub slots: Vec<ValueType>,
     /// Number of initialized scalar ingress slots (including closure captures).
     pub param_count: usize,
+    /// Complete local root prefix, excluding the overlapping outgoing window.
+    /// Even unused words are initialized. Verification establishes live reads.
+    pub local_refs: usize,
     pub outgoing_scalars: usize,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
@@ -77,13 +80,12 @@ pub enum JitInstruction {
         dst: u32,
         index: u32,
     },
-    /// Bind a successfully constructed, single-writer local. The root bank
-    /// still owns the live object. Each execution captures a new identity
-    /// and, for a fixed array, the current u64 count or the literal length.
-    /// No property of the mutable payload follows from this binding.
-    BindAllocation {
+    /// A single-writer fixed array has its verified element layout.
+    /// Snapshot its immutable count on each execution of the constructor.
+    /// The current root always supplies the live base.
+    BindArrayLength {
         root: u32,
-        length: Option<ScalarOperand>,
+        length: ScalarOperand,
     },
     /// Fixed array access. The exact verified element type fixes the stride.
     Array {
@@ -101,7 +103,8 @@ pub enum JitInstruction {
         layout: FieldLayout,
         transfer: Transfer,
     },
-    /// Copy between slots of the admitted root bank, including outgoing arguments.
+    /// Copy a local to a local or outgoing argument. Only this projection can
+    /// leave a newly staged argument live after a successful instruction.
     CopyRoot {
         dst: u32,
         src: u32,
@@ -537,7 +540,9 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
 /// Prefix of the Runtime invocation for entries that use managed operations.
 /// Roots follow the current frame, including admitted child windows in spare
-/// Scratch capacity. Every child root must be initialized before entry.
+/// Scratch capacity. Initialize every local before entry and start with
+/// null outgoing roots. Consuming callbacks retire the whole outgoing
+/// window. Other successful callbacks preserve it, even across relocation.
 /// The scalar base stays at the last published frame. Pending children share
 /// one staging window. Locals are SSA values, and every call consumes the
 /// caller's entire outgoing window. A child must read its full argument
@@ -598,8 +603,8 @@ impl JitCapacity {
 /// An actor-local, synchronous invocation context. Its pointers may not escape.
 #[repr(C)]
 pub struct JitVmCtx {
-    /// Unique callback state. Entries accessing managed slots require
-    /// a valid JitBanks prefix for the exact projected body.
+    /// Unique callback state. Any body with local roots or managed accesses
+    /// requires a valid JitBanks prefix, even if a root is never read.
     pub runtime: *mut c_void,
     /// Checks cancellation at a call or taken back edge without collecting.
     /// Success leaves the activation, pending calls and both banks untouched.
@@ -743,16 +748,14 @@ impl JitEntry {
     /// # Safety
     /// The caller must retain the image owner, admit the exact body and stack,
     /// supply its readable parameter prefix and a disjoint writable answer,
-    /// and keep the invocation context valid until control returns. For
-    /// managed operations this includes the JitBanks contract. No Rust
+    /// and keep the invocation context valid until control returns. Any
+    /// local roots or managed operations require the JitBanks contract. No Rust
     /// borrow may access those slots while generated code uses them. Live
     /// receivers must belong to this actor or its immutable literal leases
     /// and match the admitted layouts. The caller must supply the checked
     /// projection for that exact image. On any transition that can collect,
-    /// relocate storage or reenter, all bank and heap addresses expire except
-    /// the nonmoving base of a `BindAllocation` object continuously retained
-    /// in its original local root. This exception never covers interior
-    /// pointers, other root slots or the contents of a mutable field.
+    /// relocate storage or reenter, all bank and heap addresses expire.
+    /// Reacquire local roots from the renewed bank before further use.
     /// Positive direct-call capacity requires a matching current image,
     /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.

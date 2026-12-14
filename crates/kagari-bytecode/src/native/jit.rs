@@ -185,6 +185,7 @@ fn project_with(
         overflow: program.program().overflow,
         slots,
         param_count,
+        local_refs: function.refs.len(),
         outgoing_scalars: usize::from(function.max_out_scalars),
         blocks,
     }))
@@ -299,17 +300,16 @@ impl Projection<'_> {
             return None;
         }
         let (root, length) = match (op.opcode, op.operands) {
-            (Opcode::MakeStruct, Operands::Construct { dst, .. }) => (dst, None),
             (_, Operands::MakeArray { dst, count, .. }) => {
-                (dst, Some(ScalarOperand::Immediate(count as i32)))
+                (dst, ScalarOperand::Immediate(count as i32))
             }
             (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, Operands::Abc { a, c, .. }) => {
-                (a, Some(ScalarOperand::Slot(c)))
+                (a, ScalarOperand::Slot(c))
             }
             _ => return None,
         };
-        (self.program.constructor_use(self.id, op.start_pc as u32) == Some(ConstructorUse::Local))
-            .then_some(JitInstruction::BindAllocation { root, length })
+        (self.program.constructor_use(self.id, op.start_pc as u32) == Some(ConstructorUse::Array))
+            .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
     fn blocks(&mut self, entry_pc: usize) -> Result<Option<Vec<JitBlock>>, ProjectionError> {

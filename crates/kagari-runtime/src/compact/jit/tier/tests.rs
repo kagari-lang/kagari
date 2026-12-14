@@ -50,6 +50,7 @@ fn empty() -> JitBody {
         overflow: Default::default(),
         slots: vec![],
         param_count: 0,
+        local_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
             instructions: vec![],
