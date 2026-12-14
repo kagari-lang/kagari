@@ -846,34 +846,19 @@ engine is unscheduled pending real-workload evidence.
 
 ### Post-FA06 on-disk red-green cache
 
-Deferred, not part of FA06 acceptance. Sema owns semantic dependency tracking and
-rebinds reused facts; the compiler owns MIR, compiled-instance and package products.
-Start with selectively persisting checked bodies by `DefinitionId`, with module
-header/signature fingerprints and package `.kbc` reuse. Key persisted MIR and
-bytecode/Cranelift units by `ConcreteFunctionIdentity`, including concrete type
-arguments and complete parent instances for adapters. Do not persist expression
-or trait-goal queries.
+Deferred beyond FA06. The [incremental build proposal](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
+groups this work into one sequence, pending activation. IB01–IB03 cover the
+driver, managed output generations and exact root reuse. IB04–IB05 introduce
+independent units and package scheduling while preserving root-specific
+instance selection and verified linking.
 
-- **Keys and dependencies:** use stable module, package, declaration and concrete
-  instance identities and deterministic BLAKE3 fingerprints of canonical inputs
-  and outputs. Record reads via `SemaQueries`, including candidate-set dependencies
-  for failed trait/method lookups. Verify dependencies recursively; recompute a
-  changed dependency and cut off invalidation only when its result fingerprint
-  matches. Partition by compiler/ABI version, analysis limits, lowering/codegen
-  options and target.
-- **Rebind and validate:** persist no process-local IDs or absolute source spans.
-  Resolve stable identities against the current lowering and declarations before
-  reuse; rebuild positional and navigation records and project `BodyAnchor`
-  diagnostics through the current `BodySourceMap`. Recompute when rebinding or anchor geometry is
-  unsafe. Require the normal checked and executable admission paths on reuse.
-- **Acceptance:** treat missing, incompatible, truncated or corrupt data as a cold
-  miss. Publish cache generations atomically and retain only reachable entries.
-  Compare recomputed green hits and clean-build results across processes. Cover
-  body and signature edits, newly visible impls invalidating failed lookups,
-  generic/adapter key separation, diagnostic reprojection and cold fallback.
-
-Reference mechanism: Rust `5f4effd5795`'s [dependency graph](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/dep_graph/graph.rs#L34-L100)
-and [selective persisted queries](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/queries.rs#L733-L735).
+IB06 owns the [red-green cache design and acceptance](incremental-build-and-target-layout-design.md#selective-red-green-persistence).
+Sema tracks dependencies and rebinds checked bodies by `DefinitionId`. The
+compiler owns persisted MIR and compiled products. Any persisted bytecode
+or Cranelift instance must use `ConcreteFunctionIdentity`, including the
+complete parent instance for adapters. Keep expression and trait-goal queries
+transient. Require cross-process comparisons with clean builds, diagnostic
+reprojection, bounded cold fallback and normal checked and executable admission.
 
 ### HIR hash collection policy
 
