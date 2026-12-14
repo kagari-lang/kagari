@@ -2,15 +2,15 @@ use core::option::Option;
 
 use core::option::Option::{None, Some};
 
-pub fn value() -> i32 {
-    10
+pub fn helper() -> i32 {
+    1
 }
 
 pub fn other() -> i32 {
     7
 }
 
-pub use crate::value as selected;
+pub use crate::helper as selected;
 
 pub fn named() -> fn() -> i32 {
     fn local() -> i32 {
@@ -19,8 +19,8 @@ pub fn named() -> fn() -> i32 {
     local
 }
 
-pub fn closure() -> fn() -> i32 {
-    || 100 + value()
+pub fn create() -> fn() -> i32 {
+    || 10 + helper()
 }
 
 pub struct Item {
@@ -29,7 +29,7 @@ pub struct Item {
 
 impl Item {
     pub fn read(self) -> i32 {
-        self.amount + value()
+        self.amount + helper()
     }
 }
 
@@ -39,7 +39,7 @@ pub trait Read {
 
 impl Read for Item {
     fn read(self) -> i32 {
-        self.amount + value()
+        self.amount + helper()
     }
 }
 
@@ -65,7 +65,7 @@ static var SAVED_VIEW: Option<Read> = None;
 
 pub fn save() {
     SAVED_NAMED = Some(named());
-    SAVED_CLOSURE = Some(closure());
+    SAVED_CLOSURE = Some(create());
     SAVED_ITEM = Some(make());
     SAVED_VIEW = Some(view());
 }

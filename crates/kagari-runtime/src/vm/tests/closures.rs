@@ -117,14 +117,20 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
     );
     // Reintroducing and removing the same creation site must not leave
     // holes or consume additional lineage dispatch indices.
+    let mut retired = Vec::new();
     for source in [SOURCE, &replacement, SOURCE, &replacement] {
+        retired.push(Arc::downgrade(&shared.snapshot().code));
         let next = shared
             .prepare(&cancel, |_| Ok(compile_draft(URI, source, &cancel)))
             .unwrap();
         assert_eq!(next.image.named_slot_count(), named_slots);
         shared.publish(next).unwrap();
     }
+    // The lagging actor owns only its adopted code, even after skipped updates.
+    assert!(retired[0].upgrade().is_some());
+    assert!(retired[1..].iter().all(|lease| lease.upgrade().is_none()));
     invoke(&mut vm, &call, &named, 5, 205);
+    assert!(retired[0].upgrade().is_none());
 }
 
 #[test]

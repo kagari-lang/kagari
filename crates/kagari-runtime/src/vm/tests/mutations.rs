@@ -1,5 +1,6 @@
 use crate::vm::FaultOrigin;
 use kagari_mir::passes::OptLevel;
+use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Limits,
@@ -263,5 +264,76 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
             12,
             "operand effects are already committed"
         );
+    }
+}
+
+#[test]
+fn conditional_call_checks_depth_after_the_store_and_reports_the_divide_site() {
+    let cancel = CancellationToken::default();
+    let product = compile_with_level(URI, SOURCE, OptLevel::Release);
+    let [item, count, calculate, divide] =
+        ["item", "count", "calculate", "divide"].map(|name| function(&product, name));
+    let pc = |entry, opcode| {
+        product
+            .instructions(entry)
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == opcode)
+            .unwrap()
+            .start_pc
+    };
+    let call_pc = pc(calculate.0, Opcode::CallDirect);
+    let divide_pc = pc(divide.0, Opcode::NumericBinary);
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let [item, count, calculate, divide] =
+        [item, count, calculate, divide].map(|(_, id)| image.function_ref(&id).unwrap());
+    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let log = reference(&mut vm, item, &[Argument::Scalar(0)]);
+    let args = |x, take| {
+        [
+            Argument::Ref(&log),
+            Argument::Scalar(x),
+            Argument::Scalar(take),
+        ]
+    };
+
+    // Warm both frames so lack of capacity cannot mask a missing depth check.
+    assert!(matches!(
+        vm.run(calculate, &args(2, 1), &cancel),
+        Ok(Value::Scalar(5))
+    ));
+    vm.limits.frames = 1;
+    assert!(matches!(
+        vm.run(calculate, &args(0, 0), &cancel),
+        Ok(Value::Scalar(u64::MAX))
+    ));
+    assert_eq!(field(&mut vm, count, &log), 2);
+
+    for (limit, target, pc, expression) in [
+        (1, calculate, call_pc, "divide(10, x)"),
+        (2, divide, divide_pc, "x / y"),
+    ] {
+        vm.limits.frames = limit;
+        let Err(error) = vm.run(calculate, &args(0, 1), &cancel) else {
+            panic!("the taken branch must fail with {limit} frames");
+        };
+        assert!(
+            matches!(
+                (limit, &error.fault),
+                (1, Fault::StackOverflow)
+                    | (
+                        2,
+                        Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
+                    )
+            ),
+            "{error:?}"
+        );
+        let location = error.location.unwrap();
+        assert_eq!(location.body, vm.active.body_index(target).unwrap());
+        assert_eq!(location.pc, pc);
+        let span = location.source.unwrap().span;
+        assert_eq!(&SOURCE[span.start as usize..span.end as usize], expression);
+        assert_idle(vm.dedicated.as_ref().unwrap());
+        assert_eq!(field(&mut vm, count, &log), 2 + limit as u64);
     }
 }

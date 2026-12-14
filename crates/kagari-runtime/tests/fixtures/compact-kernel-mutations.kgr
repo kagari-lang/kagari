@@ -93,3 +93,16 @@ fn ref_snapshot(first: Item, second: Item) -> i32 {
     );
     recorded + current.count
 }
+
+fn divide(x: i32, y: i32) -> i32 {
+    x / y
+}
+
+fn calculate(log: Item, x: i32, take: bool) -> i32 {
+    log.count += 1;
+    if take {
+        divide(10, x)
+    } else {
+        -1
+    }
+}

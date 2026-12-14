@@ -1,6 +1,6 @@
 use kagari::engine::{
     core_engine,
-    source::{SourceSession, export},
+    source::{ArtifactOptions, SourceSession, export},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
@@ -41,28 +41,29 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
     let shared = initial.into_shared();
     let mut actor = shared.runtime(Default::default());
     actor.call(save, (), &cancel).unwrap();
-    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 10);
+    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 1);
     assert_eq!(actor.call(named, (), &cancel).unwrap(), 10);
-    assert_eq!(actor.call(closure, (), &cancel).unwrap(), 110);
-    assert_eq!(actor.call(item, (), &cancel).unwrap(), 11);
-    assert_eq!(actor.call(view, (), &cancel).unwrap(), 11);
+    assert_eq!(actor.call(closure, (), &cancel).unwrap(), 11);
+    assert_eq!(actor.call(item, (), &cancel).unwrap(), 2);
+    assert_eq!(actor.call(view, (), &cancel).unwrap(), 2);
 
     let next = source
         .check_file_replacement(&first, URI.into(), SECOND.into(), &cancel)
         .unwrap();
     let update = source
-        .prepare_update(&shared, &next, &Default::default())
+        .prepare_update(&shared, &next, &ArtifactOptions::default().lowering)
         .unwrap();
     shared.publish(update).unwrap();
     let rebound = shared.bind::<(), i32>("selected").unwrap();
-    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 20);
+    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 2);
     assert_eq!(actor.call(rebound, (), &cancel).unwrap(), 7);
     assert_eq!(actor.call(named, (), &cancel).unwrap(), 20);
-    assert_eq!(actor.call(closure, (), &cancel).unwrap(), 120);
-    assert_eq!(actor.call(item, (), &cancel).unwrap(), 21);
-    assert_eq!(actor.call(view, (), &cancel).unwrap(), 21);
+    // The retained body adds 10. Only its ordinary helper call sees the update.
+    assert_eq!(actor.call(closure, (), &cancel).unwrap(), 12);
+    assert_eq!(actor.call(item, (), &cancel).unwrap(), 3);
+    assert_eq!(actor.call(view, (), &cancel).unwrap(), 3);
     actor.call(save, (), &cancel).unwrap();
-    assert_eq!(actor.call(closure, (), &cancel).unwrap(), 220);
+    assert_eq!(actor.call(closure, (), &cancel).unwrap(), 102);
     let error = foreign.call(selected, (), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
     assert!(error.location().is_none());

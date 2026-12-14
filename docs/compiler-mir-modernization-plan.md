@@ -344,6 +344,338 @@ projection and boundary, preserve that layout across reload, and box nested
 cases lacking a proof. Distinguish None, Some(None), Some(Some(node)) and
 an empty Buffer slot through collection and retained access.
 
+### IE15 Fixed-target experiments
+
+**Upper bounds only.** Keep canonical KBC for every production installation.
+The experimental builds below deliberately froze some current calls. Their
+source spans describe the caller and their stack limit and cancellation
+behavior would be wrong for production. No such artifact is a reload
+candidate. All still passed the independent verifier before timing.
+
+Use the [IE14 environment](performance-baseline.md#ie14-m1-max-controls-2026-12-14).
+After normal Release dead cleanup, take a snapshot of one-block, returning,
+non-recursive direct leaves with ordinary parameter reads, constants, moves,
+scalar operations, aggregate reads/writes or construction. Require ordinary
+carriers and a matching concrete function, at most 18 instructions. Replace
+a call with cloned operations and fresh typed temporaries. Return the SSA
+value through a move. Repeat at most four waves. Reverify MIR, emit, verify
+and link on every path. Three variants isolate different opportunities.
+
+1. **Copy** each loaded argument into a local temporary. This removes
+   physical calls but still pays for copies including result assignment.
+2. **Alias** immutable inputs to the caller's already evaluated temporaries.
+3. **Reopt** also repeat the existing Release passes after expansion.
+   This exposes the result copy, loop rotation and physical slot choices.
+
+In the controlled run the worker loaded each variant's own KBC. Two
+processes per variant in mirrored A B C D D C B A order, reversed case
+order in the second half, separate backend probes, otherwise the IE14
+micro sampling. All probes exclusively used the requested engine.
+VM / JIT ns per operation. No Lua aggregate.
+
+| Loop | A unchanged | B copy | C alias | D reopt |
+|---|---:|---:|---:|---:|
+| step_flat | 3.17/0.73 | 3.25/0.73 | 3.25/0.74 | 3.17/0.84 |
+| step_call | 24.72/103.85 | 8.99/0.94 | 7.62/0.79 | 3.20/0.83 |
+| step_generic | 25.99/103.74 | 8.97/0.94 | 7.61/0.79 | 3.18/0.84 |
+| step_forward | 86.16/415.53 | 15.02/0.75 | 11.78/0.94 | 3.21/0.80 |
+| field_direct | 5.44/57.78 | 5.42/80.16 | 5.35/56.80 | 5.37/56.48 |
+| field_getter | 27.90/160.60 | 9.33/68.88 | 9.09/56.79 | 5.36/56.65 |
+| field_methods | 48.45/283.85 | 11.10/81.93 | 9.06/56.72 | 5.38/56.75 |
+| option_chain | 86.42/358.46 | 86.82/357.90 | 86.10/358.18 | 86.09/357.08 |
+| result_chain | 93.81/383.83 | 95.55/389.55 | 93.19/380.89 | 93.30/380.04 |
+| vec_get | 135.41/632.50 | 135.25/630.04 | 135.20/630.57 | 138.52/641.13 |
+| vec_push_pop | 351.27/1729.65 | 349.14/1728.54 | 348.49/1717.64 | 347.47/1717.53 |
+| vec_each | 246.66/1137.79 | 246.81/1139.09 | 247.72/1141.49 | 245.09/1128.66 |
+
+In the optimized input MIR, step_call's loop parameters t11 and t5
+carry state and index. The call to instance 0 defines t6 from t11.
+In D, Add(t11, t7) defines t15 with t7 the hoisted one. Both increments
+still execute. Step_call dispatches 400,030 / 350,027 / 300,024 / 100,012
+instructions. Ordinary moves 50,004 / 150,010 / 100,007 / 1. All expanded
+forms remove 50,003 outgoing moves and 50,003 of 50,005 frames, leaving
+the wrapper call. Only D emits 50,003 counted steps. A → B saves about
+15.7 ns including frame transitions, returns, register rebinding and
+segment breaks. B → C saves another 1.37 ns. C → D saves 4.42 ns.
+None is a pure cycle cost for one opcode. With getter, the direct call
+disappears but 50,003 field reads survive **even in D**. B increases
+dispatches from 350,031 to 450,035 yet beats A.
+
+Separate diagnostic builds counted successful class/individual object
+reservations, GC entry, argument gap and reference tail fills, and
+non-stepping Rust dispatches following the segment. No collections or
+new string blocks in these entries. Totals include wrapper and setup.
+For a successful no-tail loop, canonical dispatch count minus these
+Rust steps gives completed segment instructions. The stop fetch hands
+the same operation back to Rust. Do not count a stop as two commits.
+
+| A | Managed objects | Reference slots filled | Rust steps |
+|---|---:|---:|---:|
+| step_flat / step_call / step_forward | 0 | 0 | 3 / 100009 / 400027 |
+| field_direct / field_getter / field_methods | 1 | 1 / 50005 / 100008 | 4 / 100010 / 200016 |
+| option_chain / result_chain | 0 | 150010 | 375027 / 400028 |
+| closure_captured_read | 1 | 1 | 100010 |
+| array_index / buffer_read | 1 | 1 / 50011 | 50004 / 100012 |
+| vec_index / vec_get | 4 | 300051 / 500052 | 400030 / 600030 |
+| vec_iter / vec_each | 6254 / 6256 | 606303 / 787557 | 712530 / 925033 |
+| vec_push_pop | 5 | 1150032 | 1500023 |
+
+Step_call and step_forward both fall to three Rust steps in B–D.
+Field_getter D has one object, one fill and four Rust steps.
+Inspecting Cranelift text for the same loop in the 50,000-item module
+shows 220 / 128 / 124 / 108 bytes. A saves FP/LR and six registers,
+reserves 16 more bytes, loads the helper from context+16, stages at SP,
+uses BLR and reloads at SP+8. D keeps both accumulators in registers
+with ADDS and overflow branches, no stack or helper call. This experiment
+changes the loop body before CLIF. IE18 isolates the ABI.
+
+**Algorithm screen.** Same worker A from IE14 for every KBC. All 14
+development inputs, one warmup, three calibrated 40 ms samples, grouped
+processes in the same mirrored order. Times exclude setup. Copy vs alias
+vs reopt changed elapsed GM by −6.14%, −7.10%, −7.58%.
+
+**Why broaden the experiment?** The leaf form removed Permute swap
+(−38.28% elapsed after reoptimization) and Queens set_row_column
+(−10.96%) but could not enter the short-circuit test, List traversal,
+Towers push/pop or Option/Result propagation. The next prototype splits
+the caller at each accepted direct edge. Copy blocks with fresh IDs,
+map each parameter load to an evaluated argument, rename SSA values and
+edge tuples and route returns to a continuation block parameter. This
+preserves conditional execution within the experiment. At most three
+waves, 24 callee blocks and 64 operations including terminators.
+Skip large callers above 128 blocks or 1,000 temporaries. Run Release
+cleanup once after expansion. Exclude recursion, non-parameter local
+storage and unsupported carriers. The first version repeated all passes
+per wave and hit CD's million-unit work limit. Leave the limit intact.
+
+A separate failure affected even Sieve. Emitting an inherited iterator
+default method with a concrete next implementation copied private field
+reads into the wrong lexical scope. The independent [field verifier](../crates/kagari-bytecode/src/verify/structure/aggregates.rs)
+rejected `struct field read access`. Requiring equal placement modules,
+even excluding imported local origins, still failed. [Authored scope](../crates/kagari-bytecode/src/catalog/graph.rs)
+also follows inherited methods. For this screen exclude modules with
+interface tables as well as generated callers and imported origins.
+Leave checks unchanged. This limits DeltaBlue, CD and Havlak coverage.
+A real MIR optimizer would need authenticated scope for each copied
+operation as well as demand preservation.
+
+A second mirrored run compares initial, one-block reopt and CFG.
+Elapsed change against A in that run, followed by KBC bytes including
+the library. The last variant changes both policy and coverage.
+
+| Case | Leaf | CFG | A bytes | Leaf bytes | CFG bytes |
+|---|---:|---:|---:|---:|---:|
+| sieve | -0.79% | -0.55% | 1287079 | 1287744 | 1321038 |
+| mandelbrot | +1.54% | +0.33% | 1293071 | 1293809 | 1325971 |
+| nbody | -0.06% | +0.07% | 1325925 | 1335032 | 1372421 |
+| queens | -9.93% | -56.52% | 1296368 | 1297533 | 1330455 |
+| permute | -37.49% | -38.37% | 1290506 | 1291441 | 1323691 |
+| list | -0.17% | -16.81% | 1302792 | 1303530 | 1336996 |
+| towers | -0.01% | -40.88% | 1301253 | 1301866 | 1344387 |
+| bounce | -3.08% | -11.52% | 1324236 | 1326300 | 1384302 |
+| storage | -9.09% | -10.37% | 1298964 | 1299381 | 1331631 |
+| json | -0.40% | -24.34% | 1444458 | 1445768 | 1605591 |
+| richards | -5.46% | -13.78% | 1347617 | 1349735 | 1389223 |
+| deltablue | -5.90% | +0.22% | 1563900 | 1562866 | 1596800 |
+| cd | -8.32% | +0.09% | 1706016 | 1715506 | 1738916 |
+| havlak | -12.22% | -1.22% | 1586235 | 1588228 | 1619135 |
+
+Elapsed GM −7.12% and −17.52% respectively. The CFG run copied
+get_row_column, swap, is_shorter_than, both disk helpers and then
+move_top_disk. NBody already does the pair arithmetic inside advance,
+so expanding creation helpers hardly changes this run. With the same
+CFG model, two additional processes at 50,003 items observe one script
+frame instead of 100,008 and no direct calls for Option and Result.
+Medians 45.26/144.32 and 51.88/167.15 ns VM/JIT respectively. The
+loops still execute 75,005 MakeEnum and 125,007 variant tests each,
+with 750,055 and 825,059 instructions. Object elimination and branch
+simplification are distinct. The data motivate IE20.
+
+**Decision.** Do not ship these passes. Link-local optimization can
+use the already admitted callee and leave the original edge, lexical
+scope, type applications, literal pool and retained target coverage
+intact. Measure the cost of keeping those contracts next. MIR remains
+the promising place to optimize across branches if a verified,
+version-dependent implementation can be derived cheaply.
+
+### IE16–IE17 Validity and frame controls
+
+An installed slot identifies a declaration, not a body. Linking prepares
+a complete immutable successor. Publication commits the checked image
+and demands under one lock, then advances the epoch. The actor already
+makes a single-image decision before outer execution. A newly selected
+body can use implementation facts from that exact image. A parked body
+rechecks lease identity on restore. Even a resumed caller underneath a
+parked child can be old. Its continuation must have the original PC,
+live masks and window. A stale sibling draft can have the same epoch,
+so never key code by epoch alone.
+
+| Mechanism | Implication for this runtime |
+|---|---|
+| A. Image-local expansion | Rebuild on every link. Reject selection across leases. Keep canonical calls for old computations, debugger and admission misses. No global invalidation walk. |
+| B. Incremental dependencies | One hot edit can reach 21 other bodies in the control vs zero for cold. Savings require reusable code with compatible layout, constants, addresses, providers and transitive targets. A source hash or an old slot number proves none of them. |
+| C. Guards | Reuse the active-frame distinction already checked for direct transfers. A version comparison inside every loop adds no fact during one synchronous chain. A dynamic value such as a closure could still change without publication. |
+| D. Stable leaves | Checked numeric operations and standard residual branching can be selected statically. An ordinary private or monomorphic method can still change. Distinguish an installed Native operation from its replaceable Script wrapper. |
+| E. Mixed-age specialization | A retained caller from A could be reoptimized for B. Keeping all such pairs makes retention depend on combinations of living versions. No measured demand for that cache. |
+| F. Target-owned leaf | Derive a small executable summary per concrete target. Resolve through the already current slot. No copied target embedded in old code and no additional version choice. Compare with A before adding dependencies. |
+
+Closing future entry and letting existing synchronous work finish suffice
+for A. There is no arbitrary concurrent mid-frame image swap. No OSR,
+machine state reconstruction or restart of an effectful prefix is
+necessary. An optimizer must still handle actual failure at the logical
+call. A maximum-depth estimate may select a simpler path, never raise
+StackOverflow before earlier effects. Scratch admission accounts for
+committed capacity including retained images and guard storage. A miss
+can grow storage on the ordinary route.
+
+Use the original calls under observation. Explicit Backtrace reads the
+current physical stack, up to 128 frames. An ordinary fault reports its
+own location. A leaf with no safepoints, suspension, callback, guard,
+Native, explicit capture or reentry permits a narrower solution than a
+full inline tree. On an uncommitted pure failure, run the original call
+with intact inputs at its original PC. Never replay a committed store.
+An effectful expansion instead needs precise callee origins and any
+logical frames visible at boundaries. Poll each enabled call and taken
+back edge. Preserve temporary references across every allocating step
+and clear outgoing references before exposing the result.
+
+**Executable controls before optimization.** The existing SDK typed
+handle scenario now executes the exact closure sequence 11 in A, 12
+for retained A after adoption and 102 for a fresh B closure. Its first
+artifact has no source package. A Host callback publishes a successor,
+observes 43 in a peer and reenters the outer actor at 42. Its next
+external call sees 43. A weak lease check across four further publishes
+distinguishes a lagging actor from skipped generations. One new failure
+case warms both frames, commits a field increment, then optionally
+calls divide. At depth one the untaken path succeeds, the taken path
+reports the call site. With depth two division by zero reports the
+callee expression. Each attempt increments exactly once and leaves
+idle scratch. No changed production imports, storage, unsafe or ABI.
+
+Local tests pass. Thirteen runtime library selections include these
+limits and release checks, source positions, awaiting an old body,
+queued and cold calls, cumulative generic demand, static recipes,
+adoption failure, sibling conflict, failed and cancelled JIT preparation,
+native exclusion, old AOT and current inner calls. Six SDK cases
+(`--features jit,stdlib`, library and async_facade, artifact_features,
+compact_composition, compact_jit) cover both generic closure origins,
+Host reentry, retained typed values, 42/100 tasks with a retained
+generic demand and actual JIT closure failure. Fixture formatting
+checked. These establish the reference behavior. The optimized route
+itself still needs a selection witness.
+Structure, workspace Clippy, Rust formatting and diff checks passed.
+
+### IE18 Native lowering controls
+
+Use the IE14 machine, no simultaneous builds or timings, same Cargo
+dependencies and optimized Rust harness. Load step_call and step_generic
+from the verified count run. From entry follow two direct edges to a
+no-argument scalar counting loop and its one-block, checked i32 add
+leaf. Require one or two consecutive staged arguments, matching SSA
+types and no other call, managed or effect sites. No function names or
+addresses identify eligible operations. The SDK route uses the real
+JIT. An isolated copy of Compact lowering instead fixes that target,
+links exactly two functions in a private JITModule, runs at most two
+generated frames on a 16 MiB thread and checks their combined reported
+bound below 32 KiB. Reject polls and effects. Separate output, argument
+and context storage live through entry. Finalized text is read within
+its reported length while its module is alive. No foreign function
+address survives the run. These prototypes do not install optimized
+entries, implement dynamic stack admission, recover full location
+chains or support updating the fixed edge.
+
+Four independent process rounds in alternating order, four warmups and
+eleven samples. ns per increment at 50,003 iterations. Batch one for
+SDK, 64 for isolated code. Compare mechanism sizes, not nanosecond
+differences across harnesses. One-argument caller text and Cranelift
+frame-to-FP bytes exclude the separately emitted leaf and the 128 B
+admission margin. Backtracking allocator throughout.
+
+| Path | One | Two, generic | One at Speed | Caller B | Frame B |
+|---|---:|---:|---:|---:|---:|
+| Current SDK | 104.00 | 104.40 | untested | 220 from equivalent shim lowering | 64 |
+| Same indirect ABI, fixed Rust shim | 4.61 | 4.27 | 4.62 | 220 | 64 |
+| Direct generated call, packet on stack | 4.44 | 4.43 | 4.47 | 204 | 48 |
+| Explicit CLIF inline, same packet | 2.66 | 2.23 | 1.47 | 208 | 16 |
+| Direct Fast scalar call with status | 1.56 | 1.57 | 1.56 | 196 | 32 |
+| Explicit CLIF inline, Fast | 0.99 | 1.04 | 0.98 | 132 | 0 |
+| Expand scalar operation before CLIF | 0.77 | 0.73 | 0.94 | 124 | 0 |
+
+The SDK probe observed 50,005 JIT and zero interpreted or AOT frames.
+One-argument SDK medians span 103.88–104.65 ns, pre-CLIF 0.769–0.780.
+On ARM64 the shim caller uses BLR x25 at +84, direct uses BL +80
+to the actual resolved leaf, Fast BL +60. Default CLIF inlining removes
+the branch but still writes and reads SP and SP+8 and updates the
+context's return PC. Fast and pre-CLIF expansion remove the packet.
+The isolated callee still has 64 B of text with ordinary ABI or 32 B
+with Fast. Verify CLIF before and after rewriting. An injected first
+addition overflow on both arities in all six isolated modes returns
+the exact leaf trap PC without publishing an output or terminal PC.
+The shim bypasses target selection, VM frames, roots and nested native
+admission together. Its gain cannot be attributed to branch prediction.
+Prefer typed substitution before staging. The isolated measurements
+do not establish a reason to introduce tiering or change public ABI.
+
+#### IE18 Cranelift and Wasmtime source comparison
+
+The lock resolves Cranelift 0.137.1, Wasmtime source
+`c307ec81de02852d815e9849f7c89d955c03c30d`, and regalloc2 0.15.2,
+`2fe490bc9dda433f70c54f90f7633ed929f693d9` (published crate VCS records).
+Kagari's [host ISA](../crates/kagari-codegen-cranelift/src/lib.rs) sets
+PIC and libcall placement. Consequently even a release worker has Cranelift
+[defaults](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/settings.rs#L486-L502)
+of `opt_level=none` and backtracking allocation. [Context](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L131-L205)
+removes unreachable blocks and constant phis, resolves aliases, and enables
+the e-graph at higher levels. [JITModule::define_function_with_control_plane](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/jit/src/backend.rs#L464-L515)
+compiles that function and saves relocations. Neither step requests inlining.
+
+**Who supplies the target?** [Context::inline](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inline.rs#L36-L90)
+requires an embedder policy, exact signature and valid callee CLIF. Its
+[walker](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inline.rs#L143-L244)
+ignores indirect calls and skips patchable ordinary calls. [Expansion](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inline.rs#L356-L495)
+splits blocks, maps entities, rewrites returns and carries supplied debug tags
+and stack maps. Kagari's [projection](../crates/kagari-bytecode/src/native/jit.rs)
+keeps the call PC. [Lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
+emits a context-loaded indirect Runtime callback with input and output
+addresses. Even enabling Cranelift optimizations cannot give that callback
+the semantics of a direct scalar leaf. Compare direct CLIF with the existing
+stack ABI, then inline that CLIF. Repeat with scalar arguments and a checked
+value/status pair. Finally splice the operation before emitting staging.
+
+**Which copies remain?** Cranelift [gen_call_args](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/abi.rs#L1814-L1873)
+constrains register arguments and emits stack stores when needed.
+[gen_call_info](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/abi.rs#L2131-L2161)
+accounts for clobbers and defined results.
+[Machine lowering](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/compile.rs#L25-L69)
+selects Ion for backtracking. [Ion](https://github.com/bytecodealliance/regalloc2/blob/2fe490bc9dda433f70c54f90f7633ed929f693d9/src/ion/mod.rs#L83-L134)
+computes liveness, merges bundles, allocates, handles spills and inserts
+moves within a machine function. Inspect argument stores separately from
+spills and callee saves. Explicit addressable staging survives as long as an
+opaque call can consume it. Keep exact target and bank semantics in Kagari
+and leave physical register assignment to Cranelift.
+
+**Where should policy and lifetime live?** With inlining enabled,
+[Wasmtime](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/compile.rs#L670-L815)
+holds unlinked outputs by FuncKey and processes a stratified graph bottom
+up. Hiding the current layer prevents recursive expansion. Its
+[policy](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/compile.rs#L867-L974)
+caps aggregate size and protects trampoline frames used for unwinding. In
+this revision the small-callee branch and final fallthrough both accept
+after earlier filters. The [adapter](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/compiler.rs#L995-L1067)
+counts CLIF values and lends the resolved function with no recursive visit.
+[EngineCode](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/runtime/code.rs#L85-L142)
+owns signatures and shared code. [StoreCode](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/runtime/code.rs#L326-L400)
+can own a private debugging copy. [Publication](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/runtime/code_memory.rs#L418-L474)
+sets permissions and registers unwind data, with [registrations released](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/runtime/code_memory.rs#L53-L74)
+before unmapping. Kagari already [owns finalized pages](../crates/kagari-codegen-cranelift/src/jit.rs).
+For a single leaf, the verified call PC plus a target resolved in the same
+adopted image suffices to identify the pair. The optimizing implementation
+must be ineligible for a retained caller in a different image. Test a retained
+closure after adoption. Body identity alone and a direct code address cannot
+establish this condition. A scalar-only experiment adds no GC roots and
+does not establish safe elimination of Runtime-owned roots, safepoints, stack
+admission, logical frames or observer semantics.
+
 ## 1. Evidence and diagnosis
 
 ### Four-workload attribution at `a7ab9a22c`

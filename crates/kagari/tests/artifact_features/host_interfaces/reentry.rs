@@ -3,7 +3,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
     compact::{
         CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, Limits,
-        LinkError, NativeFault, NativeRef, SharedHost, TypedFunc, UniqueHost,
+        LinkError, NativeFault, NativeRef, SharedHost, SharedProgram, TypedFunc, UniqueHost,
+        Update,
     },
     error::RuntimeErrorKind,
 };
@@ -23,6 +24,7 @@ struct CounterState {
     answer: TypedFunc<(), i32>,
     mutate: TypedFunc<HostArgument, i32>,
     retained: RetainedRoot,
+    publication: Mutex<Option<(SharedProgram, Update)>>,
     writes: i32,
 }
 
@@ -61,6 +63,19 @@ impl HostFn for ReentrantRead {
                     "{error}"
                 );
                 Ok(amount)
+            }
+            23 => {
+                let (answer, (program, update)) = ctx.read(&receiver, |state| {
+                    (
+                        state.answer,
+                        state.publication.lock().unwrap().take().unwrap(),
+                    )
+                })?;
+                let mut peer = program.runtime(Limits::default());
+                assert_eq!(peer.call(answer, (), ctx.cancel()).unwrap(), 42);
+                program.publish(update).unwrap();
+                assert_eq!(peer.call(answer, (), ctx.cancel()).unwrap(), 43);
+                ctx.reenter(answer, ())
             }
             _ => Ok(amount),
         }
@@ -122,6 +137,11 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
         ..Default::default()
     });
     let retained = RetainedRoot::default();
+    let update = program
+        .prepare_update_with(&cancel, |_, _| {
+            Ok::<_, LinkError>(compact::decode(&second, &cancel))
+        })
+        .unwrap();
     let registration = actor
         .register_host::<Counter, _>(
             &schema,
@@ -129,6 +149,7 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
                 answer,
                 mutate,
                 retained: retained.clone(),
+                publication: Mutex::new(Some((program.clone(), update))),
                 writes: 0,
             },
         )
@@ -147,12 +168,8 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
 
     drop(retained.lock().unwrap().take());
     drop(root);
-    let update = program
-        .prepare_update_with(&cancel, |_, _| {
-            Ok::<_, LinkError>(compact::decode(&second, &cancel))
-        })
-        .unwrap();
-    program.publish(update).unwrap();
+    // Publish inside A's Host callback. B must adopt before A reenters Script.
+    assert_eq!(actor.call(saved, (23,), &cancel).unwrap(), 42);
     assert_eq!(actor.call(saved, (21,), &cancel).unwrap(), 43);
 
     let root = actor.root_host(&registration).unwrap();
