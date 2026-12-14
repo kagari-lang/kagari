@@ -6,7 +6,7 @@
 //! convergence: a loop backedge may invalidate a provisional branch condition.
 
 use crate::{
-    function::{MirFunction, MirModule},
+    function::{BasicBlock, MirFunction, MirModule},
     ids::TempId,
     instruction::{Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, scalar::Scalar},
@@ -33,6 +33,9 @@ pub(super) fn simplify(
 enum Fact {
     Unknown,
     Constant(Scalar),
+    // Exact typed moves and edges preserve the variant, even when the
+    // incoming values carry different payloads. The object is never a literal.
+    Variant(usize),
     Varying,
 }
 
@@ -42,7 +45,8 @@ impl Fact {
             (_, Self::Unknown) | (Self::Varying, _) => return false,
             (Self::Unknown, incoming) => incoming,
             (Self::Constant(a), Self::Constant(b)) if a.constant() == b.constant() => return false,
-            (Self::Constant(_), _) => Self::Varying,
+            (Self::Variant(a), Self::Variant(b)) if a == b => return false,
+            (Self::Constant(_) | Self::Variant(_), _) => Self::Varying,
         };
         true
     }
@@ -56,13 +60,16 @@ impl Fact {
     fn map(self, evaluate: impl FnOnce(Scalar) -> Option<Scalar>) -> Self {
         match self {
             Self::Constant(value) => Self::from_scalar(evaluate(value)),
+            Self::Variant(_) => Self::Varying,
             other => other,
         }
     }
 
     fn map_pair(self, rhs: Self, evaluate: impl FnOnce(Scalar, Scalar) -> Option<Scalar>) -> Self {
         match (self, rhs) {
-            (Self::Varying, _) | (_, Self::Varying) => Self::Varying,
+            (Self::Varying | Self::Variant(_), _) | (_, Self::Varying | Self::Variant(_)) => {
+                Self::Varying
+            }
             (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
             (Self::Constant(lhs), Self::Constant(rhs)) => Self::from_scalar(evaluate(lhs, rhs)),
         }
@@ -88,6 +95,7 @@ enum Event {
 }
 
 struct Sccp {
+    release: bool,
     facts: Vec<Fact>,
     users: Vec<Vec<User>>,
     executable_blocks: Vec<bool>,
@@ -101,6 +109,7 @@ impl Sccp {
         work.charge(function.temps.len().saturating_mul(2))?;
         work.charge(function.blocks.len().saturating_mul(2))?;
         let mut sccp = Self {
+            release: work.release,
             facts: vec![Fact::Unknown; function.temps.len()],
             users: vec![Vec::new(); function.temps.len()],
             executable_blocks: vec![false; function.blocks.len()],
@@ -143,7 +152,8 @@ impl Sccp {
                         | Instruction::Binary { .. }
                         | Instruction::Numeric { .. }
                         | Instruction::Convert { .. }
-                ) {
+                ) || (self.release && matches!(instruction, Instruction::TestEnumVariant { .. }))
+                {
                     for input in instruction.inputs() {
                         work.charge(1)?;
                         self.users[input.temp.index()].push(User::Instruction { block, index });
@@ -242,7 +252,17 @@ impl Sccp {
     fn visit_instruction(&mut self, function: &MirFunction, block: usize, index: usize) {
         let instruction = &function.blocks[block].instructions[index];
         if let Some(dst) = instruction.output() {
-            let mut incoming = evaluate(instruction, &self.facts);
+            let mut incoming = match instruction {
+                Instruction::MakeEnum { variant, .. } if self.release => Fact::Variant(*variant),
+                Instruction::TestEnumVariant { value, variant, .. } if self.release => {
+                    match self.facts[value.temp.index()] {
+                        Fact::Unknown => Fact::Unknown,
+                        Fact::Variant(actual) => Fact::Constant(Scalar::Bool(actual == *variant)),
+                        _ => Fact::Varying,
+                    }
+                }
+                _ => evaluate(instruction, &self.facts),
+            };
             if let Fact::Constant(value) = incoming
                 && !value.fits(function.semantic.registers.get(&dst.temp.index()))
             {
@@ -319,25 +339,33 @@ impl Sccp {
                     }
                 }
             }
-            if let Some(Terminator::Branch {
-                cond,
-                then_block,
-                else_block,
-            }) = &block.terminator
+            if let Some(Terminator::Branch { cond, .. }) = &block.terminator
                 && let Fact::Constant(Scalar::Bool(condition)) = self.facts[cond.temp.index()]
             {
-                let arguments = mem::take(&mut block.edge_arguments[usize::from(!condition)]);
-                block.edge_arguments = [arguments, Vec::new()];
-                block.terminator = Some(Terminator::Jump(if condition {
-                    *then_block
-                } else {
-                    *else_block
-                }));
+                select_arm(block, condition);
                 statistics.branches_simplified += 1;
             }
         }
         Ok(())
     }
+}
+
+pub(super) fn select_arm(block: &mut BasicBlock, condition: bool) {
+    let Some(Terminator::Branch {
+        then_block,
+        else_block,
+        ..
+    }) = block.terminator
+    else {
+        unreachable!("proved branch");
+    };
+    let arguments = mem::take(&mut block.edge_arguments[usize::from(!condition)]);
+    block.edge_arguments = [arguments, Vec::new()];
+    block.terminator = Some(Terminator::Jump(if condition {
+        then_block
+    } else {
+        else_block
+    }));
 }
 
 fn evaluate(instruction: &Instruction, facts: &[Fact]) -> Fact {

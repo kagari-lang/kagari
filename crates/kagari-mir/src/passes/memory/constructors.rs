@@ -2,6 +2,7 @@
 use super::{Layouts, memory_barrier, same_type};
 use crate::{
     function::MirFunction,
+    ids::TempId,
     instruction::{Constant, Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, dead::RemovalPlan},
     verify::MirVerificationError,
@@ -17,6 +18,7 @@ type Point = (usize, usize);
 type Projections = BTreeMap<Point, Vec<(Point, Instruction)>>;
 
 enum Constructor<'a> {
+    Tuple(&'a [MirValue]),
     Enum {
         owner: &'a NominalTy,
         variant: usize,
@@ -35,10 +37,11 @@ pub(super) fn apply(
     work: &mut Work<'_>,
 ) -> Result<RemovalPlan, MirVerificationError> {
     let mut removals = RemovalPlan::default();
-    if layouts.enums.is_empty() && layouts.structs.is_empty() {
-        return Ok(removals);
-    }
     for (function_index, function) in functions.iter_mut().enumerate() {
+        work.charge(1)?;
+        if !function.effects.allocates {
+            continue;
+        }
         let proposed = find_projections(function, layouts, work)?;
         if proposed.is_empty() {
             continue;
@@ -96,6 +99,9 @@ fn find_projections(
     let mut pending = vec![(entry, (entry, 0))];
     seen[entry] = true;
     let mut constructors = HashMap::new();
+    // Passes have changed program points since verification. Retain direct
+    // index definitions in the same traversal as candidate discovery.
+    let mut indices = HashMap::new();
     while let Some((block, mut region)) = pending.pop() {
         work.charge(1)?;
         let body = &function.blocks[block];
@@ -103,14 +109,22 @@ fn find_projections(
             work.charge(1)?;
             let point = (block, position);
             match instruction {
-                Instruction::MakeEnum { dst, .. } | Instruction::MakeStruct { dst, .. } => {
+                Instruction::LoadConst { dst, constant } => {
+                    if let Some(index) = constant.tuple_index() {
+                        indices.insert(dst.temp, index);
+                    }
+                }
+                Instruction::MakeTuple { dst, .. }
+                | Instruction::MakeEnum { dst, .. }
+                | Instruction::MakeStruct { dst, .. } => {
                     if let Some(constructor) =
                         admit(instruction, &function.semantic, layouts, work)?
                     {
                         constructors.insert(dst.temp, (point, region, constructor));
                     }
                 }
-                Instruction::TestEnumVariant { value: base, .. }
+                Instruction::ReadAggregateIndex { base, .. }
+                | Instruction::TestEnumVariant { value: base, .. }
                 | Instruction::ReadEnumPayload { value: base, .. }
                 | Instruction::ReadAggregateField { base, .. } => {
                     // A reachable SSA use is dominated by its definition, so
@@ -119,7 +133,7 @@ fn find_projections(
                         constructors.get(&base.temp)
                         && available == region
                         && let Some(replacement) =
-                            constructor.project(instruction, &function.semantic)
+                            constructor.project(instruction, &function.semantic, &indices)
                     {
                         projections
                             .entry(origin)
@@ -157,6 +171,20 @@ fn admit<'a>(
     work: &mut Work<'_>,
 ) -> Result<Option<Constructor<'a>>, MirVerificationError> {
     match instruction {
+        Instruction::MakeTuple { dst, elements } => {
+            let Some(TyKind::Tuple(types)) =
+                semantic.registers.get(&dst.temp.index()).map(Ty::kind)
+            else {
+                return Ok(None);
+            };
+            work.charge(elements.len())?;
+            Ok((elements.len() == types.len()
+                && elements
+                    .iter()
+                    .zip(types)
+                    .all(|(v, ty)| admitted_scalar(semantic, *v, ty)))
+            .then_some(Constructor::Tuple(elements)))
+        }
         Instruction::MakeEnum {
             enumeration,
             variant,
@@ -241,8 +269,16 @@ fn admitted_scalar(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
 }
 
 impl Constructor<'_> {
-    fn project(&self, projection: &Instruction, semantic: &SemanticSlots) -> Option<Instruction> {
+    fn project(
+        &self,
+        projection: &Instruction,
+        semantic: &SemanticSlots,
+        indices: &HashMap<TempId, usize>,
+    ) -> Option<Instruction> {
         let (dst, src) = match (self, projection) {
+            (Self::Tuple(fields), Instruction::ReadAggregateIndex { dst, index, .. }) => {
+                (*dst, *fields.get(*indices.get(&index.temp)?)?)
+            }
             (
                 Self::Enum { owner, variant, .. },
                 Instruction::TestEnumVariant {

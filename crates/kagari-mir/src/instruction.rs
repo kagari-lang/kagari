@@ -461,6 +461,17 @@ pub enum Constant {
     Char(char),
 }
 
+impl Constant {
+    pub(crate) fn tuple_index(&self) -> Option<usize> {
+        match *self {
+            Self::I32(n) => usize::try_from(n).ok(),
+            Self::I64(n) => usize::try_from(n).ok(),
+            Self::U64(n) => usize::try_from(n).ok(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StructFieldInit {
     pub slot: usize,

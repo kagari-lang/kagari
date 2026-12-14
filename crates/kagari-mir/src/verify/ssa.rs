@@ -1,7 +1,7 @@
 use crate::{
     function::{MirFunction, MirTy},
     ids::{BlockId, TempId},
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{Instruction, MirValue, Terminator},
     verify::{
         Context, MirVerificationError, MirVerificationErrorKind as Error, analysis::Budget,
         operation,
@@ -68,18 +68,7 @@ impl<'a> Definitions<'a> {
             return self.record(dst, Definition::Alias(src.temp), context);
         }
         let index = match instruction {
-            Instruction::LoadConst {
-                constant: Constant::I32(value),
-                ..
-            } => usize::try_from(*value).ok(),
-            Instruction::LoadConst {
-                constant: Constant::I64(value),
-                ..
-            } => usize::try_from(*value).ok(),
-            Instruction::LoadConst {
-                constant: Constant::U64(value),
-                ..
-            } => usize::try_from(*value).ok(),
+            Instruction::LoadConst { constant, .. } => constant.tuple_index(),
             Instruction::ReadAggregateIndex { base, index, .. } if matches!(function.temp_type(base.temp), Some(MirTy::Value(ty)) if matches!(ty.kind(), TyKind::Tuple(_))) =>
             {
                 budget.scratch(self.tuple_reads.len() + 1, context)?;

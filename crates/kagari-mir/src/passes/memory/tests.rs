@@ -7,6 +7,7 @@ use crate::{
         AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, OperationResult,
         Reuse, StructFieldInit, Terminator,
     },
+    passes::constants,
     verify::{MirVerificationErrorKind, verify_mir},
 };
 use kagari_base::{
@@ -457,13 +458,14 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
         unreachable!()
     };
     let mut ops = entry.instructions.clone();
+    let right = AggregateFieldRef {
+        slot: 1,
+        ..field.clone()
+    };
     ops.extend([
         I::WriteAggregateField {
             base: object(3),
-            field: AggregateFieldRef {
-                slot: 1,
-                ..field.clone()
-            },
+            field: right.clone(),
             value: int(1),
         },
         I::ReadAggregateField {
@@ -483,8 +485,13 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
             lhs: int(0),
             rhs: int(1),
         },
+        I::ReadAggregateField {
+            dst: int(8),
+            base: object(3),
+            field: right,
+        },
     ]);
-    for index in 5..=7 {
+    for index in 5..=8 {
         function.temps.push(MirTemp { ty: ValueType::I32 });
         function
             .semantic
@@ -492,7 +499,7 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
             .insert(index, Ty::builtin(BuiltinType::I32));
     }
     function.effects = function.effects.union(ops[5].effects());
-    *entry = block(ops, Terminator::Return(Some(int(7))));
+    *entry = block(ops, Terminator::Return(Some(int(8))));
     let (output, _) = transform(input);
     let entry = &output.functions[0].blocks[0];
     let body = &entry.instructions;
@@ -519,6 +526,7 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
     ));
     assert!(matches!(body[8], I::Move { src, .. } if src == int(2)));
     assert!(body[8].legality().delete_if_unused && body[8].legality().speculate);
+    assert!(matches!(body[9], I::Move { dst, src } if dst == int(8) && src == int(1)));
 }
 
 #[test]
@@ -945,6 +953,72 @@ fn keeps_enum_variant_traps_and_construction_before_a_call_barrier() {
 }
 
 #[test]
+fn only_an_exhaustive_pair_can_skip_the_next_variant_test_on_a_miss() {
+    let mut raw = enum_match_module();
+    let function = &mut raw.functions[0];
+    let entry = &mut function.blocks[0];
+    let mut test = entry.instructions.pop().unwrap();
+    let I::TestEnumVariant { value: first, .. } = &mut test else {
+        panic!("missing first test")
+    };
+    *first = object(5);
+    entry.instructions.push(I::Move {
+        dst: object(5),
+        src: object(2),
+    });
+    entry.instructions.push(test.clone());
+    entry.instruction_spans.push(Span::new(5, 6));
+    entry.instruction_scopes.push(0);
+    let flag = value(7, ValueType::Bool);
+    function.temps.push(MirTemp { ty: flag.ty });
+    function
+        .semantic
+        .registers
+        .insert(7, Ty::builtin(BuiltinType::Bool));
+    let I::TestEnumVariant { dst, variant, .. } = &mut test else {
+        panic!("missing second test")
+    };
+    *dst = flag;
+    *variant = 1;
+    let payload = function.blocks.pop().unwrap();
+    function.blocks.push(block(
+        vec![test],
+        Terminator::Branch {
+            cond: flag,
+            then_block: BlockId::new(3),
+            else_block: BlockId::new(1),
+        },
+    ));
+    function.blocks.push(payload);
+    let (pair, _) = transform(raw.clone());
+    let blocks = &pair.functions[0].blocks;
+    assert!(matches!(
+        blocks[0].instructions[4],
+        I::TestEnumVariant { .. }
+    ));
+    assert!(matches!(blocks[2].terminator, Some(Terminator::Jump(id)) if id == BlockId::new(3)));
+    let layout = &mut raw.enumerations[0];
+    layout.variants.push(EnumVariantLayout {
+        shape: Default::default(),
+        declaration: layout
+            .declaration
+            .child(DefinitionKind::Variant, "C", 0)
+            .unwrap(),
+        payload: vec![],
+    });
+    let (triple, _) = transform(raw);
+    let blocks = &triple.functions[0].blocks;
+    assert!(matches!(
+        blocks[2].instructions[0],
+        I::TestEnumVariant { .. }
+    ));
+    assert!(matches!(
+        blocks[2].terminator,
+        Some(Terminator::Branch { .. })
+    ));
+}
+
+#[test]
 fn keeps_the_admission_check_for_an_unprojected_narrow_payload() {
     let mut input = enum_module();
     let narrow = Ty::builtin(BuiltinType::I8);
@@ -956,4 +1030,126 @@ fn keeps_the_admission_check_for_an_unprojected_narrow_payload() {
         I::MakeEnum { .. }
     ));
     assert_eq!(statistics.dead_operations_removed, 0);
+}
+
+#[test]
+fn a_variant_fact_survives_a_different_payload_but_not_a_different_tag_on_a_backedge() {
+    let cancel = CancellationToken::default();
+    for tag in [0, 1] {
+        let mut raw = enum_module();
+        let function = &mut raw.functions[0];
+        let mut entry = function.blocks.pop().unwrap().instructions;
+        let mut test = entry.pop().unwrap();
+        let I::TestEnumVariant { value: tested, .. } = &mut test else {
+            panic!("missing enum test")
+        };
+        *tested = object(5);
+        entry.pop();
+        let mut next = entry[2].clone();
+        let I::MakeEnum {
+            dst,
+            variant,
+            fields,
+            ..
+        } = &mut next
+        else {
+            panic!("missing enum constructor")
+        };
+        function.temps.push(function.temps[2].clone());
+        function
+            .semantic
+            .registers
+            .insert(7, function.semantic.registers[&2].clone());
+        *dst = object(7);
+        *variant = tag;
+        fields.swap(0, 1);
+        let mut start = block(entry, Terminator::Jump(BlockId::new(1)));
+        start.edge_arguments[0].push(object(2));
+        let mut header = block(
+            vec![test],
+            Terminator::Branch {
+                cond: value(4, ValueType::Bool),
+                then_block: BlockId::new(3),
+                else_block: BlockId::new(2),
+            },
+        );
+        header.parameters.push(object(5));
+        let mut latch = block(vec![next], Terminator::Jump(BlockId::new(1)));
+        latch.edge_arguments[0].push(object(7));
+        function.blocks = vec![
+            start,
+            header,
+            latch,
+            block(vec![], Terminator::Return(Some(int(0)))),
+        ];
+        let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
+        let mut work = Work {
+            release: true,
+            used: 0,
+            limit: 10_000,
+            cancel: &cancel,
+        };
+        constants::simplify(&mut raw, &mut PassStatistics::default(), &mut work).unwrap();
+        let module = verify_mir(raw, &cancel).unwrap();
+        let blocks = &module.functions[0].blocks;
+        assert!(matches!(blocks[2].instructions[0], I::MakeEnum { .. }));
+        if tag == 1 {
+            assert!(
+                matches!(blocks[1].terminator, Some(Terminator::Jump(id)) if id == BlockId::new(2))
+            );
+        } else {
+            assert!(matches!(
+                blocks[1].terminator,
+                Some(Terminator::Branch { .. })
+            ));
+            assert!(matches!(
+                blocks[1].instructions[0],
+                I::TestEnumVariant { .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn tuple_projection_uses_the_index_value_and_checks_even_ignored_fields() {
+    let i32_ty = Ty::builtin(BuiltinType::I32);
+    for first in [BuiltinType::I32, BuiltinType::I8] {
+        let first_ty = Ty::builtin(first);
+        let input = module(
+            vec![block(
+                vec![
+                    literal(0, 1),
+                    literal(1, 42),
+                    I::MakeTuple {
+                        dst: object(2),
+                        elements: [int(0), int(1)].into_iter().collect(),
+                    },
+                    literal(3, 1),
+                    I::ReadAggregateIndex {
+                        dst: int(4),
+                        base: object(2),
+                        index: int(3),
+                    },
+                ],
+                Terminator::Return(Some(int(4))),
+            )],
+            vec![
+                first_ty.clone(),
+                i32_ty.clone(),
+                Ty::tuple(vec![first_ty, i32_ty.clone()]),
+                i32_ty.clone(),
+                i32_ty.clone(),
+            ],
+            ModuleIdentity::single_file("types"),
+        );
+        let (output, _) = transform(input);
+        let code = &output.functions[0].blocks[0].instructions;
+        if first == BuiltinType::I32 {
+            assert!(!code.iter().any(|op| matches!(op, I::MakeTuple { .. })));
+            assert!(matches!(code.last(), Some(I::Move {src,..}) if *src == int(1)));
+        } else {
+            assert!(matches!(code[2], I::MakeTuple { .. }));
+            assert!(matches!(code.last(), Some(I::ReadAggregateIndex { .. })));
+        }
+    }
 }

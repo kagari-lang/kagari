@@ -434,6 +434,62 @@ and nine compiler analysis and point tests pass, as do structure,
 format, workspace Clippy and diff checks. No new exemptions, unsafe,
 re-exports or backend dependencies. Full matrices remain with CI.
 
+#### OC05–OC06 Projection, post-store and tag facts
+
+Keep three bounded changes in existing passes. On normal continuation
+after a successful mutable field store kill every alias of that field,
+then seed only the exact SSA receiver. Preserve the store, its original
+access, the exact declared type of any substituted result and all old
+barriers. A second reference can invalidate the first even through a
+readonly view. Use SCCP's existing meet and executable-edge worklist for
+the immutable enum ordinal in Release. Different payloads can agree,
+a different backedge tag widens. Do not treat a matching tag as a value
+or remove a failed payload projection. Use the memory pass's current CFG
+for a single incoming edge from a variant test to another test of the
+same value. With two alternatives the first failure fixes the second.
+With three it does not. Rewrite after the final CFG query, including
+the selected parallel edge arguments, then let CFG and DCE clean up.
+No duplicated blocks. No assumption that a physical reference implies
+a particular tag.
+
+Extend the same all-use constructor proof to tuples. For
+`val (a, b) = (x, 1); x = a + b;` each pass over 50,000 loop
+iterations used to stage both scalars, allocate, read fields 0 and 1
+and add. Direct constant tuple indices use the verifier's interpretation
+on current SSA definitions, since positions in the earlier analysis
+can be stale. Substitute both operands. Compact emission now produces
+AddI32Imm without any tuple records. Retain an unprojected narrow
+element's admission, any object use at another boundary, uncertain
+index, capture, alias, store, join or exposed identity. No stack object,
+new GC map, late boxing or deoptimization. Do not virtualize mutable
+objects across unknown calls, especially not an initializer or a
+suspension. An escaped enum, array or Cell still uses its ordinary
+representation. Release verification and canonical access checks remain
+mandatory.
+
+OC01 host and profile. Same collection harness as IE21, two orders,
+11 samples each. Increment x and the loop index independently from 0
+to 50,000, check 50,000. Tuple 54.39 / 53.48 → 3.99 / 4.26 ns,
+450,009 → 200,007 canonical operations, 100,000 → zero stages. In
+the separate heap probe 50,000 objects, 1.60 MB charged, 262,144 B
+peak and 6 sweeps → zero. No claim of this ratio for escaping tuples.
+Before the tuple extension compare the OC02 and new compiler products
+through one frozen OC01 VM, dev AWFY ABBA two warmups and three
+45 ms batch samples. Elapsed geometric mean +0.36%, versus −1.33%
+when changing both executables. No general speed claim. Same-worker
+micro ABBA on OC01 and candidate KBC shows field_direct 5.67 / 5.37
+→ 4.27 / 4.15 ns, 17 → 15 words. Option and Result chain 29 → 24
+and 32 → 27 words, 89.99 / 87.06 → 87.13 / 86.63 and 98.20 / 95.27
+→ 93.61 / 93.31 ns. Enum_match 34 words unchanged. Keep the bounded
+facts for actual work removed, with no change to KBC grammar, layout
+or machine handlers. No general heap DSE or speculative range pass.
+
+Nineteen memory and constant cases and the compiler's fused/unfused
+source-match test passed, including backedge withdrawal, unprojected
+admission, alias kills, both sides of a binary match and a third-variant
+counterexample. Structure, format, workspace Clippy and diff passed.
+No new exemptions or public API. Full suites remain CI work.
+
 ## IE14–IE23 Inlining, reload and abstraction costs
 
 Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.

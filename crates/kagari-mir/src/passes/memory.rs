@@ -1,9 +1,9 @@
 //! Forward successful evaluations without moving their checks or effects.
-use super::{PassStatistics, Work, compaction};
+use super::{PassStatistics, Work, compaction, constants};
 use crate::{
     function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
     ids::TempId,
-    instruction::{AggregateFieldRef, Instruction, MirValue, Reuse},
+    instruction::{AggregateFieldRef, Constant, Instruction, MirValue, Reuse, Terminator},
     verify::MirVerificationError,
 };
 use kagari_base::identity::definition::DefinitionId;
@@ -62,10 +62,10 @@ pub(super) fn apply(
             .entry((&layout.declaration, &layout.arguments))
             .or_insert((index, &layout.fields));
     }
-    // Forwarding only substitutes moves, so constructor removal positions stay valid.
+    // Edits preserve instruction positions until constructor compaction.
     let removals = constructors::apply(&mut module.functions, &layouts, statistics, work)?;
     for function in &mut module.functions {
-        forward(function, &layouts, work)?;
+        forward(function, &layouts, statistics, work)?;
     }
     compaction::apply(module, &removals, work)?;
     statistics.dead_operations_removed += removals.len();
@@ -117,6 +117,7 @@ fn snapshot(available: Available, work: &mut Work<'_>) -> Result<Snapshot, MirVe
 fn forward(
     function: &mut MirFunction,
     layouts: &Layouts<'_>,
+    statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     if function.blocks.len() == 1 {
@@ -131,6 +132,7 @@ fn forward(
     let cfg = BlockDominance::compute(function.entry, &function.blocks, |n| work.charge(n))?;
     work.charge(function.blocks.len())?;
     let mut outgoing = vec![Snapshot::new(); function.blocks.len()];
+    let mut branches = Vec::new();
     for &id in cfg.rpo() {
         let mut available = Available::new();
         // An unprocessed predecessor (including any backedge) contributes no
@@ -160,8 +162,79 @@ fn forward(
             work,
         )?;
         outgoing[id.index()] = snapshot(available, work)?;
+        if id != function.entry
+            && let [(parent, arm)] = cfg.predecessors(id)
+            && let Some((dst, value)) = implied_test(
+                &function.blocks[parent.index()],
+                *arm,
+                &function.blocks[id.index()],
+                layouts,
+            )
+        {
+            work.charge(1)?;
+            branches.push((id, dst, value));
+        }
+    }
+    // Changing a successor invalidates the CFG. Apply edits after its last use.
+    for (id, dst, value) in branches {
+        work.charge(1)?;
+        let block = &mut function.blocks[id.index()];
+        block.instructions[0] = Instruction::LoadConst {
+            dst,
+            constant: Constant::Bool(value),
+        };
+        constants::select_arm(block, value);
+        statistics.constants_folded += 1;
+        statistics.branches_simplified += 1;
     }
     Ok(())
+}
+
+// An exhaustive two-way match often tests the other variant on the
+// first test's false edge. Only a unique incoming edge proves this,
+// and the first test still validates the receiver at the original PC.
+fn implied_test(
+    parent: &BasicBlock,
+    arm: usize,
+    block: &BasicBlock,
+    layouts: &Layouts<'_>,
+) -> Option<(MirValue, bool)> {
+    let [
+        Instruction::TestEnumVariant {
+            dst,
+            value,
+            enumeration,
+            variant,
+        },
+    ] = block.instructions.as_slice()
+    else {
+        return None;
+    };
+    let Instruction::TestEnumVariant {
+        dst: previous,
+        value: receiver,
+        variant: tested,
+        ..
+    } = parent.instructions.last()?
+    else {
+        return None;
+    };
+    if receiver != value
+        || !matches!(parent.terminator, Some(Terminator::Branch {cond,..}) if cond == *previous)
+        || !matches!(block.terminator, Some(Terminator::Branch {cond,..}) if cond == *dst)
+    {
+        return None;
+    }
+    if arm == 0 {
+        return Some((*dst, tested == variant));
+    }
+    if variant == tested {
+        return Some((*dst, false));
+    }
+    let variants = layouts
+        .enums
+        .get(&(&enumeration.declaration, enumeration.arguments.as_slice()))?;
+    (variants.len() == 2).then_some((*dst, true))
 }
 
 fn forward_loads(
@@ -248,14 +321,26 @@ fn expression(
 }
 
 fn invalidate(instruction: &Instruction, layouts: &Layouts<'_>, available: &mut Available) {
+    if let Instruction::WriteAggregateField { base, field, value } = instruction
+        && let Some((location, layout)) = layouts.field(field)
+        && layout.mutable
+    {
+        // On normal continuation the checked store committed this exact SSA
+        // value. Kill every alias first. Only a reread through the identical
+        // receiver can use that value until the next invalidation.
+        let reads = available.entry(location).or_default();
+        if reads.len() <= 1 {
+            reads.clear();
+        } else {
+            *reads = HashMap::new();
+        }
+        reads.insert((base.temp, None), *value);
+        return;
+    }
     if available.is_empty() {
         return;
     }
     let location = match instruction {
-        Instruction::WriteAggregateField { field, .. } => layouts
-            .field(field)
-            .filter(|(_, layout)| layout.mutable)
-            .map(|(location, _)| location),
         Instruction::WriteAggregateIndex { .. } => Some(Location::Elements),
         Instruction::WriteCell { .. } => Some(Location::Cells),
         // Even a static load may enter an initializer. Never forward it or
