@@ -4038,3 +4038,37 @@ structure, fmt, Clippy and diff passed. The new case distinguishes
 a caller mutation from one on the trap path and checks vacancy, full
 width bounds, overflow and depth. Independent review confirmed no
 commit before replay. Full and cross-platform suites remain CI work.
+
+### JV17 Bounded range proofs after substitution
+
+A checked `i + 1` on the true edge of `i < n` fits even for the
+largest signed bound. The first step and any other incoming edge need
+their own proof. See [HotSpot 17.0.7 counted loop checks](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/loopnode.cpp#L1243-L1291)
+and [LLVM 20.1.8 bounded lattice widening](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/include/llvm/Analysis/ValueLattice.h#L331-L360).
+[Range analysis](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+uses a single signed interval per finalized CLIF SSA value, including
+actual recovery edges after inlining. Join edge arguments, widen growing
+endpoints, intersect with that edge's guard and compute exact mathematical
+bounds in i128. Rewrite only at a fixed point. Discard incomplete proofs
+after eight scans, skip functions exceeding 8192 values, instructions
+or total edges plus arguments. No additional persistent IR or metadata.
+
+JV16 → JV17, JV14 four-pair protocol on default, source forms and selected
+micro workloads. Checked arithmetic 46.96 → 33.63 µs (1.07× JV11 raw),
+calls 18.13 → 8.23 (1.30×), branches 246.35 → 235.90 (1.15×), direct
+form 23.90 → 20.73, helper 24.29 → 24.42 and direct field 37.27 → 22.69.
+AArch64 arithmetic shrinks 124 → 104 B, with a plain increment and
+a checked sum. The bounded inlined product becomes a multiply-add and
+loses its redundant remainder. The fallback still calls out. Unconstrained
+helper results and repeated receiver validation remain expensive. Packed
+array 157.60, flat fields 189.96 and f64 110.79 still miss by large margins.
+
+Six backend tests (including independent CLIF verification), seven SDK
+cases, six cancellable cases, checksums and probes passed. First-step
+overflow, exit, negative operands and non-unit strides retain faults.
+Independent review prompted the edge budget. Structure, fmt, Clippy and
+diff passed. Full and cross-platform suites remain CI work.
+
+Next, bring the [agreed overflow policy](llvm-aot-design.md#integer-overflow-policy)
+forward as JV18 before more backend tuning. Keep checked results as a
+separate control. Then target receiver provenance and frame publication.

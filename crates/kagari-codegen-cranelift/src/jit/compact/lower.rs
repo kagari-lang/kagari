@@ -4,6 +4,7 @@ mod call;
 mod direct;
 mod managed;
 mod numeric;
+mod ranges;
 mod region;
 
 use self::{call::CallLowering, direct::DirectCalls, numeric::Exit, region::Region};
@@ -102,6 +103,7 @@ pub(super) fn define_linked(
     };
     lower.emit_body(body, args, cancel)?;
     lower.builder.finalize(target);
+    ranges::simplify(&mut context.func, cancel)?;
 
     check_cancel(cancel)?;
     let signature = &context.func.signature;

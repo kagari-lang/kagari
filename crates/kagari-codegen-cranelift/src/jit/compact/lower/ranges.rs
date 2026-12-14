@@ -1,0 +1,345 @@
+//! Bounded integer facts on the finalized SSA graph, including guarded
+//! substitutions and their ordinary fallback edges. No fact survives compilation.
+
+#[cfg(test)]
+mod tests;
+
+use super::check_cancel;
+use cranelift_codegen::{
+    entity::SecondaryMap,
+    ir::{
+        DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value, ValueDef,
+        condcodes::IntCC,
+        types::{I32, I64},
+    },
+};
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::diagnostic::BackendCompileError;
+
+// Keep temporary storage and repeated scans bounded. Incomplete analysis
+// is discarded, including any apparent proof from the first loop iteration.
+const MAX_ENTITIES: usize = 8192;
+const MAX_SCANS: usize = 8;
+
+type Facts = SecondaryMap<Value, Interval>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Interval {
+    lo: i64,
+    hi: i64,
+}
+
+impl Interval {
+    const EMPTY: Self = Self {
+        lo: i64::MAX,
+        hi: i64::MIN,
+    };
+
+    fn full(ty: Type) -> Self {
+        if ty == I32 {
+            Self {
+                lo: i64::from(i32::MIN),
+                hi: i64::from(i32::MAX),
+            }
+        } else {
+            Self {
+                lo: i64::MIN,
+                hi: i64::MAX,
+            }
+        }
+    }
+
+    fn constant(ty: Type, bits: i64) -> Self {
+        let value = if ty == I32 {
+            i64::from(bits as i32)
+        } else {
+            bits
+        };
+        Self {
+            lo: value,
+            hi: value,
+        }
+    }
+
+    fn merge(&mut self, incoming: Self) -> bool {
+        if incoming.lo > incoming.hi {
+            return false;
+        }
+        let old = *self;
+        self.lo = self.lo.min(incoming.lo);
+        self.hi = self.hi.max(incoming.hi);
+        *self != old
+    }
+
+    // Arithmetic on the mathematical endpoints is exact even for i64 × i64.
+    // A possible wrap leaves the *entire* result domain, including the wrapped
+    // value on any overflow path, available to subsequent instructions.
+    fn arithmetic(self, op: Opcode, rhs: Self, domain: Self) -> Option<Self> {
+        let (a, b) = (i128::from(self.lo), i128::from(self.hi));
+        let (x, y) = (i128::from(rhs.lo), i128::from(rhs.hi));
+        let (lo, hi) = match op {
+            Opcode::SaddOverflow => (a + x, b + y),
+            Opcode::SsubOverflow => (a - y, b - x),
+            Opcode::SmulOverflow => {
+                let ends = [a * x, a * y, b * x, b * y];
+                (*ends.iter().min().unwrap(), *ends.iter().max().unwrap())
+            }
+            _ => return None,
+        };
+        (lo >= i128::from(domain.lo) && hi <= i128::from(domain.hi)).then_some(Self {
+            lo: lo as i64,
+            hi: hi as i64,
+        })
+    }
+}
+
+fn applicable(func: &Function) -> bool {
+    let dfg = &func.dfg;
+    if dfg.num_values().max(dfg.num_insts()) > MAX_ENTITIES {
+        return false;
+    }
+    // One jump table can carry many more arguments than the instruction count.
+    let mut remaining = MAX_ENTITIES;
+    let mut candidate = false;
+    for block in &func.layout {
+        for inst in func.layout.block_insts(block) {
+            let data = &dfg.insts[inst];
+            candidate |= matches!(
+                data.opcode(),
+                Opcode::SaddOverflow | Opcode::SsubOverflow | Opcode::SmulOverflow | Opcode::Srem
+            );
+            if data.opcode().is_branch() {
+                for edge in data.branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
+                    let Some(left) = remaining.checked_sub(1 + edge.len(&dfg.value_lists)) else {
+                        return false;
+                    };
+                    remaining = left;
+                }
+            }
+        }
+    }
+    candidate
+}
+
+pub(super) fn simplify(
+    func: &mut Function,
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    if !applicable(func) {
+        return Ok(());
+    }
+    func.dfg.resolve_all_aliases();
+    let mut facts = Facts::with_default(Interval::EMPTY);
+    facts.resize(func.dfg.num_values());
+    let entry = func.layout.entry_block().expect("finalized entry");
+    for &param in func.dfg.block_params(entry) {
+        facts[param] = Interval::full(func.dfg.value_type(param));
+    }
+    for _ in 0..MAX_SCANS {
+        let mut changed = false;
+        for block in &func.layout {
+            check_cancel(cancel)?;
+            for inst in func.layout.block_insts(block) {
+                let dfg = &func.dfg;
+                let data = dfg.insts[inst];
+                for (index, &result) in dfg.inst_results(inst).iter().enumerate() {
+                    let ty = dfg.value_type(result);
+                    let next = if index == 0 && matches!(ty, I32 | I64) {
+                        evaluate(dfg, &facts, data, ty)
+                    } else {
+                        Interval::full(ty)
+                    };
+                    changed |= facts[result].merge(next);
+                }
+                if data.opcode().is_branch() {
+                    changed |= propagate(dfg, &mut facts, data);
+                }
+            }
+        }
+        if !changed {
+            rewrite(func, &facts);
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type) -> Interval {
+    let full = Interval::full(ty);
+    match data {
+        InstructionData::UnaryImm {
+            opcode: Opcode::Iconst,
+            imm,
+        } => Interval::constant(ty, imm.bits()),
+        InstructionData::Unary {
+            opcode: Opcode::Ireduce,
+            arg,
+        } if dfg.value_type(arg) == I64 => {
+            let x = facts[arg];
+            if x.lo == x.hi {
+                Interval::constant(ty, x.lo)
+            } else if x.lo >= full.lo && x.hi <= full.hi {
+                x
+            } else {
+                full
+            }
+        }
+        InstructionData::Unary {
+            opcode: Opcode::Sextend,
+            arg,
+        } if dfg.value_type(arg) == I32 => facts[arg],
+        InstructionData::Binary {
+            opcode,
+            args: [lhs, rhs],
+        } => {
+            let (x, y) = (facts[lhs], facts[rhs]);
+            if x == Interval::EMPTY || y == Interval::EMPTY {
+                return Interval::EMPTY;
+            }
+            match opcode {
+                Opcode::Srem if y.lo > 0 => Interval {
+                    lo: if x.lo < 0 { 1 - y.hi } else { 0 },
+                    hi: y.hi - 1,
+                },
+                Opcode::Band if y.lo >= 0 => Interval { lo: 0, hi: y.hi },
+                _ => x.arithmetic(opcode, y, full).unwrap_or(full),
+            }
+        }
+        _ => full,
+    }
+}
+
+// Iterate actual BlockCalls. A branch can target the same block twice with
+// different arguments. A call result, restart or unguarded entry cannot
+// inherit a restriction from another edge.
+fn propagate(dfg: &DataFlowGraph, facts: &mut Facts, data: InstructionData) -> bool {
+    let guard = if let InstructionData::Brif { arg, .. } = data
+        && let ValueDef::Result(test, 0) = dfg.value_def(arg)
+        && let InstructionData::IntCompare {
+            opcode: Opcode::Icmp,
+            cond: IntCC::SignedLessThan,
+            args: [lhs, rhs],
+        } = dfg.insts[test]
+    {
+        Some((lhs, facts[rhs].hi.saturating_sub(1)))
+    } else {
+        None
+    };
+    let mut changed = false;
+    let edges = data.branch_destination(&dfg.jump_tables, &dfg.exception_tables);
+    for (index, edge) in edges.iter().enumerate() {
+        let params = dfg.block_params(edge.block(&dfg.value_lists));
+        for (&param, arg) in params.iter().zip(edge.args(&dfg.value_lists)) {
+            let full = Interval::full(dfg.value_type(param));
+            let source = arg.as_value();
+            let mut incoming = source.map_or(full, |v| facts[v]);
+            if incoming == Interval::EMPTY {
+                continue;
+            }
+            // After one expansion widen a growing endpoint, then apply only
+            // this edge's bound. For i < n, i + 1 remains safe even if n is
+            // unconstrained. Neither the exit nor the first step assumes it.
+            let current = facts[param];
+            if current.lo < current.hi {
+                if incoming.lo < current.lo {
+                    incoming.lo = full.lo;
+                }
+                if incoming.hi > current.hi {
+                    incoming.hi = full.hi;
+                }
+            }
+            if index == 0
+                && let Some((lhs, bound)) = guard
+                && source == Some(lhs)
+            {
+                incoming.hi = incoming.hi.min(bound);
+            }
+            changed |= facts[param].merge(incoming);
+        }
+    }
+    changed
+}
+
+fn rewrite(func: &mut Function, facts: &Facts) {
+    let mut uses = SecondaryMap::<Value, u8>::with_capacity(func.dfg.num_values());
+    let mut candidates = Vec::new();
+    for block in &func.layout {
+        for inst in func.layout.block_insts(block) {
+            for v in func.dfg.inst_values(inst) {
+                uses[v] = uses[v].saturating_add(1);
+            }
+            if matches!(func.dfg.insts[inst].opcode(), Opcode::Brif | Opcode::Srem) {
+                candidates.push(inst);
+            }
+        }
+    }
+    for inst in candidates {
+        match func.dfg.insts[inst] {
+            InstructionData::Binary {
+                opcode: Opcode::Srem,
+                args: [lhs, rhs],
+            } => {
+                let (x, y) = (facts[lhs], facts[rhs]);
+                if !matches!(func.dfg.value_type(lhs), I32 | I64)
+                    || x == Interval::EMPTY
+                    || y == Interval::EMPTY
+                    || x.lo < 0
+                    || y.lo <= 0
+                {
+                    continue;
+                }
+                if x.hi < y.lo {
+                    let result = func.dfg.first_result(inst);
+                    func.dfg.clear_results(inst);
+                    func.dfg.change_to_alias(result, lhs);
+                    func.layout.remove_inst(inst);
+                } else if y.lo == y.hi && (y.lo as u64).is_power_of_two() {
+                    func.replace(inst).band_imm_u(lhs, y.lo - 1);
+                } else {
+                    func.replace(inst).urem(lhs, rhs);
+                }
+            }
+            InstructionData::Brif { arg, blocks, .. } if uses[arg] == 1 => {
+                if let ValueDef::Result(op, 1) = func.dfg.value_def(arg)
+                    && remove_overflow(&mut func.dfg, facts, op)
+                {
+                    // The only use of the overflow flag was this branch. Keep
+                    // every argument on the success edge, including SSA joins.
+                    func.dfg.insts[inst] = InstructionData::Jump {
+                        opcode: Opcode::Jump,
+                        destination: blocks[1],
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn remove_overflow(dfg: &mut DataFlowGraph, facts: &Facts, op: Inst) -> bool {
+    let InstructionData::Binary { opcode, args } = dfg.insts[op] else {
+        return false;
+    };
+    let plain = match opcode {
+        Opcode::SaddOverflow => Opcode::Iadd,
+        Opcode::SsubOverflow => Opcode::Isub,
+        Opcode::SmulOverflow => Opcode::Imul,
+        _ => return false,
+    };
+    let value = dfg.first_result(op);
+    let ty = dfg.value_type(value);
+    let [x, y] = args.map(|arg| facts[arg]);
+    if !matches!(ty, I32 | I64)
+        || x == Interval::EMPTY
+        || y == Interval::EMPTY
+        || x.arithmetic(opcode, y, Interval::full(ty)).is_none()
+    {
+        return false;
+    }
+    dfg.insts[op] = InstructionData::Binary {
+        opcode: plain,
+        args,
+    };
+    dfg.make_inst_results_reusing(op, ty, [Some(value)].into_iter());
+    true
+}
