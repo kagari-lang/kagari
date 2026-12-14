@@ -297,6 +297,7 @@ fn certified_self_tail_call_reuses_one_native_frame() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-self-tail.kgr", TAIL, &cancel);
     let rotate = function_ref(&product, "rotate");
+    let subtract = opcode_pc(&product, "rotate", Opcode::SubI32);
     assert_eq!(product.self_tail_calls(rotate).unwrap().len(), 1);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -315,6 +316,20 @@ fn certified_self_tail_call_reuses_one_native_frame() {
         -23
     );
     assert_eq!(actor.jit_entries(), 1);
+
+    // The same subtraction traps with and without an elided caller.
+    // Reusing the actor must not carry the restart proof into the next entry.
+    for (count, elided) in [(4, true), (0, false)] {
+        let error = actor
+            .call_with_cancel(rotate, (count, i32::MAX, -1), &cancel)
+            .unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), "integer overflow");
+        let location = error.location().unwrap();
+        assert_eq!(location.word_pc(), subtract);
+        assert_eq!(location.tail_calls_elided(), elided);
+    }
+    assert_eq!(actor.jit_entries(), 3);
 }
 
 #[test]

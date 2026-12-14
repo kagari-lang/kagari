@@ -221,7 +221,11 @@ named callable values select the current body. String literal reads use the
 exact executing lease. A
 certified scalar self-tail site reuses its frame only if the resolved
 call satisfies Runtime's tail-reuse rules, including exact lease and body
-identity. Otherwise it uses ordinary call admission. See
+identity. Success records tail elision and proves that every certified
+self-tail site of this scalar-only frame can reuse its native entry
+until the frame exits. Each restart takes a parallel snapshot and checks
+cancellation when enabled. A later invocation starts without this proof.
+If reuse is denied the site uses ordinary call admission. See
 [activation](module-activation.md#live-installations-and-call-selection) and
 [execution](execution.md).
 

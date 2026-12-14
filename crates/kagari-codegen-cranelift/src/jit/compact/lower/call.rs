@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC,
     types,
 };
-use cranelift_frontend::FunctionBuilder;
+use cranelift_frontend::{FunctionBuilder, Variable};
 
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
@@ -28,6 +28,7 @@ const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
     admitted: Option<ir::Value>,
+    restarted: Variable,
     function: ir::Value,
     signature: ir::SigRef,
     param_count: usize,
@@ -61,7 +62,12 @@ impl CallLowering {
         // Runtime pointer, Compact word PC, staged scalar pointer, result pointer.
         signature.params.extend([AbiParam::new(pointer); 4]);
         signature.returns.push(AbiParam::new(types::I32));
+        // Initialize once at ABI entry. Ordinary back edges carry this fact unchanged.
+        let restarted = builder.declare_var(types::I8);
+        let initial = builder.ins().iconst(types::I8, 0);
+        builder.def_var(restarted, initial);
         Ok(Self {
+            restarted,
             admitted: admission(builder, vmctx, body, cancel)?,
             function,
             signature: builder.import_signature(signature),
@@ -180,10 +186,11 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .stack_addr(self.pointer, stack, result_offset);
-        let status = self.invoke_call(pc, args, out);
-        if self_tail {
-            self.restart_if_tail(status, args, cancel)?;
-        }
+        let status = if self_tail {
+            self.tail_call(pc, args, out, cancel)?
+        } else {
+            self.invoke_call(pc, args, out)
+        };
         self.check_status(status);
         if let Some(dst) = result {
             self.load_scalar_result(dst, stack, result_offset)?;
@@ -381,22 +388,41 @@ impl BodyLowering<'_> {
         self.builder.inst_results(call)[0]
     }
 
-    fn restart_if_tail(
+    // The first restart selects the current body, publishes pending callers
+    // and marks the surviving frame for traces. The image stays pinned and
+    // a verified scalar-only frame cannot acquire a managed Guard.
+    fn tail_call(
         &mut self,
-        status: ir::Value,
+        pc: usize,
         args: ir::Value,
+        out: ir::Value,
         cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<ir::Value, BackendCompileError> {
+        let select = self.builder.create_block();
         let restart = self.builder.create_block();
         let ordinary = self.builder.create_block();
+        let resumed = self.builder.use_var(self.calls.restarted);
+        if EXECUTION_CANCELLATION {
+            let poll = self.builder.create_block();
+            self.builder.ins().brif(resumed, poll, &[], select, &[]);
+            self.builder.switch_to_block(poll);
+            self.poll(PollSite::Instruction(pc));
+            self.builder.ins().jump(restart, &[]);
+        } else {
+            self.builder.ins().brif(resumed, restart, &[], select, &[]);
+        }
+        self.builder.switch_to_block(select);
+        let status = self.invoke_call(pc, args, out);
         let tail = self
             .builder
             .ins()
             .icmp_imm_s(IntCC::Equal, status, i64::from(JIT_STATUS_TAIL));
         self.builder.ins().brif(tail, restart, &[], ordinary, &[]);
         self.builder.switch_to_block(restart);
-        // Rebind all parameters from the parallel snapshot. Runtime has already
-        // polled for this tail call; reenter the body, not the ABI prologue.
+        let yes = self.builder.ins().iconst(types::I8, 1);
+        self.builder.def_var(self.calls.restarted, yes);
+        // Only the scalar SSA homes are live on restart. Each later
+        // effect stages its own inputs before exposing them to Runtime.
         for index in 0..self.calls.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.slots[index];
@@ -406,6 +432,6 @@ impl BodyLowering<'_> {
         let entry = self.block(0)?;
         self.builder.ins().jump(entry, &[]);
         self.builder.switch_to_block(ordinary);
-        Ok(())
+        Ok(status)
     }
 }

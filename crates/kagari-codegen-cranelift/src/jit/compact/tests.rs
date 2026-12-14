@@ -112,6 +112,7 @@ fn invoke_native(entry: JitEntryFn, args: &[u64], mut context: JitVmCtx) -> (i32
 enum CallReply {
     Scalar(u64),
     Tail,
+    CancelAfterTail,
 }
 
 struct CallTrace {
@@ -133,6 +134,10 @@ impl CallTrace {
                 JIT_STATUS_OK
             }
             CallReply::Tail => JIT_STATUS_TAIL,
+            CallReply::CancelAfterTail => {
+                self.polls.stop_at = Some(instruction(pc));
+                JIT_STATUS_TAIL
+            }
         }
     }
 }
@@ -1057,41 +1062,34 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let args = [a, b, 3];
     let called = instruction(call_pc);
 
+    let first = [(call_pc, [b, a, 2])];
     let (outcome, trace) = invoke_call(entry, &args, CallReply::Tail, None);
     assert_eq!(outcome, (JIT_STATUS_OK, b));
-    assert_eq!(
-        trace.calls,
-        [
-            (call_pc, [b, a, 2]),
-            (call_pc, [a, b, 1]),
-            (call_pc, [b, a, 0])
-        ]
-    );
-    assert_eq!(trace.polls.sites, [called, called, called]);
+    assert_eq!(trace.calls, first);
+    let polls = if EXECUTION_CANCELLATION { 3 } else { 1 };
+    assert_eq!(trace.polls.sites, vec![called; polls]);
 
     // If the runtime declines reuse, resume at the original call's fallthrough.
     let result = 3.5f64.to_bits();
     let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), None);
     assert_eq!(outcome, (JIT_STATUS_OK, result));
-    assert_eq!(trace.calls, [(call_pc, [b, a, 2])]);
+    assert_eq!(trace.calls, first);
     assert_eq!(trace.polls.sites, [called]);
 
-    let (outcome, trace) = invoke_call(entry, &args, CallReply::Tail, Some(called));
-    if EXECUTION_CANCELLATION {
-        assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
-        assert_eq!(trace.calls, [(call_pc, [b, a, 2])]);
-        assert_eq!(trace.polls.sites, [called]);
-    } else {
-        assert_eq!(outcome, (JIT_STATUS_OK, b));
-        assert_eq!(
-            trace.calls,
-            [
-                (call_pc, [b, a, 2]),
-                (call_pc, [a, b, 1]),
-                (call_pc, [b, a, 0])
-            ]
-        );
-        assert_eq!(trace.polls.sites, [called, called, called]);
+    // The first call owns its poll. A later retry polls the same PC directly.
+    for (reply, stop, attempt) in [
+        (CallReply::Tail, Some(called), 1),
+        (CallReply::CancelAfterTail, None, 2),
+    ] {
+        let (outcome, trace) = invoke_call(entry, &args, reply, stop);
+        assert_eq!(trace.calls, first);
+        if EXECUTION_CANCELLATION {
+            assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
+            assert_eq!(trace.polls.sites, vec![called; attempt]);
+        } else {
+            assert_eq!(outcome, (JIT_STATUS_OK, b));
+            assert_eq!(trace.polls.sites, [called]);
+        }
     }
 }
 

@@ -501,6 +501,9 @@ impl ScalarTrap {
 const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
 
 /// Outcome of a successful in-place self-tail call. It does not publish a result.
+/// This confirms the active body and marks this frame for traces. Its certified
+/// scalar self-tail sites may reuse that decision until this frame exits.
+/// Every repeated call retains its feature-controlled cancellation check.
 pub const JIT_STATUS_TAIL: i32 = 7;
 
 /// The arguments and scalar result point into the native caller's own stack

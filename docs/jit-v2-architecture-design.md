@@ -3940,3 +3940,31 @@ five dynamic/Host/retained-body and four Runtime checks including successful
 poll with GC due. Independent review checked the single-poll argument
 and stage recovery. Local implementation gates passed. Other platforms,
 full workspace tests and exhaustive combinations remain CI work.
+
+### JV14 Scalar tail restart
+
+[LLVM 19.1.7](https://github.com/llvm/llvm-project/blob/llvmorg-19.1.7/llvm/lib/Transforms/Scalar/TailRecursionElimination.cpp#L472-L518)
+uses a one-time entry and loop-carried SSA values. In Kagari the first
+certified site still asks Runtime to select the active implementation,
+publish pending frames and record tail elision. Only its actual restart
+proves subsequent self calls in this frame may jump directly. The
+[verifier](../crates/kagari-bytecode/src/verify/tail.rs) excludes nonordinary
+entries and all roots. No managed Guard can attach to this caller, and
+publication cannot change an adopted image in flight. Arguments use
+the same parallel snapshot, with a poll at every retry when enabled.
+The fact does not survive a return. There is no new persistent state.
+
+Four pairs of the [micro worker](../benchmarks/README.md#jit-isolation-controls)
+on identical KBC as in JV09. Use `--only=tail_recursion,call_one_arg_scalar,call_multi_arg_scalar`,
+reversing cases in pairs two and three. Default against JV12, cancellation
+against JV13. For 1,000 tail calls, JIT µs 36.04 → 2.85 (35.75–36.88 →
+2.83–2.96), cancellation 35.81 → 3.52. The two ordinary scalar controls
+changed by less than 0.2% on JIT. All oracles and frame probes passed.
+The parallel snapshot still makes a round trip through the native stack.
+
+The ABI test checks the first bridge, signed-zero permutation, decline,
+first and later cancellation and unwritten output. The SDK checks elision
+at the exact same overflow PC across two invocations. These, ordinary
+stack exhaustion and workload counts passed in both modes. Independent
+review confirmed the guard and activation constraints. Structure, fmt,
+Clippy and diff passed. Cross-target and full suites remain CI work.
