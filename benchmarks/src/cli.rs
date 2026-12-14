@@ -149,11 +149,15 @@ impl Options {
         if self.only.is_some() || self.kagari_only || self.kbc.is_some() {
             assert!(
                 self.suite == Suite::MicroOps
-                    && self.interpreter_only
                     && !self.aot
                     && self.profile.is_none()
                     && self.micro_counts.is_none(),
-                "--only, --kagari-only, --emit-kbc and --load-kbc require --micro-ops --interpreter-only without --aot, --profile or --micro-counts"
+                "--only, --kagari-only, --emit-kbc and --load-kbc require --micro-ops without --aot, --profile or --micro-counts"
+            );
+            assert!(
+                self.interpreter_only
+                    || !(self.kagari_only || matches!(self.kbc, Some(MicroKbc::Emit(_)))),
+                "--kagari-only and --emit-kbc require --interpreter-only"
             );
         }
         assert!(

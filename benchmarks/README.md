@@ -122,8 +122,10 @@ specifies the case order, aggregation, machine and limits of comparison.
 cargo build --locked --release -p kagari-bench --example raw_cranelift
 target/release/examples/raw_cranelift none --check
 target/release/examples/raw_cranelift speed --check
+target/release/examples/raw_cranelift speed_and_size --check
 target/release/examples/raw_cranelift none
 target/release/examples/raw_cranelift speed
+target/release/examples/raw_cranelift speed_and_size
 mkdir -p target/bench/java-matched
 javac -encoding UTF-8 -d target/bench/java-matched benchmarks/tools/MatchedRunner.java
 java -Dkagari.reusePacked=true -cp target/bench/java-matched MatchedRunner \
@@ -135,9 +137,34 @@ arithmetic on bounded inputs. An unexpected overflow terminates the process.
 There is no managed stack, collector or reload. The runner checks multiple
 inputs against a Rust oracle before measurement. The first seven rows match
 the Java inputs and checksums. Both clear a reused 256-element array with
-this JVM option. Without it Java still allocates. The two extra rows inline
-`mix` and one recursive level respectively. Use `--reverse` to reverse
+this JVM option. Without it Java still allocates. Use `--reverse` to reverse
 the raw cases. Aggregation and batch calibration match the Java controls.
+
+Compare `calls_inline` and `fib_inline` with the corresponding non-inlined
+controls. `arithmetic_unsigned` uses the nonnegative induction variable.
+`branches_specialized` bounds the recurrence by the modulus and
+`calls_specialized` proves the second modulus redundant after inlining.
+All three retain checked accumulation. `forms_specialized` uses the recurrence's proven range, shared by
+the helper, concrete generic, field and known interface forms.
+`forms_indirect` retains a function pointer call. The floating-point loop
+uses exact subtraction. The field pair compares two canonical eight-byte
+slots with promotion of both fields to loop parameters. The polymorphic
+pair rotates three different receiver and method pairs with either an
+indirect call or three invariant reads. Its table replaces managed witness
+selection, allocation and root maintenance. Treat these variants as cost
+controls and avoid counting the same kernel more than once in an aggregate.
+
+For paired runtime or backend changes the worker also accepts filtered
+native runs on identical KBC. Use an empty directory for emission. Discard
+it on compiler or artifact changes. Each process still verifies, links,
+compiles native code, checks the oracle and probes the execution route.
+
+```sh
+cargo build --locked --release -p kagari-bench --bin kagari-bench
+mkdir -p target/bench/micro-kbc
+target/release/kagari-bench --micro-ops --interpreter-only --kagari-only --emit-kbc=target/bench/micro-kbc
+target/release/kagari-bench --micro-ops --only=array_i32_rw,interface_poly --load-kbc=target/bench/micro-kbc
+```
 
 ```sh
 cargo build --locked --release -p kagari-bench --example embedding_jit

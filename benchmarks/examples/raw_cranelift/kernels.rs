@@ -1,10 +1,15 @@
-//! Handwritten CLIF for the checked loops in MatchedRunner.java.
+//! Handwritten CLIF for the checked loops in the matched fixtures.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
 //! arithmetic overflow stops the process. There is no Runtime trap adapter.
+use super::{Method, READERS};
 use cranelift_codegen::ir::{
-    FuncRef, InstBuilder, MemFlagsData, TrapCode, Value, condcodes::IntCC, types::I32,
+    AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
+    condcodes::IntCC,
+    immediates::Ieee64,
+    types::{I32, I64},
 };
 use cranelift_frontend::FunctionBuilder;
+use std::{iter::once, mem::offset_of};
 
 fn add(b: &mut FunctionBuilder, x: Value, y: Value) -> Value {
     let (value, overflow) = b.ins().sadd_overflow(x, y);
@@ -24,6 +29,16 @@ fn rem(b: &mut FunctionBuilder, x: Value, k: i64) -> Value {
     b.ins().srem(x, y)
 }
 
+fn nonnegative_rem(b: &mut FunctionBuilder, x: Value, k: i64) -> Value {
+    let divisor = b.ins().iconst(I32, k);
+    b.ins().urem(x, divisor)
+}
+
+fn bounded_mul_add(b: &mut FunctionBuilder, x: Value, factor: i64, bias: i64) -> Value {
+    let scaled = b.ins().imul_imm_s(x, factor);
+    b.ins().iadd_imm_s(scaled, bias)
+}
+
 fn step(b: &mut FunctionBuilder, x: Value, small: bool) -> Value {
     let (factor, bias, divisor) = if small { (3, 7, 251) } else { (17, 13, 65521) };
     let scaled = mul(b, x, factor);
@@ -35,6 +50,127 @@ fn step(b: &mut FunctionBuilder, x: Value, small: bool) -> Value {
 fn call(b: &mut FunctionBuilder, target: FuncRef, n: Value) -> Value {
     let inst = b.ins().call(target, &[n]);
     b.inst_results(inst)[0]
+}
+
+fn indirect(b: &mut FunctionBuilder, target: Value, arg: Value) -> Value {
+    let mut sig = Signature::new(b.func.signature.call_conv);
+    sig.params.push(AbiParam::new(b.func.dfg.value_type(arg)));
+    sig.returns.push(AbiParam::new(I32));
+    let sig = b.import_signature(sig);
+    let inst = b.ins().call_indirect(sig, target, &[arg]);
+    b.inst_results(inst)[0]
+}
+
+fn field(b: &mut FunctionBuilder, object: Value, offset: i32) -> Value {
+    let bits = b.ins().load(I64, MemFlagsData::trusted(), object, offset);
+    b.ins().ireduce(I32, bits)
+}
+
+// Each loop passes the induction variable followed by its live values.
+// The same 0 <= i < n <= i32::MAX proof permits an unchecked increment.
+fn counted<const N: usize>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    initial: [Value; N],
+    step: impl FnOnce(&mut FunctionBuilder, Value, [Value; N]) -> [Value; N],
+) -> [Value; N] {
+    let head = b.create_block();
+    let body = b.create_block();
+    let exit = b.create_block();
+    let i = b.append_block_param(head, I32);
+    let state = initial.map(|v| {
+        let ty = b.func.dfg.value_type(v);
+        b.append_block_param(head, ty)
+    });
+    let edge = |index: Value, state: [Value; N]| {
+        once(index)
+            .chain(state)
+            .map(BlockArg::from)
+            .collect::<Vec<_>>()
+    };
+    let zero = b.ins().iconst(I32, 0);
+    b.ins().jump(head, &edge(zero, initial));
+    b.switch_to_block(head);
+    let more = b.ins().icmp(IntCC::SignedLessThan, i, n);
+    b.ins().brif(more, body, &[], exit, &[]);
+    b.switch_to_block(body);
+    let updated = step(b, i, state);
+    let next = b.ins().iadd_imm_s(i, 1);
+    b.ins().jump(head, &edge(next, updated));
+    b.switch_to_block(exit);
+    state
+}
+
+// Compare three distinct machine callees at one dynamic site to a version
+// where all methods have been proven to read the same immutable field.
+fn rotate(b: &mut FunctionBuilder, n: Value, methods: Value, specialize: bool) -> Value {
+    let ptr = b.func.dfg.value_type(methods);
+    let receiver = offset_of!(Method, receiver) as i32;
+    let mem = MemFlagsData::trusted();
+    let initial = [0, 1, 2].map(|i| {
+        let slot = b.ins().iadd_imm_s(methods, i * size_of::<Method>() as i64);
+        if specialize {
+            let object = b.ins().load(ptr, mem, slot, receiver);
+            field(b, object, 8)
+        } else {
+            slot
+        }
+    });
+    let zero = b.ins().iconst(I32, 0);
+    let [x, y, z] = initial;
+    let [total, ..] = counted(
+        b,
+        n,
+        [zero, x, y, z],
+        |b, _, [sum, first, second, third]| {
+            let term = if specialize {
+                first
+            } else {
+                let target = b.ins().load(ptr, mem, first, 0);
+                let object = b.ins().load(ptr, mem, first, receiver);
+                indirect(b, target, object)
+            };
+            [add(b, sum, term), second, third, first]
+        },
+    );
+    total
+}
+
+fn float_loop(b: &mut FunctionBuilder, n: Value) -> Value {
+    let init = b.ins().f64const(Ieee64::with_float(2.0));
+    let nine = b.ins().f64const(Ieee64::with_float(9.0));
+    // State alternates between finite, exactly representable 2 and 7.
+    // Multiplication by -1 is exact, so the subtraction rounds identically.
+    let [state] = counted(b, n, [init], |b, _, [value]| [b.ins().fsub(nine, value)]);
+    b.ins().fcvt_to_sint_sat(I32, state)
+}
+
+fn fields(b: &mut FunctionBuilder, n: Value, object: Option<Value>) -> Value {
+    let one = b.ins().iconst(I32, 1);
+    // Each field increases by one every other iteration. For n <= i32::MAX
+    // neither field can overflow. The final checksum is still checked.
+    let [left, right] = if let Some(ptr) = object {
+        counted(b, n, [], |b, _, []| {
+            let left = field(b, ptr, 8);
+            let right = field(b, ptr, 16);
+            let value = b.ins().iadd(left, one);
+            let mem = MemFlagsData::trusted();
+            let l = b.ins().sextend(I64, right);
+            let r = b.ins().sextend(I64, value);
+            b.ins().store(mem, l, ptr, 8);
+            b.ins().store(mem, r, ptr, 16);
+            []
+        });
+        [field(b, ptr, 8), field(b, ptr, 16)]
+    } else {
+        // The receiver cannot escape. Promote both fields to loop parameters.
+        let two = b.ins().iconst(I32, 2);
+        counted(b, n, [one, two], |b, _, [left, right]| {
+            [right, b.ins().iadd(left, one)]
+        })
+    };
+    let twice = mul(b, right, 2);
+    add(b, left, twice)
 }
 
 fn fib(b: &mut FunctionBuilder, target: FuncRef, n: Value, levels: u8) -> Value {
@@ -58,17 +194,18 @@ fn fib(b: &mut FunctionBuilder, target: FuncRef, n: Value, levels: u8) -> Value 
     out
 }
 
-fn branch(b: &mut FunctionBuilder, state: Value) -> Value {
+fn branch(b: &mut FunctionBuilder, state: Value, specialized: bool) -> Value {
+    let modulo = if specialized { nonnegative_rem } else { rem };
     let yes = b.create_block();
     let no = b.create_block();
     let done = b.create_block();
     let out = b.append_block_param(done, I32);
-    let m = rem(b, state, 3);
+    let m = modulo(b, state, 3);
     let zero = b.ins().icmp_imm_s(IntCC::Equal, m, 0);
     b.ins().brif(zero, yes, &[], no, &[]);
     for (block, divisor) in [(yes, 97), (no, 31)] {
         b.switch_to_block(block);
-        let term = rem(b, state, divisor);
+        let term = modulo(b, state, divisor);
         b.ins().jump(done, &[term.into()]);
     }
     b.switch_to_block(done);
@@ -107,40 +244,61 @@ pub(super) fn emit(
 ) -> Value {
     let n = args[0];
     match name {
+        _ if READERS.contains(&name) => return field(b, n, 8),
+        "interface_poly" | "interface_poly_scalarized" => {
+            return rotate(b, n, args[1], name == "interface_poly_scalarized");
+        }
+        "float_f64_loop" => return float_loop(b, n),
+        "struct_field_flat_rw" | "struct_field_scalarized" => {
+            return fields(b, n, args.get(1).copied());
+        }
         "step" | "mix" => return step(b, n, name == "step"),
         "fibonacci" => return fib(b, target.unwrap(), n, 1),
         "fib_inline" => return fib(b, target.unwrap(), n, 2),
         _ => {}
     }
-    let head = b.create_block();
-    let body = b.create_block();
-    let exit = b.create_block();
-    let i = b.append_block_param(head, I32);
-    let mut state = b.append_block_param(head, I32);
-    let sum = b.append_block_param(head, I32);
+    if name == "array_i32_rw" {
+        let one = b.ins().iconst(I32, 1);
+        counted(b, n, [], |b, i, []| {
+            packed(b, args[1], i, one);
+            []
+        });
+        return checksum(b, args[1]);
+    }
     let zero = b.ins().iconst(I32, 0);
-    let one = b.ins().iconst(I32, 1);
-    let init = b.ins().iconst(I32, if name == "branches" { 7 } else { 1 });
-    b.ins().jump(head, &[zero.into(), init.into(), zero.into()]);
-    b.switch_to_block(head);
-    let more = b.ins().icmp(IntCC::SignedLessThan, i, n);
-    b.ins().brif(more, body, &[], exit, &[]);
-    b.switch_to_block(body);
-    let total = if let Some(&ptr) = args.get(1) {
-        packed(b, ptr, i, one);
-        sum
-    } else {
+    let init = b
+        .ins()
+        .iconst(I32, if name.starts_with("branches") { 7 } else { 1 });
+    let [_, total] = counted(b, n, [init, zero], |b, i, [mut state, sum]| {
         let term = match name {
             "arithmetic" => rem(b, i, 97),
+            "arithmetic_unsigned" => nonnegative_rem(b, i, 97),
             "branches" => {
                 state = step(b, state, false);
-                branch(b, state)
+                branch(b, state, false)
+            }
+            "branches_specialized" => {
+                // The seed and modulus bound the input to 0..=65520.
+                let next = bounded_mul_add(b, state, 17, 13);
+                state = nonnegative_rem(b, next, 65521);
+                branch(b, state, true)
             }
             "forms_direct" | "forms_helper" => {
                 state = match target {
                     Some(f) => call(b, f, state),
                     None => step(b, state, true),
                 };
+                state
+            }
+            "forms_specialized" => {
+                // Initial 1 and remainder preserve 0..=250. The largest
+                // intermediate is 757, so no overflow test is needed here.
+                let value = bounded_mul_add(b, state, 3, 7);
+                state = nonnegative_rem(b, value, 251);
+                state
+            }
+            "forms_indirect" => {
+                state = indirect(b, args[1], state);
                 state
             }
             "calls" | "calls_inline" => {
@@ -150,17 +308,15 @@ pub(super) fn emit(
                     None => step(b, x, false),
                 }
             }
+            "calls_specialized" => {
+                // The largest mix result is 1645. A second modulus by
+                // 65521 and both checks inside mix have no effect here.
+                let x = nonnegative_rem(b, i, 97);
+                bounded_mul_add(b, x, 17, 13)
+            }
             _ => unreachable!(),
         };
-        add(b, sum, term)
-    };
-    // 0 <= i < n <= i32::MAX.
-    let next = b.ins().iadd(i, one);
-    b.ins()
-        .jump(head, &[next.into(), state.into(), total.into()]);
-    b.switch_to_block(exit);
-    match args.get(1) {
-        Some(&ptr) => checksum(b, ptr),
-        None => sum,
-    }
+        [state, add(b, sum, term)]
+    });
+    total
 }
