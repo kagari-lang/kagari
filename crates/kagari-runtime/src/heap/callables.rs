@@ -54,6 +54,13 @@ struct Generated {
 pub(super) struct CallableTable(HashMap<GcSlot, Generated>);
 
 impl GcHeap {
+    /// Read only the target of an active-image generated callable.
+    /// Callers still need an exact signature proof for the selected body.
+    pub(crate) fn generated_target(&self, receiver: GcSlot, image: u64) -> Option<BodyIndex> {
+        let entry = self.callables.0.get(&receiver)?;
+        (entry.lease.image_id() == image).then_some(entry.body)
+    }
+
     /// Reuse a successful signature check only within the closure's exact
     /// image. The receiver's weak entry expires before address reuse.
     /// Named values always select through the current image.

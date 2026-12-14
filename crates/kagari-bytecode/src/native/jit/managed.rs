@@ -17,14 +17,16 @@ use crate::{
 };
 
 pub(super) struct Layouts<'a> {
+    owner: u32,
     module: &'a ModuleLayout,
     function: &'a CompactFunction,
     tuples: HashMap<u32, TailPlan>,
 }
 
 impl<'a> Layouts<'a> {
-    pub(super) fn new(module: &'a ModuleLayout, function: &'a CompactFunction) -> Self {
+    pub(super) fn new(owner: u32, module: &'a ModuleLayout, function: &'a CompactFunction) -> Self {
         Self {
+            owner,
             module,
             function,
             tuples: HashMap::new(),
@@ -108,7 +110,11 @@ impl<'a> Layouts<'a> {
                 })
             }
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
-                Some(JitInstruction::Literal { dst, index })
+                Some(JitInstruction::Literal {
+                    owner: self.owner,
+                    dst,
+                    index,
+                })
             }
             (
                 Opcode::MakeEnum,

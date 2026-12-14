@@ -276,6 +276,8 @@ impl State {
                 continue;
             };
             work = left;
+            // A matching signature alone is not a hotness signal. A
+            // dynamic site may only use targets already in this batch.
             for op in body.blocks.iter().flat_map(|b| &b.instructions) {
                 if let JitInstruction::Direct(site) = op {
                     pending.push(site.target);
@@ -306,6 +308,10 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
     let left = budget.checked_sub(body.slots.len())?;
     body.blocks.iter().try_fold(left, |rest, b| {
         let left = rest.checked_sub(1)?.checked_sub(b.instructions.len())?;
+        let left = b.instructions.iter().try_fold(left, |rest, op| match op {
+            JitInstruction::Dispatch(group) => rest.checked_sub(group.len()),
+            _ => Some(rest),
+        })?;
         match &b.terminator {
             ScalarTerminator::Switch { cases, .. } => left.checked_sub(cases.len()),
             _ => Some(left),

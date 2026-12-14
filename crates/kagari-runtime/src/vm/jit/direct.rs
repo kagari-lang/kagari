@@ -1,14 +1,42 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. No shadow address may survive this synchronous handoff.
-use super::{Invocation, scalar_trap};
-use crate::vm::{Execution, Fault, ReturnTo, call::CallHandoff};
+use super::{Invocation, Stopped, scalar_trap};
+use crate::{
+    heap::GcSlot,
+    vm::{Execution, Fault, ReturnTo, call::CallHandoff},
+};
 use kagari_bytecode::word::{Opcode, ResultSlot};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
     jit::{DirectCall, JitLink, ScalarTrap},
 };
-use std::{ffi::c_void, ptr};
+use std::{
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
+};
+
+/// Resolve a current generated closure only. This leaf neither
+/// publishes nor reenters and never exposes the weak table to code.
+pub(super) unsafe extern "C" fn resolve(runtime: *mut c_void, receiver: usize) -> usize {
+    // SAFETY: the running body owns this invocation, and the verified
+    // operand names a live local in its current (possibly shadow) bank.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    let slot = unsafe { state.banks.roots.cast::<GcSlot>().add(receiver).read() };
+    let found = catch_unwind(AssertUnwindSafe(|| {
+        let e = &state.execution;
+        e.heap.generated_target(slot, e.image.image_id())
+    }));
+    match found {
+        Ok(Some(target)) => target.index() as usize,
+        Ok(None) => usize::MAX,
+        Err(panic) => {
+            state.stopped = Some(Stopped::Panic(panic));
+            usize::MAX
+        }
+    }
+}
 
 /// Materialize every parked caller before collecting or growing either bank.
 ///
@@ -35,18 +63,38 @@ pub(super) unsafe fn publish(mut head: *mut JitLink, e: &mut Execution<'_>) -> R
         let owner = &e.image.code;
         let from = owner.body(caller.body).ok_or(Fault::InvalidEntry)?;
         let op = from.instruction(link.pc);
-        if caller.image != 0 || op.opcode() != Opcode::CallDirect {
+        if caller.image != 0 {
             return Err(Fault::InvalidEntry);
         }
-        let target = FunctionRef::new(op.extension().function_target() as usize);
-        let index = e.image.body_index(target).ok_or(Fault::InvalidEntry)?;
+        let (index, bases, result) = match op.opcode() {
+            Opcode::CallDirect => {
+                let target = FunctionRef::new(op.extension().function_target() as usize);
+                (
+                    e.image.body_index(target),
+                    [op.a(), op.b()],
+                    op.direct_result(),
+                )
+            }
+            Opcode::CallClosure => {
+                // The suspended caller retains the exact receiver. No
+                // collection or adoption can intervene before publication.
+                let slot = e.scratch.refs[caller.ref_base as usize + op.a() as usize];
+                (
+                    e.heap.generated_target(slot, e.image.image_id()),
+                    [op.b(), op.c()],
+                    op.extension().closure_result(),
+                )
+            }
+            _ => return Err(Fault::InvalidEntry),
+        };
+        let index = index.ok_or(Fault::InvalidEntry)?;
+        let result = result.ok_or(Fault::InvalidEntry)?;
         let body = owner.body(index).ok_or(Fault::InvalidEntry)?;
         let [refs, scalars] = body.bank_extents;
         if refs > DirectCall::BANK_LIMIT || scalars > DirectCall::BANK_LIMIT {
             return Err(Fault::InvalidEntry);
         }
-        let result = op.direct_result().ok_or(Fault::InvalidEntry)?;
-        let handoff = CallHandoff::new(from, caller, [op.a(), op.b()]);
+        let handoff = CallHandoff::new(from, caller, bases);
         let frame = handoff
             .try_enter_direct(e.scratch, index, body, result, e.limits)
             .ok_or(Fault::InvalidEntry)?;

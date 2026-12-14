@@ -57,6 +57,24 @@ module. A different image, exclusion, observer, enabled cancellation or
 Host scope withholds capacity. A target requiring its own literal table
 or outside this compilation uses Runtime selection.
 
+For example, a call from module A to a literal-free B wrapper and
+then to B's `label()` still carries A's table. The leaf checks the
+invocation's module index and takes the ordinary bridge to install B's
+table. With B as the outer caller the leaf can run directly. The
+index is meaningful only within the pinned image.
+
+`through(callback, value)` in the same fixture can see either a
+scalar capture or both an array and a scalar. Projection indexes
+generated bodies by signature once, then drops the index. Up to eight
+alternatives across a caller can use its existing call budget. A
+non-collecting [lookup](../../../crates/kagari-runtime/src/heap/callables.rs)
+checks the rooted callable's current image and exact body. Named and
+older values use ordinary selection. A match can substitute an eligible
+region or enter the ordinary direct protocol. The chosen body controls
+both capture prefixes. On publication the suspended caller still roots
+the same receiver, so Runtime can recover the target without an extra
+field in every link. No table address or cached target escapes.
+
 At outer entry, reserve the actual machine frame and helper margin from
 measured available stack. Limit direct nesting by the largest final
 machine frame in this image. Independently bound logical depth, reference

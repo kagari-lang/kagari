@@ -19,11 +19,14 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::{ValueType, builtin_representation},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{ValueType, builtin_representation},
+    },
     ids::FunctionRef,
     jit::{
-        InlineArgs, InlineBody, JitBlock, JitBody, JitInstruction, ScalarCondition, ScalarOperand,
-        ScalarTerminator,
+        InlineArgs, InlineBody, InlineCall, JitBlock, JitBody, JitInstruction, ScalarCondition,
+        ScalarOperand, ScalarTerminator,
     },
 };
 use kagari_types::{
@@ -31,6 +34,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use std::collections::HashMap;
 
 /// Select the call contract of the consuming backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +43,44 @@ pub enum CallPolicy {
     Canonical,
     /// Emit guarded substitutions with the original call on failure.
     Inline,
+}
+
+type Targets<'a> = HashMap<(&'a [Ty], &'a Ty), Vec<u32>>;
+const DISPATCH_LIMIT: usize = 8;
+
+/// Build one temporary signature index per image. All dynamic sites in a
+/// caller share a fixed target budget. Oversized groups and absent
+/// targets stay on the ordinary closure bridge.
+pub fn project_image(
+    program: &VerifiedCompactProgram,
+    calls: CallPolicy,
+    cancel: &CancellationToken,
+) -> Result<Vec<Option<JitBody>>, ProjectionError> {
+    check(cancel)?;
+    let functions = &program.program().functions;
+    let mut targets = Targets::new();
+    if calls == CallPolicy::Inline
+        && !EXECUTION_CANCELLATION
+        && cfg!(all(target_pointer_width = "64", target_endian = "little"))
+    {
+        for (id, f) in functions.iter().enumerate() {
+            check(cancel)?;
+            if !f.is_async
+                && program.closure_entry(FunctionRef::new(id)).is_some()
+                && f.signature.params.len() <= InlineCall::MAX_ARGS
+            {
+                let signature = (f.signature.params.as_slice(), &f.signature.result);
+                let group = targets.entry(signature).or_default();
+                // One extra entry distinguishes overflow from an exact fit.
+                if group.len() <= DISPATCH_LIMIT {
+                    group.push(id as u32);
+                }
+            }
+        }
+    }
+    (0..functions.len())
+        .map(|index| project_with(program, FunctionRef::new(index), calls, &targets, cancel))
+        .collect()
 }
 
 /// Project a synchronous body. The scalar ingress prefix keeps Compact order:
@@ -60,6 +102,16 @@ pub fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
     calls: CallPolicy,
+    cancel: &CancellationToken,
+) -> Result<Option<JitBody>, ProjectionError> {
+    project_with(program, id, calls, &Targets::new(), cancel)
+}
+
+fn project_with(
+    program: &VerifiedCompactProgram,
+    id: FunctionRef,
+    calls: CallPolicy,
+    targets: &Targets<'_>,
     cancel: &CancellationToken,
 ) -> Result<Option<JitBody>, ProjectionError> {
     check(cancel)?;
@@ -98,8 +150,9 @@ pub fn project(
     let code = program.instructions(id).ok_or_else(invalid)?;
     let entry_pc = closure.map_or(0, ClosureEntry::entry_pc);
     let mut projection = Projection {
+        targets,
         calls,
-        managed: Layouts::new(program.layout(owner), function),
+        managed: Layouts::new(owner.index() as u32, program.layout(owner), function),
         program,
         code,
         constants,
@@ -151,6 +204,7 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
+    targets: &'a Targets<'a>,
     managed: Layouts<'a>,
     calls: CallPolicy,
     program: &'a VerifiedCompactProgram,
@@ -230,6 +284,7 @@ impl Projection<'_> {
         let mut blocks = Vec::new();
         // Charge each expansion, including repeated sites of the same callee.
         let mut budget = 128usize;
+        let mut choices = DISPATCH_LIMIT;
         while let Some(&start) = starts.pending.get(blocks.len()) {
             let mut instructions = Vec::new();
             let mut index = start;
@@ -256,11 +311,21 @@ impl Projection<'_> {
                     instructions.truncate(instructions.len() - deferred - constructor);
                     instructions.push(JitInstruction::Inline(Box::new(site)));
                 } else if budget != 0
-                    && let Some(direct) = self.direct_call(index, &projected, &instructions)
+                    && let Some(direct) = self.direct_call(index, &projected, &instructions, None)
                 {
                     budget -= 1;
                     instructions.truncate(instructions.len() - direct.sources.len());
                     instructions.push(JitInstruction::Direct(Box::new(direct)));
+                } else if choices > 0
+                    && budget > 0
+                    && !self.targets.is_empty()
+                    && let Some(group) =
+                        self.dispatch(index, &projected, &instructions, choices.min(budget))
+                {
+                    choices -= group.len();
+                    budget -= group.len();
+                    instructions.truncate(instructions.len() - group[0].sources.len());
+                    instructions.push(JitInstruction::Dispatch(group));
                 } else {
                     instructions.push(projected);
                 }

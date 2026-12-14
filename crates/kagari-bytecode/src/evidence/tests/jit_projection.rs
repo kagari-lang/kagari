@@ -404,7 +404,11 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
         mixed.blocks[0].instructions,
         [
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-                JitInstruction::Literal { dst: 0, index: 0 }
+                JitInstruction::Literal {
+                    owner: 0,
+                    dst: 0,
+                    index: 0,
+                }
             } else {
                 effect(0, [None, None], None)
             },

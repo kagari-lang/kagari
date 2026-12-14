@@ -923,3 +923,58 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
     }
     assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), 8);
 }
+
+#[test]
+fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    opcode_pc(&product, "through", Opcode::CallClosure);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let choose = program
+        .bind::<(ArrayRoot<i32>, i32, i32, bool), i32>("choose")
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        max_heap_bytes: 8192,
+        ..Limits::default()
+    });
+    let items = actor.call(make, (5,), &cancel).unwrap();
+    actor.start_backend_observation();
+    assert_eq!(
+        actor.call(choose, (&items, 7, 2, true), &cancel).unwrap(),
+        16
+    );
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (3, 0));
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor.call(choose, (&items, 17, 4, false), &cancel).unwrap(),
+        13
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 2 }
+    );
+    let error = actor
+        .call(choose, (&items, 11, 0, true), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        source_expression(
+            error.location().unwrap().source().unwrap(),
+            "reference-mixed.kgr",
+            MIXED
+        ),
+        "held[0] / divisor"
+    );
+    assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 23);
+    assert_eq!(
+        actor.call(choose, (&items, 9, 2, true), &cancel).unwrap(),
+        37
+    );
+}

@@ -183,3 +183,27 @@ pub fn wide_root(items: [i32], value: f64) -> f64 {
     items[0] += 1;
     value.sqrt()
 }
+
+fn through(callback: fn(i32) -> i32, value: i32) -> i32 {
+    callback(value)
+}
+
+pub fn choose(items: [i32], bias: i32, value: i32, mutate: bool) -> i32 {
+    if mutate {
+        through(
+            |divisor| {
+                items[0] += bias;
+                val held = [bias + 1];
+                var i = 0;
+                while i < 2048 {
+                    val garbage = [i];
+                    i = garbage[0] + 1;
+                }
+                items[0] + held[0] / divisor
+            },
+            value
+        )
+    } else {
+        through(|n| bias - n, value)
+    }
+}

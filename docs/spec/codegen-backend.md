@@ -54,10 +54,12 @@ JIT and AOT handle eligible synchronous bodies with Compact control flow,
 including multiple returns, back edges and switch tables. It preserves
 width-exact checked arithmetic, shifts and conversions. Floating remainder uses
 an ABI leaf helper. The JIT can substitute [admitted calls](jit.md#runtime-abi-and-safepoints).
-Eligible direct calls can also link to a body in the same immutable
+Eligible direct calls and checked generated callbacks can also link to a body in the same immutable
 JIT image, subject to [frame and root publication](../architecture/runtime/calls.md#same-image-machine-calls).
-Runtime specializes sealed scalar reads only after authenticating and
-relocating the installed adapter. The in-process compiler receives the
+Runtime specializes sealed primitives only after authenticating and
+relocating the installed adapter. Fixed allocation may use the
+[non-collecting reservation](jit.md#non-collecting-reservation).
+The in-process compiler receives the
 completed projection in wire body order, with gaps for unsupported bodies.
 Other Script, closure, interface and Native calls enter Runtime for
 selection and admission. Certified scalar self-tail calls may reuse their frame. An admitted generated closure receives the verified

@@ -24,11 +24,40 @@ struct Target {
 }
 
 impl Projection<'_> {
+    pub(super) fn dispatch(
+        &self,
+        index: usize,
+        op: &JitInstruction,
+        block: &[JitInstruction],
+        remaining: usize,
+    ) -> Option<Box<[DirectCall]>> {
+        let Operands::CallClosure { receiver, .. } = self.code[index].operands else {
+            return None;
+        };
+        let ty = self.program.function(self.id)?.refs[receiver as usize].semantic_type();
+        let TyKind::Function { params, result } = ty.kind() else {
+            return None;
+        };
+        if params.len() > InlineCall::MAX_ARGS {
+            return None;
+        }
+        let ids = self.targets.get(&(params.as_slice(), result.as_ref()))?;
+        if ids.len() > remaining {
+            return None;
+        }
+        let group: Vec<_> = ids
+            .iter()
+            .filter_map(|&id| self.direct_call(index, op, block, Some(id)))
+            .collect();
+        (!group.is_empty()).then(|| group.into_boxed_slice())
+    }
+
     pub(super) fn direct_call(
         &self,
         index: usize,
         op: &JitInstruction,
         block: &[JitInstruction],
+        candidate: Option<u32>,
     ) -> Option<DirectCall> {
         if self.calls == CallPolicy::Canonical
             || EXECUTION_CANCELLATION
@@ -62,8 +91,13 @@ impl Projection<'_> {
                 scalar_base,
                 result,
             } if snapshot.is_none() => {
-                let Operands::MakeClosure { target, .. } = self.receiver_origin(index)? else {
-                    return None;
+                let target = if let Some(id) = candidate {
+                    id
+                } else {
+                    let Operands::MakeClosure { target, .. } = self.receiver_origin(index)? else {
+                        return None;
+                    };
+                    target
                 };
                 let entry = self
                     .program
@@ -320,7 +354,7 @@ impl Projection<'_> {
         let start = code.partition_point(|op| op.start_pc < entry);
         let op = *code.get(start + usize::from(ordinal))?;
         let module = self.program.owner_module(function)?;
-        let mut layouts = Layouts::new(self.program.layout(module), callee);
+        let mut layouts = Layouts::new(module.index() as u32, self.program.layout(module), callee);
         let JitInstruction::Field {
             receiver,
             layout,

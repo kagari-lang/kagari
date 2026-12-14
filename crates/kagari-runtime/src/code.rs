@@ -1331,7 +1331,7 @@ fn link_modules<'a>(
         poll(cancel)?;
 
         modules.push(LinkModule {
-            constants: Constants::link(module, literals, cancel)?,
+            constants: Constants::link(modules.len() as u32, module, literals, cancel)?,
             aggregates: aggregates.module(module, layout, cancel)?,
             host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });

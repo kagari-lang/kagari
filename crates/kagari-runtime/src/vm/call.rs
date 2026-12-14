@@ -408,8 +408,9 @@ impl CallHandoff {
         ([base(0), base(1)], users)
     }
 
-    /// A direct active call has no hidden prefix or retained lease. Keep
-    /// placement and bank retirement shared without building a reservation.
+    /// A direct active call has no retained lease. Captures, if any,
+    /// are already in the shadow and use ordinary user-window placement.
+    /// Publication copies the entire initialized shadow immediately.
     #[inline]
     pub(super) fn try_enter_direct(
         self,

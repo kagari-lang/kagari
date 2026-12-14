@@ -18,8 +18,9 @@ Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
 Runtime projects verified bodies before consuming the seal. Once imports
-are linked, the installed scalar adapter may authorize direct length,
-capacity and packed reads. Only the exact active unobserved installation
+are linked, exact installed adapters may authorize length, capacity,
+packed reads, Buffer reads and writes, and width-specific square roots.
+Only the exact active unobserved installation
 without Host, exclusions, sticky failure or execution cancellation may
 take that route. It requires no spare Script frame. On a failed guard,
 call the original operation at the same word PC and preserve its outgoing
@@ -111,6 +112,14 @@ verified terminal determines the result slot. Restore the terminal
 sentinel before resuming the caller. A materialized child returns via
 Runtime. Count each actual native entry, including faulted children.
 Backend observation selects the ordinary route.
+
+For generated closures a bounded group of code targets can share the
+call site. Resolve the rooted callable against the active image on
+each dynamic execution. A matching signature alone conveys no authority.
+Read the live capture prefix before entering the selected body. A miss,
+including a retained closure or a missing compiled target, keeps ordinary
+selection. A child using literals must match the module that actually
+owns the invocation's table, even through a literal-free intermediate.
 
 For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or

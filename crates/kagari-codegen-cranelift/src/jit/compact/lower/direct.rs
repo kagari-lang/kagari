@@ -1,22 +1,22 @@
 //! Same-image direct calls. One reusable shadow in each native caller
 //! holds the active child until return or publication to Scratch.
 use super::{BodyLowering, call::capacity, check_cancel};
-use crate::internal_error;
+use crate::{internal_error, jit::compact::Target};
 use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind,
     condcodes::IntCC, types,
 };
-use cranelift_module::{FuncId, Module};
+use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::jit::{
     DirectCall, JitBanks, JitBody, JitCapacity, JitInstruction, JitLink, JitVmCtx,
 };
-use std::{collections::BTreeMap, mem::offset_of};
+use std::{collections::BTreeMap, mem::offset_of, slice};
 
 #[derive(Default)]
 pub(super) struct DirectCalls {
-    entries: BTreeMap<usize, ir::FuncRef>,
+    entries: BTreeMap<usize, (ir::FuncRef, Option<u32>)>,
     bytes: u32,
     window: Option<ir::StackSlot>,
     finish: Option<ir::SigRef>,
@@ -25,7 +25,7 @@ pub(super) struct DirectCalls {
 impl DirectCalls {
     pub(super) fn new(
         body: &JitBody,
-        targets: &[Option<FuncId>],
+        targets: &[Option<Target>],
         module: &mut impl Module,
         function: &mut ir::Function,
         cancel: &CancellationToken,
@@ -34,14 +34,21 @@ impl DirectCalls {
         if !targets.is_empty() {
             for instruction in body.blocks.iter().flat_map(|b| &b.instructions) {
                 check_cancel(cancel)?;
-                if let JitInstruction::Direct(site) = instruction
-                    && site.captures.is_none()
-                    && let Some(Some(id)) = targets.get(site.target)
-                {
-                    calls
-                        .entries
-                        .entry(site.target)
-                        .or_insert_with(|| module.declare_func_in_func(*id, function));
+                let sites = match instruction {
+                    JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
+                    JitInstruction::Dispatch(group) => group.as_ref(),
+                    _ => continue,
+                };
+                for site in sites {
+                    let Some(Some(target)) = targets.get(site.target) else {
+                        continue;
+                    };
+                    calls.entries.entry(site.target).or_insert_with(|| {
+                        (
+                            module.declare_func_in_func(target.id, function),
+                            target.literals,
+                        )
+                    });
                     let size = site.extents.map(u32::from);
                     calls.bytes = calls.bytes.max((size[0] + size[1] + 1) * 8);
                 }
@@ -84,6 +91,71 @@ impl BodyLowering<'_> {
         }
     }
 
+    pub(super) fn dispatch(
+        &mut self,
+        group: &[DirectCall],
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let first = group
+            .first()
+            .ok_or_else(|| internal_error("empty closure dispatch"))?;
+        let inputs = first
+            .captures
+            .ok_or_else(|| internal_error("missing closure receiver"))?;
+        if !group
+            .iter()
+            .any(|site| self.direct_calls.entries.contains_key(&site.target))
+        {
+            return self.fallback_call(first, cancel);
+        }
+        let miss = self.builder.create_block();
+        let done = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+        let target = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, closure_target) as i32,
+        );
+        let active = self.builder.ins().icmp_imm_u(IntCC::NotEqual, target, 0);
+        self.require(active, miss);
+        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        sig.params.extend([AbiParam::new(self.pointer); 2]);
+        sig.returns.push(AbiParam::new(self.pointer));
+        let signature = self.builder.import_signature(sig);
+        let slot = self
+            .builder
+            .ins()
+            .iconst(self.pointer, i64::from(inputs.receiver));
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, target, &[self.runtime, slot]);
+        let actual = self.builder.inst_results(call)[0];
+        for site in group {
+            if !self.direct_calls.entries.contains_key(&site.target) {
+                continue;
+            }
+            let matched = self.builder.create_block();
+            let next = self.builder.create_block();
+            let hit = self
+                .builder
+                .ins()
+                .icmp_imm_u(IntCC::Equal, actual, site.target as i64);
+            self.builder.ins().brif(hit, matched, &[], next, &[]);
+            self.builder.switch_to_block(matched);
+            self.direct(site, cancel)?;
+            self.builder.ins().jump(done, &[]);
+            self.builder.switch_to_block(next);
+        }
+        self.builder.ins().jump(miss, &[]);
+        self.builder.switch_to_block(miss);
+        self.fallback_call(first, cancel)?;
+        self.builder.ins().jump(done, &[]);
+        self.builder.switch_to_block(done);
+        Ok(())
+    }
+
     pub(super) fn direct(
         &mut self,
         site: &DirectCall,
@@ -92,10 +164,7 @@ impl BodyLowering<'_> {
         if self.try_region(site, cancel)? {
             return Ok(());
         }
-        if site.captures.is_some() {
-            return self.fallback_call(site, cancel);
-        }
-        let Some(&function) = self.direct_calls.entries.get(&site.target) else {
+        let Some(&(function, literals)) = self.direct_calls.entries.get(&site.target) else {
             return self.fallback_call(site, cancel);
         };
         let flags = MemFlagsData::trusted();
@@ -109,12 +178,27 @@ impl BodyLowering<'_> {
         let fast = self.builder.create_block();
         let join = self.builder.create_block();
         self.builder.set_cold_block(slow);
+        // A literal-free intermediate can cross modules without switching
+        // tables. Compare with the actual outer table even for local calls.
+        if let Some(owner) = literals {
+            let table = self.builder.ins().load(
+                types::I32,
+                flags,
+                self.vmctx,
+                offset_of!(JitVmCtx, constant_owner) as i32,
+            );
+            let same = self
+                .builder
+                .ins()
+                .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
+            self.require(same, slow);
+        }
         self.builder.ins().brif(ready, fast, &[], slow, &[]);
         self.builder.switch_to_block(slow);
         self.fallback_call(site, cancel)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(fast);
-        let frame = self.push_shadow(site)?;
+        let frame = self.push_shadow(site, slow)?;
         let (status, terminal) = self.invoke_child(function, &frame, available, cost);
         let Shadow {
             link,
@@ -167,7 +251,11 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn push_shadow(&mut self, site: &DirectCall) -> Result<Shadow, BackendCompileError> {
+    fn push_shadow(
+        &mut self,
+        site: &DirectCall,
+        slow: ir::Block,
+    ) -> Result<Shadow, BackendCompileError> {
         let flags = MemFlagsData::trusted();
         let shadow = *self.direct_calls.window.get_or_insert_with(|| {
             self.builder.create_sized_stack_slot(StackSlotData::new(
@@ -188,7 +276,16 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .stack_addr(self.pointer, shadow, result_offset);
-        self.populate(site, [roots, scalars], [top, local])?;
+        let (captured_refs, captured_scalars) = match site.captures {
+            Some(inputs) => self.captures(roots, inputs, slow)?,
+            None => (Vec::new(), Vec::new()),
+        };
+        self.populate(
+            site,
+            [roots, scalars],
+            [top, local],
+            [&captured_refs, &captured_scalars],
+        )?;
         let pc = self.builder.ins().iconst(self.pointer, site.pc as i64);
         let link =
             self.builder
@@ -313,6 +410,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         mut inputs: [ir::Value; 2],
         banks: [ir::Value; 2],
+        captures: [&[ir::Value]; 2],
     ) -> Result<(), BackendCompileError> {
         let mut first = site.bases;
         let zero = self.builder.ins().iconst(types::I64, 0);
@@ -327,14 +425,22 @@ impl BodyLowering<'_> {
         for bank in 0..2 {
             let count = site.params[bank];
             let end = site.extents[bank];
-            if count > end || usize::from(end) > DirectCall::BANK_LIMIT {
+            let prefix = captures[bank];
+            if usize::from(count) + prefix.len() > usize::from(end)
+                || usize::from(end) > DirectCall::BANK_LIMIT
+            {
                 return Err(internal_error("invalid direct argument window"));
             }
             for i in 0..end {
-                let value = if i >= count {
+                let value = if let Some(&capture) = prefix.get(usize::from(i)) {
+                    capture
+                } else if usize::from(i) >= usize::from(count) + prefix.len() {
                     zero
                 } else if site.sources.is_empty() {
-                    self.load_root(inputs[bank], first[bank] + u32::from(i))?
+                    self.bank_word(
+                        inputs[bank],
+                        first[bank] + u32::from(i) - prefix.len() as u32,
+                    )?
                 } else {
                     let src = *sources
                         .next()

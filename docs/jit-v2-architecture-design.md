@@ -2445,3 +2445,78 @@ Ten SDK, twelve Runtime and five cancellation-enabled SDK tests passed,
 including reference codecs, Native callback roots, retained versions,
 machine stack exhaustion, reentry, panic and cancellation. Structure,
 fmt, workspace Clippy and diff passed.
+
+### JV07 Dynamic callbacks and linked targets
+
+A wrapper taking a function value can pass it on to `for_each`. The
+constructor proof in JV05 cannot follow this value across arbitrary
+callers. Its identity is still available in the existing weak table.
+Use the guarded alternatives and effect boundaries discussed in JV05.
+Unlike a profile-driven inline cache, the finite list comes entirely
+from the verified image. No miss installs code or patches a target.
+
+[Project the image](../crates/kagari-bytecode/src/native/jit.rs) once.
+Index synchronous generated functions by exact signature for at most
+eight user parameters. Store one overflow marker per oversized group.
+Drop the index immediately. Keep the original exact-constructor rule
+first. Give dynamic alternatives a total allowance of eight per caller
+inside the existing 128-unit budget. Each alternative must satisfy
+the original direct bounds. Charge the group in the tier work budget
+too. Signature matches do not make a body hot.
+
+A leaf lookup given the rooted local index returns the active generated
+body or a miss. It cannot collect, reenter or retain an address. The
+generated comparison selects the capture layout. Both ordinary direct
+calls and eligible branch substitutions can use the live prefix.
+[Publication](architecture/runtime/calls.md#same-image-machine-calls)
+revalidates the target. No inline cache, new heap edge, extra link
+word or second closure ABI. A missing batch member always keeps its
+ordinary path.
+
+On frozen micro products, ABBA reduced Vec for-each 170.145 to 53.717
+ns with a four-target cap. Text grew from 219,584 to 219,908 B and
+preparation from 79.475 to 80.172 ms. Vec iterator stayed at 30.3 ns.
+Full workloads used fresh processes ABBA, observed preflight, one
+warmup and two samples. Richards fell from 1,279.79 to 484.31
+[481.66,486.97] ms. In separate warm diagnostics all 6,579,000 closure
+bridges became leaf lookups. One Runtime ingress, 24,074,701 linked
+entries and 1,021 publications remained. Havlak fell from 1,155.22
+to 994.94 ms. DeltaBlue barely moved (442.90 to 442.21). Its iterator
+alone still called the bridge 1,812,211 times, including 1,440,160
+calls to a three-instruction lambda. The signature overflowed four
+targets. Allowing up to the same caller total of eight gave 439.36
+to 213.85 [213.75,213.96] ms, Havlak 1,002.75 to 1,004.88. Keep eight.
+
+**Missing targets.** Raising projection eligibility from 128 to 192
+operations and four to eight returns changed JSON/CD/DeltaBlue by
+0.4/1.2/2.1 percent. Reject. Projection already marked 2,582,100
+JSON reads and 1,094,472 CD voxel tests as direct. Neither workload
+missed the warm capacity guard. The backend separately excluded
+large blocks and all literal users from predeclaration. Relaxing
+only its block caps gave CD 608.47 to 405.46 ms, JSON 864.26 to
+864.77. Restricting all calls to their own module to permit literal
+loads gave JSON 853.42 to 634.54, CD 609.26 to 405.08.
+
+Keep one size policy at projection. Predeclare every compiled body.
+A declaration is needed anyway. Derive the optional constant-table
+owner from the first projected literal in that body. A single
+verified body uses one module. Match this index against the actual
+outer invocation on each linked entry requiring literals. The field
+fits the alignment gap after the primitive flag. Other targets require
+no comparison and can still cross modules. Canonical AOT, observation
+and cancellation retain original calls. Never embed a table address.
+
+Against the four-target variant with the old exclusions the combined
+implementation gave 871.56 to 629.07 [627.98,630.16] ms JSON, 615.29
+to 409.02 [403.20,414.84] CD and 445.53 to 211.94 [210.13,213.74]
+DeltaBlue. Independent review checked weak lifetime, prefix placement,
+actual table owner, cancelled and missing tier targets and stack limits.
+The first build caught a missing module argument for field substitution
+and a CLIF immediate type mismatch. Fixed both. Two backend, eleven
+projection, ten Runtime, twenty-six SDK and five cancellation-enabled
+SDK tests passed. The dynamic callback test changes capture layout,
+allocates across collection and traps after a write, then retries.
+The backend checks a table mismatch and a parent trap after a matching
+call. The SDK checks distinct outer and inner strings through the
+literal-free wrapper. Structure, fixture formatting, fmt, workspace
+Clippy, links and diff passed.

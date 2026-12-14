@@ -794,3 +794,25 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         assert_eq!(actor.jit_entries() - before, entries, "{name}");
     }
 }
+
+#[test]
+fn literal_free_wrapper_cannot_lend_the_outer_modules_table_to_its_leaf() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/module-literals.kgr");
+    let product = compile("memory:///module-literals.kgr", source, &cancel);
+    opcode_pc(&product, "select", Opcode::CallDirect);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let select = program.bind::<(bool,), StringRoot>("select").unwrap();
+    let mut actor = program.runtime(Limits::default());
+    actor.start_backend_observation();
+    let initial = actor.call(select, (false,), &cancel).unwrap();
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    assert_eq!(actor.string(&initial).unwrap(), "inner");
+    for (local, expected) in [(true, "outer"), (false, "inner")] {
+        let result = actor.call(select, (local,), &cancel).unwrap();
+        assert_eq!(actor.string(&result).unwrap(), expected);
+    }
+}

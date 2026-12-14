@@ -1,0 +1,19 @@
+use alloc::string::String;
+
+mod labels {
+    use alloc::string::String;
+    fn label() -> String {
+        "inner"
+    }
+    pub fn wrapper() -> String {
+        label()
+    }
+}
+
+pub fn select(local: bool) -> String {
+    if local {
+        "outer"
+    } else {
+        labels::wrapper()
+    }
+}

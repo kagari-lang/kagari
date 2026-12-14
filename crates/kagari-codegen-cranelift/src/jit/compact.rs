@@ -8,7 +8,7 @@ use super::CodeMemory;
 use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Module, default_libcall_names};
+use cranelift_module::{FuncId, Module, default_libcall_names};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
 use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction};
@@ -42,25 +42,35 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut targets = Vec::with_capacity(bodies.len());
         for body in bodies {
             check_cancel(cancel)?;
-            targets.push(
-                if let Some(body) = body
-                    && eligible(body)
-                {
-                    Some(
-                        module
-                            .declare_anonymous_function(&signature)
-                            .map_err(|e| internal_error(e.to_string()))?,
-                    )
-                } else {
-                    None
-                },
-            );
+            let Some(body) = body else {
+                targets.push(None);
+                continue;
+            };
+            let id = module
+                .declare_anonymous_function(&signature)
+                .map_err(|e| internal_error(e.to_string()))?;
+            let mut literals = None;
+            for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+                check_cancel(cancel)?;
+                if let JitInstruction::Literal { owner, .. } = op {
+                    // All literal indices in a verified body share one owner.
+                    literals = Some(*owner);
+                    break;
+                }
+            }
+            targets.push(Some(Target { id, literals }));
         }
         for (i, body) in bodies.iter().enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 entries[i] = Some(lower::define_linked(
-                    module, None, body, cancel, targets[i], &targets, bodies,
+                    module,
+                    None,
+                    body,
+                    cancel,
+                    targets[i].map(|t| t.id),
+                    &targets,
+                    bodies,
                 )?);
             }
         }
@@ -112,15 +122,8 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendComp
         .map_err(|_| internal_error("Compact native compilation cancelled"))
 }
 
-/// Constants are tied to the executing module. Retain the ordinary
-/// invocation when the callee needs its own literal table.
-fn eligible(body: &JitBody) -> bool {
-    body.blocks.len() <= 32
-        && body.blocks.iter().all(|b| {
-            b.instructions.len() <= 64
-                && !b
-                    .instructions
-                    .iter()
-                    .any(|op| matches!(op, JitInstruction::Literal { .. }))
-        })
+#[derive(Clone, Copy)]
+struct Target {
+    id: FuncId,
+    literals: Option<u32>,
 }

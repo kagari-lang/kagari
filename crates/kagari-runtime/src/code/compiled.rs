@@ -1,6 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    native::jit::{CallPolicy, project},
+    native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
     word::{Opcode, ResultSlot},
 };
@@ -115,9 +115,7 @@ impl CodePreparation<'_> {
         if !matches!(self, Self::Jit(config) if config.backend.is_some()) {
             return Ok(Vec::new());
         }
-        let bodies: Result<Vec<_>, _> = (0..product.program().functions.len())
-            .map(|index| project(product, FunctionRef::new(index), CallPolicy::Inline, cancel))
-            .collect();
+        let bodies = project_image(product, CallPolicy::Inline, cancel);
         cancel.check().map_err(|_| LinkError::Cancelled)?;
         bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
     }

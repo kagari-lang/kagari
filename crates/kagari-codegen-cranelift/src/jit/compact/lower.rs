@@ -7,7 +7,7 @@ mod numeric;
 mod region;
 
 use self::{call::CallLowering, direct::DirectCalls, numeric::Exit, region::Region};
-use super::check_cancel;
+use super::{Target, check_cancel};
 use crate::internal_error;
 use cranelift_codegen::{
     RelocTarget,
@@ -54,7 +54,7 @@ pub(super) fn define_linked(
     body: &JitBody,
     cancel: &CancellationToken,
     declared: Option<FuncId>,
-    targets: &[Option<FuncId>],
+    targets: &[Option<Target>],
     bodies: &[Option<JitBody>],
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
@@ -302,7 +302,7 @@ impl BodyLowering<'_> {
                 text,
                 invert,
             } => self.equal(pc, dst, [left, right], text, invert)?,
-            JitInstruction::Literal { dst, index } => self.literal(dst, index)?,
+            JitInstruction::Literal { dst, index, .. } => self.literal(dst, index)?,
             JitInstruction::Enum { pc, dst, operation } => self.enumeration(pc, dst, operation)?,
             JitInstruction::Field {
                 pc,
@@ -320,6 +320,7 @@ impl BodyLowering<'_> {
                 result,
                 self_tail,
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
+            JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,

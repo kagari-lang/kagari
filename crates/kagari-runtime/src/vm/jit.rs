@@ -176,6 +176,7 @@ impl Execution<'_> {
         let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
+        let constant_owner = body.constant_owner();
         let lease = Arc::clone(lease);
         // Reborrow the selected entry from its local owner across helpers.
         let (_, native) = lease
@@ -241,7 +242,11 @@ impl Execution<'_> {
             effect::native_effect,
         );
         context.constants = constants;
+        context.constant_owner = constant_owner;
         context.installed_primitives = u8::from(active);
+        if active {
+            context.closure_target = Some(direct::resolve);
+        }
         if active && lease.epoch() == 0 {
             context.reserve = Some(reserve);
         }

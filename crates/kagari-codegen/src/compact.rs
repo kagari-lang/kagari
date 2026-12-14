@@ -17,6 +17,12 @@ use kagari_exec::jit::{JitBody, JitImage};
 /// bank or pending frames. Pass only the linked allocation class. On a
 /// non-null result, initialize its complete header and tails and publish
 /// the rooted result before any transfer, safepoint or fallible operation.
+/// Closure dispatch must resolve the live, rooted receiver in this
+/// invocation. Only the exact current generated body may match a
+/// projected alternative. The resolver cannot collect, reenter, change
+/// the pending chain or retain a pointer to either bank.
+/// A linked callee using literals must match the invocation's actual
+/// constant table owner before entry. All such indices are image-local.
 /// Compilation must not execute script code.
 pub unsafe trait CompactJitCompiler {
     /// Preserve body indices and interpreter-only (`None`) entries. A compilation

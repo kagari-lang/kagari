@@ -17,8 +17,8 @@ use kagari_exec::{
         DirectCall, InstalledOp, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity,
         JitEntryFn,
         JitInstruction::{
-            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Numeric, Primitive,
-            Stage, StageBank,
+            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Literal, Numeric,
+            Primitive, Stage, StageBank,
         },
         JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
@@ -1077,33 +1077,23 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         JIT_STATUS_ENGINE_FAULT
     }
 
-    // The alternate explicit trap keeps the child out of read-only
-    // substitution. Exercise a real call even after CFG inlining.
+    // The child must see the outer constant table even when its immediate
+    // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
-        slots: vec![Bool],
+        slots: vec![],
         param_count: 0,
         outgoing_scalars: 0,
-        blocks: vec![
-            JitBlock {
-                instructions: vec![Constant { dst: 0, bits: 1 }],
-                terminator: Branch {
-                    condition: Truthy(0),
-                    yes: 1,
-                    no: 2,
-                },
+        blocks: vec![JitBlock {
+            instructions: vec![Literal {
+                owner: 42,
+                dst: 0,
+                index: 0,
+            }],
+            terminator: Return {
+                pc: 19,
+                value: None,
             },
-            JitBlock {
-                instructions: vec![],
-                terminator: Return {
-                    pc: 19,
-                    value: None,
-                },
-            },
-            JitBlock {
-                instructions: vec![],
-                terminator: Trap { pc: 20 },
-            },
-        ],
+        }],
     };
     let site = DirectCall {
         captures: None,
@@ -1116,9 +1106,9 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         terminals: Box::new([(19, None)]),
         bases: [0, 0],
         params: [0, 0],
-        ends: [0, 1],
-        consumed: [0, 1],
-        extents: [0, 1],
+        ends: [1, 0],
+        consumed: [1, 0],
+        extents: [1, 0],
         first_out: 0,
         clear: 0,
     };
@@ -1142,9 +1132,11 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         roots: ptr::null_mut(),
         scalars: ptr::null_mut(),
     };
-    for (available, count, status) in [
-        (0, 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 1, ScalarTrap::Trap.status(5).unwrap()),
+    let table = [1_u64, 0];
+    for (owner, available, count, status) in [
+        (42, 0, 0, JIT_STATUS_ENGINE_FAULT),
+        (41, 1, 0, JIT_STATUS_ENGINE_FAULT),
+        (42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
     ] {
         let mut ctx = JitVmCtx::new(
             ptr::from_mut(&mut banks).cast(),
@@ -1152,11 +1144,14 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             unexpected_call,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(1, available, [0, 1]);
+        ctx.capacity = JitCapacity::available(1, available, [1, 0]);
+        ctx.constants = table.as_ptr().cast();
+        ctx.constant_owner = owner;
         ctx.finish = Some(unexpected_finish);
         let mut out = UNWRITTEN;
-        // SAFETY: the image is live. Neither body has any arguments or
-        // root slots, both fit the machine stack, and all helpers reject.
+        // SAFETY: the live image and table outlast the call. The child's
+        // only root is private to its shadow. No arguments or collecting
+        // operations are involved and all helpers reject.
         let actual = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
         assert_eq!(actual, status);
         assert_eq!(ctx.return_pc, usize::MAX);

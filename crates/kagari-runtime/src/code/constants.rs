@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 #[derive(Debug)]
 pub(super) struct Constants {
+    owner: u32,
     entries: Box<[LinkedConstant]>,
     // Keep only this module's leaves in a retained body. The cumulative
     // interning table belongs to the current ProgramImage.
@@ -37,6 +38,7 @@ unsafe impl Sync for LiteralSlot {}
 
 impl Constants {
     pub(super) fn link(
+        owner: u32,
         module: &CompactModule,
         literals: &mut StringLiteralPool,
         cancel: &CancellationToken,
@@ -58,6 +60,7 @@ impl Constants {
         }
 
         Ok(Arc::new(Self {
+            owner,
             entries: constants.into(),
             _leases: leases.into(),
         }))
@@ -65,6 +68,10 @@ impl Constants {
 }
 
 impl PreparedFunc {
+    pub(crate) fn constant_owner(&self) -> u32 {
+        self.constants.owner
+    }
+
     /// The executing lease owns the table and every referenced leaf.
     pub(crate) fn constants_ptr(&self) -> *const u8 {
         #[cfg(target_pointer_width = "64")]

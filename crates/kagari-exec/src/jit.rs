@@ -63,6 +63,7 @@ pub enum JitInstruction {
     },
     /// Index in the executing lease's module-local constant table.
     Literal {
+        owner: u32,
         dst: u32,
         index: u32,
     },
@@ -108,6 +109,9 @@ pub enum JitInstruction {
     },
     /// A same-image direct candidate with the original call on a miss.
     Direct(Box<DirectCall>),
+    /// A bounded group of exact-signature generated bodies. Dispatch
+    /// requires a live closure in the current image on every execution.
+    Dispatch(Box<[DirectCall]>),
     /// A bounded substitution in the exact image, with its original call on a miss.
     Inline(Box<InlineCall>),
     /// Both outgoing banks are already staged in Runtime-owned slots.
@@ -175,8 +179,8 @@ pub struct ClosureInputs {
     pub scalars: u8,
 }
 
-/// Verified placement of a synchronous call. Captured inputs require
-/// substitution or the original dynamic bridge.
+/// Verified placement of a synchronous call. Read live captures before
+/// user parameters, including when constructing a private native frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectCall {
     pub captures: Option<ClosureInputs>,
@@ -586,6 +590,12 @@ pub struct JitVmCtx {
     /// The exact installation is active and its sealed Native operations
     /// can skip the callback even with no spare Script frames.
     pub installed_primitives: u8,
+    /// Wire module of the outer invocation's immutable constants.
+    /// A direct child requiring literals must check this actual owner.
+    pub constant_owner: u32,
+    /// Inspect one rooted callable without collection, reentry or
+    /// changing either bank. Return usize::MAX for ordinary dispatch.
+    pub closure_target: Option<unsafe extern "C" fn(*mut c_void, usize) -> usize>,
     /// Reserve an existing page slot without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
@@ -608,6 +618,8 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             capacity: JitCapacity::available(0, 0, [0, 0]),
             installed_primitives: 0,
+            constant_owner: u32::MAX,
+            closure_target: None,
             reserve: None,
             direct_entries: 0,
             finish: None,
