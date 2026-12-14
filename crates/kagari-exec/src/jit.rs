@@ -157,13 +157,14 @@ pub enum JitInstruction {
     },
 }
 
-/// Runtime-derived allocation plan for fields or a fixed reference array.
-/// The class fits the header and both consecutive eight-byte tails.
+/// Runtime-derived allocation plan for fields, captures or a fixed reference
+/// array. The opaque request is valid only in this image. The reserved slot
+/// fits the header and both consecutive eight-byte tails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allocation {
     pub pc: usize,
     pub header: u64,
-    pub class: u8,
+    pub request: u32,
     pub counts: [u8; 2],
     pub bases: [u32; 2],
     pub dst: u32,
@@ -240,13 +241,14 @@ pub struct FieldLayout {
     pub shape: FieldShape,
 }
 
-/// Only tagged tails (boxed variants, cells and captures) compare a
-/// fixed tag. A struct's allocation epoch can differ from its reader's.
+/// A struct's allocation epoch can differ from its reader's. A cell
+/// has a distinct verified carrier and exactly one mutable payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldShape {
     Struct,
     Tuple,
-    Tagged(u16),
+    Cell,
+    Variant(u16),
 }
 
 /// Construction reads the staged payload and retires the complete
@@ -627,7 +629,7 @@ pub struct JitVmCtx {
     /// Inspect one rooted callable without collection, reentry or
     /// changing either bank. Return usize::MAX for ordinary dispatch.
     pub closure_target: Option<unsafe extern "C" fn(*mut c_void, usize) -> usize>,
-    /// Reserve an existing page slot without collection or reentry.
+    /// Pass the exact reservation request without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
     /// Pure builtin hash. Takes no execution state and cannot observe roots.

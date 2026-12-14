@@ -353,15 +353,6 @@ impl GcHeap {
         Ok(GcSlot::from_ptr(ptr))
     }
 
-    /// Consume an existing slot only when the ordinary safepoint is a no-op.
-    ///
-    /// # Safety
-    /// The native caller must initialize the matching header and all edges
-    /// before any possible collection and publish in a rooted destination.
-    pub(crate) unsafe fn reserve_native(&mut self, class: usize) -> Option<*mut u8> {
-        self.reserve_existing(class).map(GcPtr::uninitialized)
-    }
-
     // The caller owns the same initialization obligation as for new storage.
     fn reserve_existing(&mut self, class: usize) -> Option<GcPtr> {
         let bytes = *SLOT_SIZES.get(class)?;

@@ -143,6 +143,14 @@ including a retained closure or a missing compiled target, keeps ordinary
 selection. A child using literals must match the module that actually
 owns the invocation's table, even through a literal-free intermediate.
 
+An exact generated constructor or a match on the receiver's live image
+and body fixes the capture prefix. Both construction paths initialize
+the same reference and scalar tails. Load from the current receiver
+on each execution, even after a successful call to the same body. A
+verified Cell slot always refers to one mutable payload. A copy preserves
+that identity. A reference write still requires Runtime's parking checks.
+Neither proof permits assuming an ordinary field or an enum tag is fixed.
+
 For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages both banks directly in Runtime's rooted
@@ -269,11 +277,16 @@ storage checks. A successful reservation charges the physical stride.
 Generated code must initialize the complete header and both typed tails,
 publish the result and retire outgoing roots before any possible transfer
 or failure. This requires the active installation, no observation, proof
-that the stored edges need no Host check, and an allocation with no
-additional generation or registration work.
+that the stored edges need no Host check, and space for all metadata.
 The linker can encode a struct's [inline allocation epoch](../architecture/runtime.md#values-and-roots)
 in the initialized header. Overflowing epochs use the ordinary struct
 allocator. Reference arrays and boxed variants never require this record.
+
+A generated closure also requires a free entry in the heap's weak
+callable table. Retain its exact code lease and body there before exposing
+the initialized capture object. Sweep drops the entry before reusing its
+address. Named callables keep ordinary current-body selection. A build
+with cooperative cancellation retains the full capture walk and its polls.
 
 An unobserved admitted getter may consume the scalar value of a fresh
 object without allocating it if no other use can observe the object or

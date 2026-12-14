@@ -29,7 +29,7 @@ use crate::{
 use super::{
     GcError, GcHeap, GcSlot, InterfaceReceiver, ObjectLayout, PagePool,
     callables::{Callable, CallerSlot},
-    storage::ShortLiteral,
+    storage::{NativeTail, ShortLiteral},
     strings::StringLiteralPool,
 };
 
@@ -287,6 +287,53 @@ fn leased_body() -> (Arc<CodeLease>, BodyIndex) {
         image.code.clone(),
         image.body_index(image.entry().unwrap()).unwrap(),
     )
+}
+
+#[test]
+fn native_closure_reservation_requires_space_for_both_owners() {
+    // The synthetic body is a lease witness. No code is called in this test.
+    let (lease, body) = leased_body();
+    let code = Arc::downgrade(&lease);
+    let (request, header) = GcHeap::native_layout(NativeTail::Closure(body), [0, 0]).unwrap();
+    let mut heap = GcHeap::new();
+    let anchor = heap.alloc_leaf(0, &[]).unwrap();
+    let reserve = |heap: &mut GcHeap| {
+        // SAFETY: emulate the generated zero-capture constructor. No
+        // effect can intervene before initialization. Discard the result.
+        unsafe {
+            let ptr = heap.reserve_native(request as usize, &lease)?;
+            ptr.cast::<u64>().write(header);
+        }
+        Some(())
+    };
+    let stride = heap.live_bytes();
+    assert_eq!(reserve(&mut heap), None);
+    assert_eq!(heap.live_bytes(), stride);
+    heap.callables.reserve().unwrap();
+    heap.fail_object_allocation = true;
+    assert_eq!(reserve(&mut heap), None);
+    assert_eq!(heap.alloc_leaf(0, &[]), Err(GcError::AllocationFailure));
+    assert_eq!(heap.live_bytes(), stride);
+    assert_eq!(Arc::strong_count(&lease), 1);
+    // Fill the weak table while the first page still has space.
+    let mut count = 0;
+    while heap.callables.has_space() {
+        assert_eq!(reserve(&mut heap), Some(()));
+        count += 1;
+    }
+    assert!(count > 0);
+    assert_eq!(reserve(&mut heap), None);
+    assert_eq!(heap.live_bytes(), (count + 1) * stride);
+    assert_eq!(Arc::strong_count(&lease), count + 1);
+    // Ordinary allocation can grow the weak table after the miss.
+    heap.callables.reserve().unwrap();
+    assert_eq!(reserve(&mut heap), Some(()));
+    drop(lease);
+    assert!(code.upgrade().is_some());
+    // SAFETY: only the anchor is retained. Sweep must drop all weak owners.
+    unsafe { heap.collect(&[anchor]) }.unwrap();
+    assert_eq!(heap.live_bytes(), stride);
+    assert!(code.upgrade().is_none());
 }
 
 #[test]

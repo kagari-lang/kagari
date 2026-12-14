@@ -183,7 +183,7 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(fast);
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
-        let frame = self.enter_child(site, slow, credit, target.words)?;
+        let frame = self.enter_child(site, credit, target.words)?;
         let (bits, terminal) = self.invoke_child(function, &frame);
         let Child {
             parent: [roots, scalars],
@@ -239,7 +239,6 @@ impl BodyLowering<'_> {
     fn enter_child(
         &mut self,
         site: &DirectCall,
-        slow: ir::Block,
         credit: ir::Value,
         words: Option<usize>,
     ) -> Result<Child, BackendCompileError> {
@@ -257,7 +256,7 @@ impl BodyLowering<'_> {
             .ins()
             .iadd_imm_s(scalars, i64::from(site.bases[1]) * 8);
         let (captured_refs, captured_scalars) = match site.captures {
-            Some(inputs) => self.captures(roots, inputs, slow)?,
+            Some(inputs) => self.captures(roots, inputs)?,
             None => (Vec::new(), Vec::new()),
         };
         let inputs = self.populate(

@@ -561,6 +561,9 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     // Initialize TRACE before the four-frame helper route stores the Err.
     let initial = actor.run_entry(&cancel).unwrap();
     assert!(actor.entry_failure(&initial).unwrap().is_none());
+    // Populate the weak table and page first. Retain the second closure
+    // across reload so a stale capture or a lost lease is observable.
+    actor.call_with_cancel(save, (0,), &cancel).unwrap();
     actor.call_with_cancel(save, (17,), &cancel).unwrap();
     let first = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert_eq!(actor.string(&first).unwrap(), "retained-v1");

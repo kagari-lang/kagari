@@ -94,7 +94,7 @@ impl<'a> Layouts<'a> {
                     refs: u16::from(reference),
                     scalars: u16::from(!reference),
                     ordinal: 0,
-                    shape: FieldShape::Tagged(0),
+                    shape: FieldShape::Cell,
                 };
                 let transfer = match opcode {
                     Opcode::WriteCellScalar => Transfer::WriteScalar(slot),
@@ -182,7 +182,7 @@ impl<'a> Layouts<'a> {
                                     &plan.variants[variant as usize],
                                     field,
                                     dst,
-                                    FieldShape::Tagged(tag),
+                                    FieldShape::Variant(tag),
                                 ));
                             }
                         }

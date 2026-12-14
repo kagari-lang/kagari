@@ -483,12 +483,14 @@ impl Invocation<'_, '_> {
 
 /// A miss leaves all initialized banks untouched. No callback, growth
 /// or collection can observe a pending chain or an uninitialized object.
-unsafe extern "C" fn reserve(runtime: *mut c_void, class: usize) -> *mut u8 {
+unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // SAFETY: the running invocation lends its allocator exclusively.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    // SAFETY: the verified plan uses this exact size class and commits
-    // the complete object before another transfer or safepoint.
-    leaf(state, |e, _| unsafe { e.heap.reserve_native(class) })
+    // SAFETY: admission pins this image and excludes Host capabilities.
+    // The caller completes the object before any transfer or safepoint.
+    leaf(state, |e, _| unsafe {
+        e.heap.reserve_native(request, &e.image.code)
+    })
 }
 
 /// A same-image call with a direct object result. Read the current window,

@@ -7,7 +7,7 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
-    jit::{BankArgs, FieldLayout, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
+    jit::{BankArgs, InlineBody, InlineCall, Prefix, Transfer},
 };
 
 impl BodyLowering<'_> {
@@ -116,19 +116,13 @@ impl BodyLowering<'_> {
         let hidden = match args.prefix {
             Prefix::Closure { receiver, scalars } => {
                 if index < u16::from(scalars) {
-                    let ptr = self.object(roots, receiver, miss)?;
-                    let layout = FieldLayout {
-                        refs: 0,
-                        scalars: u16::from(scalars),
-                        ordinal: index,
-                        shape: FieldShape::Tagged(0),
-                    };
-                    let offset = self.field_offset(ptr, layout, Transfer::ReadScalar(0), miss)?;
+                    // The exact constructor has only scalar captures.
+                    let ptr = self.load_root(roots, receiver)?;
                     return Ok(self.builder.ins().load(
                         types::I64,
                         MemFlagsData::trusted(),
                         ptr,
-                        offset,
+                        heap::HEADER + 8 * i32::from(index),
                     ));
                 }
                 u32::from(scalars)

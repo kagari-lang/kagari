@@ -840,6 +840,7 @@ dependencies = [
  "kagari-source",
  "kagari-types",
  "rstest",
+ "rustc-hash",
  "serde",
  "smallvec",
  "stacker",

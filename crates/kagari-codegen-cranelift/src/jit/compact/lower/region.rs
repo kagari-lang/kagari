@@ -234,7 +234,7 @@ impl BodyLowering<'_> {
         };
         let (root_args, scalar_args) = site.sources.split_at(usize::from(site.params[0]));
         let (ref_prefix, scalar_prefix) = match site.captures {
-            Some(inputs) => self.captures(roots, inputs, miss)?,
+            Some(inputs) => self.captures(roots, inputs)?,
             None => (Vec::new(), Vec::new()),
         };
         for index in 0..refs {

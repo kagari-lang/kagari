@@ -1,6 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use kagari_exec::{decode_limits::MAX_FUNCTIONS, ids::FunctionRef};
+use rustc_hash::FxHashMap;
 
 use crate::code::{BodyIndex, CodeLease};
 
@@ -49,9 +50,10 @@ struct Generated {
     checked: Option<CallerSlot>,
 }
 
-/// Weak keys own only generated code leases, not their capture graphs.
+/// Only the allocator can mint these weak keys. Each entry keeps the
+/// exact generated code lease alive until sweep.
 #[derive(Default)]
-pub(super) struct CallableTable(HashMap<GcSlot, Generated>);
+pub(super) struct CallableTable(FxHashMap<GcSlot, Generated>);
 
 impl GcHeap {
     /// Read only the target of an active-image generated callable.
@@ -96,6 +98,11 @@ impl GcHeap {
 }
 
 impl CallableTable {
+    /// A native hit may not grow this table after reserving a page slot.
+    pub(super) fn has_space(&self) -> bool {
+        self.0.len() < self.0.capacity()
+    }
+
     pub(super) fn reserve(&mut self) -> Result<(), GcError> {
         self.0
             .try_reserve(1)

@@ -85,6 +85,28 @@ both capture prefixes. On publication the suspended caller still roots
 the same receiver, so Runtime can recover the target without an extra
 field per direct call. No table address or cached target escapes.
 
+For a generated closure capturing `x`, each execution must create a
+distinct object, even if its first consumer never calls it. The linker
+combines the exact body and the allocator class into a request local to
+the pinned image. Only the [heap](../../../crates/kagari-runtime/src/heap/storage.rs)
+interprets it. Older images, issued handles, observed execution and
+cancellable capture walks keep the ordinary constructor.
+
+```mermaid
+flowchart LR
+  A[Verified MakeClosure] --> B[Check capture roots and weak capacity]
+  B -->|miss| C[Original PC with staged captures]
+  B -->|fit| D[Reserve existing page slot]
+  D -->|miss| C
+  D --> E[Register weak address and exact code lease]
+  E --> F[Fill header and captures, then root result]
+  F -->|after last root| G[GC drops weak entry before slot reuse]
+```
+
+No collection or reentry can intervene from reservation through retirement
+of the outgoing roots. While the object is live, the ordinary graph keeps
+its captures reachable. The weak entry keeps only the code alive.
+
 Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
 The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 gives potential direct targets a private signature and a C adapter.

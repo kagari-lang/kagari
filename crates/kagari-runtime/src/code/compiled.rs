@@ -22,7 +22,8 @@ use crate::{
 };
 
 use super::{
-    BodyIndex, LinkError, PreparedFunc, aggregate::AggregateSite, native::NativeDispatch, poll,
+    BodyIndex, ClosureTarget, LinkError, PreparedFunc, aggregate::AggregateSite,
+    native::NativeDispatch, poll,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,7 +196,7 @@ impl NativeDispatch {
                     inputs: [None, None],
                     output: None,
                 } = *op
-                    && let Some(plan) = allocation(prepared, pc, clear as u8)
+                    && let Some(plan) = allocation(bodies, prepared, pc, clear as u8)
                 {
                     *op = JitInstruction::Allocate(Box::new(plan));
                     continue;
@@ -274,7 +275,12 @@ impl NativeDispatch {
     }
 }
 
-fn allocation(body: &PreparedFunc, pc: usize, clear: u8) -> Option<Allocation> {
+fn allocation(
+    bodies: &[PreparedFunc],
+    body: &PreparedFunc,
+    pc: usize,
+    clear: u8,
+) -> Option<Allocation> {
     let op = body.instruction(pc);
     let (counts, bases, dst, tail) = match op.opcode() {
         Opcode::MakeStruct | Opcode::MakeEnum => {
@@ -290,6 +296,22 @@ fn allocation(body: &PreparedFunc, pc: usize, clear: u8) -> Option<Allocation> {
             };
             (counts, [op.a(), op.b()], op.c(), tail)
         }
+        // Generated closures pin this exact body. The Host graph walk
+        // can poll on captured edges when cancellation is enabled.
+        Opcode::MakeClosure if !EXECUTION_CANCELLATION => {
+            let ClosureTarget::Exact(target) =
+                ClosureTarget::decode(op.extension().function_target())
+            else {
+                return None;
+            };
+            let counts = bodies.get(target.index() as usize)?.closure_captures?;
+            (
+                counts,
+                [op.a(), op.b()],
+                op.c(),
+                NativeTail::Closure(target),
+            )
+        }
         Opcode::MakeArrayRef => (
             [op.extension().bits() as usize, 0],
             [op.b(), 0],
@@ -301,11 +323,11 @@ fn allocation(body: &PreparedFunc, pc: usize, clear: u8) -> Option<Allocation> {
     if counts[0] + counts[1] > 12 {
         return None;
     }
-    let (class, header) = GcHeap::native_layout(tail, counts)?;
+    let (request, header) = GcHeap::native_layout(tail, counts)?;
     Some(Allocation {
         pc,
         header,
-        class,
+        request,
         counts: counts.map(|n| n as u8),
         bases,
         dst,

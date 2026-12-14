@@ -5,13 +5,18 @@ use std::{
     mem::offset_of,
     ptr::{self, NonNull},
     slice,
+    sync::Arc,
 };
 
 use crate::{
-    heap::page::{PAGE_BYTES, PageHeader},
+    code::{BodyIndex, CodeLease},
+    heap::page::{PAGE_BYTES, PageHeader, SLOT_SIZES},
     host::HostHandle,
 };
-use kagari_exec::heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT};
+use kagari_exec::{
+    decode_limits::MAX_FUNCTIONS,
+    heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT},
+};
 
 use self::arrays::ArrayLayout;
 use super::{
@@ -150,27 +155,56 @@ impl FieldCounts {
 pub(crate) enum NativeTail {
     Struct(u64),
     Variant(u16),
+    Closure(BodyIndex),
     RefArray,
 }
 
+// The native ABI passes one opaque request. The low byte selects a page
+// class. The high 24 bits hold an optional one-based exact body index.
+const _: () = assert!(MAX_FUNCTIONS <= (u32::MAX >> u8::BITS) as usize);
+const _: () = assert!(SLOT_SIZES.len() <= 1 << u8::BITS);
+
+struct Reservation {
+    class: u8,
+    closure: Option<BodyIndex>,
+}
+
+impl Reservation {
+    fn encode(self) -> u32 {
+        let body = self.closure.map_or(0, |index| index.index() + 1);
+        (body << u8::BITS) | u32::from(self.class)
+    }
+
+    fn decode_closure(request: usize) -> Option<(usize, BodyIndex)> {
+        let word = u32::try_from(request).ok()?;
+        let index = (word >> u8::BITS).checked_sub(1)?;
+        Some((usize::from(word as u8), BodyIndex::new(index)))
+    }
+}
+
 impl GcHeap {
-    /// Derive both the slot class and the complete header from the
+    /// Derive the reservation request and the complete header from the
     /// ordinary allocator layout. Only the native 64-bit little-endian
     /// contract can write the two dense tails as consecutive words.
     pub(crate) fn native_layout(
         tail: NativeTail,
         [refs, scalars]: [usize; 2],
-    ) -> Option<(u8, u64)> {
+    ) -> Option<(u32, u64)> {
         let fields = |shape: ObjectLayout, tag| {
             matches!(shape.kind, ObjKind::Fields)
                 .then(|| (shape.complete, shape.header(tag, false)))
         };
+        let mut closure = None;
         let (layout, header) = match tail {
             NativeTail::Struct(epoch) => fields(
                 ObjectLayout::structure(refs, scalars).ok()?,
                 inline_epoch(epoch)?,
             )?,
             NativeTail::Variant(tag) => fields(ObjectLayout::new(refs, scalars).ok()?, tag)?,
+            NativeTail::Closure(target) => {
+                closure = Some(target);
+                fields(ObjectLayout::new(refs, scalars).ok()?, 0)?
+            }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
@@ -184,7 +218,54 @@ impl GcHeap {
             | (u64::from(header.kind as u8) << 8)
             | (u64::from(header.layout_tag) << 16)
             | (u64::from(header.aux) << 32);
-        Some((Classes::class_for(layout)?.try_into().ok()?, bits))
+        let request = Reservation {
+            class: Classes::class_for(layout)?.try_into().ok()?,
+            closure,
+        };
+        Some((request.encode(), bits))
+    }
+
+    /// A miss consumes neither weak metadata nor page storage.
+    ///
+    /// # Safety
+    /// The caller supplies the exact request from this active lease. Fill
+    /// the verified header and both tails and root the object before any
+    /// transfer or collection.
+    #[inline]
+    pub(crate) unsafe fn reserve_native(
+        &mut self,
+        request: usize,
+        owner: &Arc<CodeLease>,
+    ) -> Option<*mut u8> {
+        let slot = if request < SLOT_SIZES.len() {
+            self.reserve_existing(request)
+        } else {
+            self.reserve_closure(request, owner)
+        };
+        slot.map(GcPtr::uninitialized)
+    }
+
+    // Keep weak registration and its lease out of ordinary allocations.
+    #[inline(never)]
+    fn reserve_closure(&mut self, request: usize, owner: &Arc<CodeLease>) -> Option<GcPtr> {
+        let (class, body) = Reservation::decode_closure(request)?;
+        if !self.callables.has_space() {
+            return None;
+        }
+        let ptr = self.reserve_existing(class)?;
+        // Give the weak key a valid empty Fields header even if the
+        // registration panics. The generated caller fills its real layout.
+        let empty = ObjHeader {
+            gc_color: 0,
+            kind: ObjKind::Fields,
+            layout_tag: 0,
+            aux: 0,
+        };
+        // SAFETY: the reserved slot is exclusive and fits a header.
+        unsafe { ptr.0.as_ptr().write(empty) };
+        self.callables
+            .insert_new(GcSlot::from_ptr(ptr), Arc::clone(owner), body);
+        Some(ptr)
     }
 
     /// Read the supplying epoch tag of a live struct, including wide tails.

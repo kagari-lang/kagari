@@ -4683,3 +4683,94 @@ including an empty interior range, retained roots, original PCs and
 finite quotas. Eight Runtime, twelve SDK and three cancellation cases
 passed, as did fixture format, structure, Rust format, workspace Clippy
 and diff. Broader suites and platform validation remain with CI.
+
+### JV27 Keep the exact closure owner and reuse its layout
+
+For `for_each(|item| total += item)` the callee can retain the
+callback or invoke it zero times. The object and its allocation point
+remain observable. JV26 published the pending callers to construct
+even the smallest closure. Reuse the [existing allocator](architecture/runtime/calls.md#same-image-machine-calls)
+and its page, pressure and quota checks. A private request carries the
+class in its low byte and an optional one-based body index above it.
+Only Runtime interprets this word. A body has meaning within the
+pinned active lease. A retained caller, named function, issued handle
+or cancellable capture walk uses the original PC.
+
+[Rust 1.100 HashMap capacity](https://doc.rust-lang.org/1.100.0/std/collections/struct.HashMap.html#method.capacity)
+guarantees room before insertion. The actor excludes concurrent mutation.
+Check weak capacity first, then reserve. Initialize a valid empty header
+before weak registration. Nothing can collect or run script before the
+final header, captures and root are in place. On a miss the ordinary
+constructor owns fallible metadata growth and fault order.
+[FxHashMap 2.1.3](https://docs.rs/rustc-hash/2.1.3/src/rustc_hash/lib.rs.html#36-42)
+keeps the same table and changes only the hash of allocator-minted,
+nonmoving addresses. Keep external keys and script hashing separate.
+The weak key expires before slot reuse.
+
+Two JV26 pairs with reservation alone cut Havlak 721 → 538 ms and
+DeltaBlue 184 → 145. Richards changed by under 1%. Changing just the
+weak index then reduced Richards by 22%, DeltaBlue by 20%, Havlak by
+13% and the JV14 `vec_each` loop from 1756 to 1262 µs. A shared
+out-of-line reservation added a call and two lease loads even on ordinary
+objects. Storage slowed by 5.7%. Splitting out registration reduced that
+to 2.2%. Testing against the actual class count lets LLVM reuse the page
+index check. The ordinary AArch64 path again has one range branch.
+
+In the separated build mutable capture slowed from 133 to 141 µs.
+The constructor runs before the loop. Its expansion changed allocation
+of registers and alignment. The loop still tested a pointer and header
+three times per iteration. [Exact carriers](../crates/kagari-bytecode/src/verify/structure/closures.rs)
+and definite initialization distinguish cells from ordinary values
+even when payload types agree. A cell can only come from construction
+or an exact copy or capture. Ordinary parameters cannot supply one.
+One scalar or reference word always fits the compact Fields layout.
+Reference stores retain parking checks. A proven constructor or an
+active-image dispatch hit identifies an exact capture prefix. Both
+prefix counts fit a byte, well below the wide-tail threshold. Read
+the current root on each call. Never cache a mutable cell value or
+infer one instance from a body identity.
+
+In CLIF and final text the checks disappear before the terminal store.
+AArch64 core 616 → 424 B. The hot path still guards capacity, follows
+the bank, receiver and cell loads, checks the addition and commits only
+on success. A failure still enters the original call. Four JV14 pairs
+vs JV26 on identical KBC. Mutable capture 135.67 → 49.90 µs (134.54–141.38
+→ 49.83–52.25), immutable capture 67.27 → 31.88, no capture 32.10 →
+32.00 and `vec_each` 1750.56 → 1206.85. Including enum, short-lived
+struct, polymorphic interface and Vec iteration, measured preparation
+123.64 → 124.28 ms total and text 275700 → 273480 B.
+
+The JV26 diagnostic method on the separated build counted 1642393 →
+4783 Havlak constructor effects and 408222 → 1668 in DeltaBlue. Total
+published frames fell to 1654393 and 125612. Buffer copies still explain
+1378799 of the former and static loads 71616 of the latter. With the
+exact layout changes, a two-pair VM screen gave ratios 1.009 Bounce,
+0.998 Storage, 0.949 Richards, 0.907 DeltaBlue and 0.970 Havlak.
+JIT Storage was still 2.9% higher. Preserve the heap's non-null pointer
+type through both allocation branches. The emitted Rust callback then
+returns its existing pointer without re-encoding an optional raw pointer.
+
+Four final JV26 pairs on the same five full inputs, JIT only. Each
+fresh worker used one warmup and two samples plus a separate native
+check. Ratios are after/before per pair. No observer during timing.
+
+| Case | Before ms | After ms | Median ratio | Range |
+| --- | ---: | ---: | ---: | ---: |
+| bounce | 123.59 | 124.82 | 1.000 | 0.993–1.020 |
+| storage | 251.61 | 252.61 | 1.004 | 0.997–1.012 |
+| richards | 429.40 | 331.93 | 0.776 | 0.746–0.781 |
+| deltablue | 185.74 | 115.48 | 0.622 | 0.598–0.630 |
+| havlak | 708.87 | 472.45 | 0.664 | 0.641–0.679 |
+
+Repeat the two apparent 4% JIT regressions with six separate JV14 pairs.
+Interface, Vec iteration and the short-lived struct control measured
+1.000, 1.006 and 0.999. Keep tracking them in integrated runs.
+Independent review traced exact carriers through copies, suspension,
+dynamic calls and retained bodies. Five Bytecode, two Compiler, twelve
+Runtime, ten SDK and three cancellable SDK checks passed. They include
+a plain reference substituted for a cell of the same type, releases at
+sweep, exhausted weak capacity, old closures, active Host borrows and
+effects before a trap. Rechecked four allocation and four native cases
+after adjusting the internal pointer type. Structure, formatting, workspace
+Clippy and diff passed. Production / tests 120980 / 90972 (+69 / +41).
+Platform and broad feature validation remain with CI.

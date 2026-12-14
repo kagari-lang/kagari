@@ -34,14 +34,14 @@ impl BodyLowering<'_> {
         signature.params.extend([AbiParam::new(self.pointer); 2]);
         signature.returns.push(AbiParam::new(self.pointer));
         let sig = self.builder.import_signature(signature);
-        let class = self
+        let request = self
             .builder
             .ins()
-            .iconst(self.pointer, i64::from(plan.class));
+            .iconst(self.pointer, i64::from(plan.request));
         let call = self
             .builder
             .ins()
-            .call_indirect(sig, reserve, &[self.runtime, class]);
+            .call_indirect(sig, reserve, &[self.runtime, request]);
         let slot = self.builder.inst_results(call)[0];
         let success = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
         self.require(success, miss);

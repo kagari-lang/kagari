@@ -1,5 +1,5 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
-//! Never retain a bank base or interior pointer across a callback.
+//! Never retain a bank base or interior pointer across a stateful callback.
 mod enumeration;
 mod substitute;
 
@@ -330,17 +330,21 @@ impl BodyLowering<'_> {
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
-        let binding = self.allocation_value(receiver);
         let roots = self.roots();
-        let (ptr, offset) = match binding {
-            Some(AllocationValue::Struct(ptr)) if layout.shape == FieldShape::Struct => {
-                (ptr, displacement(layout, transfer)?)
-            }
+        let exact = match self.allocation_value(receiver) {
+            Some(AllocationValue::Struct(ptr)) if layout.shape == FieldShape::Struct => Some(ptr),
+            Some(_) => return Err(internal_error("invalid bound field receiver")),
+            // A Cell carrier can only be initialized by MakeCell or an
+            // exact copy/capture of that carrier. Its value can change.
+            None if layout.shape == FieldShape::Cell => Some(self.load_root(roots, receiver)?),
+            None => None,
+        };
+        let (ptr, offset) = match exact {
+            Some(ptr) => (ptr, displacement(layout, transfer)?),
             None => {
                 let ptr = self.object(roots, receiver, miss)?;
                 (ptr, self.field_offset(ptr, layout, transfer, miss)?)
             }
-            _ => return Err(internal_error("invalid bound field receiver")),
         };
         match transfer {
             Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
@@ -365,44 +369,32 @@ impl BodyLowering<'_> {
                     .store(MemFlagsData::trusted(), bits, ptr, offset);
             }
         }
-        if binding.is_some() && !matches!(transfer, Transfer::WriteRoot(_)) {
+        if exact.is_some() && !matches!(transfer, Transfer::WriteRoot(_)) {
             return Ok(());
         }
         self.fallback(miss, pc, None, transfer)
     }
 
-    /// A unique generated constructor fixes the target and capture counts.
-    /// Read the checked live tail once per call, including mutable cell roots.
+    /// A unique generated constructor or a successful current-image
+    /// dispatch fixes the capture counts. The live object can change
+    /// on every backedge, even when the target remains the same.
     pub(super) fn captures(
         &mut self,
         roots: ir::Value,
         inputs: ClosureInputs,
-        miss: ir::Block,
     ) -> Result<(Vec<ir::Value>, Vec<ir::Value>), BackendCompileError> {
         let refs = u16::from(inputs.refs);
         let scalars = u16::from(inputs.scalars);
         if refs + scalars == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        let ptr = self.object(roots, inputs.receiver, miss)?;
-        let layout = FieldLayout {
-            refs,
-            scalars,
-            ordinal: 0,
-            shape: FieldShape::Tagged(0),
-        };
-        let first = if refs != 0 {
-            Transfer::ReadRoot(0)
-        } else {
-            Transfer::ReadScalar(0)
-        };
-        let start = self.field_offset(ptr, layout, first, miss)?;
+        let ptr = self.load_root(roots, inputs.receiver)?;
         let mut load = |i| {
             self.builder.ins().load(
                 types::I64,
                 MemFlagsData::trusted(),
                 ptr,
-                start + 8 * i32::from(i),
+                heap::HEADER + 8 * i32::from(i),
             )
         };
         Ok((
@@ -433,7 +425,8 @@ impl BodyLowering<'_> {
                 i64::from(heap::STRUCT)
             }
             FieldShape::Tuple => i64::from(heap::TUPLE),
-            FieldShape::Tagged(tag) => i64::from(tag) << 16,
+            FieldShape::Variant(tag) => i64::from(tag) << 16,
+            FieldShape::Cell => return Err(internal_error("unexpected dynamic cell layout")),
         };
         let expected = (i64::from(layout.refs) << 32)
             | (i64::from(layout.scalars) << 48)
