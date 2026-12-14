@@ -4881,3 +4881,38 @@ including cancellation, Host rejection, poison, reentry, skipped
 versions and publication failure passed. Local gates passed, production
 +43 effective lines. Windows remains with CI. Next isolate arithmetic
 recursion from admission cost and measure deferred construction.
+
+### JV56 Calibrate recursive expansion depth
+
+The JV45 fastest recursion row used only two inlined levels. A deeper
+candidate needs the same opportunity in the [raw controls](../benchmarks/README.md#jit-isolation-controls).
+Keep the checked variants and add bounded CLIF through six levels.
+Every version computes both children in order and retains a physical
+recursive edge. No memoization. Rust's iterative oracle covers eight
+inputs and every measured checksum. The full driver now compares all
+seven variants. The JV45 mean is historical.
+
+JV08 machine, locked release, default features and parallelism,
+warm build cache. Run `raw_cranelift <opt> --recursion` in four fresh
+processes per optimization setting, rotate settings by one each round
+and alternate `--reverse`. JV45 sampling without loop layout variants
+(the recursion contains no loops). Median µs by depth on speed_and_size
+for the bounded cases 2–6 were 22.26, 15.42, **14.844** (14.835–14.859),
+19.05 and 17.91. Speed at depth four 14.847. This tightens the practical
+1.30 limit to about 19.30 µs on this screen.
+
+A separate JV55 experiment prepaid sufficient depth and banks once
+for a proved, pure decreasing i32 recursion. The private worker returned
+both result and physical call count. Charging all copies at each depth
+keeps a finite budget as with [C2's active chain limit](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/bytecodeInfo.cpp#L396-L426).
+Kagari also charges siblings and has no frame reconstruction. JV38
+four original pairs each. Ordinary 97.0–97.6 µs, then 29.75 / 22.94 /
+21.21 with one / two / three levels. Three levels gave 7345 direct
+entries instead of 21891 with no warm callbacks or publications, text
+1076 → 1520 B, preparation 0.738 → 0.987 ms. This still misses the
+stronger reference and duplicates lowering. Removed the trial. Next
+start expansion at the worker root and reuse the existing proof owners.
+
+Raw checked and wrapping oracle runs, reverse selection, two harness
+tests, exact seven-case evidence on all 12 processes and local gates
+passed. No production change.

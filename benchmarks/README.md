@@ -253,7 +253,10 @@ this JVM option. Without it Java still allocates. Use `--reverse` to reverse
 the raw cases. Aggregation and batch calibration match the Java controls.
 
 Compare `calls_inline` and `fib_inline` with the corresponding non-inlined
-controls. `arithmetic_unsigned` uses the nonnegative induction variable.
+controls. The raw worker's `--recursion` selection also measures three
+through six inlined levels on the bounded domain. All variants evaluate
+both children in order and check the same oracle. Keep every depth in
+the fastest-reference comparison. `arithmetic_unsigned` uses the nonnegative induction variable.
 `branches_specialized` bounds the recurrence by the modulus and
 `calls_specialized` proves the second modulus redundant after inlining.
 All three use the selected accumulation policy. `forms_specialized` uses the recurrence's proven range, shared by

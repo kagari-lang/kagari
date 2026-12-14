@@ -198,6 +198,18 @@ fn fields<const CHECKED: bool, const LATCH: bool>(
     add::<CHECKED>(b, left, twice)
 }
 
+pub(super) fn recursion_depth(name: &str) -> Option<u8> {
+    Some(match name {
+        "fibonacci" => 1,
+        "fib_inline" => 2,
+        "fib_depth_3" => 3,
+        "fib_depth_4" => 4,
+        "fib_depth_5" => 5,
+        "fib_depth_6" => 6,
+        _ => return None,
+    })
+}
+
 fn fib<const CHECKED: bool>(
     b: &mut FunctionBuilder,
     target: FuncRef,
@@ -520,9 +532,10 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
             return fields::<CHECKED, LATCH>(b, n, args.get(1).copied());
         }
         "step" | "mix" => return step::<CHECKED>(b, n, name == "step"),
-        "fibonacci" => return fib::<CHECKED>(b, target.unwrap(), n, 1),
-        "fib_inline" => return fib::<CHECKED>(b, target.unwrap(), n, 2),
         _ => {}
+    }
+    if let Some(depth) = recursion_depth(name) {
+        return fib::<CHECKED>(b, target.unwrap(), n, depth);
     }
     let zero = b.ins().iconst(I32, 0);
     let init = b

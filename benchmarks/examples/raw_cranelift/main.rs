@@ -15,7 +15,7 @@ use kagari_codegen_cranelift::dump::Recording;
 use kagari_exec::heap::{self, ArrayKind};
 use std::{collections::HashMap, env, hint::black_box, mem, ptr, time::Instant};
 
-const CASES: [(&str, i32, i32); 35] = [
+const CASES: [(&str, i32, i32); 39] = [
     ("arithmetic", 50000, 2398830),
     ("branches", 30000, 775385),
     ("calls", 10000, 8283268),
@@ -50,6 +50,10 @@ const CASES: [(&str, i32, i32); 35] = [
     ("calls_specialized_bounded", 10000, 8283268),
     ("forms_specialized_bounded", 5000, 569840),
     ("fib_inline_bounded", 20, 6765),
+    ("fib_depth_3_bounded", 20, 6765),
+    ("fib_depth_4_bounded", 20, 6765),
+    ("fib_depth_5_bounded", 20, 6765),
+    ("fib_depth_6_bounded", 20, 6765),
     ("switch_call_bounded", 50003, 712529),
     ("switch_dispatch_bounded", 50003, 712529),
     ("nested_loop_bounded", 3127, 1149080),
@@ -69,7 +73,7 @@ fn checked_domain(name: &str, n: i32) -> &str {
         "switch_call" | "switch_dispatch" => i32::MAX / 29,
         "nested_loop" => i32::MAX / (16 * (31 + 15)),
         // Every result in the recursion tree is at most 2^n.
-        "fib_inline" => 30,
+        _ if kernels::recursion_depth(kernel).is_some() => 30,
         _ => unreachable!(),
     };
     assert!((7..=max).contains(&n));
@@ -184,7 +188,7 @@ fn compile<const LATCH: bool>(
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
             "forms_helper" => Some(ids["step"]),
-            "fibonacci" | "fib_inline" | "fib_inline_bounded" => Some(id),
+            _ if kernels::recursion_depth(name).is_some() => Some(id),
             _ => None,
         };
         let target = callee.map(|f| module.declare_func_in_func(f, &mut ctx.func));
@@ -256,7 +260,7 @@ fn oracle(name: &str, n: i32) -> i32 {
                 sum += state;
             }
             "calls" | "calls_inline" | "calls_specialized" => sum += (i % 97 * 17 + 13) % 65521,
-            "fibonacci" | "fib_inline" => (x, y) = (y, x + y),
+            _ if kernels::recursion_depth(name).is_some() => (x, y) = (y, x + y),
             "array_i32_rw" | "array_i32_rw_proven" => {
                 sum += match i % 256 {
                     0 => 1,
@@ -331,6 +335,7 @@ fn main() {
     let mut check = false;
     let mut overflow_checks = true;
     let mut collections = false;
+    let mut recursion = false;
     let mut reverse = false;
     let mut latch = false;
     for arg in args {
@@ -339,6 +344,7 @@ fn main() {
             "--overflow-checks=on" => overflow_checks = true,
             "--overflow-checks=off" => overflow_checks = false,
             "--collections" => collections = true,
+            "--recursion" => recursion = true,
             "--reverse" => reverse = true,
             "--latch" => latch = true,
             _ => panic!("unknown option {arg}"),
@@ -346,12 +352,17 @@ fn main() {
     }
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
+    assert!(!(collections && recursion), "select one kernel group");
     let mut cases = if collections {
-        Vec::new()
+        COLLECTIONS.to_vec()
+    } else if recursion {
+        CASES
+            .into_iter()
+            .filter(|&(name, n, _)| kernels::recursion_depth(checked_domain(name, n)).is_some())
+            .collect()
     } else {
-        CASES.to_vec()
+        [CASES.as_slice(), &COLLECTIONS].concat()
     };
-    cases.extend(COLLECTIONS);
     if reverse {
         cases.reverse();
     }
