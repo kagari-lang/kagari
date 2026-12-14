@@ -1,0 +1,399 @@
+//! Bound a scalar recurrence once at its ordinary entry. The private
+//! implementation cannot trap, call Runtime, or expose a pending frame.
+use super::{BodyLowering, call, numeric, ranges::Interval};
+use crate::{
+    internal_error,
+    jit::compact::{
+        abi, check_cancel,
+        plan::{Call, MAX_LEVELS, Plan, REGION_BUDGET},
+    },
+};
+use cranelift_codegen::{
+    ir::{
+        self, AbiParam, InstBuilder, MemFlagsData, Value,
+        condcodes::IntCC,
+        types::{I32, I64},
+    },
+    settings::OptLevel,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::Module;
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
+use kagari_exec::{
+    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
+    jit::{
+        DirectCall, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
+        ScalarOperand as Arg, ScalarTerminator as End,
+    },
+    numeric_exec::payload::operation::ScalarOperation,
+};
+use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
+use std::mem::offset_of;
+
+struct Tree<'a> {
+    cut: i32,
+    leaf: Option<i32>,
+    ops: &'a [Op],
+    slot: u32,
+    children: usize,
+}
+
+struct Admission {
+    cut: i32,
+    span: u32,
+    first: u64,
+    step: u64,
+    pc: usize,
+    slot: u32,
+}
+
+fn arm(body: &JitBody, index: usize) -> Option<(&[Op], u32, usize)> {
+    let block = body.blocks.get(index)?;
+    let end = match block.terminator {
+        End::Jump { target, poll: None } => {
+            let suffix = body.blocks.get(target)?;
+            suffix.instructions.is_empty().then_some(suffix)?
+        }
+        _ => block,
+    };
+    match end.terminator {
+        End::Return {
+            pc,
+            value: JitSlot::Scalar(slot),
+        } => Some((&block.instructions, slot, pc)),
+        _ => None,
+    }
+}
+
+fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usize)> {
+    let owner = plan.core?.id;
+    if EXECUTION_CANCELLATION
+        || body.param_count != 1
+        || body.local_refs != 0
+        || body.outgoing_refs != 0
+        || body.slots.len() > DirectCall::BANK_LIMIT
+        || body.blocks.len() > 4
+        || body.slots.iter().any(|&t| t != ValueType::I32)
+    {
+        return None;
+    }
+    let entry = body.blocks.first()?;
+    let End::Branch { condition, yes, no } = entry.terminator else {
+        return None;
+    };
+    let cut = match condition {
+        ScalarCondition::LessI32 {
+            lhs: 0,
+            rhs: Arg::Immediate(k),
+        } if entry.instructions.is_empty() => k,
+        _ => return None,
+    };
+    let (base, result, _) = arm(body, yes)?;
+    let leaf = match base {
+        [] if result == 0 => None,
+        [Op::Copy { src: 0, dst }] if *dst == result => None,
+        [Op::Constant { bits, dst }] if *dst == result => Some(*bits as i32),
+        _ => return None,
+    };
+    let (ops, slot, pc) = arm(body, no)?;
+    // Only the predicate, live leaf constants and branch operations emit instructions.
+    let mut cost = 1 + usize::from(leaf.is_some()) + ops.len();
+    if cost > REGION_BUDGET {
+        return None;
+    }
+    let (mut children, mut end, mut stride) = (0, 0, 0);
+    for op in ops {
+        let Op::Direct(site) = op else {
+            continue;
+        };
+        let Call::Machine(target, ..) = plan.route(site)? else {
+            return None;
+        };
+        if target.id != owner
+            || site.params != [0, 1]
+            || site.captures.is_some()
+            || site.ends[0] != 0
+            || site.consumed[0] != 0
+        {
+            return None;
+        }
+        children += 1;
+        end = end.max(site.ends[1]);
+        stride = stride.max(site.consumed[1]);
+    }
+    if children == 0 {
+        return None;
+    }
+    // Charge the root and all siblings through at most MAX_LEVELS descents.
+    let mut budget = REGION_BUDGET;
+    let mut levels = 0;
+    while levels <= MAX_LEVELS && cost <= budget {
+        levels += 1;
+        budget -= cost;
+        cost = cost.checked_mul(children)?;
+    }
+    // With at least two levels the worker, including the first delegation,
+    // consumes 1 + floor(h / levels) <= h physical frames for all h >= 1.
+    if levels < 2 {
+        return None;
+    }
+    let tree = Tree {
+        cut,
+        leaf,
+        ops,
+        slot,
+        children,
+    };
+    let span = tree.span();
+    if span < 2 {
+        return None;
+    }
+    // Validate the longest path before constructing its packed coefficients.
+    let words = end.checked_add(stride.checked_mul(span - 1)?)?;
+    JitCapacity::demand(span, span, [0, words])?;
+    let first = JitCapacity::demand(1, 1, [0, end])?;
+    let step = JitCapacity::demand(1, 1, [0, stride])?;
+    let admission = Admission {
+        cut,
+        span,
+        first,
+        step,
+        pc,
+        slot,
+    };
+    Some((tree, admission, levels))
+}
+
+enum Step<T> {
+    Constant(i32),
+    Binary(IntegerBinaryOp, T, T),
+    Child(T),
+}
+
+impl Tree<'_> {
+    // Both proof and emission consume exactly these definitions in order.
+    fn fold<T: Copy>(&self, input: T, mut apply: impl FnMut(Step<T>) -> Option<T>) -> Option<T> {
+        let mut values = [None; DirectCall::BANK_LIMIT];
+        values[0] = Some(input);
+        for op in self.ops {
+            let get = |s: u32| *values.get(s as usize)?;
+            let mut read = |arg| match arg {
+                Arg::Slot(s) => get(s),
+                Arg::Immediate(n) => apply(Step::Constant(n)),
+            };
+            let (dst, value) = match *op {
+                Op::Copy { dst, src } => (dst, get(src)?),
+                Op::Constant { dst, bits } => (dst, apply(Step::Constant(bits as i32))?),
+                Op::Numeric {
+                    op:
+                        ScalarOperation::Integer {
+                            domain: IntegerType::I32,
+                            op,
+                        },
+                    dst,
+                    lhs,
+                    rhs: Some(rhs),
+                    ..
+                } => {
+                    let (x, y) = (read(lhs)?, read(rhs)?);
+                    (dst, apply(Step::Binary(op, x, y))?)
+                }
+                Op::Direct(ref site) => match (site.sources.as_ref(), site.result) {
+                    ([src], JitSlot::Scalar(dst)) => (dst, apply(Step::Child(get(*src)?))?),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            *values.get_mut(dst as usize)? = Some(value);
+        }
+        *values.get(self.slot as usize)?
+    }
+
+    // At height h every call must reach a leaf or the prefix proved at
+    // height h-1. A fixed scan limit bounds compiler work even at a fixpoint.
+    fn span(&self) -> u32 {
+        let lo = i64::from(self.cut);
+        let constant = |n| Interval::constant(I32, i64::from(n));
+        let mut prior = Interval::EMPTY;
+        for i in 0..i32::BITS {
+            let hi = lo + i64::from(i);
+            if hi > i64::from(i32::MAX) {
+                return i;
+            }
+            let result = self.fold(Interval { lo, hi }, |step| match step {
+                Step::Constant(n) => Some(constant(n)),
+                Step::Binary(op, x, y) => x.exact_i32(op, y),
+                Step::Child(arg) if arg.hi >= hi => None,
+                Step::Child(arg) => {
+                    let mut value = Interval::EMPTY;
+                    if arg.lo < lo {
+                        value = self.leaf.map(constant).unwrap_or(Interval {
+                            lo: arg.lo,
+                            hi: arg.hi.min(lo - 1),
+                        });
+                    }
+                    if arg.hi >= lo {
+                        value.merge(prior);
+                    }
+                    Some(value)
+                }
+            });
+            let Some(value) = result else {
+                return i;
+            };
+            prior.merge(value);
+        }
+        i32::BITS
+    }
+
+    fn emit(
+        &self,
+        b: &mut FunctionBuilder<'_>,
+        target: ir::FuncRef,
+        levels: usize,
+        arg: Value,
+        count: &mut Value,
+    ) -> Option<Value> {
+        if levels == 0 {
+            let call = b.ins().call(target, &[arg, *count]);
+            let results = b.inst_results(call);
+            *count = results[1];
+            return Some(results[0]);
+        }
+        let branch = b.create_block();
+        let done = b.create_block();
+        let result = b.append_block_param(done, I32);
+        let entries = b.append_block_param(done, I64);
+        let value = self
+            .leaf
+            .map(|n| b.ins().iconst(I32, i64::from(n)))
+            .unwrap_or(arg);
+        let leaf = b
+            .ins()
+            .icmp_imm_s(IntCC::SignedLessThan, arg, i64::from(self.cut));
+        b.ins()
+            .brif(leaf, done, &[value.into(), (*count).into()], branch, &[]);
+        b.switch_to_block(branch);
+        let value = self.fold(arg, |step| match step {
+            Step::Constant(n) => Some(b.ins().iconst(I32, i64::from(n))),
+            Step::Binary(op, x, y) => Some(numeric::plain(b, op, x, y)),
+            Step::Child(x) => self.emit(b, target, levels - 1, x, count),
+        })?;
+        // Every direct child in this straight-line arm has returned. Only
+        // the bottom expansion level emits physical child calls.
+        if levels == 1 {
+            *count = b.ins().iadd_imm_u(*count, self.children as i64);
+        }
+        b.ins().jump(done, &[value.into(), (*count).into()]);
+        b.switch_to_block(done);
+        *count = entries;
+        Some(result)
+    }
+}
+
+pub(super) struct Kernel {
+    admission: Admission,
+    target: ir::FuncRef,
+    bounds: ObjectBody,
+}
+
+impl Kernel {
+    pub(super) fn prepare(
+        module: &mut impl Module,
+        caller: &mut ir::Function,
+        body: &JitBody,
+        plan: &Plan,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, BackendCompileError> {
+        check_cancel(cancel)?;
+        let Some((tree, admission, levels)) = prove(body, plan) else {
+            return Ok(None);
+        };
+        check_cancel(cancel)?;
+        let mut ctx = module.make_context();
+        let sig = &mut ctx.func.signature;
+        let pair = [I32, I64].map(AbiParam::new);
+        sig.params.extend(pair);
+        sig.returns.extend(pair);
+        let id = module
+            .declare_anonymous_function(sig)
+            .map_err(|e| internal_error(e.to_string()))?;
+        let target = module.declare_func_in_func(id, &mut ctx.func);
+        let mut frontend = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut frontend);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let arg = b.block_params(entry)[0];
+        let mut count = b.block_params(entry)[1];
+        let value = tree
+            .emit(&mut b, target, levels, arg, &mut count)
+            .ok_or_else(|| internal_error("inconsistent recursive interval proof"))?;
+        b.ins().return_(&[value, count]);
+        b.seal_all_blocks();
+        b.finalize(module.target_config());
+        check_cancel(cancel)?;
+        if module.isa().flags().opt_level() == OptLevel::None {
+            super::optimize_graph(&mut ctx, module.isa())
+                .map_err(|e| internal_error(format!("optimize recursive computation: {e}")))?;
+            check_cancel(cancel)?;
+        }
+        let bounds = abi::emit(module, ctx, id, false)?;
+        check_cancel(cancel)?;
+        let target = module.declare_func_in_func(id, caller);
+        Ok(Some(Self {
+            admission,
+            target,
+            bounds,
+        }))
+    }
+
+    pub(super) fn include(self, core: &mut ObjectBody) -> Result<(), BackendCompileError> {
+        core.stack_bytes = core.stack_bytes.max(self.bounds.stack_bytes);
+        core.code_bytes = core
+            .code_bytes
+            .checked_add(self.bounds.code_bytes)
+            .ok_or_else(|| internal_error("recursive computation text bound overflow"))?;
+        Ok(())
+    }
+}
+
+impl BodyLowering<'_> {
+    pub(super) fn enter_tree(&mut self, kernel: &Kernel) -> Result<(), BackendCompileError> {
+        let arg = self.read_as(0, ValueType::I32)?;
+        let proof = &kernel.admission;
+        let b = &mut self.builder;
+        let fast = b.create_block();
+        let ordinary = b.create_block();
+        // Full-width difference, unsigned comparison. A rejected rank
+        // ignores the unused demand even if its packed computation wrapped.
+        let rank = b.ins().sextend(I64, arg);
+        let offset = b.ins().iadd_imm_s(rank, -i64::from(proof.cut));
+        let covered = b
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThan, offset, i64::from(proof.span));
+        let step = b.ins().iconst(I64, proof.step as i64);
+        let tail = b.ins().imul(offset, step);
+        let demand = b.ins().iadd_imm_s(tail, proof.first as i64);
+        let balance = b.ins().isub(self.calls.credit, demand);
+        let fits = call::fits(b, balance);
+        let ready = b.ins().band(covered, fits);
+        b.ins().brif(ready, fast, &[], ordinary, &[]);
+
+        b.switch_to_block(fast);
+        let counter = offset_of!(JitVmCtx, direct_entries) as i32;
+        let flags = MemFlagsData::trusted();
+        let count = b.ins().load(I64, flags, self.vmctx, counter);
+        // The current script body is already counted. Only a self call
+        // inside this implementation starts another physical script entry.
+        let call = b.ins().call(kernel.target, &[arg, count]);
+        let value = b.inst_results(call)[0];
+        let count = b.inst_results(call)[1];
+        b.ins().store(flags, count, self.vmctx, counter);
+        self.write(proof.slot, ValueType::I32, value)?;
+        self.return_value(proof.pc, JitSlot::Scalar(proof.slot))?;
+        self.builder.switch_to_block(ordinary);
+        Ok(())
+    }
+}

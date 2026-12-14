@@ -4,6 +4,7 @@ use kagari::engine::{
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
@@ -38,12 +39,32 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             .link(product, &cancel)
             .unwrap_or_else(|error| panic!("link {name}: {error}"));
         let mut actor = program.runtime(Default::default());
+        if name == "fibonacci" {
+            actor.start_backend_observation();
+        }
         let result = actor
             .run_entry(&cancel)
             .unwrap_or_else(|error| panic!("run {name}: {error}"));
 
         assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
         assert_eq!(actor.jit_entries(), entries, "{name}");
+        if name == "fibonacci" {
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!(
+                (counts.interpreted, counts.jit, counts.aot),
+                (0, entries, 0)
+            );
+            let before = actor.jit_entries();
+            let result = actor.run_entry(&cancel).unwrap();
+            assert_eq!(result.scalar::<i32>(), Some(expected));
+            // Main, the first fib and sixteen calls at depth four.
+            let physical = if EXECUTION_CANCELLATION {
+                entries
+            } else {
+                2 + 16
+            };
+            assert_eq!(actor.jit_entries() - before, physical, "{name}");
+        }
         if name == "calls" {
             let before = actor.jit_entries();
             let result = actor.run_entry(&cancel).unwrap();

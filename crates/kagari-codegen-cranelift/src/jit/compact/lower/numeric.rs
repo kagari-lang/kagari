@@ -6,6 +6,7 @@ use cranelift_codegen::ir::{
     condcodes::{FloatCC, IntCC},
     types,
 };
+use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
@@ -250,9 +251,7 @@ impl BodyLowering<'_> {
         rhs: ir::Value,
     ) -> Result<ir::Value, BackendCompileError> {
         let (value, overflow) = match (op, self.overflow, signed) {
-            (Add, Wrapping, _) => return Ok(self.builder.ins().iadd(lhs, rhs)),
-            (Sub, Wrapping, _) => return Ok(self.builder.ins().isub(lhs, rhs)),
-            (Mul, Wrapping, _) => return Ok(self.builder.ins().imul(lhs, rhs)),
+            (_, Wrapping, _) => return Ok(plain(&mut self.builder, op, lhs, rhs)),
             (Add, Checked, true) => self.builder.ins().sadd_overflow(lhs, rhs),
             (Add, Checked, false) => self.builder.ins().uadd_overflow(lhs, rhs),
             (Sub, Checked, true) => self.builder.ins().ssub_overflow(lhs, rhs),
@@ -483,6 +482,21 @@ impl BodyLowering<'_> {
                 .icmp(integer_condition(condition, false), lhs, rhs)),
             _ => Err(internal_error("mismatched Compact JIT comparison domain")),
         }
+    }
+}
+
+/// Wrapping arithmetic and operations already proved to fit the script width.
+pub(super) fn plain(
+    b: &mut FunctionBuilder<'_>,
+    op: IntegerBinaryOp,
+    lhs: ir::Value,
+    rhs: ir::Value,
+) -> ir::Value {
+    match op {
+        Add => b.ins().iadd(lhs, rhs),
+        Sub => b.ins().isub(lhs, rhs),
+        Mul => b.ins().imul(lhs, rhs),
+        Div | Rem => unreachable!("division and remainder have separate traps"),
     }
 }
 

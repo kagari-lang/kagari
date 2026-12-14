@@ -5,9 +5,12 @@ mod direct;
 mod managed;
 mod numeric;
 mod ranges;
+mod recursion;
 mod region;
 
-use self::{call::CallLowering, direct::DirectCalls, numeric::Exit, region::Region};
+use self::{
+    call::CallLowering, direct::DirectCalls, numeric::Exit, recursion::Kernel, region::Region,
+};
 use super::{abi, check_cancel, plan::Plan};
 use crate::internal_error;
 use cranelift_codegen::{
@@ -71,6 +74,7 @@ pub(super) fn define_linked(
             .clone(),
         None => abi::signature(module),
     };
+    let kernel = Kernel::prepare(module, &mut context.func, body, &plan, cancel)?;
     let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -127,7 +131,7 @@ pub(super) fn define_linked(
         out,
         error,
     };
-    lower.emit_body(body, ingress, cancel)?;
+    lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
     let expanded = lower.direct_calls.expanded;
     lower.builder.finalize(target);
     let analyzed = ranges::simplify(&mut context.func, cancel)?;
@@ -147,7 +151,10 @@ pub(super) fn define_linked(
         }
         .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?
     };
-    let bounds = abi::emit(module, context, id, symbol.is_some())?;
+    let mut bounds = abi::emit(module, context, id, symbol.is_some())?;
+    if let Some(kernel) = kernel {
+        kernel.include(&mut bounds)?;
+    }
     if let Some(core) = declared {
         check_cancel(cancel)?;
         abi::adapter(module, body, core, bounds)
@@ -191,6 +198,10 @@ fn optimize_managed(
     if guards < 2 && !((expanded || word_test) && abi::has_loop(body)) {
         return Ok(());
     }
+    optimize_graph(context, isa)
+}
+
+fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
     // Follow Cranelift 0.137's e-graph preconditions. JITModule still
     // owns code emission and all relocations.
     context.flowgraph();
@@ -234,6 +245,7 @@ impl BodyLowering<'_> {
         &mut self,
         body: &JitBody,
         ingress: Ingress,
+        kernel: Option<&Kernel>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         // Bound reload work at each continuation. Cover every local of
@@ -250,6 +262,9 @@ impl BodyLowering<'_> {
                 let value = self.parameter(ingress, index, ty)?;
                 self.builder.def_var(var, value);
             }
+        }
+        if let Some(kernel) = kernel {
+            self.enter_tree(kernel)?;
         }
         for _ in &body.blocks {
             check_cancel(cancel)?;

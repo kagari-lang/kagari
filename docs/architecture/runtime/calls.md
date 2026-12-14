@@ -172,6 +172,26 @@ flowchart LR
     G -->|Success| V[Refresh windows and complete published returns]
 ```
 
+One [private implementation](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/recursion.rs)
+can admit a pure scalar recursion tree at its root. The projection must
+resolve every child to the same compiled target. For input `x` and a
+leaf below `cut`, prove the interval `cut..=x` by increasing its upper
+bound one step at a time. Each child argument must fall strictly below
+that bound. Combine its possible leaf result with the already proved
+result interval. Stop at an unsupported operation, overflow or exhausted
+analysis budget. Only the extent of this proof reaches generated code.
+
+At height `h = x - cut + 1` at most `h` additional script frames
+are live. Charge the largest scalar end plus `h - 1` times the largest
+scalar displacement. Siblings reuse space. With `k >= 2` expanded
+levels, the worker and its descendants need at most
+`1 + floor(h / k) <= h` additional native frames. Include the worker
+in the image's frame bound. It takes an integer and an entry count.
+It returns both in registers. Only physical child calls add entries.
+The worker for the current frame implements an already counted call.
+The guard rejects zero credit, including observation and inactive
+images. Cancellation builds keep all polls on the ordinary route.
+
 The reference bank overlaps the caller's outgoing suffix. Read captures
 before filling the prefix and clear all remaining child roots. The
 initialized roots may extend beyond the vector length into admitted spare

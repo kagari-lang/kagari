@@ -740,9 +740,10 @@ impl JitEntry {
     /// report its word PCs and bound its own machine frame by `stack_bytes`.
     /// Direct calls must consume machine and logical capacity before entry,
     /// keep the exact target alive in this image, initialize all roots,
-    /// stage scalar operands and restore the parent only on success. No pending frame
-    /// or raw address may escape the invocation.
-    /// `code_bytes` reports the emitted machine text for this body.
+    /// stage scalar operands and restore the parent only on success. A pure
+    /// subtree may prepay all capacity at once if it cannot exit to Runtime
+    /// before success. No pending frame or raw address may escape the invocation.
+    /// `code_bytes` includes private implementations and entry adapters.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
         Self {
             function,

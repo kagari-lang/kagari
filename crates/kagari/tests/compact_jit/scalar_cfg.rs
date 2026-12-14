@@ -160,6 +160,11 @@ fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
     let remainder = opcode_pc(&mixed, "checked", Opcode::NumericBinary);
     let mut calls = Backends::link(mixed, cancel.clone());
     for (program, actor) in [&mut calls.interpreter, &mut calls.native] {
+        let tree = program.bind::<(i32,), i32>("amplify").unwrap();
+        assert_eq!(
+            actor.call_with_cancel(tree, (5,), &cancel).unwrap(),
+            1_600_000_000i32.wrapping_mul(2)
+        );
         let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
         actor.call_with_cancel(outer, (5, 7), &cancel).unwrap();
         let before = actor.jit_entries();

@@ -4916,3 +4916,83 @@ start expansion at the worker root and reuse the existing proof owners.
 Raw checked and wrapping oracle runs, reverse selection, two harness
 tests, exact seven-case evidence on all 12 processes and local gates
 passed. No production change.
+
+### JV57 Admit a proved recursive computation at its root
+
+```mermaid
+flowchart LR
+    P[Resolved private self calls] --> I[Prove a decreasing input interval]
+    I --> G{Input and prepaid capacity fit}
+    G -->|no| C[Ordinary checked body]
+    G -->|yes| W[Pure worker]
+    W -->|integer and entry count| W
+    W --> R[Verified scalar return]
+    C --> R
+```
+
+Reuse the [capacity contract and proof](architecture/runtime/calls.md#same-image-machine-calls)
+and JV56's recursive depth model. The same local traversal interprets
+the projected definitions with intervals and emits code. No extra IR,
+result table or runtime lookup. Require a single i32 argument, a signed
+threshold branch, a leaf returning a constant or the input and a straight
+recursive arm with ordinary arithmetic, copies and exact self calls.
+No managed roots, calls to other bodies or observable failures in the
+proved interval. Check at most one word width of ranks. Stop on any
+unproved call, signed overflow or unsupported operation even for a
+wrapping image. The ordinary arm uses the original policy.
+
+Charge the root and every expansion through three descents to the
+128-operation allowance. Use the [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/abi.rs#L145-L343)
+and [x64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/abi.rs#L987-L1023)
+integer result pair for the scalar and the actual entry count.
+Add a straight arm's physical calls after all have returned. No
+intervening callback can observe the intermediate count. The ordinary
+entry reports the verified PC and counts the initial call once.
+
+JV38 four checked pairs per step. Starting the worker at the root
+gave 20.38 µs at depth three, 20.50 with e-graph. Four levels gave
+16.96 and 15.60. Grouping the counter updates regressed 16.21 →
+22.90 without e-graph but improved 15.58 → 15.15 with it. Keep
+the latter pairing. Against JV55 the full image grew 1076 → 1944 B
+and native preparation from about 0.75 to 1.34 ms. The worker is
+716 B with a 176 B stack bound. The maximum including the entry
+adapter stays 336 B. Sixteen recursive call sites, eight increments.
+Warm entries 21891 → 5057, no callbacks or publications. Cold
+growth still invoked Runtime 85 times.
+
+Use JV56 three raw settings and the original Kagari worker in four
+rotated rounds with alternating workload order. All variants checked
+against the same input and checksum. Median 15.167 µs vs speed depth
+four 14.845, paired **1.020** (0.995–1.023). Confirm again in the
+full reference suite.
+
+The final simplification shares ordinary result publication and the
+proved child count. Four paired checked comparisons against that
+candidate gave B/A 1.000 and all four ARM64 definitions were byte
+identical. Wrapping vs JV55 98.50 → 15.56 µs. A separate decoding
+pass needed another representation, storage and more source, so keep
+one bounded walk over the projection. Independent review also found
+why one level would be unsound for a root worker. At height one it
+would need both a delegated worker and a physical leaf under one credit.
+
+Two safeguards in [the integration tests](../crates/kagari/tests/compact_jit/scalar_calls.rs).
+The same depth-five doubling tree fails at the recursive call with
+five frames and at the outer checked addition with six. The latter
+executes 63 observed entries or 35 unobserved, then the actor is
+reusable. The wrapping image agrees with the interpreter. The first
+test draft required a nonexistent main and applied a single-entry
+scalar assertion to recursion. Bind the exported function and keep
+the single-entry assertions for their original nonrecursive cases.
+Eight backend and twelve SDK cases plus five cancellation checks,
+fixture format, compiler-free consumers in both modes, diagnostic
+Clippy and local gates passed. Production +410 effective lines.
+Windows and broader matrices remain CI work.
+
+**Combined JV30 screen** from JV50 through this implementation, two
+checked pairs, all 14 full native, B/A **0.823**. Geometric means
+54.02 / 144.78 / 76.82 ms, micro / macro / overall **2.719 / 4.413 /
+3.232** vs warmed JV08 HotSpot. Sieve 33.75, Queens 23.51, Towers
+68.71, Richards 139.16, CD 118.49. Large misses remain in Havlak
+9.66×, Storage 6.69×, List 6.43× and DeltaBlue 5.74×. Bounce +3.9%
+(1.030–1.048) needs an isolated recheck. Address repeated closure
+lookups, allocation and child staging next.

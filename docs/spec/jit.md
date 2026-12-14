@@ -156,6 +156,15 @@ Neither path exposes a reference through the C scalar output.
 Count each actual native entry, including faulted children.
 Backend observation selects the ordinary route.
 
+A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
+when every operation and return is proved total. Check the input,
+logical depth, native stack and bank requirements before entering it.
+It cannot observe, poll, collect, trap or change shared state. Preserve
+both child evaluations and count actual machine entries. Insufficient
+capacity or an unproved input keeps ordinary execution from the start.
+The ordinary route owns any failure, including the first failing call
+or arithmetic PC.
+
 For generated closures a bounded group of code targets can share the
 call site. Resolve the rooted callable against the active image on
 each dynamic execution. A matching signature alone conveys no authority.

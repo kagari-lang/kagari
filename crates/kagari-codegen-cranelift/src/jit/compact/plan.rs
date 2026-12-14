@@ -18,8 +18,8 @@ use kagari_exec::{
 };
 use std::slice;
 
-const REGION_BUDGET: usize = 128;
-const MAX_LEVELS: usize = 3;
+pub(super) const REGION_BUDGET: usize = 128;
+pub(super) const MAX_LEVELS: usize = 3;
 
 #[derive(Clone, Copy)]
 pub(super) enum Call {

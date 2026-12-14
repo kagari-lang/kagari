@@ -1,4 +1,4 @@
-use super::{compile, function_ref, opcode_pc, release_lowering};
+use super::{compile, function_ref, link_jit, opcode_pc, release_lowering};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -336,6 +336,61 @@ fn certified_self_tail_call_reuses_one_native_frame() {
         assert_eq!(location.tail_calls_elided(), elided);
     }
     assert_eq!(actor.jit_entries(), 3);
+}
+
+#[test]
+fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///jit-tree.kgr", MIXED, &cancel);
+    let call_pc = opcode_pc(&product, "amplify", Opcode::CallDirect);
+    let add_pc = opcode_pc(&product, "amplify", Opcode::AddI32);
+    let program = link_jit(product, &cancel);
+    let tree = program.bind::<(i32,), i32>("amplify").unwrap();
+
+    // Five frames admit depth four. The sixth frame would be needed
+    // before the outer addition can overflow.
+    let mut tight = program.runtime(RuntimeLimits {
+        frames: 5,
+        ..RuntimeLimits::default()
+    });
+    assert_eq!(
+        tight.call_with_cancel(tree, (4,), &cancel).unwrap(),
+        1_600_000_000
+    );
+    let before = tight.jit_entries();
+    let denied = tight.call_with_cancel(tree, (5,), &cancel).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(denied.location().unwrap().word_pc(), call_pc);
+    assert_eq!(tight.jit_entries() - before, 5);
+
+    let mut actor = program.runtime(RuntimeLimits {
+        frames: 6,
+        ..RuntimeLimits::default()
+    });
+    actor.start_backend_observation();
+    for observed in [true, false] {
+        let before = actor.jit_entries();
+        let overflow = actor.call_with_cancel(tree, (5,), &cancel).unwrap_err();
+        assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(overflow.to_string(), "integer overflow");
+        assert_eq!(overflow.location().unwrap().word_pc(), add_pc);
+        if observed {
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 63, 0));
+        }
+        // The failing parent enters normally. Each safe subtree enters its
+        // own core plus sixteen calls at depth four.
+        let physical = if observed || EXECUTION_CANCELLATION {
+            63
+        } else {
+            1 + 2 * (1 + 16)
+        };
+        assert_eq!(actor.jit_entries() - before, physical);
+    }
+    assert_eq!(
+        actor.call_with_cancel(tree, (4,), &cancel).unwrap(),
+        1_600_000_000
+    );
 }
 
 #[test]

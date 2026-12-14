@@ -18,6 +18,7 @@ use cranelift_codegen::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_types::arithmetic::IntegerBinaryOp;
 
 // Keep temporary storage and repeated scans bounded. Incomplete analysis
 // is discarded, including any apparent proof from the first loop iteration.
@@ -27,13 +28,13 @@ const MAX_SCANS: usize = 8;
 type Facts = SecondaryMap<Value, Interval>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Interval {
-    lo: i64,
-    hi: i64,
+pub(super) struct Interval {
+    pub(super) lo: i64,
+    pub(super) hi: i64,
 }
 
 impl Interval {
-    const EMPTY: Self = Self {
+    pub(super) const EMPTY: Self = Self {
         lo: i64::MAX,
         hi: i64::MIN,
     };
@@ -52,7 +53,7 @@ impl Interval {
         }
     }
 
-    fn constant(ty: Type, bits: i64) -> Self {
+    pub(super) fn constant(ty: Type, bits: i64) -> Self {
         let value = if ty == I32 {
             i64::from(bits as i32)
         } else {
@@ -64,7 +65,7 @@ impl Interval {
         }
     }
 
-    fn merge(&mut self, incoming: Self) -> bool {
+    pub(super) fn merge(&mut self, incoming: Self) -> bool {
         if incoming.lo > incoming.hi {
             return false;
         }
@@ -72,6 +73,17 @@ impl Interval {
         self.lo = self.lo.min(incoming.lo);
         self.hi = self.hi.max(incoming.hi);
         *self != old
+    }
+
+    pub(super) fn exact_i32(self, op: IntegerBinaryOp, rhs: Self) -> Option<Self> {
+        let op = match op {
+            IntegerBinaryOp::Add => Opcode::Iadd,
+            IntegerBinaryOp::Sub => Opcode::Isub,
+            IntegerBinaryOp::Mul => Opcode::Imul,
+            _ => return None,
+        };
+        let result = self.arithmetic(op, rhs, Self::full(I32));
+        result.fits.then_some(result.values)
     }
 
     // Exact even for i64 × i64. The check on this operation sees both

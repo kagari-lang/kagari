@@ -133,6 +133,10 @@ pub(super) fn capacity(
     demand: u64,
 ) -> ir::Value {
     let balance = builder.ins().iadd_imm_s(available, -(demand as i64));
+    fits(builder, balance)
+}
+
+pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir::Value {
     let guards = builder
         .ins()
         .band_imm_s(balance, JitCapacity::GUARDS as i64);
