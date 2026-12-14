@@ -87,6 +87,14 @@ pub fn cast_hot_signed(value: i32) -> u64 {
     (value as u32) as u64 + ((value as u8) as i32) as u64
 }
 
+pub fn wide_equal(x: u64, y: u64) -> bool {
+    x == y
+}
+
+pub fn byte_offset(value: u64, offset: u8) -> u8 {
+    (value + (offset as u64)) as u8
+}
+
 pub fn next_index(value: i32) -> u64 {
     (value as u64) + 1u64
 }

@@ -155,6 +155,9 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
             ("narrow_order", &[u64::from(u32::MAX), 1], 1),
             ("cast_mix", &[511], (-1i16) as u64),
             ("cast_hot_signed", &[(-2i32) as u64], 4_294_967_548),
+            ("wide_equal", &[0x1_0000_0001, 1], 0),
+            ("wide_equal", &[u64::MAX, u64::MAX], 1),
+            ("byte_offset", &[2, 255], 1),
             ("next_index", &[(-2i32) as u64], u64::MAX),
             ("cast_hot_unsigned", &[0x8000_0180], 128),
             ("saturate", &[f64::NAN.to_bits()], 0),
@@ -184,6 +187,13 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
                 &[1, 0],
                 ArithmeticError::DivisionByZero.into(),
                 "value / rhs",
+                Opcode::NumericBinary,
+            ),
+            (
+                "byte_offset",
+                &[u64::MAX, 1],
+                ArithmeticError::Overflow.into(),
+                "value + (offset as u64)",
                 Opcode::NumericBinary,
             ),
             (

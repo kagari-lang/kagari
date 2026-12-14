@@ -1031,6 +1031,368 @@ sample (3), and three actual JIT cases including a rejected Host array escape pa
 workspace all-target Clippy with warnings denied and diff checks pass.
 Full workspace, other platform and exhaustive backend tests remain CI.
 
+### IE20 One-reference options and temporary elimination
+
+**Hypothesis.** Distinguish frequency of construction from dependency
+depth. List can afford 46,500 wrappers more easily than serially loading
+one wrapper after another during traversal. Towers repeatedly rebuilds
+links. GC time alone cannot explain either result. Keep empty and narrow
+inline values. Do not tag every object pointer.
+
+**Typed storage experiment.** Recognize the linked Core declaration,
+single concrete struct argument, exact variant identities, positions
+Some 0 / None 1, arity, shapes, payload and bank. Limit to 64-bit slots.
+The Some carrier is the live, unmodified struct pointer, None the existing
+odd immediate and a vacant slot null. No inference from pointer alignment
+or tag zero. The outer value of Some(None) is a box with one immediate
+edge and Some(Some(n)) has a real outer box pointing at n. Interface,
+closure, tuple, Native object and Host payloads do not get this privilege.
+Mark ordinary objects as usual. The field still has Option type for
+reflection and rooting. Script enum identity is unavailable. Aliases of n
+still share n. The same layout decision has to hold for constructor,
+tag, variant, payload, Native return and enum operations, DTOs, JIT
+effects and retained leases. Compare decisions as well as normalized
+layouts on reload. Do not allow a fallback box from an unlinked DTO for
+this application. A header with tag 0 and a first reference field could
+then be mistaken for the payload, violating the type and root proof.
+Skip the transparent wrapper in physical DTO ancestry to avoid a false
+cycle, keeping the parent and all real nodes in the cycle test.
+
+Use a private process-constant choice, after link mark the three read
+actions without increasing the 12 B record. Two extra ARM64 paths use
+a null/low-bit check, compare an immediate or copy a managed slot,
+no pointer dereference. Failed projection stops before commit. Rust
+retains the error PC and checks every unhandled case. On the same
+binary and C3 KBC, fresh processes per case ABBA, one warmup and
+three 40 ms calibrated development samples, time −18.89% List, −11.22%
+Towers, −10.44% Richards and −3.24% GM. The independent compare with
+C3 gives −1.88% GM including +5.17% Json, +3.36% Bounce and +2.82%
+Storage. Rust-only projection with the old ARM segment increases List
+time 35.46%, Towers +0.72%, Richards −1.32%. The frequent boundary
+matters. This is not a Windows timing. A separate counter at successful
+script MakeEnum publication confirms substitution of 46,500 / 9,837,600 /
+12,392,600 one-edge boxes in List / Towers / Richards at full size.
+
+**Full-size isolation.** With the selection switch in the same worker,
+ordinary full sampling, per-case ABBA. List 695.67 → 550.43 ms,
+Towers 1047.58 → 935.06, Richards 1880.62 → 1684.34.
+Independent baseline processes span 692.47–698.86, 1038.31–1056.85,
+1863.52–1897.71 respectively. These are research timings.
+
+**Correctness and decision.** Run the same seven focused controls in
+boxed and direct mode. Exercise forced collection, source-free Native
+wrap and projection, wrong variant before field index failure, untouched
+destination on failed payload (verified ordinal read and exact failure
+at PC 1), nested options including Some(None), Buffer holes, arrays,
+interface, closure, shared identity, reflected Option field, Host
+reservation through a captured field, parked and cold work through two
+updates, immediate tracing and DTO ancestor checks. Both pass. A separate
+source-free Serde map-entry control passes. This does not prove all
+Native providers or actual native tiers and non-64-bit execution.
+
+There is a concrete difference. In fresh actors call a function returning
+`Some(Node { value: 17 })` with one i32 field, no other live allocation,
+and `Limits.max_heap_bytes` 15, 16, 31 and 32. Both modes return
+Heap(LimitExceeded) at 15. At 16 and 31 the original fails with 16 B
+live and direct succeeds. At 32 both succeed with 32 vs 16 B live.
+This follows the [physical accounting](spec/runtime.md#gc-heap) but
+can change an observable resource failure and collection schedule. No public
+guarantee of a particular object size was found. Keep this an isolated
+semantic experiment under the study's quota constraint. Do not invent
+virtual charges or run two representations inside an actor. A future
+decision to allow physical representation changes to move this threshold
+should still require one application-level storage decision shared by
+all producers and projections. The prototype touched 15 files including
+tests, introduced three actions, a construction case and two assembly
+handlers. Reject that spread as a permanent implementation.
+
+**Compiler alternative.** Use IE15's three-wave expansion on current
+KBC inputs, followed by the existing Release simplifications. For an
+unobserved result passed as the sole argument to a join whose only
+operation is a variant test, split out the successful projection when
+its arm has one predecessor and starts by reading the sole payload.
+Require only those two uses of the parameter, a single use of the test,
+matching variant and types and no internal carriers. Redirect a proven
+single-use constructor at the incoming jump to supply its payload as an
+SSA argument to that arm. Unknown paths retain the original check and
+a residual projection. Re-run CFG cleanup and dead elimination and verify
+MIR and product. Additional cleanup means byte-size changes alone are
+not evidence of removed objects.
+
+In Towers, after expansion `move_top_disk` bb4 builds Some(t18)
+as t27, then bb5 tests its parameter t2 and bb2 projects it to t4.
+Forward t18 directly into bb2. The read of top.next and both pile
+and link writes remain in their original order. At 20 development
+passes, MakeEnum single-edge counts fall from 327,920 (source-derived)
+to 164,100 (measured), exactly 8,191 fewer per pass. The remaining new
+link escapes. C3, expanded, expanded + forwarding, then reverse in one
+worker, one warmup and three calibrated 60 ms samples. Towers
+33.92 → 20.46 → 17.06 ms (expanded KBC 1,343,038 → 1,342,858 B).
+List 18.35 → 15.46 → 15.49, Richards 34.90 → 30.22 → 30.53.
+On the same forwarded product switch storage separately, boxed → direct
+17.90 → 15.99 ms Towers, 15.72 → 11.90 List and 31.07 → 28.14 Richards.
+The two mechanisms overlap only on temporary values. Neither restores
+the missing logical boundaries of fixed-target expansion. Repeated
+small-wrapper calls also require snapshot selection and a precise origin.
+No production changes to constructors, shared identity, GC or Native.
+An object that escapes through a field, argument, pending task or possible
+alias must be materialized before that boundary. Keep the existing
+[all-use scalar proof](../crates/kagari-mir/src/passes/memory/constructors.rs)
+for private struct and enum projections. Partial materialization across
+effects would also need the original storage eligibility and failure order.
+
+### IE21 Collections, callbacks and sealed storage
+
+C3 with local arrays. Use the IE14 worker profile, default allocator,
+GC and features. Temporary interpreter-only example using the same
+three warmups, eleven samples, expected checksums, independent KBC
+loads and reversed second pair. Seed outside timing, fresh mutable
+state per worker. The count pass checks first-seen body and opcode at
+each original PC using the step observer. It counts semantic work,
+not ARM exits. The first key setup tried to repeat a shared object
+and was rejected. Explicitly building 1,000 object literals exceeded
+the preoptimization evidence limit. Use a pre-seeded Vec of 1,000
+distinct queries, the same for both hash experiments. An 8 KiB
+expected builder literal also hit the evidence limit. Compare 256
+appends and verify the exact 1 KiB result. No change to limits.
+
+Use A C3, B a Buffer input selector, E checked numeric selection in
+IE22, F both. Same KBC per case, A B E F F E B A. Times in ns per
+operation or loop iteration. Canonical counts for a complete entry
+including setup where specified.
+
+| Operation | A | B | E | F | Steps | Out | Direct | Native |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| map_hit | 482.44 | 468.33 | 460.96 | 465.21 | 103084 | 22008 | 6002 | 5503 |
+| map_miss | 425.69 | 411.77 | 391.75 | 393.08 | 93125 | 16312 | 5002 | 4155 |
+| map_replace | 479.44 | 456.29 | 453.25 | 443.21 | 103082 | 26008 | 5002 | 6503 |
+| map_insert | 944.81 | 930.23 | 902.46 | 895.08 | 211986 | 42215 | 9078 | 9773 |
+| map_contains | 399.15 | 392.42 | 379.73 | 376.12 | 86069 | 17006 | 5001 | 4503 |
+| set_contains | 395.69 | 390.69 | 378.73 | 375.73 | 86069 | 17006 | 5001 | 4503 |
+| custom_hit | 559.04 | 533.35 | 540.38 | 522.5 | 126008 | 29000 | 10001 | 6000 |
+| custom_group | 726.0 | 696.94 | 695.85 | 684.15 | 171008 | 35000 | 11501 | 7500 |
+| array_ring | 27.47 | 28.16 | 27.69 | 28.22 | 98385 | 8 | 1 | 0 |
+| deque_ring | 450.2 | 436.71 | 410.68 | 403.63 | 992222 | 221405 | 65602 | 41001 |
+| guard_idle | 7.2 | 8.92 | 7.11 | 9.02 | 131091 | 2 | 3 | 0 |
+| guard_checks | 68.93 | 68.64 | 59.61 | 59.51 | 589843 | 65538 | 65539 | 0 |
+| guard_probe | 45.0 | 44.88 | 44.49 | 46.33 | 262163 | 65538 | 3 | 65536 |
+| guard_exclusive | 45.72 | 45.03 | 44.5 | 46.34 | 262163 | 65538 | 3 | 65536 |
+| builder_reserved | 334.47 | 330.4 | 299.64 | 302.82 | 19492 | 4618 | 772 | 1539 |
+| builder_grow | 388.26 | 397.3 | 361.82 | 364.83 | 27726 | 4636 | 773 | 1548 |
+| builder_char | 266.76 | 258.95 | 241.54 | 240.23 | 15653 | 3594 | 516 | 1539 |
+
+**Decomposition.** Reuse the [map input](../benchmarks/examples/script_collections/maps.kgr)
+with step 17, positive keys, 1,000 lookups after fill. Check post-replacement
+contents. Separately time fresh insertion and growth then verify each key.
+Map hit rereads the dense row and constructs Some. Contains and HashSet
+avoid it. Insert includes a final static transfer. Replacement creates
+1,000 rows even without table growth. For custom keys return hash 2i
+or 8 floor(i/4) from a Script implementation. Independent same-value
+query keys come from a Vec in both runs. Same 1,000 hashes, equality
+calls 1,000 → 2,500, find_slot operations 31,000 → 68,500 and Native
+reads 3,000 → 4,500. This measures collision work including additional
+loads, not the cost of Eq alone.
+
+Compare an eight-element ring with 8,192 weighted replacements plus
+drain. Deque uses 16,400 capacity calls, 8,200 each read, release
+and write, one new. Array has none of that policy. For Guard alternate
+check_read and check_write around an accumulation 32,768 times. Compare
+with a single acquisition / leave per turn and with no pair. The checks
+are Script methods with a conditional failure call. Acquisition owns
+frame cleanup. The u64 equality in both checks interrupted loaded-field
+and branch sequences. Optimize the shared typed comparison, without
+freezing a Guard method or removing an alias check. StringBuilder pushes
+256 four-byte code points. Reserved string pushes still do 1,024 byte_at
+and 513 len calls plus final copy. Char pushes use char_byte instead.
+Growth adds nine Native calls. Capacity alone cannot remove repeated
+UTF-8 extraction.
+
+**Selection.** Buffer already has a sealed bounded adapter, no generic
+output box or callback frame. B marks the first move only when the
+current adapter is exactly Buffer read, write or capacity and all 1–3
+moves name the exact required staging positions and banks. Consume
+initialized source coordinates at the original call PC. Keep any later
+entry canonical, preserve root retirement, cancellation, bounds, vacant
+slots, parkability and Host checks. No exit poll after a destructive
+write. No Script substitution. The first ABBA measured 20.95 → 18.34
+ns for Buffer read and 88.56 → 86.00 for Vec index. The four-way
+micro comparison (same protocol as IE18) follows.
+
+| Item | A | B | E | F |
+|---|---:|---:|---:|---:|
+| buffer_read | 21.42 | 18.34 | 21.42 | 18.60 |
+| vec_index | 90.66 | 88.23 | 84.08 | 82.04 |
+| vec_get | 139.42 | 136.68 | 133.81 | 129.35 |
+| vec_each | 259.20 | 243.69 | 239.85 | 233.17 |
+| vec_push_pop | 353.69 | 346.48 | 326.97 | 315.97 |
+| vec_iter | 179.85 | 173.93 | 167.63 | 162.55 |
+| step_call | 13.57 | 11.90 | 13.47 | 11.93 |
+| field_getter | 16.96 | 15.63 | 16.84 | 15.53 |
+| option_chain | 88.49 | 86.68 | 86.74 | 86.62 |
+| result_chain | 95.11 | 93.40 | 93.80 | 93.49 |
+
+**Ablation and decision.** E vs F changes unrelated steps and getters
+by 8–12%. E's Rust loop occupies 17,128 B with 295 static SP references,
+F 17,572 B with 243. Do not assign the whole change to storage. In one
+executable, select the Buffer input run only in B processes. Pair ABBA
+with 45 ms development calibration then full-size sampling for the three
+SOM-heavy cases. Overall development elapsed −1.35% with controls moving
+as well (Bounce −3.49%). At full size DeltaBlue 431.42 → 420.99 ms,
+CD 1212.91 → 1206.93, Havlak 1783.71 → 1725.79. In the fixed collection
+example map hit 449.62 → 444.42 ns, replace 442.98 → 440.60,
+deque 399.06 → 400.01 and grouped keys 681.50 → 678.58.
+The extra action, staging matcher, call path and source indexing in
+five files are hard to justify for these effects. Remove the selector.
+The [SOM Vector](../benchmarks/suites/awfy/som/vector.kgr) maintains
+absolute indices and first/last over Buffer. It does not pay the same
+revision, Guard and iterator policies as Std Vec. Preserve both Script
+implementations. Reuse sealed adapters for sqrt and length. The earlier
+[Native reads experiment](#ie12-residual-exits-and-selected-callers)
+already compared new scalar dispatch, and no new evidence justifies
+a dedicated wire operation per method.
+
+**Callbacks.** Compare [vec_iter and vec_each](../benchmarks/suites/matched/micro_ops/abstraction.kgr)
+in E. At 50,000 items the difference is 72.22 ns per item. Both
+drivers create one cursor per eight elements. For_each adds 6,250
+direct calls, 50,000 closure calls, 62,501 outgoing moves and 56,250
+observed frames. Both have 50,018 Native calls. The callback adds to
+a captured cell, so this includes state handling. One closure is
+created outside the loop. Eliminating just that allocation cannot
+explain the repeated overhead. The [iterator default](../library/core/core/iter.kgr)
+takes an argument that could instead escape through a replacement
+method. The [active callable proof](../crates/kagari-runtime/src/heap/callables.rs)
+is scoped to the receiver and image and checked site. Resolve captures
+and admit a frame with prefix and user arguments on each call. The weak
+entry cannot justify bypassing the lease or mutations through other
+aliases. A proven nonescaping target plus an image-specific iteration
+body could expose the cell for SSA promotion. Manually spelling the
+same cursor loop demonstrates the available saving. A fixed closure
+target alone cannot authorize this transformation.
+
+### IE22 Portable selection and ARM64 numeric exits
+
+**Mechanism.** Reconstruct `x = ((x as u64) + (f as u64)) as u8`
+in a function taking f and n, starting x at f and i at zero, increasing
+i once per turn to n. Check f=1 and n=250,000 returns 145. At words
+8 and 10 widen s3 and s0 to s5 and s6. At 12 add s5 and s6 into s5.
+At 14 narrow back to s3. At 16 use ForLoopI32. The original segment
+stops four times per iteration. Only the latch runs there.
+
+Follow the [numeric recurrence protocol](#ie10-typed-execution-selection).
+Use the same KBC and worker harness, mirrored process order, one warmup
+and three calibrated 50 ms samples per process. Compare C3, K (+two
+portable checked direct keys), C (+segment byte conversions), W (+u64
+register add), and P (C3 forced through Rust only). Medians in ns per
+iteration including the final check amortized over 250,000 updates.
+
+| Loop | C3 | K | C | W | P |
+|---|---:|---:|---:|---:|---:|
+| u8 via u64 | 28.01 | 19.62 | 10.25 | 7.76 | 21.79 |
+| u64 add | 5.16 | 5.14 | 5.13 | 3.40 | 5.28 |
+| u32 add | 5.37 | 5.35 | 5.34 | 5.34 | 5.67 |
+| i64 add | 4.90 | 4.89 | 4.88 | 4.90 | 4.43 |
+| i8 xor | 6.20 | 6.24 | 6.24 | 6.51 | 6.84 |
+| i32 shift and xor | 9.00 | 9.14 | 9.01 | 9.00 | 8.15 |
+| i32 divide and add | 6.85 | 6.84 | 6.89 | 6.65 | 9.00 |
+| f64 multiply and add | 6.83 | 6.83 | 6.84 | 6.82 | 6.83 |
+
+**Compiler alternatives.** Model a dominating loop-invariant widening
+with a local step, keeping x narrow. Also widen x at entry but restore
+its range every turn, or mask the sum by 255. Build independent sources
+using `kg build` and inspect them. At loop entry both values are in
+0..255, so the sum is at most 510. Low bits prove the mask equivalent
+and preserve the invariant even on repeated wrap. This reasoning
+does not authorize dropping the overflow check on unbounded addition,
+reordering effectful loads or treating a narrow type as u64 in KBC.
+
+| Experiment | C3 | W | P |
+|---|---:|---:|---:|
+| unchanged | 28.29 | 7.75 | 21.10 |
+| hoist f | 21.40 | 6.62 | 16.69 |
+| keep wide | 19.58 | 6.61 | 16.49 |
+| keep wide and mask | 10.24 | 6.84 | 9.00 |
+
+The last form reduces the number of checked numeric operations but
+crosses back for the mask. Existing [LICM](../crates/kagari-mir/src/passes/licm.rs)
+moves speculatable literals only. A real transformation needs invariant
+proofs at joins and a range-preserving replacement through all uses.
+There is no general license for a different arithmetic width. Retain
+the shared direct keys and a small extension to existing handlers.
+E also selects u64 equality for the Guard workload. P vs C3 in the
+14-case development screen is +32.60% elapsed including +123.15%
+Sieve and +40.16% List. W vs C3 is +0.45%. E vs C3 in the next
+screen is −0.03%. This is a specific numeric and library improvement,
+not an AWFY attribution.
+
+**Machine check.** E and the final candidate are byte-identical.
+Inspect the worker with `nm -n`, `otool -l` and
+`xcrun llvm-objdump -d --no-show-raw-insn`. At 0x1006ed000 the
+segment loads the table at +0x9d8, so 2,520 B instructions plus 1,024 B
+of offsets. All 256 offsets land on aligned addresses within the leaf,
+214 at its uncommitted stop. At +0x84 compare with UXTB, at +0x98
+mask the valid full word. At +0x48c CSET EQ follows a 64-bit comparison.
+The register and immediate adds share +0x4c4 ADDS and +0x4c8 B.HS
+before the destination store. The same verifier, key and scalar evaluator
+remain authoritative. No new pointer arithmetic, wire op, frame layout
+or additional calling convention. Disabled polling stays compile-time.
+In Rust dispatch, the scalar leaf addition at 0x100606110 branches on
+overflow at 0x100606120 and stores the sign-extended result at
+0x100606194. No child frame push on that route. Argument staging and
+conditional reference clearing still exist.
+
+**Residual risk.** Fresh A vs E ABBA process medians. Byte recurrence
+27.14/26.25 → 7.58/7.58, u64 addition 4.45/4.45 → 3.47/3.46,
+u32 addition 4.77/4.76 → 5.33/5.40, i8 xor 5.93/5.92 → 6.50/6.51,
+division 6.63/6.64 → 7.09/7.09. Shift/xor and f64 stay within 0.3%.
+The u32 cost is already visible at C3. Unhandled binaries still pay
+secondary comparisons and the return to a larger Rust loop. The precise
+share of spill, branch and code placement costs is unknown. The prior
+full-input numeric exit inventory finds only 11 register i32 divisions
+and no material u32 add or i8 xor traffic there. These micro regressions
+remain real concerns for other programs. Revisit the handoff as a group
+if mixed-width code becomes a principal workload. Stop adding separate
+arithmetic semantics to recover every synthetic recurrence.
+
+**Portability decision.** Keep Rust as owner and the small
+[macOS AArch64 projection](../crates/kagari-runtime/src/vm/dispatch/arm64.rs).
+The segment source grows by 21 lines net to 440, glue by three to 163.
+It is part of the executable. No code generation at startup. Table keys,
+lane offsets, constant layout, GC kinds, poll mode and tests are shared.
+The [generator comparison](#ie22-what-a-handler-generator-actually-shares)
+explains why a shared opcode list solves less than a shared compiler.
+Hand-written variants would duplicate numerical checks and the GC
+contract. A handler compiler would additionally own register allocation,
+unwind, relocation, and reentry rules. P shows why deleting the leaf is
+premature. C3 also shows much higher leverage in changing the executed
+work than in tuning dispatch on an unchanged script.
+
+A Windows x64 release uses the Rust loop. Start there with
+`cargo test -p kagari-runtime --lib -- compiled_numeric_escapes conditional_call_checks_depth`,
+then repeat with `--features cancellation` before `--lib`. Run
+`uv run python scripts/bench.py run micro --runs 3` and
+`uv run python scripts/bench.py run awfy --full --engines vm,lua` on
+both revisions, saving the distinct Release workers, their matching
+KBC manifests and input identities for the ABBA procedure. Compare
+call-heavy and mixed-width cases and CPU samples before attempting a
+minimal Windows x64 segment. An x64 leaf would require x64 instructions
+and Windows ABI tests. Even Windows on ARM would need an ABI, assembler
+and unwind review. No such host is available in this session.
+
+**Checks.** Strengthen the existing numeric witness with a high-half
+difference for u64 equality and the wide add of a widened byte followed
+by truncation. Check 2 + 255 → 1 and MAX + 1 → overflow at the exact
+add source before truncation. Default and cancellation-enabled Runtime
+filters each pass five tests including both ARM segment stops, shifts,
+NaN, rounding, traps, depth and observation. Five Std controls pass
+including Guard conflicts, cursor/option quota, sort cancellation,
+failure cleanup and callback reload. The independent review found two
+test gaps. Also reject dirty staging before local array construction in
+the existing bytecode park control. That focused test passes. Correct
+the stale route count in the CI step title without changing its command.
+Structure, Rust and fixture format, workspace all-target Clippy and
+diff checks pass. No new unsafe block or re-export. Windows and other
+platforms, full tests, full backend coverage and CI remain unrun.
+
 ## 1. Evidence and diagnosis
 
 ### Four-workload attribution at `a7ab9a22c`

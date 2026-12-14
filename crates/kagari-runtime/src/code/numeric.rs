@@ -129,4 +129,16 @@ direct_keys! {
         source: IntegerType::U32,
         target: IntegerType::U64,
     },
+    15 => U8_U64 = ScalarOperation::IntegerConvert {
+        source: IntegerType::U8,
+        target: IntegerType::U64,
+    },
+    16 => U64_U8 = ScalarOperation::IntegerConvert {
+        source: IntegerType::U64,
+        target: IntegerType::U8,
+    },
+    17 => EQ_U64 = ScalarOperation::Compare {
+        domain: ComparisonDomain::U64,
+        condition: Comparison::Eq,
+    },
 }

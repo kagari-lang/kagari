@@ -103,8 +103,10 @@ selects f64 register addition, subtraction, multiplication and division
 in the [prepared dispatch byte](../../../crates/kagari-bytecode/src/word/read.rs).
 `opcode()` always reports the original instruction, here `NumericBinary`.
 No wire tag changes. The extension handles f32 multiply/add, f64
-`>`, `==`, `<`, `<=`, u32/u64 addition, u64 less-than, i32 and u32
-conversion to u64, i32 division and xor, and i32 shifts with a u32 count. A high-bit index selects other operations from the body's
+`>`, `==`, `<`, `<=`, u32/u64 addition, u64 equality and less-than,
+i32, u32 and u8 conversion to u64, u64 narrowing to u8, i32 division
+and xor, and i32 shifts with a u32 count. A high-bit index selects
+other operations from the body's
 immutable dense table. Verified function size bounds the indices. All forms
 use the checked evaluator for general execution. The AArch64 segment
 below can perform the four primary f64 operations and selected direct keys.
@@ -201,10 +203,13 @@ address is serialized, stored in a frame or trusted from a script.
   the poll on a taken edge. Floating instructions
   round separately. The same declaration that selects numeric keys in
   Rust supplies constants to the segment. For the four f64 comparisons
-  above, unordered operands yield false. Unsigned less-than compares
-  full registers. Unsigned immediate addition tests carry before writing.
-  For i32 or u32 to u64 conversion, the source must already be correctly
-  extended. The whole word then passes through unchanged. Every unhandled
+  above, unordered operands yield false. Unsigned equality and less-than
+  compare all 64 bits. Register and immediate u64 addition share the
+  carry check before the store. For i32, u32 or u8 to u64 conversion,
+  the source must already be correctly extended. The whole word then
+  passes through unchanged. Converting back to u8 takes the low eight
+  bits of the completed value. Thus adding 1 to 255 can produce byte
+  zero but adding 1 to u64::MAX still traps at the add. Every unhandled
   key, including every body-local table index, returns to Rust.
 - Only a live object pointer can reach a tail. A variant test also
   understands inline tags. Fields require the packed kind, exact tag

@@ -38,8 +38,9 @@ Lkg_ref:
     str x12, [x3, x9, lsl #3]
     kg_next
 
-// Both conversions keep the full word, including the sign extension
-// of a negative i32. Validate its source before committing either form.
+// Widening preserves the canonical word, including the sign extension
+// of a negative i32. Validate the source before committing. Narrowing
+// from u64 preserves exactly the low eight bits.
 Lkg_cast:
     ldr w12, [x1]
     kg_ab
@@ -50,9 +51,18 @@ Lkg_cast:
     b.ne Lkg_stop
     b 3f
 2:  cmp w12, #{u32_u64}
-    b.ne Lkg_stop
+    b.ne 4f
     cmp x10, w10, uxtw
     b.ne Lkg_stop
+    b 3f
+4:  cmp w12, #{u8_u64}
+    b.ne 5f
+    cmp x10, w10, uxtb
+    b.ne Lkg_stop
+    b 3f
+5:  cmp w12, #{u64_u8}
+    b.ne Lkg_stop
+    and x10, x10, #255
 3:  str x10, [x2, x9, lsl #3]
     kg_next
 
@@ -154,6 +164,8 @@ Lkg_binary:
     ldr w9, [x1]
     cmp w9, #{lt_u64}
     b.eq Lkg_lt_u64
+    cmp w9, #{eq_u64}
+    b.eq Lkg_eq_u64
     cmp w9, #{gt_f64}
     b.eq Lkg_gt_f64
     cmp w9, #{eq_f64}
@@ -161,7 +173,13 @@ Lkg_binary:
     cmp w9, #{lt_f64}
     b.eq Lkg_lt_f64
     cmp w9, #{le_f64}
+    b.eq Lkg_le_f64
+    cmp w9, #{add_u64}
     b.ne Lkg_stop
+    kg_abc
+    ldr x11, [x2, x11, lsl #3]
+    b Lkg_u64_sum
+Lkg_le_f64:
     kg_float_test ls
 Lkg_lt_f64:
     kg_float_test mi
@@ -172,6 +190,8 @@ Lkg_gt_f64:
 
 Lkg_lt_u64:
     kg_compare 64, lo
+Lkg_eq_u64:
+    kg_compare 64, eq
 
 // A signed C byte is expanded exactly as in the portable arm. Carry
 // denotes unsigned overflow. Rust reports the fault at this record.
@@ -181,6 +201,7 @@ Lkg_binary_imm:
     b.ne Lkg_stop
     kg_ab
     ldrsb x11, [x1, #8]
+Lkg_u64_sum:
     ldr x10, [x2, x10, lsl #3]
     adds x12, x10, x11
     b.cs Lkg_stop

@@ -26,6 +26,14 @@ handles other script frame transitions, including growth, retained images
 and returns to static initializers. A frame or queued task retains that
 exact executable body.
 
+The interpreter can [complete a selected scalar leaf](../runtime.md#program-product-installation-and-publication)
+after checking that the same call would fit. For `x = inc(x)` it still
+reads the staged argument, polls at the call and checks depth. If
+`inc` only returns `x + 1`, success can publish the checked result
+without pushing a child. Overflow takes the untouched ordinary call
+and reports the add in `inc`. A retained caller or an observer uses
+ordinary selection from the start.
+
 ## Native call, prepared slots and mutable services
 
 A Native call uses an installed adapter and checked import layout and callable

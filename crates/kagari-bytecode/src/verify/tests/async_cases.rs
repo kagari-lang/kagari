@@ -468,17 +468,32 @@ fn local_array_inputs_are_exact_initialized_roots_across_await() {
         SlotType::Value(Ty::array(Box::new(text))),
     ]);
     await_(body, 0, ResultSlot::Unit);
-    with_origin(
-        body,
-        Opcode::MakeArrayRef,
-        Operands::MakeArray {
-            dst: 3,
-            base: 1,
-            count: 2,
-        },
-    );
-    with_origin(body, Opcode::ReturnUnit, Operands::None);
+    let finish = |body: &mut CompactFunction| {
+        with_origin(
+            body,
+            Opcode::MakeArrayRef,
+            Operands::MakeArray {
+                dst: 3,
+                base: 1,
+                count: 2,
+            },
+        );
+        with_origin(body, Opcode::ReturnUnit, Operands::None);
+    };
 
+    let mut dirty = program.clone();
+    let body = &mut dirty.functions[0];
+    body.max_out_refs = 1;
+    emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 4, b: 1 });
+    finish(body);
+    assert_eq!(
+        check(&dirty),
+        Err(VerifyError::InvalidProduct(
+            "dirty window at local array construction"
+        ))
+    );
+
+    finish(&mut program.functions[0]);
     let parks = check_body(&program, 0).unwrap().park_liveness;
     assert_eq!(parks[0].ref_mask(), &[(1 << 1) | (1 << 2)]);
     program.functions[0].signature.params.pop();
