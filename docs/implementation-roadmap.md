@@ -2210,6 +2210,7 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
+| [Rust embedding SDK](sdk-api-redesign.md) | UX01–UX07 cover the single-crate facade, typed and dynamic script calls, independent Std selection, provider registration, DTOs and coordinated reload. The current embedding spec remains authoritative. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work
