@@ -645,6 +645,11 @@ fixed line count):
 
 ### 6.4 Future Native Backends: Cranelift JIT and LLVM AOT Readiness
 
+> **Historical proposal.** The [current backend contract](spec/codegen-backend.md)
+> uses independently verified Compact input. The [LLVM AOT design](llvm-aot-design.md)
+> supersedes the LLVM input, ABI and update assumptions below. Direct MIR
+> projection remains an experiment. No update latency bound is established.
+
 Both Cranelift and a future **LLVM AOT** backend (`kagari-codegen-llvm`) plug
 directly into Phase 2's concrete Block-Parameter SSA `MirFunction` for
 source-backed sessions and AOT without routing through `.kbc`:

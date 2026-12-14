@@ -163,6 +163,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   Windows and M1 Max measurements guide the proposed order of work on
   shared expressions, managed operations and remaining native calls.
   JV00–JV07 remain queued.
+- [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
+  Reloadable builds with the managed Runtime, trusted deployment and
+  compiler-free hosts. LA00–LA09 and the shared integer overflow policy
+  change remain queued.
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
