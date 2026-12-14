@@ -208,6 +208,7 @@ fn link(
     cancel: &CancellationToken,
 ) -> StagedProgram {
     let jit = JitPreparationConfig {
+        queue: None,
         backend: Some(Arc::new(ScalarShim::new(target, stack_bytes))),
         require_entry: false,
     };
@@ -503,7 +504,7 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     );
     let entry = staged.function_ref(&identity).unwrap();
     let body = staged.image.body_index(entry).unwrap();
-    assert!(staged.image.code.compiled.entry(body).is_some());
+    assert!(staged.image.code.compiled.entry(body, u64::MAX).is_some());
     let abi_before = ABI_CALLS.with(Cell::get);
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),
@@ -709,6 +710,7 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
     assert_ne!(step_span, edge_span);
 
     let jit = JitPreparationConfig {
+        queue: None,
         backend: Some(Arc::new(ForLoopFaultShim { target, pc })),
         require_entry: false,
     };
@@ -978,6 +980,7 @@ fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames()
     .unwrap();
     let (identity, _) = function(&verified, "identity");
     let jit = JitPreparationConfig {
+        queue: None,
         backend: Some(Arc::new(BranchIdentityShim(identity))),
         require_entry: false,
     };

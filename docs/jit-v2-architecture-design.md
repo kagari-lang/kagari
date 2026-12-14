@@ -620,7 +620,7 @@ observed all eight actual code owners released after their last users left.
 | --- | --- |
 | Interpreter | Default. Preserve the portable loop and the measured macOS ARM64 segment. No JIT dependency, compilation counters or job queue. |
 | Eager JIT | Existing opt-in behavior and reproducible coverage control. Prepare eligible bodies before link or update succeeds. |
-| Tiered JIT | Proposed opt-in mode. Start eligible cold bodies in Tier 0. Publish compiled entries for subsequent calls. An already running loop finishes in its selected tier. |
+| Tiered JIT | Opt-in mode. Start eligible cold bodies in Tier 0. Publish compiled entries for subsequent calls. An already running loop finishes in its selected tier. |
 | AOT | Build offline using the same verified projection and lowering. Keep the loader compiler-free with no background JIT or JIT successor. |
 
 A required native entry must be ready and validated at link or update even
@@ -634,9 +634,8 @@ prove mismatched products reject before use.
 state for one exact image. The configured backend owns compilation and final
 code memory. Workers consume immutable projected input without borrowing
 actors. Index by exact image, body, specialization and effective policy.
-Start with actor-local saturating entry and back-edge samples. Measure
-counting cost, aggregation and cross-actor contention before choosing a
-threshold. Include short-lived and one-shot loops where compilation may
+Sample fresh drive entries using a shared per-body countdown. The
+JV06 measurements below compare counting strategies. Include short-lived and one-shot loops where compilation may
 never pay back.
 
 1. Coalesce competing requests into one in-flight job for a target. Bound
@@ -657,7 +656,7 @@ never pay back.
 
 ## 6. Implementation order and acceptance
 
-JV00 through JV05 have local evidence below. JV06 is active. The Windows measurements are historical controls.
+JV00 through JV06 have local evidence below. JV07 is active. The Windows measurements are historical controls.
 Treat OC01–OC10 as the starting implementation. Preserve the [existing
 native tests](../crates/kagari/tests/compact_jit.rs) and use the
 [paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
@@ -2048,3 +2047,143 @@ passed after the PC and recovery additions. Standalone JIT consumers
 passed with cancellation off and on before the last table validation
 tightening. Structure, workspace Clippy, fmt, links and diff passed.
 Windows DLL and platform matrices remain pending.
+
+### JV06 Tiered preparation and publication
+
+**Policy experiments.** OpenJDK 17.0.7+7
+[CompilationPolicy](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/compiler/compilationPolicy.cpp#L740-L860)
+combines method counters, back edges, rates and queue pressure to route
+work between C1 and C2. CoreCLR 10.0.0 uses
+[call counting](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/callcounting.cpp#L902-L925)
+and [queues method versions](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/tieredcompilation.cpp#L270-L306)
+for future entry through runtime-managed code selection. V8 13.8.258.6
+[queues jobs and finalizes results separately](https://github.com/v8/v8/blob/13.8.258.6/src/compiler-dispatcher/optimizing-compile-dispatcher.cc#L190-L211)
+and [checks whether results are still useful](https://github.com/v8/v8/blob/13.8.258.6/src/compiler-dispatcher/optimizing-compile-dispatcher.cc#L293-L330).
+Kagari has checked call edges, immutable activations, no speculative
+types and just one native tier. Preserve the interpreter as Tier 0,
+compile work useful on future calls, avoid patching shared method code.
+
+Measured separate disabled, local back-edge, shared fresh/direct
+entry, saturated shared and outer-drive counters in ABCDEEDCBA order.
+The temporary ARM64 experiment incremented a saturating drive-local
+word on backward jumps and taken counted latches. The table experiments
+used relaxed per-body atomic increments in a fixed test table. They
+sample admitted entries and skip substituted calls. This measures
+overhead in a single actor, not contention. VM array i32 read/write
+took 10.50/10.92/10.54/10.54/10.69 ns, Cell capture
+62.08/62.72/61.59/61.95/62.11 and direct arithmetic
+12.23/11.05/12.31/12.48/10.88. Code placement and process variation
+can dominate. No consistent case for touching the assembly hot loop.
+Prefer one sample per fresh drive including synchronous reentry and
+native-to-interpreter boundaries. This deliberately misses internal
+interpreter-only loops in a single invocation. No OSR. A sole long
+running function cannot repay compilation during that invocation.
+
+**Production model.** One saturating countdown byte per projected wire
+body across actors. Ignore unsupported bodies, observation, exclusions
+and retained frames. Sample eight entries for a projected loop and 64
+otherwise. The lower threshold targets repeated iteration without
+charging a counter every trip. These are initial heuristics. One
+successful decrement to zero submits a weak request to a queue of eight,
+one compiler per opted-in engine. A full queue backs off eight samples.
+The worker moves a root and reachable unclaimed direct targets out
+of this lease's remaining projection exactly once. Preserve indices,
+including holes for previously consumed targets. Each batch admits
+128 bodies and 8,192 units including slots, blocks, instructions and
+switch entries. Omitted calls retain their Runtime fallback. Cap at
+16 successful batches, 8 MiB function text and 8 MiB entry tables per
+lease. The table and text limits apply at installation. Page rounding,
+temporary compiler work, projections and multiple independently live
+leases are outside them. Building one dense slot table per batch is
+linear in the number of functions, with up to 16 retained. Selection
+avoids cloning a second verified program. Cold bodies retain projected
+input. Do not promote a large cold corpus proactively.
+
+```text
+engine queue -> one worker
+actor -> sample exact current body -> bounded request (Weak)
+worker -> claim projection -> release strong target -> compile privately
+       -> upgrade exact target or discard -> validate slots, text, owner
+       -> install image and release-store selectors -> publish generation
+execution ingress -> acquire worker generation -> admit and invoke
+                  -> use the same cutoff across callbacks and old leases
+last lease -> cancel active job, release all owned batches
+last sender -> disconnect queue -> worker exits
+```
+
+The first implementation let a cold activation use full native dispatch.
+Before compilation Vec index took 4.42 ms vs VM 3.70 and Cell 4.88 vs
+3.05. The resulting suppression of batched interpreter calls is material.
+Keep cold activations entirely in Tier 0. With no current batch this
+also interprets retained old bodies while still using their exact leases.
+The second candidate latched only that Boolean. Independent review
+identified a race between reserved-call stack checks and entry when
+later batches arrive. Freeze the worker publication counter at each
+synchronous, scoped Host and scheduled ingress. All batches in the same
+lineage share this order. An old body never sees a newer batch than
+the one admitted for this execution. No live raw address is patched.
+Individual job cancellation cannot suppress future batches. Queue and
+compiler errors leave Tier 0 usable, with one bounded diagnostic.
+Required entry always uses eager admission. Dropping the last sender
+disconnects the worker without blocking a publisher on compiler work.
+
+**Break-even.** Four independent processes per frozen JV00 micro KBC,
+VM/eager/tiered rotated and reversed, fresh engines, same release host
+and check values. Time the complete named invocation, including its
+root entry. Each worker checks every answer. First is separate from
+the median of eleven steady calls. Backend time is measured around
+Cranelift compilation. The following medians are ms. Startup includes
+backend initialization and link after artifact decoding and verification
+(about 50–53 ms common). Break-even estimates wall time, starting at
+link, using actual elapsed time through first native use then the warm
+difference from VM. It excludes teardown and concurrent CPU cost.
+Counts are whole invocations of about 50,000 iterations each.
+
+| Workload | Startup VM/eager/tier | First VM/eager/tier | Warm VM/eager/tier | Compile eager/tier | Tier bodies/bytes | First native | Break-even eager/tier |
+|---|---|---|---|---|---|---:|---|
+| Option | 7.25/67.68/7.68 | 4.47/5.72/4.45 | 4.438/.124/.124 | 59.99/.759 | 3/1116 | 9 | 16/9 |
+| Packed array | 7.25/67.48/7.72 | .508/.175/.508 | .498/.155/.154 | 59.90/.618 | 1/1116 | 10 | 176/11 |
+| Vec index | 7.47/74.11/7.93 | 3.68/6.06/3.70 | 3.680/.695/.695 | 66.20/1.676 | 6/4124 | 9 | 25/9 |
+| Cell closure | 7.23/65.05/7.64 | 3.07/5.67/3.07 | 3.063/.147/.147 | 57.52/.588 | 2/912 | 9 | 22/9 |
+| Buffer | 7.58/74.83/7.95 | 1.08/.126/1.08 | 1.072/.108/.104 | 66.85/.422 | 1/568 | 9 | 70/9 |
+| Vec each | 7.58/74.24/7.92 | 11.83/10.94/11.85 | 11.819/10.096/10.247 | 66.29/3.024 | 11/8216 | 9 | 40/9 |
+
+Warm tier process medians ranged .1241–.1243, .1534–.1546,
+.6948–.6955, .1468–.1475, .1035–.1069 and 10.2408–10.2548 ms.
+The backend recorded 11, 11, 1,100,044, 11, 11 and 2,681,294 physical
+entries across eleven warm calls. Partial tiers can still interpret
+callees. Do not use this as pure-native coverage evidence. One-shot
+calls remain cheaper to prepare with the default interpreter. Very
+short scalar leaves may never recover entry overhead even when hot.
+
+**Multi-version experiment.** Repeated the JV05 205-body probe with
+five cycles plus bootstrap, real weak executable owners and separate
+clock probes inside publication and around module free. After first
+installation the tiered loop compiled just one 296 B body per version.
+Median compiler time was 247 µs in the background vs 22.18 ms eager
+for 203 bodies and 63,252 B. Link was 9.09 vs 31.37 ms. Median public
+publish including disposal and instrumentation was 295 vs 292 µs.
+Measured critical sections were around 83 ns in both, close to timer
+resolution (one zero sample). Adoption plus ping was 5.29 vs 20.17 µs.
+Loop first use was 59 vs 4.50 µs and warm use 4.084 vs 4.083 µs.
+Observation forces canonical calls. The final observed tiered run
+entered one native and 8,192 interpreted bodies vs 8,193 native eager.
+All old and new callback, Future and actor assertions survived. The
+seventeen owners in each run became unreachable at the expected lease
+boundaries. Actual module free medians were 10.79 vs 23.50 µs.
+A separate counting allocator measured 447,306 B retired after removing
+the lagging actor cost, more Rust heap than eager JV05 due to cold
+projections despite the text reduction. Avoid cross-version sharing
+until its savings justify proving unchanged transitive edges and linked
+metadata. Incremental frontend replacement remains a larger opportunity.
+
+The standalone artifact consumer executed an actual cold-to-native
+transition with both cancellation policies. Six SDK and seventeen
+Runtime tests passed including two concurrent actors, late output,
+optional compiler failure, a real native call after adoption, queue
+pressure, cancellation, bounded work, exact entry exclusions, Host,
+recursion and shutdown. Three cancellation-enabled SDK cases and
+two strengthened ownership tests passed. Fixed an initial structure
+finding by importing the thread builder. Workspace Clippy, structure,
+fmt, links and diff passed. No new production unsafe code. Full CI
+and other native hosts are pending.

@@ -404,9 +404,9 @@ deoptimization remain outside `J01`–`J06`. NC remains an independent migration
 
 The [active JIT v2 plan](jit-v2-architecture-design.md) builds on
 [OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
-JV00–JV03 measure managed transitions and extend shared scalar, layout
-and receiver proofs. JV04–JV07 cover remaining native calls, broader
-inlining, tiering and allocation. The existing native plan retains
+JV00–JV06 have local controls, shared substitutions, direct managed
+access and calls, linked primitive reads and opt-in background compilation.
+JV07 owns allocation, scaling and final paired performance evidence. The existing native plan retains
 J07 and current AOT acceptance.
 
 ### Deferred native execution API boundary review

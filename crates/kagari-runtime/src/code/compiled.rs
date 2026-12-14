@@ -13,7 +13,7 @@ use kagari_exec::{
 };
 
 use crate::{
-    compact::jit::{JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitPreparationConfig, JitPreparationError, TieredStats, tier::Tiered},
     native::binding::NativeInvoker,
 };
 
@@ -29,6 +29,7 @@ pub(crate) enum NativeTier {
 pub(crate) enum CompiledCode {
     Bytecode,
     Jit(JitImage),
+    Tiered(Tiered),
     AotRequired(JitImage),
     // A raw successor has no native code of its own, but exact leases in its
     // lineage can still enter old AOT bodies.
@@ -41,7 +42,7 @@ impl CompiledCode {
     }
 
     pub(crate) fn is_jit(&self) -> bool {
-        matches!(self, Self::Jit(_))
+        matches!(self, Self::Jit(_) | Self::Tiered(_))
     }
 
     pub(crate) fn requires_aot_entry(&self) -> bool {
@@ -52,22 +53,39 @@ impl CompiledCode {
         matches!(self, Self::AotRequired(_) | Self::AotFallback(_))
     }
 
-    pub(crate) fn entry(&self, index: BodyIndex) -> Option<(NativeTier, &JitEntry)> {
+    pub(crate) fn entry(&self, index: BodyIndex, epoch: u64) -> Option<(NativeTier, &JitEntry)> {
         let tier = match self {
             Self::Bytecode => return None,
-            Self::Jit(_) => NativeTier::Jit,
+            Self::Jit(_) | Self::Tiered(_) => NativeTier::Jit,
             Self::AotRequired(_) | Self::AotFallback(_) => NativeTier::Aot,
         };
-        Some((tier, self.image()?.entry(index.index() as usize)?))
+        Some((
+            tier,
+            self.image(index, epoch)?.entry(index.index() as usize)?,
+        ))
     }
 
     pub(crate) fn code_bytes(&self) -> usize {
-        self.image().map_or(0, JitImage::code_bytes)
+        match self {
+            Self::Tiered(tiered) => tiered.code_bytes(),
+            Self::Jit(image) | Self::AotRequired(image) | Self::AotFallback(Some(image)) => {
+                image.code_bytes()
+            }
+            Self::Bytecode | Self::AotFallback(None) => 0,
+        }
     }
 
-    pub(crate) fn image(&self) -> Option<&JitImage> {
+    pub(crate) fn stats(&self) -> Option<TieredStats> {
+        match self {
+            Self::Tiered(tiered) => Some(tiered.stats()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn image(&self, index: BodyIndex, epoch: u64) -> Option<&JitImage> {
         match self {
             Self::Bytecode => None,
+            Self::Tiered(tiered) => tiered.image(index.index() as usize, epoch),
             Self::Jit(image) | Self::AotRequired(image) => Some(image),
             Self::AotFallback(image) => image.as_ref(),
         }
@@ -123,6 +141,13 @@ impl CodePreparation<'_> {
                 CompiledCode::AotFallback(None),
                 JitPreparationConfig::default(),
             )),
+            Self::Jit(config) if !config.require_entry && config.queue.is_some() => {
+                let queue = config.queue.clone().expect("configured worker");
+                Ok((
+                    CompiledCode::Tiered(Tiered::new(queue, bodies)),
+                    config.clone(),
+                ))
+            }
             Self::Jit(config) => {
                 let image =
                     config

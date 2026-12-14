@@ -41,7 +41,10 @@ frame admission and helper ABI as JIT.
 ## Preparation, installation and execution
 
 `engine::with_jit` adds eager JIT preparation to normal SDK linking and both
-update preparation APIs. CLI JIT uses the same path. An entered body never
+update preparation APIs. CLI JIT uses the same path. The optional
+[tiered mode](jit.md#optional-background-compilation) submits immutable
+subsets of the linked projection on a worker. Missing targets keep
+their original call edges. An entered body never
 restarts through another backend. AOT deployment pairs the exact artifact,
 manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 

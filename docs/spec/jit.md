@@ -25,6 +25,26 @@ take that route. It requires no spare Script frame. On a failed guard,
 call the original operation at the same word PC and preserve its outgoing
 arguments. Keep other providers and result adapters behind Runtime.
 
+## Optional background compilation
+
+`engine::with_tiered_jit` starts eligible code in the interpreter.
+A fresh drive can request a hot synchronous entry and a bounded set of
+its direct dependencies. An in-progress activation, including its Host
+reentries, uses one snapshot of completed batches for all admissions.
+A cold image may interpret retained bodies. Never switch an admitted
+frame or replay a prefix. Tier choice does not change body selection.
+
+The engine shares one worker and a bounded queue across its images.
+Workers own immutable projected input. They cannot borrow an actor,
+enter script or publish into another generation. A missing, failed,
+over-budget or cancelled optional job leaves interpretation available.
+`Program::tiered_stats` describes its exact image and
+`SharedProgram::tiered_stats` describes the current publication. Each
+reports completed batches, entries, text bytes and the first bounded
+diagnostic. Eager and interpreter configurations return no tiered stats.
+`require_jit_entry` forces eager preparation regardless of builder order.
+Offline AOT loading never starts a JIT worker.
+
 ## Runtime ABI and safepoints
 
 JIT and AOT reuse interpreter ingress and logical frame admission, not an entry

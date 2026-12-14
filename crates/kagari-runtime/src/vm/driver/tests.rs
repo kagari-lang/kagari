@@ -698,6 +698,7 @@ mod native_return {
         emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
         emit(body, Opcode::ReturnUnit, Operands::None);
         let jit = JitPreparationConfig {
+            queue: None,
             backend: Some(Arc::new(ReturnShim)),
             require_entry: true,
         };

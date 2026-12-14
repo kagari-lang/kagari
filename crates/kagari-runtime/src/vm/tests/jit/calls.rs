@@ -413,6 +413,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             old,
             Bindings::default(),
             &JitPreparationConfig {
+                queue: None,
                 backend: Some(Arc::new(backend)),
                 require_entry: false,
             },

@@ -598,3 +598,18 @@ lifetimes. SDK, CLI and Web cover their actual public routes: default artifact
 loading, source-free execution, checked source preparation, and diagnostics and
 lifecycle propagation. Strict-provenance Miri exercises focused heap and
 reentry/loan witnesses. Full feature, backend and platform matrices belong to CI.
+
+### Background compilation and activation snapshots
+
+The [tiered policy](../spec/jit.md#optional-background-compilation)
+shares one [worker](../../crates/kagari-runtime/src/compact/jit/tier.rs)
+across an engine's publications. The exact lease owns the projected
+bodies it has yet to compile, a one-byte countdown or installed batch
+index per body, and immutable native images. Jobs hold weak destinations.
+One consumer removes selected bodies before compiling. Once complete,
+publish the entire batch including stack bounds and its owner, then
+release the worker generation. Synchronous calls, scoped Host calls
+and scheduled drives acquire this generation at ingress. Every admission
+and entry in that activation uses the same cutoff, including calls into
+retained code. A generation authorizes visibility only. The exact
+lease still selects the implementation and owns the machine code.

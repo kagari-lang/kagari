@@ -111,7 +111,7 @@ impl Vm {
                     cancel,
                     host: Some(access),
                     tasks: self.tasks.as_deref_mut(),
-                    native: Some(&mut self.native),
+                    native: Some(self.native.begin(&self.active.code.compiled)),
                     observation: self.observation.as_mut(),
                     #[cfg(test)]
                     before_instruction: None,

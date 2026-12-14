@@ -11,7 +11,7 @@ use kagari_exec::jit::JitImage;
 
 use crate::{
     code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError},
-    compact::jit::{JitPreparation, JitPreparationConfig},
+    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError, tier::Queue},
     heap::page::PagePool,
 };
 
@@ -37,13 +37,30 @@ impl Engine {
 
     /// Prepare supported synchronous bodies when linking or staging updates.
     pub fn with_jit(mut self, backend: Arc<dyn JitPreparation>) -> Self {
+        self.jit.queue = None;
         self.jit.backend = Some(backend);
         self
+    }
+
+    /// Begin in the interpreter and compile frequently invoked bodies on
+    /// one shared worker. Returns an error if the worker cannot start.
+    /// Required-entry configurations always prepare eagerly.
+    pub fn with_tiered_jit(
+        mut self,
+        backend: Arc<dyn JitPreparation>,
+    ) -> Result<Self, JitPreparationError> {
+        if self.jit.require_entry {
+            return Ok(self.with_jit(backend));
+        }
+        self.jit.queue = Some(Queue::start(backend.clone())?);
+        self.jit.backend = Some(backend);
+        Ok(self)
     }
 
     /// Require native code for the normal artifact entry at link and update.
     /// Other bodies need not have a native entry.
     pub fn require_jit_entry(mut self) -> Self {
+        self.jit.queue = None;
         self.jit.require_entry = true;
         self
     }

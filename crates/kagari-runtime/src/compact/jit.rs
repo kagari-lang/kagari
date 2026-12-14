@@ -1,4 +1,6 @@
 //! Source-free preparation boundary for an opt-in trusted JIT backend.
+pub(crate) mod tier;
+
 use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
@@ -45,12 +47,14 @@ pub enum JitPreparationError {
 #[derive(Clone, Default)]
 pub(crate) struct JitPreparationConfig {
     pub(crate) backend: Option<Arc<dyn JitPreparation>>,
+    pub(crate) queue: Option<tier::Queue>,
     pub(crate) require_entry: bool,
 }
 
 impl fmt::Debug for JitPreparationConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JitPreparationConfig")
+            .field("tiered", &self.queue.is_some())
             .field("enabled", &self.backend.is_some())
             .field("require_entry", &self.require_entry)
             .finish()
@@ -94,4 +98,18 @@ pub(crate) fn valid_entries(image: &JitImage, bodies: &[Option<JitBody>]) -> boo
             .iter()
             .enumerate()
             .all(|(index, body)| body.is_some() || image.entry(index).is_none())
+}
+
+/// Diagnostic snapshot for one exact tiered product. Concurrent installation
+/// may add another batch after this snapshot.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TieredStats {
+    /// Immutable machine-code batches published for this generation.
+    pub batches: usize,
+    /// Number of bodies with a native entry in those batches.
+    pub entries: usize,
+    /// Machine text, excluding page rounding and compiler bookkeeping.
+    pub code_bytes: usize,
+    /// First optional compilation failure, truncated to 256 characters.
+    pub first_error: Option<String>,
 }

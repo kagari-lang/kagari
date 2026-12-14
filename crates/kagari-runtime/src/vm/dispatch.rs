@@ -81,7 +81,7 @@ impl Execution<'_> {
         mut debug: Option<DebugDispatch<'_, '_>>,
         mut fresh_frame: bool,
     ) -> Result<RunOutcome<Returned>, Fault> {
-        let native_enabled = debug.is_none() && self.native_enabled();
+        let native_enabled = debug.is_none() && self.native_enabled(fresh_frame);
         let observing = self.observation.is_some();
         let batch = {
             let eligible = debug.is_none() && self.host.is_none();

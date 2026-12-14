@@ -9,6 +9,8 @@ mod reference_calls;
 mod scalar_calls;
 #[path = "compact_jit/scalar_cfg.rs"]
 mod scalar_cfg;
+#[path = "compact_jit/tiered.rs"]
+mod tiered;
 #[cfg(feature = "stdlib")]
 #[path = "compact_jit/workloads.rs"]
 mod workloads;

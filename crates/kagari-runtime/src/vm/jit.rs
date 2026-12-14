@@ -29,7 +29,10 @@ use kagari_types::{
 use stacker::remaining_stack as probe_remaining_stack;
 
 use crate::{
-    code::{BodyIndex, CodeLease, PreparedFunc, compiled::NativeTier},
+    code::{
+        BodyIndex, CodeLease, PreparedFunc,
+        compiled::{CompiledCode, NativeTier},
+    },
     compact::jit::BackendCounts,
 };
 
@@ -41,10 +44,23 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct ActorNative {
+    publication: u64,
     jit_entries: u64,
     aot_entries: u64,
     // Sorted exact addresses, with no ownership of executable images.
     exclusions: Vec<(u64, u32)>,
+}
+
+impl ActorNative {
+    /// Freeze visibility across all stack checks and entries in this
+    /// activation. Retained leases use the same worker clock.
+    pub(super) fn begin(&mut self, code: &CompiledCode) -> &mut Self {
+        self.publication = match code {
+            CompiledCode::Tiered(tiered) => tiered.snapshot(),
+            _ => u64::MAX,
+        };
+        self
+    }
 }
 
 impl Vm {
@@ -91,8 +107,21 @@ impl Execution<'_> {
         self.native.as_deref()
     }
 
-    pub(super) fn native_enabled(&self) -> bool {
-        self.native_state().is_some() && self.image.code.compiled.dispatch_enabled()
+    pub(super) fn native_enabled(&self, fresh: bool) -> bool {
+        let Some(state) = self.native_state() else {
+            return false;
+        };
+        let code = &self.image.code.compiled;
+        if let CompiledCode::Tiered(tiered) = code
+            && fresh
+            && self.observation.is_none()
+            && state.exclusions.is_empty()
+            && let Some(frame) = self.scratch.frames.last()
+            && frame.image == 0
+        {
+            tiered.sample(frame.body.index() as usize);
+        }
+        state.publication != 0 && code.dispatch_enabled()
     }
 
     #[inline]
@@ -102,7 +131,10 @@ impl Execution<'_> {
         index: BodyIndex,
     ) -> Option<(NativeTier, &'code JitEntry)> {
         let state = self.native_state()?;
-        let entry = lease.compiled.entry(index)?;
+        if state.publication == 0 {
+            return None;
+        }
+        let entry = lease.compiled.entry(index, state.publication)?;
         if entry.0 == NativeTier::Jit
             && !state.exclusions.is_empty()
             && state
@@ -135,6 +167,10 @@ impl Execution<'_> {
         if body.is_async || frame.pc != body.entry_pc {
             return Ok(None);
         }
+        let publication = self
+            .native_state()
+            .expect("selected native entry")
+            .publication;
         let remaining = remaining_stack();
         check_stack(native.stack_bytes(), remaining)?;
         let ref_out = frame.ref_base as usize + body.local_refs;
@@ -144,7 +180,7 @@ impl Execution<'_> {
         // Reborrow the selected entry from its local owner across helpers.
         let (_, native) = lease
             .compiled
-            .entry(frame.body)
+            .entry(frame.body, publication)
             .expect("selected native entry");
         let state = self
             .native
@@ -209,7 +245,7 @@ impl Execution<'_> {
         context.finish = Some(direct::finish);
         let largest = lease
             .compiled
-            .image()
+            .image(frame.body, publication)
             .expect("native image")
             .largest_frame();
         let stack_credit = remaining

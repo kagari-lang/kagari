@@ -742,7 +742,7 @@ impl Task {
             statics: &mut vm.statics,
             host: vm.host.as_mut().map(|host| host.access()),
             tasks: dispatch.runtime.as_deref_mut(),
-            native: allow_jit.then_some(&mut vm.native),
+            native: allow_jit.then(|| vm.native.begin(&vm.active.code.compiled)),
             observation: vm.observation.as_mut(),
             limits: vm.limits,
             cancel,
