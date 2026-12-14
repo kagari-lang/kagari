@@ -1103,6 +1103,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         ],
     };
     let site = DirectCall {
+        captures: None,
         pc: 3,
         target: 0,
         result: None,

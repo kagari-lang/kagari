@@ -672,3 +672,56 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     assert_eq!(at.word_pc(), add);
     assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 5);
 }
+
+#[test]
+fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let accumulate = program
+        .bind::<(ArrayRoot<i32>, i32, i32), i32>("accumulate")
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    for observed in [true, false] {
+        let items = actor.call(make, (2,), &cancel).unwrap();
+        if observed {
+            actor.start_backend_observation();
+        }
+        let before = actor.jit_entries();
+        // First store publishes 16. The second call reads 21 from the
+        // captured cell and 16 through the captured array alias.
+        assert_eq!(actor.call(accumulate, (&items, 7, 9), &cancel).unwrap(), 53);
+        assert_eq!(
+            actor.jit_entries() - before,
+            if observed || EXECUTION_CANCELLATION {
+                3
+            } else {
+                1
+            }
+        );
+        if observed {
+            let counts = actor.take_backend_observation().unwrap();
+            assert_eq!((counts.jit, counts.interpreted), (3, 0));
+        }
+        assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 16);
+    }
+    let items = actor.call(make, (2,), &cancel).unwrap();
+    let error = actor
+        .call(accumulate, (&items, 7, i32::MAX), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        source_expression(
+            error.location().unwrap().source().unwrap(),
+            "reference-mixed.kgr",
+            MIXED
+        ),
+        "total + items[0] + bias + input"
+    );
+    assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 16);
+}

@@ -35,6 +35,7 @@ impl DirectCalls {
             for instruction in body.blocks.iter().flat_map(|b| &b.instructions) {
                 check_cancel(cancel)?;
                 if let JitInstruction::Direct(site) = instruction
+                    && site.captures.is_none()
                     && let Some(Some(id)) = targets.get(site.target)
                 {
                     calls
@@ -90,6 +91,9 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         if self.try_region(site, cancel)? {
             return Ok(());
+        }
+        if site.captures.is_some() {
+            return self.fallback_call(site, cancel);
         }
         let Some(&function) = self.direct_calls.entries.get(&site.target) else {
             return self.fallback_call(site, cancel);

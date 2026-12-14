@@ -11,8 +11,8 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, DirectCall, InlineArgs, InlineBody, InlineCall, JitCapacity, JitInstruction,
-        Prefix, Transfer,
+        BankArgs, ClosureInputs, DirectCall, InlineArgs, InlineBody, InlineCall, JitCapacity,
+        JitInstruction, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -47,17 +47,36 @@ impl Projection<'_> {
             } => (pc, result, Some((arg_base, arg_count))),
             _ => return None,
         };
-        let (
-            Opcode::CallDirect,
+        let (target, ref_base, scalar_base, result, captures) = match self.code[index].operands {
             Operands::CallDirect {
                 target,
                 ref_base,
                 scalar_base,
                 result,
-            },
-        ) = (self.code[index].opcode, self.code[index].operands)
-        else {
-            return None;
+            } if self.code[index].opcode == Opcode::CallDirect => {
+                (target, ref_base, scalar_base, result, None)
+            }
+            Operands::CallClosure {
+                receiver,
+                ref_base,
+                scalar_base,
+                result,
+            } if snapshot.is_none() => {
+                let Operands::MakeClosure { target, .. } = self.receiver_origin(index)? else {
+                    return None;
+                };
+                let entry = self
+                    .program
+                    .closure_entry(FunctionRef::new(target as usize))?;
+                let (refs, scalars) = entry.capture_counts();
+                let captures = ClosureInputs {
+                    receiver,
+                    refs: refs.try_into().ok()?,
+                    scalars: scalars.try_into().ok()?,
+                };
+                (target, ref_base, scalar_base, result, Some(captures))
+            }
+            _ => return None,
         };
         let caller = self.program.function(self.id)?;
         let id = FunctionRef::new(target as usize);
@@ -66,8 +85,8 @@ impl Projection<'_> {
         let ref_count = callee.refs.len() + usize::from(callee.max_out_refs);
         let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
         if callee.is_async
-            || code.len() > 64
-            || caller.max_out_refs > 8
+            || code.len() > 128
+            || caller.max_out_refs > 16
             || ref_count > DirectCall::BANK_LIMIT
             || scalar_count > DirectCall::BANK_LIMIT
         {
@@ -117,7 +136,11 @@ impl Projection<'_> {
             snapshot.map(|(offset, _)| offset),
         )
         .unwrap_or_default();
+        if captures.is_some() && sources.len() != refs + scalars {
+            return None;
+        }
         Some(DirectCall {
+            captures,
             sources,
             pc,
             target: target as usize,
@@ -259,6 +282,16 @@ impl Projection<'_> {
         })
     }
 
+    fn receiver_origin(&self, index: usize) -> Option<Operands> {
+        let sites = self.program.known_receivers();
+        let key = (self.id.index(), index as u32);
+        let pos = sites
+            .binary_search_by_key(&key, |s| (s.function.index(), s.call))
+            .ok()?;
+        let origin = self.code[sites[pos].constructor as usize];
+        Some(origin.operands)
+    }
+
     fn target_at(&self, index: usize) -> Option<Target> {
         let op = self.code[index];
         if let (Opcode::CallDirect, Operands::CallDirect { target, .. }) = (op.opcode, op.operands)
@@ -271,13 +304,7 @@ impl Projection<'_> {
         if !matches!(op.opcode, Opcode::CallInterface | Opcode::CallClosure) {
             return None;
         }
-        let sites = self.program.known_receivers();
-        let key = (self.id.index(), index as u32);
-        let pos = sites
-            .binary_search_by_key(&key, |s| (s.function.index(), s.call))
-            .ok()?;
-        let origin = self.code[sites[pos].constructor as usize];
-        match (origin.operands, op.operands) {
+        match (self.receiver_origin(index)?, op.operands) {
             (Operands::MakeClosure { target, .. }, Operands::CallClosure { receiver, .. }) => {
                 let function = FunctionRef::new(target as usize);
                 let (refs, scalars) = self.program.closure_entry(function)?.capture_counts();

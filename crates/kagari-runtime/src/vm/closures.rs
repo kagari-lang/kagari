@@ -64,18 +64,19 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// Fast admission for interpreter-only activations, without a machine stack check.
-    #[inline(never)]
-    pub(super) fn try_call_active_closure(
+    /// Reuse the verified constructor or the receiver's exact-image
+    /// signature proof. A retained receiver still needs full resolution.
+    #[inline]
+    fn active_closure(
         &mut self,
         caller_body: &PreparedFunc,
+        caller: CallFrame,
         instruction: &PreparedInstruction,
-    ) -> bool {
-        let caller = *self.scratch.frames.last().expect("active caller");
+        receiver: GcSlot,
+    ) -> Option<BodyIndex> {
         if caller.image != 0 {
-            return false;
+            return None;
         }
-        let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
         let site = CallerSlot {
             caller: caller.body,
             source: instruction.a(),
@@ -84,7 +85,7 @@ impl Execution<'_> {
         // Always read the current capture tails, even on a loop backedge.
         // SAFETY: this verified caller keeps the receiver rooted through
         // admission. A new proof requires the same checks as a retained call.
-        let Some(index) = caller_body
+        caller_body
             .closure_site(instruction.a())
             .exact
             .or_else(|| unsafe {
@@ -97,7 +98,18 @@ impl Execution<'_> {
                         .map(|resolved| resolved.index)
                     })
             })
-        else {
+    }
+
+    /// Fast admission for interpreter-only activations, without a machine stack check.
+    #[inline(never)]
+    pub(super) fn try_call_active_closure(
+        &mut self,
+        caller_body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+    ) -> bool {
+        let caller = *self.scratch.frames.last().expect("active caller");
+        let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
+        let Some(index) = self.active_closure(caller_body, caller, instruction, receiver) else {
             return false;
         };
         let body = self
@@ -136,12 +148,22 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
-        // SAFETY: the caller keeps the receiver live through admission and handoff.
-        let target = unsafe {
-            resolve_closure(self.image, self.heap, receiver, |signature| {
-                matches_slot(caller_body, instruction.a(), signature)
-            })
-        }?;
+        let target = if from_native
+            && let Some(index) = self.active_closure(caller_body, caller, instruction, receiver)
+        {
+            ResolvedClosure {
+                index,
+                body: self.image.code.body(index).ok_or(Fault::InvalidCallable)?,
+                retained: None,
+            }
+        } else {
+            // SAFETY: the caller keeps the receiver live through admission and handoff.
+            unsafe {
+                resolve_closure(self.image, self.heap, receiver, |signature| {
+                    matches_slot(caller_body, instruction.a(), signature)
+                })
+            }?
+        };
         let result = instruction
             .extension()
             .closure_result()

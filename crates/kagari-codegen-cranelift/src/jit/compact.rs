@@ -115,7 +115,7 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendComp
 /// Constants are tied to the executing module. Retain the ordinary
 /// invocation when the callee needs its own literal table.
 fn eligible(body: &JitBody) -> bool {
-    body.blocks.len() <= 16
+    body.blocks.len() <= 32
         && body.blocks.iter().all(|b| {
             b.instructions.len() <= 64
                 && !b

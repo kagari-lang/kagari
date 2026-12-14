@@ -11,7 +11,7 @@ use cranelift_codegen::ir::{
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap::{self, ArrayKind},
-    jit::{FieldLayout, JitBanks, JitVmCtx, Transfer},
+    jit::{ClosureInputs, FieldLayout, JitBanks, JitVmCtx, Transfer},
 };
 
 use super::BodyLowering;
@@ -312,6 +312,47 @@ impl BodyLowering<'_> {
             }
         }
         self.fallback(miss, pc, None, transfer)
+    }
+
+    /// A unique generated constructor fixes the target and capture counts.
+    /// Read the checked live tail once per call, including mutable cell roots.
+    pub(super) fn captures(
+        &mut self,
+        roots: ir::Value,
+        inputs: ClosureInputs,
+        miss: ir::Block,
+    ) -> Result<(Vec<ir::Value>, Vec<ir::Value>), BackendCompileError> {
+        let refs = u16::from(inputs.refs);
+        let scalars = u16::from(inputs.scalars);
+        if refs + scalars == 0 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let ptr = self.object(roots, inputs.receiver, miss)?;
+        let layout = FieldLayout {
+            refs,
+            scalars,
+            ordinal: 0,
+            tag: 0,
+            tuple: false,
+        };
+        let first = if refs != 0 {
+            Transfer::ReadRoot(0)
+        } else {
+            Transfer::ReadScalar(0)
+        };
+        let start = self.field_offset(ptr, layout, first, miss)?;
+        let mut load = |i| {
+            self.builder.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                ptr,
+                start + 8 * i32::from(i),
+            )
+        };
+        Ok((
+            (0..refs).map(&mut load).collect(),
+            (refs..refs + scalars).map(load).collect(),
+        ))
     }
 
     fn field_offset(

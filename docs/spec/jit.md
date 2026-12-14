@@ -55,7 +55,7 @@ including faults from discarded computations. Observation and enabled
 cancellation retain individual calls.
 
 The same admission applies to verified getters and terminal scalar
-setters, to known generated closures with scalar captures and to exact
+setters, to known generated closures with live captures and to exact
 interface implementations. Body selection must agree with current
 dispatch. Read any used capture or receiver from the live instance.
 Field access retains the declaring body's authority. A setter must finish
@@ -69,7 +69,10 @@ Compute maximum depth and both bank ends over all candidate paths.
 Read-only intermediate roots can live in registers only until the end of
 the non-collecting region. A miss must resume the original outer call
 with the exact already evaluated inputs. A successful substitution
-counts no physical callee entry.
+counts no physical callee entry. Only the outermost substituted body
+may commit a scalar field or Cell write, after all checks. A terminal
+reload of the same receiver and field can use the committed bits.
+No fallback may follow that commit.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and use a native-stack shadow after

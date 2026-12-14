@@ -124,10 +124,20 @@ pub enum JitInstruction {
     },
 }
 
-/// Verified placement of a synchronous call without a hidden prefix.
-/// The machine target must still be present and meet leaf restrictions.
+/// Immutable capture layout at an exact generated closure construction.
+/// Capture contents always come from the current receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosureInputs {
+    pub receiver: u32,
+    pub refs: u8,
+    pub scalars: u8,
+}
+
+/// Verified placement of a synchronous call. Captured inputs require
+/// substitution or the original dynamic bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectCall {
+    pub captures: Option<ClosureInputs>,
     pub pc: usize,
     pub target: usize,
     pub result: Option<u32>,
@@ -149,7 +159,7 @@ pub struct DirectCall {
 }
 
 impl DirectCall {
-    pub const BANK_LIMIT: usize = 16;
+    pub const BANK_LIMIT: usize = 32;
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.

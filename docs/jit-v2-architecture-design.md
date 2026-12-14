@@ -1918,3 +1918,63 @@ overflow and exactly one prior write. Local generated/Runtime/SDK and
 cancellation subsets passed (4/5/25/3), as did fixture formatting,
 structure, workspace fmt, Clippy, links and diff checks. No new unsafe,
 serialized representation or public policy. Cross-target CI is pending.
+
+### JV05 Remaining call edges and terminal commits
+
+**Wider direct calls.** Storage's 18-block tree constructor exceeded
+the old caller limit and the target budget. Expand from 16 to 32 blocks,
+64 to 128 decoded operations, 8 to 16 outgoing roots and 16 to 32
+slots per shadow bank. Keep four terminal PCs, the measured machine
+bound, the smaller substitution cap and the per-caller budget. The
+largest reusable window is 520 B plus one link. With unchanged input,
+full-size Storage fell from 1,973.63 (1,971.83–1,975.44) to 1,321.31
+(1,308.53–1,334.09) ms. One Runtime entry, 9,559,001 direct machine
+entries and 5,463,001 publications on a warm run. The 5,461,000
+allocating array operations remain. Keep the wider bound and check
+generated size at scale. No unbounded recursive expansion.
+
+**Mutable captures.** The shared exact-constructor proof identifies
+the generated body. Read its checked live capture tails afresh, references
+then scalars, before the corresponding user parameters in each bank.
+Keep the receiver and any Cell allocated. For example, a lambda adds a
+captured array element, a scalar bias and an argument to a captured
+variable, stores and returns it. A read of the current Cell must see
+changes made between calls. Its write can be substituted only at an
+outermost return with no remaining fallible edge. Allow a final reload
+of the very same receiver and field by forwarding the committed bits.
+A nested write cannot be rolled back to an enclosing call. Every other
+unhandled closure keeps the original bridge with complete arguments.
+
+On frozen ABBA controls mutable Cell took 156.70 to 3.01 ns, scalar
+capture stayed at 1.60 and stateless at 0.96. The matched recurrence
+fell from 140.44 to 6.89 ns vs VM 72.58. Preparation 23.60 to 23.91 ms
+and text 54,860 to 55,160 B. The caller grew from 308 to 608 B at the
+same 80 B frame. Its AArch64 loop now checks both headers, loads live
+payloads, computes with checked exit edges, then executes
+`str x7, [x1, #8]` and extends the result directly. The diagnostic
+measured 5,000 successful regions, one JIT entry and one allocation
+each for the Cell and closure. No per-iteration callback. The separate
+micro recorded 50,003 substituted calls. Vec for-each stayed at 331 ns.
+
+**Dynamic callbacks.** Reuse the interpreter's exact active signature
+proof for the native bridge. The heap prunes its weak callable keys
+before reuse. Require the same image, caller and slot. Named targets
+resolve afresh. Retained targets use the full selection path. Preserve
+capture reads, reservation and machine-stack checks before commit.
+No extra cache or change to generated ABI. On this isolated change
+Vec for-each took 329.57 to 305.91 ns, full Richards 1,574.34 to
+1,364.76 ms (1,362.63–1,366.89) and DeltaBlue 670.44 to 660.11 ms.
+Richards still makes 6,579,000 closure calls. The extra signature
+check was only one part of the transition.
+
+Independent review checked window placement, captured prefix order,
+terminal-store eligibility and cache invalidation. Strengthened the
+actual generated tests with separate observed and warm counts. Added
+a mixed capture and argument case. It first publishes 16, then reads
+21 through the updated Cell and 16 through the array to yield 53.
+An overflow in the second invocation keeps 16 and reports the inner
+addition. Local checks passed for four backend, five Runtime, 26 SDK
+and five cancellation cases plus fixture format, structure, fmt,
+workspace Clippy and diff checks. Cross-system matrices remain in CI.
+
+Eleven projection and two callable GC lifetime tests also passed.

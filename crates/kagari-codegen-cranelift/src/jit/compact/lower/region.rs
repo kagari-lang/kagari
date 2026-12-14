@@ -1,4 +1,4 @@
-//! Substitute small read-only control flow before emitting any call protocol.
+//! Substitute bounded control flow before emitting any call protocol.
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
 use super::{BodyLowering, call::capacity, scalar_type};
@@ -17,6 +17,8 @@ pub(super) struct Region {
     pub(super) staged: Vec<Variable>,
     pub(super) miss: ir::Block,
 }
+
+const MAX_LEVELS: usize = 3;
 
 struct Demand {
     depth: u32,
@@ -48,7 +50,7 @@ fn qualify(
             _ => return None,
         }
         // Float remainder also uses a pure leaf with no Runtime access.
-        for op in &block.instructions {
+        for (at, op) in block.instructions.iter().enumerate() {
             match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
@@ -71,6 +73,19 @@ fn qualify(
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
                 } => {}
+                // Only the outermost callee may commit. No instruction
+                // remaining after this point can miss, trap or collect.
+                JitInstruction::Field {
+                    transfer: Transfer::WriteScalar(_),
+                    ..
+                } if levels == MAX_LEVELS
+                    && matches!(
+                        block.terminator,
+                        ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. }
+                    )
+                    && (at + 1 == block.instructions.len()
+                        || at + 2 == block.instructions.len()
+                            && forwarded(op, &block.instructions[at + 1]).is_some()) => {}
                 JitInstruction::Direct(child) => {
                     let nested = qualify(bodies, child, levels - 1, budget)?;
                     demand.depth = demand.depth.max(nested.depth + 1);
@@ -85,6 +100,30 @@ fn qualify(
     Some(demand)
 }
 
+/// An adjacent reload of exactly the same field observes the committed bits.
+/// No identity, layout or operand can change between these instructions.
+fn forwarded(store: &JitInstruction, load: &JitInstruction) -> Option<(u32, u32)> {
+    if let JitInstruction::Field {
+        receiver,
+        layout,
+        transfer: Transfer::WriteScalar(src),
+        ..
+    } = *store
+        && let JitInstruction::Field {
+            receiver: other,
+            layout: read,
+            transfer: Transfer::ReadScalar(dst),
+            ..
+        } = *load
+        && receiver == other
+        && layout == read
+    {
+        Some((src, dst))
+    } else {
+        None
+    }
+}
+
 impl BodyLowering<'_> {
     pub(super) fn try_region(
         &mut self,
@@ -97,7 +136,7 @@ impl BodyLowering<'_> {
         }
         let cap = self.region_budget.min(24);
         let mut budget = cap;
-        let Some(demand) = qualify(self.bodies, site, 3, &mut budget) else {
+        let Some(demand) = qualify(self.bodies, site, MAX_LEVELS, &mut budget) else {
             return Ok(false);
         };
         let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks) else {
@@ -135,9 +174,15 @@ impl BodyLowering<'_> {
             miss,
         };
         let (root_args, scalar_args) = site.sources.split_at(usize::from(site.params[0]));
+        let (ref_prefix, scalar_prefix) = match site.captures {
+            Some(inputs) => self.captures(roots, inputs, miss)?,
+            None => (Vec::new(), Vec::new()),
+        };
         for index in 0..refs {
             let v = self.builder.declare_var(self.pointer);
-            if let Some(&src) = root_args.get(index) {
+            if let Some(&word) = ref_prefix.get(index) {
+                self.builder.def_var(v, word);
+            } else if let Some(&src) = root_args.get(index - ref_prefix.len()) {
                 let word = self.load_root(roots, src)?;
                 self.builder.def_var(v, word);
             }
@@ -149,7 +194,10 @@ impl BodyLowering<'_> {
         let mut slots = Vec::with_capacity(body.slots.len());
         for (index, &ty) in body.slots.iter().enumerate() {
             let var = self.builder.declare_var(scalar_type(ty)?);
-            if let Some(&src) = scalar_args.get(index) {
+            if let Some(&bits) = scalar_prefix.get(index) {
+                let value = self.unpack_scalar(ty, bits)?;
+                self.builder.def_var(var, value);
+            } else if let Some(&src) = scalar_args.get(index - scalar_prefix.len()) {
                 let value = self.read_as(src, ty)?;
                 self.builder.def_var(var, value);
             }
@@ -186,9 +234,15 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(self.blocks[0], &[]);
         for (index, block) in body.blocks.iter().enumerate() {
             self.builder.switch_to_block(self.blocks[index]);
-            // Float remainder also uses a pure leaf with no Runtime access.
+            let mut previous = None;
             for op in &block.instructions {
-                self.instruction(op, cancel)?;
+                if let Some((src, dst)) = previous.and_then(|last| forwarded(last, op)) {
+                    let bits = self.read_bits(src)?;
+                    self.write_bits(dst, bits)?;
+                } else {
+                    self.instruction(op, cancel)?;
+                }
+                previous = Some(op);
             }
             let value = match block.terminator {
                 ScalarTerminator::Return {

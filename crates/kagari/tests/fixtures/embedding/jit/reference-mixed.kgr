@@ -131,3 +131,14 @@ pub fn attempt(items: [i32], index: u64, delta: i32, enabled: bool) -> i32 {
         items[0]
     }
 }
+
+pub fn accumulate(items: [i32], bias: i32, delta: i32) -> i32 {
+    var total = 3;
+    val add = |input: i32| {
+        total = total + items[0] + bias + input;
+        total
+    };
+    items[0] = add(4);
+    total += 5;
+    add(delta)
+}
