@@ -203,3 +203,16 @@ call satisfies Runtime's tail-reuse rules, including exact lease and body
 identity. Otherwise it uses ordinary call admission. See
 [activation](module-activation.md#live-installations-and-call-selection) and
 [execution](execution.md).
+
+## Non-collecting reservation
+
+A linked JIT constructor can request a slot of its exact allocator class
+from an existing page. The reservation leaf preserves both bank bases
+and the entire pending chain. It cannot collect, reenter or grow storage.
+A miss consumes no slot or charge and executes the original effect at its
+original PC. The ordinary path owns collection, resource faults and
+storage checks. A successful reservation charges the physical stride.
+Generated code must initialize the complete header and both typed tails,
+publish the result and retire outgoing roots before any possible transfer
+or failure. This requires the active installation, no Host or observation,
+and an allocation with no additional generation or registration work.

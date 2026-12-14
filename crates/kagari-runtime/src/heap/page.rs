@@ -232,12 +232,16 @@ impl Class {
             self.pages.swap(0, last);
             self.available = 1;
         }
+        Ok(self.take_slot())
+    }
+
+    fn take_slot(&mut self) -> GcPtr {
         let page = &mut self.pages[self.available - 1];
         let ptr = page.allocate();
         if page.is_full() {
             self.available -= 1;
         }
-        Ok(ptr)
+        ptr
     }
 
     fn sweep(&mut self, pool: Option<&PagePool>) -> usize {
@@ -288,6 +292,11 @@ impl Classes {
             return None;
         }
         SLOT_SIZES.iter().position(|&size| layout.size() <= size)
+    }
+
+    pub(super) fn existing(&mut self, class: usize) -> Option<GcPtr> {
+        let current = &mut self.0[class];
+        (current.available != 0).then(|| current.take_slot())
     }
 
     pub(super) fn allocate(

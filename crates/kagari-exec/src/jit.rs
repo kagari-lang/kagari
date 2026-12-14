@@ -125,6 +125,8 @@ pub enum JitInstruction {
         first_out: u32,
         clear: u8,
     },
+    /// Fixed non-collecting reservation with a canonical effect on miss.
+    Allocate(Box<Allocation>),
     /// Run a verified operation against Runtime-owned roots. Marshal only the
     /// scalar locals that the operation reads or writes.
     Effect {
@@ -132,6 +134,20 @@ pub enum JitInstruction {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     },
+}
+
+/// Runtime-derived allocation plan for fields or a fixed reference array.
+/// The class fits the header and both consecutive eight-byte tails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allocation {
+    pub pc: usize,
+    pub header: u64,
+    pub class: u8,
+    pub counts: [u8; 2],
+    pub bases: [u32; 2],
+    pub dst: u32,
+    pub first_out: u32,
+    pub clear: u8,
 }
 
 /// Scalar operations selected by the installed adapter, never by name.
@@ -552,6 +568,9 @@ pub struct JitVmCtx {
     /// The exact installation is active and its sealed Native reads
     /// can skip the callback even with no spare Script frames.
     pub installed_reads: u8,
+    /// Reserve an existing page slot without collection or reentry.
+    /// A non-null result must be initialized immediately before publication.
+    pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
 }
 
 impl JitVmCtx {
@@ -571,6 +590,7 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             capacity: JitCapacity::available(0, 0, [0, 0]),
             installed_reads: 0,
+            reserve: None,
             direct_entries: 0,
             finish: None,
             constants: ptr::null(),

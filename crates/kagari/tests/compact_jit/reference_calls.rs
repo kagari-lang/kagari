@@ -554,10 +554,11 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
 }
 
 #[test]
-fn pending_callers_preserve_temporaries_and_publish_before_the_first_allocation() {
+fn pending_callers_preserve_temporaries_and_publish_before_collection() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
     let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
+    let array_pc = opcode_pc(&product, "consume", Opcode::MakeArrayRef);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
         .link(product, &cancel)
@@ -593,6 +594,22 @@ fn pending_callers_preserve_temporaries_and_publish_before_the_first_allocation(
     assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 35);
     assert_eq!(actor.call(read, (&next,), &cancel).unwrap(), 20);
     assert_eq!(actor.call(read, (&first,), &cancel).unwrap(), 20);
+
+    // Three packed arrays and the mixed Saved tail fit exactly.
+    // Its reference array must fail before any change to spare.
+    let mut tight = program.runtime(Limits {
+        max_heap_bytes: 80,
+        ..Limits::default()
+    });
+    let held = tight.call(make, (9,), &cancel).unwrap();
+    for _ in 0..2 {
+        let Err(error) = tight.call(handoff, (&held, 1), &cancel) else {
+            panic!("expected quota failure at the reference array")
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(error.location().unwrap().word_pc(), array_pc);
+        assert_eq!(tight.call(read, (&held,), &cancel).unwrap(), 9);
+    }
 }
 
 #[test]

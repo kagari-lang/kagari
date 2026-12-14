@@ -175,15 +175,48 @@ fn page_of(address: usize) -> usize {
 }
 
 #[test]
+fn native_reservation_preserves_the_canonical_failure_and_collection_point() {
+    let mut heap = GcHeap::with_limit(32);
+    let first = heap.alloc_leaf(0, &[3]).unwrap();
+    heap.fail_object_allocation = true;
+    assert!(heap.reserve_existing(0).is_none());
+    assert_eq!(heap.alloc_leaf(0, &[7]), Err(GcError::AllocationFailure));
+    heap.collect_after_next_allocation();
+    assert!(heap.reserve_existing(0).is_none());
+    assert_eq!(heap.live_bytes, 16);
+    // SAFETY: the rooted leaf has survived every collection.
+    unsafe { heap.collect(&[first]).unwrap() };
+    let second = heap.alloc_leaf(0, &[7]).unwrap();
+    assert_eq!(address(second), address(first) + 16);
+    assert!(heap.reserve_existing(0).is_none());
+    assert_eq!(heap.alloc_leaf(0, &[9]), Err(GcError::LimitExceeded));
+    assert_eq!(heap.live_bytes, 32);
+}
+
+#[test]
 fn exact_page_geometry_and_reuse_of_partial_pages() {
     assert_eq!(size_of::<PageHeader>(), 128);
     assert_eq!(SLOT_SIZES, [16, 32, 48, 64, 128, 256, 512]);
     for (stride, count) in SLOT_SIZES.into_iter().zip([248, 124, 82, 62, 31, 15, 7]) {
         let mut heap = GcHeap::new();
         let scalars = vec![11; (stride - 8) / size_of::<u64>()];
+        let class = SLOT_SIZES.iter().position(|&size| size == stride).unwrap();
+        let layout = ObjectLayout::new(0, scalars.len()).unwrap();
         let slots: Vec<_> = (0..=count)
-            .map(|_| heap.alloc_leaf(3, &scalars).unwrap())
+            .map(|index| {
+                if index == 0 || index == count {
+                    assert!(heap.reserve_existing(class).is_none());
+                } else if index % 2 == 1 || index == count - 1 {
+                    let ptr = heap.reserve_existing(class).unwrap();
+                    // SAFETY: the page stride fits this exact leaf. No
+                    // intervening operation can observe the reservation.
+                    unsafe { ptr.initialize(layout, 3, &[], &scalars, false) };
+                    return GcSlot::from_ptr(ptr);
+                }
+                heap.alloc_leaf(3, &scalars).unwrap()
+            })
             .collect();
+        assert_eq!(heap.live_bytes, (count + 1) * stride);
         let first_page = page_of(address(slots[0]));
         for (index, &slot) in slots[..count].iter().enumerate() {
             assert_eq!(address(slot), first_page + 128 + index * stride);

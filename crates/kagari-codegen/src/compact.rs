@@ -12,7 +12,11 @@ use kagari_exec::jit::{JitBody, JitImage};
 /// generated code. Report a sound generated stack bound for admission and keep the code
 /// live through the image owner. Managed reads and writes may use only the
 /// projected fields and admitted bank windows. Release interior pointers and
-/// publish roots before each callback, then reload bases before further use.
+/// publish roots before each potentially collecting callback, then reload
+/// bases before further use. The reservation leaf never touches either
+/// bank or pending frames. Pass only the linked allocation class. On a
+/// non-null result, initialize its complete header and tails and publish
+/// the rooted result before any transfer, safepoint or fallible operation.
 /// Compilation must not execute script code.
 pub unsafe trait CompactJitCompiler {
     /// Preserve body indices and interpreter-only (`None`) entries. A compilation

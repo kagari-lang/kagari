@@ -2187,3 +2187,79 @@ two strengthened ownership tests passed. Fixed an initial structure
 finding by importing the thread builder. Workspace Clippy, structure,
 fmt, links and diff passed. No new production unsafe code. Full CI
 and other native hosts are pending.
+
+### JV07 Fixed allocations
+
+**Isolation.** The same M1 Max release controls, ABBA fresh processes,
+one warmup and two measured full workload calls per process, separately
+instrumented for work. Raising the immediate enum constructor's
+outgoing cleanup bound from eight to the direct-call bound of sixteen
+removed 15,017,000 effect callbacks in Storage (1,286.57 to 858.53 ms).
+This changes eligibility only. The next control still executed 5,461,000
+reference array effects. The inputs were live, frequently escaping
+through child arrays. General elimination would lose observable edges.
+
+**Adopted.** Like [OpenJDK 17.0.7+7 MemAllocator](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/memAllocator.cpp#L246-L344),
+separate a local reservation from refill and initialization. Kagari
+has swept pages with holes and a per-actor physical quota. The GC owns
+the size class, occupancy, last valid bit, page list, pacing and charge.
+At link, use the [actual layouts](../crates/kagari-runtime/src/heap/storage.rs)
+for at most twelve tail words. The one optional leaf pointer in
+`JitVmCtx` is enabled only on the active epoch-zero fast route.
+This also preserves the weak struct generation table after reload.
+
+```text
+[Saved { values: value, divisor: divisor }]
+  -> exact linked class and header for each allocation
+  -> existing page?  no -> original effect, publish pending frames, poll
+                    yes -> charge stride, write header, edges, scalars
+                        -> publish destination, retire outgoing roots
+```
+
+Between a successful reservation and publication there is no observation,
+fallible operation or safepoint. No reference is held solely by an
+unreported register across collection. The pending native stack remains
+private across the reservation leaf. Host, observation, exclusion,
+retained frames and enabled cancellation preserve ordinary execution.
+
+**Results.** With the wider enum bound in both arms, Storage went from
+877.30 [872.14,882.46] to 267.20 [264.51,269.89] ms and Bounce from
+146.62 to 132.27 ms. Warm Storage reported 5,374,001 reservations and
+88,000 ordinary allocations including one Struct, 346,432,016 charged
+bytes, 1,500 collections and 524,384 peak charged bytes. Pending frame
+publications fell from 5,463,001 to 310,001 at the same direct entry
+count. At the JV00 micro settings, short-lived Struct went from 41.055
+to 6.490 ns, boxed enum construction from 41.246 to 7.845 and Vec
+iteration from 52.412 to 30.892. Respectively 50,003 / 50,004 / 6,254
+physical allocations, 800,048 / 800,064 / 200,160 charged bytes and
+3 / 3 / 1 collections remained. Peak charged bytes were 262,144 each.
+The Struct program paid 66.81 to 71.51 ms eager preparation and 179,280
+to 192,172 text bytes. Timing preceded moving the identical header and
+class calculation into the allocator. Final controls include that move.
+
+**Rejected.** Loan the actual active page bitmap word, free mask,
+stride, base, live counter and limit until the next transition. Generated
+CLIF consumed a set bit only when another remained. ARM64 used
+`rbit`, `clz`, address arithmetic and three accounting stores.
+A single-class loop avoided 48,785 of 49,796 leaf calls. Struct improved
+from 6.473 to 4.331 ns and boxed enum from 7.857 to 5.072. But only
+1,287,001 of 5,374,001 reservations avoided the leaf on mixed Storage
+(268.15 to 264.99 ms). Bounce gained 0.4%, Vec iteration 1.9%.
+Struct loop text grew from 496 to 604 B at the same 224 B stack bound.
+Enum program preparation grew from 73.74 to 80.59 ms and text from
+196,792 to 214,652 B. Removed the seven-word mutable loan and all
+generated allocator bookkeeping. Keep the simpler leaf and target
+non-escaping instances instead.
+
+Independent review found no charge or layout mismatch. Clarified the
+compiler's unsafe leaf contract and strengthened mixed initialization,
+collection, fault PC and recovery with three packed arrays and a mixed
+tail filling an 80-byte quota before the next reference array. Alternated
+ordinary and native reservations over all seven page strides through the
+last slot, sweep and reuse. Forced allocation failure and pacing preserve
+the canonical path. Nineteen Runtime, four Cranelift and seventeen SDK
+tests passed, including a rerun of the strengthened SDK test. Restoring
+the prototype's predecessor with old timestamps briefly reused a stale
+release dependency referring to the removed cursor. Rebuilding the
+affected inputs fixed the diagnostic build. Structure, fmt, Clippy,
+fixture format and diff passed. Windows DLL and full CI remain open.

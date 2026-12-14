@@ -13,7 +13,8 @@ use crate::{
 };
 use kagari_exec::heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT};
 
-use super::{GcError, GcHeap, GcSlot, InterfaceReceiver};
+use self::arrays::ArrayLayout;
+use super::{GcError, GcHeap, GcSlot, InterfaceReceiver, page::Classes};
 
 pub(super) mod arrays;
 pub(crate) mod native;
@@ -145,6 +146,36 @@ impl FieldCounts {
 }
 
 impl GcHeap {
+    /// Derive both the slot class and the complete header from the
+    /// ordinary allocator layout. Only the native 64-bit little-endian
+    /// contract can write the two dense tails as consecutive words.
+    pub(crate) fn native_layout(
+        tag: Option<u16>,
+        [refs, scalars]: [usize; 2],
+    ) -> Option<(u8, u64)> {
+        let (layout, kind, tag, aux) = if let Some(tag) = tag {
+            let shape = ObjectLayout::new(refs, scalars).ok()?;
+            if !matches!(shape.kind, ObjKind::Fields) {
+                return None;
+            }
+            (
+                shape.complete,
+                shape.kind,
+                tag,
+                FieldCounts::pack(shape.ref_count, shape.scalar_count).0,
+            )
+        } else {
+            let len = refs.try_into().ok()?;
+            let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
+            (shape.complete, ObjKind::Array, ArrayKind::Ref as u16, len)
+        };
+        if layout.size() != HEADER_SIZE + (refs + scalars) * 8 {
+            return None;
+        }
+        let header = (u64::from(kind as u8) << 8) | (u64::from(tag) << 16) | (u64::from(aux) << 32);
+        Some((Classes::class_for(layout)?.try_into().ok()?, header))
+    }
+
     /// Borrow the checked tails of a compact aggregate. A wider
     /// allocation or failed tag check takes the general effect path.
     ///
@@ -653,6 +684,10 @@ impl GcPtr {
             let bytes = slice::from_raw_parts(self.at(HEADER_SIZE), header.aux as usize);
             str::from_utf8_unchecked(bytes)
         })
+    }
+
+    pub(super) fn uninitialized(self) -> *mut u8 {
+        self.0.as_ptr().cast()
     }
 
     pub(super) fn page(self) -> (*mut PageHeader, usize) {

@@ -136,7 +136,7 @@ impl<'a> Layouts<'a> {
                     return Ok(None);
                 };
                 // Avoid unbounded unrolling on large call windows.
-                if self.function.max_out_refs > 8 {
+                if self.function.max_out_refs > 16 {
                     return Ok(None);
                 }
                 Some(JitInstruction::Enum {

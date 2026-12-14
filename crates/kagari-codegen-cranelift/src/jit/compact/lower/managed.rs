@@ -173,7 +173,7 @@ impl BodyLowering<'_> {
 }
 
 impl BodyLowering<'_> {
-    fn require(&mut self, condition: ir::Value, miss: ir::Block) {
+    pub(super) fn require(&mut self, condition: ir::Value, miss: ir::Block) {
         let next = self.builder.create_block();
         self.builder.ins().brif(condition, next, &[], miss, &[]);
         self.builder.switch_to_block(next);

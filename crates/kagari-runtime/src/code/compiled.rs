@@ -9,15 +9,18 @@ use kagari_exec::{
     declarations::native::BufferMethod,
     heap::ArrayKind,
     ids::FunctionRef,
-    jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive},
+    jit::{Allocation, JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive},
 };
 
 use crate::{
     compact::jit::{JitPreparationConfig, JitPreparationError, TieredStats, tier::Tiered},
+    heap::GcHeap,
     native::binding::NativeInvoker,
 };
 
-use super::{BodyIndex, LinkError, PreparedFunc, native::NativeDispatch, poll};
+use super::{
+    BodyIndex, LinkError, PreparedFunc, aggregate::AggregateSite, native::NativeDispatch, poll,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeTier {
@@ -166,7 +169,8 @@ impl CodePreparation<'_> {
 }
 
 impl NativeDispatch {
-    /// Only the installed, relocated adapter proves a primitive's identity.
+    /// Only linked sites identify the installed primitive and the exact
+    /// physical constructor representation.
     /// Keep the original call PC and outgoing banks for retained activations.
     pub(super) fn specialize(
         &self,
@@ -187,6 +191,16 @@ impl NativeDispatch {
             }
             for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
                 poll(cancel)?;
+                if let JitInstruction::Effect {
+                    pc,
+                    inputs: [None, None],
+                    output: None,
+                } = *op
+                    && let Some(plan) = allocation(prepared, pc, clear as u8)
+                {
+                    *op = JitInstruction::Allocate(Box::new(plan));
+                    continue;
+                }
                 let JitInstruction::CallWithBanks {
                     pc,
                     scalar_result: Some(dst),
@@ -228,4 +242,39 @@ impl NativeDispatch {
         }
         Ok(())
     }
+}
+
+fn allocation(body: &PreparedFunc, pc: usize, clear: u8) -> Option<Allocation> {
+    let op = body.instruction(pc);
+    let (counts, bases, dst, tag) = match op.opcode() {
+        Opcode::MakeStruct | Opcode::MakeEnum => {
+            let (tag, counts) = match body.aggregate_site(op.extension().bits()) {
+                AggregateSite::Construct { tag, counts } => (tag, counts),
+                AggregateSite::BoxEdge { tag } => (tag, [1, 0]),
+                _ => return None,
+            };
+            (counts, [op.a(), op.b()], op.c(), Some(tag))
+        }
+        Opcode::MakeArrayRef => (
+            [op.extension().bits() as usize, 0],
+            [op.b(), 0],
+            op.a(),
+            None,
+        ),
+        _ => return None,
+    };
+    if counts[0] + counts[1] > 12 {
+        return None;
+    }
+    let (class, header) = GcHeap::native_layout(tag, counts)?;
+    Some(Allocation {
+        pc,
+        header,
+        class,
+        counts: counts.map(|n| n as u8),
+        bases,
+        dst,
+        first_out: body.local_refs as u32,
+        clear,
+    })
 }

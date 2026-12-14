@@ -1,4 +1,5 @@
 //! Lower verified Compact bodies to the shared native entry ABI.
+mod allocation;
 mod call;
 mod direct;
 mod managed;
@@ -321,6 +322,7 @@ impl BodyLowering<'_> {
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
+            JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
             JitInstruction::Primitive {
                 pc,
                 kind,

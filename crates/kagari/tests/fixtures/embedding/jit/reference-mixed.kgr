@@ -91,16 +91,21 @@ pub fn carry(items: [i32], signed: i32, unsigned: u32) -> i64 {
     widen(Number::Signed(signed)) + widen(Number::Unsigned(unsigned)) + (tags as i64)
 }
 
+struct Saved {
+    val values: [i32],
+    val divisor: i32
+}
+
 fn consume(value: [i32], spare: [i32], divisor: i32) -> [i32] {
-    val saved = [value];
+    val saved = [Saved { values: value, divisor: divisor }];
     var i = 0;
     while i < 4096 {
         val garbage = [i];
         i = garbage[0] + 1;
     }
-    spare[0] += saved[0][0];
-    spare[0] += 30 / divisor;
-    saved[0]
+    spare[0] += saved[0].values[0];
+    spare[0] += 30 / saved[0].divisor;
+    saved[0].values
 }
 
 fn retain(only_here: [i32], temporary: [i32], spare: [i32], divisor: i32) -> [i32] {

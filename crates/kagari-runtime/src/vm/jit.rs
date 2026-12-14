@@ -242,6 +242,9 @@ impl Execution<'_> {
         );
         context.constants = constants;
         context.installed_reads = u8::from(active);
+        if active && lease.epoch() == 0 {
+            context.reserve = Some(reserve);
+        }
         context.finish = Some(direct::finish);
         let largest = lease
             .compiled
@@ -444,6 +447,24 @@ impl Invocation<'_, '_> {
             },
         );
         JIT_STATUS_ENGINE_FAULT
+    }
+}
+
+/// A miss leaves all initialized banks untouched. No callback, growth
+/// or collection can observe a pending chain or an uninitialized object.
+unsafe extern "C" fn reserve(runtime: *mut c_void, class: usize) -> *mut u8 {
+    // SAFETY: the running invocation lends its allocator exclusively.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    match catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the verified plan uses this exact size class and commits
+        // the complete object before another transfer or safepoint.
+        unsafe { state.execution.heap.reserve_native(class) }
+    })) {
+        Ok(slot) => slot.unwrap_or(ptr::null_mut()),
+        Err(panic) => {
+            state.stopped = Some(Stopped::Panic(panic));
+            ptr::null_mut()
+        }
     }
 }
 
