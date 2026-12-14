@@ -1,8 +1,9 @@
 # Kagari JIT v2 architecture design
 
-**Queued proposal, JV00–JV07.** The review includes a Windows baseline.
-No v2 implementation phase has started. The [roadmap](implementation-roadmap.md#other-queued-designs)
-owns activation. [J01–J07](cranelift-expansion-plan.md) still own the existing
+**Active plan, JV00–JV07.** Authorized on 2026-12-14, starting from
+`c3f7c69a7`. See [current evidence](#jv00-controls-and-attribution) and the
+[roadmap](implementation-roadmap.md#cranelift-synchronous-execution).
+[J01–J07](cranelift-expansion-plan.md) still own the existing
 native work. The [JIT](spec/jit.md), [AOT](spec/aot.md), [backend](spec/codegen-backend.md),
 [execution](spec/execution.md) and [activation](spec/module-activation.md)
 contracts govern the implementation until an explicit contract change.
@@ -656,7 +657,7 @@ never pay back.
 
 ## 6. Implementation order and acceptance
 
-All phases remain queued. The Windows measurements cover part of JV00.
+JV00 is in progress. The Windows measurements are historical controls.
 Treat OC01–OC10 as the starting implementation. Preserve the [existing
 native tests](../crates/kagari/tests/compact_jit.rs) and use the
 [paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
@@ -735,3 +736,27 @@ the native implementation appear more competitive.
   interpreters, moving GC, speculative inline caches, native async suspension
   and browser JIT. A phase cannot justify retiring the ARM64 interpreter
   segment solely because JIT becomes faster.
+
+## JV00 Controls and attribution
+
+Freeze a clean Release worker and its verified inputs before changing the
+compiler. Use the [official protocol](../benchmarks/suites/awfy/README.md#official-size-comparison)
+twice, at the baseline and after integration. Run all five engines on
+the same host with two rounds, two warmups and three samples. Also compare
+the two frozen JIT workers directly, and repeat for the interpreter, in
+alternating AB and BA pairs with each worker's own hashed inputs. Report
+mixed routes separately. Keep a longer JVM warmup control where the official
+sample still includes compilation. The matched suites use three fresh
+processes, three warmups and eleven checked samples. For focused screening
+use ABBA or a balanced rotation across three settings. Use seven pairs
+for interpreter regression gates under the [repository protocol](../benchmarks/README.md#beforeafter-workflow).
+Never overlap a measured process with another measurement or build.
+
+Start with `forms_helper`, `forms_field`, `array_i32_rw`, `field_getter`,
+`option_chain` and `closure_stateless`. Compare with direct, generic, branch
+and captured controls. Keep two independent questions visible for each row.
+Which frames actually entered machine code with observation off? Which
+operations inside those frames crossed back into Rust? Use separate diagnostic
+workers to trace cold and warm entries, lowering and failures. A probe with
+observation enabled forces canonical calls. It cannot establish either
+an inline hit or the absence of helper traffic on the timed route.

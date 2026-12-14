@@ -160,9 +160,8 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   in scheduled execution (J07) and their native coverage requirements.
 - [JIT v2 architecture design](jit-v2-architecture-design.md) builds on
   [OC09 scalar substitution](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
-  Windows and M1 Max measurements guide the proposed order of work on
-  shared expressions, managed operations and remaining native calls.
-  JV00–JV07 remain queued.
+  The active JV00–JV07 plan covers shared expressions, managed operations,
+  remaining native calls, tiering and allocation.
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
