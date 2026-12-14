@@ -8,10 +8,10 @@ use kagari_mir::passes::OptLevel;
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, CheckedCompilation, Execution, Fault,
-    FunctionRef, GcHeap, Limits, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
-    Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram, StaticCells, Ty,
-    Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit, empty_product,
-    function, i32_constant, lower_program_with_demands, parameter, verify, wire,
+    FunctionRef, GcHeap, MirLoweringOptions, Opcode, Operands, ProgramImage, ResultSlot,
+    RuntimeLimits, Scratch, SemanticDb, SlotType, SourceFile, SourceSnapshot, StagedProgram,
+    StaticCells, Ty, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compact_emit, emit,
+    empty_product, function, i32_constant, lower_program_with_demands, parameter, verify, wire,
 };
 
 // Use the compiler's existing authored witnesses; the oracle here executes
@@ -86,7 +86,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
         scratch: &mut scratch,
         heap: &mut GcHeap::new(),
         statics: &mut StaticCells::default(),
-        limits: Limits::default(),
+        limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
         before_instruction: Some(&mut observe),
@@ -163,7 +163,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
                 scratch: &mut scratch,
                 heap: &mut heap,
                 statics: &mut StaticCells::default(),
-                limits: Limits::default(),
+                limits: RuntimeLimits::default(),
                 cancel: &cancel,
                 host: None,
                 before_instruction: Some(&mut observe),
@@ -223,7 +223,7 @@ fn declaring_body_calls_its_non_capturing_local_function() {
     let cancel = CancellationToken::default();
     let image = StagedProgram::link(product, &cancel).unwrap();
     let entry = image.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(42)
@@ -240,7 +240,7 @@ fn induction_result_used_after_the_tail_is_preserved() {
     let cancel = CancellationToken::default();
     let image = StagedProgram::link(product, &cancel).unwrap();
     let entry = image.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[Argument::Scalar(1), Argument::Scalar(5)], &cancel)
             .unwrap(),
@@ -323,7 +323,7 @@ fn wide_long_branch_and_wide_call_resume_at_logical_word_boundaries() {
         (Opcode::ForLoopNeI32, 2)
     );
     assert_eq!(linked.instruction(7), latch);
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     for (take, expected) in [(0, -9_i64), (1, 39)] {
         let Value::Scalar(bits) = vm
             .run(FunctionRef::new(caller), &[Argument::Scalar(take)], &cancel)
@@ -408,7 +408,7 @@ fn shared_switch_offsets_are_relative_to_each_site_across_wide_words() {
         }
         pc = pc.next();
     }
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     for (second, key, expected) in [(0, 7, 10), (0, 8, 11), (1, 7, 20), (1, 8, 21)] {
         let args = [second, key].map(Argument::Scalar);
         assert!(matches!(vm.run(entry, &args, &cancel), Ok(Value::Scalar(n)) if n == expected));
@@ -462,7 +462,7 @@ fn switch_compare_and_induction_match_the_unfused_program() {
             })
             .collect();
         let image = StagedProgram::link(product, &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         for ((name, _, input, expected), identity) in cases.iter().zip(entries) {
             let slot = image.function_ref(&identity).unwrap();
             let args: Vec<_> = input
@@ -486,7 +486,7 @@ fn observe_fault(
     index: usize,
 ) -> (Fault, Opcode, Option<std::ops::Range<u32>>, u64) {
     let cancel = CancellationToken::default();
-    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let mut scratch = Scratch::default();
     let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, opcode| {
         if cancel_at == Some(opcode) {

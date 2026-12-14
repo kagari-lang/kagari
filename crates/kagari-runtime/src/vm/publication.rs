@@ -286,7 +286,7 @@ mod tests {
             StagedProgram,
             tests::{authored, verify},
         },
-        vm::{Fault, Limits, Value, Vm},
+        vm::{Fault, RuntimeLimits, Value, Vm},
     };
 
     use super::SharedProgram;
@@ -301,7 +301,7 @@ mod tests {
         let a = StagedProgram::link(verify(authored(URI, initial, &cancel)), &cancel).unwrap();
         let shared = Arc::new(SharedProgram::new(a));
         let a = shared.snapshot();
-        let mut vm = Vm::actor(shared.clone(), Limits::default());
+        let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
         let draft = authored(URI, SOURCE, &cancel);
         let read = draft
             .functions
@@ -370,7 +370,7 @@ mod tests {
         // A new actor can already own the current image without having any
         // static recipes or roots yet. The matching-epoch path must install
         // them, and a failed first reservation must be retryable.
-        let mut late = Vm::actor(shared, Limits::default());
+        let mut late = Vm::actor(shared, RuntimeLimits::default());
         assert!(late.subscription.as_ref().unwrap().is_current());
         late.statics.fail_root_reserve = true;
         assert!(matches!(late.adopt(), Err(Fault::AllocationFailure)));

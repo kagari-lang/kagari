@@ -7,7 +7,7 @@ use kagari_mir::passes::OptLevel;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::vm::{
-    Argument, Limits, Value, Vm,
+    Argument, RuntimeLimits, Value, Vm,
     debug::{DebugPoint, DebugTarget, Step, StepMode},
     driver::DriveStatus,
     publication::SharedProgram,
@@ -32,7 +32,7 @@ fn compact_debugger_steps_across_roots_and_observes_an_old_await_after_reload() 
     let (await_pc, next_pc) = (await_.start_pc, await_.next_pc);
     let (initial, [delayed]) = link(product, ["delayed"], &cancel);
     let shared = Arc::new(SharedProgram::new(initial));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let [(left, left_done), (right, right_done)] = [11, 22].map(|tag| {
         let (gate, done) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let future = run_root(

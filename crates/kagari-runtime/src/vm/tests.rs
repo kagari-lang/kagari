@@ -23,7 +23,7 @@ mod tail;
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, GcError, GcHeap, GcSlot,
-    Limits, Loan, ProgramImage, Scratch, SharedProgram, StaticCells, TypedRoot, Value, Vm,
+    Loan, ProgramImage, RuntimeLimits, Scratch, SharedProgram, StaticCells, TypedRoot, Value, Vm,
 };
 use crate::code::tests::{
     add_body, calling_product, emit, empty_product, i32_constant, verify, wire_draft,
@@ -159,7 +159,7 @@ fn source_free_scalar_calls_and_overflow_use_linked_origin() {
     let image = StagedProgram::link(verified, &cancel).unwrap();
     let entry = image.image.entry().unwrap();
     let overflow = image.function_ref(&identity).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(12)
@@ -209,8 +209,8 @@ fn idle_publication_and_nested_actor_scratch_do_not_change_old_code() {
     let held = Arc::downgrade(&first.image.code);
     let helper = first.bind_named(&helper).unwrap();
     let shared = Arc::new(SharedProgram::new(first.clone()));
-    let mut old = Vm::dedicated(first.image.clone(), Limits::default());
-    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let mut old = Vm::dedicated(first.image.clone(), RuntimeLimits::default());
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let candidate = shared
         .prepare(&cancel, |_| {
             Ok(wire_draft(calling_product(i32_constant(19), true)))
@@ -254,10 +254,10 @@ fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
     }
     let mut vm = Vm::actor(
         Arc::new(SharedProgram::new(image)),
-        Limits {
+        RuntimeLimits {
             frames: 1,
             bytes,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
     );
     assert!(matches!(
@@ -466,7 +466,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
     let image = StagedProgram::link(verify(program), &cancel).unwrap();
     let entry = FunctionRef::new(0);
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     let foreign = root_string(&mut GcHeap::new());
     assert!(matches!(
         vm.run(entry, &[Argument::Ref(&foreign)], &cancel),
@@ -538,7 +538,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
         scratch,
         heap,
         statics: &mut vm.statics,
-        limits: Limits::default(),
+        limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
         before_instruction: Some(&mut observe),
@@ -610,7 +610,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         scratch: &mut scratch,
         heap: &mut heap,
         statics: &mut StaticCells::default(),
-        limits: Limits::default(),
+        limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
         before_instruction: None,
@@ -641,14 +641,14 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     let ref_capacity = execution.scratch.refs.capacity();
     execution.scratch.fail_frame_growth = true;
     for limits in [
-        Limits {
+        RuntimeLimits {
             frames: 1,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
         // Fits both callee bank lengths and both frames, but not the inherited scalar capacity.
-        Limits {
+        RuntimeLimits {
             bytes: 6 * size_of::<GcSlot>() + 5 * size_of::<u64>() + 2 * size_of::<CallFrame>(),
-            ..Limits::default()
+            ..RuntimeLimits::default()
         },
     ] {
         execution.limits = limits;
@@ -657,7 +657,7 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
         assert_eq!(execution.scratch.refs.capacity(), ref_capacity);
         assert_unchanged(execution.scratch);
     }
-    execution.limits = Limits::default();
+    execution.limits = RuntimeLimits::default();
     assert!(matches!(
         call(&mut execution),
         Err(Fault::AllocationFailure)
@@ -702,7 +702,7 @@ fn cancelled_reference_entry_obeys_execution_policy() {
         scratch: &mut scratch,
         heap: &mut heap,
         statics: &mut StaticCells::default(),
-        limits: Limits::default(),
+        limits: RuntimeLimits::default(),
         cancel: &cancel,
         host: None,
         before_instruction: Some(&mut observe),
@@ -746,7 +746,7 @@ fn unit_argument_is_validated_and_uses_the_scalar_bank() {
     let id = program.functions[slot].identity.clone();
     let image = StagedProgram::link(verify(program), &cancel).unwrap();
     let entry = image.bind_named(&id).unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&entry, &[Argument::Unit], &cancel),
         Ok(Value::Unit)

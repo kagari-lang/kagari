@@ -22,7 +22,8 @@ use crate::{
     },
     heap::{GcHeap, storage::StringBuilder},
     vm::{
-        Argument, CallFrame, Fault, InstructionObserver, Limits, ReturnTo, TypedRoot, Value, Vm,
+        Argument, CallFrame, Fault, InstructionObserver, ReturnTo, RuntimeLimits, TypedRoot, Value,
+        Vm,
         publication::SharedProgram,
         scratch::Scratch,
         tests::{
@@ -60,7 +61,7 @@ fn reservation_vm() -> Vm {
     let cancel = CancellationToken::default();
     let staged =
         StagedProgram::link(verify(calling_product(i32_constant(0), false)), &cancel).unwrap();
-    Vm::dedicated(staged.image, Limits::default())
+    Vm::dedicated(staged.image, RuntimeLimits::default())
 }
 
 fn reservation_future(vm: &mut Vm) -> TypedRoot {
@@ -88,7 +89,7 @@ fn reservation_future(vm: &mut Vm) -> TypedRoot {
 fn closing_scope_clears_queued_work_but_keeps_siblings_and_cached_aliases() {
     let cancel = CancellationToken::default();
     let staged = StagedProgram::link(verify(empty_product("scope-close")), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let owner = vm.open_task_scope();
     let sibling = vm.open_task_scope();
     let runtime = vm.tasks.as_mut().unwrap();
@@ -276,7 +277,7 @@ fn parked_watch_reads_saved_pc_and_returns_an_independent_reference_root(#[case]
     let cancel = CancellationToken::default();
     let staged = link_core_fixture(compile_parking(level, &cancel), &cancel);
     let watched = staged.bind_export("watched").unwrap();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let owner = vm.open_task_scope();
     let (gate, _completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let mut builder = StringBuilder::new(5).unwrap();
@@ -465,8 +466,8 @@ fn initializer_cancellation_policy_preserves_terminal_arbitration(#[case] source
         .unwrap();
     let factory = staged.bind_export("read_total").unwrap();
     let shared = Arc::new(SharedProgram::new(staged));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
-    let mut sibling = Vm::actor(shared, Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
+    let mut sibling = Vm::actor(shared, RuntimeLimits::default());
     let sibling_future = make_static_reader(&mut sibling, &factory, &cancel);
     let sibling_task = sibling.start_task(&sibling_future).unwrap();
     let future = make_static_reader(&mut vm, &factory, &cancel);
@@ -646,7 +647,7 @@ mod native_return {
             tests::{add_body, emit, empty_product, verify},
         },
         compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
-        vm::{Fault, InstructionObserver, Limits, Value, Vm, driver::SliceOutcome},
+        vm::{Fault, InstructionObserver, RuntimeLimits, Value, Vm, driver::SliceOutcome},
     };
 
     use super::{DriveStatus, take_next_task};
@@ -710,7 +711,7 @@ mod native_return {
         };
         let staged =
             StagedProgram::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
-        let mut vm = Vm::dedicated(staged.image, Limits::default());
+        let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
         let (handle, _) = vm.start_entry(&cancel).unwrap();
         let mut task = take_next_task(&mut vm);
         let SliceOutcome::Terminal(outcome @ Ok(Value::Unit)) = task.run(

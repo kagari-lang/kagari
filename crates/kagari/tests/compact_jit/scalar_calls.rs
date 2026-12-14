@@ -8,7 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{DriveStatus, Limits},
+    compact::{DriveStatus, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -37,9 +37,9 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     let caller = program
         .bind::<(i64, i64, i64, bool), i64>("caller")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let (first, second) = (6_000_000_001, -9_000_000_008);
 
@@ -128,9 +128,9 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     // The same overflowing arguments must fail at admission or at the
     // callee's operation, in that order. A real nested entry warms Scratch.
     let wrapper = program.bind::<(i32, i32), i32>("through").unwrap();
-    let mut shallow = program.runtime(Limits {
+    let mut shallow = program.runtime(RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let args = (i32::MAX, 1);
     let denied = shallow.call(wrapper, args, &cancel).unwrap_err();
@@ -140,9 +140,9 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(at.word_pc(), call_pc);
     assert_eq!(shallow.jit_entries(), 1);
 
-    let mut scalar = program.runtime(Limits {
+    let mut scalar = program.runtime(RuntimeLimits {
         frames: 2,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let trap = scalar.call(wrapper, args, &cancel).unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
@@ -207,9 +207,9 @@ fn certified_self_tail_call_reuses_one_native_frame() {
         .link(product, &cancel)
         .unwrap();
     let rotate = program.bind::<(i32, i32, i32), i32>("rotate").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
 
     assert_eq!(actor.call(rotate, (101, 30, 7), &cancel).unwrap(), -23);
@@ -234,9 +234,9 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
-            let mut actor = program.runtime(Limits {
+            let mut actor = program.runtime(RuntimeLimits {
                 frames: 100_000,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             });
             let error = actor.call(recur, (100_000,), &cancel).unwrap_err();
             assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);

@@ -30,7 +30,7 @@ use crate::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeRef, ReferenceType,
         typed,
     },
-    vm::{Argument, Limits, Value, Vm, native::NativeCtx, tests::function},
+    vm::{Argument, RuntimeLimits, Value, Vm, native::NativeCtx, tests::function},
 };
 
 use super::rooted;
@@ -235,7 +235,7 @@ fn concrete_native_callbacks_do_not_cache_per_receiver_state() {
     let [make, snapshot, read] = entries.map(|id| image.bind_named(&id).unwrap());
     let mut vm = Vm::dedicated(
         image.image.clone(),
-        Limits {
+        RuntimeLimits {
             max_heap_bytes: 4096,
             ..Default::default()
         },

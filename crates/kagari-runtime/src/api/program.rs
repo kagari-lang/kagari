@@ -22,7 +22,7 @@ use crate::{
     },
     heap::page::PagePool,
     host::{HostFault, HostSchema},
-    vm::{ExecutionError, Limits, publication::SharedProgram as Publication},
+    vm::{ExecutionError, RuntimeLimits, publication::SharedProgram as Publication},
 };
 
 use super::{
@@ -130,7 +130,7 @@ impl Program {
     }
 
     /// Create an isolated actor on this exact image with its own heap and limits.
-    pub fn runtime(&self, limits: Limits) -> Runtime {
+    pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
         Runtime::dedicated(self.linked.image.clone(), limits, self.pages.clone())
     }
 
@@ -221,7 +221,7 @@ impl Program {
 
 impl SharedProgram {
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
-    pub fn runtime(&self, limits: Limits) -> Runtime {
+    pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
         Runtime::actor(self.publication.clone(), limits, self.pages.clone())
     }
 

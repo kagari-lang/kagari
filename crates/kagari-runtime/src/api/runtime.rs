@@ -17,9 +17,10 @@ use crate::{
     scalar::Scalar,
     task::Completion,
     vm::{
-        ExecutionError, Fault, Limits, Location, TypedRoot, Value, Vm, check_execution_cancel,
+        ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Value, Vm,
+        check_execution_cancel,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
-        dto::types::{DtoDecode, DtoEncode, DtoLimits, DtoReference},
+        dto::types::{ConversionLimits, DtoDecode, DtoEncode, DtoReference},
         poll_heap,
         publication::SharedProgram as Publication,
         watchdog::{ExecutionCancel, Watch, Watchdog},
@@ -41,11 +42,19 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub(super) fn dedicated(image: Arc<ProgramImage>, limits: Limits, pages: PagePool) -> Self {
+    pub(super) fn dedicated(
+        image: Arc<ProgramImage>,
+        limits: RuntimeLimits,
+        pages: PagePool,
+    ) -> Self {
         Self::with_pages(Vm::dedicated(image, limits), pages)
     }
 
-    pub(super) fn actor(publication: Arc<Publication>, limits: Limits, pages: PagePool) -> Self {
+    pub(super) fn actor(
+        publication: Arc<Publication>,
+        limits: RuntimeLimits,
+        pages: PagePool,
+    ) -> Self {
         Self::with_pages(Vm::actor(publication, limits), pages)
     }
 
@@ -243,7 +252,7 @@ impl Runtime {
     pub fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,
-        limits: DtoLimits,
+        limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<DtoRoot<T>, ExecutionError> {
         self.with_execution_cancel(cancel, |vm, cancel| vm.encode_dto(value, limits, cancel))
@@ -255,7 +264,7 @@ impl Runtime {
     pub fn decode_dto<T: DtoReference + DtoDecode>(
         &mut self,
         value: &DtoRoot<T>,
-        limits: DtoLimits,
+        limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<T, ExecutionError> {
         let root = TypedRoot {

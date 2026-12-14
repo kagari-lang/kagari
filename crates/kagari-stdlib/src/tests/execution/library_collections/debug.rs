@@ -5,7 +5,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, Limits, StringRoot},
+    compact::{DtoRoot, RuntimeLimits, StringRoot},
     error::RuntimeErrorKind,
 };
 
@@ -19,7 +19,7 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
         &cancel,
     );
     let nested = program.bind::<(), StringRoot>("nested").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let result = actor.call(nested, (), &cancel).unwrap();
     assert_eq!(actor.string(&result).unwrap(), "[[\"中\\n\"], []]");
 
@@ -39,9 +39,9 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
         (map, true, 1, true),
         (vec, false, 2, true),
     ] {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         });
         let result = actor.call(entry, (mode, view), &cancel);
         let snapshot = actor.call(effects, (), &cancel).unwrap();
@@ -120,7 +120,7 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     let calls = program.bind::<(), i32>("calls").unwrap();
     let expected = |count, text: &str| format!("[{}]", vec![text; count].join(", "));
 
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     // A three-byte codepoint straddles the builder's copy chunk boundary.
     let large = "中".repeat(1500);
     let text = actor.root_string(&large, &cancel).unwrap();
@@ -147,9 +147,9 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     let result = actor.call(render, (2, 0, &text), &cancel).unwrap();
     assert_eq!(actor.string(&result).unwrap(), expected(2, &large));
 
-    let mut limited = program.runtime(Limits {
+    let mut limited = program.runtime(RuntimeLimits {
         max_heap_bytes: 40 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let short = "0123456789abcdef中0123456789abcdef";
     let text = limited.root_string(short, &cancel).unwrap();

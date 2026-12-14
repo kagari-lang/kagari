@@ -37,7 +37,7 @@ use rstest::rstest;
 use crate::{
     code::{BodyIndex, NamedEntry, StagedProgram},
     vm::{
-        Argument, Execution, Fault, FaultOrigin, Limits, RunOutcome, TypedRoot, Value, Vm,
+        Argument, Execution, Fault, FaultOrigin, RunOutcome, RuntimeLimits, TypedRoot, Value, Vm,
         driver::{
             DriveStatus, TaskHandle,
             join::{ColdJoin, JoinValue},
@@ -101,7 +101,7 @@ fn generated_futures_keep_both_capture_banks_and_share_cells_across_parking() {
             ["make_box", "read_box", "generated_future"],
             &cancel,
         );
-        let mut vm = Vm::dedicated(image.image, Limits::default());
+        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
         let kept = run_root(&mut vm, &make_box, &[Argument::Scalar(11)], &cancel);
         let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let future = run_root(
@@ -272,7 +272,7 @@ fn async_resume_keeps_script_refs_across_await_and_partial_mutation() {
         }
 
         let (image, [assemble]) = link(product, ["assemble"], &cancel);
-        let mut vm = Vm::dedicated(image.image, Limits::default());
+        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
         let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
         let (after_swap, finish_swap) = vm.pending_future(Ty::builtin(BuiltinType::Unit)).unwrap();
         let future = run_root(
@@ -338,7 +338,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
         .unwrap();
     let entry = BodyIndex::new(u32::try_from(resume).unwrap());
     let image = link_core_fixture(product, &cancel);
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let (gate, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
     let mut original = Scratch::default();
     let mut fresh = Scratch::default();
@@ -464,7 +464,7 @@ fn owned_string_completion_wakes_the_host_and_survives_waiter_cancellation() {
         ["make_box", "read_box", "string_after_wait"],
         &cancel,
     );
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let string = Ty::builtin(BuiltinType::String);
     let (first, completion) = vm.pending_future(string.clone()).unwrap();
     let peer = vm.pending_string_waiter(&completion).unwrap();
@@ -747,7 +747,7 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     let old_id = initial.image.image_id();
     let first_epoch = initial.image.epoch();
     let shared = Arc::new(SharedProgram::new(initial));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     vm.heap.set_min_gc_threshold(usize::MAX);
 
     let output = Ty::builtin(BuiltinType::I32);
@@ -877,7 +877,10 @@ fn pending_vm<const N: usize>(
 ) -> (Vm, [NamedEntry; N]) {
     let product = compile("compact-kernel-async.kgr", ASYNC, OptLevel::None, cancel);
     let (image, entries) = link(product, names, cancel);
-    (Vm::dedicated(image.image, Limits::default()), entries)
+    (
+        Vm::dedicated(image.image, RuntimeLimits::default()),
+        entries,
+    )
 }
 
 fn compile(

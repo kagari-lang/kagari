@@ -17,7 +17,7 @@ use crate::{
     },
     heap::GcError,
     native::bundled::CompactProviders,
-    vm::{ExecutionError, Fault, Limits, aggregate::ReflectionAccessError},
+    vm::{ExecutionError, Fault, RuntimeLimits, aggregate::ReflectionAccessError},
 };
 
 const URI: &str = "compact-kernel-value-reflection.kgr";
@@ -45,7 +45,7 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
         .unwrap();
     let check = program.bind::<(), i32>("check").unwrap();
     let label = program.bind::<(), StringRoot>("saved_label").unwrap();
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let receiver = runtime.call_struct(&saved, (), &cancel).unwrap();
     let alias = runtime.call_struct(&saved, (), &cancel).unwrap();
     let ty = program.public_type("PublicCounter", &[]).unwrap().ty;
@@ -119,7 +119,7 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         .bind_struct::<()>("saved", "PublicCounter", &[])
         .unwrap();
     let check = shared.bind::<(), i32>("check").unwrap();
-    let mut runtime = shared.runtime(Limits::default());
+    let mut runtime = shared.runtime(RuntimeLimits::default());
     let receiver = runtime.call_struct(&saved, (), &cancel).unwrap();
     for field in ["secret_number", "missing"] {
         assert!(matches!(
@@ -153,7 +153,7 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         }))
     ));
 
-    let mut sibling = shared.runtime(Limits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
     assert!(matches!(
         sibling.reflect_get_field::<i32>(&receiver, "missing", &cancel),
         Err(ReflectionAccessError::Fault(ExecutionError {
@@ -169,7 +169,7 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
             ..
         }))
     ));
-    let mut foreign = load_program(&cancel).runtime(Limits::default());
+    let mut foreign = load_program(&cancel).runtime(RuntimeLimits::default());
     assert!(matches!(
         foreign.reflect_type_of(&receiver),
         Err(ExecutionError {
@@ -272,7 +272,7 @@ fn reflected_methods_require_visible_exact_compiled_applications() {
     let method = program
         .bind_method::<(i32,), i32>("PublicCounter", &[], "selected", slice::from_ref(&i32_ty))
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let object = actor.call_struct(&saved, (), &cancel).unwrap();
     assert_eq!(
         actor.call_method(&object, &method, (42,), &cancel).unwrap(),
@@ -334,7 +334,7 @@ fn boxed_interface_methods_require_the_exact_view_and_receiving_actor() {
     let integer = program.bind_interface_func::<()>("integer").unwrap();
     let boolean = program.bind_interface_func::<()>("boolean").unwrap();
     let child = program.bind_interface_func::<()>("child").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let integer = actor.call_interface_func(&integer, (), &cancel).unwrap();
     let boolean = actor.call_interface_func(&boolean, (), &cancel).unwrap();
     let child = actor.call_interface_func(&child, (), &cancel).unwrap();

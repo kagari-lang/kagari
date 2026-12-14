@@ -21,7 +21,7 @@ use kagari_types::range::RangeKind;
 
 use crate::{
     code::{LinkError, StagedProgram},
-    vm::{Argument, Limits, Value, Vm, publication::SharedProgram},
+    vm::{Argument, RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-retained-range.kgr");
@@ -61,7 +61,7 @@ fn successor_cannot_drop_a_foundation_application_reached_by_a_retained_closure(
         a.bind_named(&body.identity).unwrap()
     });
     let shared = Arc::new(SharedProgram::new(a));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let Value::Ref(closure) = vm.run_named(&make, &[], &cancel).unwrap() else {
         panic!("expected the exact closure")
     };

@@ -14,7 +14,7 @@ use kagari_exec::declarations::{
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
 use kagari_runtime::{
-    compact::{HostPackage, Limits, Program, StringRoot},
+    compact::{HostPackage, Program, RuntimeLimits, StringRoot},
     error::RuntimeErrorKind,
 };
 
@@ -74,7 +74,7 @@ fn json_program(bytes: &[u8], json: JsonLimits, cancel: &CancellationToken) -> P
 fn json_values_and_errors_follow_the_serde_dom_contract() {
     let cancel = CancellationToken::default();
     let program = json_program(&json_artifact(&cancel), JsonLimits::default(), &cancel);
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     for name in [
         "parse_grammar_and_location",
         "numeric_width_and_float_round_trip",
@@ -113,7 +113,7 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
         (input_limited, true, false),
         (output_limited, false, true),
     ] {
-        let mut actor = program.runtime(Limits::default());
+        let mut actor = program.runtime(RuntimeLimits::default());
         let input = program.bind::<(bool,), bool>("input_quota").unwrap();
         assert!(actor.call(input, (input_limited,), &cancel).unwrap());
         let output = program
@@ -138,9 +138,9 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
                     .unwrap()
             );
             // The source fits, but staging even one extra copy would exhaust the heap.
-            let mut small = program.runtime(Limits {
+            let mut small = program.runtime(RuntimeLimits {
                 max_heap_bytes: 48 * 1024,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             });
             let large = small.root_string(&"x".repeat(32 * 1024), &cancel).unwrap();
             assert!(
@@ -173,9 +173,9 @@ fn projection_preserves_actor_quota_failure_and_releases_partial_roots() {
     let parse = program
         .bind::<(StringRoot,), bool>("parse_request")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 12 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let input = format!("[{}0]", "0,".repeat(2047));
     let text = actor.root_string(&input, &cancel).unwrap();

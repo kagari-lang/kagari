@@ -21,8 +21,8 @@ use kagari_exec::{
     native_import::binding_id,
 };
 use kagari_runtime::compact::{
-    ArrayRoot, CompactProviders, HostCtx, HostDeclaration, HostFn, HostRoot, IndexedRoot, Limits,
-    NativeFault, NativeRef, Parameter, SharedHost,
+    ArrayRoot, CompactProviders, HostCtx, HostDeclaration, HostFn, HostRoot, IndexedRoot,
+    NativeFault, NativeRef, Parameter, RuntimeLimits, SharedHost,
 };
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
@@ -191,9 +191,9 @@ fn main() {
     let program = engine.link(product, &cancel).unwrap();
     let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
     let run = program.bind::<(HostRoot<Channel>,), i32>("run").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let retained = Arc::new(Mutex::new(None));
     let channel = actor

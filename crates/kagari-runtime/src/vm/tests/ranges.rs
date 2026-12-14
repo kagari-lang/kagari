@@ -12,9 +12,9 @@ use kagari_exec::{
 use kagari_types::{language::binding::bound_declaration, range::RangeKind};
 
 use super::{
-    Argument, CancellationToken, CheckedCompilation, CompactProgram, Fault, FunctionRef, Limits,
-    MirLoweringOptions, Opcode, Operands, OptLevel, SemanticDb, SourceFile, SourceSnapshot,
-    StagedProgram, Value, VerifiedCompactProgram, Vm, compact_emit, function,
+    Argument, CancellationToken, CheckedCompilation, CompactProgram, Fault, FunctionRef,
+    MirLoweringOptions, Opcode, Operands, OptLevel, RuntimeLimits, SemanticDb, SourceFile,
+    SourceSnapshot, StagedProgram, Value, VerifiedCompactProgram, Vm, compact_emit, function,
     lower_program_with_demands, wire,
 };
 
@@ -138,7 +138,7 @@ fn authored_range_bounds_roundtrip_and_execute_without_providers() {
         kinds.dedup();
         assert_eq!(kinds, RangeKind::ALL);
         let image = StagedProgram::link(product, &cancel).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         assert!(matches!(
             vm.run(image.image.entry().unwrap(), &[], &cancel).unwrap(),
             Value::Scalar(1)
@@ -163,7 +163,7 @@ fn authored_narrow_range_step_traps_at_the_original_checked_add() {
         let image = StagedProgram::link(product, &cancel).unwrap();
         let range = image.function_ref(&range).unwrap();
         let add = image.function_ref(&add_id).unwrap();
-        let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+        let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
         let args = |step| [Argument::Scalar(126), Argument::Scalar(step)];
         assert!(matches!(
             vm.run(range, &args(1), &cancel),

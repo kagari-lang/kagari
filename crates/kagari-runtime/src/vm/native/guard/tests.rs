@@ -11,12 +11,12 @@ use crate::{
     },
     error::RuntimeErrorKind,
     heap::{GcHeap, GcSlot},
-    vm::{CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Limits, Value, Vm},
+    vm::{CallFrame, Execution, ExecutionError, Fault, FaultOrigin, RuntimeLimits, Value, Vm},
 };
 
 use super::GuardOperation::{Exclusive, Leave, Probe};
 
-fn fixture(cancel: &CancellationToken, limits: Limits) -> (Vm, FunctionRef, FunctionRef) {
+fn fixture(cancel: &CancellationToken, limits: RuntimeLimits) -> (Vm, FunctionRef, FunctionRef) {
     let program = calling_product(i32_constant(42), false);
     let helper = program.functions[1].identity.clone();
     let linked = StagedProgram::link(verify(program), cancel).unwrap();
@@ -44,7 +44,7 @@ fn assert_conflict(result: Result<(), Fault>) {
 #[test]
 fn early_return_restores_only_the_child_and_preserves_the_scalar_handoff() {
     let cancel = CancellationToken::default();
-    let (mut vm, main, helper) = fixture(&cancel, Limits::default());
+    let (mut vm, main, helper) = fixture(&cancel, RuntimeLimits::default());
     vm.with_execution([0, 1], &cancel, |execution| {
         execution.enter(main, &[]).unwrap();
         let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();
@@ -102,7 +102,7 @@ fn enter_callback(execution: &mut Execution<'_>, slot: FunctionRef) -> Result<()
 #[test]
 fn nested_failure_and_unwind_preserve_outer_roots_and_reuse_the_same_owners() {
     let cancel = CancellationToken::default();
-    let (mut vm, main, helper) = fixture(&cancel, Limits::default());
+    let (mut vm, main, helper) = fixture(&cancel, RuntimeLimits::default());
     let outer = vm.heap.alloc_leaf(0, &[0]).unwrap();
     let inner = vm.heap.alloc_leaf(0, &[0]).unwrap();
     let base = vm.heap.scoped_base();
@@ -152,9 +152,9 @@ fn nested_failure_and_unwind_preserve_outer_roots_and_reuse_the_same_owners() {
 #[test]
 fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
     let cancel = CancellationToken::default();
-    let limits = Limits {
+    let limits = RuntimeLimits {
         bytes: size_of::<CallFrame>() + size_of::<u64>(),
-        ..Limits::default()
+        ..RuntimeLimits::default()
     };
     let (mut vm, main, _) = fixture(&cancel, limits);
     vm.with_execution([0, 1], &cancel, |execution| {
@@ -173,9 +173,9 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
         assert_conflict(execution.guard_operation(full, Probe));
         assert_eq!(state(execution.heap, full), u64::MAX - 1);
     });
-    vm.limits = Limits {
+    vm.limits = RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     };
     let owner = vm.heap.alloc_leaf(0, &[0]).unwrap();
     vm.with_execution([0, 1], &cancel, |execution| {

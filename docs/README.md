@@ -236,7 +236,7 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [User-facing Rust SDK redesign](sdk-api-redesign.md) proposes a single-crate
   facade with typed and dynamic script calls, selectable Std modules, typed
   Rust callbacks, owned and rooted values, scoped Host access and coordinated
-  reload. UX01–UX07 remain unimplemented.
+  reload. UX01–UX07 are in progress.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter

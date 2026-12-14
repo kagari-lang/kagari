@@ -18,7 +18,7 @@ use crate::{
     },
     heap::{GcHeap, GcSlot},
     vm::{
-        Argument, Limits, Returned, Vm,
+        Argument, Returned, RuntimeLimits, Vm,
         jit::{invoke_effect_for_test, invoke_poll_for_test},
         tests::{assert_idle, interpolation::root_string, parameter},
     },
@@ -101,7 +101,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         );
     }
     let staged = StagedProgram::link(verified, &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image, Limits::default());
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let baseline = vm.heap.live_bytes();
     let input = root_string(&mut vm, "dynamic 🦀");

@@ -2,7 +2,7 @@
 //! Kept outside the workspace test targets so a disposable product is never optional.
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_runtime::compact::Limits;
+use kagari_runtime::compact::RuntimeLimits;
 use kagari_stdlib::portable;
 use std::{env, fs};
 
@@ -20,10 +20,10 @@ fn source_free_numeric_sampling_executes_and_reclaims_temporary_objects() {
         .into_engine();
     let program = engine.link(verified, &cancel).unwrap();
     let checksum = program.bind::<(), u64>("sampling_checksum").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 64,
         max_heap_bytes: 16 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     // Repeated calls on one small heap require reclaiming the geometry objects;
     // the artifact-only SDK does not expose individual GC root registrations.

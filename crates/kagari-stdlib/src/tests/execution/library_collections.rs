@@ -3,7 +3,7 @@ use crate::{authored_standard, portable};
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_runtime::compact::{Limits, Program, Scalar};
+use kagari_runtime::compact::{Program, RuntimeLimits, Scalar};
 use kagari_sema::db::SemanticDb;
 use std::fmt::Debug;
 
@@ -32,7 +32,7 @@ fn linked_compact(name: &str, text: &str, cancel: &CancellationToken) -> Program
 fn run_compact<T: Scalar + Copy + PartialEq + Debug>(name: &str, text: &str, expected: T) {
     let cancel = CancellationToken::default();
     let program = linked_compact(name, text, &cancel);
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8192,
         ..Default::default()
     });

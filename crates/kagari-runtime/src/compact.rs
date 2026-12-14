@@ -29,7 +29,7 @@ pub use crate::{
     },
     scalar::Scalar,
     vm::{
-        ExecutionError, Limits, Location,
+        ExecutionError, Location, RuntimeLimits,
         backtrace::{ErrorFrame, ErrorTrace},
         driver::{DriveStatus, TaskScope},
         native::NativeCtx,
@@ -64,7 +64,7 @@ pub use crate::{
     vm::dto::{
         derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
         named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto},
-        types::{Dto, DtoDecode, DtoEncode, DtoLimits, DtoReference, DtoType},
+        types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType},
     },
 };
 

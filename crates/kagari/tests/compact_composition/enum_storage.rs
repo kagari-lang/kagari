@@ -6,7 +6,7 @@ use kagari_base::{
 };
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::{
-    compact::{Limits, Program},
+    compact::{Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -53,9 +53,9 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
         .unwrap()
         .into_engine();
     let program = engine.link(product, &cancel).unwrap();
-    let limits = Limits {
+    let limits = RuntimeLimits {
         max_heap_bytes: HEAP,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     };
 
     for name in [
@@ -101,7 +101,7 @@ fn assert_storage(
     program: &Program,
     name: &str,
     element: Ty,
-    limits: Limits,
+    limits: RuntimeLimits,
     cancel: &CancellationToken,
 ) {
     let module = ModuleIdentity::new("kagari-std", ["collections", "sequence", "vec"]).unwrap();

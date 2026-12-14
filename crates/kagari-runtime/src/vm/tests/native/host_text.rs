@@ -34,7 +34,7 @@ use crate::{
         binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef, typed},
         bundled::CompactProviders,
     },
-    vm::{Argument, Fault, Limits, Value, Vm, native::NativeCtx},
+    vm::{Argument, Fault, RuntimeLimits, Value, Vm, native::NativeCtx},
 };
 
 use super::{
@@ -130,7 +130,7 @@ fn host_text_sink_lends_live_text_and_preserves_call_boundaries() {
         .unwrap();
     let output = linked.bind_named(&output).unwrap();
     drop(linked);
-    let mut vm = Vm::dedicated(Arc::clone(&image), Limits::default());
+    let mut vm = Vm::dedicated(Arc::clone(&image), RuntimeLimits::default());
 
     for text in ["trap", "cancel"] {
         let input = root_string(&mut vm, text);

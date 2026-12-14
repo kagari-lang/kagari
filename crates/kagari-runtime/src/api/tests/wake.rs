@@ -12,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use crate::{
     api::value::FutureRoot,
     native::bundled::CompactProviders,
-    vm::{Fault, Limits, driver::DriveStatus},
+    vm::{Fault, RuntimeLimits, driver::DriveStatus},
 };
 
 use super::{compile, stripped};
@@ -41,14 +41,14 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
     let delayed = program
         .bind_async::<(FutureRoot<i32>, bool), i32>("delayed")
         .unwrap();
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
     let cold = runtime
         .create_future(delayed, (&pending, false), &cancel)
         .unwrap();
     drop(pending);
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
-    let mut sibling = program.runtime(Limits::default());
+    let mut sibling = program.runtime(RuntimeLimits::default());
     let foreign = sibling.task_scope();
     assert!(matches!(
         foreign.spawn(&mut runtime, &cold),

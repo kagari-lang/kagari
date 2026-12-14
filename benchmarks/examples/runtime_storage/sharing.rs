@@ -5,7 +5,7 @@ use kagari::engine::source::{SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::{
-    compact::{Engine, Limits, Program, Runtime, TypedFunc},
+    compact::{Engine, Program, Runtime, RuntimeLimits, TypedFunc},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -112,7 +112,7 @@ struct Recipient {
 impl Recipient {
     fn new(program: &Program, options: &Options) -> Self {
         Self {
-            actor: program.runtime(Limits::default()),
+            actor: program.runtime(RuntimeLimits::default()),
             main: program.bind("main").unwrap(),
             calls: (options.extra_functions != 0).then(|| program.bind("calls").unwrap()),
         }

@@ -24,7 +24,7 @@ use crate::{
     },
     heap::GcError,
     native::bundled::CompactProviders,
-    vm::{Fault, Limits},
+    vm::{Fault, RuntimeLimits},
 };
 
 use super::{
@@ -65,11 +65,11 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
         Err(BindError::Missing)
     ));
     let read = program.bind::<(), i32>("status").unwrap();
-    let mut frozen = program.runtime(Limits::default());
+    let mut frozen = program.runtime(RuntimeLimits::default());
     let shared = program.into_shared();
-    let mut first = shared.runtime(Limits::default());
-    let mut sibling = shared.runtime(Limits::default());
-    let mut foreign = unrelated.runtime(Limits::default());
+    let mut first = shared.runtime(RuntimeLimits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
+    let mut foreign = unrelated.runtime(RuntimeLimits::default());
     assert_eq!(first.call(read, (), &cancel).unwrap(), -7);
     assert!(
         matches!(foreign.call(read, (), &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
@@ -108,8 +108,8 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let render = shared
         .bind::<(StringRoot, StringRoot), StringRoot>("render")
         .unwrap();
-    let mut first = shared.runtime(Limits::default());
-    let mut sibling = shared.runtime(Limits::default());
+    let mut first = shared.runtime(RuntimeLimits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
     let text = "a".repeat(4094) + "🦀";
     let left = first.root_string(&text, &cancel).unwrap();
     assert_eq!(first.string(&left).unwrap(), text);
@@ -147,11 +147,11 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     let render = shared
         .bind::<(StringRoot, StringRoot), StringRoot>("render")
         .unwrap();
-    let mut limited = shared.runtime(Limits {
+    let mut limited = shared.runtime(RuntimeLimits {
         max_heap_bytes: 9000,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let mut sibling = shared.runtime(Limits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
     let input = "x".repeat(1500);
     let left = limited.root_string(&input, &cancel).unwrap();
     let right = limited.root_string("|", &cancel).unwrap();

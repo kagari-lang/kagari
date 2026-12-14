@@ -19,7 +19,7 @@ use kagari_exec::declarations::{
     executable::ExecutableModule,
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
-use kagari_runtime::compact::{Engine, HostPackage, Limits};
+use kagari_runtime::compact::{Engine, HostPackage, RuntimeLimits};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use mlua::{Function, Lua, Table};
@@ -321,7 +321,7 @@ fn run_case(
     setup("program_link", name, n, start);
 
     let start = Instant::now();
-    let mut limits = Limits::default();
+    let mut limits = RuntimeLimits::default();
     if name == "tail_recursion" && options.micro_counts.is_none() {
         // This cannot complete 1000 calls unless unobserved execution reuses the frame.
         limits.frames = 8;

@@ -19,7 +19,7 @@ use kagari_exec::declarations::{
 use kagari_runtime::{
     compact::{
         ArrayRoot, CompactProviders, ErrorSource, HostDeclaration, HostFieldBinding, HostPackage,
-        HostRoot, IndexedRoot, Limits,
+        HostRoot, IndexedRoot, RuntimeLimits,
     },
     error::RuntimeErrorKind,
 };
@@ -68,9 +68,9 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let caller = program
         .bind::<(ArrayRoot<i32>, ArrayRoot<i32>, i32, bool), ArrayRoot<i32>>("caller")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
 
     for (mixed, bump, expected, spare_after) in [(false, 7, 52, 45), (true, 3, 51, 48)] {
@@ -225,9 +225,9 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let escape = program
         .bind_scoped::<i32, (), HostRoot<Player>>("escape", &schema)
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 3,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
 
     // Both calls to interpreted middle return into native code; only escape
@@ -368,9 +368,9 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
     for (uri, source, cases) in suites {
         let product = compile(uri, &source.replace("__N__", &MICRO_N.to_string()), &cancel);
         let program = engine.link(product, &cancel).unwrap();
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 32 * 1024,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         });
         for &(name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();

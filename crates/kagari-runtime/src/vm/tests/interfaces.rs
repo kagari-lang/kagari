@@ -18,7 +18,7 @@ use kagari_exec::{
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 
 use super::{
-    Argument, CancellationToken, CompactProgram, Fault, Limits, LinkError, Opcode, Operands,
+    Argument, CancellationToken, CompactProgram, Fault, LinkError, Opcode, Operands, RuntimeLimits,
     SharedProgram, StagedProgram, TypedRoot, Value, Vm, compile_as, compile_draft, function,
     wire_draft,
 };
@@ -100,7 +100,10 @@ fn closed_bounds_and_proof_only_static_calls_use_distinct_routes() {
     let (_, run) = function(&product, "run");
     let staged = StagedProgram::link(product, &cancel).unwrap();
     let run = staged.bind_named(&run).unwrap();
-    let mut vm = Vm::actor(Arc::new(SharedProgram::new(staged)), Limits::default());
+    let mut vm = Vm::actor(
+        Arc::new(SharedProgram::new(staged)),
+        RuntimeLimits::default(),
+    );
     assert!(matches!(
         vm.run_named(&run, &[Argument::Scalar(14)], &cancel)
             .unwrap(),
@@ -130,7 +133,7 @@ fn inherited_defaults_keep_current_impl_selection_and_the_authored_source() {
     let [make, direct, bind, invoke] =
         [make, direct, bind, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let boxed = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
             .unwrap(),
@@ -370,7 +373,7 @@ fn bounded_generic_boxes_require_the_original_proof_and_exact_specialization() {
     let [make_first, make_second, invoke] =
         [make_first, make_second, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&route, &[Argument::Scalar(1)], &cancel)
             .unwrap(),
@@ -487,7 +490,7 @@ fn old_box_and_retained_call_sites_select_current_methods_after_table_renumberin
     let [make, counter, invoke, bind, invoke_bound, make_other] =
         entries.map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before.clone()));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old_box = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
             .unwrap(),
@@ -611,7 +614,7 @@ fn exact_transitive_views_dispatch_after_gc_and_reload() {
     let [make, make_other, evaluate, bind, invoke_bound] =
         [make, make_other, evaluate, bind, invoke_bound].map(|id| before.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(before));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let child = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
             .unwrap(),

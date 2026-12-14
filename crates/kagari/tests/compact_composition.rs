@@ -44,8 +44,8 @@ use kagari_runtime::compact::DebugPoint;
 use kagari_runtime::compact::Engine;
 use kagari_runtime::{
     compact::{
-        BindError, CompactProviders, DriveStatus, HostPackage, InstallError, Limits, LinkError,
-        NativeCtx, NativeFault, NativeFn, NativeLinkFault, StructBindError, typed,
+        BindError, CompactProviders, DriveStatus, HostPackage, InstallError, LinkError, NativeCtx,
+        NativeFault, NativeFn, NativeLinkFault, RuntimeLimits, StructBindError, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -451,14 +451,14 @@ fn bundled_sdk_integrates_file_project_and_exact_memory_entry() {
 
     for seal in [file, project] {
         let program = engine.link(seal, &cancel).unwrap();
-        let mut runtime = program.runtime(Limits::default());
+        let mut runtime = program.runtime(RuntimeLimits::default());
         assert_eq!(
             runtime.run_entry(&cancel).unwrap().scalar::<i32>(),
             Some(42)
         );
     }
     let program = engine.link(memory, &cancel).unwrap();
-    let mut runtime = program.runtime(Limits::default());
+    let mut runtime = program.runtime(RuntimeLimits::default());
     let entry = runtime.start_entry(&cancel).unwrap();
     assert!(entry.outcome().is_none());
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
@@ -517,7 +517,7 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
     for executable in [artifact.into_parts().0, decoded] {
         effects.lock().unwrap().clear();
         let program = with_output.link(executable, &cancel).unwrap();
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 4096,
             ..Default::default()
         });
@@ -748,7 +748,7 @@ fn source_free_shared_operator_contract_executes() {
         .unwrap()
         .link(verified, &cancel)
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -781,7 +781,7 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
         .unwrap()
         .link(verified, &cancel)
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 16 * 1024,
         ..Default::default()
     });
@@ -877,7 +877,7 @@ fn source_free_residuals_preserve_the_converted_error_payload() {
         .link(product, &cancel)
         .unwrap();
     let residuals = program.bind::<(), i32>("standard_residual_values").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8192,
         ..Default::default()
     });

@@ -30,7 +30,7 @@ use crate::{
     error::{RuntimeError, RuntimeErrorKind},
     native::binding::NativeLinkFault,
     task::scope::TASK_MODULE,
-    vm::{Fault, Limits, driver::DriveStatus},
+    vm::{Fault, RuntimeLimits, driver::DriveStatus},
 };
 
 use super::CompactProviders;
@@ -227,7 +227,7 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let stop = program
         .bind_async::<(TaskScopeRoot, FutureRoot<i32>), i32>("spawn_and_cancel")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     let (gate, complete) = actor.pending_scalar::<i32>().unwrap();
@@ -264,7 +264,7 @@ fn compact_spawn_transfers_an_external_future_and_cancel_retires_its_wait() {
     let endpoint = program
         .bind_async::<(TaskScopeRoot, FutureRoot<i32>, FutureRoot<bool>), i32>("spawn_endpoint")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     for stop in [false, true] {
@@ -302,10 +302,10 @@ fn compact_spawn_checks_actor_evaluation_order_and_leaves_rejected_futures_cold(
         .bind::<(TaskScopeRoot, i32), i32>("closed_order")
         .unwrap();
     let ready = program.bind_async::<(i32,), i32>("ready").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
-    let mut sibling = program.runtime(Limits::default());
+    let mut sibling = program.runtime(RuntimeLimits::default());
     assert!(matches!(
         scope.handle(&mut sibling),
         Err(error) if matches!(error.fault, Fault::InvalidEntry)

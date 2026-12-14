@@ -13,8 +13,8 @@ use kagari_base::{
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_derive::KagariValue;
 use kagari_runtime::compact::{
-    DriveStatus, DtoRoot, DtoSchema, Limits, LinkError, NamedDto, Parameter, ReflectionAccessError,
-    Runtime, StructField, Task,
+    DriveStatus, DtoRoot, DtoSchema, LinkError, NamedDto, Parameter, ReflectionAccessError,
+    Runtime, RuntimeLimits, StructField, Task,
 };
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use std::sync::Arc;
@@ -81,7 +81,7 @@ fn main() {
         .link(decode(&first, &cancel), &cancel)
         .unwrap()
         .into_shared();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 256 * 1024,
         ..Default::default()
     });

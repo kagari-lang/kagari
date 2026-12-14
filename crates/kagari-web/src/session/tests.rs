@@ -72,7 +72,7 @@ fn compact_artifact_load_checks_non_entry_code_and_source_before_replacing_actor
 
 #[test]
 fn owned_string_response_does_not_keep_the_actors_result_root() {
-    use kagari_runtime::compact::Limits;
+    use kagari_runtime::compact::RuntimeLimits;
 
     let cancel = CancellationToken::default();
     let text = include_str!("../../tests/fixtures/compact-output.kgr");
@@ -84,9 +84,9 @@ fn owned_string_response_does_not_keep_the_actors_result_root() {
     let mut browser = BrowserSession::new().unwrap();
     let program = browser.session.engine.link(verified, &cancel).unwrap();
     let limit = 128 * 1024;
-    browser.session.runtime = Some(program.runtime(Limits {
+    browser.session.runtime = Some(program.runtime(RuntimeLimits {
         max_heap_bytes: limit,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     }));
     assert_eq!(response(browser.start())["status"], "runnable");
     let complete = finish(&mut browser);

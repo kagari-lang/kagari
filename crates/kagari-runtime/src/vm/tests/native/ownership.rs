@@ -23,7 +23,7 @@ use kagari_types::{declaration::FnSignatureCore, scalar::BuiltinType, ty::Ty};
 use crate::{
     code::{Bindings, LinkError, StagedProgram},
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeLinkFault, typed},
-    vm::{Limits, Value, Vm, native::NativeCtx},
+    vm::{RuntimeLimits, Value, Vm, native::NativeCtx},
 };
 
 use super::function;
@@ -182,7 +182,7 @@ fn foreign_declaration_cannot_use_an_installed_providers_binding() {
     native.bind_operation(foreign, typed::<Read<2>>()).unwrap();
     let linked = StagedProgram::link_with_bindings(verified, bindings(native), &cancel).unwrap();
     let run = linked.bind_named(&run).unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     assert!(matches!(
         vm.run_named(&run, &[], &cancel),
         Ok(Value::Scalar(42))

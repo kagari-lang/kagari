@@ -4,7 +4,7 @@ use kagari_core_source::include_foundation;
 
 use super::{
     Argument, CallFrame, CancellationToken, CheckedCompilation, CompactProgram, Execution, Fault,
-    GcError, GcHeap, Limits, MirLoweringOptions, Opcode, Scratch, SemanticDb, SharedProgram,
+    GcError, GcHeap, MirLoweringOptions, Opcode, RuntimeLimits, Scratch, SemanticDb, SharedProgram,
     SourceFile, SourceSnapshot, StagedProgram, TypedRoot, Value, VerifiedCompactProgram, Vm,
     assert_idle, compact_emit, function, lower_program_with_demands, wire,
 };
@@ -80,7 +80,7 @@ fn propagated_results_survive_reload_and_gc_without_retaining_retired_code() {
     let named = image.bind_named(&propagate).unwrap();
     let retired = Arc::downgrade(&image.image.code);
     let shared = Arc::new(SharedProgram::new(image));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old = rooted(
         vm.run_named(&named, &[Argument::Scalar(1)], &cancel)
             .unwrap(),
@@ -124,7 +124,7 @@ fn propagation_converts_the_error_once_and_reports_overflow_in_from() {
     let [propagated, rebuilt, trap] =
         ["propagated", "rebuilt", "conversion_trap"].map(|name| function(&product, name).0);
     let image = StagedProgram::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     for (entry, payload) in [(propagated, 43), (rebuilt, 42)] {
         let value = rooted(vm.run(entry, &[], &cancel).unwrap());
         assert_payload(&vm.heap, &value, 1, payload);
@@ -146,7 +146,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     let product = compile(CONVERSION, &cancel);
     let (protocol, _) = function(&product, "protocol");
     let image = StagedProgram::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     let [ok, err] = [0, 1].map(|fail| {
         rooted(
             vm.run(protocol, &[Argument::Scalar(fail)], &cancel)
@@ -209,7 +209,7 @@ fn failed_err_allocation_and_mark_preserve_live_results_until_the_next_gc() {
     // The unused i64 success field keeps even the small Err boxed.
     let (origin, _) = function(&product, "wide_origin");
     let image = StagedProgram::link(product, &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     let kept = rooted(vm.run(origin, &[], &cancel).unwrap());
     let kept_bytes = vm.heap.live_bytes();
     drop(vm.run(origin, &[], &cancel).unwrap());

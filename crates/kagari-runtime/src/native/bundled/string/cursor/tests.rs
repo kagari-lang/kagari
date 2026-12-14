@@ -13,7 +13,7 @@ use crate::{
         binding::NativeNominalSchema,
         bundled::{CompactProviders, string::tests::TextObject},
     },
-    vm::{Fault, Limits},
+    vm::{Fault, RuntimeLimits},
 };
 
 struct Split;
@@ -43,7 +43,7 @@ fn program(cancel: &CancellationToken) -> Program {
 fn string_cursors_deliver_explicit_utf8_items_through_direct_and_interface_calls() {
     let cancel = CancellationToken::default();
     let program = program(&cancel);
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     for name in ["lexical_split", "other_cursors"] {
         let check = program.bind::<(), bool>(name).unwrap();
         assert!(actor.call(check, (), &cancel).unwrap(), "{name}");
@@ -54,9 +54,9 @@ fn string_cursors_deliver_explicit_utf8_items_through_direct_and_interface_calls
 fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
     let cancel = CancellationToken::default();
     let program = program(&cancel);
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 110 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let make = program
         .bind::<(StringRoot, StringRoot), SplitRoot>("make_split")

@@ -14,12 +14,12 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, HostPackage, Limits, LinkError, Managed, ManagedOutput,
-        ManagedType, MutableReceiver, NativeCtx, NativeEnumVariant, NativeFault, NativeFn,
-        NativeLoanFn, NativeMemberBindError,
+        CompactProviders, Engine, HostPackage, LinkError, Managed, ManagedOutput, ManagedType,
+        MutableReceiver, NativeCtx, NativeEnumVariant, NativeFault, NativeFn, NativeLoanFn,
+        NativeMemberBindError,
         NativeMemberSelector::{Declaration, Name},
         NativeNominalSchema, NativeRef, NativeRoot, NativeStorageFault, NativeTarget, Parameter,
-        SharedReceiver, StringRoot, typed,
+        RuntimeLimits, SharedReceiver, StringRoot, typed,
     },
     native_data,
 };
@@ -301,7 +301,7 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         Err(NativeMemberBindError::Storage(NativeStorageFault::Mismatch))
     ));
 
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });

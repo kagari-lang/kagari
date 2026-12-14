@@ -7,10 +7,10 @@ use kagari_exec::exec_types::ConcreteFunctionIdentity;
 use crate::{heap::arrays::ArrayInit, vm::poll_heap};
 
 use super::{
-    Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Limits, Opcode,
-    Operands, SharedProgram, SlotType, StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram,
-    Vm, add_body, assert_idle, compile, emit, empty_product, interpolation::root_string, parameter,
-    verify, wire_draft,
+    Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Opcode, Operands,
+    RuntimeLimits, SharedProgram, SlotType, StagedProgram, Ty, TypedRoot, Value,
+    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, emit, empty_product,
+    interpolation::root_string, parameter, verify, wire_draft,
 };
 
 const ARRAYS: &str = include_str!("../../../tests/fixtures/compact-kernel-arrays.kgr");
@@ -56,7 +56,7 @@ fn compiled_arrays_share_mutation_and_failed_stores_leave_aliases_unchanged() {
     let [make, set, read, labels, consecutive] =
         functions.map(|identity| image.bind_named(&identity).unwrap());
     let entry = image.image.entry().unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     assert!(matches!(
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(17)
@@ -137,7 +137,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let [make, read, set] = functions.map(|identity| first.bind_named(&identity).unwrap());
     let old_image = Arc::downgrade(&first.image.code);
     let shared = Arc::new(SharedProgram::new(first.clone()));
-    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let old_array = rooted(actor.run_named(&make, &[], &cancel).unwrap());
     let next = shared
         .prepare(&cancel, |_| Ok(wire_draft(literal_array("new κ"))))
@@ -187,7 +187,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     assert_eq!(text(&actor, &stored), "old 🦀");
 
     let independent = StagedProgram::link(verify(literal_array("new κ")), &cancel).unwrap();
-    let mut foreign = Vm::dedicated(independent.image, Limits::default());
+    let mut foreign = Vm::dedicated(independent.image, RuntimeLimits::default());
     assert!(
         matches!(foreign.run_named(&make, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
@@ -377,7 +377,7 @@ fn verified_join_copies_large_utf8_parts_in_order_and_accepts_empty_arrays() {
     emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
 
     let image = StagedProgram::link(verify(product), &cancel).unwrap();
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let separator = rooted(vm.run(FunctionRef::new(separator), &[], &cancel).unwrap());
     let expected = (0..65)
         .map(|i| if i % 2 == 0 { part.as_str() } else { "κ" })

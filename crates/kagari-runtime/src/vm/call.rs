@@ -13,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT,
+    CallFrame, Execution, Fault, ReturnTo, Returned, RuntimeLimits, Scratch, TAIL_ELIDED_BIT,
     jit::check_native_call_stack, scratch::Registers,
 };
 
@@ -260,7 +260,7 @@ impl CallHandoff {
         scratch: &mut Scratch,
         heap: &mut GcHeap,
         body: &PreparedFunc,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Option<()> {
         let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
         if !scratch.admits(
@@ -309,7 +309,7 @@ impl CallHandoff {
         heap: &GcHeap,
         body: &PreparedFunc,
         prefix: &CallPrefix<'_>,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Option<u64> {
         let InlineAction::Scalar(target) = body.inline_action? else {
             return None;
@@ -411,7 +411,7 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Option<CallFrame> {
         let ([refs, scalars], users) = self.placement(body, &CallPrefix::None);
         let ends = [refs + body.bank_extents[0], scalars + body.bank_extents[1]];
@@ -441,7 +441,7 @@ impl CallHandoff {
         heap: &GcHeap,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Option<()> {
         if target.retained.is_some() {
             return None;
@@ -487,7 +487,7 @@ impl CallHandoff {
         scratch: &mut Scratch,
         target: ScriptCall<'_, 'a>,
         destination: ReturnTo,
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Result<ReservedCall<'a>, Fault> {
         let (bases, users) = self.placement(target.body, &target.prefix);
         let retain = target.retained.is_some();
@@ -515,7 +515,7 @@ impl CallHandoff {
         scratch: &mut Scratch,
         receiver: InterfaceReceiver,
         arguments: [usize; 2],
-        limits: Limits,
+        limits: RuntimeLimits,
     ) -> Result<Self, Fault> {
         let bank = usize::from(matches!(receiver, InterfaceReceiver::Scalar(_)));
         let base = self.outgoing[bank];

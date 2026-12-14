@@ -7,7 +7,7 @@ use crate::{
         value::{FutureRoot, TaskScopeRoot},
     },
     code::StagedProgram,
-    vm::{Argument, Fault, Limits, Value, Vm, driver::DriveStatus},
+    vm::{Argument, Fault, RuntimeLimits, Value, Vm, driver::DriveStatus},
 };
 
 use super::authored_product;
@@ -26,7 +26,7 @@ fn script_join_is_cold_and_checks_both_operands_before_claiming_either() {
     let take = program
         .bind_async::<(FutureRoot<i32>,), i32>("take")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
     let (trigger, release) = actor.pending_scalar::<bool>().unwrap();
@@ -71,7 +71,7 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
             FutureRoot<i32>,
         ), i32>("scoped")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<bool>().unwrap();
     let pair = actor.submit(ordered, (&left, &right), &cancel).unwrap();
@@ -125,7 +125,7 @@ fn pair_admission_claims_before_scope_spawn_returns_and_rejects_task_wait_cycles
     let cycle = program
         .bind_async::<(TaskScopeRoot,), i32>("cycle")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     let [(a, a_done), (b, b_done)] = [(); 2].map(|()| actor.pending_scalar::<i32>().unwrap());
@@ -150,7 +150,7 @@ fn script_try_join_preserves_the_winning_err_payload_and_drains_the_sibling() {
     let (bindings, product) = authored_product(URI, SOURCE, &cancel);
     let linked = StagedProgram::link_with_bindings(product, bindings, &cancel).unwrap();
     let factory = linked.bind_export("short_circuit").unwrap();
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     let [(a, a_done), (b, b_done)] =
         [(); 2].map(|()| vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap());
     let (trigger, fail) = vm.pending_future(Ty::builtin(BuiltinType::Bool)).unwrap();

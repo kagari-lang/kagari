@@ -3,7 +3,7 @@ use crate::{authored_standard, io, portable};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{program::SlotBank, verify::VerifiedCompactProgram};
 use kagari_runtime::{
-    compact::{DtoRoot, Limits},
+    compact::{DtoRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_types::ty::TyKind;
@@ -59,7 +59,7 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
         let live = program
             .bind::<(), DtoRoot<(bool, i32, i32)>>("live")
             .unwrap();
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
             ..Default::default()
         });
@@ -101,7 +101,7 @@ fn nc04b_array_constructors_bound_quota_and_apply_callback_cancellation_policy()
     let vec = program.bind::<(u64,), u64>("build_vec").unwrap();
     let keys = program.bind::<(i32,), u64>("build_keys").unwrap();
 
-    let mut limited = program.runtime(Limits {
+    let mut limited = program.runtime(RuntimeLimits {
         max_heap_bytes: 12 * 1024,
         ..Default::default()
     });

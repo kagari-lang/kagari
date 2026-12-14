@@ -8,7 +8,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_mir::passes::OptLevel;
 use kagari_runtime::{
-    compact::{DebugPoint, DriveStatus, FutureRoot, Limits, Program, Step, StepMode, StringRoot},
+    compact::{
+        DebugPoint, DriveStatus, FutureRoot, Program, RuntimeLimits, Step, StepMode, StringRoot,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -137,7 +139,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     let calls = program.bind::<(), i32>("calls").unwrap();
     let mut detached = program.runtime(Default::default());
     let shared = program.into_shared();
-    let limits = Limits {
+    let limits = RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     };

@@ -17,7 +17,7 @@ use crate::{
         NativeNominalSchema, NativeRef, NativeStruct, ReferenceType, typed,
     },
     vm::{
-        Argument, Fault, Limits, Value, Vm,
+        Argument, Fault, RuntimeLimits, Value, Vm,
         dto::types::Dto,
         native::{NativeCtx, enumeration::NativeEnumVariant},
     },
@@ -335,7 +335,7 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
     let [number, text, projected, roundtrip] =
         [number, text, projected, roundtrip].map(|identity| linked.bind_named(&identity).unwrap());
-    let mut vm = Vm::dedicated(linked.image, Limits::default());
+    let mut vm = Vm::dedicated(linked.image, RuntimeLimits::default());
     let cancelled = CancellationToken::default();
     let result = vm.run_named(&number, &[Argument::Scalar(2)], &cancelled);
     if EXECUTION_CANCELLATION {

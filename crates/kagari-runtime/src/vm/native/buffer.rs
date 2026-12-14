@@ -136,7 +136,7 @@ mod tests {
             tests::{empty_product, verify},
         },
         heap::GcSlot,
-        vm::{Limits, Vm},
+        vm::{RuntimeLimits, Vm},
     };
 
     use super::{
@@ -148,7 +148,7 @@ mod tests {
     fn with_buffer(kind: ArrayKind, capacity: u64, run: impl FnOnce(&mut Execution<'_>)) {
         let cancel = CancellationToken::default();
         let program = StagedProgram::link(verify(empty_product("buffer")), &cancel).unwrap();
-        let mut vm = Vm::dedicated(program.image, Limits::default());
+        let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
         vm.with_execution([0, 0], &cancel, |exec| {
             exec.scratch.refs.push(GcSlot::NULL);
             exec.scratch.scalars.push(u64::MAX);

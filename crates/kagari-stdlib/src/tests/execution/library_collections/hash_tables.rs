@@ -2,7 +2,7 @@ use super::{linked_compact, verified_compact};
 use crate::{authored_standard, portable, tests::execution::common::compile_compact};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, ExecutionError, Limits, Runtime, TypedFunc},
+    compact::{DtoRoot, ExecutionError, Runtime, RuntimeLimits, TypedFunc},
     error::RuntimeErrorKind,
 };
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
@@ -93,9 +93,9 @@ fn hash_nc04b_cursor_retries_the_same_entry_after_the_option_exceeds_quota() {
         .unwrap();
     let ballast = "x".repeat(4096);
     let with_ballast = |bytes| {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: bytes,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         });
         actor.call(start, (), &cancel).unwrap();
         let root = actor.root_string(&ballast, &cancel);
@@ -281,7 +281,7 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
         (2, (true, 528, 0, 0)),
         (3, (true, 528, 0, 0)),
     ] {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
             ..Default::default()
         });
@@ -345,9 +345,9 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
 
     // The live 48 rows fit; adding row 49 needs 128 rather than 64 buckets.
     // Reads must still fit while the old index survives a failed staged rebuild.
-    let mut limited = program.runtime(Limits {
+    let mut limited = program.runtime(RuntimeLimits {
         max_heap_bytes: 5 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     assert_eq!(limited.call(start, (), &cancel).unwrap(), 48);
     for _ in 0..2 {
@@ -358,7 +358,7 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
     }
     assert!(limited.call(read_old_cursor, (), &cancel).unwrap());
 
-    let mut unbounded = program.runtime(Limits::default());
+    let mut unbounded = program.runtime(RuntimeLimits::default());
     assert_eq!(unbounded.call(start, (), &cancel).unwrap(), 48);
     unbounded.call(grow, (), &cancel).unwrap();
     assert!(unbounded.call(entries_match, (true,), &cancel).unwrap());
@@ -383,7 +383,7 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     let stored = shared
         .bind::<(), DtoRoot<Option<String>>>("stored_literal")
         .unwrap();
-    let mut actor = shared.runtime(Limits {
+    let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 8192,
         ..Default::default()
     });

@@ -25,7 +25,7 @@ use crate::{
     code::{Bindings, NamedEntry, ProgramImage, StagedProgram},
     host::{HostBindings, HostFault, HostFieldBinding, HostHandle, HostSchema, HostStore},
     vm::{
-        Argument, ExecutionError, Fault, Limits, Value, Vm,
+        Argument, ExecutionError, Fault, RuntimeLimits, Value, Vm,
         tests::{assert_idle, core_native, function, interpolation::root_string},
     },
 };
@@ -194,7 +194,7 @@ impl ReferenceFields {
         .unwrap();
         let entries = identities.map(|identity| linked.bind_named(&identity).unwrap());
         Self {
-            vm: Vm::dedicated(linked.image, Limits::default()),
+            vm: Vm::dedicated(linked.image, RuntimeLimits::default()),
             bindings,
             holder,
             peer,

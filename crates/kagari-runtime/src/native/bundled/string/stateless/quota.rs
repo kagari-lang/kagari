@@ -12,7 +12,7 @@ use crate::{
         binding::NativeNominalSchema,
         bundled::{CompactProviders, string::tests::TextObject},
     },
-    vm::{Fault, Limits},
+    vm::{Fault, RuntimeLimits},
 };
 
 #[test]
@@ -214,10 +214,10 @@ fn string_bytes(len: usize) -> usize {
     bytes
 }
 
-fn limits(max_heap_bytes: usize) -> Limits {
-    Limits {
+fn limits(max_heap_bytes: usize) -> RuntimeLimits {
+    RuntimeLimits {
         max_heap_bytes,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     }
 }
 

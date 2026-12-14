@@ -14,8 +14,8 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, DriveStatus, HostPackage, Limits, ManagedType, NativeCtx, NativeFault,
-        NativeFn, NativeRef, NativeTarget, Program, StringRoot, typed,
+        CompactProviders, DriveStatus, HostPackage, ManagedType, NativeCtx, NativeFault, NativeFn,
+        NativeRef, NativeTarget, Program, RuntimeLimits, StringRoot, typed,
     },
     error::RuntimeErrorKind,
     native_data,
@@ -123,11 +123,11 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     let queued = program
         .bind_async::<(StringRoot, u64), StringRoot>("run_queued")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
-    let mut foreign = program.runtime(Limits::default());
+    let mut foreign = program.runtime(RuntimeLimits::default());
     let foreign_input = foreign.root_string("a", &cancel).unwrap();
     let Err(error) = actor.call(run, (&foreign_input, 1), &cancel) else {
         panic!("foreign input entered the Native callback");

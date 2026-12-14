@@ -24,8 +24,9 @@ use kagari_derive::KagariValue;
 use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_runtime::{
     compact::{
-        CompactProviders, DtoLimits, DtoReader, DtoRecord, DtoRoot, DtoSchema, DtoWriter, Engine,
-        HostPackage, InstallError, Limits, LinkError, NamedDto, NativeFault, Parameter, Program,
+        CompactProviders, ConversionLimits, DtoReader, DtoRecord, DtoRoot, DtoSchema, DtoWriter,
+        Engine, HostPackage, InstallError, LinkError, NamedDto, NativeFault, Parameter, Program,
+        RuntimeLimits,
     },
     error::RuntimeErrorKind,
 };
@@ -263,7 +264,7 @@ fn owned_recursive_values_and_enum_payloads_survive_script_mutation_and_collecti
         .unwrap();
     let program = program(&cancel);
     let edit = program.bind::<(DtoRoot<TreeValue>,), ()>("edit").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -363,11 +364,11 @@ impl DtoRecord for Incomplete {
 fn dto_exits_retire_failed_conversion_roots_without_consuming_the_actor() {
     let cancel = CancellationToken::default();
     let program = program(&cancel);
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
-    let restricted = DtoLimits {
+    let restricted = ConversionLimits {
         max_depth: 2,
         ..Default::default()
     };

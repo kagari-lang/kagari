@@ -17,7 +17,7 @@ use crate::{
         bundled::CompactProviders,
     },
     vm::{
-        Fault, Limits,
+        Fault, RuntimeLimits,
         dto::types::{Codec, Reference},
     },
 };
@@ -49,7 +49,7 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
     let slice = program
         .bind::<(u64, u64), StringRoot>("slice_bytes")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
 
     let Err(error) = actor.call(slice, (2, 3), &cancel) else {
         panic!("a slice inside a UTF-8 scalar must trap");
@@ -64,9 +64,9 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
     );
     let site = error.location.unwrap();
     assert!(site.origin.is_some());
-    let mut bounded = program.runtime(Limits {
+    let mut bounded = program.runtime(RuntimeLimits {
         max_heap_bytes: 0,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let Err(error) = bounded.call(slice, (0, 1), &cancel) else {
         panic!("a bounded actor must still admit the one-byte result")

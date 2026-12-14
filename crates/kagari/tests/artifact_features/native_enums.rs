@@ -3,9 +3,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, HostPackage, InstallError, Limits, Managed, ManagedOutput,
-        NativeArray, NativeCtx, NativeEnum, NativeEnumField, NativeEnumVariant, NativeFault,
-        NativeFn, NativeLinkFault, NativeNominalSchema, NativeRef, NativeStruct, typed,
+        CompactProviders, Engine, HostPackage, InstallError, Managed, ManagedOutput, NativeArray,
+        NativeCtx, NativeEnum, NativeEnumField, NativeEnumVariant, NativeFault, NativeFn,
+        NativeLinkFault, NativeNominalSchema, NativeRef, NativeStruct, RuntimeLimits, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -236,10 +236,10 @@ fn source_free_native_enums_retain_nested_payloads() {
     let record = program
         .bind::<(), i32>("native_enum_preserves_struct_payload")
         .unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
         frames: 64,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     for _ in 0..if cfg!(miri) { 1 } else { 8 } {
         assert_eq!(actor.call(values, (), &cancel).unwrap(), 42);
@@ -255,10 +255,10 @@ fn native_enum_operations_check_variant_owner_tag_and_fields() {
     let engine = install::<RoundtripNested>(&cancel).unwrap();
     let program = engine.link(artifact(&cancel), &cancel).unwrap();
     let values = program.bind::<(), i32>("native_enum_values").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
         frames: 64,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let layout = "object does not match the linked aggregate layout";
     for (entry, kind, diagnostic) in [

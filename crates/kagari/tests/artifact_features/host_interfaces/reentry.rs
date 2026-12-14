@@ -2,8 +2,8 @@ use super::compact::{self, Counter, READER};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
     compact::{
-        CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, Limits,
-        LinkError, NativeFault, NativeRef, SharedHost, SharedProgram, TypedFunc, UniqueHost,
+        CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, LinkError,
+        NativeFault, NativeRef, RuntimeLimits, SharedHost, SharedProgram, TypedFunc, UniqueHost,
         Update,
     },
     error::RuntimeErrorKind,
@@ -71,7 +71,7 @@ impl HostFn for ReentrantRead {
                         state.publication.lock().unwrap().take().unwrap(),
                     )
                 })?;
-                let mut peer = program.runtime(Limits::default());
+                let mut peer = program.runtime(RuntimeLimits::default());
                 assert_eq!(peer.call(answer, (), ctx.cancel()).unwrap(), 42);
                 program.publish(update).unwrap();
                 assert_eq!(peer.call(answer, (), ctx.cancel()).unwrap(), 43);
@@ -132,7 +132,7 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
     let mutate = program.bind::<HostArgument, i32>("mutate").unwrap();
     let answer = program.bind::<(), i32>("answer").unwrap();
 
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });

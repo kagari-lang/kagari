@@ -9,7 +9,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{
-    CompactProviders, DriveStatus, FutureRoot, Limits, Program, StringCompletion, StringRoot,
+    CompactProviders, DriveStatus, FutureRoot, Program, RuntimeLimits, StringCompletion, StringRoot,
 };
 use kagari_source::source::SourceFile;
 
@@ -50,8 +50,8 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
         .bind_async::<(FutureRoot<StringRoot>,), StringRoot>("receive")
         .unwrap();
     let resumes = program.bind::<(), i32>("resumes").unwrap();
-    let mut actor = program.runtime(Limits::default());
-    let mut sibling = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let mut sibling = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let (input, complete): (_, StringCompletion) = actor.pending_string().unwrap();
     assert_eq!(
@@ -124,7 +124,7 @@ fn dropping_string_producer_cancels_wait_but_producer_does_not_keep_actor_alive(
     let receive = program
         .bind_async::<(FutureRoot<StringRoot>,), StringRoot>("receive")
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let (input, complete) = actor.pending_string().unwrap();
     let task = actor.submit(receive, (&input,), &cancel).unwrap();
     drop(input);

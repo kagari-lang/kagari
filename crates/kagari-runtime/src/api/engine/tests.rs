@@ -39,7 +39,10 @@ use crate::{
         NativeFault, NativeRef,
         host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost},
     },
-    vm::{Argument, Fault, Limits, Value, Vm, native::host::HostCtx, publication::SharedProgram},
+    vm::{
+        Argument, Fault, RuntimeLimits, Value, Vm, native::host::HostCtx,
+        publication::SharedProgram,
+    },
 };
 
 use super::{Engine, registration::HostPackage};
@@ -202,9 +205,9 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
         .bind::<(HostRoot<Player>, HostRoot<Player>, i32, HostRoot<Player>), i32>("adjust")
         .unwrap();
     RECURSIVE.set(Some(program.bind::<(i32,), i32>("recursive").unwrap()));
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 4,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let [player, source, keep] = [7_i32, 3, 23].map(|hp| {
         let registration = actor.register_host::<Player, _>(&player, hp).unwrap();
@@ -240,7 +243,7 @@ fn installed_host_natives_transfer_durable_handles_but_cannot_return_a_scoped_lo
     let update = linked.bind_export("update").unwrap();
     let check = linked.bind_export("check").unwrap();
     let escape = linked.bind_export("escape").unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     let first = vm.insert_host(&player, 7_i32).unwrap();
     let second = vm.insert_host(&player, 3_i32).unwrap();
     let first_root = vm.host_root(first, player.ty()).unwrap();
@@ -267,7 +270,7 @@ fn installed_host_natives_transfer_durable_handles_but_cannot_return_a_scoped_lo
         vm.run_named(&update, &args(2), &cancel),
         Err(error) if matches!(error.fault, Fault::Host(HostFault::Readonly))
     ));
-    let mut sibling = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut sibling = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     ISSUED.set(Some(sibling.insert_host(&player, 11_i32).unwrap()));
     assert!(matches!(
         vm.run_named(&update, &args(2), &cancel),
@@ -307,7 +310,10 @@ fn installed_native_host_loans_admit_before_callback_and_release_without_rollbac
         .unwrap();
     let adjust = linked.bind_export("adjust").unwrap();
     let check = linked.bind_export("check").unwrap();
-    let mut vm = Vm::actor(Arc::new(SharedProgram::new(linked)), Limits::default());
+    let mut vm = Vm::actor(
+        Arc::new(SharedProgram::new(linked)),
+        RuntimeLimits::default(),
+    );
     let target = vm.insert_host(&player, 7_i32).unwrap();
     let source = vm.insert_host(&player, 3_i32).unwrap();
     let keep = vm.insert_host(&player, 23_i32).unwrap();

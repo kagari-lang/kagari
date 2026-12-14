@@ -21,7 +21,7 @@ use crate::{
     },
     code::LinkError,
     host::{HostFault, HostFieldBinding},
-    vm::{Fault, Limits},
+    vm::{Fault, RuntimeLimits},
 };
 
 use super::{compile_fixture, stripped};
@@ -80,7 +80,7 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     ));
 
     let mut hp = 3;
-    let mut foreign = unrelated.runtime(Limits::default());
+    let mut foreign = unrelated.runtime(RuntimeLimits::default());
     assert!(matches!(
         foreign.scope_host(&update, &mut hp, (7, 8), &cancel),
         Err(error) if matches!(error.fault, Fault::InvalidEntry) && error.location.is_none()
@@ -88,7 +88,7 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     assert_eq!(hp, 3);
 
     let shared = initial.into_shared();
-    let mut runtime = shared.runtime(Limits::default());
+    let mut runtime = shared.runtime(RuntimeLimits::default());
     assert_eq!(
         runtime
             .scope_host(&update, &mut hp, (7, 8), &cancel)

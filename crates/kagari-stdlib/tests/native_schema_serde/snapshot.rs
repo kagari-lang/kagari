@@ -12,8 +12,8 @@ use kagari_base::{
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
     compact::{
-        DtoFieldType, DtoRegistration, DtoRoot, DtoSchema, InstallError, Limits, Program, SerdeDto,
-        SerdeFieldType,
+        DtoFieldType, DtoRegistration, DtoRoot, DtoSchema, InstallError, Program, RuntimeLimits,
+        SerdeDto, SerdeFieldType,
     },
     error::RuntimeErrorKind,
 };
@@ -100,7 +100,7 @@ fn a_panicking_owned_visitor_retires_partial_graphs_before_the_next_call() {
     let cancel = CancellationToken::default();
     let program = fixture(&cancel);
     let read = program.bind::<(DtoRoot<Value>,), i32>("inspect").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });

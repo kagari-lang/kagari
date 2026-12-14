@@ -8,7 +8,7 @@ use kagari_bytecode::{
 use kagari_exec::updates::limits::UpdateError;
 use kagari_runtime::{
     compact::{
-        BindError, CompactProviders, Limits, LinkError, Program, Runtime, StringRoot,
+        BindError, CompactProviders, LinkError, Program, Runtime, RuntimeLimits, StringRoot,
         StructBindError, StructFieldBindError,
     },
     error::RuntimeErrorKind,
@@ -24,10 +24,10 @@ const INTERIM: &str = include_str!("../fixtures/providers/buffer-interim.kgr");
 const RESTORE: &str = include_str!("../fixtures/providers/buffer-restore.kgr");
 const OLD_LITERAL: &str = "Alice from A 🦀";
 
-fn limited_heap() -> Limits {
-    Limits {
+fn limited_heap() -> RuntimeLimits {
+    RuntimeLimits {
         max_heap_bytes: 8 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     }
 }
 
@@ -44,7 +44,7 @@ fn script_history_runs_from_source_and_standalone_bytecode() {
         .link(stripped_product(draft, &cancel), &cancel)
         .unwrap();
     for program in [&from_source, &decoded] {
-        let mut actor = program.runtime(Limits::default());
+        let mut actor = program.runtime(RuntimeLimits::default());
         let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
         assert_eq!(actor.string(&result).unwrap(), "-123456789|250|history 🦀");
     }
@@ -91,7 +91,7 @@ fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
         owner.bind_field::<u64>("count"),
         Err(StructFieldBindError::Missing)
     ));
-    let mut sibling = program.runtime(Limits::default());
+    let mut sibling = program.runtime(RuntimeLimits::default());
     assert_eq!(
         sibling
             .call_method(&owner, &len, (), cancel)

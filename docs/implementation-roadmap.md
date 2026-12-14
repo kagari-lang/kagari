@@ -2210,6 +2210,12 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
   [native expansion](review.md#native-expansion-gates) keep their existing owners;
   live lookup/current calls do not complete them or establish a speedup.
 
+## Rust embedding SDK
+
+[UX01–UX07](sdk-api-redesign.md) are active. Replace the facade in stages,
+preserving Runtime ownership and source-free deployment. The SDK plan owns
+migration, acceptance and current progress.
+
 ## Other queued designs
 
 These are proposals, not active execution plans. Activation and exact sequencing
@@ -2219,7 +2225,6 @@ require a concrete task; implemented foundations are not prerequisites to replay
 | --- | --- |
 | [LLVM AOT](llvm-aot-design.md) | LA00–LA09 start with a verified scalar Windows bundle and extend to managed calls, Reloadable deployment and optimization. Static and Reloadable builds retain Runtime and GC. The [integer overflow proposal](llvm-aot-design.md#integer-overflow-policy) requires a separate language change across all engines. |
 | [Optimizing Cranelift JIT](jit-v2-architecture-design.md) | JV00–JV03 measure managed transitions and extend shared scalar, layout and receiver proofs. JV04–JV07 cover residual native calls, broader inlining, tiering and allocation. Preserve the [J01–J07](cranelift-expansion-plan.md) execution and AOT contracts. |
-| [Rust embedding SDK](sdk-api-redesign.md) | UX01–UX07 cover the single-crate facade, typed and dynamic script calls, independent Std selection, provider registration, DTOs and coordinated reload. The current embedding spec remains authoritative. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work

@@ -29,8 +29,8 @@ use kagari_exec::{
 use kagari_runtime::{
     compact::{
         CompactProviders, DebugPoint, DriveStatus, ErrorSource, HostCtx, HostDeclaration, HostFn,
-        HostPackage, HostRoot, Limits, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
-        StringRoot, TypedFunc, UniqueHost, typed,
+        HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
+        RuntimeLimits, StringRoot, TypedFunc, UniqueHost, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -298,7 +298,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .bind_async::<(HostRoot<Driver>, i32, i32), i32>("scheduled_run")
         .unwrap();
     let committed = program.bind::<(), i32>("committed").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         // The scheduled route must fit resume, run and reentered producer exactly.
         frames: 3,
         ..Default::default()
@@ -454,7 +454,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     let save = program.bind::<(i32,), ()>("save").unwrap();
     let invoke = program.bind::<(i32,), StringRoot>("invoke").unwrap();
     let current = program.bind::<(i32,), i32>("current").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         frames: 4,
         ..Default::default()
     });
@@ -557,7 +557,7 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
     let broken = program.bind::<(), i32>("read_broken").unwrap();
     let order = program.bind::<(), i32>("order").unwrap();
     let churn = program.bind::<(i32,), i32>("churn").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });

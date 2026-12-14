@@ -3,7 +3,7 @@ use std::{env, fs, hint::black_box, path::Path, time::Instant};
 
 use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{Engine, Limits, Program};
+use kagari_runtime::compact::{Engine, Program, RuntimeLimits};
 use kagari_source::source::SourceFile;
 use mlua::{Function, Lua, Result as LuaResult, Table};
 
@@ -152,10 +152,10 @@ impl Sampling {
             _ => panic!("unknown AWFY engine"),
         };
         // Havlak's recursive DFS can visit thousands of nodes before unwinding.
-        let limits = Limits {
+        let limits = RuntimeLimits {
             frames: 16384,
             bytes: 32 * 1024 * 1024,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         };
         let mut actor = program.runtime(limits);
         match mode {

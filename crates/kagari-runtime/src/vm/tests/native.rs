@@ -44,7 +44,7 @@ use crate::{
         bundled::CompactProviders,
     },
     vm::{
-        Argument, CallFrame, Execution, Fault, FaultOrigin, Limits, Scratch, Value, Vm,
+        Argument, CallFrame, Execution, Fault, FaultOrigin, RuntimeLimits, Scratch, Value, Vm,
         backtrace::ErrorTrace, native::NativeCtx, publication::SharedProgram,
     },
 };
@@ -273,7 +273,7 @@ fn one_provider_installation_links_independent_source_free_artifacts() {
         let run = program.bind::<(i32,), i32>("run").unwrap();
         assert_eq!(
             program
-                .runtime(Limits::default())
+                .runtime(RuntimeLimits::default())
                 .call(run, (-2,), &cancel)
                 .unwrap(),
             expected
@@ -332,7 +332,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
         .unwrap();
     let run = linked.bind_named(&run).unwrap();
     let text = linked.function_ref(&text).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     let Err(error) = vm.run_named(&run, &[Argument::Scalar((-10_i64) as u64)], &cancel) else {
         panic!("the Native provider must fail");
     };
@@ -518,7 +518,7 @@ fn retained_native_site_requires_its_exact_import_in_current_admission() {
     let [make, invoke, run, text] =
         [make, invoke, run, text].map(|id| first.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(first));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let Value::Ref(retained) = vm.run_named(&make, &[], &cancel).unwrap() else {
         panic!("expected exact closure");
     };
@@ -672,7 +672,7 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
     let (linked, [run, broken]) = link_reentry(["run", "broken"], &cancel);
     let run = linked.function_ref(&run).unwrap();
     let broken = linked.bind_named(&broken).unwrap();
-    let mut vm = Vm::dedicated(linked.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(linked.image.clone(), RuntimeLimits::default());
     vm.adopt().unwrap();
     let mut outer_banks = None;
     let mut collected = false;
@@ -726,7 +726,7 @@ fn native_reentry_selects_a_retained_closure_but_its_inner_call_uses_current_cod
     let (linked, [make, dispatch]) = link_reentry(["make", "dispatch"], &cancel);
     let [make, dispatch] = [make, dispatch].map(|entry| linked.bind_named(&entry).unwrap());
     let shared = Arc::new(SharedProgram::new(linked));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let prefix = root_string(&mut vm, "old");
     let offset = Argument::Scalar(40);
     let Ok(Value::Ref(callback)) = vm.run_named(&make, &[Argument::Ref(&prefix), offset], &cancel)
@@ -755,7 +755,7 @@ fn native_reentry_selects_a_retained_closure_but_its_inner_call_uses_current_cod
     };
     assert_eq!(run(&mut vm, &prefix, &callback), "old: 40+2=45");
 
-    let mut new_actor = Vm::actor(shared, Limits::default());
+    let mut new_actor = Vm::actor(shared, RuntimeLimits::default());
     let prefix = root_string(&mut new_actor, "new");
     let Ok(Value::Ref(callback)) =
         new_actor.run_named(&make, &[Argument::Ref(&prefix), offset], &cancel)

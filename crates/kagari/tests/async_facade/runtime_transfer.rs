@@ -5,7 +5,7 @@ use kagari::engine::{
     source::{SourceSession, prepare},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::Limits;
+use kagari_runtime::compact::RuntimeLimits;
 use kagari_source::source::SourceFile;
 use tokio::{runtime::Builder, sync::mpsc, task};
 
@@ -23,7 +23,7 @@ fn task_owns_a_live_runtime_across_message_receive_awaits() {
         .unwrap()
         .link(prepare(&checked, &Default::default()).unwrap(), &cancel)
         .unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let make = program.bind_struct::<()>("make", "Payload", &[]).unwrap();
     let healthy = program.bind::<(), i32>("healthy").unwrap();
     let payload = actor.call_struct(&make, (), &cancel).unwrap();

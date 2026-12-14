@@ -22,7 +22,7 @@ use crate::{
         typed,
     },
     vm::{
-        Argument, Fault, Limits, TypedRoot, Value, Vm, native::NativeCtx, poll_heap,
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx, poll_heap,
         tests::function,
     },
 };
@@ -163,7 +163,7 @@ fn independently_installed_provider_retains_array_results_across_callbacks_and_c
     )
     .unwrap();
     let entry = image.bind_named(&main).unwrap();
-    let mut vm = Vm::dedicated(image.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(image.image.clone(), RuntimeLimits::default());
     for _ in 0..3 {
         assert!(matches!(
             vm.run_named(&entry, &[], &cancel),

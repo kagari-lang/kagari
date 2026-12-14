@@ -3,7 +3,7 @@
 use super::{engine, sample};
 use kagari::engine::source::{SourceSession, prepare};
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::Limits;
+use kagari_runtime::compact::RuntimeLimits;
 use kagari_source::source::SourceFile;
 use std::time::Instant;
 
@@ -54,7 +54,7 @@ pub(super) fn run(check: bool) {
 
     let previous = count * (count + 1) / 2;
     let expected = count * (count + 3) / 2;
-    let mut fresh = fresh_program.runtime(Limits::default());
+    let mut fresh = fresh_program.runtime(RuntimeLimits::default());
     let fresh_current = fresh_program.bind::<(i32,), i32>("current").unwrap();
     let fresh_retain = fresh_program.bind::<(), ()>("retain").unwrap();
     let fresh_retained = fresh_program.bind::<(i32,), i32>("retained").unwrap();
@@ -74,7 +74,7 @@ pub(super) fn run(check: bool) {
     drop(fresh);
     drop(fresh_program);
 
-    let mut actor = original.runtime(Limits::default());
+    let mut actor = original.runtime(RuntimeLimits::default());
     let current = original.bind::<(i32,), i32>("current").unwrap();
     let retain = original.bind::<(), ()>("retain").unwrap();
     let retained = original.bind::<(i32,), i32>("retained").unwrap();

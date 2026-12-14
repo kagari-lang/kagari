@@ -28,7 +28,7 @@ use crate::{
     api::engine::registration::HostPackage,
     host::HostError,
     native::{binding::NativeFault, bundled::CompactProviders},
-    vm::{ExecutionError, Fault, Limits, driver::DriveStatus},
+    vm::{ExecutionError, Fault, RuntimeLimits, driver::DriveStatus},
 };
 
 use super::{compile_fixture, stripped};
@@ -86,7 +86,7 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
     let watched = program.bind::<(), ()>("watched").unwrap();
     let watched_task = program.bind_async::<(), ()>("watched_task").unwrap();
     let healthy = program.bind_async::<(), i32>("healthy").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let task = (!matches!(activation, Activation::Sync))
         .then(|| actor.submit(watched_task, (), &cancel).unwrap());
     let queued = actor.submit(healthy, (), &cancel).unwrap();
@@ -100,7 +100,7 @@ fn watchdog_timer_interrupts_only_the_active_actor(#[case] activation: Activatio
             thread::sleep(DEADLINE);
             watchdog.expire();
             // The watched actor is still active and its expiry is live.
-            let mut sibling = program.runtime(Limits::default());
+            let mut sibling = program.runtime(RuntimeLimits::default());
             let task = sibling.submit(healthy, (), cancel).unwrap();
             assert_eq!(sibling.drive_ready().unwrap(), DriveStatus::Idle);
             assert_eq!(task.outcome().unwrap().result().unwrap(), 42);

@@ -1,6 +1,6 @@
 # User-facing Rust SDK API redesign (`kagari`)
 
-**Proposed API, not implemented.** This plan fixes the target signatures and
+**Active migration.** This plan fixes the target signatures and
 ownership for UX01–UX07. The [embedding spec](spec/embedding-api.md) and
 [registration guide](native-registration.md) describe the current API.
 Code blocks below show the target. Run the complete examples as independent
@@ -702,6 +702,14 @@ Prove the public path in a separate Cargo manifest with no workspace dev
 dependencies. SDK examples alone can mask missing dependencies.
 
 ## 8. Implementation order and acceptance
+
+### Migration status
+
+UX01 started. The Runtime now calls its execution and conversion limits
+`RuntimeLimits` and `ConversionLimits`. Existing fields and defaults are
+unchanged. Selected SDK builds with and without defaults passed before
+migration. The rename passed workspace Clippy, formatting, structure and diff checks. The facade,
+feature and consumer checks remain pending. Full matrices belong to CI.
 
 Migrate affected callers in the phase replacing their entrypoint. Preserve
 existing format and ABI identifiers. Keep unrelated backend work out of this

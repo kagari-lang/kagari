@@ -4,8 +4,8 @@ use std::sync::Arc;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use super::{
-    Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Limits, Opcode, Scratch,
-    StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, function,
+    Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Opcode, RuntimeLimits,
+    Scratch, StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, function,
 };
 
 const SOURCE: &str = include_str!("../../../../kagari-compiler/tests/fixtures/compact-tail.kgr");
@@ -21,9 +21,9 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     let (_, returns_ref) = function(&product, "returns_ref");
     let image = StagedProgram::link(product, &cancel).unwrap();
     let rotate = image.function_ref(&rotate).unwrap();
-    let limits = Limits {
+    let limits = RuntimeLimits {
         frames: 1,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     };
     let mut vm = Vm::dedicated(image.image.clone(), limits);
     let args = [101, 30, 7].map(Argument::Scalar);
@@ -142,7 +142,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
         })
         .unwrap();
     let slot = old.function_ref(&rotate).unwrap();
-    let mut vm = Vm::dedicated(current.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(current.image.clone(), RuntimeLimits::default());
     let args = [3, 30, 7].map(Argument::Scalar);
     for frames in [1, 2] {
         let mut scratch = Scratch::default();
@@ -154,9 +154,9 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
-            limits: Limits {
+            limits: RuntimeLimits {
                 frames,
-                ..Limits::default()
+                ..RuntimeLimits::default()
             },
             cancel: &cancel,
             host: None,

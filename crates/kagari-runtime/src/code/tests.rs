@@ -1,7 +1,7 @@
 mod re02;
 
 use super::{LinkError, StagedProgram};
-use crate::vm::{Argument, Fault, Limits, Value, Vm, publication::SharedProgram};
+use crate::vm::{Argument, Fault, RuntimeLimits, Value, Vm, publication::SharedProgram};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -423,7 +423,7 @@ fn semantic_impl_reordering_does_not_retarget_existing_named_bindings_or_boxes()
         [make, counter, invoke, total, read.clone(), other.clone()]
             .map(|id| initial.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(initial.clone()));
-    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let mut value = |entry, n| {
         let Value::Ref(root) = actor
             .run_named(entry, &[Argument::Scalar(n)], &cancel)
@@ -541,13 +541,13 @@ fn a_binding_from_a_losing_candidate_cannot_enter_the_winners_new_slot() {
     let (loser, left_slot, left) = prepare("left");
     let (winner, right_slot, right) = prepare("right");
     assert_eq!(left_slot, right_slot);
-    let mut dedicated = Vm::dedicated(winner.image.clone(), Limits::default());
+    let mut dedicated = Vm::dedicated(winner.image.clone(), RuntimeLimits::default());
     assert!(
         matches!(dedicated.run_named(&left, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
     shared.publish(winner).unwrap();
     assert!(matches!(shared.publish(loser), Err(Fault::StaleImage)));
-    let mut vm = Vm::actor(shared, Limits::default());
+    let mut vm = Vm::actor(shared, RuntimeLimits::default());
     assert!(
         matches!(vm.run_named(&left, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
@@ -653,7 +653,7 @@ fn same_contract_export_retarget_preserves_existing_named_binding() {
     let initial = StagedProgram::link(verify(draft.clone()), &cancel).unwrap();
     let retained = initial.bind_named(&old).unwrap();
     let shared = Arc::new(SharedProgram::new(initial));
-    let mut actor = Vm::actor(shared.clone(), Limits::default());
+    let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     let next = shared
         .prepare(&cancel, |_| {
             draft

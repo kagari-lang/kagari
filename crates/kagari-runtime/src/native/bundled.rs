@@ -34,7 +34,7 @@ use crate::{
         managed::NativeTarget,
         task::valid_task_storage,
     },
-    vm::{Limits, driver::DriveStatus, native::NativeCtx},
+    vm::{RuntimeLimits, driver::DriveStatus, native::NativeCtx},
 };
 use crate::{error::RuntimeError, host::HostError};
 
@@ -355,7 +355,7 @@ impl CompactProviders {
             let program = engine.link(product, cancel)?;
             let function = program.bind::<(), ()>(entry)?;
             program
-                .runtime(Limits::default())
+                .runtime(RuntimeLimits::default())
                 .call(function, (), cancel)
                 .map_err(|error| format!("Compact execution of {entry}: {error:?}"))?;
         }
@@ -371,7 +371,7 @@ impl CompactProviders {
     ) -> Result<i32, Box<dyn Error>> {
         let program = self.into_engine().link(product, cancel)?;
         let function = program.bind_async::<(TaskScopeRoot,), i32>(entry)?;
-        let mut actor = program.runtime(Limits::default());
+        let mut actor = program.runtime(RuntimeLimits::default());
         let scope = actor.task_scope();
         let handle = scope.handle(&mut actor)?;
         let task = actor.submit(function, (&handle,), cancel)?;

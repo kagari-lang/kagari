@@ -3,7 +3,7 @@ use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, Limits},
+    compact::{DtoRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
@@ -50,7 +50,7 @@ fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
     let pull = program.bind::<(), DtoRoot<Pair>>("pull").unwrap();
     let calls = program.bind::<(), i32>("calls").unwrap();
     let clear = program.bind::<(), ()>("clear").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
@@ -108,7 +108,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     let retain = shared.bind::<(), ()>("retain").unwrap();
     let pull = shared.bind::<(), DtoRoot<Pair>>("pull").unwrap();
     let release = shared.bind::<(), ()>("release").unwrap();
-    let mut actor = shared.runtime(Limits {
+    let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });

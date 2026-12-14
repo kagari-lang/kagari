@@ -6,7 +6,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, ExecutionError, Limits},
+    compact::{DtoRoot, ExecutionError, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 
@@ -166,7 +166,7 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
     // The third comparison is in a later merge, after descending pairs have
     // already swapped. Allocate past the heap budget inside that comparison.
     for (should_cancel, token) in [(false, &cancel), (true, &interrupt)] {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
             ..Default::default()
         });
@@ -266,7 +266,7 @@ fn aliased_list_edits_commit_before_wrapped_invalidation_and_allow_cutoff() {
     let attempt = program.bind::<(), ()>("attempt").unwrap();
     let committed = program.bind::<(), DtoRoot<State>>("committed").unwrap();
     let cutoff = program.bind::<(), bool>("cutoff").unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });

@@ -3,7 +3,7 @@ use std::{hint::black_box, sync::Arc, time::Instant};
 use kagari_mir::passes::OptLevel;
 
 use super::{
-    Argument, CancellationToken, FunctionRef, Limits, SCALARS, SharedProgram, StagedProgram,
+    Argument, CancellationToken, FunctionRef, RuntimeLimits, SCALARS, SharedProgram, StagedProgram,
     TypedRoot, Value, Vm, compile_with_level, function,
 };
 
@@ -55,7 +55,7 @@ fn dedicated_execution() {
         let (_, identity) = function(&product, name);
         let image = StagedProgram::link(product, &cancel).unwrap();
         let slot = image.function_ref(&identity).unwrap();
-        let mut vm = Vm::dedicated(image.image, Limits::default());
+        let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
         measure(label, &mut vm, slot, &[], expected, &cancel);
     }
 
@@ -63,7 +63,7 @@ fn dedicated_execution() {
     let identities = ["make", "counter", "invoke"].map(|name| function(&product, name).1);
     let image = StagedProgram::link(product, &cancel).unwrap();
     let [make, counter, invoke] = identities.map(|id| image.function_ref(&id).unwrap());
-    let mut vm = Vm::dedicated(image.image, Limits::default());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
     let mut root = |slot, scalar| {
         let Value::Ref(root) = vm.run(slot, &[Argument::Scalar(scalar)], &cancel).unwrap() else {
             panic!("expected interface or struct root");
@@ -91,7 +91,7 @@ fn idle_actor_rss() {
     let before = resident_bytes();
     let start = Instant::now();
     let mut actors = Vec::with_capacity(ACTORS);
-    actors.extend((0..ACTORS).map(|_| Vm::actor(shared.clone(), Limits::default())));
+    actors.extend((0..ACTORS).map(|_| Vm::actor(shared.clone(), RuntimeLimits::default())));
     let elapsed = start.elapsed();
     let after = resident_bytes();
     assert_eq!(black_box(&actors).len(), ACTORS);

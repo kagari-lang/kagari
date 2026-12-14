@@ -3,7 +3,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{DebugPoint, DriveStatus, DtoRoot, FutureRoot, Limits},
+    compact::{DebugPoint, DriveStatus, DtoRoot, FutureRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 
@@ -29,9 +29,9 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         (Some(set), Ok("replacement:41")),
         (Some(push), Err("collection changed during iteration")),
     ] {
-        let mut actor = program.runtime(Limits {
+        let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8 * 1024,
-            ..Limits::default()
+            ..RuntimeLimits::default()
         });
         let (input, done) = actor.pending_scalar::<i32>().unwrap();
         let task = actor
@@ -90,7 +90,7 @@ fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     let shuffle = program.bind_async::<(), i32>("shuffle_values").unwrap();
     let order = program.bind::<(), i32>("digit_order").unwrap();
     let next = program.bind::<(), u64>("next_word").unwrap();
-    let mut actor = program.runtime(Limits::default());
+    let mut actor = program.runtime(RuntimeLimits::default());
     let task = actor.submit(shuffle, (), &cancel).unwrap();
 
     // The first back edge in shuffle follows the completed swap, not a draw retry.

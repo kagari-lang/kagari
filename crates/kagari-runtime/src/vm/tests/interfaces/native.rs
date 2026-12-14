@@ -42,7 +42,7 @@ use crate::{
         ReferenceType, Script, typed,
     },
     vm::{
-        Argument, CallFrame, Execution, Fault, Limits, Scratch, SharedProgram, Value, Vm,
+        Argument, CallFrame, Execution, Fault, RuntimeLimits, Scratch, SharedProgram, Value, Vm,
         native::NativeCtx,
         tests::{assert_idle, function, wire_draft},
     },
@@ -473,7 +473,7 @@ fn native_never_calls_require_exact_installation_and_preserve_the_provider_fault
 
     let (_, make) = function(&verified, "make");
     let staged = StagedProgram::link_with_bindings(verified, bindings(true), &cancel).unwrap();
-    let mut vm = Vm::dedicated(staged.image.clone(), Limits::default());
+    let mut vm = Vm::dedicated(staged.image.clone(), RuntimeLimits::default());
     let make = staged.bind_named(&make).unwrap();
     let boxed = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
@@ -524,7 +524,7 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     let invoke_slot = staged.function_ref(&invoke).unwrap();
     let [make, invoke] = [make, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged.clone()));
-    let mut vm = Vm::actor(shared.clone(), Limits::default());
+    let mut vm = Vm::actor(shared.clone(), RuntimeLimits::default());
     let boxed = rooted(
         vm.run_named(&make, &[Argument::Scalar(3)], &cancel)
             .unwrap(),

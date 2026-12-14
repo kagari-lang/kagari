@@ -8,7 +8,7 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::ids::FunctionRef;
-use kagari_runtime::compact::{CompactProviders, Limits};
+use kagari_runtime::compact::{CompactProviders, RuntimeLimits};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 
@@ -51,9 +51,9 @@ fn repeated_dispatch_cost(source: String, expected: i32) -> (usize, usize) {
     );
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(verified, &cancel).unwrap();
-    let mut actor = program.runtime(Limits {
+    let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 16 * 1024,
-        ..Limits::default()
+        ..RuntimeLimits::default()
     });
     let mut run = || {
         let actual = actor.run_entry(&cancel).unwrap().scalar::<i32>();

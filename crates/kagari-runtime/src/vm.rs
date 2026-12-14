@@ -66,7 +66,7 @@ use super::{
 
 /// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
-pub struct Limits {
+pub struct RuntimeLimits {
     /// Maximum number of live execution frames.
     pub frames: usize,
     /// Maximum bytes of execution stack storage.
@@ -75,7 +75,7 @@ pub struct Limits {
     pub max_heap_bytes: usize,
 }
 
-impl Default for Limits {
+impl Default for RuntimeLimits {
     fn default() -> Self {
         Self {
             frames: 4096,
@@ -351,11 +351,11 @@ pub(super) struct Vm {
     tasks: Option<Box<driver::TaskRuntime>>,
     native: ActorNative,
     observation: Option<BackendCounts>,
-    limits: Limits,
+    limits: RuntimeLimits,
 }
 
 impl Vm {
-    pub(super) fn actor(shared: Arc<SharedProgram>, limits: Limits) -> Self {
+    pub(super) fn actor(shared: Arc<SharedProgram>, limits: RuntimeLimits) -> Self {
         let (active, subscription) = shared.subscribe();
         let host = active.host_bindings().map(HostStore::new);
         Self {
@@ -372,7 +372,7 @@ impl Vm {
         }
     }
 
-    pub(super) fn dedicated(image: Arc<ProgramImage>, limits: Limits) -> Self {
+    pub(super) fn dedicated(image: Arc<ProgramImage>, limits: RuntimeLimits) -> Self {
         let host = image.host_bindings().map(HostStore::new);
         Self {
             active: image,
@@ -634,7 +634,7 @@ struct Execution<'a> {
     scratch: &'a mut Scratch,
     heap: &'a mut GcHeap,
     statics: &'a mut StaticCells,
-    limits: Limits,
+    limits: RuntimeLimits,
     cancel: &'a CancellationToken,
     host: Option<HostAccess<'a>>,
     tasks: Option<&'a mut driver::TaskRuntime>,
@@ -650,7 +650,7 @@ impl Scratch {
     /// Check arity and reserve the entire frame before publishing either bank.
     fn reserve_entry(
         &mut self,
-        limits: Limits,
+        limits: RuntimeLimits,
         index: BodyIndex,
         body: &PreparedFunc,
         retain: bool,
