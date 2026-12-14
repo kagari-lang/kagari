@@ -1,0 +1,254 @@
+use alloc::buffer::Buffer;
+
+use core::iter::Iterator;
+
+use core::ops::{Add, Index};
+
+use core::option::Some;
+
+use std::collections::Vec;
+
+fn step(x: i32) -> i32 {
+    x + 1
+}
+
+fn increment<T: Add<T>>(x: T, delta: T) -> T::Output {
+    x + delta
+}
+
+fn relay<T>(x: T) -> T {
+    x
+}
+
+fn forward(x: i32) -> i32 {
+    relay(step(relay(x)))
+}
+
+struct Counter {
+    var value: i32
+}
+
+impl Counter {
+    fn set(self, value: i32) {
+        self.value = value;
+    }
+
+    fn get(self) -> i32 {
+        self.value
+    }
+}
+
+fn items() -> Vec<i32> {
+    Vec::from([1, 2, 3, 4, 5, 6, 7, 8])
+}
+
+pub fn step_flat() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < __N__ {
+        state += 1;
+        i += 1;
+    }
+    state
+}
+
+pub fn step_call() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < __N__ {
+        state = step(state);
+        i += 1;
+    }
+    state
+}
+
+pub fn step_generic() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < __N__ {
+        state = increment(state, 1);
+        i += 1;
+    }
+    state
+}
+
+pub fn step_forward() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < __N__ {
+        state = forward(state);
+        i += 1;
+    }
+    state
+}
+
+pub fn field_direct() -> i32 {
+    var state = 0;
+    val counter = Counter { value: 0 };
+    var i = 0;
+    while i < __N__ {
+        counter.value = state + 1;
+        state = counter.value;
+        i += 1;
+    }
+    state
+}
+
+pub fn field_methods() -> i32 {
+    var state = 0;
+    val counter = Counter { value: 0 };
+    var i = 0;
+    while i < __N__ {
+        counter.set(state + 1);
+        state = counter.get();
+        i += 1;
+    }
+    state
+}
+
+pub fn field_getter() -> i32 {
+    var state = 0;
+    val counter = Counter { value: 0 };
+    var i = 0;
+    while i < __N__ {
+        counter.value = state + 1;
+        state = counter.get();
+        i += 1;
+    }
+    state
+}
+
+pub fn option_branch() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < __N__ {
+        if (i & 1) == 0 {
+            state += 3;
+        }
+        i += 1;
+    }
+    state
+}
+
+pub fn result_branch() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < __N__ {
+        if (i & 1) == 0 {
+            state += 3;
+        } else {
+            state -= 7;
+        }
+        i += 1;
+    }
+    state
+}
+
+pub fn array_index() -> i32 {
+    var state = 0;
+    val values = [1, 2, 3, 4, 5, 6, 7, 8];
+    var i = 0;
+    while i < __N__ {
+        state += values[(i & 7) as u64];
+        i += 1;
+    }
+    state
+}
+
+pub fn buffer_read() -> i32 {
+    var state = 0;
+    val values: Buffer<i32> = Buffer::new(8u64);
+    var j = 0;
+    while j < 8 {
+        values.write(j as u64, j + 1);
+        j += 1;
+    }
+    var i = 0;
+    while i < __N__ {
+        state += values.read((i & 7) as u64);
+        i += 1;
+    }
+    state
+}
+
+pub fn vec_index() -> i32 {
+    var state = 0;
+    val values = items();
+    var i = 0;
+    while i < __N__ {
+        state += values[(i & 7) as u64];
+        i += 1;
+    }
+    state
+}
+
+pub fn vec_get() -> i32 {
+    var state = 0;
+    val values = items();
+    var i = 0;
+    while i < __N__ {
+        if val Some(value) = values.get((i & 7) as u64) {
+            state += value;
+        }
+        i += 1;
+    }
+    state
+}
+
+pub fn vec_iter() -> i32 {
+    var state = 0;
+    val values = items();
+    var i = 0;
+    while i < __N__ {
+        val cursor = values.iter();
+        while val Some(value) = cursor.next() {
+            state += value;
+        }
+        i += 8;
+    }
+    state
+}
+
+pub fn vec_each() -> i32 {
+    var state = 0;
+    val values = items();
+    val add = |value: i32| {
+        state += value;
+    };
+    var i = 0;
+    while i < __N__ {
+        values.iter().for_each(add);
+        i += 8;
+    }
+    state
+}
+
+pub fn vec_push_pop() -> i32 {
+    var state = 0;
+    val values: Vec<i32> = Vec::new();
+    values.reserve(1u64);
+    var i = 0;
+    while i < __N__ {
+        values.push((i & 7) + 1);
+        if val Some(value) = values.pop() {
+            state += value;
+        }
+        i += 1;
+    }
+    state
+}
+
+pub fn array_push_pop() -> i32 {
+    var state = 0;
+    val values = [0];
+    var length = 0;
+    var i = 0;
+    while i < __N__ {
+        values[length] = (i & 7) + 1;
+        length += 1;
+        length -= 1;
+        state += values[length];
+        i += 1;
+    }
+    state
+}

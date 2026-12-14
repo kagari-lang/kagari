@@ -66,7 +66,7 @@ def runner_rows(suite, *, aot=True):
 
 
 class MatchedHarnessTests(unittest.TestCase):
-    def test_combined_command_builds_once_and_publishes_all_47_classified_workloads(self):
+    def test_combined_command_builds_once_and_publishes_all_classified_workloads(self):
         calls = []
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -114,8 +114,10 @@ class MatchedHarnessTests(unittest.TestCase):
             self.assertEqual(metadata["binary_sha256"], hashlib.sha256(b"synthetic runner").hexdigest())
             self.assertGreaterEqual(metadata["build_wall_seconds"], 0)
             native = {(row["suite"], row["workload"]): row for row in report["native_comparison"]}
-            self.assertEqual(len(report["lua_comparison"]), 47)
-            self.assertEqual(len(native), 47)
+            individual = {("original", name) for name in ORIGINAL} | {("micro", name) for name in MICRO_CASES}
+            expected = individual | {("forms", f"forms_{name}") for name in FORMS}
+            self.assertEqual(len(report["lua_comparison"]), len(expected))
+            self.assertEqual(set(native), expected)
             for row in native.values():
                 self.assertEqual(set(row["routes"]), {"kagari_vm", "kagari_jit", "kagari_aot", "lua54"})
                 for engine in ("kagari_jit", "kagari_aot"):
@@ -130,7 +132,8 @@ class MatchedHarnessTests(unittest.TestCase):
             forms, = [row for row in report["native_images"] if row["suite"] == "forms"]
             self.assertEqual((forms["image"], forms["code_bytes"]["kagari_jit"], forms["code_bytes"]["kagari_aot"]),
                              ("forms_module", [733, 733], [977, 977]))
-            self.assertEqual(len(report["native_images"]), 37)
+            images = [(row["suite"], row["image"]) for row in report["native_images"]]
+            self.assertCountEqual(images, individual | {("forms", "forms_module")})
             per_suite = json.loads((output / report["suites"]["original"]).read_text(encoding="utf-8"))
             self.assertEqual(per_suite["metadata"]["suite"], "original")
             self.assertIn("code_bytes", {row["phase"] for row in per_suite["raw"]})

@@ -68,6 +68,282 @@ Inlining before verification would lose the ordinary edge unless the
 product retained equivalent evidence. Start with controls that expose
 all three costs and keep an unmodified executable for later pairing.
 
+The [control](performance-baseline.md#ie14-m1-max-controls-2026-12-14)
+scored 1.0441×. The new micro group shares the existing runner,
+Rust oracles, fixture hashes, precompilation, native probes and reports.
+Fifty thousand and three increments cost 3.21 ns each in the flat loop
+vs 25.33 with a direct helper, 0.73 vs 103.95 under actual JIT.
+The direct caller has four scalar locals. Word 5 stages s3 into s4,
+word 6 calls the two-instruction body returning into s2 and the loop
+copies s2 back to s3. Inspect the loop shape as well as each removed
+call. IE15 will vary argument copies and reoptimization independently.
+
+New cases pass check, native and observed runs. The Python harness tests
+initially expected 37 images. Replace stale totals with exact workload
+and image membership including the one shared forms module. All five
+matched tests then passed, other selected harness tests passed with two
+skips. Structure, format, fixture format, workspace Clippy and diff
+passed. No new Rust imports, unsafe, state in production or ABI changes.
+Use separate diagnostic builds for roots, GC and generated instructions.
+
+### Primary sources for the IE15–IE20 experiments
+
+#### IE15–IE18 source checks for inlining and invalidation
+
+The probes below distinguish hypotheses. These mechanisms alone establish no
+Kagari speedup.
+
+**HotSpot, OpenJDK 25 build 36**
+
+- C1 [GraphBuilder::try_inline](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/c1/c1_GraphBuilder.cpp#L3493-L3545)
+  tries intrinsics before [full expansion](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/c1/c1_GraphBuilder.cpp#L3854-L3916).
+  Depth, recurrence and size bound compiler work. C2's compilation-local
+  [InlineTree](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/bytecodeInfo.cpp#L41-L101)
+  associates each edge with a caller bytecode index (BCI) and charges ancestors.
+  [Frequent sites](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/bytecodeInfo.cpp#L155-L189)
+  and some constructors or iterator producers with escape analysis can earn
+  larger budgets. [Expansion](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/bytecodeInfo.cpp#L361-L480)
+  also considers accessors, graph growth and indirect recursion. For eager
+  Kagari linking, start with finite direct leaves. Compare identical-size
+  targets on hot and cold edges, measuring link work as well as removed calls.
+- [MethodData receiver counts](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/methodData.hpp#L1151-L1276)
+  inform [Compile::call_generator](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/doCall.cpp#L109-L169).
+  [Predicted receivers](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/doCall.cpp#L262-L367)
+  need a miss path. Class hierarchy analysis can depend on a unique implementor
+  and method, yet still guard the incoming value. Dynamic class loading can
+  invalidate those assumptions via [class dependencies](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/codeCache.cpp#L1225-L1239).
+  [LibraryCallKit](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/library_call.cpp#L221-L286)
+  instead recognizes VM-defined operations such as checked addition. Compare a
+  linked leaf against two alternating receivers. An exact declaration does
+  not freeze an ordinary Kagari body or identify a dynamic receiver.
+- The code cache owns compiled methods (nmethods). [JVMTI redefinition](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L4071-L4103)
+  at a safepoint marks broadly if dependencies are incomplete. With coverage,
+  the [cache scan](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/codeCache.cpp#L1297-L1332)
+  still visits nmethods and selects those with old method metadata. This is
+  distinct from a reverse graph for every edge. [Closing entry](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/nmethod.cpp#L2004-L2070),
+  [walking threads to deoptimize](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/deoptimization.cpp#L1061-L1074)
+  and [reclaiming code](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/nmethod.cpp#L2091-L2171)
+  are separate. [OSR](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/compiler/compilationPolicy.cpp#L1484-L1522)
+  compiles a loop entry at a specific BCI to change tiers during a long run.
+  Kagari can let an active synchronous chain finish on its adopted image.
+  Compare changing a shared helper with changing a cold leaf, retaining A
+  during B. Check that A's closure under B selects A's canonical body and
+  calls B's helper. Preserve cumulative generic demand before expansion.
+- C2 [JVMState](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/callnode.hpp#L200-L223)
+  links inlined scopes and locates locals, stack, monitors and scalarized
+  fields. [Code emission](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/output.cpp#L1001-L1050)
+  records physical GC maps and [logical scopes](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/output.cpp#L1196-L1224).
+  [ScopeDesc](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/scopeDesc.cpp#L163-L191)
+  decodes the chain on demand. [Exception routing](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/sharedRuntime.cpp#L756-L808)
+  walks senders by BCI and depth. For a non-suspending Kagari divide, test
+  whether a cold callee PC plus caller site suffices for faults. Use canonical
+  calls under observation or insufficient frame and bank headroom. Verify
+  conditional overflow after a committed effect.
+- [ConnectionGraph](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/escape.cpp#L284-L321)
+  separates escape from scalar replaceability. [Macro expansion](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/macro.cpp#L1058-L1100)
+  checks uses and [describes scalarized objects](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/macro.cpp#L746-L783)
+  at safepoints. [Frame reconstruction](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/deoptimization.cpp#L542-L577)
+  can itself encounter allocation failure. Compare immediate match with storage
+  into an escaping field under bounded heap and forced collection. Kagari also
+  has admission and GC timing obligations at the original allocation.
+
+**V8 13.8.258.6**
+
+- [FeedbackNexus](https://github.com/v8/v8/blob/13.8.258.6/src/objects/feedback-vector.cc#L1130-L1176)
+  records property IC map/handler feedback. TurboFan [pins bytecode and
+  rechecks feedback](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-inlining-heuristic.cc#L75-L117),
+  [budgets small sites separately](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-inlining-heuristic.cc#L289-L330)
+  and [splices arguments, effects, control, FrameState and exceptions](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-inlining.cc#L123-L184).
+  [MaglevGraphBuilder](https://github.com/v8/v8/blob/13.8.258.6/src/maglev/maglev-graph-builder.cc#L8565-L8694)
+  rejects direct recursion and applies a hard depth limit even to eager small
+  calls. Compare a bounded straight-line expansion with a full CFG splice.
+- [Call feedback](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-call-reducer.cc#L4766-L4818)
+  predicts the target. An incoming argument can change without mutating any
+  shared metadata, so the specialization checks identity or closure feedback
+  cell. [MapInference](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/map-inference.cc#L109-L138)
+  can instead rely on a tracked stable map or emit map checks. On the cold path
+  [CompilationDependencies::Commit](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/compilation-dependencies.cc#L1456-L1478)
+  revalidates before installation. [Weak code wrappers](https://github.com/v8/v8/blob/13.8.258.6/src/objects/dependent-code.cc#L64-L101)
+  let objects [invalidate dependency groups](https://github.com/v8/v8/blob/13.8.258.6/src/objects/dependent-code.cc#L135-L182)
+  without keeping dead code alive. [With leaptiering](https://github.com/v8/v8/blob/13.8.258.6/src/objects/code-inl.h#L521-L579)
+  marking redirects a still-matching dispatch entry. Kagari can test an
+  immutable image instead of installing reverse links. Alternate closure
+  captures and bodies under one image to expose any unjustified substitution.
+- [Array.forEach lowering](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-call-reducer.cc#L1542-L1603)
+  checkpoints index k for eager failure before the callback and k+1 for lazy
+  deoptimization on return. [Stack patching](https://github.com/v8/v8/blob/13.8.258.6/src/deoptimizer/deoptimizer.cc#L353-L405)
+  directs marked activations to a trampoline. [Reconstruction](https://github.com/v8/v8/blob/13.8.258.6/src/deoptimizer/deoptimizer.cc#L1989-L2012)
+  preserves returned values. [EscapeAnalysisReducer](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/escape-analysis-reducer.cc#L136-L200)
+  represents virtual fields and repeated object IDs in deopt state.
+  [Generic lowering](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-generic-lowering.cc#L89-L129)
+  distinguishes builtin descriptors from runtime C entry. Keep Kagari
+  callback and suspension continuations canonical until there is a measured
+  reason to reconstruct them. Test a callback that commits once, reenters,
+  then fails. Separately isolate a linked non-reentrant leaf.
+
+#### IE16–IE18 — Ownership lessons from CoreCLR and BEAM
+
+**CoreCLR, [dotnet/runtime v10.0.0](https://github.com/dotnet/runtime/tree/v10.0.0/src/coreclr)
+(`60629d14374c`).** Distinguish three protocols before borrowing any of them.
+
+- During [tier promotion](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/tieredcompilation.cpp#L252-L326)
+  the manager attaches a pending `NativeCodeVersion` to one IL version.
+  Call counting and optional instrumentation buy profile data. Hot ReadyToRun
+  code can go to instrumented Tier 1 to avoid falling back to unoptimized code.
+  The worker compiles off the calling path.
+  [SetActiveNativeCodeVersion](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/codeversion.cpp#L1037-L1066)
+  changes that parent's active child but only publishes its entry if the IL
+  parent is active. Test a late worker result against the original image
+  identity. An unchanged function name says nothing about its inlined callees.
+- Profiler [ReJIT with inliners](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/rejit.cpp#L543-L594)
+  can batch affected code versions. The block-inlining flag triggers both
+  [ReadyToRun map and JIT lookups](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/rejit.cpp#L712-L848).
+  With tracking enabled, [successful inline reports](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/jitinterface.cpp#L8099-L8106)
+  record the final compiled root even for nested inlinees.
+  The [module's map](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/inlinetracking.cpp#L737-L795)
+  deduplicates under a lock and associates inliners with their loader allocator.
+  This moves discovery out of each call. For a future incremental Kagari
+  experiment, count distinct roots containing a changed leaf versus a cold
+  edit. Preserve concrete application, layout and provider dependencies.
+- [Hot Reload via ApplyUpdate](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/assemblynative.cpp#L1369-L1408)
+  uses Edit and Continue (EnC). The [module](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/encee.cpp#L199-L253)
+  copies delta IL into loader memory and updates method definitions.
+  [UpdateMethod](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/encee.cpp#L357-L392)
+  resets stable entries for future calls, walking loaded generic instantiations.
+  CoreCLR [excludes EnC, collectible and dynamic methods](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/codeversion.cpp#L2107-L2121)
+  from the version manager above. [canInline](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/jitinterface.cpp#L7803-L7817)
+  rejects debuggable callees. Resetting an entry alone could never repair
+  already copied code. Kagari can instead bind that copy to an immutable
+  execution environment and select canonical code for retained bodies.
+
+RyuJIT separates eligibility from profitability. A root [InlineStrategy](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/inline.cpp#L887-L943)
+limits depth and estimates compilation effort. The [default policy](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/inlinepolicy.cpp#L912-L940)
+compares native size with displaced call cost times a multiplier.
+[ProfilePolicy](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/inlinepolicy.cpp#L3111-L3191)
+weights estimated instructions saved per extra byte by frequency.
+For a guessed receiver it can [spill effectful arguments before testing](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/indirectcalltransformer.cpp#L600-L733)
+and [retain the indirect call on misses](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/indirectcalltransformer.cpp#L1172-L1221).
+[Generic sharing](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/vm/generics.cpp#L27-L56)
+canonicalizes reference arguments where enabled. [Physical promotion](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/promotion.cpp#L5-L32)
+splits eligible struct locals and reconciles aggregate accesses with reads
+and writebacks. For Kagari, try bounded concrete leaves, count growth and moves,
+change the receiver on the second call, and require a separate nonescape,
+identity and allocation proof for GC objects.
+
+**BEAM, [Erlang/OTP 28.0](https://github.com/erlang/otp/tree/OTP-28.0/erts/emulator/beam)
+(`9e6f6742c4d9`, interpreter path).** [Each module](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/module.h#L30-L53)
+holds current and old versions. Separately, [three global table indices](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/code_ix.h#L30-L50)
+allow staging without immediately overwriting entries still in use by builtins.
+[Commit](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/code_ix.c#L102-L154)
+rotates the active index. The [loader](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/beam_load.c#L410-L486)
+rewrites generic instruction windows, including [light builtin selection and
+move-to-X0 plus external call](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/emu/ops.tab#L912-L943),
+and [patches imports to exports](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/emu/emu_load.c#L605-L624).
+[Local dispatch](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/emu/macros.tab#L175-L220)
+uses a relative target. External calls consult the active export address,
+so [local recursion can stay old](https://github.com/erlang/otp/blob/OTP-28.0/system/doc/reference_manual/code_loading.md#L78-L119).
+[Soft purge](https://github.com/erlang/otp/blob/OTP-28.0/erts/preloaded/src/erts_code_purger.erl#L107-L195)
+can abort if processes remain in old code. Hard purge can kill them before
+[code reclamation](https://github.com/erlang/otp/blob/OTP-28.0/erts/emulator/beam/beam_bif_load.c#L2200-L2238).
+
+Kagari selects even ordinary recursion in the actor's adopted image. Preserve
+the selected outer body across A → B → C, hold another actor in A, and verify
+that each actor's inner helper observes its own adopted version. Release the
+last lease and test reclamation. Borrow cold operation selection for proven
+runtime leaves, keeping script wrappers replaceable and observable.
+
+#### IE15–IE20 source comparison for typed expansion and placement
+
+Reference releases are Rust 1.90.0 and LLVM 20.1.8. These are design
+comparisons, separate from the worker toolchain. The passes below own
+compile-time facts about a particular body or module. They rewrite the IR
+and update or discard analyses as it changes. The running program pays for
+surviving instructions and storage. Neither compiler supplies Kagari's
+runtime rule for selecting a current callee from a retained body.
+
+**Inline legality and cost.** rustc's [resolve_callsite and try_inlining](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/inline.rs#L545-L709)
+resolve a direct instance, check definition history (including recursion
+through different type arguments), normalize the cloned MIR and check the
+signature. [NormalInliner](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/inline.rs#L352-L490)
+tightens growth beyond its depth limits, visits reachable callee blocks and
+accounts for concrete drop requirements. [inline_call](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/inline.rs#L850-L939)
+isolates a return edge that could have other predecessors and stabilizes an
+indexed destination against mutation. It [reuses moved temporaries](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/inline.rs#L1111-L1136)
+and [attaches callee scopes to the call site](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/inline.rs#L1237-L1257).
+Kagari can map already evaluated SSA inputs, preserve success-only assignment
+and record a cold pair of source PCs for a leaf. Recursion bounds constrain
+compilation. Stack overflow, scratch admission and cancellation still belong
+at the original logical call or require an entry proof with canonical fallback.
+Try a conditional division after a committed write at the depth limit.
+
+LLVM's [CGSCC InlinerPass](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/Inliner.cpp#L333-L408)
+asks an advisor, invokes InlineFunction and queues exposed sites with history.
+It [updates the call graph and invalidates caller analyses](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/Inliner.cpp#L489-L529)
+including protection against repeated recursive component splits.
+[CallAnalyzer](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/InlineCost.cpp#L2737-L2854)
+seeds actual constants, identifies stack arguments amenable to splitting and
+skips provably dead successors. [Thresholds](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/InlineCost.cpp#L1923-L2012)
+can reflect hot and cold sites. [FunctionSpecializer](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/FunctionSpecialization.cpp#L745-L811)
+can instead budget [internal clones for constant arguments](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/FunctionSpecialization.cpp#L1037-L1058),
+redirect matching calls and propagate facts. This leaves a call and differs
+from type monomorphization. Compare a fixed flag and a variable flag with
+identical leaf size, counting live blocks and frame transitions. Start with
+bounded expansion inside one adopted image. Keep canonical target obligations
+even when every local call vanishes.
+
+**What expansion exposes.** [InstCombine](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/InstCombine/InstructionCombining.cpp#L5126-L5156)
+removes dead chains on a worklist. [GVN's processLoad](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/GVN.cpp#L2170-L2218)
+checks memory dependence and availability. [AAResults](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/AliasAnalysis.cpp#L211-L253)
+refines possible call reads and writes by location. [LICM](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/LICM.cpp#L915-L922)
+also needs [execution safety](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/LICM.cpp#L1788-L1811)
+and checks [memory clobbers](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/LICM.cpp#L1173-L1203).
+Compare two getters before and after expansion, then insert an alias store
+or a callback. Kagari's [memory pass](../crates/kagari-mir/src/passes/memory.rs)
+kills field classes on stores and facts across calls. Expanding a getter
+before that pass can expose equal reads. A readonly path permits writes via
+another alias. A checked operation on an untaken edge cannot trap early.
+
+**Temporary objects.** rustc's [escape visitor](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs#L65-L149)
+excludes arguments, return storage, enums and unions. It [flattens eligible fields](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs#L186-L212)
+into typed locals. LLVM [SROA](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/SROA.cpp#L5591-L5628)
+partitions stack storage by use, stopping on escape or restricting read-only
+escape to forwarding. [Promotion](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/SROA.cpp#L5696-L5709)
+sends eligible slices to mem2reg, which [restricts address uses](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/PromoteMemoryToRegister.cpp#L66-L103)
+and [uses live-in blocks, dominance frontiers and renaming](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/PromoteMemoryToRegister.cpp#L826-L873)
+for general SSA joins. Kagari already [elides projected scalar constructors](../crates/kagari-mir/src/passes/memory/constructors.rs)
+through single-predecessor arms. Compare local and returned-then-matched
+values, retaining controls for escaping objects, a shared mutation, quota
+failure and debug stops. A managed allocation hidden behind a helper needs
+Kagari's proof of admissibility, identity, effects and surviving roots.
+
+**Destination and ABI.** rustc's [DestinationPropagation](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dest_prop.rs#L151-L237)
+is gated at MIR opt level 3 in this release. It considers [same-type unborrowed locals](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dest_prop.rs#L718-L798),
+rejects [conflicting writes](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dest_prop.rs#L452-L535)
+and unions live intervals after merging. LLVM's [CCState](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/CodeGen/CallingConvLower.cpp#L82-L178)
+applies target assignment rules to inputs and results. Its [register coalescer](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/CodeGen/RegisterCoalescer.cpp#L3661-L3691)
+resolves conflicts between live values before joining intervals. [Greedy allocation](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/CodeGen/RegAllocGreedy.cpp#L2422-L2516)
+may evict, split or spill. Kagari can constrain a last-use producer to a
+typed outgoing destination without implementing machine allocation. In
+`f(x.a, g(x.b), x.c)`, the inner call consumes staging. Keep the first
+snapshot across it. Try direct placement of the last field, checking
+[per-slot definite writes and possible dirtiness](../crates/kagari-bytecode/src/verify/flow.rs#L112-L147)
+at joins. In [native lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs),
+passing addresses of staged arguments and result storage to an indirect
+helper makes that storage visible. Expand an eligible scalar leaf before
+staging, then inspect generated calls, spills and stack traffic.
+
+**Niches.** [Rust layout selection](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L640-L706)
+reserves invalid scalar states and checks other variants fit. It [compares size and remaining niches](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L1114-L1131),
+preferring an explicit tag on a tie. [Option guarantees](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/option.rs#L119-L157)
+cover selected types. In [GcSlot](../crates/kagari-runtime/src/heap/storage.rs#L237-L293)
+null already means empty storage. On 64-bit targets test an existing empty
+immediate against an unchanged non-null object pointer only when the linked
+concrete layout proves disjoint states. A pointer alone cannot tell a reader
+whether it carries a Node or Some(Node). Require the exact type at every
+projection and boundary, preserve that layout across reload, and box nested
+cases lacking a proof. Distinguish None, Some(None), Some(Some(node)) and
+an empty Buffer slot through collection and retained access.
+
 ## 1. Evidence and diagnosis
 
 ### Four-workload attribution at `a7ab9a22c`

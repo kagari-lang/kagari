@@ -170,7 +170,7 @@ class BenchmarkResultsTests(unittest.TestCase):
         report = dict(evidence(current, 14), baseline=baseline)
         result = compare(report)
         self.assertEqual([gate["workload"] for gate in result["gates"]], ["result_chain"])
-        self.assertIn("1/29", result["scope"])
+        self.assertIn(f"1/{len(MICRO_CASES)}", result["scope"])
         for change, message in ((dict(kagari_only=False), "kagari_only"),
                                 (dict(micro_cases=["array_ref_rw"]), "absent"),
                                 (dict(baseline_kbc_sha256=current["kbc_sha256"]), "baseline KBC")):

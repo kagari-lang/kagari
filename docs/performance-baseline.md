@@ -39,6 +39,100 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## IE14 M1 Max controls 2026-12-14
+
+Clean `b509dba64`, Apple M1 Max (10 cores, 32 GiB), macOS 26.6.2 25G83,
+arm64 rustc/Cargo 1.100.0 LLVM 23.1.5, Cranelift 0.137.1. Workspace
+locked Release opt-level 3, default jobs, source, jit, stdlib, vendored
+PUC Lua 5.4.9, cancellation off, normal GC. AC power, default power mode.
+Load averages 1.63/2.04/2.03 to 2.95/2.61/2.29, no pmset warnings.
+No competing builds or timings. Desktop, source lookups, scheduling,
+frequency and temperature uncontrolled. The worker was built before any
+edits and preserved separately. The [guide](../benchmarks/suites/awfy/README.md)
+describes the AWFY inputs, limits and oracle checks.
+
+`uv run python scripts/bench.py run awfy --full --engines vm,lua`
+took 261.25 s including 0.30 s warm Cargo, 0.02 s for 14 KBC hits.
+Worker SHA-256 `8c5230c1ff72aa904b21a23b92d82c05b7fb16122e47deda76563d0e0664c911`,
+workload `bda1be1a72b3ba726fadd950063bd516e31feda136dcc74489bde3b9dd47c8e9`.
+Two rounds, per-case processes alternating engine order, two warmups
+then three single invocations. Median of process medians in ms.
+Separate first-round probes show interpreted frames only. All oracles
+passed. Speed uses median of round ratios, equal weight per case within
+each GM. Seven leads. Queens crosses parity, so repeat before attributing
+a change to call handling.
+
+| Case | VM | Lua | Lua/VM | Round 1 | Round 2 |
+|---|---:|---:|---:|---:|---:|
+| sieve | 318.5842 | 509.2317 | 1.5984 | 1.5998 | 1.5970 |
+| mandelbrot | 187.8115 | 183.6397 | 0.9778 | 0.9850 | 0.9706 |
+| nbody | 377.3251 | 425.4493 | 1.1282 | 1.1024 | 1.1539 |
+| queens | 529.9436 | 517.4231 | 0.9751 | 1.0422 | 0.9080 |
+| permute | 653.6575 | 652.0301 | 0.9984 | 0.9674 | 1.0293 |
+| list | 691.3557 | 555.5433 | 0.8034 | 0.7582 | 0.8486 |
+| towers | 1027.2469 | 674.5748 | 0.6567 | 0.6502 | 0.6631 |
+| bounce | 605.5694 | 645.5714 | 1.0661 | 1.0809 | 1.0512 |
+| storage | 1083.7839 | 1362.7635 | 1.2575 | 1.2450 | 1.2700 |
+| json | 637.9700 | 590.7899 | 0.9260 | 0.9252 | 0.9269 |
+| richards | 1778.9886 | 2587.7002 | 1.4546 | 1.4801 | 1.4290 |
+| deltablue | 455.7541 | 370.3782 | 0.8127 | 0.8094 | 0.8160 |
+| cd | 1248.3850 | 1261.4180 | 1.0104 | 1.0108 | 1.0100 |
+| havlak | 1876.1603 | 2556.4227 | 1.3628 | 1.3382 | 1.3873 |
+| Micro | 535.8960 | 547.5699 | 1.0218 | 1.0168 | 1.0256 |
+| Macro | 1039.1171 | 1127.9681 | 1.0855 | 1.0844 | 1.0866 |
+| All | 678.8739 | 708.8126 | 1.0441 | 1.0405 | 1.0470 |
+
+### Abstraction contrasts before expansion
+
+Same configuration with the [extended fixtures](../benchmarks/README.md#abstraction-costs-within-kagari).
+Worker `4d8a8f3c977ebbbf1d115c598f5508cec045291a7948a4dfbb44d6a109375fed`.
+Use `uv run python scripts/bench.py run micro --runs 3`, then
+`run matched --group forms --runs 3`. Source builds per process,
+no KBC reuse. Three warmups, eleven samples, median within each process
+then across processes. Excludes compilation, verification, linking,
+backend setup and separate frame probes. Includes amortized invocation
+and small container initialization. Report ns per item or push/pop pair.
+JIT entered only JIT script frames in these probes, including managed
+cases that still call Runtime helpers. Whole JIT image text for
+abstraction 152,068 B, forms 58,060 B. Independent `count micro`
+checks every observed opcode against disassembly. Counts per entry
+include setup and wrapper. Out combines both MoveToOut banks. Frames
+are VM probe admissions including entry, equal to JIT admissions in
+these rows. Debug instruction totals alone do not measure machine
+branches or physical allocations.
+
+| Case | VM ns | JIT ns | Instructions | Move | Out | Direct | Closure | Native | Frames |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| option_chain | 87.23 | 357.72 | 1075079 | 25005 | 150010 | 100007 | 0 | 0 | 100008 |
+| result_chain | 94.43 | 381.02 | 1175083 | 25005 | 175011 | 100007 | 0 | 0 | 100008 |
+| closure_captured_read | 55.28 | 154.06 | 400033 | 50004 | 50004 | 1 | 50003 | 0 | 50005 |
+| step_flat | 3.21 | 0.73 | 100014 | 2 | 0 | 1 | 0 | 0 | 2 |
+| step_call | 25.33 | 103.95 | 400030 | 50004 | 50003 | 50004 | 0 | 0 | 50005 |
+| step_generic | 26.06 | 104.05 | 450034 | 50004 | 100006 | 50004 | 0 | 0 | 50005 |
+| step_forward | 86.68 | 411.29 | 850057 | 50004 | 200012 | 200013 | 0 | 0 | 200014 |
+| field_direct | 5.39 | 57.01 | 200022 | 2 | 1 | 1 | 0 | 0 | 2 |
+| field_methods | 48.32 | 282.87 | 550043 | 2 | 150010 | 100007 | 0 | 0 | 100008 |
+| field_getter | 27.79 | 160.60 | 350031 | 2 | 50004 | 50004 | 0 | 0 | 50005 |
+| option_branch | 7.74 | 0.94 | 175020 | 3 | 0 | 1 | 0 | 0 | 2 |
+| result_branch | 8.79 | 1.09 | 250025 | 25005 | 0 | 1 | 0 | 0 | 2 |
+| array_index | 8.16 | 28.99 | 250025 | 2 | 8 | 1 | 0 | 0 | 2 |
+| buffer_read | 20.49 | 68.75 | 350070 | 3 | 100025 | 1 | 0 | 50009 | 2 |
+| vec_index | 88.82 | 412.90 | 1150135 | 3 | 250056 | 100004 | 0 | 50018 | 100005 |
+| vec_get | 137.84 | 634.74 | 1600134 | 2 | 400056 | 150004 | 0 | 50018 | 150005 |
+| vec_iter | 176.20 | 935.12 | 2262634 | 50003 | 412556 | 187504 | 0 | 50018 | 187505 |
+| vec_each | 247.54 | 1143.72 | 2537639 | 50004 | 475057 | 193754 | 50000 | 50018 | 243755 |
+| vec_push_pop | 355.13 | 1729.77 | 4350063 | 1 | 1050020 | 350006 | 0 | 200005 | 350007 |
+| array_push_pop | 10.29 | 55.37 | 400011 | 3 | 1 | 1 | 0 | 0 | 2 |
+
+Across VM processes step_flat ranged 3.17–3.27 ns, step_call
+24.74–25.95, field_getter 27.78–27.97, vec_get 137.30–138.78.
+The separate 5,000-step forms recurrence gives 10.59/4.62 ns VM/JIT
+direct, 31.94/106.99 via helper, 29.51/104.60 via generic addition,
+79.46/144.53 via interface, 85.46/215.79 via captured cell and
+20.84/46.96 via a Native scalar helper. One script frame for direct
+and Native, 5,001 for the others. Different helper arity and arithmetic
+placement matter. Check elimination on the same input and body.
+
 ## IE06 ARM64 interpreter baseline 2026-12-14
 
 **0.6160× Lua**, micro 0.5728×, macro 0.7019×, rounds 0.6172× and

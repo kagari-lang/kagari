@@ -27,6 +27,8 @@ COST_CONTRASTS = (
     ("call_host", "call_inline", "host call plus moved computation"),
     ("ref_script", "ref_inline", "reference identity call"),
 )
+SEQUENCE_CASES = ("array_index", "buffer_read", "vec_index", "vec_get", "vec_iter", "vec_each",
+                  "vec_push_pop", "array_push_pop")
 MICRO_GROUPS = {
     "dispatch": ("switch_dispatch", "nested_loop"),
     "calls": ("tail_recursion", "call_one_arg_scalar", "call_multi_arg_scalar",
@@ -39,8 +41,11 @@ MICRO_GROUPS = {
                "string_eq_equal_distinct", "string_concat"),
     "allocation": ("alloc_short_lived_struct", "alloc_struct_reuse_control", "alloc_short_lived_enum"),
     "numeric": ("float_f64_loop",),
+    "abstraction": ("step_flat", "step_call", "step_generic", "step_forward", "field_direct",
+                    "field_methods", "field_getter", "option_branch", "result_branch", *SEQUENCE_CASES),
 }
 MICRO_CASES = {name: 50_003 for group in MICRO_GROUPS.values() for name in group}
+MICRO_CASES.update(dict.fromkeys(SEQUENCE_CASES, 50_000))
 MICRO_CASES.update(tail_recursion=1_000, nested_loop=3_127)
 
 NATIVE_SUITES = ("original", "forms", "micro")
@@ -78,7 +83,8 @@ def fixture_names(suite: str) -> tuple[str, ...]:
     if suite == "cost":
         return "cost_breakdown.kgr", "cost_breakdown.lua", "source_forms_numeric.kgr"
     if suite == "micro":
-        return tuple(f"micro_ops/{family}.{ext}" for family in ("control", "data", "dynamic", "values")
+        families = ("control", "data", "dynamic", "values", "abstraction")
+        return tuple(f"micro_ops/{family}.{ext}" for family in families
                      for ext in ("kgr", "lua"))
     return ()
 

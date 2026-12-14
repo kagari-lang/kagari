@@ -16,7 +16,7 @@ from results import CONTROLS, COST_CASES, FORMS, MICRO_GROUPS, ORIGINAL
 
 SUITES = {
     "awfy": "Are We Fast Yet?",
-    "matched": "original Kagari/Lua workloads, numeric and cost matrices; --all-native for all 47 routes",
+    "matched": "original Kagari/Lua workloads, numeric and cost matrices; --all-native for all routes",
     "micro": "micro-operations by --group or --only",
     "embedding": "source forms and host entry",
     "runtime": "execution controls and standalone runtime probes",
@@ -39,7 +39,7 @@ def inventory(suite: str | None) -> None:
         print("forms:", ", ".join(FORMS))
         print("cost:", ", ".join(COST_CASES))
         print("numeric: all integer and floating-point domains")
-        print("--all-native: original + forms + micro (47 workloads)")
+        print("--all-native: original + forms + micro")
     elif suite == "micro":
         for group, names in MICRO_GROUPS.items():
             print(f"{group}: {', '.join(names)}")

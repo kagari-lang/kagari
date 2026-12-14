@@ -53,6 +53,7 @@ const CONTROL: Fixture = fixture!("control");
 const DATA: Fixture = fixture!("data");
 const DYNAMIC: Fixture = fixture!("dynamic");
 const VALUES: Fixture = fixture!("values");
+const ABSTRACTION: Fixture = fixture!("abstraction");
 const N: i32 = 50_003;
 
 struct Case {
@@ -132,8 +133,8 @@ const CASES: &[Case] = &[
     Case::new("struct_field_rw", DATA, fields_score),
     Case::new("enum_match", DATA, enum_score),
     Case::new("enum_construct_match", DATA, enum_score),
-    Case::new("option_chain", DATA, |n| 3 * ((n + 1) / 2)),
-    Case::new("result_chain", DATA, |n| 3 * ((n + 1) / 2) - 7 * (n / 2)),
+    Case::new("option_chain", DATA, option_score),
+    Case::new("result_chain", DATA, result_score),
     Case::new("interface_poly", DYNAMIC, |n| {
         6 * (n / 3) + [0, 1, 3][(n % 3) as usize]
     }),
@@ -149,7 +150,37 @@ const CASES: &[Case] = &[
     Case::new("alloc_struct_reuse_control", VALUES, |n| n),
     Case::new("alloc_short_lived_enum", VALUES, |n| n),
     Case::new("float_f64_loop", VALUES, |n| 2 + 5 * (n % 2)),
+    Case::new("step_flat", ABSTRACTION, |n| n),
+    Case::new("step_call", ABSTRACTION, |n| n),
+    Case::new("step_generic", ABSTRACTION, |n| n),
+    Case::new("step_forward", ABSTRACTION, |n| n),
+    Case::new("field_direct", ABSTRACTION, |n| n),
+    Case::new("field_methods", ABSTRACTION, |n| n),
+    Case::new("field_getter", ABSTRACTION, |n| n),
+    Case::new("option_branch", ABSTRACTION, option_score),
+    Case::new("result_branch", ABSTRACTION, result_score),
+    Case::new("array_index", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("buffer_read", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("vec_index", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("vec_get", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("vec_iter", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("vec_each", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("vec_push_pop", ABSTRACTION, sequence_score).with_size(50_000),
+    Case::new("array_push_pop", ABSTRACTION, sequence_score).with_size(50_000),
 ];
+
+fn option_score(n: i32) -> i32 {
+    3 * ((n + 1) / 2)
+}
+
+fn result_score(n: i32) -> i32 {
+    option_score(n) - 7 * (n / 2)
+}
+
+fn sequence_score(n: i32) -> i32 {
+    assert_eq!(n % 8, 0);
+    36 * (n / 8)
+}
 
 fn switch_score(n: i32) -> i32 {
     let scores = [7, 19, 3, 29, 11, 23, 5, 17];
@@ -214,7 +245,7 @@ fn selected_cases(options: &Options) -> Vec<&'static Case> {
 
 pub(super) fn run(options: &Options) {
     let cases = selected_cases(options);
-    for fixture in [CONTROL, DATA, DYNAMIC, VALUES] {
+    for fixture in [CONTROL, DATA, DYNAMIC, VALUES, ABSTRACTION] {
         emit_fixture(
             options.fixture_evidence,
             &format!("micro_ops/{}.kgr", fixture.stem),

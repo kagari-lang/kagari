@@ -277,7 +277,7 @@ def parse_args(argv=None):
                         help="Include AOT alongside JIT in the selected ordinary suite (Windows x86_64 MSVC)")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--all-native", action="store_true",
-                           help="Run all 47 original, form and micro workloads with interpreter, JIT, AOT and Lua")
+                           help="Run all original, form and micro workloads with interpreter, JIT, AOT and Lua")
     selection.add_argument("--workload", choices=ORIGINAL, help="Select one original workload")
     selection.add_argument("--numeric-matrix", action="store_true",
                            help="Measure bounded numeric/bit/cast loops in every numeric domain")

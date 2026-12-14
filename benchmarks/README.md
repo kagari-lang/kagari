@@ -71,7 +71,7 @@ error propagation equivalent.
 Original, forms and unfiltered micro runs probe JIT by default. Use
 `--interpreter-only` to skip native preparation and execution while retaining
 Lua. On x86-64 Windows MSVC, `--aot` adds AOT to one of these suites, or run
-all 47 workloads together:
+all workloads together:
 
 ```sh
 uv run python scripts/bench.py run matched --all-native
@@ -91,8 +91,8 @@ uv run python scripts/bench.py run micro --only result_chain,option_chain --kaga
 ```
 
 Select one `--group` (`dispatch`, `calls`, `aggregate`, `enum`, `dynamic`,
-`string`, `allocation` or `numeric`) **or** comma-separated, unique exact
-names with `--only`. Omit both for all 29 [micro cases](suites/matched/micro_ops/).
+`string`, `allocation`, `numeric` or `abstraction`) **or** comma-separated, unique exact
+names with `--only`. Omit both for all [micro cases](suites/matched/micro_ops/).
 Either selector, `--kagari-only` or `--precompile` implies interpreter-only.
 
 - `--kagari-only` skips Lua, not the [Rust oracle](src/micro_ops.rs). Every
@@ -117,6 +117,33 @@ Keep the same Lua and precompile settings on both sides. Keep the frozen
 bytes must match its own hashes, not the other side's. A short run is
 directional only; a subset cannot establish a full-suite regression result.
 See the [before/after workflow](#beforeafter-workflow) for acceptance.
+
+### Abstraction costs within Kagari
+
+Use `run micro --group abstraction --kagari-only --precompile` for the
+[contrasts](suites/matched/micro_ops/abstraction.kgr), `count micro` for
+the separate observed run and unfiltered `run micro` for native route probes.
+Divide one entry's ns by its reported size. Report each operation separately.
+
+- Compare `step_flat` with `step_call`, `step_generic`, `step_forward` and
+  the existing `closure_*` cases. Each increments the previous result.
+  The generic helper takes an extra argument. Inspect the emitted loop
+  before attributing a difference to type handling.
+- `field_direct`, `field_getter` and `field_methods` update one shared
+  counter before reading it. Forwarding a store may eliminate the read.
+- Compare `option_branch` and `result_branch` with the existing
+  `option_chain` and `result_chain`. The branches compute the same signed
+  sum without the helper calls, value construction or propagation.
+- `array_index`, `buffer_read`, `vec_index` and `vec_get` cycle over the
+  same eight items. `vec_iter` and `vec_each` restart a cursor per eight
+  elements. The latter shares a captured accumulator and callback.
+  `array_push_pop` and `vec_push_pop` measure a pair per iteration with
+  capacity for one element. These rows cover 50,000 items including the
+  amortized setup of a small container. The array has no revision or
+  borrow guard. Lua table counterparts check the calculation only.
+
+Use `run matched --group forms` for the separate scalar recurrence,
+interface and Native calls. Never include these contrasts in AWFY scores.
 
 ## Instruction counts
 
