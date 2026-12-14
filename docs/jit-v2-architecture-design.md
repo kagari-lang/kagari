@@ -918,3 +918,141 @@ Mandelbrot alone beat the VM on the JIT route. Its scalar loop takes
 include 56 interpreted entries, so there is **no pure JIT aggregate**.
 Keep the mixed workload in the diagnosis. Individual rows describe the
 requested execution policy, including its Rust transitions.
+
+### JV00 What actually runs
+
+An independent untimed Release build counted unobserved entries, grow
+paths, reference suffix resets and callbacks by opcode at the Runtime
+boundary. The generated hit and miss blocks incremented separate fields
+appended to the invocation context. Each case ran twice on a fresh actor
+after the canonical probe on a different actor. Reset counters between
+invocations. Compare entry deltas to `Runtime::jit_entries()` and check
+each return against the original Rust oracle. A grow is a slow reservation,
+not a count of allocations. A reset can have length zero.
+
+| Unobserved case | First → warm JIT entries | Warm work in addition to the entry itself |
+|---|---:|---|
+| `forms_direct` | 1 → 1 | No callback |
+| `forms_helper` | 5,001 → 5,001 | 5,000 snapshot calls and 5,000 copied scalars |
+| `forms_concrete_generic` | 5,001 → 1 | 5,000 hits and no snapshot. First invocation had 5,000 misses and 10,000 copied scalars |
+| `forms_field` | 1 → 1 | 5,000 field reads, 5,000 writes, one outgoing scalar and one constructor |
+| `forms_interface` | 5,001 → 5,001 | One construction, 5,000 scalar stages and 5,000 banked interface calls |
+| `forms_capture_cell` | 5,001 → 5,001 | 5,000 closure calls, 10,000 cell reads and 5,000 cell writes |
+| `calls` | 10,002 → 10,002 | 10,001 snapshot calls, 10,001 copied scalars and 20,002 suffix resets |
+| `step_call` | 50,005 → 2 | 50,003 hits after 50,003 first-invocation misses |
+| `field_getter` | 50,005 → 50,005 | 50,003 receiver moves, banked calls, field writes and field reads each |
+| `option_chain` | 100,008 → 100,008 | 100,006 banked calls, 150,010 scalar stages, 75,005 enum constructions, 100,006 tests and 50,004 projections |
+| `closure_stateless` | 50,005 → 50,005 | 50,003 staged scalars and closure calls, one closure construction |
+| `array_i32_rw` | 2 → 2 | One repeat, 50,006 reads including the checksum, 50,003 writes and 150,014 effect scalar inputs |
+| `vec_index` | 100,005 → 100,005 | 150,021 banked calls, 50,018 Native calls and 100,000 reads each of scalar and reference fields |
+
+These probes ran entirely in JIT script frames. Each micro entry includes
+a `main` wrapper. Capacity can grow on the first call but the invoking
+frame keeps its conservative admission snapshot until it returns. This
+explains why the generic form missed throughout one invocation and hit
+throughout the next. The warmed getter still crosses for every read.
+The two forms named `native` and `host_callback` use the **same** installed
+`native_step` on the Kagari side. Each has 5,000 Native snapshot calls.
+Their Lua controls differ. Neither row measures a separately borrowed
+Rust object or a Rust-to-script reentry.
+
+### JV00 Cranelift settings
+
+Change only `opt_level` in [host_isa](../crates/kagari-codegen-cranelift/src/lib.rs)
+before finishing the ISA. A single Release worker selected A (`none`),
+B (`speed`) or C (`speed_and_size`) before compilation. Run ABCCBA in
+fresh processes per suite, reverse workload order for the last three.
+Load identical frozen micro artifacts for the selected subset. Keep the
+original verifier, oracle, Lua and VM controls, three warmups and eleven
+samples. No counters or code dumps in this worker. Times in ns per
+iteration, preparation in ms including link, text in bytes per image.
+Two processes per setting make this screening evidence.
+
+| Case | A | B | C | Prepare A / B / C | Text A / B / C |
+|---|---:|---:|---:|---:|---:|
+| Direct | 4.675 | 5.287 | 5.333 | 23.62 / 27.32 / 27.25 | 57,788 / 54,680 / 54,680 |
+| Helper | 111.196 | 110.688 | 109.233 | same forms image | same |
+| Generic | 4.717 | 5.333 | 5.333 | same | same |
+| Field | 56.379 | 56.217 | 56.758 | same | same |
+| Calls | 112.475 | 111.635 | 111.402 | 48.59 / 59.09 / 59.06 | 130,532 / 123,676 / 123,676 |
+| Getter | 160.937 | 160.946 | 164.189 | 55.42 / 68.05 / 70.00 | 151,756 / 143,780 / 143,780 |
+| Packed array | 54.782 | 54.555 | 55.777 | 51.33 / 62.61 / 65.08 | 139,440 / 131,996 / 131,996 |
+| Option | 351.034 | 363.908 | 351.786 | 51.02 / 63.54 / 63.21 | 139,440 / 131,996 / 131,996 |
+| Stateless closure | 149.642 | 149.007 | 147.707 | 49.65 / 60.72 / 60.12 | 133,332 / 126,316 / 126,316 |
+
+Save `Context.func.display()` before and after `define_function`, enabling
+`set_disasm(true)` only in a diagnostic build. Save VCode, frame metadata
+and `code_buffer()`. Match wire body to module function ID and reject
+relocations for disassembly. Wrap the exact bytes in a Mach-O text
+section with clang and read with `xcrun llvm-objdump -d`. B and C had
+identical SHA-256 over concatenated text in function filename order for
+all five images (forms, calls, array, closure and getter). The Option
+spread in B was 351.825–375.992. Differences between B and C with
+identical code cannot demonstrate a lowering improvement.
+
+The direct loop in A has 45 instructions from 0x1c through the backedge at
+0xcc. B has 40 from 0x10 through 0xac. Neither needs a stack frame or
+spills. These are excerpts from the two recurrence paths.
+
+```asm
+// A after generated zero and MIN/-1 checks
+sdiv w4, w3, w0
+msub w6, w4, w0, w3
+
+// B after the constant divisor removed both checks
+sxtw x3, w1
+sxtw x0, w0
+mul  x0, x3, x0
+asr  x0, x0, #32
+add  w0, w0, w1
+asr  w0, w0, #7
+lsr  w3, w0, #31
+add  w0, w0, w3
+mov  w3, #251
+msub w7, w0, w3, w1
+```
+
+B shrinks direct text from 240 to 208 bytes but lengthens the dependent
+multiply and shift sequence feeding the next iteration. A measured
+4.600–4.750 ns, B 5.242–5.333. This supports a latency hypothesis without
+establishing hardware cycle counts. For `calls.run` the reported SP-to-FP
+offset grows from 80 to 96 bytes. B saves x26 and x27 in addition to the
+previous register set. Both use one explicit 16-byte argument/result area
+and no further spill accesses. The field loop keeps six packet stores per
+callback, four static indirect calls including setup and a 112-byte offset.
+Text shrinks from 596 to 540 bytes. The packed array keeps six indirect
+sites with the same 112-byte offset. Its text falls from 760 to 740 bytes.
+Keep `none` for subsequent isolated experiments. Revisit after removing
+managed callbacks. This ARM64 observation cannot select an x64 policy.
+
+### JV00 Matched HotSpot controls
+
+See [MatchedRunner](../benchmarks/tools/MatchedRunner.java) and the
+[reproduction protocol](../benchmarks/README.md#java-controls-for-matched-workloads).
+Same host and JDK as above, default JVM and `-Xint` in that order three
+times, fresh sequential JVMs, one workload thread, normal GC and default
+compiler thread policy. Compile with `javac -encoding UTF-8 -Xlint:all -Werror`.
+All 28 sizes and expected results matched the three original Rust worker
+runs. All 1,848 measured batches passed. Compare medians of process medians
+in µs per invocation. Ranges are JVM default process medians. These sessions
+were separate from the baseline Kagari processes. Use live alternating
+pairs for acceptance.
+
+| Workload | VM | JIT | Java default | Range | Java -Xint |
+|---|---:|---:|---:|---:|---:|
+| arithmetic | 356.458 | 78.000 | 38.601 | 38.588–39.838 | 2255.581 |
+| branches | 865.666 | 247.458 | 249.036 | 247.889–254.413 | 3215.880 |
+| calls | 333.833 | 1120.875 | 21.596 | 21.589–21.626 | 1096.862 |
+| fibonacci | 614.625 | 2358.583 | 18.491 | 18.480–18.779 | 1106.066 |
+| forms_direct | 59.833 | 23.084 | 26.451 | 26.451–26.454 | 466.070 |
+| forms_helper | 160.416 | 554.875 | 26.440 | 26.430–26.444 | 540.471 |
+| forms_interface | 262.334 | 655.875 | 26.463 | 26.442–26.586 | 569.534 |
+| forms_field | 67.208 | 282.542 | 26.470 | 26.467–26.504 | 478.973 |
+
+The diagnostic JVM showed hot inlining of `mix`, `step`, `Concrete.step`
+and recursive `fib` sites. All four Java recurrence forms agree to within
+0.2%. The local direct JIT loop already runs in that time budget. A
+lower-cost implementation of the same multiply and remainder alone cannot
+explain or recover a gap of over 500 µs in the helper form. The separate
+packed array control took 25.120 µs (25.097–25.153) versus 2,742.792 µs
+in the baseline JIT. Prioritize managed access independently of inlining.

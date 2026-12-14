@@ -82,6 +82,35 @@ backend ran script frames; **mixed** includes interpreted frames. Host work is
 not a script frame. Unsupported routes have no timing. Native preparation and
 compiled text bytes are per linked image, not hot execution time or RSS.
 
+### Java controls for matched workloads
+
+[MatchedRunner](tools/MatchedRunner.java) uses JDK 17 or later. Compile once.
+Omit names to run all controls, including the eight [JIT v2 kernels](../docs/jit-v2-architecture-design.md#same-machine-java-controls)
+and selected [micro cases](suites/matched/micro_ops/).
+
+```sh
+javac -encoding UTF-8 -d target/bench/java-matched benchmarks/tools/MatchedRunner.java
+java -cp target/bench/java-matched MatchedRunner
+java -Xint -cp target/bench/java-matched MatchedRunner forms_direct forms_helper
+```
+
+For each case the worker reads a volatile input on every invocation, doubles
+the batch until it takes at least 20 ms, warms six more batches and measures
+eleven. It checks each batch against the sum expected from the independent
+Rust oracle. Divide CSV `ns` by `batch` before computing a process median.
+Run fresh JVMs sequentially, alternating with the Kagari worker. Record JVM
+version, flags, process order and spread. Inspect compilation and inlining
+in a separate JVM with `-XX:+UnlockDiagnosticVMOptions -XX:+PrintCompilation -XX:+PrintInlining`.
+
+The loops use checked integer operations. Java uses a single implementation
+object for `forms_interface`, three different receiver classes at one
+`interface_poly` site, `OptionalInt`, a tagged result record, heap
+`IntBuffer`, boxed generic collections and an `int[]` in the packed control.
+HotSpot can remove whole objects or simplify a loop. The timings include
+those optimizations and cannot establish physical allocation counts.
+Java has no matching actor, Host capabilities, reload or VM stack quotas.
+Keep these per-case controls separate from the AWFY score.
+
 ## Fast interpreter micro runs
 
 ```sh
