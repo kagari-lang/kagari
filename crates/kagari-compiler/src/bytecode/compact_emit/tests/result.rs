@@ -177,7 +177,7 @@ fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
     let root = file.id();
     let sources = include_foundation(SourceSnapshot::single_file(file), cancel).unwrap();
     // Compile the authored Result protocol with the imports of core::ops, including
-    // core::option's Default dependency. Other providers require Native evidence.
+    // core::option's Default dependency and the iterator's Native declarations.
     let modules = [
         "result", "convert", "ops", "cmp", "iter", "option", "default",
     ];
@@ -197,7 +197,7 @@ fn authored_mir(cancel: &CancellationToken) -> VerifiedMirProgram {
         .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
-    let input = CheckedCompilation::from_exact_provider_evidence(&checked, [], cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mut options = MirLoweringOptions::default();
     options.optimization.level = OptLevel::None;
     lower_program_with_demands(&input, &options, None).unwrap()

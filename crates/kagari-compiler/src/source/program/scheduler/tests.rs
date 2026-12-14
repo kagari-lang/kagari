@@ -19,6 +19,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, PackageId, definition::DefinitionId},
 };
+use kagari_core_image as core_image;
 use kagari_core_source::{CORE_PACKAGE_ID, packaged_modules};
 use kagari_exec::{
     declarations::{
@@ -140,9 +141,9 @@ fn removed_closed_calls_retain_native_witnesses_in_the_original_importer() {
         let file = snapshot.module(provider).unwrap();
         let provider = comparison_provider(file, cancel);
         let checked = snapshot.check_program(root, cancel).unwrap();
-        let input = CheckedCompilation::from_exact_provider_evidence(
+        let input = CheckedCompilation::from_program_with_provider_evidence(
             &checked,
-            [(&provider.identity, &provider)],
+            &[(&provider.identity, &provider)],
             cancel,
         )
         .unwrap();
@@ -259,11 +260,21 @@ fn concrete_tuple_bridge() -> CheckedProgram {
         .unwrap()
 }
 
+fn bridge_image(checked: &CheckedProgram) -> CheckedCompilation<'_> {
+    // Root the whole provider cohort, including the iterator's overflow entry.
+    let evidence = core_image::evidence()
+        .unwrap()
+        .iter()
+        .filter(|record| checked.dependencies(&record.identity).is_some())
+        .cloned()
+        .collect::<Vec<_>>();
+    CheckedCompilation::from_core_image_source(checked, &evidence, &Default::default()).unwrap()
+}
+
 #[test]
 fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
     let checked = concrete_tuple_bridge();
-    let input =
-        CheckedCompilation::from_core_image_source(&checked, &[], &Default::default()).unwrap();
+    let input = bridge_image(&checked);
     let cancel = &Default::default();
     let program = lower_program_with_demands(&input, &Default::default(), None).unwrap();
     source_free_compact(&program, cancel);
@@ -362,8 +373,7 @@ fn concrete_tuple_bridges_deduplicate_by_receiver_and_keep_the_provider() {
 #[test]
 fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
     let checked = concrete_tuple_bridge();
-    let input =
-        CheckedCompilation::from_core_image_source(&checked, &[], &Default::default()).unwrap();
+    let input = bridge_image(&checked);
     let provider = input
         .modules()
         .iter()

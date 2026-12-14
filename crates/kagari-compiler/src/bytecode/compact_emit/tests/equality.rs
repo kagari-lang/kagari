@@ -51,7 +51,7 @@ fn ordinary_structural_equality_roundtrips_compact() {
         .unwrap();
     let snapshot = SemanticDb::default().snapshot(sources, &cancel).unwrap();
     let checked = snapshot.check_program(root, &cancel).unwrap();
-    let input = CheckedCompilation::from_exact_provider_evidence(&checked, [], &cancel).unwrap();
+    let input = CheckedCompilation::from_program(&checked, &cancel).unwrap();
     let mut options = MirLoweringOptions::default();
 
     for level in [OptLevel::None, OptLevel::Release] {
