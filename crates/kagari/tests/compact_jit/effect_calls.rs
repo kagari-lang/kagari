@@ -666,6 +666,75 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
 }
 
 #[test]
+fn interface_substitution_requires_current_equivalent_methods_after_reload() {
+    const URI: &str = "memory:///uniform-interface.kgr";
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/uniform-interface.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(URI, SOURCE))
+        .unwrap();
+    let lowering = release_lowering(&cancel);
+    let product = prepare(&checked, &lowering).unwrap();
+    let pc = opcode_pc(&product, "selected", Opcode::CallInterface);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let selected = program.bind::<(bool,), i32>("selected").unwrap();
+    let saved = program.bind::<(), i32>("saved").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
+    actor.start_backend_observation();
+    assert_eq!(
+        actor.call_with_cancel(selected, (true,), &cancel).unwrap(),
+        41
+    );
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 2, 0));
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor.call_with_cancel(selected, (false,), &cancel).unwrap(),
+        19
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
+
+    let mut shallow = program.runtime(RuntimeLimits {
+        frames: 1,
+        ..Default::default()
+    });
+    let error = shallow
+        .call_with_cancel(selected, (false,), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(error.location().unwrap().word_pc(), pc);
+
+    // Identical headers and signatures, different field ordinals. The
+    // old closure must also select the new method on its old receiver.
+    let changed = SOURCE.replacen("self.left", "self.right", 1);
+    let replacement = session
+        .check_file_replacement(&checked, URI.into(), changed, &cancel)
+        .unwrap();
+    let update = session
+        .prepare_update(&program, &replacement, &lowering)
+        .unwrap();
+    program.publish(update).unwrap();
+    assert_eq!(
+        actor.call_with_cancel(selected, (false,), &cancel).unwrap(),
+        19
+    );
+    assert_eq!(
+        actor.call_with_cancel(selected, (true,), &cancel).unwrap(),
+        73
+    );
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 73);
+}
+
+#[test]
 fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
     let cancel = CancellationToken::default();
     let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
@@ -701,7 +770,10 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
             let function = program.bind::<(), i32>(name).unwrap();
             let entries = if matches!(
                 name,
-                "closure_stateless" | "closure_captured_read" | "closure_captured_cell"
+                "interface_poly"
+                    | "closure_stateless"
+                    | "closure_captured_read"
+                    | "closure_captured_cell"
             ) {
                 warm_inline_call(&mut actor, function, &cancel, name, value, entries)
             } else {

@@ -92,8 +92,11 @@ PC and origin, including the distinct counted-loop back edge.
 
 The same admission applies to verified getters and terminal scalar
 setters, to known generated closures with live captures and to exact
-interface implementations. Body selection must agree with current
-dispatch. Read any used capture or receiver from the live instance.
+interface implementations. An exact interface view can share one action
+only when every admissible supplier in the active image proves the same
+operation, shifts and admission requirements. A partial list cannot
+establish this. Body selection must agree with current dispatch. Read
+any used capture or receiver from the live instance.
 Field access retains the declaring body's authority. A setter must finish
 all fallible checks before committing its store. A later trap cannot
 undo it. Only a complete run of argument copies from live locals into

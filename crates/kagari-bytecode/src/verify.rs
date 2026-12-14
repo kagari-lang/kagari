@@ -474,6 +474,17 @@ impl VerifiedCompactProgram {
             .get(index as usize)
     }
 
+    /// Every verified table paired with its closed ABI, in module order.
+    pub(crate) fn interface_tables(
+        &self,
+    ) -> impl Iterator<Item = (&CompactVTable, &VerifiedVTableAbi)> {
+        self.program
+            .modules
+            .iter()
+            .zip(&self.vtable_abis)
+            .flat_map(|(module, abis)| module.vtables.iter().zip(abis))
+    }
+
     /// Resolve a `MakeInterface` operand to its supplier's table and declaration.
     /// Use the application as stable witness identity, not the local index.
     pub fn interface_vtable(

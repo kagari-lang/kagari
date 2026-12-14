@@ -3968,3 +3968,41 @@ at the exact same overflow PC across two invocations. These, ordinary
 stack exhaustion and workload counts passed in both modes. Independent
 review confirmed the guard and activation constraints. Structure, fmt,
 Clippy and diff passed. Cross-target and full suites remain CI work.
+
+### JV15 Common interface actions
+
+[LLVM 20.1.8 whole-program devirtualization](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/WholeProgramDevirt.cpp#L9-L21)
+needs a complete set of targets to derive a uniform return. Kagari
+uses the current installation to bound the set. The result can differ
+on every call. Only the action is shared.
+
+```mermaid
+flowchart LR
+    V[Verified physical tables] --> I[Temporary index by exact view]
+    I -->|all suppliers agree| A[Single existing InlineCall]
+    I -->|incomplete, mixed or Native| C[Ordinary selection]
+    A -->|active image and admitted| L[Read live receiver]
+    A -->|miss, observed or retained| C
+    U[Update] -->|new image and rebuilt plans| I
+```
+
+[Projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+requires identical operations, field layouts, argument shifts, result,
+entry depth and both bank extents across all suppliers. A ninth entry
+rejects the group. No persistent cache or new operation. The
+[linker](../crates/kagari-runtime/src/code/interfaces.rs) relocates aliases,
+requires suppliers for all old applications and checks the prior slots.
+A view adjustment needs ordinary selection. An old closure's saved box
+therefore uses today's method even when a new method changes only a field
+ordinal. Keep the separate unique-constructor proof for mixed groups.
+
+JV14 vs JV15, four pairs as in JV14 on interface_poly, closure_stateless,
+closure_captured_read and closure_captured_cell. For 50,003 rotations
+of three getters, JIT 5887.90 → 125.44 µs (5848–5979 → 125–132).
+VM 1868.75 → 1856.06. JIT preparation 1.89 → 1.82 ms and 3528 → 3692 B.
+Closure controls varied by up to 2.61%. Oracles and route probes passed.
+This beats the indirect control but still costs 3.98× the promoted one.
+Dissimilar methods remain dynamic. Independent review and five SDK tests
+in both policies covered updates, retained closures, shallow frames,
+observation and dynamic forms. Fixture and local implementation checks
+passed. Full and cross-platform tests remain CI scope.

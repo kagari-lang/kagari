@@ -168,8 +168,8 @@ impl BodyLowering<'_> {
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
         let ptr = self.object(roots, receiver, miss)?;
-        // The verified constructor fixes the application. The dynamic aux
-        // word is a lineage-local ID, never the product's vtable index.
+        // The verified constructor fixes the application or all applications
+        // give the same plan. The aux word is a lineage-local ID.
         let header = self
             .builder
             .ins()

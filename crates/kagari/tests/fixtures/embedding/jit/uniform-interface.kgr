@@ -1,0 +1,45 @@
+trait Read {
+    fn read(self) -> i32;
+}
+
+struct First {
+    val left: i32,
+    val right: i32
+}
+
+struct Second {
+    val left: i32,
+    val right: i32
+}
+
+impl Read for First {
+    fn read(self) -> i32 {
+        self.left
+    }
+}
+
+impl Read for Second {
+    fn read(self) -> i32 {
+        self.left
+    }
+}
+
+static val RECEIVER: Read = First { left: 41, right: 73 };
+
+fn capture(value: Read) -> fn() -> i32 {
+    || value.read()
+}
+
+static val SAVED: fn() -> i32 = capture(RECEIVER);
+
+pub fn saved() -> i32 {
+    SAVED()
+}
+
+pub fn selected(use_first: bool) -> i32 {
+    var receiver: Read = Second { left: 19, right: 29 };
+    if use_first {
+        receiver = RECEIVER;
+    }
+    receiver.read()
+}

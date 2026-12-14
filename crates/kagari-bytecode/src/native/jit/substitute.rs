@@ -1,8 +1,8 @@
 //! Map product-local summaries to the checked caller windows. The
 //! original call remains the only fallback, including for a getter miss.
-use super::{CallPolicy, Projection, managed::Layouts, scalar_type};
+use super::{CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
 use crate::{
-    program::{CompactTarget, SlotBank},
+    program::{CompactTarget, CompactVTable, SlotBank},
     verify::inline::terminal_store,
     word::{Opcode, Operands, ResultSlot},
 };
@@ -41,7 +41,10 @@ impl Projection<'_> {
         if params.len() > InlineCall::MAX_ARGS {
             return None;
         }
-        let ids = self.targets.get(&(params.as_slice(), result.as_ref()))?;
+        let ids = self
+            .targets
+            .closures
+            .get(&(params.as_slice(), result.as_ref()))?;
         if ids.len() > remaining {
             return None;
         }
@@ -215,50 +218,50 @@ impl Projection<'_> {
             JitInstruction::CallWithBanks { pc, scalar_result } => (pc, scalar_result),
             _ => return None,
         };
-        let target = self.target_at(index)?;
-        let (body, depth, ends) = self.body_at(target, result)?;
-        // A direct scalar leaf has exactly one call poll and no visible
-        // effects before its result. Flattened calls lose their inner PCs.
-        if EXECUTION_CANCELLATION
-            && (depth != 1
-                || target.prefix != Prefix::None
-                || !matches!(body, InlineBody::Scalar { .. }))
-        {
-            return None;
-        }
-        let cost = match &body {
+        let site = self.select_call(index, |target| {
+            let (body, depth, ends) = self.body_at(target, result)?;
+            // A direct scalar leaf has exactly one call poll and no visible
+            // effects before its result. Flattened calls lose their inner PCs.
+            if EXECUTION_CANCELLATION
+                && (depth != 1
+                    || target.prefix != Prefix::None
+                    || !matches!(body, InlineBody::Scalar { .. }))
+            {
+                return None;
+            }
+            let (args, slots) = match *instruction {
+                JitInstruction::Call {
+                    arg_base,
+                    arg_count,
+                    ..
+                } => {
+                    if ends[0] != 0 {
+                        return None;
+                    }
+                    let args = snapshot(block, arg_base, arg_count)?;
+                    (args, arg_base.checked_add(ends[1])?)
+                }
+                _ => self.bank_args(index, target, ends, block)?,
+            };
+            let body = forward(&body, &args, block)
+                .or_else(|| self.fresh(index, &body, &args, block))
+                .unwrap_or(body);
+            Some(InlineCall {
+                pc: pc.try_into().ok()?,
+                args,
+                depth: depth.try_into().ok()?,
+                slots: slots.try_into().ok()?,
+                body,
+            })
+        })?;
+        let cost = match &site.body {
             InlineBody::Scalar {
                 value: ScalarExpr::Compute { steps, .. },
                 ..
             } => steps.len(),
             _ => 1,
         };
-        let remaining = budget.checked_sub(cost)?;
-        let (args, slots) = match *instruction {
-            JitInstruction::Call {
-                arg_base,
-                arg_count,
-                ..
-            } => {
-                if ends[0] != 0 {
-                    return None;
-                }
-                let args = snapshot(block, arg_base, arg_count)?;
-                (args, arg_base.checked_add(ends[1])?)
-            }
-            _ => self.bank_args(index, target, ends, block)?,
-        };
-        let body = forward(&body, &args, block)
-            .or_else(|| self.fresh(index, &body, &args, block))
-            .unwrap_or(body);
-        let site = InlineCall {
-            pc: pc.try_into().ok()?,
-            args,
-            depth: depth.try_into().ok()?,
-            slots: slots.try_into().ok()?,
-            body,
-        };
-        *budget = remaining;
+        *budget = budget.checked_sub(cost)?;
         Some(site)
     }
 
@@ -398,26 +401,27 @@ impl Projection<'_> {
         Some(origin.operands)
     }
 
-    fn target_at(&self, index: usize) -> Option<Target> {
+    fn select_call(
+        &self,
+        index: usize,
+        plan: impl Fn(Target) -> Option<InlineCall>,
+    ) -> Option<InlineCall> {
         let op = self.code[index];
-        if let (Opcode::CallDirect, Operands::CallDirect { target, .. }) = (op.opcode, op.operands)
-        {
-            return Some(Target {
+        match (op.opcode, op.operands) {
+            (Opcode::CallDirect, Operands::CallDirect { target, .. }) => plan(Target {
                 function: FunctionRef::new(target as usize),
                 prefix: Prefix::None,
-            });
-        }
-        if !matches!(op.opcode, Opcode::CallInterface | Opcode::CallClosure) {
-            return None;
-        }
-        match (self.receiver_origin(index)?, op.operands) {
-            (Operands::MakeClosure { target, .. }, Operands::CallClosure { receiver, .. }) => {
+            }),
+            (Opcode::CallClosure, Operands::CallClosure { receiver, .. }) => {
+                let Operands::MakeClosure { target, .. } = self.receiver_origin(index)? else {
+                    return None;
+                };
                 let function = FunctionRef::new(target as usize);
                 let (refs, scalars) = self.program.closure_entry(function)?.capture_counts();
                 if refs != 0 {
                     return None;
                 }
-                Some(Target {
+                plan(Target {
                     function,
                     prefix: Prefix::Closure {
                         receiver,
@@ -426,7 +430,7 @@ impl Projection<'_> {
                 })
             }
             (
-                Operands::MakeInterface { table, bank, .. },
+                Opcode::CallInterface,
                 Operands::CallInterface {
                     receiver, contract, ..
                 },
@@ -435,25 +439,40 @@ impl Projection<'_> {
                 // exact source view indexes this producer's target array.
                 let contract = self.program.interface_call(self.id, contract)?;
                 let ty = self.program.function(self.id)?.refs[receiver as usize].semantic_type();
-                let TyKind::Trait(view) = ty.kind() else {
-                    return None;
-                };
-                if view != &contract.interface {
+                if !matches!(ty.kind(), TyKind::Trait(view) if view == &contract.interface) {
                     return None;
                 }
-                let (table, _) = self.program.interface_vtable(self.id, table)?;
-                let CompactTarget::Function(function) =
-                    *table.targets.get(contract.method_slot as usize)?
-                else {
-                    return None;
+                let method = |table: &CompactVTable, bank| {
+                    let CompactTarget::Function(function) =
+                        *table.targets.get(contract.method_slot as usize)?
+                    else {
+                        return None;
+                    };
+                    plan(Target {
+                        function,
+                        prefix: Prefix::Interface {
+                            receiver,
+                            scalar: bank == SlotBank::Scalar,
+                        },
+                    })
                 };
-                Some(Target {
-                    function,
-                    prefix: Prefix::Interface {
-                        receiver,
-                        scalar: bank == SlotBank::Scalar,
-                    },
-                })
+                if let Some(Operands::MakeInterface { table, bank, .. }) =
+                    self.receiver_origin(index)
+                {
+                    return method(self.program.interface_vtable(self.id, table)?.0, bank);
+                }
+                // Linking requires a supplier for every inherited application.
+                // Compare full plans so the common operation includes the
+                // receiver bank, field layout, argument shifts and admission.
+                let group = self.targets.interfaces.get(ty)?;
+                if group.len() > DISPATCH_LIMIT {
+                    return None;
+                }
+                let mut sites = group.iter().map(|&(table, bank)| method(table, bank));
+                let first = sites.next()??;
+                sites
+                    .all(|site| site.as_ref() == Some(&first))
+                    .then_some(first)
             }
             _ => None,
         }

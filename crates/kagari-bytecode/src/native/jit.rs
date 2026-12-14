@@ -9,7 +9,7 @@ mod tests;
 use self::managed::Layouts;
 use super::scalar::ProjectionError;
 use crate::{
-    program::{SlotBank, SlotType, SwitchTable, TypedConstant},
+    program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
     verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
@@ -46,12 +46,16 @@ pub enum CallPolicy {
     Inline,
 }
 
-type Targets<'a> = HashMap<(&'a [Ty], &'a Ty), Vec<u32>>;
+#[derive(Default)]
+struct Targets<'a> {
+    closures: HashMap<(&'a [Ty], &'a Ty), Vec<u32>>,
+    interfaces: HashMap<&'a Ty, Vec<(&'a CompactVTable, SlotBank)>>,
+}
+
 const DISPATCH_LIMIT: usize = 8;
 
-/// Build one temporary signature index per image. All dynamic sites in a
-/// caller share a fixed target budget. Oversized groups and absent
-/// targets stay on the ordinary closure bridge.
+/// Temporary indexes for the exact image. Keep one extra entry per group
+/// so a truncated set can never prove a substitution.
 pub fn project_image(
     program: &VerifiedCompactProgram,
     calls: CallPolicy,
@@ -59,7 +63,7 @@ pub fn project_image(
 ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
     check(cancel)?;
     let functions = &program.program().functions;
-    let mut targets = Targets::new();
+    let mut targets = Targets::default();
     if calls == CallPolicy::Inline
         && !EXECUTION_CANCELLATION
         && cfg!(all(target_pointer_width = "64", target_endian = "little"))
@@ -71,10 +75,19 @@ pub fn project_image(
                 && f.signature.params.len() <= InlineCall::MAX_ARGS
             {
                 let signature = (f.signature.params.as_slice(), &f.signature.result);
-                let group = targets.entry(signature).or_default();
-                // One extra entry distinguishes overflow from an exact fit.
+                let group = targets.closures.entry(signature).or_default();
                 if group.len() <= DISPATCH_LIMIT {
                     group.push(id as u32);
+                }
+            }
+        }
+        for (table, abi) in program.interface_tables() {
+            check(cancel)?;
+            // Aliases carry no targets. Their suppliers appear exactly once.
+            if abi.supplier.is_none() {
+                let group = targets.interfaces.entry(&abi.interface).or_default();
+                if group.len() <= DISPATCH_LIMIT {
+                    group.push((table, SlotBank::for_value(&abi.receiver)));
                 }
             }
         }
@@ -105,7 +118,7 @@ pub fn project(
     calls: CallPolicy,
     cancel: &CancellationToken,
 ) -> Result<Option<JitBody>, ProjectionError> {
-    project_with(program, id, calls, &Targets::new(), cancel)
+    project_with(program, id, calls, &Targets::default(), cancel)
 }
 
 fn project_with(
@@ -319,7 +332,7 @@ impl Projection<'_> {
                     instructions.push(JitInstruction::Direct(Box::new(direct)));
                 } else if choices > 0
                     && budget > 0
-                    && !self.targets.is_empty()
+                    && !self.targets.closures.is_empty()
                     && let Some(group) =
                         self.dispatch(index, &projected, &instructions, choices.min(budget))
                 {
