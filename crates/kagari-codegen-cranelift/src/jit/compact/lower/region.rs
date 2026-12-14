@@ -1,7 +1,7 @@
 //! Substitute bounded control flow before emitting any call protocol.
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
-use super::{BodyLowering, call::capacity, managed::root_window, scalar_type};
+use super::{BodyLowering, managed::root_window, scalar_type};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
@@ -73,19 +73,6 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
         Ok(())
-    }
-
-    pub(super) fn expand_call(
-        &mut self,
-        site: &DirectCall,
-        need: u64,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let miss = self.miss_block();
-        let ready = capacity(&mut self.builder, self.calls.credit, need);
-        self.require(ready, miss);
-        self.expand(site, miss, cancel)?;
-        self.recover(miss, |this| this.fallback_call(site, cancel))
     }
 
     pub(super) fn expand(

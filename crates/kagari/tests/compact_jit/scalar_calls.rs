@@ -194,15 +194,17 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         7280
     );
     assert_eq!(actor.jit_entries(), 5);
-    // Only the callee changed. The same actor and wrapper must now subtract.
+    // The same actor and wrapper must now subtract.
     assert_eq!(
         scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
         5
     );
     assert_eq!(scalar.jit_entries(), 4);
 
-    // The retained closure must call the new through, which may inline
-    // its own current combine. Using the retained proof would return 9.
+    // Both closures call the active subtraction helper. Only the new
+    // body reverses its operands. Retaining the old helper would give 9.
+    let mut fresh = program.runtime(Default::default());
+    assert_eq!(fresh.call_with_cancel(saved, (7, 2), &cancel).unwrap(), -5);
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
     assert_eq!(pinned.jit_entries() - before, 3);

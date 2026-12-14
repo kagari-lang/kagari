@@ -4802,3 +4802,47 @@ Nine SDK and five cancellation probes, fixture formatting and local
 gates passed. Production +35 effective lines. Cross-platform CI
 pending. Next separate machine-entry selection from expansion cost
 and share dispatch continuations.
+
+### JV54 Separate a machine edge from expansion
+
+The earlier 128-instruction callee cutoff predated the shared private
+core and JV41 budget. Removing it permits the same body to serve many
+edges through one definition. Keep the real limits on capacity, slot
+widths, image, missing targets, expansion work and tier batches. A
+missing physical entry still reconstructs the original call.
+
+JV30 five full-size macro pairs of processes per round, two rounds,
+all native. JSON 229.13 → 201.93 ms (0.874–0.889). In a separate
+warm sample, 339200 calls to read_value moved to a direct machine
+edge. Ordinary callbacks 1032314 → 693114, publications 662435 →
+916823. A later effect can now publish more ancestors. Text 95204 →
+95608 B. No change to the Havlak and Richards route counts or text.
+DeltaBlue added one machine edge and 652 B.
+
+Then share the [return and miss continuations](architecture/runtime/calls.md)
+of one dispatch. As in JV50 use typed block arguments. A single
+CallClosure and one signature fix the argument windows and destination.
+Captures, body, literal table and capacity remain per target. Only a
+pre-call miss stages the original inputs. An actual child returns its
+value, control word and opaque saved root base. Check status and pending
+depth before using that base. At Richards.schedule PC 32 this turned
+five miss bridges into one and four completion paths into one. ARM64
+definition 2400 → 1860 B, indirect calls in text 14 → 7. Across all
+five macros identical warm counters and 449388 → 445840 B.
+
+Retain the shared exits for size and common recovery. The two-pair
+screen put DeltaBlue at +2.5%. Four more pairs with 2 warmups and
+3 samples gave 71.32 → 72.74 ms (median paired ratio 1.010,
+0.999–1.032) and Richards 138.86 → 138.35 (0.997, 0.963–1.001).
+JV38 four checked pairs on ten call, closure and collection controls
+were within 2.1%. Preparation 129.52 → 128.85 ms, text 235072 →
+234868 B. No general throughput claim for merging exits.
+
+Independent review checked suffix recovery, user versus capture
+counts and the return join. Strengthened reload coverage to distinguish
+a retained closure calling the current helper (5), a fresh closure with
+reversed arguments (−5) and the stale helper (9). Three backend, three
+bytecode, three tier, twelve SDK and three cancellation tests, fixture
+format, dump Clippy and local gates passed. Production +18 effective
+lines. Windows and broad matrices remain with CI. Next target
+publication on already initialized statics.

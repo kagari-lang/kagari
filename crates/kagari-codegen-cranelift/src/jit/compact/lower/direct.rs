@@ -37,7 +37,7 @@ impl DirectCalls {
             check_cancel(cancel)?;
             match route {
                 Call::Expand(_) => expanded = true,
-                Call::Machine(target) => {
+                Call::Machine(target, _) => {
                     imports
                         .entry(target.id)
                         .or_insert_with(|| module.declare_func_in_func(target.id, function));
@@ -135,10 +135,11 @@ impl BodyLowering<'_> {
             .ins()
             .call_indirect(signature, target, &[self.runtime, slot]);
         let actual = self.builder.inst_results(call)[0];
+        let mut returned = None;
         for site in group {
-            if self.direct_calls.plan.route(site).is_none() {
+            let Some(route) = self.direct_calls.plan.route(site) else {
                 continue;
-            }
+            };
             let matched = self.builder.create_block();
             let next = self.builder.create_block();
             let hit = self
@@ -147,11 +148,33 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, actual, site.target as i64);
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.builder.switch_to_block(matched);
-            self.direct(site, cancel)?;
-            self.builder.ins().jump(done, &[]);
+            if let Some(words) = self.route(site, route, miss, cancel)? {
+                // A verified group has one original caller, argument window
+                // and result. Only ingress and the callee depend on the arm.
+                let exit = *returned.get_or_insert_with(|| {
+                    let exit = self.builder.create_block();
+                    for ty in [types::I64, types::I64, self.pointer] {
+                        self.builder.append_block_param(exit, ty);
+                    }
+                    exit
+                });
+                self.builder.ins().jump(exit, &words.map(Into::into));
+            } else {
+                self.builder.ins().jump(done, &[]);
+            }
             self.builder.switch_to_block(next);
         }
         self.builder.ins().jump(miss, &[]);
+        if let Some(exit) = returned {
+            self.builder.switch_to_block(exit);
+            let words = *self
+                .builder
+                .block_params(exit)
+                .first_chunk()
+                .expect("child return");
+            self.complete_child(first, words)?;
+            self.builder.ins().jump(done, &[]);
+        }
         self.builder.switch_to_block(miss);
         self.fallback_call(first, cancel)?;
         self.builder.ins().jump(done, &[]);
@@ -167,24 +190,40 @@ impl BodyLowering<'_> {
         if let Some(parent) = &self.region {
             return self.expand(site, parent.miss, cancel);
         }
-        let target = match self.direct_calls.plan.route(site) {
-            Some(Call::Expand(need)) => return self.expand_call(site, need, cancel),
-            Some(Call::Machine(target)) => target,
-            None => return self.fallback_call(site, cancel),
+        let Some(route) = self.direct_calls.plan.route(site) else {
+            return self.fallback_call(site, cancel);
+        };
+        let miss = self.miss_block();
+        if let Some(words) = self.route(site, route, miss, cancel)? {
+            self.complete_child(site, words)?;
+        }
+        self.recover(miss, |this| this.fallback_call(site, cancel))
+    }
+
+    /// No failure after a machine call can replay the original call.
+    /// Successful private expansions have already committed their result.
+    fn route(
+        &mut self,
+        site: &DirectCall,
+        route: Call,
+        miss: ir::Block,
+        cancel: &CancellationToken,
+    ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
+        let available = self.calls.credit;
+        let (target, demand) = match route {
+            Call::Expand(need) => {
+                let ready = capacity(&mut self.builder, available, need);
+                self.require(ready, miss);
+                self.expand(site, miss, cancel)?;
+                return Ok(None);
+            }
+            Call::Machine(target, demand) => (target, demand),
         };
         let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();
-        let Some(demand) = JitCapacity::demand(1, 1, site.ends) else {
-            return self.fallback_call(site, cancel);
-        };
         let cost = JitCapacity::demand(1, 1, site.consumed)
             .ok_or_else(|| internal_error("invalid child displacement"))?;
-        let available = self.calls.credit;
         let ready = capacity(&mut self.builder, available, demand);
-        let slow = self.builder.create_block();
-        let fast = self.builder.create_block();
-        let join = self.builder.create_block();
-        self.builder.set_cold_block(slow);
         // A literal-free intermediate can cross modules without switching
         // tables. Compare with the actual outer table even for local calls.
         if let Some(owner) = target.literals {
@@ -198,17 +237,31 @@ impl BodyLowering<'_> {
                 .builder
                 .ins()
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
-            self.require(same, slow);
+            self.require(same, miss);
         }
-        self.builder.ins().brif(ready, fast, &[], slow, &[]);
-        self.builder.switch_to_block(slow);
-        self.fallback_call(site, cancel)?;
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(fast);
+        self.require(ready, miss);
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
         let frame = self.enter_child(site, credit, target.words)?;
-        let (bits, terminal) = self.invoke_child(function, &frame);
-        let roots = frame.roots;
+        let call = self.builder.ins().call(function, &frame.inputs);
+        let results = self.builder.inst_results(call);
+        Ok(Some([results[0], results[1], frame.roots]))
+    }
+
+    /// The third word remains opaque until the pending and status checks
+    /// prove that Runtime did not move or publish this caller's roots.
+    fn complete_child(
+        &mut self,
+        site: &DirectCall,
+        [bits, terminal, roots]: [ir::Value; 3],
+    ) -> Result<(), BackendCompileError> {
+        let flags = MemFlagsData::trusted();
+        let offset = offset_of!(JitVmCtx, direct_entries) as i32;
+        let count = self
+            .builder
+            .ins()
+            .load(types::I64, flags, self.vmctx, offset);
+        let count = self.builder.ins().iadd_imm_u(count, 1);
+        self.builder.ins().store(flags, count, self.vmctx, offset);
         let pending = self.builder.ins().load(
             self.pointer,
             flags,
@@ -253,8 +306,6 @@ impl BodyLowering<'_> {
         if let JitSlot::Scalar(dst) = site.result {
             self.write_bits(dst, bits)?;
         }
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(join);
         Ok(())
     }
 
@@ -321,20 +372,6 @@ impl BodyLowering<'_> {
         let pending = self.builder.ins().iadd_imm_u(previous, 1);
         self.set_banks(site, pending, top);
         Ok(Child { roots, inputs })
-    }
-
-    fn invoke_child(&mut self, function: ir::FuncRef, frame: &Child) -> (ir::Value, ir::Value) {
-        let flags = MemFlagsData::trusted();
-        let call = self.builder.ins().call(function, &frame.inputs);
-        let offset = offset_of!(JitVmCtx, direct_entries) as i32;
-        let count = self
-            .builder
-            .ins()
-            .load(types::I64, flags, self.vmctx, offset);
-        let count = self.builder.ins().iadd_imm_u(count, 1);
-        self.builder.ins().store(flags, count, self.vmctx, offset);
-        let results = self.builder.inst_results(call);
-        (results[0], results[1])
     }
 
     fn populate(

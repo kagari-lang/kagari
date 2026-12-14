@@ -61,7 +61,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .map(|&((pc, target), call)| {
                         let native = match call {
                             Call::Expand(_) => None,
-                            Call::Machine(target) => Some(target.id),
+                            Call::Machine(target, _) => Some(target.id),
                         };
                         (pc, target, native)
                     })

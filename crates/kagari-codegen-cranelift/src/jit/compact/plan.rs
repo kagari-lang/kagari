@@ -24,7 +24,7 @@ const MAX_LEVELS: usize = 3;
 #[derive(Clone, Copy)]
 pub(super) enum Call {
     Expand(u64),
-    Machine(Target),
+    Machine(Target, u64),
 }
 
 #[derive(Default)]
@@ -106,8 +106,10 @@ pub(super) fn prepare(
                         plans[i].declare(module, body, cancel)?;
                     }
                     Call::Expand(need)
+                } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
+                    Call::Machine(plans[site.target].declare(module, child, cancel)?, need)
                 } else {
-                    Call::Machine(plans[site.target].declare(module, child, cancel)?)
+                    continue;
                 };
                 plans[i].calls.push(((site.pc, site.target), route));
             }

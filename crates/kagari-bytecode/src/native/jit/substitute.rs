@@ -118,11 +118,11 @@ impl Projection<'_> {
         let caller = self.program.function(self.id)?;
         let id = FunctionRef::new(target as usize);
         let callee = self.program.function(id)?;
-        let code = self.program.instructions(id)?;
+        // A machine edge shares one compiled target. Expansion and tier
+        // selection charge the actual projected work at their own boundaries.
         let ref_count = callee.refs.len() + usize::from(callee.max_out_refs);
         let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
         if callee.is_async
-            || code.len() > 128
             || usize::from(caller.max_out_refs) > JitBody::CLEAR_LIMIT
             || ref_count > DirectCall::BANK_LIMIT
             || scalar_count > DirectCall::BANK_LIMIT

@@ -28,7 +28,7 @@ pub fn through(left: i32, right: i32) -> i32 {
 }
 
 fn create() -> fn(i32, i32) -> i32 {
-    |a: i32, b: i32| through(a, b)
+    |a: i32, b: i32| through(b, a)
 }
 
 static val SAVED: fn(i32, i32) -> i32 = create();

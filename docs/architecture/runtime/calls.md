@@ -228,6 +228,13 @@ is a fixed function in this module. Only its verified returns can
 produce zero status. Closure dispatch must first match that exact
 target in the current image.
 
+At a dynamic call, candidates share the original PC, user argument
+window and result destination. Each arm loads its own captures and
+checks its target's capacity and constant table. All pre-call misses
+share the same ordinary call. Machine arms share a separate completion
+block. An expanded arm has already handled its own result and bypasses
+that block. No return or failure of an actual child can retry the call.
+
 When the pending count is still nonzero on success, no collecting
 or reentrant operation intervened. Restore the parent root base and
 depth, protect the returned word at its destination and then clear
