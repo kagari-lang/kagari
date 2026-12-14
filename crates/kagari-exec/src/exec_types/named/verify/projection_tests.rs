@@ -82,7 +82,7 @@ fn applied_named_projection_requires_the_callers_linked_proof() {
         arguments: vec![Ty::builtin(BuiltinType::I32)],
     };
     let cancel = Default::default();
-    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&implementation], [], [], [], &cancel).unwrap();
     let unavailable = ProofCatalog::new(vec![], [], [], [], &cancel).unwrap();
     let mut semantic = SemanticSlots {
         result: Some(Ty::builtin(BuiltinType::I32)),

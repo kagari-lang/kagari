@@ -913,10 +913,9 @@ actually lives. A glob's directive targets a namespace, while its contributed
 bindings target eligible members. Public re-exports become candidates with public
 visibility in that module's table; the catalog filters access for each importer.
 Public members derive from these namespace candidates, including glob expansion.
-There is no parallel HIR export list. Portable native `ModuleDecl.exports` remains
-authoritative authored metadata, keyed by category and alias; generated native
-imports retain its validated category. Ordinary source use leaves resolve both
-categories.
+Authored Native modules follow the same source import rules. Their public
+aliases come from the checked namespace candidates. Ordinary source use
+leaves resolve both categories.
 
 [NameTable](../../crates/kagari-hir/src/imports/scope.rs) selects the first nonempty
 tier: strong, glob, then implicit. Conflicting strong entries are ambiguous;

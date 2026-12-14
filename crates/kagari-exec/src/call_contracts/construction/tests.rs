@@ -15,8 +15,7 @@ use crate::{
     },
     exec_types::{
         ConcreteFunctionIdentity, InterfaceTable, InterfaceTableApplication,
-        bridges::InterfaceTableKey,
-        proofs::{ProofCatalog, implementation::Implementation},
+        bridges::InterfaceTableKey, proofs::ProofCatalog,
     },
 };
 use kagari_base::{
@@ -127,7 +126,7 @@ fn methodless_construction_requires_exact_selected_evidence() {
         associated_type_families: vec![],
     };
     let catalog = ProofCatalog::new(
-        vec![Implementation::Interface(&table)],
+        vec![&table],
         [],
         [(fixture.marker.clone(), &fixture.contract)],
         [],
@@ -168,7 +167,7 @@ fn methodless_construction_requires_exact_selected_evidence() {
             ..table.clone()
         };
         let bridge_catalog = ProofCatalog::new(
-            vec![Implementation::Interface(&bridge)],
+            vec![&bridge],
             [],
             [(hash.declaration.clone(), &contract)],
             [],

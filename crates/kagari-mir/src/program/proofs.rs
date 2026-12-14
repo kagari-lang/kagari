@@ -10,7 +10,6 @@ use kagari_exec::{
         PublicItem,
         proofs::{
             ProofCatalog,
-            implementation::Implementation,
             resources::{ProgramProofs, ProofModule},
         },
     },
@@ -42,7 +41,7 @@ impl<'a> ProofResources<'a> {
                         contracts.push((owner, record));
                     }
                     PublicItem::InterfaceTable(table) => {
-                        implementations.push(Implementation::Interface(table.as_ref()));
+                        implementations.push(table.as_ref());
                     }
                     _ => {}
                 }

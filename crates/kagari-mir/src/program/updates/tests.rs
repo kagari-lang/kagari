@@ -19,7 +19,7 @@ use kagari_exec::{
         PublicItem,
         bridges::InterfaceTableKey,
         named::{ImplementationContract, NamedContract, NamedDeclaration},
-        proofs::{ProofCatalog, implementation::Implementation},
+        proofs::ProofCatalog,
     },
     native_import::callables::{NativeCallableApplication, NativeCallableOrigin},
     slots::SemanticSlots,
@@ -719,6 +719,13 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
             constructions: vec![],
         },
     };
+    // The canonical frame inventories both the tuple and the resulting view.
+    function.temps = vec![
+        MirTemp {
+            ty: ValueType::HeapObject
+        };
+        2
+    ];
     function
         .semantic
         .registers
@@ -779,7 +786,7 @@ fn selected_construction_preserves_supplied_proof_and_checks_it_at_admission() {
             .public_items
             .iter()
             .filter_map(|item| match item {
-                PublicItem::InterfaceTable(table) => Some(Implementation::Interface(table)),
+                PublicItem::InterfaceTable(table) => Some(table.as_ref()),
                 _ => None,
             })
             .collect(),

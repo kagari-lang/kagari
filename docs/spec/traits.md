@@ -1090,10 +1090,11 @@ returns `42` from both numeric and string interface instances.
 
 ### Host Associated Outputs and Interfaces
 
-An offline common `ImplDecl` contains the trait application, ordered concrete
-inputs, associated type bindings and the impl's own method signatures. For a
-source trait the importer must resolve its visible owner; a native binding does
-not declare the trait or grant access to private members. Each output is keyed by
+An executable [interface table](../../crates/kagari-exec/src/exec_types.rs)
+carries the receiver, trait application, ordered inputs, associated type
+bindings and methods. For a source trait the importer must resolve its
+visible owner. A native binding cannot declare the trait or grant access
+to private members. Each output is keyed by
 its trait-owned member identity and has a portable `Ty`. Every declared output must appear
 exactly once, even when no method is called. Signature analysis and artifact
 verification check output bounds and substitute outputs, trait inputs and `Self`

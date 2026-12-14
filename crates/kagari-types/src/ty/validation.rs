@@ -4,10 +4,7 @@ use crate::{
     language::constructors::NativeTypeConstructor,
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{
-        GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner, shape,
-        substitution::MAX_TYPE_NODES,
-    },
+    ty::{GenericBound, GenericParam, NominalTy, Ty, TyKind, binder::BinderOwner, shape},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -103,39 +100,6 @@ pub fn bounds_valid_in(
     bounds_with(
         bounds,
         &|ty| type_valid(ty, params, self_owner, cancel),
-        &canonical_before(cancel),
-        cancel,
-    )
-}
-
-/// Check the bounded obligations of a native template, including generated binders.
-pub fn native_bounds_valid(
-    bounds: &[GenericBound],
-    parameters: &[GenericParam],
-    cancel: &CancellationToken,
-) -> bool {
-    if bounds.len() > MAX_TYPE_NODES
-        || parameters.len() > MAX_TYPE_NODES
-        || bounds
-            .iter()
-            .any(|bound| bound.constraints.len() > MAX_TYPE_NODES)
-    {
-        return false;
-    }
-    let Some(params) = scoped_parameters(parameters, cancel) else {
-        return false;
-    };
-    bounds_with(
-        bounds,
-        &|ty| {
-            type_valid_with(
-                ty,
-                params.is_empty(),
-                |owner, position| params.contains(&(owner, position)),
-                None,
-                cancel,
-            )
-        },
         &canonical_before(cancel),
         cancel,
     )

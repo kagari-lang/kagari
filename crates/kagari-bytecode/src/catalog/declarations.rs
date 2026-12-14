@@ -30,7 +30,6 @@ use kagari_exec::{
         named::{NamedContract, correspondence, origins, verify as named_verify},
         proofs::{
             ProofCatalog,
-            implementation::Implementation,
             resources::{ProgramProofs, ProofModule},
         },
         verify::{self, private_types},
@@ -79,7 +78,7 @@ pub(super) fn proofs<'a>(
                         !table.key.is_bridge() || interfaces::intrinsic_bridge(table),
                         "invalid or unsupported compact intrinsic interface bridge",
                     )?;
-                    implementations.push(Implementation::Interface(table));
+                    implementations.push(table.as_ref());
                 }
                 _ => {}
             }

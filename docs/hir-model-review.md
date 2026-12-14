@@ -385,16 +385,17 @@ original review; the input replacement does not close them.
    each side separately, leaving the predicate on the trait side only. Check that this impl is
    accepted while a genuinely stronger method requirement is rejected. The CLI probe timed out
    during build; it did not produce a diagnostic.
-The next three findings describe the original registration and loader paths.
+6. **P2 — Positional parameter names in trait methods (resolved by replacement).**
+   For `get(self, amount: i32)`, an implementation may call the second parameter
+   `delta`. [Source checking](../crates/kagari-sema/src/typeck/check.rs) and
+   [executable method matching](../crates/kagari-exec/src/exec_types/verify.rs)
+   compare the ordinary parameters by position. The old structured registration
+   comparison has been removed.
+
+The next two findings describe the original registration and loader paths.
 Recheck applicability against [closed provider registration](native-registration.md)
 before treating them as defects in Compact.
 
-6. **P2 — Rust trait implementations must copy positional parameter names.** For trait method
-   `get(self, amount: i32)`, naming the argument `delta` in the registered impl changes no call.
-   [Source checking](../crates/kagari-sema/src/typeck/check.rs) does not require ordinary
-   parameter names to match, so the old frontend discrepancy is gone for authored inputs.
-   The [Runtime-only registration path](../crates/kagari-exec/src/declarations/module/implementation.rs)
-   still compares the entire `FnDecl`, including the name; that part remains open.
 7. **P2 — A pinned public trait can disappear from its owner unnoticed.** Install a provider
    that pins `Marker`, then load the defining module without the importer. The [existing test](https://github.com/kagari-lang/kagari/blob/9acc3b9c53863aa7f026a4e12cea0a3429a50978/crates/kagari-runtime/src/native/registry/tests.rs)
    covers making `Marker` private. Deleting or renaming it instead leaves no matching entry for

@@ -849,9 +849,9 @@ layouts. Type flags do not replace scoped membership, wire shape or cancellation
 checks. Neither semantic headers nor HIR carry installed bindings.
 
 [`kagari-exec::declarations`](../crates/kagari-exec/src/declarations.rs) owns native
-registration and portable executable declaration records: `ModuleDecl`,
-`ExecutableModule`, Native/Host storage and access policies, paths, retained Script
-expressions and bounded declaration wire records. The executable `FnDecl` uses
+provider contracts and portable executable declaration records, including
+`ExecutableModule`, Native/Host storage and access policies and bounded
+declaration wire records. The executable `FnDecl` uses
 the same `FnSignatureCore` but adds implementation and access policy. For example,
 Sema can check the signature of a Native `read` method without knowing the selected
 binding or receiver access policy. Compiler admission and installation check that
@@ -1762,12 +1762,12 @@ interning, lifetimes, type system or record layouts.
 | PublicAbiItem | PublicItem | Public module contract record |
 | ModuleAbi | ModuleContract | Executable module's carried declaration/verification metadata |
 
-ModuleContract names a specific responsibility, not a suffix applied to every
-semantic record. The executable `declarations::module::ModuleDecl` owns native
-authoring registrations, documentation and templates; `ModuleContract` carries
-the checked executable subset.
-ImplDecl and TraitContract retain their existing meaningful names;
-PublicAbiItemBuffer is removed in favor of Vec<PublicItem>.
+The [SDK exporter](../crates/kagari/src/declaration_export.rs) uses `ModuleDecl`
+for authored source text and its canonical module identity.
+[ExecutableModule](../crates/kagari-exec/src/declarations/executable.rs)
+describes the provider's closed executable declarations.
+[ModuleContract](../crates/kagari-exec/src/exec_types.rs) carries the checked
+declaration and verification metadata for an executable module.
 
 NominalTy is not renamed TraitRef because it also represents struct/enum instances
 and associated bindings. FnDecl is not FnSig because it carries names, binders,

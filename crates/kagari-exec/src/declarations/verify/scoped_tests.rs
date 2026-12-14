@@ -1,25 +1,29 @@
 use crate::declarations::{
     FnDecl, NativeDeclaration, TraitDef, TypeDef, TypeDefKind,
     callable::CallableImplementation,
-    module::{ImplDecl, ModuleDecl},
-    names::ExportName,
     native::{NativeStorageLayout, is_buffer_declaration, is_foundation_provider},
     reference::ReferenceAccess,
-    script::ScriptExpr,
     verify::{
         DeclarationValidationError, function_valid, scalar_const_valid, trait_valid,
         type_definition_valid, validate_native_declarations,
     },
 };
+use crate::exec_types::{
+    InterfaceTable, ModuleContract, PublicItem,
+    bridges::InterfaceTableKey,
+    identity::{AbiDeclarations, validate_membership},
+    verify::interface_contract_matches,
+};
 use kagari_base::cancellation::CancellationToken;
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{
+    DefinitionKind, ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError,
+};
 use kagari_types::{
     declaration::{AssociatedTypeDef, FnSignatureCore, Param},
     language::{
         constructors::{NativeTypeConstructor, language_type},
         operation::NativeCallableRequirement,
     },
-    names::NameNamespace,
     range::RangeKind,
     scalar::BuiltinType,
     ty::{
@@ -77,7 +81,7 @@ fn bare_nominal(declaration: DefinitionId) -> NominalTy {
 }
 
 #[test]
-fn module_script_method_signatures_require_exact_nominal_kinds_without_source() {
+fn script_method_signatures_require_exact_nominal_kinds_without_source() {
     let external = ModuleIdentity::single_file("external");
     let root = DefinitionId::root(external).unwrap();
     let definition = |kind, name| root.child(kind, name, 0).unwrap();
@@ -94,47 +98,39 @@ fn module_script_method_signatures_require_exact_nominal_kinds_without_source() 
     let string_id = string.declaration();
     let range_id = range.declaration();
     let integer = Ty::builtin(BuiltinType::I32);
-    let range_value = Ty::range(Box::new(integer.clone()), RangeKind::Exclusive);
+    let range_value = Ty::range(Box::new(integer), RangeKind::Exclusive);
     let wrap = |params| {
         Ty::new(TyKind::Function {
             params,
             result: Box::new(Ty::builtin(BuiltinType::Unit)),
         })
     };
-    let mut module = ModuleDecl::new(ModuleIdentity::single_file("provider"));
-    module.exports.extend([
-        (ExportName::new(NameNamespace::Type, "Player"), host.clone()),
-        (
-            ExportName::new(NameNamespace::Type, "Buffer"),
-            storage.clone(),
-        ),
-    ]);
-    module.implementations.push(ImplDecl {
-        for_type: integer,
-        generic_params: vec![],
-        bounds: vec![],
-        trait_type: None,
-        methods: vec![FnDecl {
-            host_policy: None,
-            method_policy: Default::default(),
-            implementation: CallableImplementation::Script,
-            signature: FnSignatureCore {
-                name: "callback".into(),
-                generic_params: vec![],
-                bounds: vec![],
-                params: vec![],
-                return_type: wrap(vec![
-                    Ty::structure(bare_nominal(plain.clone())),
-                    Ty::enumeration(bare_nominal(choice)),
-                    Ty::interface(bare_nominal(interface.clone())),
-                    Ty::host(host.clone()),
-                    Ty::native_object(bare_nominal(storage)),
-                    Ty::builtin(BuiltinType::String),
-                    range_value,
-                ]),
-            },
-        }],
-    });
+    let owner = DefinitionId::root(ModuleIdentity::single_file("provider"))
+        .unwrap()
+        .child(DefinitionKind::Impl, "", 0)
+        .unwrap()
+        .child(DefinitionKind::Method, "callback", 0)
+        .unwrap();
+    let mut method = FnDecl {
+        host_policy: None,
+        method_policy: Default::default(),
+        implementation: CallableImplementation::Script,
+        signature: FnSignatureCore {
+            name: "callback".into(),
+            generic_params: vec![],
+            bounds: vec![],
+            params: vec![],
+            return_type: wrap(vec![
+                Ty::structure(bare_nominal(plain.clone())),
+                Ty::enumeration(bare_nominal(choice)),
+                Ty::interface(bare_nominal(interface)),
+                Ty::host(host.clone()),
+                Ty::native_object(bare_nominal(storage)),
+                Ty::builtin(BuiltinType::String),
+                range_value,
+            ]),
+        },
+    };
     assert_eq!(
         NativeTypeConstructor::from_definition(&string_id),
         Some(string)
@@ -150,9 +146,10 @@ fn module_script_method_signatures_require_exact_nominal_kinds_without_source() 
         "String"
     ));
     // No foreign schema or active source module is necessary to check these references.
-    let owner = module.identity.clone();
-    let receiver_owner = |_: &Ty| Some(owner.clone());
-    module.validate(&receiver_owner).unwrap();
+    let cancel = CancellationToken::default();
+    let valid =
+        |function: &FnDecl| function_valid(function, &owner, &Parameters::new(), None, &cancel);
+    assert!(valid(&method));
     for invalid in [
         Ty::structure(bare_nominal(host)),
         Ty::enumeration(bare_nominal(plain.clone())),
@@ -165,21 +162,16 @@ fn module_script_method_signatures_require_exact_nominal_kinds_without_source() 
             ..bare_nominal(range_id)
         }),
     ] {
-        module.implementations[0].methods[0].signature.return_type = wrap(vec![invalid.clone()]);
-        assert_eq!(
-            module.validate(&receiver_owner).unwrap_err().0,
-            "unsupported type in initial native API",
-            "{invalid:?}"
-        );
+        method.signature.return_type = wrap(vec![invalid.clone()]);
+        assert!(!valid(&method), "{invalid:?}");
     }
 }
 
 #[test]
-fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
+fn native_results_and_callable_requirements_validate_nested_nominals() {
     let identity = ModuleIdentity::single_file("provider");
     let root = DefinitionId::root(identity.clone()).unwrap();
     let native = root.child(DefinitionKind::Function, "provide", 0).unwrap();
-    let script = root.child(DefinitionKind::Function, "wrap", 0).unwrap();
     let interface = root.child(DefinitionKind::Trait, "View", 0).unwrap();
     let member = interface
         .child(DefinitionKind::Method, "inspect", 0)
@@ -204,7 +196,7 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
     };
     let mut declaration = NativeDeclaration {
         declaration: native.clone(),
-        function: function.clone(),
+        function,
         concrete_result: Some(concrete.clone()),
         callable_requirements: vec![NativeCallableRequirement {
             receiver: concrete.clone(),
@@ -250,43 +242,12 @@ fn structured_extras_validate_nominal_types_in_both_native_and_script_routes() {
         validate(&declaration),
         Err(DeclarationValidationError::Invalid)
     );
-    declaration.concrete_result = Some(concrete.clone());
-    declaration.callable_requirements[0].arguments[0] = invalid.clone();
+    declaration.concrete_result = Some(concrete);
+    declaration.callable_requirements[0].arguments[0] = invalid;
     assert_eq!(
         validate(&declaration),
         Err(DeclarationValidationError::Invalid)
     );
-
-    let mut module = ModuleDecl::new(identity);
-    module.functions.push(FnDecl {
-        implementation: CallableImplementation::Script,
-        signature: FnSignatureCore {
-            name: "wrap".into(),
-            ..function.signature
-        },
-        ..function
-    });
-    for (argument, accepted) in [(concrete, true), (invalid, false)] {
-        module.script_bodies.insert(
-            script.clone(),
-            ScriptExpr::Call {
-                callee: Box::new(ScriptExpr::Definition(native.clone())),
-                type_arguments: vec![argument],
-                arguments: vec![],
-            },
-        );
-        let checked = module.validate_script_bodies(&cancel);
-        if accepted {
-            checked.unwrap();
-        } else {
-            assert!(
-                checked
-                    .unwrap_err()
-                    .0
-                    .starts_with("invalid structured Script body for wrap:")
-            );
-        }
-    }
 }
 
 #[test]
@@ -581,12 +542,6 @@ fn native_declarations_validate_scoped_binders_and_canonical_constraints() {
         GenericBound::normalize(declaration.function.signature.bounds.clone(), &cancelled),
         Err(TypeTransformError::Cancelled)
     );
-    let mut declarations = ModuleDecl::new(module.clone());
-    declarations.functions.push(declaration.function.clone());
-    assert_eq!(
-        declarations.native_declarations().unwrap(),
-        vec![declaration.clone()]
-    );
     let mut wrong_owner = declaration.clone();
     wrong_owner
         .function
@@ -641,7 +596,11 @@ fn trait_members_require_records_and_exact_parents() {
                 name: "read".into(),
                 generic_params: vec![],
                 bounds: vec![],
-                params: vec![],
+                params: vec![Param {
+                    name: "self".into(),
+                    ty: Ty::self_type(owner.clone()),
+                    mutable: false,
+                }],
                 return_type: Ty::new(TyKind::Projection {
                     receiver: Box::new(Ty::self_type(owner.clone())),
                     interface: Box::new(NominalTy {
@@ -657,114 +616,95 @@ fn trait_members_require_records_and_exact_parents() {
         conversion_adapter: None,
     };
     assert!(trait_valid(&contract, &owner, &cancel));
-    let mut module = ModuleDecl::new(owner.module().clone());
-    module.traits.push(contract.clone());
-    assert!(module.validate(&|_| None).is_ok());
-    let binding = ModuleDecl::method_id(&module.implementation_id(0).unwrap(), "read").unwrap();
-    module
-        .implement_trait(
-            &contract,
-            ImplDecl {
-                generic_params: vec![],
-                bounds: vec![],
-                trait_type: Some(NominalTy {
-                    declaration: owner.clone(),
-                    arguments: vec![],
-                    associated_types: [(output, Ty::builtin(BuiltinType::I32))].into(),
-                }),
-                for_type: Ty::builtin(BuiltinType::I32),
-                methods: vec![],
-            },
-            &[("read", binding.clone())],
-        )
+    let provider = ModuleIdentity::new("pkg", ["provider"]).unwrap();
+    let root = DefinitionId::root(provider.clone()).unwrap();
+    let implementation = root.child(DefinitionKind::Impl, "", 0).unwrap();
+    let binding = implementation
+        .child(DefinitionKind::Method, "read", 0)
         .unwrap();
-    assert_eq!(
-        module.implementations[0].methods[0].signature.return_type,
-        Ty::builtin(BuiltinType::I32)
-    );
-    assert!(module.validate(&|_| None).is_ok());
-    let declared = module.declared_definitions(&cancel).unwrap();
-    assert!(declared.contains(&binding));
-    assert!(
-        declared.contains(
-            &module
-                .implementation_id(0)
-                .unwrap()
-                .child(DefinitionKind::AssociatedType, "Output", 0)
-                .unwrap()
-        )
-    );
-    let orphan = module
-        .definition(DefinitionKind::Function, "unbacked")
-        .unwrap();
-    let mut missing = module.clone();
-    missing.implementations[0].methods[0].implementation =
-        CallableImplementation::Native(orphan.clone());
-    assert!(
-        !missing
-            .declared_definitions(&cancel)
-            .unwrap()
-            .contains(&orphan)
-    );
-    assert!(
-        missing
-            .validate(&|_| None)
-            .unwrap_err()
-            .0
-            .starts_with("invalid native identities:")
-    );
-    let mut changed = module.clone();
-    changed.implementations[0].methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
-    assert!(changed.validate(&|_| None).is_err());
-    let mut oversized = ModuleDecl::new(module.identity.clone());
-    oversized.types = (0..4097)
-        .map(|index| TypeDef {
-            name: format!("Type{index}"),
-            kind: TypeDefKind::Enum,
-            generic_params: vec![],
-            bounds: vec![],
-            fields: vec![],
-            variants: vec![],
+    let int = Ty::builtin(BuiltinType::I32);
+    let applied = |member| {
+        Ty::interface(NominalTy {
+            declaration: owner.clone(),
+            arguments: vec![],
+            associated_types: [(member, int.clone())].into(),
         })
-        .collect();
+    };
+    let mut method = contract.methods[0].clone();
+    method.implementation = CallableImplementation::Native(binding.clone());
+    method.signature.params[0].ty = int.clone();
+    method.signature.return_type = int.clone();
+    let mut table = InterfaceTable {
+        key: InterfaceTableKey::Authored(implementation),
+        name: "Source for i32".into(),
+        for_type: int.clone(),
+        trait_type: applied(output.clone()),
+        generic_params: vec![],
+        bounds: vec![],
+        methods: vec![method],
+        method_origins: vec![],
+        associated_type_families: vec![],
+        associated_consts: vec![],
+    };
+    assert!(interface_contract_matches(&table, &contract, &cancel));
+
+    // The provider declares the implementation and its method. Only the
+    // trait's own inventory can supply the referenced associated output.
+    let collect = |module: &ModuleIdentity, item| {
+        let records = ModuleContract {
+            public_items: vec![item],
+            ..Default::default()
+        };
+        AbiDeclarations::from(&records)
+            .collect(module, &cancel)
+            .unwrap()
+    };
+    let imported = collect(owner.module(), PublicItem::Trait(contract.clone()));
+    let local = collect(
+        &provider,
+        PublicItem::InterfaceTable(Box::new(table.clone())),
+    );
+    assert!(local.contains(&binding));
+    assert!(imported.contains(&output));
+    assert!(!local.contains(&output));
     assert_eq!(
-        oversized.declared_definitions(&cancel).unwrap_err().0,
-        "too many native declarations"
+        validate_membership(&table, &local, &imported, &cancel),
+        Ok(())
+    );
+    let mut missing = table.clone();
+    let orphan = root.child(DefinitionKind::Function, "unbacked", 0).unwrap();
+    missing.methods[0].implementation = CallableImplementation::Native(orphan.clone());
+    let local = collect(
+        &provider,
+        PublicItem::InterfaceTable(Box::new(missing.clone())),
+    );
+    assert!(!local.contains(&orphan));
+    assert_eq!(
+        validate_membership(&missing, &local, &imported, &cancel),
+        Err(DefinitionReferenceError::InvalidContract)
     );
 
-    let other = root.child(DefinitionKind::Trait, "Other", 0).unwrap();
+    let mut changed = table.clone();
+    changed.methods[0].signature.return_type = Ty::builtin(BuiltinType::Bool);
+    assert!(!interface_contract_matches(&changed, &contract, &cancel));
+    let mut wrong_receiver = table.clone();
+    wrong_receiver.methods[0].signature.params[0].ty = Ty::builtin(BuiltinType::Bool);
+    assert!(!interface_contract_matches(
+        &wrong_receiver,
+        &contract,
+        &cancel
+    ));
+
+    let other = owner
+        .parent()
+        .unwrap()
+        .child(DefinitionKind::Trait, "Other", 0)
+        .unwrap();
     let other_output = other
         .child(DefinitionKind::AssociatedType, "Output", 0)
         .unwrap();
-    // The registering module may use a trait from another module in its package,
-    // but each associated output still has to name a member of that trait.
-    let mut provider = ModuleDecl::new(ModuleIdentity::new("pkg", ["provider"]).unwrap());
-    let mut implementation = module.implementations[0].clone();
-    implementation.methods[0].implementation = CallableImplementation::Script;
-    provider.implementations.push(implementation);
-    provider.validate(&|_| None).unwrap();
-    let mut wrong_receiver = provider.clone();
-    wrong_receiver.implementations[0].methods[0]
-        .signature
-        .params
-        .push(Param {
-            name: "self".into(),
-            mutable: false,
-            ty: Ty::builtin(BuiltinType::Bool),
-        });
-    assert_eq!(
-        wrong_receiver.validate(&|_| None).unwrap_err().0,
-        "invalid implementation receiver parameter"
-    );
-    provider.implementations[0]
-        .trait_type
-        .as_mut()
-        .unwrap()
-        .associated_types = [(other_output.clone(), Ty::builtin(BuiltinType::I32))].into();
-    assert_eq!(
-        provider.validate(&|_| None).unwrap_err().0,
-        "invalid native associated output identity"
-    );
+    table.trait_type = applied(other_output.clone());
+    assert!(!interface_contract_matches(&table, &contract, &cancel));
 
     let mut invalid = contract.clone();
     invalid.associated_types[0].declaration = other_output;

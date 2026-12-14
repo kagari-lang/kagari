@@ -6,7 +6,6 @@
 mod callables;
 mod composition;
 mod construction;
-pub mod implementation;
 mod normalize;
 mod ownership;
 mod protocols;
@@ -19,9 +18,9 @@ use crate::{
         FnDecl, NativeDeclaration, TraitDef,
         verify::{DeclarationValidationError, validate_native_declarations},
     },
-    exec_types::proofs::{
-        implementation::Implementation,
-        resources::{IndexedRecords, ProgramProofs, ProofModule, Record, ScopedRecords},
+    exec_types::{
+        InterfaceTable,
+        proofs::resources::{IndexedRecords, ProgramProofs, ProofModule, Record, ScopedRecords},
     },
     layout::EnumLayout,
 };
@@ -34,7 +33,7 @@ use kagari_base::{
     },
 };
 use kagari_types::ty::{
-    GenericBound, GenericParam, NominalTy, Ty, inheritance,
+    GenericBound, GenericParam, NominalTy, Ty, TyKind, inheritance,
     substitution::{TypeSubstitution, TypeTransformError},
 };
 use std::{
@@ -49,11 +48,20 @@ const MAX_CHECKS: usize = 100_000;
 const MAX_DEPTH: usize = 64;
 
 pub struct ProofCatalog<'a> {
-    implementations: ScopedRecords<Implementation<'a>>,
-    construction_bridges: ScopedRecords<Implementation<'a>>,
+    implementations: ScopedRecords<&'a InterfaceTable>,
+    construction_bridges: ScopedRecords<&'a InterfaceTable>,
     enumerations: ScopedRecords<(NominalTy, Vec<&'a Ty>)>,
     contracts: ScopedRecords<(DefinitionId, &'a TraitDef)>,
     native_declarations: ScopedRecords<(DefinitionId, &'a NativeDeclaration)>,
+}
+
+impl InterfaceTable {
+    fn interface(&self) -> Option<&NominalTy> {
+        let TyKind::Trait(applied) = self.trait_type.kind() else {
+            return None;
+        };
+        Some(applied)
+    }
 }
 
 struct Budget<'a> {
@@ -96,7 +104,7 @@ impl<'a> ProofCatalog<'a> {
     /// The caller owns ABI and membership admission; exact names alone do not
     /// establish authority. Cancellation, limits and invalid proofs return errors.
     pub fn new(
-        implementations: Vec<Implementation<'a>>,
+        implementations: Vec<&'a InterfaceTable>,
         enumerations: impl IntoIterator<Item = &'a EnumLayout>,
         contracts: impl IntoIterator<Item = (DefinitionId, &'a TraitDef)>,
         native_declarations: impl IntoIterator<Item = &'a NativeDeclaration>,
@@ -160,33 +168,28 @@ impl<'a> ProgramProofs<'a> {
             preparation_tests::record(cancel);
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
 
-            match &implementation {
-                Implementation::Interface(record) => validate_reference_shape(*record, cancel)?,
-                Implementation::Native { implementation, .. } => {
-                    validate_reference_shape(*implementation, cancel)?
-                }
-            }
-            if let Some(declaration) = implementation.declaration() {
-                for method in implementation.methods() {
+            validate_reference_shape(implementation, cancel)?;
+            if let Some(declaration) = implementation.key.authored() {
+                for method in &implementation.methods {
                     declaration
                         .child(DefinitionKind::Method, &method.signature.name, 0)
                         .map_err(|_| TypeTransformError::InvalidContract)?;
                 }
             }
-            if !ids.insert(implementation.key()) || implementation.interface().is_none() {
+            let interface = implementation
+                .interface()
+                .ok_or(TypeTransformError::InvalidContract)?;
+            if !ids.insert(&implementation.key) {
                 return Err(TypeTransformError::InvalidContract);
             }
             count += 1;
             if count > MAX_IMPLEMENTATIONS {
                 return Err(TypeTransformError::LimitExceeded);
             }
-            copier.apply_nominal(
-                implementation.interface().expect("checked trait source"),
-                cancel,
-            )?;
-            copier.apply(implementation.receiver(), cancel)?;
-            copier.apply_bounds(implementation.bounds(), cancel)?;
-            if implementation.is_bridge() {
+            copier.apply_nominal(interface, cancel)?;
+            copier.apply(&implementation.for_type, cancel)?;
+            copier.apply_bounds(&implementation.bounds, cancel)?;
+            if implementation.key.is_bridge() {
                 construction_bridges.push(Record::new(implementation, module));
             } else {
                 implementations.push(Record::new(implementation, module));
@@ -275,11 +278,8 @@ impl<'a> ProgramProofs<'a> {
 
 impl<'a> ProofCatalog<'a> {
     fn validate_linked(&self, cancel: &CancellationToken) -> Result<(), TypeTransformError> {
-        for implementation in self.implementations.iter() {
+        for table in self.implementations.iter() {
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
-            let Implementation::Interface(table) = implementation else {
-                continue;
-            };
             for origin in &table.method_origins {
                 cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
                 // A default placement selects an inherited Script body, never a provider.

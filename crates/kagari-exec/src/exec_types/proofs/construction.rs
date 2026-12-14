@@ -89,21 +89,21 @@ impl ProofCatalog<'_> {
         };
         let Some(table) = candidates
             .iter()
-            .find(|table| table.matches_key(&implementation.key))
+            .find(|table| table.key == implementation.key)
         else {
             return Ok(None);
         };
-        if table.parameters().len() != implementation.arguments.len() {
+        if table.generic_params.len() != implementation.arguments.len() {
             return Ok(None);
         }
         let Some(interface) = table.interface() else {
             return Ok(None);
         };
         let mut substitution = TypeSubstitution::default();
-        for (parameter, argument) in table.parameters().iter().zip(&implementation.arguments) {
+        for (parameter, argument) in table.generic_params.iter().zip(&implementation.arguments) {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
-        if self.normalize(&substitution.apply(table.receiver(), cancel)?, cancel)?
+        if self.normalize(&substitution.apply(&table.for_type, cancel)?, cancel)?
             != requirement.receiver
         {
             return Ok(None);
@@ -117,7 +117,7 @@ impl ProofCatalog<'_> {
         else {
             return Ok(None);
         };
-        if table.is_bridge()
+        if table.key.is_bridge()
             && !self.holds(&interface, &requirement.receiver, assumptions, cancel)?
         {
             return Ok(None);
@@ -131,7 +131,7 @@ impl ProofCatalog<'_> {
         {
             return Ok(None);
         }
-        let bounds = substitution.apply_bounds(table.bounds(), cancel)?;
+        let bounds = substitution.apply_bounds(&table.bounds, cancel)?;
         for bound in &bounds {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(None);

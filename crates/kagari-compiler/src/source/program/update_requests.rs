@@ -22,7 +22,7 @@ use kagari_exec::{
                 normalization::{DefinitionNormalization, NormalizeDefinitions},
             },
         },
-        proofs::{ProofCatalog, implementation::Implementation},
+        proofs::ProofCatalog,
     },
     layout::EnumLayout,
     updates::{DemandEnvelope, DemandRequests, NativeWitness},
@@ -48,7 +48,7 @@ pub(super) fn proof_catalog<'a>(
             cancel.check().map_err(|_| TypeTransformError::Cancelled)?;
             match item {
                 PublicItem::InterfaceTable(table) => {
-                    implementations.push(Implementation::Interface(table.as_ref()));
+                    implementations.push(table.as_ref());
                 }
                 PublicItem::Trait(contract) => {
                     let owner = root

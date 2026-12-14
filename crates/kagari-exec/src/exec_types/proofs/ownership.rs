@@ -1,6 +1,9 @@
 use crate::declarations::callable::CallableImplementation;
 use crate::{
-    exec_types::proofs::{Budget, ProofCatalog, implementation::Implementation},
+    exec_types::{
+        InterfaceTable,
+        proofs::{Budget, ProofCatalog},
+    },
     protocol_exec::primitive as intrinsic,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -28,19 +31,20 @@ impl ProofCatalog<'_> {
 
     fn table_override_valid(
         &self,
-        table: &Implementation<'_>,
+        table: &InterfaceTable,
         budget: &Budget<'_>,
     ) -> Result<bool, TypeTransformError> {
         let Some(interface) = table.interface() else {
             return Ok(false);
         };
-        let Some(declaration) = table.declaration() else {
+        let Some(declaration) = table.key.authored() else {
             return Ok(false);
         };
+        let receiver = &table.for_type;
         if trait_impl_orphan_error(
             declaration.module(),
             &interface.declaration,
-            table.receiver(),
+            receiver,
             &interface.arguments,
         )
         .is_some()
@@ -48,7 +52,7 @@ impl ProofCatalog<'_> {
             return Ok(false);
         }
         if is_library_forwarding_trait(&interface.declaration) {
-            let [method] = table.methods() else {
+            let [method] = table.methods.as_slice() else {
                 return Ok(false);
             };
             let name = if interface.associated_types.is_empty() {
@@ -60,24 +64,20 @@ impl ProofCatalog<'_> {
                 && method.implementation == CallableImplementation::Script
                 && library_forwarding_header_valid(
                     declaration,
-                    table.parameters(),
-                    table.receiver(),
+                    &table.generic_params,
+                    receiver,
                     interface,
-                    table.bounds(),
+                    &table.bounds,
                 ));
         }
         let kind = Protocol::from_definition(&interface.declaration);
         if kind == Some(Protocol::From)
             && interface.arguments.first().is_some_and(|input| {
-                input == table.receiver()
-                    || match (input.kind(), table.receiver().kind()) {
-                        (TyKind::Parameter(_), _) => {
-                            !occurs_in_constructor(input, table.receiver())
-                        }
-                        (_, TyKind::Parameter(_)) => {
-                            !occurs_in_constructor(table.receiver(), input)
-                        }
-                        _ => overlapping(input, table.receiver()),
+                input == receiver
+                    || match (input.kind(), receiver.kind()) {
+                        (TyKind::Parameter(_), _) => !occurs_in_constructor(input, receiver),
+                        (_, TyKind::Parameter(_)) => !occurs_in_constructor(receiver, input),
+                        _ => overlapping(input, receiver),
                     }
             })
         {
@@ -88,10 +88,10 @@ impl ProofCatalog<'_> {
             return Ok(true);
         };
 
-        if !kind.host_implementable() && matches!((table.receiver()).kind(), TyKind::Host(_))
-            || kind != Protocol::From && matches!((table.receiver()).kind(), TyKind::Parameter(_))
+        if !kind.host_implementable() && matches!(receiver.kind(), TyKind::Host(_))
+            || kind != Protocol::From && matches!(receiver.kind(), TyKind::Parameter(_))
             || matches!(kind, Protocol::Debug | Protocol::Display)
-                && matches!((table.receiver()).kind(), TyKind::Builtin(_))
+                && matches!(receiver.kind(), TyKind::Builtin(_))
         {
             return Ok(false);
         }
@@ -105,8 +105,8 @@ impl ProofCatalog<'_> {
             // All nested checks share the override audit's work/cancellation budget.
             if self.explicit(
                 &intrinsic::applied(required, vec![])?,
-                table.receiver(),
-                table.bounds(),
+                receiver,
+                &table.bounds,
                 &mut Default::default(),
                 budget,
                 0,

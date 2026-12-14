@@ -2,7 +2,7 @@
 use super::{DefinitionNormalization, NormalizeDefinitions, map_entries, map_sequence};
 use crate::declarations::{
     AssociatedConstDef, ConstDef, FieldDef, FnDecl, NativeDeclaration, TraitDef, TypeDeclaration,
-    TypeDef, callable::CallableImplementation, script::ScriptExpr,
+    TypeDef, callable::CallableImplementation,
 };
 use kagari_base::identity::references::DefinitionReferenceError;
 use kagari_types::{
@@ -343,52 +343,6 @@ impl NormalizeDefinitions for GenericBound {
             })?,
         })
     }
-}
-
-impl NormalizeDefinitions for ScriptExpr {
-    fn normalize_definitions(
-        &self,
-        mapper: &mut DefinitionNormalization<'_>,
-    ) -> Result<Self, DefinitionReferenceError> {
-        mapper.check()?;
-        self.validate_shape(mapper.cancellation())?;
-        normalize_script(self, mapper)
-    }
-}
-
-fn normalize_script(
-    value: &ScriptExpr,
-    mapper: &mut DefinitionNormalization<'_>,
-) -> Result<ScriptExpr, DefinitionReferenceError> {
-    mapper.check()?;
-    Ok(match value {
-        ScriptExpr::Name(name) => ScriptExpr::Name(name.clone()),
-        ScriptExpr::Definition(id) => ScriptExpr::Definition(mapper.reference(id)?),
-        ScriptExpr::TraitMethod {
-            receiver,
-            interface,
-            member,
-        } => ScriptExpr::TraitMethod {
-            receiver: receiver.normalize_definitions(mapper)?,
-            interface: interface.normalize_definitions(mapper)?,
-            member: mapper.reference(member)?,
-        },
-        ScriptExpr::Call {
-            callee,
-            type_arguments,
-            arguments,
-        } => ScriptExpr::Call {
-            callee: Box::new(normalize_script(callee, mapper)?),
-            type_arguments: type_arguments
-                .iter()
-                .map(|ty| ty.normalize_definitions(mapper))
-                .collect::<Result<_, _>>()?,
-            arguments: arguments
-                .iter()
-                .map(|expr| normalize_script(expr, mapper))
-                .collect::<Result<_, _>>()?,
-        },
-    })
 }
 
 impl NormalizeDefinitions for Ty {

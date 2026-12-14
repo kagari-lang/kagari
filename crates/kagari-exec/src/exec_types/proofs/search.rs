@@ -1,7 +1,8 @@
 use crate::{
     declarations::TraitDef,
-    exec_types::proofs::{
-        Budget, ProofCatalog, implementation::Implementation, satisfies, validate_reference_shape,
+    exec_types::{
+        InterfaceTable,
+        proofs::{Budget, ProofCatalog, satisfies, validate_reference_shape},
     },
     protocol_exec::primitive as intrinsic,
 };
@@ -10,7 +11,7 @@ use kagari_types::{
     language::Protocol,
     ty::{
         GenericBound, NominalTy, Ty, TyKind, inheritance,
-        matching::match_header,
+        matching::{ImplementationPattern, match_header},
         substitution::{
             MAX_TYPE_NODES, TypeSubstitution, TypeTransformError, normalize_projections,
         },
@@ -21,7 +22,7 @@ use std::collections::HashSet;
 type ProofKey = (NominalTy, Ty);
 
 pub(super) struct Application<'a> {
-    pub(super) table: &'a Implementation<'a>,
+    pub(super) table: &'a InterfaceTable,
     pub(super) bindings: TypeSubstitution<'a>,
 }
 
@@ -333,14 +334,18 @@ impl ProofCatalog<'_> {
             let mut applications = vec![];
             'candidate: for implementation in self.implementations.iter() {
                 budget.step(depth)?;
-                let pattern = implementation
-                    .pattern()
-                    .ok_or(TypeTransformError::InvalidContract)?;
+                let pattern = ImplementationPattern {
+                    parameters: &implementation.generic_params,
+                    receiver: &implementation.for_type,
+                    interface: implementation
+                        .interface()
+                        .ok_or(TypeTransformError::InvalidContract)?,
+                };
                 let Some(substitution) = match_header(pattern, interface, receiver, budget.cancel)?
                 else {
                     continue;
                 };
-                if implementation.parameters().iter().any(|parameter| {
+                if implementation.generic_params.iter().any(|parameter| {
                     substitution
                         .parameter(&parameter.owner, parameter.position)
                         .is_none()
@@ -348,7 +353,7 @@ impl ProofCatalog<'_> {
                     continue;
                 }
                 let obligations =
-                    substitution.apply_bounds(implementation.bounds(), budget.cancel)?;
+                    substitution.apply_bounds(&implementation.bounds, budget.cancel)?;
                 if !self.obligations(&obligations, assumptions, search, budget, depth + 1)? {
                     continue;
                 }

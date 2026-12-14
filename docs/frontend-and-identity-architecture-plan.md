@@ -575,8 +575,7 @@ kagari-exec   (renamed from kagari-contract + absorbs kagari-abi; BACKEND/RUNTIM
   │                   associated_type_map, slot_map)
   ├── declarations   (executable/Host/Native declarations, HostCallPolicy/HostTypePolicy/HostFieldPolicy,
   │                   MethodPolicy, ReferenceAccess, NativeStorageLayout + derived layout rules,
-  │                   path, script, forwarding_expression, applications, verify, fingerprint,
-  │                   module::input, wire)
+  │                   executable, host, package, reference, applications, schema, verify, wire)
   ├── type_wire      (wire records ONLY: WireType, Node, BinderOwnerRecord, PortableTypeList)
   ├── layout         (StructLayout, EnumLayout) / slots
   ├── call_contracts (former contract::callable — renamed to avoid colliding with types)

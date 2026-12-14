@@ -11,8 +11,7 @@ use kagari_exec::{
     call_contracts::construction::ConstructionMethod,
     declarations::NativeDeclaration,
     exec_types::{
-        InterfaceTable, InterfaceTableApplication, PublicItem, TraitContract,
-        proofs::{ProofCatalog, implementation::Implementation},
+        InterfaceTable, InterfaceTableApplication, PublicItem, TraitContract, proofs::ProofCatalog,
     },
     layout::EnumLayout,
     updates::{
@@ -164,10 +163,7 @@ impl CoverageFacts {
         cancel: &CancellationToken,
     ) -> Result<ProofCatalog<'_>, UpdateError> {
         Ok(ProofCatalog::new(
-            self.interfaces
-                .iter()
-                .map(Implementation::Interface)
-                .collect(),
+            self.interfaces.iter().collect(),
             &self.enumerations,
             self.traits
                 .iter()

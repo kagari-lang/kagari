@@ -3539,14 +3539,10 @@ content, assembly or Kagari source. The benchmark package is separate.
 
 No measured deletion budget follows from source volume. Review by ownership.
 
-- **Trace the old declaration path first.** In Exec, `declarations/module.rs`
-  and children, `script.rs`, `conversion.rs` and `fingerprint.rs` span 1,598
-  non-test effective lines. No external production construction of this
-  ModuleDecl or ScriptExpr was found. The SDK's same-named export model is
-  separate. [ImplDecl](../crates/kagari-exec/src/exec_types/proofs/implementation.rs)
-  and [application validation](../crates/kagari-exec/src/declarations/applications.rs)
-  have other consumers. Isolate the module-specific path before deletion.
-  Preserve independent scoped registration and schema assertions.
+- **Legacy registration.** The audit found no outside constructor for
+  Exec's structured Script expressions or ModuleDecl. The SDK's authored
+  text model has independent consumers. [JV28](#jv28-one-executable-proof-source)
+  follows the remaining proof and application edges through production.
 - **Separate MIR operations from canonical identity.** [Lowering](../crates/kagari-compiler/src/source/lower/expr/calls.rs)
   constructs a typed Closure for a checked value call. Investigate deleting
   the untyped MIR Value arm after checking all producers. DynamicCall still
@@ -4774,3 +4770,61 @@ effects before a trap. Rechecked four allocation and four native cases
 after adjusting the internal pointer type. Structure, formatting, workspace
 Clippy and diff passed. Production / tests 120980 / 90972 (+69 / +41).
 Platform and broad feature validation remain with CI.
+
+### JV28 One executable proof source
+
+Consider a Host implementation of `Source` that binds `Output` to
+`i32`. A provider can supply a method. Only the trait's own inventory
+can authorize the associated output. The former Rust authoring model
+had a separate method matcher, source-header lookup and Script expression
+tree. None participates in compilation of an authored module. The only
+constructor of the second proof source was a test. That test now exercises
+a Host receiver on the same [interface table](../crates/kagari-exec/src/exec_types.rs)
+as the compiler, including projection and ambiguity.
+
+```mermaid
+flowchart LR
+    S[Authored source] --> M[Verified MIR]
+    M --> C[Compact writer]
+    C --> B[Independent artifact verification]
+    M --> T[Scoped interface tables]
+    B --> T
+    R[Retained demand] --> T
+    T --> P[ProgramProofs]
+    N[Native declaration inventory] --> P
+    P --> V[Checked dependency view]
+    V --> A[Impl search and associated outputs]
+    V --> E[Exact construction bridges]
+```
+
+[Proof modules](../crates/kagari-exec/src/exec_types/proofs/resources.rs)
+borrow the original tables. Duplicate keys, invalid receivers, method
+origins, work and cancellation limits remain checked. A bridge is still
+excluded from ordinary lookup. Native bindings require their own admission.
+Follow [application validation](../crates/kagari-exec/src/declarations/applications.rs)
+against retained records. Keep Sema's policy-free headers and the SDK's
+authored [ModuleDecl](../crates/kagari/src/declaration_export.rs). Neither
+requires an executable authoring graph. No wire, linkage or version
+change. No execution or preparation speedup is assumed.
+
+Two failures in the first filtered integration run also reproduced at
+`f3c586308`. The scheduler's retained bridge fixture passed an empty
+provider list for Core iter, now declaring JV18's `fail_overflow`.
+Use the matching Core records in the selected protocol fixtures and
+keep the image route for the scheduler. The MIR construction witness
+set two semantic registers in a one-temporary frame and failed with
+`InvalidEvidence` before reaching witness validation. Give both objects
+a physical temporary. All six negative substitutions now reach linked
+admission. Keep the verifier unchanged. Removed remaining identity
+conversions reported by Clippy in three test callers.
+
+The eight-crate count went from 120980 to 118994 production and from
+90972 to 90876 test lines across both changes. Exec accounts for 1980
+of the 1986 production lines removed. The count excludes Types. Rehome
+the independent checks for field scope, Host policy bytes, nominal kinds,
+native requirements, default methods and associated output ownership.
+Filtered local checks passed across Exec (28), MIR (3), Bytecode (3),
+Compiler (11), Runtime (1) and SDK (2), including the source-free provider
+projection, retained demand, portable exports and authored language
+witnesses after export. The local structure, format, workspace Clippy and
+diff checks passed. Broader suites and platform builds remain in CI.

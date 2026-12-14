@@ -2,7 +2,7 @@
 
 use crate::{
     declarations::{NativeDeclaration, TraitDef},
-    exec_types::proofs::{ProofCatalog, implementation::Implementation},
+    exec_types::{InterfaceTable, proofs::ProofCatalog},
     layout::EnumLayout,
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
@@ -20,7 +20,7 @@ use std::{
 pub struct ProofModule<'a> {
     /// Declared implementations and intrinsic bridges. Bridges are retained only
     /// for exact construction selection; they never participate in impl search.
-    pub implementations: Vec<Implementation<'a>>,
+    pub implementations: Vec<&'a InterfaceTable>,
     pub enumerations: Vec<&'a EnumLayout>,
     pub contracts: Vec<(DefinitionId, &'a TraitDef)>,
     pub native_declarations: Vec<&'a NativeDeclaration>,
@@ -32,8 +32,8 @@ pub struct ProofModule<'a> {
 /// select the calling module's exact dependency closure; view admission checks
 /// the obligations dependent on that visibility before exposing proof operations.
 pub struct ProgramProofs<'a> {
-    pub(super) implementations: IndexedRecords<Implementation<'a>>,
-    pub(super) construction_bridges: IndexedRecords<Implementation<'a>>,
+    pub(super) implementations: IndexedRecords<&'a InterfaceTable>,
+    pub(super) construction_bridges: IndexedRecords<&'a InterfaceTable>,
     pub(super) enumerations: IndexedRecords<(NominalTy, Vec<&'a Ty>)>,
     pub(super) contracts: IndexedRecords<(DefinitionId, &'a TraitDef)>,
     pub(super) native_declarations: IndexedRecords<(DefinitionId, &'a NativeDeclaration)>,

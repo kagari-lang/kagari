@@ -33,25 +33,25 @@ impl ProofCatalog<'_> {
         let Some(table) = self
             .implementations
             .iter()
-            .find(|table| table.matches_key(&selected.implementation.key))
+            .find(|table| table.key == selected.implementation.key)
         else {
             return Ok(false);
         };
         let Some(interface) = table.interface() else {
             return Ok(false);
         };
-        if table.parameters().len() != selected.implementation.arguments.len() {
+        if table.generic_params.len() != selected.implementation.arguments.len() {
             return Ok(false);
         }
         let mut substitution = TypeSubstitution::default();
         for (parameter, argument) in table
-            .parameters()
+            .generic_params
             .iter()
             .zip(&selected.implementation.arguments)
         {
             substitution.bind(&parameter.owner, parameter.position, argument);
         }
-        if self.normalize(&substitution.apply(table.receiver(), cancel)?, cancel)?
+        if self.normalize(&substitution.apply(&table.for_type, cancel)?, cancel)?
             != selected.receiver
             || self.normalize(
                 &Ty::interface(substitution.apply_nominal(interface, cancel)?),
@@ -60,7 +60,7 @@ impl ProofCatalog<'_> {
         {
             return Ok(false);
         }
-        for bound in substitution.apply_bounds(table.bounds(), cancel)? {
+        for bound in substitution.apply_bounds(&table.bounds, cancel)? {
             if !self.constraints_hold(&bound.ty, &bound.constraints, assumptions, cancel)? {
                 return Ok(false);
             }
@@ -111,21 +111,18 @@ impl ProofCatalog<'_> {
         let table = application.table;
         let bindings = application.bindings;
         let arguments = table
-            .parameters()
+            .generic_params
             .iter()
             .map(|param| bindings.parameter(&param.owner, param.position).cloned())
             .collect::<Option<Vec<_>>>()
             .ok_or(TypeTransformError::InvalidContract)?;
 
-        let Some(method) = table.method(
-            member.name,
-            &arguments,
-            self.contracts
-                .get(&requirement.interface.declaration)
-                .copied(),
-            cancel,
-        )?
-        else {
+        let Some(method) = table.instantiate(&arguments, &[]).and_then(|applied| {
+            applied
+                .methods
+                .into_iter()
+                .find(|method| method.signature.name == member.name)
+        }) else {
             return Ok(None);
         };
         if method.signature.generic_params.len() != requirement.arguments.len()
@@ -159,7 +156,8 @@ impl ProofCatalog<'_> {
         };
         let (instance, implementation) = {
             let declaration = table
-                .declaration()
+                .key
+                .authored()
                 .ok_or(TypeTransformError::InvalidContract)?
                 .child(DefinitionKind::Method, member.name, 0)
                 .ok()

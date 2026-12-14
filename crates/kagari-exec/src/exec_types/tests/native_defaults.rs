@@ -115,7 +115,7 @@ impl Fixture {
         provider: &'a NativeDeclaration,
     ) -> Result<ProofCatalog<'a>, TypeTransformError> {
         ProofCatalog::new(
-            vec![(&self.table).into()],
+            vec![&self.table],
             [],
             [(self.owner.clone(), &self.contract)],
             [provider],

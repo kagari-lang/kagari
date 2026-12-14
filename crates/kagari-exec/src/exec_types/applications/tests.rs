@@ -265,11 +265,14 @@ fn native_storage_applications_require_the_actual_owner_and_declared_arity() {
         check.validate_type(&lookalike),
         Err(TypeTransformError::InvalidContract)
     );
-    // A source header can establish membership, not authorize open storage.
+    // Even a matching layout and arity cannot authorize another owner.
+    let spoofed = ApplicationValidator::new(
+        &cancel,
+        |_| None,
+        |_| Some((TypeDefKind::NativeStorage(NativeStorageLayout::Opaque), 1)),
+    );
     assert_eq!(
-        check
-            .for_registration(&|_, _, _| true)
-            .validate_type(&lookalike),
+        spoofed.validate_type(&lookalike),
         Err(TypeTransformError::InvalidContract)
     );
 }

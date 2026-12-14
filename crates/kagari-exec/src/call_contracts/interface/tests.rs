@@ -6,9 +6,7 @@ use crate::{
         applications::ApplicationValidator,
         callable::{CallableImplementation, MethodPolicy},
     },
-    exec_types::{
-        InterfaceTable, applications::validate_function, proofs::implementation::Implementation,
-    },
+    exec_types::{InterfaceTable, applications::validate_function},
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_types::{
@@ -642,10 +640,7 @@ fn linked_dynamic_admission_resolves_closed_projections_across_the_surface() {
             service.methods[1].signature.return_type = Ty::self_type(declaration.clone());
         }
         let catalog = ProofCatalog::new(
-            with_proof
-                .then_some(Implementation::Interface(&table))
-                .into_iter()
-                .collect(),
+            with_proof.then_some(&table).into_iter().collect(),
             [],
             [(declaration.clone(), &service), (other_id.clone(), &other)],
             [],

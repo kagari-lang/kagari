@@ -2,19 +2,14 @@
 
 pub mod applications;
 pub mod callable;
-pub mod conversion;
 pub mod executable;
-pub mod fingerprint;
 pub mod host;
-pub mod module;
-pub mod names;
 pub mod native;
 pub mod ownership;
 pub mod package;
 pub mod reference;
 mod references;
 pub mod schema;
-pub mod script;
 pub mod verify;
 
 #[doc(hidden)]

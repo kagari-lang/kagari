@@ -80,7 +80,7 @@ impl ProofCatalog<'_> {
                         .table
                         .interface()
                         .ok_or(TypeTransformError::InvalidContract)?,
-                    selected.table.families(),
+                    &selected.table.associated_type_families,
                     selected.bindings,
                     member,
                     arguments,

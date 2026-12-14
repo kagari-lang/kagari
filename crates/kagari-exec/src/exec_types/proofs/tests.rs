@@ -1,7 +1,5 @@
 use super::*;
-use crate::declarations::{
-    FnDecl, callable::CallableImplementation, module::ImplDecl, ownership::ReceiverOwners,
-};
+use crate::declarations::{FnDecl, callable::CallableImplementation, ownership::ReceiverOwners};
 use crate::{
     effects::EffectSet,
     exec_types::{
@@ -132,14 +130,7 @@ fn character_proofs_preserve_non_numeric_domain_and_declared_conversions() {
             .holds(&try_from_integer, &character, &[], &cancel)
             .unwrap()
     );
-    let catalog = ProofCatalog::new(
-        conversions.iter().map(Into::into).collect(),
-        [],
-        [],
-        [],
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(conversions.iter().collect(), [], [], [], &cancel).unwrap();
     assert!(catalog.holds(&from_char, &integer, &[], &cancel).unwrap());
     assert!(
         catalog
@@ -191,7 +182,7 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
         intrinsic::applied(Protocol::Eq, vec![]).unwrap(),
     ));
     let query = |item| Ty::array(Box::new(item));
-    let catalog = ProofCatalog::new(vec![(&generic).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&generic], [], [], [], &cancel).unwrap();
     assert!(
         catalog
             .holds(&marker, &query(scalar()), &[], &cancel)
@@ -203,14 +194,7 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
             .unwrap()
     );
     let another = table("concrete", marker.clone(), query(scalar()));
-    let catalog = ProofCatalog::new(
-        vec![(&generic).into(), (&another).into()],
-        [],
-        [],
-        [],
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![&generic, &another], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog
             .implementation_count(&marker, &query(scalar()), &[], &cancel)
@@ -224,7 +208,7 @@ fn linked_proofs_discharge_generic_bounds_and_reject_ambiguity_and_cycles() {
     );
     let mut recursive = table("recursive", marker.clone(), scalar());
     recursive.bounds.push(bound(scalar(), marker.clone()));
-    let catalog = ProofCatalog::new(vec![(&recursive).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&recursive], [], [], [], &cancel).unwrap();
     assert!(!catalog.holds(&marker, &scalar(), &[], &cancel).unwrap());
     cancel.cancel();
     assert_eq!(
@@ -293,7 +277,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     blanket.generic_params = vec![s, d];
 
     let admitted = |table: &InterfaceTable| {
-        ProofCatalog::new(vec![table.into()], [], [], [], &cancel)
+        ProofCatalog::new(vec![table], [], [], [], &cancel)
             .unwrap()
             .overrides_valid(&cancel)
             .unwrap()
@@ -359,7 +343,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         applied
     };
     let concrete = requested(dest.clone(), scalar());
-    let forward_only = catalog(vec![(&leaf).into()]);
+    let forward_only = catalog(vec![&leaf]);
     assert!(
         forward_only
             .holds(
@@ -390,7 +374,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
         forward_only.normalize(&reverse_error, &cancel).unwrap(),
         reverse_error
     );
-    let linked = catalog(vec![(&blanket).into(), (&leaf).into()]);
+    let linked = catalog(vec![&blanket, &leaf]);
     assert_eq!(linked.normalize(&reverse_error, &cancel).unwrap(), scalar());
     assert!(linked.holds(&concrete, &scalar(), &[], &cancel).unwrap());
     let mut projected_request = nominal(forward.clone(), vec![scalar()]);
@@ -413,7 +397,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
             .unwrap()
     );
 
-    let generic = catalog(vec![(&blanket).into()]);
+    let generic = catalog(vec![&blanket]);
     let [src, dst] = [0, 1].map(|pos| parameter(caller.clone(), pos).as_type());
     let mut available = nominal(forward.clone(), vec![src.clone()]);
     let requirement = requested(dst.clone(), scalar());
@@ -446,7 +430,7 @@ fn linked_proofs_normalize_conditional_reverse_outputs_after_substitution() {
     cyclic
         .bounds
         .push(bound(t.as_type(), nominal(reverse, vec![dest.clone()])));
-    let cycle = catalog(vec![(&blanket).into(), (&cyclic).into()]);
+    let cycle = catalog(vec![&blanket, &cyclic]);
     assert!(!cycle.holds(&concrete, &scalar(), &[], &cancel).unwrap());
     let projection = Ty::new(TyKind::Projection {
         receiver: Box::new(dest),
@@ -479,10 +463,10 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
     // Eq and Hash each need their explicit predecessor contracts, even when
     // the opaque receiver is owned by the implementation's module.
     for incomplete in [&eq, &hash] {
-        let catalog = ProofCatalog::new(vec![incomplete.into()], [], [], [], &cancel).unwrap();
+        let catalog = ProofCatalog::new(vec![incomplete], [], [], [], &cancel).unwrap();
         assert!(!catalog.overrides_valid(&cancel).unwrap());
     }
-    let catalog = ProofCatalog::new(vec![(&partial).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&partial], [], [], [], &cancel).unwrap();
     assert!(catalog.overrides_valid(&cancel).unwrap());
     assert!(
         !catalog
@@ -501,10 +485,7 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
         native_declarations: vec![],
     };
     let proofs = ProgramProofs::new(
-        vec![
-            proof_module(vec![(&partial).into(), (&hash).into()]),
-            proof_module(vec![(&eq).into()]),
-        ],
+        vec![proof_module(vec![&partial, &hash]), proof_module(vec![&eq])],
         &cancel,
     )
     .unwrap();
@@ -519,21 +500,12 @@ fn nominal_equality_overrides_disable_defaults_and_require_owned_explicit_prereq
         .unwrap()
         .into();
     assert!(
-        !ProofCatalog::new(vec![(&foreign).into()], [], [], [], &cancel)
+        !ProofCatalog::new(vec![&foreign], [], [], [], &cancel)
             .unwrap()
             .overrides_valid(&cancel)
             .unwrap()
     );
-    assert!(
-        ProofCatalog::new(
-            vec![(&partial).into(), (&partial).into()],
-            [],
-            [],
-            [],
-            &cancel
-        )
-        .is_err()
-    );
+    assert!(ProofCatalog::new(vec![&partial, &partial], [], [], [], &cancel).is_err());
 }
 
 #[test]
@@ -569,13 +541,13 @@ fn family_projection_normalization_applies_both_binders_and_rejects_cycles() {
         member,
         arguments: vec![Ty::builtin(BuiltinType::Bool)],
     });
-    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&implementation], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog.normalize(&projection, &cancel).unwrap(),
         Ty::tuple(vec![scalar(), Ty::builtin(BuiltinType::Bool)])
     );
     implementation.associated_type_families[0].value = projection.clone();
-    let catalog = ProofCatalog::new(vec![(&implementation).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&implementation], [], [], [], &cancel).unwrap();
     assert!(catalog.normalize(&projection, &cancel).is_err());
 }
 
@@ -635,7 +607,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
         Ty::array(Box::new(parameter.as_type())),
         marker.clone(),
     ));
-    let catalog = ProofCatalog::new(vec![(&growing).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&growing], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog.holds(&marker, &scalar(), &[], &cancel),
         Err(TypeTransformError::LimitExceeded)
@@ -648,25 +620,8 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
     let receiver = Ty::host(host);
     let mut applied = marker.clone();
     applied.associated_types.insert(member.clone(), scalar());
-    let native_id = id(DefinitionKind::Impl, "host_native");
-    let native = ImplDecl {
-        generic_params: vec![],
-        bounds: vec![],
-        trait_type: Some(applied.clone()),
-        for_type: receiver.clone(),
-        methods: vec![],
-    };
-    let catalog = ProofCatalog::new(
-        vec![Implementation::Native {
-            declaration: &native_id,
-            implementation: &native,
-        }],
-        [],
-        [],
-        [],
-        &cancel,
-    )
-    .unwrap();
+    let native = table("host_native", applied.clone(), receiver.clone());
+    let catalog = ProofCatalog::new(vec![&native], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog
             .implementation_count(&marker, &receiver, &[], &cancel)
@@ -681,20 +636,7 @@ fn recursive_growth_is_bounded_and_host_candidates_participate_in_uniqueness() {
     });
     assert_eq!(catalog.normalize(&projection, &cancel).unwrap(), scalar());
     let script = table("host_script", applied, receiver.clone());
-    let catalog = ProofCatalog::new(
-        vec![
-            (&script).into(),
-            Implementation::Native {
-                declaration: &native_id,
-                implementation: &native,
-            },
-        ],
-        [],
-        [],
-        [],
-        &cancel,
-    )
-    .unwrap();
+    let catalog = ProofCatalog::new(vec![&script, &native], [], [], [], &cancel).unwrap();
     assert_eq!(
         catalog
             .implementation_count(&marker, &receiver, &[], &cancel)
@@ -769,8 +711,7 @@ fn carried_native_implementations_preserve_key_bounds_and_wrapper_lifting() {
             .holds(&requested(scalar()), &storage(scalar()), &[], &cancel)
             .unwrap()
     );
-    let catalog =
-        ProofCatalog::new(vec![(&set).into(), (&lifted).into()], [], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&set, &lifted], [], [], [], &cancel).unwrap();
     assert!(
         catalog
             .holds(&requested(scalar()), &storage(scalar()), &[], &cancel)
@@ -842,12 +783,11 @@ fn iterator_and_iterable_require_independent_proofs_for_the_same_receiver() {
     let next = table("cursor_iterator", iterator.clone(), cursor.clone());
     let iter = table("cursor_iterable", iterable.clone(), cursor.clone());
 
-    let one = ProofCatalog::new(vec![(&next).into()], [], [], [], &cancel).unwrap();
+    let one = ProofCatalog::new(vec![&next], [], [], [], &cancel).unwrap();
     assert!(one.holds(&iterator, &cursor, &[], &cancel).unwrap());
     assert!(!one.holds(&iterable, &cursor, &[], &cancel).unwrap());
 
-    let both =
-        ProofCatalog::new(vec![(&next).into(), (&iter).into()], [], [], [], &cancel).unwrap();
+    let both = ProofCatalog::new(vec![&next, &iter], [], [], [], &cancel).unwrap();
     assert!(both.overrides_valid(&cancel).unwrap());
     assert!(both.holds(&iterator, &cursor, &[], &cancel).unwrap());
     assert!(both.holds(&iterable, &cursor, &[], &cancel).unwrap());
@@ -963,7 +903,7 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
             payload: vec![key.clone(), chain.clone()],
         }],
     };
-    let catalog = ProofCatalog::new(vec![(&partial).into()], [&layout], [], [], &cancel).unwrap();
+    let catalog = ProofCatalog::new(vec![&partial], [&layout], [], [], &cancel).unwrap();
     assert!(catalog.uses_custom_equality(&chain, &cancel).unwrap());
     assert!(
         catalog
@@ -977,7 +917,7 @@ fn equality_composition_uses_carried_payloads_and_explicit_storage_implementatio
         .map(wrapper_layout)
         .collect::<Vec<_>>();
     let catalog = ProofCatalog::new(
-        vec![(&partial).into()],
+        vec![&partial],
         iter::once(&layout).chain(wrappers.iter()),
         [],
         [],

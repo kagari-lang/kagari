@@ -6,10 +6,7 @@ use crate::{
     call_contracts::construction::evidence::{
         ConstructionRequirement, ConstructionSelection, ConstructionWitness,
     },
-    exec_types::{
-        InterfaceTable, InterfaceTableApplication,
-        proofs::{ProofCatalog, implementation::Implementation},
-    },
+    exec_types::{InterfaceTable, InterfaceTableApplication, proofs::ProofCatalog},
     native_import::callables::NativeCallableApplication,
 };
 use kagari_base::{
@@ -156,7 +153,7 @@ impl Fixture {
 
     fn catalog<'a>(&'a self, tables: Vec<&'a InterfaceTable>) -> ProofCatalog<'a> {
         ProofCatalog::new(
-            tables.into_iter().map(Implementation::Interface).collect(),
+            tables,
             [],
             [
                 (self.read.clone(), &self.read_contract),
@@ -312,10 +309,7 @@ fn normalized_outputs_and_inherited_views_preserve_the_selected_application() {
         .supertraits
         .push(nominal(parent.clone()));
     let catalog = ProofCatalog::new(
-        vec![
-            Implementation::Interface(&fixture.selected),
-            Implementation::Interface(&fixture.leaf),
-        ],
+        vec![&fixture.selected, &fixture.leaf],
         [],
         [
             (fixture.read.clone(), &fixture.read_contract),
