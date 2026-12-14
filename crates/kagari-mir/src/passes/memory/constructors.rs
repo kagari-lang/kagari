@@ -1,4 +1,6 @@
-//! Elide a constructor only when all uses are projections in its barrier-free region.
+//! Replace private mutable fields with SSA locals. Other constructors
+//! require only projections in their barrier-free region.
+mod private;
 use super::{Layouts, memory_barrier, same_type};
 use crate::{
     function::MirFunction,
@@ -36,6 +38,7 @@ pub(super) fn apply(
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<RemovalPlan, MirVerificationError> {
+    private::promote(functions, layouts, work)?;
     let mut removals = RemovalPlan::default();
     for (function_index, function) in functions.iter_mut().enumerate() {
         work.charge(1)?;

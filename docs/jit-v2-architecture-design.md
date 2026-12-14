@@ -2367,3 +2367,47 @@ A callee returns an array read out of a Buffer. Only the result window
 retains that edge across collection. Check high-bit write failure,
 vacancy, committed caller state, recovery, signed zero, rounded bits
 and negative domain. Structure, fmt, Clippy, fixture and diff passed.
+
+### JV07 Promote private loop fields in MIR
+
+`counter.value = (counter.value * 3 + 7) % 251` already forwarded the
+subsequent read in the same iteration. The read on the next back edge
+still loaded a heap word. Before local promotion each use loaded its
+receiver from a local. After promotion and copy folding all three uses
+named the original constructor. This makes SSA use accounting in MIR
+cheaper and applicable to every backend.
+
+[Rust 1.90 MIR SROA](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/sroa.rs)
+classifies escaping places before decomposing locals. Kagari has shared
+mutable objects. Restrict this extra pass to a fresh single admitted
+scalar field whose complete SSA use count equals its direct field
+access count, including at least one store. A return, call argument,
+extra copy or edge transfer defeats the proof. Require a same-module
+ordinary function. Defer inherited or relocated access to independent
+admission. Exclude suspension and independently observed statement
+stops. Keep existing checks on the initializer and every field value.
+
+[Temporary homes](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+let normal dominance placement compute joins, back edges and parallel
+inputs. The additional placement pass shares one soft ceiling of a
+quarter of remaining work across functions. Scans and rollback debit
+the hard work budget. Temporary homes fit in already allocated verifier
+bitset words. Discard every synthetic home on both completion and skip.
+Only edited functions repeat placement. No metadata is added to KBC.
+
+Independent review found that a skipped placement could leave a new
+local operation outside the declared effect set. An unreachable block
+reproduced `MissingEffects` during verification. Require the whole new
+suffix to be promoted or restore the original instructions. Verify
+the original constructor and write after skip, the same loop with an
+alias, an observed constructor stop and the incoming scalar on each
+edge without the alias. A synthetic same-module fixture initially
+lacked its nominal declaration. Supplying the private contract fixed
+its independent admission. Twenty MIR and four SDK tests, structure,
+fmt, workspace Clippy, links and diff passed.
+
+With fresh compilation of the source forms, ABBA before and after
+the initial implementation gave 6.796 to 4.663 ns. After the above
+restrictions the comparison was 6.658 to 4.596 [4.575,4.617] vs direct
+4.679. VM 13.35 to 10.76 vs direct 10.68. Frozen pre-optimization KBC
+cannot benefit from a source pass. Keep both forms of control.

@@ -33,17 +33,31 @@ pub(super) fn apply(
         if function.effects.may_suspend || function.locals.len() == function.params.len() {
             continue;
         }
-        let mut effort = Effort {
-            remaining: ceiling - work.used,
-            work,
-        };
-        match prepare(function, &mut effort) {
-            Ok(plan) => plan.commit(function, work)?,
-            Err(Stop::Skip) => continue,
-            Err(Stop::Failed(error)) => return Err(error),
-        }
+        try_commit(function, function.locals.len(), ceiling, work)?;
     }
     work.charge(0)
+}
+
+/// All homes from `required` onwards are temporary. Commit only
+/// when ordinary SSA placement removes every use of those homes.
+pub(super) fn try_commit(
+    function: &mut MirFunction,
+    required: usize,
+    ceiling: usize,
+    work: &mut Work<'_>,
+) -> Result<bool, MirVerificationError> {
+    let mut effort = Effort {
+        remaining: ceiling.saturating_sub(work.used),
+        work,
+    };
+    match prepare(function, &mut effort) {
+        Ok(plan) if plan.promoted[required..].iter().all(|&ok| ok) => {
+            plan.commit(function, work)?;
+            Ok(true)
+        }
+        Ok(_) | Err(Stop::Skip) => Ok(false),
+        Err(Stop::Failed(error)) => Err(error),
+    }
 }
 
 // Frontier materialization and alias convergence need not be linear. Reserve

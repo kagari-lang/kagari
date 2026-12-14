@@ -18,7 +18,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{ValueType, semantic_representation},
     contracts::ContractError,
-    declarations::host::HostFieldRef,
+    declarations::{FieldDef, TypeDeclaration, TypeDef, TypeDefKind, host::HostFieldRef},
     exec_types::ConcreteFunctionIdentity,
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     operations::BinaryOp,
@@ -155,7 +155,11 @@ fn transform(module: MirModule) -> (MirModule, PassStatistics) {
 #[test]
 fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
     let dependency = ModuleIdentity::single_file("memory-types");
-    let owner = nominal(dependency.clone(), DefinitionKind::Struct, "Counter");
+    let owner = nominal(
+        ModuleIdentity::single_file("memory"),
+        DefinitionKind::Struct,
+        "Counter",
+    );
     let field = AggregateFieldRef {
         owner: owner.clone(),
         slot: 0,
@@ -241,6 +245,23 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
             mutable: true,
         }],
     });
+    module.abi.private_types.push(TypeDeclaration {
+        declaration: owner.declaration.clone(),
+        definition: TypeDef {
+            name: "Counter".into(),
+            kind: TypeDefKind::Struct,
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![FieldDef {
+                name: "count".into(),
+                ty: Ty::builtin(BuiltinType::I32),
+                visibility: Visibility::Public,
+                mutable: true,
+                host_policy: None,
+            }],
+            variants: vec![],
+        },
+    });
     let mut clean = module.clone();
     clean.functions[0].blocks[1] = block(vec![], Terminator::Jump(BlockId::new(3)));
     let (clean, _) = transform(clean);
@@ -257,6 +278,61 @@ fn field_forwarding_requires_the_same_value_on_every_arm_and_backedge() {
         else_block: BlockId::new(2),
     });
     blocks[2].terminator = Some(Terminator::Return(Some(int(7))));
+    // Without the alias this same loop can carry a scalar through the
+    // join. The branch with an unreachable block must still verify when
+    // SSA placement declines the entire function.
+    let mut private = loop_input.clone();
+    let entry = &mut private.functions[0].blocks[0];
+    entry.instructions.remove(3);
+    entry.instruction_spans.remove(3);
+    entry.instruction_scopes.remove(3);
+    let I::WriteAggregateField { base, .. } = &mut private.functions[0].blocks[1].instructions[0]
+    else {
+        panic!("fixture write");
+    };
+    *base = object(2);
+    let mut observed = private.clone();
+    observed.functions[0].debug.statement_spans =
+        vec![observed.functions[0].blocks[0].instruction_spans[2]];
+    let (observed, _) = transform(observed);
+    assert!(matches!(
+        observed.functions[0].blocks[0].instructions[2],
+        I::MakeStruct { .. }
+    ));
+    let mut skipped = private.clone();
+    skipped.functions[0]
+        .blocks
+        .push(block(vec![], Terminator::Jump(BlockId::new(2))));
+    let (skipped, _) = transform(skipped);
+    assert!(skipped.functions[0].locals.is_empty());
+    assert!(matches!(
+        skipped.functions[0].blocks[0].instructions[2],
+        I::MakeStruct { .. }
+    ));
+    assert!(matches!(
+        skipped.functions[0].blocks[1].instructions[0],
+        I::WriteAggregateField { .. }
+    ));
+    let (promoted, _) = transform(private);
+    let body = &promoted.functions[0];
+    assert!(body.locals.is_empty());
+    assert_eq!(body.blocks[0].edge_arguments[0], [int(0)]);
+    assert_eq!(body.blocks[1].edge_arguments[0], [int(1)]);
+    let [carried] = body.blocks[3].parameters[..] else {
+        panic!("missing loop field");
+    };
+    assert!(
+        matches!(body.blocks[2].terminator,Some(Terminator::Return(Some(value))) if value==carried)
+    );
+    assert!(
+        body.blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .all(|op| !matches!(
+                op,
+                I::MakeStruct { .. } | I::ReadAggregateField { .. } | I::WriteAggregateField { .. }
+            ))
+    );
     let (loop_output, _) = transform(loop_input);
     assert!(
         matches!(loop_output.functions[0].blocks[3].instructions[0], I::ReadAggregateField { dst, .. } if dst == int(7))
