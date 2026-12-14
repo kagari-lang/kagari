@@ -54,6 +54,16 @@ the already evaluated arguments and reports any fault in the original body,
 including faults from discarded computations. Observation and enabled
 cancellation retain individual calls.
 
+The same admission applies to verified getters and terminal scalar
+setters, to known generated closures with scalar captures and to exact
+interface implementations. Body selection must agree with current
+dispatch. Read any used capture or receiver from the live instance.
+Field access retains the declaring body's authority. A setter must finish
+all fallible checks before committing its store. A later trap cannot
+undo it. Only a complete run of argument copies from live locals into
+distinct outgoing slots can be moved to the miss path. Obtain capacity
+without reserving frames or raising errors for calls that never execute.
+
 For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages both banks directly in Runtime's rooted

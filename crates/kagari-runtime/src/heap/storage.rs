@@ -26,7 +26,7 @@ const GC_LARGE: u8 = 1 << 2;
 const GC_IMMORTAL: u8 = heap::IMMORTAL;
 // Semantic flag, independent of collector state and physical tail kind.
 const TUPLE_VALUE: u8 = heap::TUPLE;
-const INTERFACE_SCALAR: u16 = 1;
+const INTERFACE_SCALAR: u16 = heap::INTERFACE_SCALAR;
 
 /// Owns exactly one allocator block and its deallocation layout.
 #[derive(Debug)]
@@ -224,6 +224,7 @@ const _: () = {
     assert!(ObjKind::Fields as u8 == heap::FIELDS);
     assert!(ObjKind::Array as u8 == heap::ARRAY);
     assert!(ObjKind::String as u8 == heap::STRING);
+    assert!(ObjKind::Interface as u8 == heap::INTERFACE);
 };
 /// Layout operands for the non-collecting ARM64 projection. Only ordinary
 /// packed fields and array tails are addressable by that code.

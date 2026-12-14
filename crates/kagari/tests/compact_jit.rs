@@ -24,10 +24,10 @@ use kagari_bytecode::{
     word::{DecodedInstruction, Opcode},
 };
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
-    compact::{LinkError, jit::JitPreparationError},
+    compact::{LinkError, Runtime, TypedFunc, jit::JitPreparationError},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -36,6 +36,31 @@ const URI: &str = "memory:///jit-scalar.kgr";
 const BEFORE: &str = include_str!("fixtures/embedding/jit/scalar-before.kgr");
 const AFTER: &str = include_str!("fixtures/embedding/jit/scalar-after.kgr");
 const EFFECTFUL: &str = include_str!("fixtures/embedding/jit/effectful-entry.kgr");
+
+/// Assert the canonical route and warm its windows before counting
+/// physical entries again with substitution enabled.
+fn warm_inline_call(
+    actor: &mut Runtime,
+    function: TypedFunc<(), i32>,
+    cancel: &CancellationToken,
+    name: &str,
+    expected: i32,
+    entries: u64,
+) -> u64 {
+    actor.start_backend_observation();
+    assert_eq!(
+        actor.call(function, (), cancel).unwrap(),
+        expected,
+        "{name}"
+    );
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!(
+        (counts.interpreted, counts.jit, counts.aot),
+        (0, entries, 0),
+        "{name}"
+    );
+    if EXECUTION_CANCELLATION { entries } else { 1 }
+}
 
 fn release_lowering(cancel: &CancellationToken) -> MirLoweringOptions {
     MirLoweringOptions {

@@ -50,9 +50,9 @@ manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 JIT and AOT handle eligible synchronous bodies with Compact control flow,
 including multiple returns, back edges and switch tables. It preserves
 width-exact checked arithmetic, shifts and conversions. Floating remainder uses
-an ABI leaf helper. Script, closure, interface and Native call sites re-enter
-Runtime for target selection and admission; certified scalar self-tail calls
-may reuse their frame. An admitted generated closure receives the verified
+an ABI leaf helper. The JIT can substitute [admitted calls](jit.md#runtime-abi-and-safepoints).
+Remaining Script, closure, interface and Native calls enter Runtime for
+selection and admission. Certified scalar self-tail calls may reuse their frame. An admitted generated closure receives the verified
 scalar capture prefix followed by scalar user arguments. Generated code can directly
 access verified banks and object tails under the [heap contract](../../crates/kagari-exec/src/heap.rs).
 All addresses originate in the current Runtime invocation. Only non-collecting

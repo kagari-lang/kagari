@@ -34,6 +34,14 @@ pub struct InlineTarget {
     pub ends: [u32; 2],
 }
 
+/// Exactly one checked scalar store followed by an unconditional unit
+/// return. Definite initialization forces both inputs to be parameters.
+/// Consumers must admit the complete call before committing the write.
+pub fn terminal_store(code: &[DecodedInstruction]) -> bool {
+    matches!(code, [store, ret] if store.opcode == Opcode::SetStructFieldScalar
+        && ret.opcode == Opcode::ReturnUnit)
+}
+
 impl VerifiedCompactProgram {
     /// Return the product-local expression proved for this wire function.
     pub fn inline_target(&self, function: FunctionRef) -> Option<&InlineTarget> {

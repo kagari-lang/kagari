@@ -1,6 +1,7 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
 //! Never retain a base or interior pointer across a callback.
 mod enumeration;
+mod substitute;
 
 use std::mem::offset_of;
 
@@ -91,6 +92,21 @@ impl BodyLowering<'_> {
         ))
     }
 
+    fn clear_outgoing(
+        &mut self,
+        roots: ir::Value,
+        first: u32,
+        count: u8,
+    ) -> Result<(), BackendCompileError> {
+        if count != 0 {
+            let null = self.builder.ins().iconst(self.pointer, 0);
+            for i in 0..u32::from(count) {
+                self.store_root(roots, first + i, null)?;
+            }
+        }
+        Ok(())
+    }
+
     fn store_root(
         &mut self,
         roots: ir::Value,
@@ -154,12 +170,16 @@ impl BodyLowering<'_> {
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
         let ptr = self.load_root(roots, receiver)?;
+        self.require_object(ptr, miss);
+        Ok(ptr)
+    }
+
+    fn require_object(&mut self, ptr: ir::Value, miss: ir::Block) {
         let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, ptr, 0);
         let low = self.builder.ins().band_imm_s(ptr, heap::INLINE as i64);
         let even = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
         let object = self.builder.ins().band(live, even);
         self.require(object, miss);
-        Ok(ptr)
     }
 
     fn fallback(
@@ -236,6 +256,40 @@ impl BodyLowering<'_> {
         self.builder.set_cold_block(miss);
         let roots = self.roots();
         let ptr = self.object(roots, receiver, miss)?;
+        let offset = self.field_offset(ptr, layout, transfer, miss)?;
+        match transfer {
+            Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
+            Transfer::ReadRoot(dst) => {
+                let value =
+                    self.builder
+                        .ins()
+                        .load(self.pointer, MemFlagsData::trusted(), ptr, offset);
+                self.store_root(roots, dst, value)?;
+            }
+            Transfer::ReadScalar(dst) => {
+                let bits =
+                    self.builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), ptr, offset);
+                self.write_bits(dst, bits)?;
+            }
+            Transfer::WriteScalar(src) => {
+                let bits = self.read_bits(src)?;
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), bits, ptr, offset);
+            }
+        }
+        self.fallback(miss, pc, None, transfer)
+    }
+
+    fn field_offset(
+        &mut self,
+        ptr: ir::Value,
+        layout: FieldLayout,
+        transfer: Transfer,
+        miss: ir::Block,
+    ) -> Result<i32, BackendCompileError> {
         // Read a fully initialized header. Large allocations can still
         // have compact tails. Only mutability and tuple bits matter here.
         let header = self
@@ -272,31 +326,7 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid managed field transfer"));
         }
-        let offset = heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal));
-        match transfer {
-            Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
-            Transfer::ReadRoot(dst) => {
-                let value =
-                    self.builder
-                        .ins()
-                        .load(self.pointer, MemFlagsData::trusted(), ptr, offset);
-                self.store_root(roots, dst, value)?;
-            }
-            Transfer::ReadScalar(dst) => {
-                let bits =
-                    self.builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), ptr, offset);
-                self.write_bits(dst, bits)?;
-            }
-            Transfer::WriteScalar(src) => {
-                let bits = self.read_bits(src)?;
-                self.builder
-                    .ins()
-                    .store(MemFlagsData::trusted(), bits, ptr, offset);
-            }
-        }
-        self.fallback(miss, pc, None, transfer)
+        Ok(heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal)))
     }
 }
 

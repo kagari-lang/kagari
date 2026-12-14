@@ -1,4 +1,4 @@
-use super::{compile, function_ref, opcode_pc, release_lowering};
+use super::{compile, function_ref, opcode_pc, release_lowering, warm_inline_call};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -9,11 +9,14 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::word::Opcode;
-use kagari_exec::declarations::{
-    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-    executable::ExecutableModule,
-    host::{
-        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    declarations::{
+        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+        executable::ExecutableModule,
+        host::{
+            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+        },
     },
 };
 use kagari_runtime::{
@@ -374,6 +377,11 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
         });
         for &(name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
+            let entries = if name == "call_multi_arg_ref" {
+                warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
+            } else {
+                entries
+            };
             let before = actor.jit_entries();
             let result = actor
                 .call(function, (), &cancel)
@@ -452,4 +460,79 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
     assert_eq!(counts.jit, 6);
     assert_eq!(total, i64::from(i32::MIN) + i64::from(u32::MAX) + 132);
     assert_eq!(actor.call(read, (&array,), &cancel).unwrap(), i32::MIN);
+}
+
+#[test]
+fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let write_pc = opcode_pc(&product, "write_read", Opcode::CallDirect);
+    let divide_pc = opcode_pc(&product, "write_read", Opcode::NumericBinary);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    let write_read = program.bind::<(i32, i32), i32>("write_read").unwrap();
+    let nested = program.bind::<(i32,), i32>("nested").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 2,
+        ..Limits::default()
+    });
+    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), 17);
+    let denied = actor.call(nested, (66,), &cancel).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    let at = denied.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("write_read"));
+    assert_eq!(at.word_pc(), write_pc);
+    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), 17);
+    actor.start_backend_observation();
+    assert_eq!(actor.call(write_read, (42, 2), &cancel).unwrap(), 21);
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    let before = actor.jit_entries();
+    let trap = actor.call(write_read, (-21, 0), &cancel).unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(trap.location().unwrap().word_pc(), divide_pc);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), -21);
+
+    let apply = program.bind::<(i32, i32), i32>("apply").unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(apply, (10, 4), &cancel).unwrap(), 25);
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(apply, (-11, 5), &cancel).unwrap(), 3);
+    // The inherited method has the same ordinal in a different view.
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 2 }
+    );
+}
+
+#[test]
+fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispatch() {
+    const SOURCE: &str =
+        include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-generic-interface.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///routed.kgr", SOURCE, &cancel);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let routed = program.bind::<(bool,), i32>("routed").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.start_backend_observation();
+    assert_eq!(actor.call(routed, (false,), &cancel).unwrap(), 72);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 7, 0));
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(routed, (true,), &cancel).unwrap(), 77);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 7 } else { 5 }
+    );
 }

@@ -1,4 +1,4 @@
-use super::release_lowering;
+use super::{release_lowering, warm_inline_call};
 use kagari::engine::{
     source::{prepare, standard},
     with_jit,
@@ -109,14 +109,7 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
                 name,
                 "helper" | "concrete_generic" | "call_multi_arg_scalar"
             ) {
-                actor.start_backend_observation();
-                assert_eq!(actor.call(function, (), &cancel).unwrap(), expected);
-                let counts = actor.take_backend_observation().unwrap();
-                assert_eq!(
-                    (counts.interpreted, counts.jit, counts.aot),
-                    (0, entries, 0)
-                );
-                if EXECUTION_CANCELLATION { entries } else { 1 }
+                warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
             } else {
                 entries
             };

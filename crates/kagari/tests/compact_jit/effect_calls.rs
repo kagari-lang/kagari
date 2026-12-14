@@ -1,4 +1,4 @@
-use super::{compile, instructions, opcode_pc, release_lowering};
+use super::{compile, instructions, opcode_pc, release_lowering, warm_inline_call};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -659,6 +659,11 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
         let mut actor = program.runtime(Default::default());
         for &(name, value, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
+            let entries = if matches!(name, "closure_stateless" | "closure_captured_read") {
+                warm_inline_call(&mut actor, function, &cancel, name, value, entries)
+            } else {
+                entries
+            };
             let before = actor.jit_entries();
             assert_eq!(actor.call(function, (), &cancel).unwrap(), value, "{name}");
             assert_eq!(actor.jit_entries() - before, entries, "{name}");
@@ -755,6 +760,11 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         ("string_calls", 325_000, 5001),
     ] {
         let function = program.bind::<(), i32>(name).unwrap();
+        let entries = if name == "interface" {
+            warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
+        } else {
+            entries
+        };
         let before = actor.jit_entries();
         assert_eq!(
             actor.call(function, (), &cancel).unwrap(),

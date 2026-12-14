@@ -134,7 +134,7 @@ impl Execution<'_> {
             return Ok(None);
         }
         check_stack(native.stack_bytes(), remaining_stack())?;
-        let scalar_only = body.bank_extents[0] == 0;
+        let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
         let lease = Arc::clone(lease);
@@ -162,13 +162,12 @@ impl Execution<'_> {
         // An entered invocation cannot change its adopted image. Its caller
         // base and physical depth are restored after each successful helper.
         // Scratch may grow, so this snapshot is a conservative lower bound.
-        let (depth, slots) = if !EXECUTION_CANCELLATION
+        let (depth, slots, refs) = if !EXECUTION_CANCELLATION
             && frame.image == 0
             && matches!(tier, NativeTier::Jit)
             && state.exclusions.is_empty()
             && self.host.is_none()
             && self.observation.is_none()
-            && scalar_only
             && self.scratch.admits(
                 [self.scratch.refs.len(), self.scratch.scalars.len()],
                 self.limits,
@@ -183,9 +182,10 @@ impl Execution<'_> {
             (
                 cap(depth) as u32,
                 cap(self.scratch.scalars.capacity()).saturating_sub(outgoing_base) as u32,
+                cap(self.scratch.refs.capacity()).saturating_sub(ref_out) as u32,
             )
         } else {
-            (0, 0)
+            (0, 0, 0)
         };
         let mut state = Invocation {
             banks: self.jit_banks(),
@@ -202,6 +202,7 @@ impl Execution<'_> {
         context.constants = constants;
         context.inline_depth = depth;
         context.inline_slots = slots;
+        context.inline_refs = refs;
         let mut result = 0;
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
         // and roots are exclusively projected from initialized Scratch.

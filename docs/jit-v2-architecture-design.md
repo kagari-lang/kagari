@@ -1461,3 +1461,120 @@ structure, workspace fmt, workspace Clippy and diff checks passed. AOT
 admission and fallback used test entries. Windows object tests are
 target gated and did not execute. Rebuild disposable native artifacts
 after the ABI change. No claim of DLL execution or full CI.
+
+The final JV02 diagnostic build with module-local constants and renewed tail
+banks emitted 564 B / 64 B / 15 SP references for the source-form field
+loop and 1,116 B / 64 B / 15 for i32 array reads and writes (text, frame,
+static SP mentions including saves). The Option producer occupied 88 B
+without a frame.
+
+### JV03 · Managed arguments and proven receivers
+
+Consider the [unchanged counter](../benchmarks/suites/matched/micro_ops/abstraction.kgr).
+
+```text
+counter.set(state + 1);
+state = counter.get();
+```
+
+Both bodies were native. Each call still copied the arguments into
+Scratch, selected a target, created a logical frame, checked the machine
+stack, entered another native function, returned through Rust and cleared
+the outgoing roots. Each operation took less work than its transition.
+A field optimization in caller MIR cannot assume the private getter
+or setter definition will remain current after reload.
+
+[HotSpot C2 at jdk-17.0.7+7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/doCall.cpp)
+can specialize a virtual call using class hierarchy dependencies, runtime
+receiver tests and uncommon traps. Here an independently verified,
+product-local [origin](../crates/kagari-bytecode/src/verify/receiver.rs)
+is sufficient for an exact interface view or a generated closure. Look
+up the constructor by a binary search of ordered call sites. The exact
+vtable selects the Script function. No inference from the runtime table
+number, which belongs to the adopted lineage. A parent interface can
+give the same slot a different meaning. Keep view changes dynamic.
+Read used captures from the current object, even for a single constructor
+in a loop. Reference captures, including shared cells, still take the
+ordinary route. Retained images, exclusions, observation, Host and
+cancellation disable this substitution. The existing image lease is the
+validity boundary. No speculative state or additional invalidation graph.
+
+The [projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+uses the same ordered scalar proof and exact two-instruction setter
+predicate as the interpreter. Recover a field offset in the declaring
+function's verified layout. Associate at most eight deferred user slots
+with already evaluated locals. Require a complete suffix with distinct
+destinations in the same basic block. Keep prior staging when this fails.
+The [lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/substitute.rs)
+uses the current rooted bank and scalar SSA values. A miss reconstructs
+the original windows and calls at the original word PC before any store.
+On success clear all outgoing roots, bounded at eight here. For an adjacent
+read of the same layout and receiver local, reuse the scalar after the
+write, including after an ordinary successful setter in the same image.
+A branch target, unrelated operation or different local ends that proof.
+
+Take the component-wise maximum depth and bank ends of substitutions
+once per caller. Compare once on entry. A false result only disables
+substitution, so even an unreachable high-demand site cannot force a
+stack error. This cheap rule can miss until a subsequent invocation
+and can penalize a smaller site sharing a caller with a large one.
+Keep per-site capacity tests as the comparison if that cost dominates.
+
+Local JV00 environment and ABBA protocol, adjacent pairs, ns per iteration.
+Each row changes one mechanism. Do not add the percentages.
+
+| Pair | Kernel | Before | After |
+| --- | --- | ---: | ---: |
+| Use verified bank inputs | Fixed interface | 123.625 | 6.683 |
+| Same | Five ref arguments | 95.982 | 2.690 |
+| Same | Stateless closure | 151.414 | 2.398 |
+| Same | Read-only closure | 156.391 | 2.355 |
+| Same | Store then getter | 92.857 | 2.966 |
+| Delay staging | Fixed interface | 6.808 | 5.075 |
+| Terminal store | Setter then getter | 94.698 | 3.575 |
+| Forward prior write | Setter then getter | 3.590 | 2.913 |
+| Same | Store then getter | 2.805 | 2.176 |
+| Hoist admission | Setter then getter | 2.910 | 1.681 |
+| Same | Stateless closure | 1.330 | .957 |
+| Same | Fixed interface | 5.075 | 4.883 |
+
+Final fixed interface ranged 4.875–4.892 vs direct 4.600, ordinary
+helper 4.558 and generic 4.558. Five ref arguments took 1.562, read-only
+closure 1.558 and stateless .938. Field access with a getter was 1.557,
+both methods 1.674 and direct 1.441. The separate arithmetic field
+recurrence is still 6.746. Polymorphic dispatch (114.10), mutable capture
+(149.69) and Vec indexing still need many transitions. No speed claim
+for these residual paths.
+
+Unobserved fixed interface went from 5,001 native entries and 5,000
+misses on the initial capacity snapshot to one entry, one construction
+and 5,000 hits. Both methods went from 100,008 entries to two including
+the driver, one construction and 100,006 hits for 50,003 iterations.
+All 50,003 polymorphic calls still entered Runtime. ARM64 fixed-interface
+text grew from 296 to 436 B with the same 80 B frame and 16 static SP
+mentions. CLIF computes the capacity predicate before the loop. The loop
+tests it with `tst w21, #0xff` and branches to cold staging on failure.
+The success path uses checked `smull`, `adds`, `sdiv` and `msub` without a
+call. The two static indirect calls cover construction and the cold path.
+The setter/getter body occupies 500 B with an 80 B frame. Whole-suite
+preparation for this micro went from 51.12 ms / 122,924 B at JV02 to
+50.91 ms / 123,408 B in the last pair (different runs). No demonstrated
+compile-time improvement. Boxing the 64 B site limits transient
+instructions to 40 B. A mixed site adds 56 B plus four bytes per
+deferred source and one byte per mapped scalar type. The 88 B context
+is per native activation. These call maps die after compilation.
+
+Independent review covered view adjustment, repeated capture construction,
+argument aliasing, cold staging and the setter commit point. The existing
+fixed-interface kernel ignores self. Added a used scalar receiver and
+inherited method, a changing capture with a rotating receiver and a
+cross-module private setter. The latter checks denied admission leaves
+17 unchanged and a later division trap leaves the committed -21 visible.
+Observed calls retain independent physical entry counts. An initial
+projection compile error used an extra reference conversion on the exact
+trait view. Removed it. Local default tests passed for 17 SDK, three
+Runtime, three projection and one compiler case. After sharing the test
+oracle and distinguishing both setter receivers, six affected cases
+passed under each cancellation policy. Structure, fixture format,
+workspace fmt, workspace Clippy, relative links and diff checks passed.
+Full CI and Windows/Linux execution remain pending.

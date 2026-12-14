@@ -17,13 +17,14 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     inline::{Input, MAX_STEPS, Right, Step},
-    jit::{InlineCall, JIT_STATUS_TAIL, JitBody, JitVmCtx},
+    jit::{InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitInstruction, JitVmCtx},
 };
 use std::mem::{offset_of, size_of};
 
 const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
+    admitted: Option<ir::Value>,
     function: ir::Value,
     signature: ir::SigRef,
     param_count: usize,
@@ -39,6 +40,7 @@ impl CallLowering {
         module: &impl Module,
         vmctx: ir::Value,
         body: &JitBody,
+        cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let result_offset = body
             .outgoing_scalars
@@ -57,6 +59,7 @@ impl CallLowering {
         signature.params.extend([AbiParam::new(pointer); 4]);
         signature.returns.push(AbiParam::new(types::I32));
         Ok(Self {
+            admitted: admission(builder, vmctx, body, cancel)?,
             function,
             signature: builder.import_signature(signature),
             param_count: body.param_count,
@@ -79,6 +82,50 @@ impl CallLowering {
             ))
         })
     }
+}
+
+/// The minimum available capacity is fixed at entry. A failed aggregate
+/// check only selects canonical calls, never reports failure or reserves
+/// anything. The original path and PC still decide whether admission fails.
+fn admission(
+    builder: &mut FunctionBuilder<'_>,
+    vmctx: ir::Value,
+    body: &JitBody,
+    cancel: &CancellationToken,
+) -> Result<Option<ir::Value>, BackendCompileError> {
+    let (mut depth, mut slots, mut refs) = (0, 0, 0);
+    for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+        check_cancel(cancel)?;
+        if let JitInstruction::Inline(site) = op {
+            depth = depth.max(site.depth);
+            slots = slots.max(site.slots);
+            if let InlineArgs::Banks(args) = &site.args {
+                refs = refs.max(args.refs);
+            }
+        }
+    }
+    let mut admitted = None;
+    for (offset, required) in [
+        (offset_of!(JitVmCtx, inline_depth), i64::from(depth)),
+        (offset_of!(JitVmCtx, inline_slots), i64::from(slots)),
+        (offset_of!(JitVmCtx, inline_refs), i64::from(refs)),
+    ] {
+        if required != 0 {
+            let available =
+                builder
+                    .ins()
+                    .load(types::I32, MemFlagsData::trusted(), vmctx, offset as i32);
+            let fits =
+                builder
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, available, required);
+            admitted = Some(match admitted {
+                Some(other) => builder.ins().band(other, fits),
+                None => fits,
+            });
+        }
+    }
+    Ok(admitted)
 }
 
 impl BodyLowering<'_> {
@@ -135,7 +182,7 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    /// Inline a pure value only if the exact invocation admitted all its
+    /// Substitute a call only if the exact invocation admitted all its
     /// logical frames. A miss stages the original snapshot in a cold block.
     /// The caller has not published a result, even on arithmetic overflow.
     pub(super) fn inline_call(
@@ -143,77 +190,84 @@ impl BodyLowering<'_> {
         site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let args = site
-            .args
-            .get(..usize::from(site.count))
-            .ok_or_else(|| internal_error("invalid Compact JIT inline arity"))?;
         if site.depth == 0 {
             return Err(internal_error("missing Compact JIT inline depth"));
         }
-        let fits = |builder: &mut FunctionBuilder<'_>, offset: usize, required: i64| {
-            let capacity = builder.ins().load(
-                types::I32,
-                MemFlagsData::trusted(),
-                self.vmctx,
-                offset as i32,
-            );
-            builder
-                .ins()
-                .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, capacity, required)
-        };
-        let depth = fits(
-            &mut self.builder,
-            offset_of!(JitVmCtx, inline_depth),
-            site.depth.into(),
-        );
-        let slots = fits(
-            &mut self.builder,
-            offset_of!(JitVmCtx, inline_slots),
-            site.slots.into(),
-        );
-        let admitted = self.builder.ins().band(depth, slots);
+        let admitted = self
+            .calls
+            .admitted
+            .ok_or_else(|| internal_error("missing inline admission"))?;
         let fast = self.builder.create_block();
         let miss = self.builder.create_block();
         self.builder.set_cold_block(miss);
         let join = self.builder.create_block();
         self.builder.ins().brif(admitted, fast, &[], miss, &[]);
         self.builder.switch_to_block(fast);
-        let (ty, value) = self.inline_value(site, args, miss)?;
-        self.write(site.result, ty, value)?;
+        match &site.args {
+            InlineArgs::Snapshot { sources, count } => {
+                let args = sources
+                    .get(..usize::from(*count))
+                    .ok_or_else(|| internal_error("invalid inline arity"))?;
+                let (ty, value) = self.inline_value(site, miss, |this, index| {
+                    let slot = args
+                        .get(usize::from(index))
+                        .ok_or_else(|| internal_error("unknown inline parameter"))?;
+                    this.read(u32::from(*slot))
+                })?;
+                self.write(
+                    site.result()
+                        .ok_or_else(|| internal_error("missing scalar result"))?,
+                    ty,
+                    value,
+                )?;
+            }
+            InlineArgs::Banks(args) => self.bank_value(site, args, miss)?,
+        }
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
-        // The callback receives only the snapshot pointer. Runtime stages it at
-        // the real base from this call's original verified instruction.
-        for (index, &src) in args.iter().enumerate() {
-            self.stage(index as u32, u32::from(src))?;
+        match &site.args {
+            InlineArgs::Snapshot { sources, count } => {
+                for (index, &src) in sources[..usize::from(*count)].iter().enumerate() {
+                    self.stage(index as u32, u32::from(src))?;
+                }
+                self.call(
+                    site.pc as usize,
+                    0,
+                    usize::from(*count),
+                    site.result(),
+                    false,
+                    cancel,
+                )?;
+            }
+            InlineArgs::Banks(args) => {
+                let (roots, scalars) = args
+                    .sources
+                    .split_at_checked(usize::from(args.root_sources))
+                    .ok_or_else(|| internal_error("invalid root count"))?;
+                for (i, &src) in roots.iter().enumerate() {
+                    self.copy_root(args.ref_base + i as u32, src)?;
+                }
+                for (i, &src) in scalars.iter().enumerate() {
+                    self.stage_bank(args.scalar_base + i as u32, src)?;
+                }
+                self.call_with_banks(site.pc as usize, site.result())?;
+            }
         }
-        self.call(
-            site.pc as usize,
-            0,
-            args.len(),
-            Some(site.result),
-            false,
-            cancel,
-        )?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
         Ok(())
     }
 
-    fn inline_value(
+    pub(super) fn inline_value(
         &mut self,
         site: &InlineCall,
-        args: &[u16],
         miss: ir::Block,
+        param: impl Fn(&mut Self, u16) -> Result<(ValueType, ir::Value), BackendCompileError>,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let param = |this: &mut Self, index: u16| {
-            let slot = args
-                .get(usize::from(index))
-                .ok_or_else(|| internal_error("unknown inline parameter"))?;
-            this.read(u32::from(*slot))
+        let InlineBody::Scalar { value, .. } = &site.body else {
+            return Err(internal_error("field in numeric call"));
         };
-        let (steps, result) = site
-            .value
+        let (steps, result) = value
             .computation()
             .ok_or_else(|| internal_error("managed inline operation in scalar projection"))?;
         let mut values = [None; MAX_STEPS];

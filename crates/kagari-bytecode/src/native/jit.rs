@@ -1,6 +1,7 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
 mod managed;
+mod substitute;
 
 #[cfg(test)]
 mod tests;
@@ -18,14 +19,10 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::{
-        native_call::EXECUTION_CANCELLATION,
-        representation::{ValueType, builtin_representation},
-    },
+    abi::representation::{ValueType, builtin_representation},
     ids::FunctionRef,
-    inline::ScalarExpr,
     jit::{
-        InlineCall, JitBlock, JitBody, JitInstruction, ScalarCondition, ScalarOperand,
+        InlineArgs, JitBlock, JitBody, JitInstruction, ScalarCondition, ScalarOperand,
         ScalarTerminator,
     },
 };
@@ -245,11 +242,14 @@ impl Projection<'_> {
                 let Some(projected) = self.instruction(instruction)? else {
                     return Ok(None);
                 };
-                if let Some(site) =
-                    self.inline_call(instruction, &projected, &instructions, &mut budget)
+                if let Some(site) = self.inline_call(index, &projected, &instructions, &mut budget)
                 {
-                    instructions.truncate(instructions.len() - usize::from(site.count));
-                    instructions.push(JitInstruction::Inline(site));
+                    let deferred = match &site.args {
+                        InlineArgs::Snapshot { count, .. } => usize::from(*count),
+                        InlineArgs::Banks(args) => args.sources.len(),
+                    };
+                    instructions.truncate(instructions.len() - deferred);
+                    instructions.push(JitInstruction::Inline(Box::new(site)));
                 } else {
                     instructions.push(projected);
                 }
@@ -473,69 +473,6 @@ impl Projection<'_> {
                 }
             }
         }))
-    }
-
-    /// Only a consecutive run in this block can become a deferred snapshot.
-    /// A branch into any later stage or call would have split the block.
-    fn inline_call(
-        &self,
-        op: DecodedInstruction,
-        projected: &JitInstruction,
-        block: &[JitInstruction],
-        budget: &mut usize,
-    ) -> Option<InlineCall> {
-        if self.calls == CallPolicy::Canonical
-            || EXECUTION_CANCELLATION
-            || op.opcode != Opcode::CallDirect
-        {
-            return None;
-        }
-        let Operands::CallDirect { target, .. } = op.operands else {
-            return None;
-        };
-        let JitInstruction::Call {
-            pc,
-            arg_base,
-            arg_count,
-            result: Some(result),
-            self_tail: false,
-        } = *projected
-        else {
-            return None;
-        };
-        let summary = self
-            .program
-            .inline_target(FunctionRef::new(target as usize))?;
-        if summary.depth == 0 || summary.ends[0] != 0 || arg_count > InlineCall::MAX_ARGS {
-            return None;
-        }
-        let mut args = [0; InlineCall::MAX_ARGS];
-        let stages = &block[block.len().checked_sub(arg_count)?..];
-        for (index, stage) in stages.iter().enumerate() {
-            let JitInstruction::Stage { outgoing, src } = *stage else {
-                return None;
-            };
-            if outgoing != arg_base + index as u32 {
-                return None;
-            }
-            args[index] = u16::try_from(src).ok()?;
-        }
-        let cost = match &summary.value {
-            ScalarExpr::Compute { steps, .. } => steps.len(),
-            ScalarExpr::Field { .. } => return None,
-            _ => 1,
-        };
-        let slots = u16::try_from(arg_base.checked_add(summary.ends[1])?).ok()?;
-        *budget = budget.checked_sub(cost)?;
-        Some(InlineCall {
-            pc: u32::try_from(pc).ok()?,
-            result,
-            args,
-            count: arg_count as u8,
-            depth: u8::try_from(summary.depth).ok()?,
-            slots,
-            value: summary.value.clone(),
-        })
     }
 
     fn scalar_call(

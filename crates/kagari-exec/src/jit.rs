@@ -106,8 +106,8 @@ pub enum JitInstruction {
         result: Option<u32>,
         self_tail: bool,
     },
-    /// A bounded scalar expression in the exact image, with its original call on a miss.
-    Inline(InlineCall),
+    /// A bounded substitution in the exact image, with its original call on a miss.
+    Inline(Box<InlineCall>),
     /// Both outgoing banks are already staged in Runtime-owned slots.
     CallWithBanks {
         pc: usize,
@@ -182,20 +182,84 @@ pub enum Transfer {
     WriteRoot(u32),
 }
 
-/// A direct scalar call with bounded adjacent snapshots. Source indices
-/// name caller locals. Depth and scalar extent include nested logical calls.
+/// Already evaluated inputs. Complete adjacent staging runs in either
+/// representation can be reconstructed on a miss.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineArgs {
+    Snapshot {
+        sources: [u16; InlineCall::MAX_ARGS],
+        count: u8,
+    },
+    Banks(Box<BankArgs>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prefix {
+    None,
+    Closure { receiver: u32, scalars: u8 },
+    Interface { receiver: u32, scalar: bool },
+}
+
+/// A verified argument map. All bank slots are relative to the caller.
+/// Deferred slots name caller locals that remain live until admission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankArgs {
+    /// Adjacent argument stages that can be reconstructed only on a miss.
+    /// Roots precede scalars. An empty list means the banks are current.
+    pub sources: Box<[u32]>,
+    pub root_sources: u8,
+    pub prefix: Prefix,
+    pub scalar_base: u32,
+    pub ref_base: u32,
+    pub types: Box<[ValueType]>,
+    pub first_out: u32,
+    pub clear: u8,
+    pub refs: u16,
+}
+
+/// A field transfer keeps the original callee's checked layout.
+/// Reads name the caller destination. Writes name a callee parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InlineBody {
+    /// A preceding scalar write supplied this getter's result in the caller.
+    Forward {
+        src: u32,
+        result: u32,
+    },
+    Scalar {
+        result: u32,
+        value: ScalarExpr,
+    },
+    Field {
+        receiver: u32,
+        layout: FieldLayout,
+        transfer: Transfer,
+    },
+}
+
+/// Depth and window extents include every nested logical call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineCall {
     pub pc: u32,
-    pub result: u32,
-    pub args: [u16; Self::MAX_ARGS],
-    pub count: u8,
+    pub args: InlineArgs,
     pub depth: u8,
     pub slots: u16,
-    pub value: ScalarExpr,
+    pub body: InlineBody,
 }
 
 impl InlineCall {
+    pub fn result(&self) -> Option<u32> {
+        match self.body {
+            InlineBody::Forward { result, .. }
+            | InlineBody::Scalar { result, .. }
+            | InlineBody::Field {
+                transfer: Transfer::ReadScalar(result),
+                ..
+            } => Some(result),
+            _ => None,
+        }
+    }
+
     /// Bound cold snapshot expansion even when most parameters are ignored.
     pub const MAX_ARGS: usize = 8;
 }
@@ -365,11 +429,13 @@ pub struct JitVmCtx {
     /// Successful entries write the exact body's terminal instruction PC.
     /// References stay in Runtime's root bank; this field does not publish them.
     pub return_pc: usize,
-    /// Admission for pure calls in this invocation. Zero depth forces the
+    /// Admission for substituted calls in this invocation. Zero depth forces the
     /// canonical path, including for retained code and backend observers.
     pub inline_depth: u32,
     /// Available scalar slots measured from the caller's outgoing base.
     pub inline_slots: u32,
+    /// Available reference slots measured from the outgoing root base.
+    pub inline_refs: u32,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,
@@ -395,6 +461,7 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             inline_depth: 0,
             inline_slots: 0,
+            inline_refs: 0,
             constants: ptr::null(),
             equal_bytes,
         }

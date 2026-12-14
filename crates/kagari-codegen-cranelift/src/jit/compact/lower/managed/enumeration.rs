@@ -47,12 +47,7 @@ impl BodyLowering<'_> {
                 }
             };
             self.store_root(roots, dst, word)?;
-            if clear != 0 {
-                let null = self.builder.ins().iconst(self.pointer, 0);
-                for i in 0..u32::from(clear) {
-                    self.store_root(roots, first_out + i, null)?;
-                }
-            }
+            self.clear_outgoing(roots, first_out, clear)?;
             return Ok(());
         }
         let miss = self.builder.create_block();

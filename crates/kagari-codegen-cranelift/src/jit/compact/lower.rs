@@ -61,7 +61,7 @@ pub(crate) fn define(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, module, vmctx, body)?;
+    let calls = CallLowering::new(&mut builder, module, vmctx, body, cancel)?;
 
     let mut lower = BodyLowering {
         builder,

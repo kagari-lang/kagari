@@ -103,11 +103,19 @@ A new GC barrier or a new transparent carrier would require reviewing
 the edge-store projection at this boundary.
 
 The [JIT projection](../../crates/kagari-bytecode/src/native/jit.rs)
-can defer adjacent scalar staging to a cold fallback for the same proof.
-Only unobserved active JIT entries without Host, exclusions, managed banks
-or enabled cancellation have usable inline headroom. The entry snapshot
-is a lower bound even when a helper grows storage. Each machine invocation
-retains its exact code owner. AOT uses the canonical projection.
+can defer a complete adjacent run of distinct argument stores, including
+root copies, to a cold fallback. [Substitution](../../crates/kagari-bytecode/src/native/jit/substitute.rs)
+maps user arguments after any capture or interface prefix. Layouts still
+come from the declaring body. A terminal scalar setter commits once after
+checking the receiver. An adjacent getter on that same local and field can
+reuse the written scalar. Its own logical call still counts for admission.
+
+Only unobserved active JIT entries without Host, exclusions or enabled
+cancellation have usable inline headroom. Entry tests the maximum required
+additional depth and both bank ends against conservative available capacity.
+A shortfall chooses ordinary calls throughout this invocation. It cannot
+raise an error on an untaken path. Success clears the outgoing roots.
+Each invocation retains its exact code owner. AOT uses canonical calls.
 See [calls](runtime/calls.md#selection-and-frame-entry) and
 [adoption](../simplified-hot-reload-design.md#publication-and-adoption).
 

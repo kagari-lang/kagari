@@ -208,18 +208,12 @@ impl Projection {
     // A conditional exit can leave the rest of the function entirely opaque.
     // Inline just the successful return edge. The other edge retains its
     // original PC, calls, cleanups and diagnostics.
-    pub(super) fn unit_exit(&self) -> Option<InlineAction> {
-        // The first field receiver and any store source must be parameters:
+    pub(super) fn conditional_exit(&self) -> Option<InlineAction> {
+        // The first field receiver must be a parameter:
         // no instruction has yet defined another local. Verification also
         // proves the return type and the comparison's boolean destination.
         let code = self.records.as_ref();
         match code {
-            [store, ret]
-                if store.opcode() == Opcode::SetStructFieldScalar
-                    && ret.opcode() == Opcode::ReturnUnit =>
-            {
-                Some(InlineAction::Store)
-            }
             [load, constant, compare, branch, ..]
                 if load.opcode() == Opcode::GetStructFieldScalar
                     && matches!(constant.opcode(), Opcode::LoadConst | Opcode::LoadConstWide)
