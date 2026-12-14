@@ -321,6 +321,17 @@ impl BodyLowering<'_> {
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
+            JitInstruction::Primitive {
+                pc,
+                kind,
+                receiver,
+                scalar_base,
+                dst,
+                first_out,
+                clear,
+            } => {
+                self.primitive(pc, kind, [receiver, scalar_base], dst, first_out, clear)?;
+            }
             JitInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;
             }

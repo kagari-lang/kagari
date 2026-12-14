@@ -12,15 +12,17 @@ use kagari_exec::{
         },
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
+    heap::{self, ArrayKind},
     jit::{
         DirectCall, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{
-            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Numeric, Stage,
-            StageBank,
+            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Numeric, Primitive,
+            Stage, StageBank,
         },
         JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
+        ScalarPrimitive,
         ScalarTerminator::{Branch, ForLoop, Jump, Return, ReturnRef, Switch, Trap},
         ScalarTrap,
     },
@@ -1160,5 +1162,59 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         assert_eq!(out, UNWRITTEN);
         assert_eq!(ctx.direct_entries, count);
         assert!(banks.pending.is_null());
+    }
+}
+
+#[test]
+fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
+    let mut owner = host_module();
+    let [entry] = compile(
+        &mut owner,
+        [JitBody {
+            slots: vec![I32],
+            param_count: 0,
+            outgoing_scalars: 1,
+            blocks: vec![JitBlock {
+                instructions: vec![Primitive {
+                    pc: 3,
+                    kind: ScalarPrimitive::Read(ArrayKind::I16),
+                    receiver: 1,
+                    scalar_base: 1,
+                    dst: 0,
+                    first_out: 1,
+                    clear: 1,
+                }],
+                terminator: Return {
+                    pc: 5,
+                    value: Some(0),
+                },
+            }],
+        }],
+    );
+    let header = (2u64 << 32) | ((ArrayKind::I16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+    let mut object = [header, 0xff80_0001u64];
+    let ptr = object.as_mut_ptr().cast();
+    for (installed_reads, index, expected) in [
+        (0, 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
+        (1, (1u64 << 32) + 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
+        (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
+    ] {
+        let mut roots = [ptr, ptr];
+        let mut scalars = [0, index];
+        let mut banks = JitBanks {
+            pending: ptr::null_mut(),
+            roots: roots.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+        };
+        let mut context = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        context.installed_reads = installed_reads;
+        assert_eq!(invoke_native(entry, &[], context), expected);
+        assert_eq!(roots[0], ptr);
+        assert_eq!(roots[1].is_null(), expected.0 == JIT_STATUS_OK);
     }
 }

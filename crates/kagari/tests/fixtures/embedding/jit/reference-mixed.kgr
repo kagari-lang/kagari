@@ -1,3 +1,5 @@
+use alloc::buffer::Buffer;
+
 use core::cmp::PartialOrd;
 
 use core::fmt::Display;
@@ -141,4 +143,10 @@ pub fn accumulate(items: [i32], bias: i32, delta: i32) -> i32 {
     items[0] = add(4);
     total += 5;
     add(delta)
+}
+
+pub fn from_buffer(index: u64) -> i32 {
+    val buffer: Buffer<i16> = Buffer::new(2u64);
+    buffer.write(1u64, -128i16);
+    buffer.read(index) as i32
 }

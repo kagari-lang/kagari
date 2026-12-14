@@ -174,8 +174,19 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
     let cancel = CancellationToken::default();
     let (draft, leaf) = jit_exclusion_fixture(37);
     let verified = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+    let bodies: Vec<_> = (0..verified.program().functions.len())
+        .map(|i| {
+            project(
+                &verified,
+                FunctionRef::new(i),
+                CallPolicy::Canonical,
+                &cancel,
+            )
+            .unwrap()
+        })
+        .collect();
     let native = ScalarShim::new(leaf, SHIM_STACK_BYTES)
-        .prepare(&verified, &cancel)
+        .prepare(&bodies, &cancel)
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
     let program = unsafe { Engine::default().link_aot(verified, native, false, &cancel) }.unwrap();

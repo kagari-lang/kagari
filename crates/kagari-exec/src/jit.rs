@@ -115,6 +115,16 @@ pub enum JitInstruction {
         pc: usize,
         scalar_result: Option<u32>,
     },
+    /// An installed, non-reentrant operation on a rooted outgoing window.
+    Primitive {
+        pc: usize,
+        kind: ScalarPrimitive,
+        receiver: u32,
+        scalar_base: u32,
+        dst: u32,
+        first_out: u32,
+        clear: u8,
+    },
     /// Run a verified operation against Runtime-owned roots. Marshal only the
     /// scalar locals that the operation reads or writes.
     Effect {
@@ -122,6 +132,14 @@ pub enum JitInstruction {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     },
+}
+
+/// Scalar operations selected by the installed adapter, never by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarPrimitive {
+    StringLength,
+    ArrayLength,
+    Read(ArrayKind),
 }
 
 /// Immutable capture layout at an exact generated closure construction.
@@ -531,6 +549,9 @@ pub struct JitVmCtx {
     /// Noncollecting leaf for equal-length string tails within one poll batch.
     /// Both pointers must address at least the supplied byte count.
     pub equal_bytes: unsafe extern "C" fn(*const u8, *const u8, usize) -> i32,
+    /// The exact installation is active and its sealed Native reads
+    /// can skip the callback even with no spare Script frames.
+    pub installed_reads: u8,
 }
 
 impl JitVmCtx {
@@ -549,6 +570,7 @@ impl JitVmCtx {
             rem_f64,
             return_pc: usize::MAX,
             capacity: JitCapacity::available(0, 0, [0, 0]),
+            installed_reads: 0,
             direct_entries: 0,
             finish: None,
             constants: ptr::null(),

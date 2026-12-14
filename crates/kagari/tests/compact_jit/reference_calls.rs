@@ -1,4 +1,4 @@
-use super::{compile, function_ref, opcode_pc, release_lowering, warm_inline_call};
+use super::{compile, function_ref, instructions, opcode_pc, release_lowering, warm_inline_call};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -724,4 +724,41 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
         "total + items[0] + bias + input"
     );
     assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 16);
+}
+
+#[test]
+fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let read_pc = instructions(&product, "from_buffer")
+        .iter()
+        .rfind(|op| op.opcode == Opcode::CallNative)
+        .unwrap()
+        .start_pc;
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let from_buffer = program.bind::<(u64,), i32>("from_buffer").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 1,
+        ..Default::default()
+    });
+    // The installed scalar Buffer adapter needs no child frame.
+    // A failed fast bounds check must use the original Native call PC.
+    assert_eq!(actor.call(from_buffer, (1,), &cancel).unwrap(), -128);
+    let bounds = actor
+        .call(from_buffer, ((1u64 << 32) + 1,), &cancel)
+        .unwrap_err();
+    assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    assert_eq!(bounds.location().unwrap().word_pc(), read_pc);
+    assert_eq!(
+        source_expression(
+            bounds.location().unwrap().source().unwrap(),
+            "reference-mixed.kgr",
+            MIXED
+        ),
+        "buffer.read(index)"
+    );
+    assert_eq!(actor.call(from_buffer, (1,), &cancel).unwrap(), -128);
 }

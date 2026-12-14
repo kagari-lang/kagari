@@ -110,6 +110,12 @@ come from the declaring body. A terminal scalar setter commits once after
 checking the receiver. An adjacent getter on that same local and field can
 reuse the written scalar. Its own logical call still counts for admission.
 
+[Linking](../../crates/kagari-runtime/src/code/compiled.rs) finishes the
+projection with the exact installed adapter for eligible scalar reads.
+The active invocation authorizes those reads independently of spare
+frames. Retained code keeps the call and selects through the actor's
+current installation. No provider pointer is embedded in generated code.
+
 Only unobserved active JIT entries without Host, exclusions or enabled
 cancellation have usable inline headroom. Entry tests the maximum required
 additional depth and both bank ends against conservative available capacity.

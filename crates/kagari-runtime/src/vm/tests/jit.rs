@@ -8,7 +8,6 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    native::jit::{CallPolicy, project},
     program::{CompactProgram, Origin, SlotType},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
@@ -128,11 +127,10 @@ impl ScalarShim {
 unsafe impl JitPreparation for ScalarShim {
     fn prepare(
         &self,
-        product: &VerifiedCompactProgram,
+        bodies: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let body = project(product, self.target, CallPolicy::Canonical, cancel)
-            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
             slots: vec![ValueType::I32],
             param_count: 1,
@@ -145,7 +143,7 @@ unsafe impl JitPreparation for ScalarShim {
                 },
             }],
         };
-        if body.as_ref() != Some(&expected) {
+        if body != Some(&expected) {
             return Err(JitPreparationError::Compile(
                 "unexpected scalar fixture".into(),
             ));
@@ -160,9 +158,7 @@ unsafe impl JitPreparation for ScalarShim {
             probe.last_owner = Arc::downgrade(&owner);
             (injection, owner)
         };
-        let mut entries: Vec<_> = (0..product.program().functions.len())
-            .map(|_| None)
-            .collect();
+        let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
         // SAFETY: The projection check proves the exact one-argument identity
         // body and its return PC. This shim uses no dynamic stack storage;
         // the declared stack bound also covers the test-only token cancellation.
@@ -629,11 +625,10 @@ struct ForLoopFaultShim {
 unsafe impl JitPreparation for ForLoopFaultShim {
     fn prepare(
         &self,
-        product: &VerifiedCompactProgram,
-        cancel: &CancellationToken,
+        bodies: &[Option<JitBody>],
+        _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let body = project(product, self.target, CallPolicy::Canonical, cancel)
-            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        let body = bodies[self.target.index()].as_ref();
         if !body.is_some_and(|body| {
             body.param_count == 2
                 && body.slots.starts_with(&[ValueType::I32, ValueType::I32])
@@ -646,9 +641,7 @@ unsafe impl JitPreparation for ForLoopFaultShim {
                 "unexpected counted loop fixture".into(),
             ));
         }
-        let mut entries: Vec<_> = (0..product.program().functions.len())
-            .map(|_| None)
-            .collect();
+        let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
         // SAFETY: The shim reads the projected two-argument prefix and uses the
         // checked poll and loop PCs. It has no dynamic stack storage.
         entries[self.target.index()] =
@@ -920,14 +913,13 @@ struct BranchIdentityShim(FunctionRef);
 unsafe impl JitPreparation for BranchIdentityShim {
     fn prepare(
         &self,
-        product: &VerifiedCompactProgram,
-        cancel: &CancellationToken,
+        bodies: &[Option<JitBody>],
+        _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let projected = project(product, self.0, CallPolicy::Canonical, cancel)
-            .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+        let projected = bodies[self.0.index()].as_ref();
         assert_eq!(
             projected,
-            Some(JitBody {
+            Some(&JitBody {
                 slots: vec![ValueType::I32, ValueType::I32],
                 param_count: 1,
                 outgoing_scalars: 0,
@@ -940,9 +932,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
                 }],
             })
         );
-        let mut entries: Vec<_> = (0..product.program().functions.len())
-            .map(|_| None)
-            .collect();
+        let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
         // SAFETY: the exact projection above proves the argument and return
         // contract. The fixed bound covers this leaf shim.
         entries[self.0.index()] =

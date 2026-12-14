@@ -11,7 +11,7 @@ use cranelift_codegen::ir::{
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap::{self, ArrayKind},
-    jit::{ClosureInputs, FieldLayout, JitBanks, JitVmCtx, Transfer},
+    jit::{ClosureInputs, FieldLayout, JitBanks, JitVmCtx, ScalarPrimitive, Transfer},
 };
 
 use super::BodyLowering;
@@ -420,32 +420,8 @@ impl BodyLowering<'_> {
         let miss = self.effect_miss();
         let roots = self.roots();
         let ptr = self.object(roots, receiver, miss)?;
-        let header = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::new(), ptr, 0);
-        let shape = self.builder.ins().band_imm_u(header, 0xffff_ff00_i64);
-        let expected = (i64::from(kind as u16) << 16) | (i64::from(heap::ARRAY) << 8);
-        let valid = self.builder.ins().icmp_imm_u(IntCC::Equal, shape, expected);
-        let length = self.builder.ins().ushr_imm_u(header, 32);
-        // Negative and high-bit indices fail before any narrowing or scaling.
         let position = self.read_bits(index)?;
-        let in_range = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, position, length);
-        let valid = self.builder.ins().band(valid, in_range);
-        self.require(valid, miss);
-        let width = kind.width();
-        let base = if width == 0 {
-            ptr
-        } else {
-            let offset = self
-                .builder
-                .ins()
-                .ishl_imm_u(position, i64::from(width.trailing_zeros()));
-            self.builder.ins().iadd(ptr, offset)
-        };
+        let base = self.element(ptr, position, kind, miss);
         match transfer {
             Transfer::WriteRoot(src) => self.store_edge(roots, src, base, heap::HEADER, miss)?,
             Transfer::ReadRoot(dst) => {
@@ -460,17 +436,7 @@ impl BodyLowering<'_> {
                 self.store_root(roots, dst, child)?;
             }
             Transfer::ReadScalar(dst) => {
-                let bits = if width == 0 {
-                    self.builder.ins().iconst(types::I64, 0)
-                } else {
-                    let raw = self.builder.ins().load(
-                        element_type(kind)?,
-                        MemFlagsData::trusted(),
-                        base,
-                        heap::HEADER,
-                    );
-                    self.extend_element(kind, raw)
-                };
+                let bits = self.load_element(base, kind)?;
                 self.write_bits(dst, bits)?;
             }
             Transfer::WriteScalar(src) => {
@@ -479,6 +445,129 @@ impl BodyLowering<'_> {
             }
         }
         self.fallback(miss, pc, Some(index), transfer)
+    }
+
+    fn element(
+        &mut self,
+        ptr: ir::Value,
+        position: ir::Value,
+        kind: ArrayKind,
+        miss: ir::Block,
+    ) -> ir::Value {
+        let header = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::new(), ptr, 0);
+        let shape = self.builder.ins().band_imm_u(header, 0xffff_ff00_i64);
+        let expected = (i64::from(kind as u16) << 16) | (i64::from(heap::ARRAY) << 8);
+        let valid = self.builder.ins().icmp_imm_u(IntCC::Equal, shape, expected);
+        let length = self.builder.ins().ushr_imm_u(header, 32);
+        // Negative and high-bit indices fail before any narrowing or scaling.
+        let in_range = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, position, length);
+        let valid = self.builder.ins().band(valid, in_range);
+        self.require(valid, miss);
+        let width = kind.width();
+        if width == 0 {
+            ptr
+        } else {
+            let offset = self
+                .builder
+                .ins()
+                .ishl_imm_u(position, i64::from(width.trailing_zeros()));
+            self.builder.ins().iadd(ptr, offset)
+        }
+    }
+
+    fn load_element(
+        &mut self,
+        base: ir::Value,
+        kind: ArrayKind,
+    ) -> Result<ir::Value, BackendCompileError> {
+        Ok(if kind.width() == 0 {
+            self.builder.ins().iconst(types::I64, 0)
+        } else {
+            let raw = self.builder.ins().load(
+                element_type(kind)?,
+                MemFlagsData::trusted(),
+                base,
+                heap::HEADER,
+            );
+            self.extend_element(kind, raw)
+        })
+    }
+
+    pub(super) fn primitive(
+        &mut self,
+        pc: usize,
+        kind: ScalarPrimitive,
+        [receiver, index]: [u32; 2],
+        dst: u32,
+        first_out: u32,
+        clear: u8,
+    ) -> Result<(), BackendCompileError> {
+        let miss = self.effect_miss();
+        let active = self.builder.ins().load(
+            types::I8,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, installed_reads) as i32,
+        );
+        self.require(active, miss);
+        let roots = self.roots();
+        let ptr = self.object(roots, receiver, miss)?;
+        let bits = match kind {
+            ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength => {
+                let expected = if kind == ScalarPrimitive::StringLength {
+                    heap::STRING
+                } else {
+                    heap::ARRAY
+                };
+                let actual = self.builder.ins().load(
+                    types::I8,
+                    MemFlagsData::trusted(),
+                    ptr,
+                    heap::KIND as i32,
+                );
+                let valid =
+                    self.builder
+                        .ins()
+                        .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
+                self.require(valid, miss);
+                let length = self.builder.ins().load(
+                    types::I32,
+                    MemFlagsData::trusted(),
+                    ptr,
+                    heap::AUX as i32,
+                );
+                self.builder.ins().uextend(types::I64, length)
+            }
+            ScalarPrimitive::Read(ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never) => {
+                return Err(internal_error("invalid scalar element read"));
+            }
+            ScalarPrimitive::Read(element) => {
+                let scalars = self.scalar_bank();
+                let position = self.builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    scalars,
+                    offset(index, 8)?,
+                );
+                let base = self.element(ptr, position, element, miss);
+                self.load_element(base, element)?
+            }
+        };
+        self.write_bits(dst, bits)?;
+        self.clear_outgoing(roots, first_out, clear)?;
+        let join = self.builder.create_block();
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(miss);
+        self.call_with_banks(pc, Some(dst))?;
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(join);
+        Ok(())
     }
 
     fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value) -> ir::Value {

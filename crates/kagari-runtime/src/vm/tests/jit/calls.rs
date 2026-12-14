@@ -15,7 +15,7 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper},
     ids::FunctionRef,
-    jit::{JIT_STATUS_TAIL, JitEntry, JitEntryFn, JitImage, JitVmCtx},
+    jit::{JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitVmCtx},
     updates::BodyClassification,
 };
 use kagari_types::{
@@ -103,6 +103,8 @@ thread_local! {
 }
 
 struct RetainedCallShim {
+    old: JitBody,
+    current: JitBody,
     current_stack_bytes: usize,
 }
 
@@ -111,41 +113,31 @@ struct RetainedCallShim {
 unsafe impl JitPreparation for RetainedCallShim {
     fn prepare(
         &self,
-        product: &VerifiedCompactProgram,
-        cancel: &CancellationToken,
+        bodies: &[Option<JitBody>],
+        _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let invalid = || JitPreparationError::Compile("unexpected retained-call fixture".into());
-        let matches_code = |index, expected: &[(Opcode, Operands)]| {
-            product
-                .instructions(FunctionRef::new(index))
-                .is_some_and(|code| {
-                    code.iter()
-                        .map(|op| (op.opcode, op.operands))
-                        .eq(expected.iter().copied())
-                })
-        };
-        let (index, entry, stack_bytes): (_, JitEntryFn, _) = if matches_code(CALLER, &OLD_CODE) {
-            (CALLER, retained_select, SHIM_STACK_BYTES)
-        } else if matches_code(CURRENT_CALLER, &CURRENT_CODE) {
-            (CURRENT_CALLER, current_select, self.current_stack_bytes)
-        } else {
-            return Err(invalid());
-        };
-        let retained = index == CALLER;
-        let project = |target| {
-            project(product, target, CallPolicy::Canonical, cancel)
-                .map_err(|error| JitPreparationError::Compile(error.to_string()))
-        };
-        let body = project(FunctionRef::new(index))?.ok_or_else(invalid)?;
+        let (index, entry, stack_bytes, retained, body): (_, JitEntryFn, _, _, _) =
+            if bodies.get(CALLER).and_then(Option::as_ref) == Some(&self.old) {
+                (CALLER, retained_select, SHIM_STACK_BYTES, true, &self.old)
+            } else if bodies.get(CURRENT_CALLER).and_then(Option::as_ref) == Some(&self.current) {
+                (
+                    CURRENT_CALLER,
+                    current_select,
+                    self.current_stack_bytes,
+                    false,
+                    &self.current,
+                )
+            } else {
+                return Err(invalid());
+            };
         if body.param_count != 1
             || body.slots != [ValueType::I32, ValueType::I32, ValueType::Bool]
             || body.outgoing_scalars != if retained { 2 } else { 0 }
         {
             return Err(invalid());
         }
-        let mut entries: Vec<_> = (0..product.program().functions.len())
-            .map(|_| None)
-            .collect();
+        let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
         // SAFETY: The verified code and projection match this entry. The inflated
         // test bound, when requested, only makes admission more conservative.
         entries[index] = Some(unsafe { JitEntry::new(entry, stack_bytes, 0) });
@@ -202,6 +194,37 @@ unsafe fn return_scalar(ctx: &mut JitVmCtx, pc: usize, result: u64, out: *mut u6
     unsafe { out.write(result) };
     ctx.return_pc = pc;
     JIT_STATUS_OK
+}
+
+/// Check the independent KBC oracle on the actual inputs before
+/// linking. The projected call preserves its PC, not the target operand.
+fn checked_fixture(retained: bool) -> VerifiedCompactProgram {
+    let product = verify(fixture(retained));
+    let (index, expected): (_, &[_]) = if retained {
+        (CALLER, &OLD_CODE)
+    } else {
+        (CURRENT_CALLER, &CURRENT_CODE)
+    };
+    let code = product.instructions(FunctionRef::new(index)).unwrap();
+    assert!(
+        code.iter()
+            .map(|op| (op.opcode, op.operands))
+            .eq(expected.iter().copied())
+    );
+    if retained {
+        assert_eq!(
+            [
+                code[3].start_pc,
+                code[5].start_pc,
+                code[8].start_pc,
+                code[9].start_pc
+            ],
+            [EXACT_PC, BASE_RETURN_PC, TAIL_PC, TAIL_RETURN_PC]
+        );
+    } else {
+        assert_eq!(code[2].start_pc, CURRENT_RETURN_PC);
+    }
+    product
 }
 
 fn fixture(retained: bool) -> CompactProgram {
@@ -363,7 +386,23 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         (tight - 1, SHIM_STACK_BYTES, Some(EXACT_PC)),
         (tight, isize::MAX as usize, Some(TAIL_PC)),
     ] {
-        let old = verify(fixture(true));
+        let old = checked_fixture(true);
+        let replacement = checked_fixture(false);
+        let expected = |product: &VerifiedCompactProgram, index| {
+            project(
+                product,
+                FunctionRef::new(index),
+                CallPolicy::Inline,
+                &cancel,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let backend = RetainedCallShim {
+            old: expected(&old, CALLER),
+            current: expected(&replacement, CURRENT_CALLER),
+            current_stack_bytes,
+        };
         let caller = FunctionRef::new(CALLER);
         let [tail] = old.self_tail_calls(caller).unwrap() else {
             panic!("the retained direct call must be a certified self-tail site");
@@ -374,9 +413,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             old,
             Bindings::default(),
             &JitPreparationConfig {
-                backend: Some(Arc::new(RetainedCallShim {
-                    current_stack_bytes,
-                })),
+                backend: Some(Arc::new(backend)),
                 require_entry: false,
             },
             &cancel,
@@ -390,7 +427,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let shared = SharedProgram::new(staged);
         let current = shared
             .committed()
-            .prepare_verified_successor(verify(fixture(false)), &cancel)
+            .prepare_verified_successor(replacement, &cancel)
             .unwrap();
         assert_eq!(current.function_ref(&identity), Some(slot));
         assert_ne!(current.image.body_index(slot).unwrap(), old_body);

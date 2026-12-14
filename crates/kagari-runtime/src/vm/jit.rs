@@ -165,12 +165,14 @@ impl Execution<'_> {
         // An entered invocation cannot change its adopted image. Its caller
         // base and physical depth are restored after each successful helper.
         // Scratch may grow, so this snapshot is a conservative lower bound.
-        let (depth, slots, refs) = if !EXECUTION_CANCELLATION
+        let active = !EXECUTION_CANCELLATION
             && frame.image == 0
             && matches!(tier, NativeTier::Jit)
             && state.exclusions.is_empty()
             && self.host.is_none()
-            && self.observation.is_none()
+            && self.scratch.reentry_failure.is_none()
+            && self.observation.is_none();
+        let (depth, slots, refs) = if active
             && self.scratch.admits(
                 [self.scratch.refs.len(), self.scratch.scalars.len()],
                 self.limits,
@@ -203,6 +205,7 @@ impl Execution<'_> {
             effect::native_effect,
         );
         context.constants = constants;
+        context.installed_reads = u8::from(active);
         context.finish = Some(direct::finish);
         let largest = lease
             .compiled

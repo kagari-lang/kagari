@@ -17,6 +17,14 @@ configuration. [Windows AOT](aot.md) shares the same projection, lowering and
 Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
+Runtime projects verified bodies before consuming the seal. Once imports
+are linked, the installed scalar adapter may authorize direct length,
+capacity and packed reads. Only the exact active unobserved installation
+without Host, exclusions, sticky failure or execution cancellation may
+take that route. It requires no spare Script frame. On a failed guard,
+call the original operation at the same word PC and preserve its outgoing
+arguments. Keep other providers and result adapters behind Runtime.
+
 ## Runtime ABI and safepoints
 
 JIT and AOT reuse interpreter ingress and logical frame admission, not an entry

@@ -1,13 +1,23 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_bytecode::{
+    native::jit::{CallPolicy, project},
+    verify::VerifiedCompactProgram,
+    word::Opcode,
+};
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    declarations::native::BufferMethod,
+    heap::ArrayKind,
     ids::FunctionRef,
-    jit::{JitEntry, JitImage},
+    jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive},
 };
 
-use crate::compact::jit::{JitPreparationConfig, JitPreparationError};
+use crate::{
+    compact::jit::{JitPreparationConfig, JitPreparationError},
+    native::binding::NativeInvoker,
+};
 
-use super::{BodyIndex, LinkError};
+use super::{BodyIndex, LinkError, PreparedFunc, native::NativeDispatch, poll};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeTier {
@@ -74,9 +84,26 @@ pub(super) enum CodePreparation<'a> {
 }
 
 impl CodePreparation<'_> {
+    /// Project only when native preparation was requested. The seal can
+    /// then move into the linker without retaining a second copy of KBC.
+    pub(super) fn project(
+        &self,
+        product: &VerifiedCompactProgram,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Option<JitBody>>, LinkError> {
+        if !matches!(self, Self::Jit(config) if config.backend.is_some()) {
+            return Ok(Vec::new());
+        }
+        let bodies: Result<Vec<_>, _> = (0..product.program().functions.len())
+            .map(|index| project(product, FunctionRef::new(index), CallPolicy::Inline, cancel))
+            .collect();
+        cancel.check().map_err(|_| LinkError::Cancelled)?;
+        bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
+    }
+
     pub(super) fn prepare(
         self,
-        product: &VerifiedCompactProgram,
+        bodies: Vec<Option<JitBody>>,
         entry: Option<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, JitPreparationConfig), LinkError> {
@@ -99,7 +126,7 @@ impl CodePreparation<'_> {
             Self::Jit(config) => {
                 let image =
                     config
-                        .prepare(product, entry, cancel)
+                        .prepare(&bodies, entry, cancel)
                         .map_err(|error| match error {
                             JitPreparationError::Cancelled => LinkError::Cancelled,
                             error => LinkError::Jit(error),
@@ -110,5 +137,70 @@ impl CodePreparation<'_> {
                 ))
             }
         }
+    }
+}
+
+impl NativeDispatch {
+    /// Only the installed, relocated adapter proves a primitive's identity.
+    /// Keep the original call PC and outgoing banks for retained activations.
+    pub(super) fn specialize(
+        &self,
+        projected: &mut [Option<JitBody>],
+        bodies: &[PreparedFunc],
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        if EXECUTION_CANCELLATION
+            || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
+        {
+            return Ok(());
+        }
+        for (body, prepared) in projected.iter_mut().zip(bodies) {
+            let Some(body) = body else { continue };
+            let clear = prepared.bank_extents[0] - prepared.local_refs;
+            if clear > 16 {
+                continue;
+            }
+            for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+                poll(cancel)?;
+                let JitInstruction::CallWithBanks {
+                    pc,
+                    scalar_result: Some(dst),
+                } = *op
+                else {
+                    continue;
+                };
+                let wire = prepared.instruction(pc);
+                if wire.opcode() != Opcode::CallNative {
+                    continue;
+                }
+                let linked = self.get(wire.extension().function_target());
+                let kind = match &linked.invoker {
+                    NativeInvoker::Scalar(kind) => *kind,
+                    NativeInvoker::Buffer(buffer) => match buffer.operation {
+                        BufferMethod::Capacity => ScalarPrimitive::ArrayLength,
+                        BufferMethod::Read
+                            if !matches!(
+                                buffer.kind,
+                                ArrayKind::Unit | ArrayKind::Never | ArrayKind::Ref
+                            ) =>
+                        {
+                            ScalarPrimitive::Read(buffer.kind)
+                        }
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                *op = JitInstruction::Primitive {
+                    pc,
+                    kind,
+                    receiver: wire.a(),
+                    scalar_base: wire.b(),
+                    dst,
+                    first_out: prepared.local_refs as u32,
+                    clear: clear as u8,
+                };
+            }
+        }
+        Ok(())
     }
 }

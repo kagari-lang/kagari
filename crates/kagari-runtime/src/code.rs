@@ -614,7 +614,7 @@ impl StagedProgram {
         let wire_entry = entry
             .and_then(|slot| slots.stable_to_body[slot.index()])
             .map(|body| FunctionRef::new(body.index() as usize));
-        let (compiled, jit) = code.prepare(&product, wire_entry, cancel)?;
+        let mut projected = code.project(&product, cancel)?;
         let VerifiedCompactParts {
             mut program,
             layouts,
@@ -723,6 +723,10 @@ impl StagedProgram {
                 cancel,
             )?);
         }
+        natives
+            .dispatch
+            .specialize(&mut projected, &bodies, cancel)?;
+        let (compiled, jit) = code.prepare(projected, wire_entry, cancel)?;
         let interface_slots = interface_link.finish();
 
         poll(cancel)?;

@@ -17,6 +17,7 @@ use kagari_bytecode::{
     program::SlotBank,
     word::{ResultSlot, read::PreparedInstruction},
 };
+use kagari_exec::jit::ScalarPrimitive;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[cfg(test)]
@@ -528,8 +529,17 @@ impl Execution<'_> {
             displaced_edges: Vec::new(),
         };
         let output = match &linked.invoker {
-            NativeInvoker::Scalar(invoke) => {
-                let result = invoke(&cx, bases);
+            NativeInvoker::Scalar(operation) => {
+                let result = match operation {
+                    ScalarPrimitive::StringLength => cx
+                        .string_at(bases[0])
+                        .map(|s| s.len() as u64)
+                        .map_err(NativeFault::into_fault),
+                    ScalarPrimitive::ArrayLength => cx
+                        .array_length_at(bases[0])
+                        .map_err(NativeFault::into_fault),
+                    ScalarPrimitive::Read(_) => cx.scalar_array_index(bases),
+                };
                 self.finish_native(handoff)?;
                 return publish(self, Returned::Scalar(result?));
             }

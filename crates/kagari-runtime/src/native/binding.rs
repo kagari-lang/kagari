@@ -17,6 +17,8 @@ use kagari_exec::{
         native::BufferMethod,
         reference::ReferenceAccess,
     },
+    heap::ArrayKind,
+    jit::ScalarPrimitive,
     native_import::NativeImport,
 };
 use kagari_types::{
@@ -265,12 +267,7 @@ impl Operation {
         Self(Adapter::Exact {
             signature: signature::<(&str,), u64>(),
             receiver_access: None,
-            invoker: NativeInvoker::Scalar(|cx, bases| {
-                Ok(cx
-                    .string_at(bases[0])
-                    .map_err(NativeFault::into_fault)?
-                    .len() as u64)
-            }),
+            invoker: NativeInvoker::Scalar(ScalarPrimitive::StringLength),
             encoding: ResultEncoding::Direct,
             storage: Box::default(),
         })
@@ -302,7 +299,7 @@ pub(crate) enum NativeInvoker {
     Array(PreparedArray),
     Buffer(PreparedBuffer),
     Guard(GuardOperation),
-    Scalar(fn(&NativeCtx<'_, '_>, [usize; 2]) -> Result<u64, Fault>),
+    Scalar(ScalarPrimitive),
     Task(PreparedTaskOperation),
 }
 
@@ -547,17 +544,16 @@ impl Adapter {
                 let invoker = if matches!(prepared.operation, ArrayOperation::Length)
                     && import.result_adapter.is_none()
                 {
-                    NativeInvoker::Scalar(|cx, bases| {
-                        cx.array_length_at(bases[0])
-                            .map_err(NativeFault::into_fault)
-                    })
+                    NativeInvoker::Scalar(ScalarPrimitive::ArrayLength)
                 } else if matches!(prepared.operation, ArrayOperation::Index)
                     && prepared.bank == SlotBank::Scalar
                     && !provider_result.is_never()
                     && !matches!(provider_result.kind(), TyKind::Builtin(BuiltinType::Unit))
                     && import.result_adapter.is_none()
                 {
-                    NativeInvoker::Scalar(|cx, bases| cx.scalar_array_index(bases))
+                    NativeInvoker::Scalar(ScalarPrimitive::Read(ArrayKind::for_element(
+                        provider_result,
+                    )))
                 } else {
                     NativeInvoker::Array(prepared)
                 };

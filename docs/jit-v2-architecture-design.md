@@ -657,7 +657,7 @@ never pay back.
 
 ## 6. Implementation order and acceptance
 
-JV00 through JV04 have local evidence below. JV05 is active. The Windows measurements are historical controls.
+JV00 through JV05 have local evidence below. JV06 is active. The Windows measurements are historical controls.
 Treat OC01–OC10 as the starting implementation. Preserve the [existing
 native tests](../crates/kagari/tests/compact_jit.rs) and use the
 [paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
@@ -1978,3 +1978,73 @@ and five cancellation cases plus fixture format, structure, fmt,
 workspace Clippy and diff checks. Cross-system matrices remain in CI.
 
 Eleven projection and two callable GC lifetime tests also passed.
+
+### JV05 Installed scalar reads and the compilation handoff
+
+For `values.read(i)`, the verifier proves the caller slots and the
+exact imported signature. Only installation can authenticate a Buffer
+provider and its backing element representation. The SDK previously
+consumed the whole seal and compiled before that information existed.
+
+```text
+verified product -> project reachable JitBody slots once
+                 -> consume product into Runtime layouts and prepared PCs
+installed Native -> authenticate operation, adapter and result, relocate
+                 -> specialize exact projected PC -> compile owned input
+```
+
+Runtime requests the existing Bytecode projection only for opted-in
+JIT. It hands the SDK a borrowed slice of those owned bodies. This
+replaces the whole-product preparation API, keeps Runtime independent
+of compilers, and makes the same immutable input usable by a worker.
+The exact native test shim now checks the original decoded program
+before linking and the projection on entry. A test-only AOT shim still
+called the old interface and initially failed to build. Supply its
+canonical AOT projection explicitly. The production AOT path is unchanged.
+
+Replace three opaque internal scalar thunks by an explicit operation
+chosen by the same installed adapter. Also admit sealed Buffer capacity
+and non-Unit scalar reads. Retain all other providers including arbitrary
+Host and Native callbacks. Never infer an operation by user-visible
+name or signature. The lowering reuses checked element addressing,
+full-width unsigned bounds and canonical extension. The staged receiver
+stays rooted until successful publication. A failed guard leaves the
+original call and its outgoing banks intact. A retained caller cannot
+assume its provider is still active. The separate invocation flag also
+requires no Host scope, pending reentry failure, observation, exclusion
+or execution cancellation. The JIT context appends one byte plus padding.
+It contains no persisted fact. No portable artifact embeds an address.
+
+Two isolated ABBA runs on the JV00 host (ns per unit) used the same
+post-link preparation control. Initially require one spare logical
+frame as a conservative current-image witness. Vec indexing fell from
+111.13 to 14.26, get from 168.61 to 22.30, iteration from 154.95 to
+50.82, each from 301.54 to 201.59. Index preparation rose from 73.02
+to 74.61 ms, text 198,864 to 203,980 B. String through a function
+fell from 43.78 to 2.76 but string constants and direct Buffer reads
+remained near 42. Neither needs a child frame and neither grows the
+frame vector. Separating eligibility from spare capacity reduced those
+two from 42.01 to 2.28 and 43.00 to 2.18. Index stayed at 14.34,
+iteration 51.23. The Buffer product now uses 203,572 B and 75.32 ms.
+
+Buffer read is 568 B with an 80 B frame. The fast path reads
+`ldrb w0, [x24, #96]` and extracts the upper 32 bits of the header
+before scaling the checked index. Warm Buffer and Vec indexing each
+retained nine Native setup operations, down from 50,009 and 50,018.
+Index published four frames instead of 50,004. Iteration published
+12,504 instead of 62,504. Both string forms eliminated all 5,000 Native
+transitions. A signed Buffer read at one logical frame and a rejected
+index of 2^32 + 1 exercise the same adapter's fault PC and recovery.
+
+Independent review prompted a machine-code test with a rejecting callback
+and zero frame credit. It checks the live root and retired outgoing root
+on success and no retirement on an inactive or out-of-range read. The
+SDK witness checks the exact decoded PC, source and subsequent reuse.
+Also check the retained shim's original word starts, reject populated
+holes and exclude non-scalar primitive carriers at both boundaries.
+Local tests passed for 18 Runtime, 18 SDK, two cancellation and two
+generated-code cases, including the AOT fallback shims. Focused reruns
+passed after the PC and recovery additions. Standalone JIT consumers
+passed with cancellation off and on before the last table validation
+tightening. Structure, workspace Clippy, fmt, links and diff passed.
+Windows DLL and platform matrices remain pending.

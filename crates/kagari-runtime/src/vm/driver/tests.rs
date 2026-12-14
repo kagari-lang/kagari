@@ -625,14 +625,11 @@ mod native_return {
 
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        native::jit::{CallPolicy, project},
         program::SlotType,
-        verify::VerifiedCompactProgram,
         word::{Opcode, Operands},
     };
     use kagari_exec::{
         abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
-        ids::FunctionRef,
         jit::{JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitVmCtx, ScalarTerminator},
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -658,11 +655,10 @@ mod native_return {
     unsafe impl JitPreparation for ReturnShim {
         fn prepare(
             &self,
-            product: &VerifiedCompactProgram,
-            cancel: &CancellationToken,
+            bodies: &[Option<JitBody>],
+            _cancel: &CancellationToken,
         ) -> Result<JitImage, JitPreparationError> {
-            let projected = project(product, FunctionRef::new(0), CallPolicy::Canonical, cancel)
-                .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
+            let projected = bodies[0].as_ref();
             let expected = JitBody {
                 slots: vec![ValueType::I32],
                 param_count: 0,
@@ -672,8 +668,8 @@ mod native_return {
                     terminator: ScalarTerminator::Return { pc: 1, value: None },
                 }],
             };
-            assert_eq!(projected, Some(expected));
-            assert_eq!(product.program().functions.len(), 1);
+            assert_eq!(projected, Some(&expected));
+            assert_eq!(bodies.len(), 1);
             // SAFETY: the constant only writes a dead local. The leaf shim
             // records the distinct ReturnUnit PC without a helper.
             let entry = unsafe { JitEntry::new(return_unit, 16 * 1024, 0) };

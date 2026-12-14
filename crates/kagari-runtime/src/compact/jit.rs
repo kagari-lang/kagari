@@ -2,8 +2,10 @@
 use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_exec::{ids::FunctionRef, jit::JitImage};
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{JitBody, JitImage},
+};
 use thiserror::Error;
 
 /// Counts of script frames that began executing while observation was enabled.
@@ -15,7 +17,8 @@ pub struct BackendCounts {
     pub aot: u64,
 }
 
-/// Produces a native image independently of actor state and publication locks.
+/// Compile one immutable projection independently of actors and publication locks.
+/// Slots are indexed by wire function. Empty slots remain interpreted.
 ///
 /// # Safety
 /// Each populated entry must implement the JIT ABI and semantics of the exact
@@ -24,7 +27,7 @@ pub struct BackendCounts {
 pub unsafe trait JitPreparation: Send + Sync {
     fn prepare(
         &self,
-        product: &VerifiedCompactProgram,
+        bodies: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError>;
 }
@@ -57,17 +60,17 @@ impl fmt::Debug for JitPreparationConfig {
 impl JitPreparationConfig {
     pub(crate) fn prepare(
         &self,
-        product: &VerifiedCompactProgram,
+        bodies: &[Option<JitBody>],
         wire_entry: Option<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<Option<JitImage>, JitPreparationError> {
         let image = if let Some(backend) = &self.backend {
-            let result = backend.prepare(product, cancel);
+            let result = backend.prepare(bodies, cancel);
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             let image = result?;
-            if image.body_count() != product.program().functions.len() {
+            if !valid_entries(&image, bodies) {
                 return Err(JitPreparationError::Compile(
-                    "invalid native body table length".into(),
+                    "invalid native body table".into(),
                 ));
             }
             Some(image)
@@ -83,4 +86,12 @@ impl JitPreparationConfig {
         }
         Ok(image)
     }
+}
+
+pub(crate) fn valid_entries(image: &JitImage, bodies: &[Option<JitBody>]) -> bool {
+    image.body_count() == bodies.len()
+        && bodies
+            .iter()
+            .enumerate()
+            .all(|(index, body)| body.is_some() || image.entry(index).is_none())
 }
