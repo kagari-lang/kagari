@@ -1,13 +1,13 @@
 //! Read live receivers from rooted outgoing windows. Misses occur before
 //! clearing any staged roots and resume at the caller's original call PC.
-use super::BodyLowering;
+use super::{BodyLowering, displacement};
 use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
-    jit::{BankArgs, InlineBody, InlineCall, Prefix, Transfer},
+    jit::{BankArgs, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
 };
 
 impl BodyLowering<'_> {
@@ -32,6 +32,10 @@ impl BodyLowering<'_> {
             transfer,
         } = site.body
         {
+            if layout.shape != FieldShape::Struct {
+                return Err(internal_error("invalid inline field shape"));
+            }
+            let offset = displacement(layout, transfer)?;
             let object = match args.prefix {
                 Prefix::Interface {
                     receiver: local,
@@ -55,18 +59,12 @@ impl BodyLowering<'_> {
                             .get(index as usize)
                             .ok_or_else(|| internal_error("invalid receiver index"))?
                     };
-                    self.object(roots, source, miss)?
+                    self.load_root(roots, source)?
                 }
             };
-            let offset = self.field_offset(object, layout, transfer, miss)?;
             match transfer {
                 Transfer::ReadScalar(dst) => {
-                    let bits = self.builder.ins().load(
-                        types::I64,
-                        MemFlagsData::trusted(),
-                        object,
-                        offset,
-                    );
+                    let bits = self.field_word(object, offset);
                     self.write_bits(dst, bits)?;
                 }
                 Transfer::WriteScalar(src) => {
@@ -75,9 +73,7 @@ impl BodyLowering<'_> {
                         .map_err(|_| internal_error("invalid store source"))?;
                     let bits = self.bank_parameter(roots, args, index, miss)?;
                     // Last fallible guard precedes this sole visible effect.
-                    self.builder
-                        .ins()
-                        .store(MemFlagsData::trusted(), bits, object, offset);
+                    self.payload_store(object, offset, bits);
                 }
                 _ => {
                     return Err(internal_error(

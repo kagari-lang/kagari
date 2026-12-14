@@ -4565,3 +4565,52 @@ Host reentry, native returns, aliases, task ownership and rejection by
 another actor. Local gates passed. Core production −43 effective lines.
 The separate compiler-free JIT consumer belongs to the following field
 check. No timing claim for root transfer.
+
+### JV49 Use the verified field displacement
+
+A write to `p.x` followed by a read of `q.x` needs the latest aliased
+value. A header check on each access cannot prove the two references
+distinct. Both ordinary and expanded operations now use the same
+ordered load/store helpers. Like [OpenJDK 17.0.7 C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse3.cpp#L70-L129)
+and [Wasmtime at c307ec81](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/translate/code_translator.rs#L2708-L2766),
+separate field selection from dynamic receiver checks. Kagari's
+[verifier](../crates/kagari-bytecode/src/verify/structure/aggregates.rs)
+fixes the concrete application and member access. JV46–48, closed
+reload layouts and non-null carriers establish the [physical
+preconditions](spec/jit.md#runtime-abi-and-safepoints). Recheck variants,
+interface extraction and edge storage. Reject invalid projected writes.
+Keep wide layouts in Runtime and retain all interpreter checks.
+
+JV38 four pairs vs JV48, 17 checked micro cases. One and several
+reference arguments 63.81 → 31.44 and 66.92 → 39.46 µs, field methods
+73.23 → 42.04, Vec get / iter / each 211.56 → 148.40 / 421.31 → 295.08 /
+553.62 → 435.52. Reference array +1.6%. Sum of native median preparation
+320.30 → 286.73 ms and text 644952 → 550660 B. Both promoted field
+loops still take 31.4 µs. No heap accesses in the loop. The checked
+recurrence retains a sign branch and the constant trip bound materializes
+inside the loop. Study finite recurrence bounds separately.
+
+Full JV30 two pairs, every route full native. Overall B/A **0.850**.
+NBody 88.69 → 51.58 ms (0.569–0.595), Bounce 111.39 → 60.95
+(0.539–0.555), Permute 71.51 → 56.69, Towers 118.64 → 98.29,
+Richards 297.18 → 248.70, Havlak 341.64 → 321.71. Storage +1.8%
+(1.014–1.022). Against warmed JV08 Java, micro / macro / all
+**3.691 / 6.418 / 4.498**. Large misses remain on Havlak 11.05,
+CD 8.27, DeltaBlue 7.77 and Storage 7.04.
+
+Separate checked JV46 / JV49 diagnostic builds. NBody.advance 6104 →
+1824 B and 138 → 33 conditional branches in relocated ARM64 text.
+Ball.bounce 3560 → 1064 B and 84 → 24. Includes cold paths. Same
+warm direct entries (250014 / 7651501), same published frames
+(0 / 1893). DeltaBlue.recalculate 4204 → 2220 B but the invocation
+still used 5641408 machine calls and published 90005 frames.
+
+Independent review traced compact tail widths, aliasing, immutable
+representations, registered storage and publication. Five Runtime, six
+bytecode, two backend, twelve SDK and three cancellation tests passed,
+including wide mixed tails, original fault order and old allocations.
+The standalone compiler-free JIT consumer and its tier checks passed
+with and without cancellation via `scripts/check_features.py --jit-only`.
+Windows object execution is target-gated. Local gates passed, production
+−17 effective lines. Next unify local roots with private expanded roots
+and remeasure the existing field forwarding rule.

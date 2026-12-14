@@ -351,25 +351,21 @@ impl BodyLowering<'_> {
         layout: FieldLayout,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
-        let miss = self.miss_block();
+        let offset = displacement(layout, transfer)?;
         let roots = self.roots();
-        let exact = match self.allocation_value(receiver) {
-            Some(AllocationValue::Struct(ptr)) if layout.shape == FieldShape::Struct => Some(ptr),
+        let ptr = match self.allocation_value(receiver) {
+            Some(AllocationValue::Struct(ptr)) if layout.shape == FieldShape::Struct => ptr,
             Some(_) => return Err(internal_error("invalid bound field receiver")),
-            // A Cell carrier can only be initialized by MakeCell or an
-            // exact copy/capture of that carrier. Its value can change.
-            None if layout.shape == FieldShape::Cell => Some(self.load_root(roots, receiver)?),
-            None => None,
+            None => self.load_root(roots, receiver)?,
         };
-        let (ptr, offset) = match exact {
-            Some(ptr) => (ptr, displacement(layout, transfer)?),
-            None => {
-                let ptr = self.object(roots, receiver, miss)?;
-                (ptr, self.field_offset(ptr, layout, transfer, miss)?)
-            }
-        };
+        let miss = self.variant_guard(ptr, layout);
         match transfer {
-            Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
+            Transfer::WriteRoot(src) => {
+                // Displacement permits a root write only on an ordinary Struct.
+                let miss = self.miss_block();
+                self.store_edge(roots, src, ptr, offset, miss)?;
+                return self.fallback(miss, pc, None, transfer);
+            }
             Transfer::ReadRoot(dst) => {
                 let value = self.field_word(ptr, offset);
                 self.store_root(roots, dst, value)?;
@@ -383,10 +379,10 @@ impl BodyLowering<'_> {
                 self.payload_store(ptr, offset, bits);
             }
         }
-        if exact.is_some() && !matches!(transfer, Transfer::WriteRoot(_)) {
-            return Ok(());
+        if let Some(miss) = miss {
+            self.fallback(miss, pc, None, transfer)?;
         }
-        self.fallback(miss, pc, None, transfer)
+        Ok(())
     }
 
     /// A unique generated constructor or a successful current-image
@@ -417,39 +413,25 @@ impl BodyLowering<'_> {
         ))
     }
 
-    fn field_offset(
-        &mut self,
-        ptr: ir::Value,
-        layout: FieldLayout,
-        transfer: Transfer,
-        miss: ir::Block,
-    ) -> Result<i32, BackendCompileError> {
-        // Read a fully initialized header. Large allocations can still
-        // have compact tails. A struct's origin is independent of its shape.
+    fn variant_guard(&mut self, ptr: ir::Value, layout: FieldLayout) -> Option<ir::Block> {
+        let FieldShape::Variant(tag) = layout.shape else {
+            return None;
+        };
+        let miss = self.miss_block();
+        self.require_object(ptr, miss);
         let header = self
             .builder
             .ins()
             .load(types::I64, MemFlagsData::new(), ptr, 0);
-        let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
-        let flags = heap::STRUCT | heap::TUPLE | if write { heap::IMMORTAL } else { 0 };
-        let mut mask = !0xff_i64 | i64::from(flags);
-        let shape = match layout.shape {
-            FieldShape::Struct => {
-                mask &= !(0xffff << 16);
-                i64::from(heap::STRUCT)
-            }
-            FieldShape::Tuple => i64::from(heap::TUPLE),
-            FieldShape::Variant(tag) => i64::from(tag) << 16,
-            FieldShape::Cell => return Err(internal_error("unexpected dynamic cell layout")),
-        };
+        let mask = !0xff_i64 | i64::from(heap::STRUCT | heap::TUPLE);
         let expected = (i64::from(layout.refs) << 32)
             | (i64::from(layout.scalars) << 48)
             | (i64::from(heap::FIELDS) << 8)
-            | shape;
+            | (i64::from(tag) << 16);
         let shape = self.builder.ins().band_imm_s(header, mask);
         let valid = self.builder.ins().icmp_imm_s(IntCC::Equal, shape, expected);
         self.require(valid, miss);
-        displacement(layout, transfer)
+        Some(miss)
     }
 }
 
@@ -461,7 +443,9 @@ fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendC
     } else {
         (layout.refs, layout.scalars)
     };
-    if layout.ordinal >= count || (layout.shape == FieldShape::Tuple && write) {
+    let writable =
+        layout.shape == FieldShape::Struct || (layout.shape == FieldShape::Cell && !reference);
+    if layout.ordinal >= count || (write && !writable) {
         return Err(internal_error("invalid managed field transfer"));
     }
     Ok(heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal)))

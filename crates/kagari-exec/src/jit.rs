@@ -93,8 +93,8 @@ pub enum JitInstruction {
         kind: ArrayKind,
         transfer: Transfer,
     },
-    /// Compact fields with checked counts. Wide or mismatched receivers
-    /// use the original effect at this PC before committing any write.
+    /// Compact fields of the exact checked application. Wide layouts
+    /// use Effect. An unproved variant still checks its live discriminator.
     Field {
         pc: usize,
         receiver: u32,
@@ -248,8 +248,10 @@ pub struct FieldLayout {
     pub shape: FieldShape,
 }
 
-/// A struct's allocation epoch can differ from its reader's. A cell
-/// has a distinct verified carrier and exactly one mutable payload.
+/// Struct, Tuple and Cell project exact non-null tails. Runtime preserves
+/// the checked counts through typed ingress and across allocation epochs.
+/// Only a Struct or scalar Cell has a writable path here. A variant still
+/// needs the active discriminator before its fields can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldShape {
     Struct,

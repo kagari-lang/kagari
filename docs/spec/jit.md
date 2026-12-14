@@ -187,7 +187,17 @@ collector on every such transfer. No interior address survives a transfer.
 
 On little-endian 64-bit targets, direct compact fields and packed array
 elements require independent receiver and member proofs and a matching
-live layout. All guards precede a write. A miss runs the original effect
+live layout. For Struct, Tuple and Cell the verifier fixes the concrete
+application, initialized local, bank and ordinal. Runtime guarantees
+that a value of this type is a live non-null object and that the layout
+survives publication, including [typed ingress](../architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services).
+If both tail counts fit in u16, use the verified displacement regardless
+of the allocation epoch. Wider layouts stay with Runtime. This proves
+neither a field's contents nor the absence of aliases. A boxed variant
+still needs the live discriminator and shape. An interface receiver
+still needs the selected implementation and checked carrier.
+
+All guards precede a write. A miss runs the original effect
 with the same fault PC. A direct edge write additionally requires that the
 verified carrier cannot be a Host proxy or a tuple. Runtime retains the
 complete storage check for other carriers. The compiler writes only the
