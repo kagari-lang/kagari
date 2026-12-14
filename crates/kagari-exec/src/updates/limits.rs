@@ -92,6 +92,11 @@ pub struct Budget<'a> {
 }
 
 impl<'a> Budget<'a> {
+    #[cfg(test)]
+    pub(super) fn remaining(&self) -> Limits {
+        self.remaining
+    }
+
     pub fn new(limits: Limits, cancel: &'a CancellationToken) -> Result<Self, UpdateError> {
         if limits.bytes > MAX_BYTES
             || limits.records > MAX_RECORDS

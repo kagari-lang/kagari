@@ -408,6 +408,7 @@ impl SourceProviders {
             }
         }
         CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
+            .map(|checked| checked.with_bundled_platform(&self.bundled.owners))
     }
 }
 

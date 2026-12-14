@@ -23,7 +23,7 @@ use crate::{
     },
 };
 use crate::{declarations::wire::native::SignatureRecord, type_wire::WireType};
-use bincode::{DefaultOptions, Options};
+use bincode::{DefaultOptions, ErrorKind as BinErrorKind, Options};
 use kagari_base::identity::{
     ModuleIdentity,
     definition::DefinitionId,
@@ -32,6 +32,47 @@ use kagari_base::identity::{
 };
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Serialize, de::DeserializeOwned};
+use std::io::{BufWriter, Error as IoError, ErrorKind, Write};
+
+/// The accounting and canonical fingerprint walks have identical charge points.
+/// With no sink only sizes are needed. Leaves with their own conversion rules
+/// still use their checked encoder, but never retain a second evidence tree.
+pub(super) struct Canonical<'a>(Option<BufWriter<&'a mut dyn Write>>);
+
+impl<'a> Canonical<'a> {
+    pub(super) fn new(writer: Option<&'a mut dyn Write>) -> Self {
+        // A single operand may otherwise issue several tiny writes to a hasher.
+        Self(writer.map(BufWriter::new))
+    }
+
+    pub(super) fn emit(&mut self, value: &impl Serialize) -> Result<(), UpdateError> {
+        if let Some(writer) = &mut self.0 {
+            DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_little_endian()
+                .serialize_into(writer, value)
+                .map_err(|error| match *error {
+                    BinErrorKind::Io(cause) => write_error(cause),
+                    _ => UpdateError::InvalidEvidence,
+                })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), UpdateError> {
+        if let Some(writer) = &mut self.0 {
+            writer.flush().map_err(write_error)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_error(error: IoError) -> UpdateError {
+    match error.kind() {
+        ErrorKind::FileTooLarge => UpdateError::LimitExceeded,
+        _ => UpdateError::InvalidEvidence,
+    }
+}
 
 pub(super) trait WireValue: Sized {
     type Record: Serialize + DeserializeOwned;
@@ -41,6 +82,15 @@ pub(super) trait WireValue: Sized {
         encoding: &DefinitionEncoding,
         budget: &mut Budget<'_>,
     ) -> Result<Self::Record, UpdateError>;
+
+    fn write_value(
+        &self,
+        encoding: &DefinitionEncoding,
+        budget: &mut Budget<'_>,
+        output: &mut Canonical<'_>,
+    ) -> Result<(), UpdateError> {
+        output.emit(&self.encode_value(encoding, budget)?)
+    }
 
     fn decode_value(
         value: Self::Record,
@@ -94,6 +144,11 @@ macro_rules! plain {
             fn encode_value(&self, _: &DefinitionEncoding, budget: &mut Budget<'_>) -> Result<Self, UpdateError> {
                 size(self, budget)?;
                 Ok(self.clone())
+            }
+
+            fn write_value(&self, _: &DefinitionEncoding, budget: &mut Budget<'_>, output: &mut Canonical<'_>) -> Result<(), UpdateError> {
+                size(self, budget)?;
+                output.emit(self)
             }
 
             fn decode_value(value: Self, _: &DefinitionDecoding, budget: &mut Budget<'_>) -> Result<Self, UpdateError> {
@@ -194,16 +249,26 @@ impl WireValue for ModuleIdentity {
 impl<T: WireValue> WireValue for Vec<T> {
     type Record = Vec<T::Record>;
 
+    fn write_value(
+        &self,
+        encoding: &DefinitionEncoding,
+        budget: &mut Budget<'_>,
+        output: &mut Canonical<'_>,
+    ) -> Result<(), UpdateError> {
+        charge_sequence(self.len(), budget)?;
+        output.emit(&(self.len() as u64))?;
+        for value in self {
+            value.write_value(encoding, budget, output)?;
+        }
+        Ok(())
+    }
+
     fn encode_value(
         &self,
         encoding: &DefinitionEncoding,
         budget: &mut Budget<'_>,
     ) -> Result<Self::Record, UpdateError> {
-        if self.len() > MAX_RECORDS {
-            return Err(UpdateError::LimitExceeded);
-        }
-        budget.records(self.len())?;
-        budget.bytes(8)?;
+        charge_sequence(self.len(), budget)?;
         self.iter()
             .map(|value| value.encode_value(encoding, budget))
             .collect()
@@ -214,11 +279,7 @@ impl<T: WireValue> WireValue for Vec<T> {
         decoding: &DefinitionDecoding,
         budget: &mut Budget<'_>,
     ) -> Result<Self, UpdateError> {
-        if value.len() > MAX_RECORDS {
-            return Err(UpdateError::LimitExceeded);
-        }
-        budget.records(value.len())?;
-        budget.bytes(8)?;
+        charge_sequence(value.len(), budget)?;
         value
             .into_iter()
             .map(|value| T::decode_value(value, decoding, budget))
@@ -226,8 +287,30 @@ impl<T: WireValue> WireValue for Vec<T> {
     }
 }
 
+pub(super) fn charge_sequence(len: usize, budget: &mut Budget<'_>) -> Result<(), UpdateError> {
+    if len > MAX_RECORDS {
+        return Err(UpdateError::LimitExceeded);
+    }
+    budget.records(len)?;
+    budget.bytes(8)
+}
+
 impl<T: WireValue> WireValue for Option<T> {
     type Record = Option<T::Record>;
+
+    fn write_value(
+        &self,
+        encoding: &DefinitionEncoding,
+        budget: &mut Budget<'_>,
+        output: &mut Canonical<'_>,
+    ) -> Result<(), UpdateError> {
+        budget.bytes(1)?;
+        output.emit(&self.is_some())?;
+        if let Some(value) = self {
+            value.write_value(encoding, budget, output)?;
+        }
+        Ok(())
+    }
 
     fn encode_value(
         &self,

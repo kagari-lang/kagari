@@ -251,7 +251,30 @@ fn selection_controls_compilation_linking_and_replacement() -> kagari::Result<()
                 Ok(())
             })
             .build()?;
-        full.compile(VEC)?;
+        if kind == ArtifactKind::Package {
+            // Json also requests Vec<JsonValue> when admitted. That specialization
+            // must not leak into a consumer that only uses Vec<i32>.
+            let vec = both.load_bytes(&full.export_bytes(VEC)?)?;
+            assert_eq!(vec.actor().call(vec.bind::<(), u64>("len")?, ())?, 0);
+            let core = Engine::builder().build()?;
+            let one = full.export_bytes(ADD)?;
+            let minimal = core.export_bytes(ADD)?;
+            assert!(
+                one == minimal,
+                "unused Std changed package ({} vs {} bytes)",
+                one.len(),
+                minimal.len()
+            );
+            let program = core.load_bytes(&one)?;
+            assert_eq!(
+                program
+                    .actor()
+                    .call(program.bind::<(i32, i32), i32>("add")?, (3, 4))?,
+                7
+            );
+        } else {
+            full.compile(VEC)?;
+        }
         let bytes = if kind == ArtifactKind::Package {
             full.export_bytes(PRINT)?
         } else {

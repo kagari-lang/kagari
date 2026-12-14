@@ -3,6 +3,7 @@ mod native;
 
 use super::project_evidence;
 use crate::{
+    artifact::{CompactArtifact, CompactArtifactError, encode_unverified},
     program::ConstantOperand,
     program::ModuleRef,
     program::{
@@ -39,8 +40,8 @@ use kagari_exec::{
     statics::{StaticContract, StaticDescriptor},
     updates::{
         BodyClassification, BodyRecord, BodyRequirement, CallRequirement, CanonicalInstruction,
-        CanonicalOperand, SourceRecord, SourceToken, StaticInitializer, UnknownReason,
-        UpdateEvidence,
+        CanonicalOperand, InitializerCode, SourceRecord, SourceToken, StaticInitializer,
+        UnknownReason, UpdateEvidence,
     },
 };
 use kagari_types::{
@@ -190,6 +191,16 @@ fn load_and_branch(body: &mut CompactFunction, index: u32, wide: bool) {
     emit(body, Opcode::ReturnScalar, Operands::A { a: 0 });
 }
 
+fn assert_commitment_mismatch(program: &CompactProgram, cancel: &CancellationToken) {
+    let delivery = encode_unverified(program, cancel).unwrap();
+    assert!(matches!(
+        CompactArtifact::from_bytes(&delivery, cancel),
+        Err(CompactArtifactError::Verification(
+            VerifyError::InvalidProduct("compact update evidence commitment")
+        ))
+    ));
+}
+
 #[test]
 fn canonical_body_ignores_table_renumbering_and_word_width_but_not_payload() {
     let cancel = CancellationToken::default();
@@ -237,6 +248,8 @@ fn canonical_body_ignores_table_renumbering_and_word_width_but_not_payload() {
     load_and_branch(&mut program.functions[0], 1, true);
     VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
     load_and_branch(&mut program.functions[0], 0, true);
+    // A valid new word stream must not silently rewrite the producer's claim.
+    assert_commitment_mismatch(&program, &cancel);
     assert_eq!(
         VerifiedCompactProgram::new(program, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("compact update evidence")
@@ -273,6 +286,17 @@ fn direct_call_evidence_binds_the_named_application_not_its_signature() {
         ]
     );
     VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+
+    program.update_evidence.bodies.reverse();
+    let delivery = encode_unverified(&program, &cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&delivery, &cancel).unwrap();
+    assert_eq!(
+        loaded.program().program().update_evidence,
+        program.update_evidence
+    );
+    let mut missing_target = program.clone();
+    missing_target.update_evidence.targets.pop();
+    assert_commitment_mismatch(&missing_target, &cancel);
 
     let words = encode(Opcode::CallDirect, call(2)).unwrap();
     program.functions[0].words[..words.as_words().len()].copy_from_slice(words.as_words());
@@ -525,6 +549,12 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
     }
     let bytes = wire::encode(&anchored, &cancel).unwrap();
     VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    let delivery = encode_unverified(&anchored, &cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&delivery, &cancel).unwrap();
+    assert_eq!(
+        loaded.program().program().update_evidence,
+        anchored.update_evidence
+    );
     anchored
         .update_evidence
         .source_manifest
@@ -532,6 +562,7 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
         .unwrap()
         .declarations[0]
         .kind = AuthoredKind::Function;
+    assert_commitment_mismatch(&anchored, &cancel);
     assert_eq!(
         VerifiedCompactProgram::new(anchored.clone(), &cancel).unwrap_err(),
         VerifyError::InvalidProduct("executable source manifest differs from update evidence")
@@ -609,10 +640,17 @@ fn async_resume_evidence_requires_a_surviving_construction_and_exact_captures() 
 
     let mut bad_captures = program.clone();
     bad_captures.update_evidence.bodies[1].captures.swap(0, 1);
+    assert_commitment_mismatch(&bad_captures, &cancel);
     assert_eq!(
         VerifiedCompactProgram::new(bad_captures, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("compact update evidence")
     );
+    let mut bad_parameters = program.clone();
+    bad_parameters.update_evidence.bodies[2]
+        .signature
+        .params
+        .clear();
+    assert_commitment_mismatch(&bad_parameters, &cancel);
 
     // Returning the input Future at entry makes the construction unreachable,
     // but the exact surviving site still accounts for the retained resume.
@@ -1024,9 +1062,27 @@ fn static_recipe_is_required_by_the_supplier_not_by_the_certificate() {
     evidence
         .initializers
         .push(StaticInitializer { declaration });
+    assert_eq!(
+        project_evidence(&mut program, &cancel),
+        Err(VerifyError::InvalidProduct("compact update evidence"))
+    );
+    let recipe = InitializerCode {
+        format: 1,
+        instructions: vec![CanonicalInstruction {
+            opcode: Opcode::LoadImmI as u32,
+            operands: vec![CanonicalOperand::Local(0), CanonicalOperand::Signed(7)],
+        }],
+    };
+    program.update_evidence.bodies[0].initializer_code = Some(recipe.clone());
     project_evidence(&mut program, &cancel).unwrap();
     assert!(program.update_evidence.targets.is_empty());
     VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    let delivery = encode_unverified(&program, &cancel).unwrap();
+    let loaded = CompactArtifact::from_bytes(&delivery, &cancel).unwrap();
+    assert_eq!(
+        loaded.program().program().update_evidence.bodies[0].initializer_code,
+        Some(recipe)
+    );
 
     program.update_evidence.initializers.clear();
     assert_eq!(

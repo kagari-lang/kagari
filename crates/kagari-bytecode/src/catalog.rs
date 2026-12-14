@@ -15,6 +15,7 @@ use self::{
 use crate::{
     program::{CompactFunction, CompactModule, CompactProgram},
     verify::{VerifiedVTableAbi, VerifyError},
+    wire::archive::IntrinsicChecks,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -33,6 +34,7 @@ use kagari_exec::{
     },
     layout::LayoutValidationError,
     native_import::{NativeImport, foundation::FoundationNative},
+    updates::UpdateEvidence,
 };
 use kagari_types::{
     language::Protocol, ty::substitution::TypeTransformError, visibility::Visibility,
@@ -46,13 +48,15 @@ pub(super) struct AdmittedCatalog<'a> {
 
 pub(super) fn verify_product<'a>(
     program: &'a CompactProgram,
+    evidence: &UpdateEvidence,
+    checks: &IntrinsicChecks,
     cancel: &CancellationToken,
 ) -> Result<AdmittedCatalog<'a>, VerifyError> {
     let graph = Graph::new(program, cancel)?;
     let storage = Storage::new(program, &graph, cancel)?;
     declarations::unique_named(program, cancel)?;
     let proofs = declarations::proofs(program, cancel)?;
-    let boxing = BoxingProofs::new(program, cancel)?;
+    let boxing = BoxingProofs::new(program, evidence, cancel)?;
 
     let mut work = Work::new(cancel);
     let mut bodies = vec![Vec::new(); program.modules.len()];
@@ -79,6 +83,9 @@ pub(super) fn verify_product<'a>(
             catalog.overrides_valid(cancel).map_err(type_error)?,
             "trait overrides",
         )?;
+        if !checks.reusable(index) {
+            declarations::verify_intrinsic(&program.modules[index], cancel)?;
+        }
         vtables.push(declarations::verify_module(
             &graph, index, bodies, &catalog, &storage, &boxing, cancel,
         )?);

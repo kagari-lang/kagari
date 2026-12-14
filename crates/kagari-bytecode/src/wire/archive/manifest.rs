@@ -1,4 +1,4 @@
-//! Only the manifest is compressed. Independent 64 KiB blocks bound work
+//! Manifests and local record pools share a codec. Independent 64 KiB blocks bound work
 //! between polls. The ISA prefix stays available before decompression.
 
 use crate::wire::{
@@ -11,23 +11,32 @@ use kagari_base::cancellation::CancellationToken;
 use lz4_flex::block::{compress, decompress_into, get_maximum_output_size};
 
 const BLOCK: usize = 64 * 1024;
+const RAW: u32 = 1 << 31;
 const PREFIX: usize = MAGIC.len() + size_of::<u16>();
 
 pub(super) fn pack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
-    let mut output = Output {
-        bytes: Vec::new(),
-        cancel,
-    };
+    let mut output = Output::new(cancel);
     let (prefix, rest) = bytes.split_at_checked(PREFIX).ok_or(Error::BadMagic)?;
     output.bytes(prefix)?;
+    pack_blocks(rest, &mut output)?;
+    Ok(output.bytes)
+}
+
+pub(super) fn pack_blocks(rest: &[u8], output: &mut Output<'_>) -> Result<(), Error> {
+    let cancel = output.cancel;
     output.record(&(rest.len() as u32))?;
     for block in rest.chunks(BLOCK) {
         check_cancel(cancel)?;
         let encoded = compress(block);
-        output.record(&(encoded.len() as u32))?;
-        output.bytes(&encoded)?;
+        if encoded.len() >= block.len() {
+            output.record(&(RAW | block.len() as u32))?;
+            output.bytes(block)?;
+        } else {
+            output.record(&(encoded.len() as u32))?;
+            output.bytes(&encoded)?;
+        }
     }
-    Ok(output.bytes)
+    Ok(())
 }
 
 pub(super) fn unpack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
@@ -37,13 +46,30 @@ pub(super) fn unpack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>
     if isa != ISA_VERSION {
         return Err(Error::UnsupportedIsa(isa));
     }
-    let total = input.record::<u32>()? as usize;
-    limit(total, MAX_FILE_BYTES - PREFIX, "manifest bytes")?;
     let mut out = bytes[..PREFIX].to_vec();
-    while out.len() - PREFIX < total {
+    unpack_blocks(&mut input, MAX_FILE_BYTES - PREFIX, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn unpack_blocks(
+    input: &mut Input<'_, '_>,
+    max: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let cancel = input.cancel;
+    let total = input.record::<u32>()? as usize;
+    limit(total, max, "manifest bytes")?;
+    let end = out.len() + total;
+    while out.len() < end {
         check_cancel(cancel)?;
-        let size = BLOCK.min(total - (out.len() - PREFIX));
-        let length = input.record::<u32>()? as usize;
+        let size = BLOCK.min(end - out.len());
+        let field = input.record::<u32>()?;
+        if field & RAW != 0 {
+            require((field & !RAW) as usize == size, "manifest block length")?;
+            out.extend_from_slice(input.bytes(size)?);
+            continue;
+        }
+        let length = field as usize;
         limit(
             length,
             get_maximum_output_size(size),
@@ -59,7 +85,7 @@ pub(super) fn unpack(bytes: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>
     if !input.bytes.is_empty() {
         return Err(Error::TrailingBytes);
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

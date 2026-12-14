@@ -332,7 +332,7 @@ fn source_local_adapters_keep_authored_owner_and_cannot_claim_intrinsic_origin()
                 .then_some(&body.requirement.origin)
         })
         .expect("actual source-local adapter");
-    let manifest = build_source_manifest(&admitted, &cancel).unwrap();
+    let manifest = build_source_manifest(&admitted, |_| true, &cancel).unwrap();
     let authored = manifest
         .declarations
         .iter()
@@ -458,7 +458,7 @@ fn package(
     artifact: &CompactArtifact,
     cancel: &CancellationToken,
 ) -> SourcePackage {
-    let (manifest, documents) = capture(admitted, true, cancel).unwrap();
+    let (manifest, documents) = capture(admitted, |_| true, true, cancel).unwrap();
     SourcePackage {
         executable_fingerprint: artifact.executable_fingerprint(),
         documents,

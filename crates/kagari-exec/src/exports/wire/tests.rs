@@ -24,7 +24,7 @@ fn wire_rejects_duplicate_export_records_and_foreign_references() {
     let encoding = PortableDefinitionTable::encode([&declaration]).unwrap();
     let decoding = encoding.table.clone().decode().unwrap();
     let reference = encoding.reference(&declaration).unwrap();
-    for corruption in 0..8 {
+    for corruption in 0..9 {
         let namespace = || NamespaceRecord {
             identity: root.clone(),
             modules: vec![],
@@ -54,6 +54,10 @@ fn wire_rejects_duplicate_export_records_and_foreign_references() {
                 )
             }
             7 => record.namespaces[0].types[0].0 = "invalid::leaf".into(),
+            // Both names are valid aliases. Only the ordering is wrong.
+            8 => record.namespaces[0]
+                .functions
+                .push(("alias".into(), reference)),
             _ => unreachable!(),
         }
         let bytes = bincode::serialize(&record).unwrap();

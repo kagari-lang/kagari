@@ -16,7 +16,8 @@ use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use std::{collections::HashSet, mem, ptr};
 
 impl<'a> ModuleLowering<'a> {
-    /// Register roots and declaration obligations once, without generating bodies.
+    /// Prepare declaration obligations without seeding executable roots.
+    /// Dormant platform owners still supply checked contracts for resolution.
     ///
     /// `available` is the original limit less preceding modules' output debits.
     /// Only its instruction/generic allowance may change between processing steps.
@@ -26,17 +27,17 @@ impl<'a> ModuleLowering<'a> {
         available: &MirLoweringOptions,
     ) -> Result<Self, MirLoweringError> {
         Self::check_owner(module, inputs)?;
+        available
+            .cancel
+            .check()
+            .map_err(|_| MirLoweringError::Cancelled)?;
         #[cfg(test)]
         crate::source::work_metrics::initialize();
         let scoped = inputs.scope_module(module, &available.cancel)?;
         let catalog = scoped.view();
-        let mut planner =
-            InstancePlanner::new(module, available, inputs, catalog, Default::default());
-        planner.check()?;
-        seed(module, &mut planner)?;
         Ok(Self {
             owner: module,
-            instances: planner.into_state(),
+            instances: Default::default(),
             functions: Vec::new(),
             layouts: Default::default(),
             bridges: Default::default(),
@@ -103,6 +104,9 @@ impl<'a> ModuleLowering<'a> {
         requests: &LoweringRequests,
         planner: &mut InstancePlanner<'_>,
     ) -> Result<(), MirLoweringError> {
+        if !self.ready {
+            seed(module, planner)?;
+        }
         planner.request_products(&requests.products)?;
         for request in &requests.boxes {
             planner.prepare_boxing_proofs(request)?;
@@ -296,6 +300,7 @@ impl<'a> ModuleLowering<'a> {
             enumerations: &self.layouts.enumerations,
             abi: &self.abi,
             classifications: &self.classifications,
+            source_bodies: &self.source_bodies,
         }
     }
 }

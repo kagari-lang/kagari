@@ -3,8 +3,10 @@
 use crate::source::{
     admission::CheckedCompilation,
     lower::{MirLoweringError, instances::MirLoweringOptions},
-    program::{candidate::CandidateInputs, scheduler::Scheduler, update_requests::RequestQueue},
-    source_package::build_source_manifest,
+    program::{
+        candidate::CandidateInputs, executable::Requirements, scheduler::Scheduler,
+        update_requests::RequestQueue,
+    },
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
@@ -24,6 +26,7 @@ mod boxing_evidence;
 mod candidate;
 mod demand_planning;
 mod discovery;
+mod executable;
 mod exports;
 mod interface_requests;
 mod scheduler;
@@ -66,12 +69,6 @@ pub fn lower_program_with_demands(
             error,
         }
     })?;
-    let source_manifest = build_source_manifest(program, &options.cancel).map_err(|error| {
-        SourceProgramError::Lowering {
-            module: Box::new(root.clone()),
-            error: error.into(),
-        }
-    })?;
     let retained = retained
         .map(|(metadata, headers)| {
             update_requests::import_retained(
@@ -108,14 +105,17 @@ pub fn lower_program_with_demands(
             .layout(ty)
             .map_err(|error| scheduler::lowering_error(&root, error, options))?;
     }
-    let mut scheduler = Scheduler::new(program, &root, options, requests)?;
     let inputs = CandidateInputs {
         root: &root,
         options,
         sources: &source_inputs,
-        source_manifest: Some(&source_manifest),
+        compilation: program,
+        retained: &retained,
         exports: &exports,
     };
+    let requirements = Requirements::new(&inputs)
+        .map_err(|error| scheduler::lowering_error(&root, error.into(), options))?;
+    let mut scheduler = Scheduler::new(program, &root, options, requests, requirements)?;
     let mut update_budget = Budget::new(Default::default(), &options.cancel).map_err(|error| {
         SourceProgramError::Update {
             stage: "initialize update budget",
@@ -132,6 +132,6 @@ pub fn lower_program_with_demands(
     let candidate = candidate::build(scheduler.finish()?, &inputs)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
-    candidate::check_retained(&candidate, &retained, &mut update_budget, &inputs)?;
+    candidate::check_retained(&candidate, &mut update_budget, &inputs)?;
     Ok(candidate)
 }

@@ -111,11 +111,11 @@ impl CompactArtifact {
         program: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, CompactArtifactError> {
-        let executable = wire::encode(program.program(), cancel)?;
-        framing::check_size(executable.len(), 0)?;
+        let (fingerprint, len) = wire::fingerprint(program.program(), cancel)?;
+        framing::check_size(len, 0)?;
         Ok(Self {
             program,
-            fingerprint: fingerprint(&executable, cancel)?,
+            fingerprint,
             source: None,
             provider: None,
             kind: ArtifactKind::Package,
@@ -298,8 +298,13 @@ impl CompactArtifact {
             payloads.push(payload(dep)?);
         }
         let linked = archive::decode(executable, &payloads, catalog, cancel)?;
-        let program = VerifiedCompactProgram::new(linked.program, cancel)?;
-        let fingerprint = fingerprint(&wire::encode(program.program(), cancel)?, cancel)?;
+        let program = VerifiedCompactProgram::from_delivery(
+            linked.program,
+            linked.evidence_digest,
+            &linked.checks,
+            cancel,
+        )?;
+        let (fingerprint, _) = wire::fingerprint(program.program(), cancel)?;
         let mut artifact = Self {
             program,
             fingerprint,
@@ -324,21 +329,6 @@ impl CompactArtifact {
         }
         Ok(())
     }
-}
-
-fn fingerprint(executable: &[u8], cancel: &CancellationToken) -> Result<u64, CompactCodecError> {
-    let hash = |initial: u64, bytes: &[u8]| {
-        bytes.iter().fold(initial, |hash, &byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-        })
-    };
-    let mut result = hash(0xcbf29ce484222325, b"kagari-compact-executable-v2\0");
-    for chunk in executable.chunks(16 * 1024) {
-        check_cancel(cancel)?;
-        result = hash(result, chunk);
-    }
-    check_cancel(cancel)?;
-    Ok(result)
 }
 
 fn check_cancel(cancel: &CancellationToken) -> Result<(), CompactCodecError> {

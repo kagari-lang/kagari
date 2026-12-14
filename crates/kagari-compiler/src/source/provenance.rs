@@ -9,6 +9,7 @@ use crate::source::admission::{CheckedCompilation, CheckedModule};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
+        ModuleIdentity,
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
@@ -55,7 +56,7 @@ impl DefinitionReferences for AuthoredSourceIndex {
     }
 }
 
-/// Collect exact full syntax extents from the checked closure, not navigation names.
+/// Collect exact full syntax extents for selected owners in checked program order.
 ///
 /// Fails on source-less declarations, missing identities, invalid physical/UTF-8
 /// ranges, cancellation or the aggregate 64 MiB/one-million-record budget.
@@ -63,6 +64,7 @@ impl DefinitionReferences for AuthoredSourceIndex {
 /// No disk/editor lookup occurs.
 pub fn collect_authored_sources(
     program: &CheckedCompilation<'_>,
+    selected: impl Fn(&ModuleIdentity) -> bool,
     cancel: &CancellationToken,
 ) -> Result<AuthoredSourceIndex, DefinitionReferenceError> {
     let mut collector = Collector {
@@ -75,6 +77,9 @@ pub fn collect_authored_sources(
     };
     for module in program.modules() {
         check_cancel(cancel)?;
+        if !selected(module.source().module_identity()) {
+            continue;
+        }
         let headers = module.headers();
         for function in &headers.functions {
             let typed = module

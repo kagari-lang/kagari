@@ -8,7 +8,7 @@ use crate::source::{
     },
     program::{
         SourceProgramError, demand_planning::DemandSummaries, discovery::Discovery,
-        update_requests::RequestQueue,
+        executable::Requirements, update_requests::RequestQueue,
     },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
@@ -33,7 +33,7 @@ mod tests;
 pub(super) struct ScheduledModule<'a> {
     pub identity: &'a ModuleIdentity,
     pub state: ModuleLowering<'a>,
-    pub usage: ModuleLoweringUsage,
+    pub usage: Option<ModuleLoweringUsage>,
 }
 
 pub(super) struct FrozenProgram {
@@ -52,6 +52,7 @@ pub(super) struct Scheduler<'a> {
     states: Vec<ScheduledModule<'a>>,
     requests: RequestQueue,
     discovery: Discovery,
+    requirements: Requirements,
 }
 
 impl<'a> Scheduler<'a> {
@@ -60,6 +61,7 @@ impl<'a> Scheduler<'a> {
         root: &'a ModuleIdentity,
         options: &'a MirLoweringOptions,
         requests: RequestQueue,
+        requirements: Requirements,
     ) -> Result<Self, SourceProgramError> {
         let inputs = ModuleLoweringInputs::new(compilation, &options.cancel)
             .map_err(|error| lowering_error(root, error, options))?;
@@ -71,6 +73,7 @@ impl<'a> Scheduler<'a> {
             states: Vec::new(),
             requests,
             discovery: Discovery::default(),
+            requirements,
         })
     }
 
@@ -110,10 +113,14 @@ impl<'a> Scheduler<'a> {
                 &self.states,
                 self.modules,
                 &mut self.requests,
+                &mut self.requirements,
                 self.root,
                 self.options,
             )?;
-            if self.requests.has_pending() {
+            let newly_required = self.states.iter().any(|module| {
+                module.usage.is_none() && !self.requirements.dormant(module.identity)
+            });
+            if newly_required || self.requests.has_pending() {
                 if !processed {
                     return Err(lowering_error(
                         self.root,
@@ -145,32 +152,39 @@ impl<'a> Scheduler<'a> {
                 .take_pending(identity)
                 .map_err(|error| lowering_error(identity, error, self.options))?;
             if index == self.states.len() {
-                let mut state = ModuleLowering::initialize(module, &self.inputs, &available)
-                    .map_err(|error| lowering_error(identity, error, self.options))?;
-                let usage = state
-                    .process(&delta, &self.inputs, &available)
+                let state = ModuleLowering::initialize(module, &self.inputs, &available)
                     .map_err(|error| lowering_error(identity, error, self.options))?;
                 self.states.push(ScheduledModule {
                     identity,
                     state,
-                    usage,
+                    usage: None,
                 });
-                processed = true;
-            } else {
-                let retained = &mut self.states[index];
-                retained
-                    .state
-                    .check_budget(&available)
-                    .map_err(|error| lowering_error(identity, error, self.options))?;
-                if !delta.is_empty() {
-                    retained.usage = retained
+            }
+            if !delta.is_empty() {
+                self.requirements.activate(identity);
+            }
+            let retained = &mut self.states[index];
+            if self.requirements.dormant(identity) {
+                continue;
+            }
+            let usage = match retained.usage {
+                Some(usage) if delta.is_empty() => {
+                    retained
+                        .state
+                        .check_budget(&available)
+                        .map_err(|error| lowering_error(identity, error, self.options))?;
+                    usage
+                }
+                _ => {
+                    let usage = retained
                         .state
                         .process(&delta, &self.inputs, &available)
                         .map_err(|error| lowering_error(identity, error, self.options))?;
+                    retained.usage = Some(usage);
                     processed = true;
+                    usage
                 }
-            }
-            let usage = self.states[index].usage;
+            };
             debit(&mut available, usage, identity, self.options)?;
         }
         Ok(processed)
@@ -183,7 +197,7 @@ impl<'a> Scheduler<'a> {
     }
 
     /// Consume discovery state and move closed products into one candidate.
-    pub fn finish(self) -> Result<FrozenProgram, SourceProgramError> {
+    pub fn finish(mut self) -> Result<FrozenProgram, SourceProgramError> {
         let mut available = self.options.clone();
         let mut frozen = FrozenProgram {
             modules: Vec::new(),
@@ -193,8 +207,11 @@ impl<'a> Scheduler<'a> {
         };
         for (source, retained) in self.modules.iter().zip(self.states) {
             let identity = source.source().module_identity();
+            let Some(usage) = retained.usage else {
+                continue;
+            };
             let FinishedModule {
-                module,
+                mut module,
                 boxing_proofs,
                 classifications,
                 source_bodies,
@@ -202,11 +219,12 @@ impl<'a> Scheduler<'a> {
                 .state
                 .finish(&self.inputs, &available)
                 .map_err(|error| lowering_error(identity, error, self.options))?;
+            self.requirements.attach(&mut module);
             frozen.modules.push(module);
             frozen.boxing_proofs.extend(boxing_proofs);
             frozen.classifications.extend(classifications);
             frozen.source_bodies.extend(source_bodies);
-            debit(&mut available, retained.usage, identity, self.options)?;
+            debit(&mut available, usage, identity, self.options)?;
         }
         Ok(frozen)
     }

@@ -38,24 +38,49 @@ for a package root, `KLIB` for a companion, `KAPP` for an application or
 suffix. Byte inputs use the tag. Detecting a tag grants no verification authority.
 
 The [directory](../../crates/kagari-bytecode/src/wire/archive/directory.rs)
-holds the package identity, length-delimited graph manifest, section count,
-and an ordered table of BLAKE3 digests and contiguous payload-relative u32
-offsets and lengths. Each section holds a module or concrete function with
-its own portable definition table. A companion has no graph manifest.
-The manifest starts with `KBC2` and little-endian u16 ISA 2. Its remaining
-records use bounded independent [LZ4 blocks](https://github.com/lz4/lz4/blob/v1.10.0/doc/lz4_Block_format.md)
-of at most 64 KiB of expanded data each. Module and body sections are directly
-addressable without inflating the graph.
+holds the package identity, length-delimited graph manifest, a BLAKE3
+commitment to the expanded local pool and the pool itself. A companion
+has no manifest. Every pool item has a shortest-form unsigned LEB128 byte
+length, a kind and a local definition table. The three kinds are an owner's
+declaration contract, a build's realization of that module and a concrete
+function. Changing a requested layout can leave the contract reusable.
 
-The manifest owns root selection, exported paths, source anchors, update
-evidence, placement order and typed imports by record digest. Each row names
-a local, project or platform supplier. Local code references slots in order of
-first use. The [linker](../../crates/kagari-bytecode/src/wire/archive/link.rs)
-collects the complete inventory before resolving edges. Relocation restores
-dependency indices, static initializers, method targets, call/closure/Future
-operands and source documents. Branch offsets and word PCs stay unchanged.
-The internal [canonical KBC2 encoding](../../crates/kagari-bytecode/src/wire.rs)
-of the resolved program determines the executable fingerprint. Installation
+The manifest starts with `KBC2` and little-endian u16 ISA 2. The remaining
+manifest and the pool each have an expanded u32 length followed by independent
+blocks of up to 64 KiB expanded. A u32 stored length with the high bit set
+marks verbatim data. Other blocks use [LZ4](https://github.com/lz4/lz4/blob/v1.10.0/doc/lz4_Block_format.md).
+Logical identity excludes compression choices. A reader checks expansion
+before indexing the length-delimited items. A supplier ordinal is meaningful
+only within the exact committed pool.
+
+The [field codec](../../crates/kagari-bytecode/src/wire/io.rs) uses minimal
+unsigned LEB128 for counts, indices, tags and wider integers, zigzag for
+wider signed integers and raw bytes for octets. Floating-point bits and
+Compact words retain their fixed little-endian representation. Consecutive
+identical builtin slots form one nonempty run. Origins use PC increments
+and signed start deltas from the previous source location, including across
+file changes. Synthetic locations leave the previous start unchanged.
+
+The manifest owns root selection, exports, source anchors, retained update
+evidence and placement. Each module names its contract then its realization.
+Functions follow in slot order. Supplier zero consumes the next local item.
+Positive supplier indices introduce each package ID and pool commitment
+once, in first-use order. Companions are consumed sequentially and platform
+references carry an ordinal. Each realization and function has separate
+module, function and source import vectors of unique graph slots in
+first-use order. Forward and cyclic references use the declared table sizes.
+The [linker](../../crates/kagari-bytecode/src/wire/archive/link.rs)
+restores dependency indices, static initializers, method targets,
+call/closure/Future operands and source documents before admission.
+Branch offsets and word PCs stay unchanged.
+
+[Evidence verification](../../crates/kagari-bytecode/src/evidence.rs)
+restores the single source manifest, current targets, parameter and capture
+types and actual instructions. It checks the complete projection against
+the producer's independent commitment and reconciles surviving edges with
+the retained call, selection and initializer obligations. The resolved
+program in [canonical KBC2 order](../../crates/kagari-bytecode/src/wire.rs)
+determines the executable fingerprint, independent of delivery kind. Installation
 IDs, live values and process pointers are never transported. Digests and the
 fingerprint check consistency and cannot authenticate the sender.
 

@@ -1,5 +1,7 @@
 //! Compact function framing, slot records and raw architectural words.
 
+mod packed;
+
 use super::{
     Error,
     bounds::{Bounds, MAX_SHORT_TABLE, function_metadata, limit},
@@ -141,12 +143,15 @@ pub(super) fn encode(
         cancel,
     )?)?;
     out.record(&(value.max_out_refs, value.max_out_scalars, value.is_async))?;
-    out.records(&value.refs, |out, value| {
-        out.record(&SlotRecord::encode(value, definitions, cancel)?)
-    })?;
-    out.records(&value.scalars, |out, value| {
-        out.record(&SlotRecord::encode(value, definitions, cancel)?)
-    })?;
+    for bank in [&value.refs, &value.scalars] {
+        if out.is_packed() {
+            packed::encode_slots(bank, definitions, out)?;
+        } else {
+            out.records(bank, |out, value| {
+                out.record(&SlotRecord::encode(value, definitions, cancel)?)
+            })?;
+        }
+    }
     out.records(&value.switches, |out, table| {
         out.record(&table.default)?;
         out.records(&table.cases, Output::record)
@@ -158,7 +163,11 @@ pub(super) fn encode(
             cancel,
         )?)
     })?;
-    out.records(&value.debug.origins, Output::record)?;
+    if out.is_packed() {
+        packed::encode_origins(&value.debug.origins, out)?;
+    } else {
+        out.records(&value.debug.origins, Output::record)?;
+    }
     out.records(&value.debug.locals, Output::record)
 }
 
@@ -203,6 +212,9 @@ pub(super) fn decode_local(
         .decode(definitions, cancel)?;
     let (max_out_refs, max_out_scalars, is_async): (u16, u16, bool) = input.record()?;
     let mut slots = |max_out: u16| {
+        if input.is_packed() {
+            return packed::decode_slots(input, definitions, bounds, max_out);
+        }
         input.records(
             bounds,
             MAX_BANK - usize::from(max_out),
@@ -229,7 +241,11 @@ pub(super) fn decode_local(
                 .decode(definitions, cancel)?)
         },
     )?;
-    let origins = input.records(bounds, count, "origins", Input::record)?;
+    let origins = if input.is_packed() {
+        packed::decode_origins(input, bounds, count)?
+    } else {
+        input.records(bounds, count, "origins", Input::record)?
+    };
     let locals = input.records(bounds, MAX_TABLE_RECORDS, "debug locals", Input::record)?;
     let value = CompactFunction {
         identity,

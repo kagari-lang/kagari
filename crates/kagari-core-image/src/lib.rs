@@ -10,7 +10,7 @@ use kagari_image_data::CORE;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 /// Bundled Compact artifact and its selector map.
-pub const PAIR: (&[u8], &str) = (CORE, include_str!("../core.map"));
+pub static PAIR: (&[u8], &str) = (CORE, include_str!("../core.map"));
 
 /// Independent verification of a fixed embedded image, shared by its readers.
 /// A cancelled or failed attempt does not publish a seal.

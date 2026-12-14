@@ -35,7 +35,7 @@ use kagari_runtime::compact::{LinkError, SharedProgram, Update};
 use kagari_source::source_database::SourceSnapshot;
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io::OutputBindings, portable};
-use std::{fmt::Display, sync::Arc};
+use std::{collections::HashSet, fmt::Display, sync::Arc};
 
 /// Compact export options. Executable anchors are retained even when text is stripped.
 pub struct ArtifactOptions {
@@ -229,8 +229,15 @@ fn source_package(
         .ok_or(SourcePackageError::MissingManifest)?;
     // The same collector ordered the physical documents when MIR captured these
     // anchors. Do not reconstruct them by URI: different sources can share a name.
-    let sources =
-        collect_authored_sources(compilation, cancel).map_err(SourcePackageError::from)?;
+    let owners: HashSet<_> = artifact
+        .program()
+        .program()
+        .modules
+        .iter()
+        .map(|module| &module.identity)
+        .collect();
+    let sources = collect_authored_sources(compilation, |id| owners.contains(id), cancel)
+        .map_err(SourcePackageError::from)?;
     if sources.documents.len() != manifest.documents.len() {
         return Err(SourcePackageError::InvalidDocument.into());
     }

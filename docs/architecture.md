@@ -118,6 +118,10 @@ and [formatter architecture](architecture/syntax.md#formatting).
 
 ## Modular delivery
 
+Source checking sees the configured platform. Executable demand determines
+which platform owners, layouts and specializations enter the product.
+For example, exporting scalar addition from a Full engine requires the same
+graph as on Core. A Host type in an exported signature still needs its owner.
 The compiler closes generic and interface demands before emission. Bytecode
 partitions this checked graph into package-owned records and a root link
 manifest. The [artifact contract](spec/artifacts.md) defines both delivery
@@ -138,11 +142,17 @@ closes all business dependencies at build time.
 Offline generation builds Core/Alloc first, then Std in prerequisite order.
 Only earlier products of that generation can supply external records. During
 loading, each compiled-in image owns a lazily initialized immutable directory
-over its static bytes. The directory stores neither callbacks nor publication
-authority. A section can retain a successful check of the canonical encoding
-for its exact immutable bytes and record kind. A cancelled or failed check
-does not initialize it. Relocation, full graph verification and Runtime
-admission still check each candidate and its actual bindings.
+of its expanded local records. Its local canonicality check is tied to
+the exact bytes and record kind. A separate seal on a declaration section
+can reuse [intrinsic checks](../crates/kagari-bytecode/src/catalog/declarations.rs)
+of its encoded owner, dictionary, named and public items, native declarations
+and trait contracts after successful verification. This follows the
+[JDK 21 CDS](https://docs.oracle.com/en/java/javase/21/vm/class-data-sharing.html)
+principle of sharing immutable metadata. The process image fixes the verifier
+policy and bounds the inventory. User package bytes never populate this cache.
+Every candidate repeats layout correspondence, visibility, proofs, overrides,
+relocation, body and evidence checks and Runtime binding admission. No seal
+carries a capability, callback or publication authority.
 The [linker](../crates/kagari-bytecode/src/wire/archive/link.rs) constructs
 a fresh Compact graph per candidate. No actor resolves package names on calls.
 Binary reload validates the complete successor against the retained demand

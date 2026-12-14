@@ -3,6 +3,7 @@
 //! completeness, native trust or successful verification flag is serialized.
 use crate::native_import::callables::NativeCallableApplication;
 
+pub mod delivery;
 pub(super) mod shape;
 mod values;
 use crate::{
@@ -29,7 +30,7 @@ use kagari_base::identity::{
 };
 use kagari_types::{callable::Signature, ty::Ty};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, io::Write};
 
 /// Use the same bounded definition table for accounting at every admission
 /// boundary. A batch shares one table regardless of duplicated call sites.
@@ -79,7 +80,7 @@ pub(super) fn account_construction_request(
     Ok(())
 }
 
-use values::WireValue;
+use values::{Canonical, WireValue};
 
 macro_rules! record {
     ($model:ident => $wire:ident { $($(#[$attr:meta])* $field:ident : $ty:ty $(=> $max:expr)?),* $(,)? }) => {
@@ -90,6 +91,13 @@ macro_rules! record {
 
         impl WireValue for $model {
             type Record = $wire;
+
+            fn write_value(&self, encoding: &DefinitionEncoding, budget: &mut Budget<'_>, output: &mut Canonical<'_>) -> Result<(), UpdateError> {
+                $($(if self.$field.len() > $max { return Err(UpdateError::LimitExceeded); })?)*
+                budget.records(1)?;
+                $(self.$field.write_value(encoding, budget, output)?;)*
+                Ok(())
+            }
 
             fn encode_value(&self, encoding: &DefinitionEncoding, budget: &mut Budget<'_>) -> Result<Self::Record, UpdateError> {
                 $($(if self.$field.len() > $max { return Err(UpdateError::LimitExceeded); })?)*
@@ -216,6 +224,34 @@ variants!(CallRequirement => CallRequirementWire {
 });
 
 impl UpdateEvidenceRecord {
+    /// Stream the exact fixed-width, little-endian record in field order. The
+    /// caller supplies the same definition table used for the enclosing graph.
+    pub fn write_canonical(
+        value: &UpdateEvidence,
+        encoding: &DefinitionEncoding,
+        budget: &mut Budget<'_>,
+        writer: &mut impl Write,
+    ) -> Result<(), UpdateError> {
+        let mut output = Canonical::new(Some(writer));
+        value.write_value(encoding, budget, &mut output)?;
+        output.finish()
+    }
+
+    /// Charge the dense logical representation. When requested, bind both the
+    /// portable identity table and the evidence to the commitment, independently
+    /// of dictionary indices and compression in the delivery format.
+    pub fn account(
+        value: &UpdateEvidence,
+        budget: &mut Budget<'_>,
+        commitment: Option<&mut dyn Write>,
+    ) -> Result<(), UpdateError> {
+        let encoding = accounting_encoding([value], budget)?;
+        let mut output = Canonical::new(commitment);
+        output.emit(&encoding.table)?;
+        value.write_value(&encoding, budget, &mut output)?;
+        output.finish()
+    }
+
     pub fn encode(
         value: &UpdateEvidence,
         encoding: &DefinitionEncoding,

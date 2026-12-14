@@ -10,7 +10,7 @@ use crate::source::provenance::update::{self, SourceBudget, SourceEvidence};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{
-        ModuleIdentity,
+        ModuleIdentity, PackageId,
         definition::DefinitionId,
         references::{DefinitionReferenceError, DefinitionReferences},
     },
@@ -28,7 +28,7 @@ use kagari_sema::{
     },
     program::{CheckedProgram, exports::ProgramExports},
 };
-use std::ops::Deref;
+use std::{collections::BTreeSet, ops::Deref};
 
 /// Failure to prepare checked source and independent provider evidence for lowering.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,11 +154,28 @@ impl<'a> CheckedModule<'a> {
     }
 }
 
+/// The SDK supplies optional packages for resolution. Offline image builds
+/// supply every member and explicitly root the whole cohort for publication.
+pub(in crate::source) enum Platform {
+    Available(BTreeSet<PackageId>),
+    Image,
+}
+
+impl Platform {
+    pub(in crate::source) fn includes(&self, module: &ModuleIdentity) -> bool {
+        match self {
+            Self::Available(packages) => packages.contains(module.package()),
+            Self::Image => true,
+        }
+    }
+}
+
 /// A checked source closure with matched executable records and reload provenance.
 /// Rust callbacks and runtime installation state are not inputs to admission.
 pub struct CheckedCompilation<'a> {
     program: &'a CheckedProgram,
     modules: Vec<CheckedModule<'a>>,
+    pub(in crate::source) platform: Platform,
     by_identity: HashMap<&'a ModuleIdentity, usize>,
 }
 
@@ -226,14 +243,16 @@ impl<'a> CheckedCompilation<'a> {
                 }
             }
         }
-        Self::from_exact_provider_evidence(
+        let mut admitted = Self::from_exact_provider_evidence(
             program,
             foundation
                 .iter()
                 .chain(providers)
                 .map(|record| (&record.identity, record)),
             cancel,
-        )
+        )?;
+        admitted.platform = Platform::Image;
+        Ok(admitted)
     }
 
     /// Admit against the caller's exact provider owners for this checked closure.
@@ -282,8 +301,18 @@ impl<'a> CheckedCompilation<'a> {
         Ok(Self {
             program,
             modules,
+            platform: Platform::Available(BTreeSet::new()),
             by_identity,
         })
+    }
+
+    /// Identify bundled packages supplied for source resolution. Their checked
+    /// contracts participate in admission like any other source. Only demanded
+    /// modules enter the consumer executable. Image builds keep every owner.
+    #[doc(hidden)]
+    pub fn with_bundled_platform(mut self, packages: &BTreeSet<PackageId>) -> Self {
+        self.platform = Platform::Available(packages.clone());
+        self
     }
 
     /// Looks up a module only among the admitted members of this closure.

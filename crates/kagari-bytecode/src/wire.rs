@@ -22,6 +22,7 @@
 
 pub(crate) mod archive;
 mod bounds;
+mod compact_evidence;
 mod function;
 mod io;
 mod module;
@@ -47,6 +48,7 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
+    exec_types::ModuleContract,
     exports::{ProgramExports, wire::ProgramExportsRecord},
     source::{manifest::SourceManifest, wire::SourceManifestRecord},
     updates::{
@@ -130,19 +132,34 @@ fn encode_records(
     encoding: &DefinitionEncoding,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, Error> {
-    let mut out = Output {
-        bytes: Vec::new(),
-        cancel,
-    };
-    encode_header(program, encoding, &mut out)?;
+    let mut out = Output::new(cancel);
+    write_records(program, encoding, &mut out)?;
+    Ok(out.bytes)
+}
+
+pub(crate) fn fingerprint(
+    program: &CompactProgram,
+    cancel: &CancellationToken,
+) -> Result<(u64, usize), Error> {
+    Bounds::preflight(program, cancel)?;
+    let mut out = Output::fingerprint(cancel);
+    write_records(program, &encoding(program, cancel)?, &mut out)?;
+    Ok(out.digest())
+}
+
+fn write_records(
+    program: &CompactProgram,
+    encoding: &DefinitionEncoding,
+    out: &mut Output<'_>,
+) -> Result<(), Error> {
+    encode_header(program, encoding, out)?;
     for value in &program.modules {
-        module::encode(value, encoding, &mut out)?;
+        module::encode(value, encoding, out)?;
     }
     for value in &program.functions {
-        function::encode(value, encoding, &mut out)?;
+        function::encode(value, encoding, out)?;
     }
-    check_cancel(cancel)?;
-    Ok(out.bytes)
+    check_cancel(out.cancel)
 }
 
 fn encode_header(
@@ -152,7 +169,7 @@ fn encode_header(
 ) -> Result<(), Error> {
     let cancel = out.cancel;
     out.bytes(&MAGIC)?;
-    out.record(&ISA_VERSION)?;
+    out.bytes(&ISA_VERSION.to_le_bytes())?;
     out.record(&(
         program.root,
         program.modules.len() as u32,
@@ -171,14 +188,18 @@ fn encode_header(
             .map(|manifest| SourceManifestRecord::encode(manifest, encoding, cancel))
             .transpose()?,
     )?;
-    out.record(
-        &UpdateEvidenceRecord::encode(
+    if out.is_packed() {
+        compact_evidence::encode(program, encoding, out)?;
+    } else {
+        let result = UpdateEvidenceRecord::write_canonical(
             &program.update_evidence,
             encoding,
             &mut evidence_budget(cancel)?,
-        )
-        .map_err(evidence_error)?,
-    )?;
+            out,
+        );
+        check_cancel(cancel)?;
+        result.map_err(evidence_error)?;
+    }
     Ok(())
 }
 
@@ -201,6 +222,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
         exports,
         source_manifest,
         update_evidence,
+        evidence_digest: _,
     } = decode_header(&mut input)?;
     let modules = bounds.modules;
     let functions = bounds.functions;
@@ -244,11 +266,12 @@ struct Header {
     exports: ProgramExports,
     source_manifest: Option<SourceManifest>,
     update_evidence: UpdateEvidence,
+    evidence_digest: Option<[u8; 32]>,
 }
 
 fn decode_header(input: &mut Input<'_, '_>) -> Result<Header, Error> {
     let cancel = input.cancel;
-    let version = input.record()?;
+    let version = u16::from_le_bytes(input.bytes(2)?.try_into().unwrap());
     if version != ISA_VERSION {
         return Err(Error::UnsupportedIsa(version));
     }
@@ -264,12 +287,22 @@ fn decode_header(input: &mut Input<'_, '_>) -> Result<Header, Error> {
         .record::<Option<SourceManifestRecord>>()?
         .map(|manifest| manifest.decode(&definitions, cancel))
         .transpose()?;
-    let update_evidence = input
-        .record::<UpdateEvidenceRecord>()?
-        .decode(&definitions, &mut evidence_budget(cancel)?)
-        .map_err(evidence_error)?;
+    let (update_evidence, evidence_digest) = if input.is_packed() {
+        let (value, digest) =
+            compact_evidence::decode(input, &definitions, source_manifest.as_ref())?;
+        (value, Some(digest))
+    } else {
+        (
+            input
+                .record::<UpdateEvidenceRecord>()?
+                .decode(&definitions, &mut evidence_budget(cancel)?)
+                .map_err(evidence_error)?,
+            None,
+        )
+    };
     bounds.evidence(&update_evidence, cancel)?;
     Ok(Header {
+        evidence_digest,
         root,
         bounds,
         table,
@@ -310,6 +343,25 @@ fn definitions_for(
     functions: &[CompactFunction],
     cancel: &CancellationToken,
 ) -> Result<DefinitionEncoding, Error> {
+    collect_definitions(graph, modules, functions, None, cancel)
+}
+
+// In the archive, the contract and the per-build realization each have a
+// dictionary. Dense KBC2 includes both in its program-wide dictionary.
+fn contract_definitions(
+    contract: &ModuleContract,
+    cancel: &CancellationToken,
+) -> Result<DefinitionEncoding, Error> {
+    collect_definitions(None, &[], &[], Some(contract), cancel)
+}
+
+fn collect_definitions(
+    graph: Option<&CompactProgram>,
+    modules: &[CompactModule],
+    functions: &[CompactFunction],
+    contract: Option<&ModuleContract>,
+    cancel: &CancellationToken,
+) -> Result<DefinitionEncoding, Error> {
     check_cancel(cancel)?;
     let mut references = HashSet::new();
     let mut visit = |id: &DefinitionId| {
@@ -325,17 +377,26 @@ fn definitions_for(
         }
         Ok(())
     };
+    if let Some(contract) = contract {
+        contract.visit_definition_ids(&mut visit, cancel)?;
+    }
     if let Some(program) = graph {
         program.exports.visit_definition_ids(&mut visit, cancel)?;
         if let Some(manifest) = &program.source_manifest {
             manifest.visit_definition_ids(&mut visit, cancel)?;
         }
-        program
-            .update_evidence
-            .visit_definition_ids(&mut visit, cancel)?;
+        if modules.is_empty() && functions.is_empty() {
+            compact_evidence::visit_retained(&program.update_evidence, &mut visit, cancel)?;
+        } else {
+            program
+                .update_evidence
+                .visit_definition_ids(&mut visit, cancel)?;
+        }
     }
     for module in modules {
-        module.contract.visit_definition_ids(&mut visit, cancel)?;
+        if graph.is_some() {
+            module.contract.visit_definition_ids(&mut visit, cancel)?;
+        }
         module
             .external_types
             .visit_definition_ids(&mut visit, cancel)?;

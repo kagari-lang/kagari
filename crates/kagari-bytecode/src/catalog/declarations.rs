@@ -7,7 +7,7 @@ use crate::{
         storage::{self, Storage},
         type_error,
     },
-    program::{CompactFunction, CompactProgram, SlotType},
+    program::{CompactFunction, CompactModule, CompactProgram, SlotType},
     verify::{VerifiedVTableAbi, VerifyError, host_handle_call},
 };
 use kagari_base::{
@@ -137,29 +137,15 @@ fn verify_associated_outputs(
     Ok(())
 }
 
-pub(super) fn verify_module(
-    graph: &Graph<'_>,
-    index: usize,
-    bodies: &[(usize, &CompactFunction)],
-    catalog: &ProofCatalog<'_>,
-    storage: &Storage<'_>,
-    boxing: &interfaces::BoxingProofs<'_>,
+/// These checks read only declaration bytes, their own dictionary and
+/// the encoded owner. Even private types need a fresh layout comparison.
+pub(super) fn verify_intrinsic(
+    module: &CompactModule,
     cancel: &CancellationToken,
-) -> Result<Vec<Option<VerifiedVTableAbi>>, VerifyError> {
-    let module = &graph.program.modules[index];
-    let contract = &module.contract;
+) -> Result<(), VerifyError> {
     let owner = &module.identity;
-
+    let contract = &module.contract;
     verify::validate(&contract.public_items, owner, cancel).map_err(layout_error)?;
-    private_types::validate(
-        &contract.private_types,
-        &contract.public_items,
-        owner,
-        &module.structures,
-        &module.enumerations,
-        cancel,
-    )
-    .map_err(layout_error)?;
     named_verify::validate(
         &contract.named_declarations,
         &contract.public_items,
@@ -181,6 +167,31 @@ pub(super) fn verify_module(
         &contract.trait_contracts,
         &contract.public_items,
         owner,
+        cancel,
+    )
+    .map_err(layout_error)?;
+    Ok(())
+}
+
+pub(super) fn verify_module(
+    graph: &Graph<'_>,
+    index: usize,
+    bodies: &[(usize, &CompactFunction)],
+    catalog: &ProofCatalog<'_>,
+    storage: &Storage<'_>,
+    boxing: &interfaces::BoxingProofs<'_>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Option<VerifiedVTableAbi>>, VerifyError> {
+    let module = &graph.program.modules[index];
+    let contract = &module.contract;
+    let owner = &module.identity;
+
+    private_types::validate(
+        &contract.private_types,
+        &contract.public_items,
+        owner,
+        &module.structures,
+        &module.enumerations,
         cancel,
     )
     .map_err(layout_error)?;

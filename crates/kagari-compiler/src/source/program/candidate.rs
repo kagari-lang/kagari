@@ -1,7 +1,8 @@
 //! Candidate-only metadata completion, optimization and independent proof coverage.
 
 use crate::source::{
-    lower::instances::MirLoweringOptions,
+    admission::CheckedCompilation,
+    lower::{MirLoweringError, instances::MirLoweringOptions},
     program::{
         SourceProgramError, boxing_evidence,
         scheduler::FrozenProgram,
@@ -9,55 +10,69 @@ use crate::source::{
         update_records::{self, SourceInputs},
         update_requests,
     },
+    source_package::build_source_manifest,
 };
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
     exports::ProgramExports,
-    source::manifest::SourceManifest,
     updates::{DemandEnvelope, demands::check_coverage, limits::Budget},
 };
 use kagari_mir::program::{VerifiedMirProgram, optimize_program, records::MirProgram, updates};
+use std::collections::HashSet;
 
 pub(super) struct CandidateInputs<'a> {
     pub root: &'a ModuleIdentity,
     pub options: &'a MirLoweringOptions,
     pub sources: &'a SourceInputs,
-    pub source_manifest: Option<&'a SourceManifest>,
+    pub compilation: &'a CheckedCompilation<'a>,
+    pub retained: &'a DemandEnvelope,
     pub exports: &'a ProgramExports,
 }
 
 pub(super) fn build(
-    frozen: FrozenProgram,
+    mut frozen: FrozenProgram,
     inputs: &CandidateInputs<'_>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     #[cfg(test)]
     crate::source::work_metrics::candidate();
+    let options = inputs.options;
+    let cancel = &options.cancel;
+    let root = inputs.root;
+    let lowering = |error| SourceProgramError::Lowering {
+        module: Box::new(root.clone()),
+        error: MirLoweringError::from(error),
+    };
+    // Specializations can refer to caller declarations. Complete these
+    // dependencies before verifying and optimizing the linked program.
+    trait_requirements::attach(&mut frozen.modules, cancel)?;
+    let owners: HashSet<_> = frozen
+        .modules
+        .iter()
+        .map(|module| module.identity.clone())
+        .collect();
+    let manifest = build_source_manifest(inputs.compilation, |id| owners.contains(id), cancel)
+        .map_err(lowering)?;
     let FrozenProgram {
-        mut modules,
+        modules,
         boxing_proofs,
         classifications,
         source_bodies,
     } = frozen;
-    let root = inputs.root;
-    let options = inputs.options;
-    let source_inputs = inputs.sources;
-    // Specializations can refer to caller declarations. Attach those edges before
-    // verifying for optimization or sealing the final linked program.
-    trait_requirements::attach(&mut modules, &options.cancel)?;
-
+    let mut sources = update_records::attach_bodies(&inputs.sources.sources, source_bodies, cancel)
+        .map_err(lowering)?;
+    sources.retain(|record| owners.contains(record.declaration.module()));
+    let initializers = inputs
+        .sources
+        .initializers
+        .iter()
+        .filter(|record| owners.contains(record.declaration.module()))
+        .cloned()
+        .collect();
     let mut evidence = updates::build(
         &modules,
         updates::EvidenceInputs {
-            sources: update_records::attach_bodies(
-                &source_inputs.sources,
-                source_bodies,
-                &options.cancel,
-            )
-            .map_err(|error| SourceProgramError::Lowering {
-                module: Box::new(root.clone()),
-                error: error.into(),
-            })?,
-            initializers: source_inputs.initializers.clone(),
+            sources,
+            initializers,
             selections: vec![],
             classifications: classifications.into_iter().collect(),
         },
@@ -73,7 +88,7 @@ pub(super) fn build(
     };
     let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
     boxing_evidence::attach(&mut evidence, &boxing_proofs, &mut budget).map_err(boxing_error)?;
-    evidence.source_manifest = inputs.source_manifest.cloned();
+    evidence.source_manifest = Some(manifest);
     optimize_program(
         MirProgram {
             root: root.clone(),
@@ -89,7 +104,6 @@ pub(super) fn build(
 
 pub(super) fn check_retained(
     candidate: &VerifiedMirProgram,
-    retained: &DemandEnvelope,
     update_budget: &mut Budget<'_>,
     inputs: &CandidateInputs<'_>,
 ) -> Result<(), SourceProgramError> {
@@ -109,7 +123,7 @@ pub(super) fn check_retained(
         error: error.into(),
     })?;
     check_coverage(
-        retained,
+        inputs.retained,
         &candidate.update_coverage(),
         &proofs,
         update_budget,

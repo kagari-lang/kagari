@@ -14,7 +14,10 @@ use kagari_base::{
 use kagari_exec::{
     declarations::{host::HostFieldRef, wire::declarations::TypeDeclarationRecord},
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},
-    exec_types::wire::module::{InterfaceTableApplicationRecord, ModuleContractRecord},
+    exec_types::{
+        ModuleContract,
+        wire::module::{InterfaceTableApplicationRecord, ModuleContractRecord},
+    },
     layout::wire::{EnumLayoutRecord, StructLayoutRecord},
     native_import::wire::NativeImportRecord,
     statics::wire::StaticDescriptorRecord,
@@ -90,11 +93,13 @@ pub(super) fn encode(
     let cancel = out.cancel;
     out.record(&value.identity)?;
     out.records(&value.dependencies, Output::record)?;
-    out.record(&ModuleContractRecord::encode(
-        &value.contract,
-        definitions,
-        cancel,
-    )?)?;
+    if !out.is_packed() {
+        out.record(&ModuleContractRecord::encode(
+            &value.contract,
+            definitions,
+            cancel,
+        )?)?;
+    }
     out.records(&value.external_types, |out, value| {
         out.record(&TypeDeclarationRecord::encode(value, definitions, cancel)?)
     })?;
@@ -130,13 +135,25 @@ pub(super) fn decode(
     input: &mut Input<'_, '_>,
     bounds: &mut Bounds,
 ) -> Result<CompactModule, Error> {
+    decode_with_contract(definitions, input, bounds, None)
+}
+
+pub(super) fn decode_with_contract(
+    definitions: &DefinitionDecoding,
+    input: &mut Input<'_, '_>,
+    bounds: &mut Bounds,
+    contract: Option<ModuleContract>,
+) -> Result<CompactModule, Error> {
     let cancel = input.cancel;
     let value = CompactModule {
         identity: input.record()?,
         dependencies: input.records(bounds, bounds.modules, "dependencies", Input::record)?,
-        contract: input
-            .record::<ModuleContractRecord>()?
-            .decode(definitions, cancel)?,
+        contract: match contract {
+            Some(value) => value,
+            None => input
+                .record::<ModuleContractRecord>()?
+                .decode(definitions, cancel)?,
+        },
         external_types: input.records(bounds, MAX_TABLE_RECORDS, "external types", |input| {
             Ok(input
                 .record::<TypeDeclarationRecord>()?

@@ -103,7 +103,8 @@ where
 /// Decode at most `limit` distinct entries, using `label` in count and key errors.
 ///
 /// An oversized length hint is rejected before reading any keys or values. While
-/// streaming, an excess entry or a repeated key is rejected before reading its value.
+/// streaming, reject excess entries and repeated keys before reading the value.
+/// Canonical binary maps also require increasing keys. Text maps are unordered.
 pub fn bounded_unique_map<'de, D, K, V>(
     deserializer: D,
     limit: usize,
@@ -115,6 +116,7 @@ where
     V: Deserialize<'de>,
 {
     struct BoundedMap<K, V> {
+        ordered: bool,
         limit: usize,
         label: &'static str,
         marker: PhantomData<(K, V)>,
@@ -142,6 +144,13 @@ where
                 if entries.len() >= self.limit {
                     return Err(count_error());
                 }
+                if self.ordered
+                    && entries
+                        .last_key_value()
+                        .is_some_and(|(last, _)| last > &key)
+                {
+                    return Err(DecodeError::custom(format!("unordered {} key", self.label)));
+                }
                 match entries.entry(key) {
                     Entry::Vacant(entry) => {
                         entry.insert(map.next_value()?);
@@ -155,7 +164,9 @@ where
         }
     }
 
+    let ordered = !deserializer.is_human_readable();
     deserializer.deserialize_map(BoundedMap {
+        ordered,
         limit,
         label,
         marker: PhantomData,

@@ -7,11 +7,14 @@ use crate::{
         BodyClassification, BodyRecord, CallRequirement, CanonicalOperand, CurrentTarget,
         StaticInitializer, UpdateEvidence,
         limits::{Budget, MAX_APPLICATIONS, MAX_NESTED, UpdateError},
-        wire::{UpdateEvidenceRecord, accounting_encoding},
+        wire::UpdateEvidenceRecord,
     },
 };
 use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+};
 
 /// Independent inventories obtained from checked declarations and actual executable
 /// placements. Never construct these lists by enumerating the certificate itself.
@@ -29,6 +32,18 @@ pub fn validate_inventory(
     evidence: &UpdateEvidence,
     inventory: &Inventory<'_>,
     budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    validate_inventory_and_commit(evidence, inventory, budget, None)
+}
+
+/// The same inventory checks and charges as [`validate_inventory`]. A delivery
+/// reader can reconcile the independently projected instructions with the
+/// producer's commitment during the accounting walk.
+pub fn validate_inventory_and_commit(
+    evidence: &UpdateEvidence,
+    inventory: &Inventory<'_>,
+    budget: &mut Budget<'_>,
+    commitment: Option<&mut dyn Write>,
 ) -> Result<(), UpdateError> {
     validate_shape(evidence, budget)?;
     let mut sources = HashSet::new();
@@ -69,7 +84,7 @@ pub fn validate_inventory(
     {
         return Err(UpdateError::InvalidEvidence);
     }
-    charge_evidence(evidence, budget)
+    UpdateEvidenceRecord::account(evidence, budget, commitment)
 }
 
 /// Validate signature scopes and every executable semantic call/witness using the
@@ -107,21 +122,52 @@ pub fn validate_executable_edges(
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
     if !declared.same_contract(actual)
-        || declared.actual_format != actual.actual_format
         || declared.actual_instructions.len() != actual.actual_instructions.len()
     {
         return Err(UpdateError::InvalidEvidence);
     }
-    for (expected, extracted) in declared
-        .actual_instructions
-        .iter()
-        .zip(&actual.actual_instructions)
+    compare_edges(declared, actual, true, budget)
+}
+
+/// Validate the surviving calls and retained contract of a projected body.
+/// This does not establish equality of the projected signature, captures or
+/// instructions. Delivery must reconcile the producer's commitment over the
+/// complete canonical evidence before publishing any of these fields.
+pub fn validate_projected_edges(
+    declared: &BodyRecord,
+    actual: &BodyRecord,
+    budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    if declared.requirement.origin != actual.requirement.origin
+        || declared.classification != actual.classification
+        || !declared.signature.params.is_empty()
+        || declared.signature.result != actual.signature.result
+        || !declared.captures.is_empty()
+        || !declared.actual_instructions.is_empty()
     {
+        return Err(UpdateError::InvalidEvidence);
+    }
+    compare_edges(declared, actual, false, budget)
+}
+
+fn compare_edges(
+    declared: &BodyRecord,
+    actual: &BodyRecord,
+    compare_instructions: bool,
+    budget: &mut Budget<'_>,
+) -> Result<(), UpdateError> {
+    if declared.actual_format != actual.actual_format {
+        return Err(UpdateError::InvalidEvidence);
+    }
+    for (index, extracted) in actual.actual_instructions.iter().enumerate() {
         budget.visit()?;
-        nested(expected.operands.len())?;
         nested(extracted.operands.len())?;
-        if expected != extracted {
-            return Err(UpdateError::InvalidEvidence);
+        if compare_instructions {
+            let expected = &declared.actual_instructions[index];
+            nested(expected.operands.len())?;
+            if expected != extracted {
+                return Err(UpdateError::InvalidEvidence);
+            }
         }
         for operand in &extracted.operands {
             budget.visit()?;
@@ -158,9 +204,7 @@ pub(crate) fn charge_evidence(
     evidence: &UpdateEvidence,
     budget: &mut Budget<'_>,
 ) -> Result<(), UpdateError> {
-    let encoding = accounting_encoding([evidence], budget)?;
-    let _ = UpdateEvidenceRecord::encode(evidence, &encoding, budget)?;
-    Ok(())
+    UpdateEvidenceRecord::account(evidence, budget, None)
 }
 
 pub(crate) fn nested(length: usize) -> Result<(), UpdateError> {

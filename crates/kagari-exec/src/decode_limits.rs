@@ -153,6 +153,11 @@ mod tests {
         assert_eq!((key.index(), *value), (3, 7));
         assert_eq!(options.serialize(&map).unwrap(), bytes);
 
+        // Same framing as the binary map, with valid keys in reverse order.
+        let reversed = options.serialize([(3u32, 7u8), (1, 8)].as_slice()).unwrap();
+        let error = options.deserialize::<Associated>(&reversed).unwrap_err();
+        assert_eq!(error.to_string(), "unordered associated type key");
+
         let oversized = (MAX_NESTED_RECORDS + 1) as u64;
         let error = options
             .deserialize::<Associated>(&oversized.to_le_bytes())

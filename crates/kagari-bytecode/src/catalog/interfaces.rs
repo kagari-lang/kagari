@@ -30,7 +30,7 @@ use kagari_exec::{
         named::{FunctionOrigin, NamedContract},
         proofs::ProofCatalog,
     },
-    updates::CallRequirement,
+    updates::{CallRequirement, UpdateEvidence},
 };
 use kagari_types::{
     language::Protocol,
@@ -324,7 +324,8 @@ pub(super) struct BoxingProofs<'a>(
 
 impl<'a> BoxingProofs<'a> {
     pub(super) fn new(
-        program: &'a CompactProgram,
+        program: &CompactProgram,
+        evidence: &'a UpdateEvidence,
         cancel: &CancellationToken,
     ) -> Result<Self, VerifyError> {
         let mut witnesses = HashMap::<_, Vec<_>>::new();
@@ -336,7 +337,6 @@ impl<'a> BoxingProofs<'a> {
             return Ok(Self(witnesses));
         }
         let mut work = Work::new(cancel);
-        let evidence = &program.update_evidence;
         let calls = evidence
             .bodies
             .iter()

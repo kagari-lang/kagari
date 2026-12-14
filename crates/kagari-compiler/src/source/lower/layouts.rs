@@ -36,12 +36,14 @@ impl Layouts {
     ) -> Result<(), MirLoweringError> {
         let mut pending = VecDeque::new();
         if !self.seeded {
-            // Seed in exact definition order so hash iteration cannot change
-            // executable layout slots.
+            // Seed declaration-owned layouts in stable order. A foreign type
+            // visible during resolution needs storage only when a closed use
+            // below (including a field or a selected adapter) demands it.
+            let owner = module.source().module_identity();
             let catalog = planner.module_catalog;
             let mut structures: Vec<_> = catalog
                 .structures()
-                .filter(|s| s.generic_params.is_empty())
+                .filter(|s| s.id.module() == owner && s.generic_params.is_empty())
                 .collect();
             structures.sort_by(|left, right| left.id.cmp(&right.id));
             for structure in structures {
@@ -60,10 +62,7 @@ impl Layouts {
             }
             let mut enumerations: Vec<_> = catalog
                 .enumerations()
-                .filter(|item| {
-                    item.generic_params.is_empty()
-                        || item.id.module() == module.source().module_identity()
-                })
+                .filter(|item| item.id.module() == owner)
                 .collect();
             enumerations.sort_by(|left, right| left.id.cmp(&right.id));
             for enumeration in enumerations {

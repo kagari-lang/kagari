@@ -473,12 +473,50 @@ fn bounded_wire_roundtrip_and_correspondence_do_not_depend_on_process_ids() {
         )
         .unwrap();
     let encoding = PortableDefinitionTable::encode(&references).unwrap();
-    let record = UpdateEvidenceRecord::encode(&original, &encoding, &mut f.budget()).unwrap();
+    let mut materialized = f.budget();
+    let record = UpdateEvidenceRecord::encode(&original, &encoding, &mut materialized).unwrap();
     let codec = DefaultOptions::new()
         .with_fixint_encoding()
         .with_little_endian()
         .with_limit(64 * 1024 * 1024);
     let bytes = codec.serialize(&record).unwrap();
+    let mut streamed = Vec::new();
+    let mut charged = f.budget();
+    UpdateEvidenceRecord::write_canonical(&original, &encoding, &mut charged, &mut streamed)
+        .unwrap();
+    assert_eq!(streamed, bytes);
+    assert_eq!(charged.remaining().bytes, materialized.remaining().bytes);
+    assert_eq!(
+        charged.remaining().records,
+        materialized.remaining().records
+    );
+    assert_eq!(charged.remaining().visits, materialized.remaining().visits);
+    let exact = Limits {
+        bytes: bytes.len(),
+        records: Limits::default().records - materialized.remaining().records,
+        visits: Limits::default().visits - materialized.remaining().visits + references.len(),
+        applications: 0,
+    };
+    let account = |limits| {
+        admission::charge_evidence(&original, &mut Budget::new(limits, &f.cancel).unwrap())
+    };
+    account(exact).unwrap();
+    for short in [
+        Limits {
+            bytes: exact.bytes - 1,
+            ..exact
+        },
+        Limits {
+            records: exact.records - 1,
+            ..exact
+        },
+        Limits {
+            visits: exact.visits - 1,
+            ..exact
+        },
+    ] {
+        assert_eq!(account(short), Err(UpdateError::LimitExceeded));
+    }
     let record: UpdateEvidenceRecord = codec.deserialize(&bytes).unwrap();
     let decoding = encoding.table.decode().unwrap();
     let decoded = record.decode(&decoding, &mut f.budget()).unwrap();
@@ -718,6 +756,10 @@ fn limits_and_cancellation_fail_instead_of_truncating() {
     publication_demands(&evidence, &mut distinct).unwrap();
     let mut budget = f.budget();
     f.cancel.cancel();
+    assert_eq!(
+        admission::charge_evidence(&evidence, &mut budget),
+        Err(UpdateError::Cancelled)
+    );
     assert_eq!(
         compare_initializers(&evidence, &evidence, &mut budget),
         Err(UpdateError::Cancelled)

@@ -19,6 +19,7 @@ use crate::{
     catalog, evidence,
     program::ModuleRef,
     program::{CompactFunction, CompactProgram, CompactVTable, Origin, SlotType, SwitchTable},
+    wire::archive::IntrinsicChecks,
     word::DecodedInstruction,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -39,6 +40,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use std::mem;
 use thiserror::Error;
 
 /// A synchronous Host call admits direct Host handles and scalars as parameters,
@@ -250,11 +252,34 @@ impl VerifiedCompactProgram {
     /// evidence. Returns an error for invalid or unsupported products, exhausted
     /// verification limits, or cancellation.
     pub fn new(program: CompactProgram, cancel: &CancellationToken) -> Result<Self, VerifyError> {
+        Self::verify(program, None, &IntrinsicChecks::default(), cancel)
+    }
+
+    /// Delivery retains a producer commitment instead of a second copy of the
+    /// emitted instructions. Only a successful verification restores the seal.
+    pub(crate) fn from_delivery(
+        program: CompactProgram,
+        evidence_digest: [u8; 32],
+        checks: &IntrinsicChecks,
+        cancel: &CancellationToken,
+    ) -> Result<Self, VerifyError> {
+        Self::verify(program, Some(evidence_digest), checks, cancel)
+    }
+
+    fn verify(
+        mut program: CompactProgram,
+        evidence_digest: Option<[u8; 32]>,
+        checks: &IntrinsicChecks,
+        cancel: &CancellationToken,
+    ) -> Result<Self, VerifyError> {
+        // The graph borrows the executable while reconciliation fills in the
+        // omitted streams. Keep the evidence separately owned during admission.
+        let mut evidence = mem::take(&mut program.update_evidence);
         let catalog::AdmittedCatalog {
             graph,
             proofs,
             vtables: vtable_abis,
-        } = catalog::verify_product(&program, cancel)?;
+        } = catalog::verify_product(&program, &evidence, checks, cancel)?;
         let closures = closures::collect(&program, cancel)?;
         let mut budget = Budget::new(cancel);
         let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
@@ -274,7 +299,16 @@ impl VerifiedCompactProgram {
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
-        evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
+        evidence::verify_evidence(
+            product.graph(),
+            &proofs,
+            &decoded,
+            &closures,
+            &mut evidence,
+            evidence_digest,
+            cancel,
+        )?;
+        program.update_evidence = evidence;
 
         let layouts = program
             .modules
@@ -284,6 +318,7 @@ impl VerifiedCompactProgram {
             .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, cancel)?;
         budget.check()?;
+        checks.commit();
         Ok(Self {
             inline_targets,
             layouts,

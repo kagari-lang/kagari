@@ -13,6 +13,7 @@ use kagari_base::{
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,19 @@ fn records<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     bounded_vec(deserializer, MAX_EXPORT_RECORDS, "export record")
 }
 
+// Decoding into a sorted map would otherwise hide a reordered wire table.
+fn append<K: Ord, V>(
+    map: &mut BTreeMap<K, V>,
+    key: K,
+    value: V,
+) -> Result<(), DefinitionReferenceError> {
+    if map.last_key_value().is_some_and(|(last, _)| last >= &key) {
+        return Err(DefinitionReferenceError::InvalidContract);
+    }
+    map.insert(key, value);
+    Ok(())
+}
+
 impl ProgramExportsRecord {
     /// Encode a bounded graph using the enclosing artifact's definition table.
     pub fn encode(
@@ -131,7 +145,7 @@ impl ProgramExportsRecord {
         })
     }
 
-    /// Resolve references without silently overwriting duplicate namespace/name records.
+    /// Resolve references and require strictly increasing namespaces and member names.
     /// The Program verifier must subsequently check reachability and callable/type authority.
     pub fn decode(
         self,
@@ -158,37 +172,21 @@ impl ProgramExportsRecord {
             let mut namespace = ExportNamespace::default();
             for (name, identity) in record.modules {
                 check_cancel(cancel)?;
-                if namespace.modules.insert(name, identity).is_some() {
-                    return Err(DefinitionReferenceError::InvalidContract);
-                }
+                append(&mut namespace.modules, name, identity)?;
             }
             for (name, id) in record.functions {
                 check_cancel(cancel)?;
-                if namespace
-                    .functions
-                    .insert(name, decoding.resolve(id).map_err(wire_error)?)
-                    .is_some()
-                {
-                    return Err(DefinitionReferenceError::InvalidContract);
-                }
+                append(
+                    &mut namespace.functions,
+                    name,
+                    decoding.resolve(id).map_err(wire_error)?,
+                )?;
             }
             for (name, export) in record.types {
                 check_cancel(cancel)?;
-                if namespace
-                    .types
-                    .insert(name, export.decode(decoding, cancel)?)
-                    .is_some()
-                {
-                    return Err(DefinitionReferenceError::InvalidContract);
-                }
+                append(&mut namespace.types, name, export.decode(decoding, cancel)?)?;
             }
-            if result
-                .namespaces
-                .insert(record.identity, namespace)
-                .is_some()
-            {
-                return Err(DefinitionReferenceError::InvalidContract);
-            }
+            append(&mut result.namespaces, record.identity, namespace)?;
         }
         result.check_shape(cancel)?;
         Ok(result)

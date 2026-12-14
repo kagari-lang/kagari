@@ -36,7 +36,7 @@ use std::iter;
 
 /// Mandatory publication record. An empty record is valid only for an actually empty
 /// installation, as established by `admission::validate_inventory`, not by a flag.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpdateEvidence {
     /// Compiler-captured complete source anchors. None forbids source attachment.
     /// Part of canonical executable identity even when the text package is stripped.

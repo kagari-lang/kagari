@@ -2,15 +2,19 @@
 
 use crate::source::{
     admission::CheckedModule,
-    lower::{MirLoweringError, instances::MirLoweringOptions},
+    lower::{MirLoweringError, ModuleLoweringProducts, instances::MirLoweringOptions},
     program::{
         SourceProgramError, boxing_evidence,
+        executable::Requirements,
         interface_requests::ForeignInterfaces,
         scheduler::{ScheduledModule, lowering_error},
         update_requests::RequestQueue,
     },
 };
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, references::DefinitionReferenceError},
+};
 use kagari_exec::{
     call_contracts::construction::{
         ConstructionBody, ConstructionMethod, closed_constructions,
@@ -36,6 +40,43 @@ struct ProductCursor {
     natives: usize,
     interfaces: usize,
     boxing_proofs: usize,
+    activated: bool,
+    structures: usize,
+    enumerations: usize,
+    classifications: usize,
+    sources: usize,
+}
+
+impl ProductCursor {
+    // Route only new products. The ABI's authored contracts are stable.
+    // Generated tables and origins carry their own instance/proof records.
+    fn activate(
+        self,
+        owner: &ModuleIdentity,
+        products: &ModuleLoweringProducts<'_>,
+        required: &mut Requirements,
+        cancel: &CancellationToken,
+    ) -> Result<(), DefinitionReferenceError> {
+        if !self.activated {
+            required.declaration(owner, products.abi, cancel)?;
+        }
+        for item in &products.structures[self.structures..] {
+            required.observe(item, cancel)?;
+        }
+        for item in &products.enumerations[self.enumerations..] {
+            required.observe(item, cancel)?;
+        }
+        for (_, item) in &products.classifications[self.classifications..] {
+            required.evidence(owner, item, cancel)?;
+        }
+        for (source, _) in &products.source_bodies[self.sources..] {
+            required.edge(owner, source.module());
+        }
+        for proof in &products.boxing_proofs[self.boxing_proofs..] {
+            required.evidence(proof.application.key.module(), &proof.witnesses, cancel)?;
+        }
+        Ok(())
+    }
 }
 
 // Match whole-program collection precedence even when an earlier module's
@@ -80,6 +121,7 @@ impl Discovery {
         states: &[ScheduledModule<'_>],
         sources: &[CheckedModule<'_>],
         requests: &mut RequestQueue,
+        required: &mut Requirements,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
     ) -> Result<(), SourceProgramError> {
@@ -94,9 +136,15 @@ impl Discovery {
         // Register the whole new output batch before routing uses. Otherwise a
         // generated adapter in a later module could be mistaken for a source root.
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
+            if retained.usage.is_none() {
+                continue;
+            }
             let products = retained.state.products();
             let cursor = self.cursors[index];
             let owner = source.source().module_identity();
+            cursor
+                .activate(owner, &products, required, &options.cancel)
+                .map_err(|cause| error(cause.into()))?;
             for function in products.functions[cursor.functions..]
                 .iter()
                 .chain(&products.bridge_functions[cursor.bridges..])
@@ -105,6 +153,9 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
+                required
+                    .observe(function, &options.cancel)
+                    .map_err(|cause| error(cause.into()))?;
                 self.materialized.insert(function.instance.clone());
             }
             for native in &products.native_targets[cursor.natives..] {
@@ -112,6 +163,9 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
+                required
+                    .observe(native, &options.cancel)
+                    .map_err(|cause| error(cause.into()))?;
                 // A foreign import retained for a local slot does not publish that
                 // callback in its owning module.
                 if native.instance.declaration.module() == owner {
@@ -123,6 +177,9 @@ impl Discovery {
                     .cancel
                     .check()
                     .map_err(|_| error(MirLoweringError::Cancelled))?;
+                required
+                    .observe(instance, &options.cancel)
+                    .map_err(|cause| error(cause.into()))?;
                 if instance.key.module() == owner {
                     self.interfaces.insert(instance.clone());
                 }
@@ -134,6 +191,9 @@ impl Discovery {
             cancel: &options.cancel,
         };
         for (index, (retained, source)) in states.iter().zip(sources).enumerate() {
+            if retained.usage.is_none() {
+                continue;
+            }
             let products = retained.state.products();
             let cursor = self.cursors[index];
             let caller = source.source().module_identity();
@@ -246,6 +306,11 @@ impl Discovery {
                 natives: products.native_targets.len(),
                 interfaces: products.interface_instances.len(),
                 boxing_proofs: products.boxing_proofs.len(),
+                activated: true,
+                structures: products.structures.len(),
+                enumerations: products.enumerations.len(),
+                classifications: products.classifications.len(),
+                sources: products.source_bodies.len(),
             };
         }
         Ok(())

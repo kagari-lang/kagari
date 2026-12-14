@@ -7,8 +7,8 @@ mod link;
 mod manifest;
 mod relocate;
 
-use self::directory::{Directory, Role, Section};
-use super::{Error, bounds::require, check_cancel};
+use self::directory::{Directory, Role};
+use super::{Error, MAX_FILE_BYTES, bounds::require, check_cancel};
 use crate::{
     artifact::{self, ArtifactKind},
     program::CompactProgram,
@@ -21,7 +21,7 @@ use kagari_image_data::IMAGES;
 use std::{
     collections::{BTreeSet, HashMap},
     iter,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 type Digest = [u8; 32];
@@ -99,7 +99,7 @@ impl<'a, 'b> Suppliers<'a, 'b> {
         key: &Digest,
         bytes: &[u8],
         cancel: &CancellationToken,
-    ) -> Result<Option<PackageId>, Error> {
+    ) -> Result<Option<(PackageId, u32)>, Error> {
         let Some(primary) = self.delivery.supplier(owner) else {
             return Ok(None);
         };
@@ -109,12 +109,11 @@ impl<'a, 'b> Suppliers<'a, 'b> {
                 .copied()
                 .filter(|name| *name != primary),
         ) {
-            if self
-                .catalog
-                .lookup(name, key, cancel)?
-                .is_some_and(|section| section.bytes == bytes)
+            if let Some(directory) = self.catalog.directory(name, cancel)?
+                && let Some(section) = directory.find(key)
+                && directory.bytes(section) == bytes
             {
-                return Ok(Some(PackageId::new(name)));
+                return Ok(Some((PackageId::new(name), section.ordinal)));
             }
         }
         Ok(None)
@@ -150,12 +149,11 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    fn lookup(
+    fn directory(
         &self,
         group: &str,
-        key: &Digest,
         cancel: &CancellationToken,
-    ) -> Result<Option<&Section<'a>>, Error> {
+    ) -> Result<Option<&Directory<'a>>, Error> {
         let Some(image) = self.images.get(group) else {
             return Ok(None);
         };
@@ -164,14 +162,15 @@ impl<'a> Catalog<'a> {
             index
         } else {
             let bytes = artifact::payload(image.bytes)?;
-            let directory = Directory::parse(bytes, cancel)?;
+            let mut remaining = MAX_FILE_BYTES;
+            let directory = Directory::parse(bytes, cancel, &mut remaining)?;
             require(
                 directory.role == Role::Platform && directory.id == group,
                 "platform product identity",
             )?;
             image.index.get_or_init(|| directory)
         };
-        Ok(index.entries.get(key))
+        Ok(Some(index))
     }
 }
 
@@ -189,8 +188,30 @@ pub(crate) fn encode(
     emit::encode(program, delivery, catalog, cancel)
 }
 
+/// Only exact declaration sections of immutable suppliers can contribute
+/// a seal. The indices refer to this relocation, never to a later graph.
+#[derive(Default)]
+pub(crate) struct IntrinsicChecks(Vec<Option<Arc<OnceLock<()>>>>);
+
+impl IntrinsicChecks {
+    pub(crate) fn reusable(&self, index: usize) -> bool {
+        self.0
+            .get(index)
+            .and_then(Option::as_ref)
+            .is_some_and(|seal| seal.get().is_some())
+    }
+
+    pub(crate) fn commit(&self) {
+        for seal in self.0.iter().flatten() {
+            seal.get_or_init(|| ());
+        }
+    }
+}
+
 pub(crate) struct Linked {
+    pub(crate) checks: IntrinsicChecks,
     pub(crate) program: CompactProgram,
+    pub(crate) evidence_digest: Digest,
     pub(crate) kind: ArtifactKind,
     pub(crate) provider: Option<String>,
     pub(crate) summary: Vec<String>,

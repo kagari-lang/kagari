@@ -383,8 +383,14 @@ fn retained_bridge_products_materialize_in_the_exact_supplying_module() {
         interface: None,
     });
     let options = MirLoweringOptions::default();
-    let mut scheduler =
-        Scheduler::new(&input, input.root(), &options, RequestQueue::new(&input)).unwrap();
+    let mut scheduler = Scheduler::new(
+        &input,
+        input.root(),
+        &options,
+        RequestQueue::new(&input),
+        Default::default(),
+    )
+    .unwrap();
     scheduler.close().unwrap();
     let requests = DemandRequests {
         functions: vec![closed.clone()],

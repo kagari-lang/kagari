@@ -13,16 +13,17 @@ use crate::{
     verify::{ClosureEntry, VerifyError, closures},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at},
 };
+use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     decode_limits::MAX_INSTRUCTIONS,
     exec_types::proofs::ProofCatalog,
     updates::{
-        UpdateEvidence, admission,
+        BodyRecord, UpdateEvidence, admission,
         limits::{Budget, Limits, UpdateError},
     },
 };
-use std::mem;
+use std::{collections::HashMap, mem};
 
 /// Refresh current targets and actual compact body records after emission.
 ///
@@ -116,38 +117,71 @@ pub fn project_evidence(
     Ok(())
 }
 
+pub(super) fn commitment() -> Hasher {
+    Hasher::new_derive_key("Kagari KBC2 canonical update evidence")
+}
+
 pub(super) fn verify_evidence(
     graph: &Graph<'_>,
     catalog: &ProofCatalog<'_>,
     decoded: &[Vec<DecodedInstruction>],
     entries: &[Option<ClosureEntry>],
+    evidence: &mut UpdateEvidence,
+    evidence_digest: Option<[u8; 32]>,
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
     let program = graph.program;
-    let evidence = &program.update_evidence;
     let mut budget = Budget::new(Limits::default(), cancel).map_err(update_error)?;
     let inventory = Index::new(graph, &mut budget, cancel)?;
-    admission::validate_inventory(evidence, &inventory.borrowed(), &mut budget)
-        .map_err(update_error)?;
-    inventory.validate_owners(graph, evidence, &mut budget)?;
-    verify_source_manifest(program, cancel)?;
-    let declared = inventory.declared(evidence, &mut budget)?;
-    let actual = inventory.actual(graph, decoded, entries, &declared, &mut budget, cancel)?;
-    inventory::validate_references(
-        &inventory,
-        graph,
-        evidence,
-        &actual,
-        catalog,
-        &mut budget,
-        cancel,
-    )?;
-    for actual in actual {
-        let previous = declared
-            .get(&actual.requirement.origin)
-            .ok_or(VerifyError::InvalidProduct("missing compact body evidence"))?;
-        admission::validate_executable_edges(previous, &actual, &mut budget)
+    if evidence_digest.is_none() {
+        admission::validate_inventory(evidence, &inventory.borrowed(), &mut budget)
             .map_err(update_error)?;
+    }
+    inventory.validate_owners(graph, evidence, &mut budget)?;
+    verify_source_manifest(program, evidence, cancel)?;
+    let declared = inventory.declared(evidence, &mut budget)?;
+    let mut actual = inventory.actual(graph, decoded, entries, &declared, &mut budget, cancel)?;
+    let validate_references = |evidence: &UpdateEvidence,
+                               actual: &[BodyRecord],
+                               budget: &mut Budget<'_>| {
+        inventory::validate_references(&inventory, graph, evidence, actual, catalog, budget, cancel)
+    };
+    // Full records already have all their references. Preserve the diagnostic
+    // for an invalid preserved witness before comparing executable edges.
+    if evidence_digest.is_none() {
+        validate_references(evidence, &actual, &mut budget)?;
+    }
+    for body in &actual {
+        let previous = declared
+            .get(&body.requirement.origin)
+            .ok_or(VerifyError::InvalidProduct("missing compact body evidence"))?;
+        if evidence_digest.is_some() {
+            admission::validate_projected_edges(previous, body, &mut budget)
+        } else {
+            admission::validate_executable_edges(previous, body, &mut budget)
+        }
+        .map_err(update_error)?;
+    }
+    if let Some(expected) = evidence_digest {
+        require(
+            evidence.targets.is_empty(),
+            "unexpected compact delivery targets",
+        )?;
+        evidence.targets.clone_from(&inventory.targets);
+        restore_bodies(evidence, &mut actual, cancel)?;
+        let mut hasher = commitment();
+        admission::validate_inventory_and_commit(
+            evidence,
+            &inventory.borrowed(),
+            &mut budget,
+            Some(&mut hasher),
+        )
+        .map_err(update_error)?;
+        require(
+            hasher.finalize().as_bytes() == &expected,
+            "compact update evidence commitment",
+        )?;
+        validate_references(evidence, &actual, &mut budget)?;
     }
     admission::validate_semantics(
         evidence,
@@ -164,15 +198,49 @@ pub(super) fn verify_evidence(
     .map_err(update_error)
 }
 
+/// The declared order belongs to the producer, independently of function slots.
+/// Transfer the contract and instructions once. Extraction supplies the
+/// capture-first signature and the extra resume captures. Keep the extracted
+/// calls for independent reference and executable-target validation.
+fn restore_bodies(
+    evidence: &mut UpdateEvidence,
+    actual: &mut [BodyRecord],
+    cancel: &CancellationToken,
+) -> Result<(), VerifyError> {
+    let mut by_origin = HashMap::with_capacity(actual.len());
+    for body in actual {
+        check(cancel)?;
+        by_origin.insert(
+            &body.requirement.origin,
+            (
+                &mut body.signature.params,
+                &mut body.captures,
+                &mut body.actual_instructions,
+            ),
+        );
+    }
+    for body in &mut evidence.bodies {
+        check(cancel)?;
+        let (params, captures, instructions) =
+            by_origin
+                .remove(&body.requirement.origin)
+                .ok_or(VerifyError::InvalidProduct(
+                    "missing projected compact body",
+                ))?;
+        body.signature.params = mem::take(params);
+        body.captures = mem::take(captures);
+        body.actual_instructions = mem::take(instructions);
+    }
+    require(by_origin.is_empty(), "extra projected compact body")
+}
+
 fn verify_source_manifest(
     program: &CompactProgram,
+    evidence: &UpdateEvidence,
     cancel: &CancellationToken,
 ) -> Result<(), VerifyError> {
     const MISMATCH: &str = "executable source manifest differs from update evidence";
-    match (
-        &program.source_manifest,
-        &program.update_evidence.source_manifest,
-    ) {
+    match (&program.source_manifest, &evidence.source_manifest) {
         (None, None) => Ok(()),
         (Some(executable), Some(evidence)) => {
             require(

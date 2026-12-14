@@ -9,7 +9,10 @@ use crate::{
     },
     source_package::SourcePackageError,
     verify::{VerifiedCompactProgram, VerifyError},
-    wire::CompactCodecError,
+    wire::{
+        CompactCodecError,
+        archive::{self, Catalog, Delivery},
+    },
     word::{Opcode, Operands, decode_at, encode},
 };
 use kagari_base::{
@@ -46,7 +49,13 @@ use std::iter::repeat_n;
 const TEXT: &str = "// π\r\nfn run() -> i32 { let f = || {}; 7 }\r\n";
 
 fn fixture(cancel: &CancellationToken) -> (CompactProgram, SourcePackage) {
-    let module = ModuleIdentity::single_file("exact-source");
+    fixture_in(ModuleIdentity::single_file("exact-source"), cancel)
+}
+
+fn fixture_in(
+    module: ModuleIdentity,
+    cancel: &CancellationToken,
+) -> (CompactProgram, SourcePackage) {
     let root = DefinitionId::root(module.clone()).unwrap();
     let named = |name| ConcreteFunctionIdentity {
         declaration: root.child(DefinitionKind::Function, name, 0).unwrap(),
@@ -299,6 +308,49 @@ fn closure_relocation_follows_the_target_after_reordering() {
             Operands::MakeClosure{target: actual,..} if actual == target));
         assert_eq!(loaded.to_bytes(&cancel).unwrap(), *bytes);
     }
+}
+
+#[test]
+fn platform_checks_never_cover_a_changed_realization_under_the_same_contract() {
+    let cancel = CancellationToken::default();
+    let (mut program, _) = fixture_in(
+        ModuleIdentity::root("kagari-core").child("sample").unwrap(),
+        &cancel,
+    );
+    let (image, _) = export(program.clone(), &cancel)
+        .build_provider("core", &[], &cancel)
+        .unwrap();
+    let supplier = || Catalog::new(&[("core", &image)]);
+    let warm = supplier();
+    let encode = |graph: &CompactProgram| {
+        let files = archive::encode(graph, Delivery::Package, &warm, &cancel).unwrap();
+        framing::encode(&files[0].bytes, None, &cancel).unwrap()
+    };
+    let original = encode(&program);
+    CompactArtifact::load(&original, &[], &warm, &cancel).unwrap();
+    let linked =
+        archive::decode(framing::decode(&original).unwrap().0, &[], &warm, &cancel).unwrap();
+    assert!(linked.checks.reusable(0));
+
+    // The same body still loads slot zero. Its changed type violates the
+    // scalar load contract even though the declarations have a warm seal.
+    program.modules[0].constants[0] = TypedConstant {
+        ty: BuiltinType::F64,
+        value: ConstantOperand::F64(1.0),
+    };
+    let changed = encode(&program);
+    let expected = VerifiedCompactProgram::new(program, &cancel).unwrap_err();
+    let fresh = supplier();
+    for catalog in [&fresh, &warm] {
+        let error = CompactArtifact::load(&changed, &[], catalog, &cancel).unwrap_err();
+        assert!(
+            matches!(error,CompactArtifactError::Verification(ref actual) if *actual==expected),
+            "{error:?}"
+        );
+    }
+    let linked =
+        archive::decode(framing::decode(&original).unwrap().0, &[], &fresh, &cancel).unwrap();
+    assert!(!linked.checks.reusable(0));
 }
 
 #[test]

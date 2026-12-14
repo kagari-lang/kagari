@@ -2,7 +2,12 @@
 //! Core and Std. A standalone Bytecode build embeds no platform products.
 
 #[cfg(feature = "foundation")]
-pub const CORE: &[u8] = include_bytes!("../../kagari-core-image/core.kbc");
+static CORE_BYTES: [u8; include_bytes!("../../kagari-core-image/core.kbc").len()] =
+    *include_bytes!("../../kagari-core-image/core.kbc");
+
+/// One address across codegen units and consumers of the image table.
+#[cfg(feature = "foundation")]
+pub const CORE: &[u8] = &CORE_BYTES;
 
 /// Available module suppliers, in build dependency order.
 pub static IMAGES: &[(&str, &[u8])] = &[

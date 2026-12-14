@@ -67,7 +67,7 @@ fn instance(declaration: DefinitionId) -> ConcreteFunctionIdentity {
     }
 }
 
-fn product() -> CompactProgram {
+pub(super) fn product() -> CompactProgram {
     let owner = DefinitionId::root(ModuleIdentity::root("fixture")).unwrap();
     let imported = DefinitionId::root(owner.module().child("providers").unwrap()).unwrap();
     let declare = |owner: &DefinitionId, kind, name| owner.child(kind, name, 0).unwrap();
@@ -315,6 +315,16 @@ fn roundtrip_preserves_compact_tables_and_executable_source_manifest() {
     let original = product();
     let cancel = CancellationToken::default();
     let bytes = encode(&original, &cancel).unwrap();
+    let expected = b"kagari-compact-executable-v2\0"
+        .iter()
+        .chain(&bytes)
+        .fold(0xcbf29ce484222325u64, |h, &byte| {
+            (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    assert_eq!(
+        fingerprint(&original, &cancel).unwrap(),
+        (expected, bytes.len())
+    );
     assert_eq!(&bytes[..6], b"KBC2\x02\x00");
     assert_eq!(
         bytes
@@ -547,10 +557,7 @@ fn rejects_compact_dictionary_that_would_expand_repeated_names() {
         })
         .collect();
     let definitions = PortableDefinitionTable::encode(&ids).unwrap();
-    let mut out = Output {
-        bytes: Vec::new(),
-        cancel: &cancel,
-    };
+    let mut out = Output::new(&cancel);
     out.bytes(&MAGIC).unwrap();
     out.record(&(ISA_VERSION, ModuleRef::new(0), 1_u32, 0_u32))
         .unwrap();
@@ -578,10 +585,7 @@ fn rejects_compact_dictionary_that_would_expand_repeated_names() {
     let oversized = Input::new(&out.bytes[table_start..], &cancel)
         .record()
         .unwrap();
-    let mut writer = Output {
-        bytes: Vec::new(),
-        cancel: &cancel,
-    };
+    let mut writer = Output::new(&cancel);
     assert!(matches!(
         writer.definitions(&oversized),
         Err(Error::Limit("expanded definition names"))

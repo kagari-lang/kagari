@@ -5,7 +5,10 @@ use crate::source::{
 };
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::references::{DefinitionReferenceError, check_cancel},
+    identity::{
+        ModuleIdentity,
+        references::{DefinitionReferenceError, check_cancel},
+    },
 };
 use kagari_exec::source::{
     AuthoredDeclaration, AuthoredKind, SourceDocument, checked_text_fingerprint,
@@ -18,17 +21,19 @@ use kagari_exec::source::{
 /// permits artifacts without a source manifest.
 pub(crate) fn build_source_manifest(
     checked: &CheckedCompilation<'_>,
+    selected: impl Fn(&ModuleIdentity) -> bool,
     cancel: &CancellationToken,
 ) -> Result<SourceManifest, DefinitionReferenceError> {
-    Ok(capture(checked, false, cancel)?.0)
+    Ok(capture(checked, selected, false, cancel)?.0)
 }
 
 fn capture(
     checked: &CheckedCompilation<'_>,
+    selected: impl Fn(&ModuleIdentity) -> bool,
     retain_text: bool,
     cancel: &CancellationToken,
 ) -> Result<(SourceManifest, Vec<SourceDocument>), DefinitionReferenceError> {
-    let index = collect_authored_sources(checked, cancel)?;
+    let index = collect_authored_sources(checked, selected, cancel)?;
     let mut anchors = Vec::new();
     for document in &index.documents {
         check_cancel(cancel)?;

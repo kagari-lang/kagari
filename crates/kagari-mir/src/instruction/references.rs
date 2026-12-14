@@ -9,6 +9,8 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences, check_cancel},
     },
 };
+use kagari_exec::builtin_bridges::RuntimePrimitive;
+use kagari_types::language::Protocol;
 
 impl DefinitionReferences for AggregateFieldRef {
     fn visit_definition_ids(
@@ -86,6 +88,14 @@ impl DefinitionReferences for CallTarget {
             Self::SourceFunction(call) => call.visit_definition_ids(visit, cancel),
             Self::InterfaceMethod(call) => call.visit_definition_ids(visit, cancel),
             Self::Native(call) => call.visit_definition_ids(visit, cancel),
+            // The opcode carries no declaration, but its checked formatting
+            // authority must be reachable even before optimization removes it.
+            Self::RuntimePrimitive(RuntimePrimitive::ValueDisplay) => {
+                visit(&Protocol::Display.definition())
+            }
+            Self::RuntimePrimitive(RuntimePrimitive::ValueDebug) => {
+                visit(&Protocol::Debug.definition())
+            }
             Self::Function(_)
             | Self::Value(_)
             | Self::Closure { .. }

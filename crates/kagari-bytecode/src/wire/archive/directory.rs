@@ -1,10 +1,10 @@
 //! Flat sections with checked, contiguous ranges. A section digest identifies
 //! canonical local records. It never establishes installation authority.
 
-use super::Digest;
+use super::{Digest, manifest};
 use crate::artifact::ArtifactKind;
 use crate::wire::{
-    Error, MAX_FILE_BYTES,
+    Error,
     bounds::{limit, require},
     check_cancel,
     io::{Input, Output},
@@ -12,7 +12,11 @@ use crate::wire::{
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_exec::decode_limits::{MAX_FUNCTIONS, MAX_MODULES};
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 const PACKAGE: [u8; 4] = *b"KPKG";
 const APPLICATION: [u8; 4] = *b"KAPP";
@@ -68,39 +72,40 @@ pub(super) fn digest(bytes: &[u8], cancel: &CancellationToken) -> Result<Digest,
     Ok(*hash.finalize().as_bytes())
 }
 
-/// A seal covers only the immutable, locally encoded bytes. Graph-specific
-/// imports, bounds, metadata and verification are repeated for every reader.
-pub(super) struct Section<'a> {
-    pub(super) bytes: &'a [u8],
-    pub(super) kind: OnceLock<SectionKind>,
-    ordinal: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SectionKind {
-    Module,
-    Function,
+/// The key of a section is independent of its position. An ordinal is
+/// meaningful only in the directory named by the supplier commitment.
+pub(super) struct Section {
+    range: Range<usize>,
+    pub(super) key: Digest,
+    pub(super) ordinal: u32,
+    pub(super) canonical: OnceLock<()>,
+    pub(super) verified: OnceLock<Arc<OnceLock<()>>>,
 }
 
 pub(super) struct Directory<'a> {
     pub(super) role: Role,
     pub(super) id: PackageId,
     pub(super) graph: &'a [u8],
-    pub(super) entries: HashMap<Digest, Section<'a>>,
-    next: usize,
+    pub(super) key: Digest,
+    pub(super) entries: Vec<Section>,
+    pool: Vec<u8>,
+    positions: HashMap<Digest, u32>,
 }
 
 impl<'a> Directory<'a> {
-    pub(super) fn take(&mut self, key: &Digest) -> Result<Option<&'a [u8]>, Error> {
-        let Some(section) = self.entries.remove(key) else {
-            return Ok(None);
-        };
-        require(section.ordinal == self.next, "noncanonical archive order")?;
-        self.next += 1;
-        Ok(Some(section.bytes))
+    pub(super) fn find(&self, key: &Digest) -> Option<&Section> {
+        self.entries.get(*self.positions.get(key)? as usize)
     }
 
-    pub(super) fn parse(bytes: &'a [u8], cancel: &CancellationToken) -> Result<Self, Error> {
+    pub(super) fn bytes(&self, section: &Section) -> &[u8] {
+        &self.pool[section.range.clone()]
+    }
+
+    pub(super) fn parse(
+        bytes: &'a [u8],
+        cancel: &CancellationToken,
+        remaining: &mut usize,
+    ) -> Result<Self, Error> {
         let role = Role::read(bytes)?;
         let mut input = Input::new(&bytes[4..], cancel);
         let id: PackageId = input.record()?;
@@ -111,80 +116,72 @@ impl<'a> Directory<'a> {
             "missing or unexpected link manifest",
         )?;
         let graph = input.bytes(graph_len)?;
-        let count = input.record::<u32>()? as usize;
-        limit(count, MAX_MODULES + MAX_FUNCTIONS, "archive sections")?;
-        let mut ranges = Vec::new();
-        let mut offset = 0;
-        for _ in 0..count {
-            let (key, start, len): (Digest, u32, u32) = input.record()?;
-            require(
-                start as usize == offset && len != 0,
-                "non-contiguous archive sections",
+        let key: Digest = input.record()?;
+        let mut pool = Vec::new();
+        manifest::unpack_blocks(&mut input, *remaining, &mut pool)?;
+        *remaining -= pool.len();
+        require(digest(&pool, cancel)? == key, "archive section digest")?;
+        let mut data = Input::packed(&pool, cancel);
+        let mut entries = Vec::new();
+        let mut positions = HashMap::new();
+        while !data.bytes.is_empty() {
+            limit(
+                entries.len() + 1,
+                2 * MAX_MODULES + MAX_FUNCTIONS,
+                "archive sections",
             )?;
-            offset = offset
-                .checked_add(len as usize)
-                .ok_or(Error::Limit("archive range"))?;
-            limit(offset, MAX_FILE_BYTES, "archive range")?;
-            ranges.push((key, len as usize));
-        }
-        let mut entries = HashMap::new();
-        for (ordinal, (key, len)) in ranges.into_iter().enumerate() {
-            let record = input.bytes(len)?;
-            require(digest(record, cancel)? == key, "archive section digest")?;
+            let len = data.record::<u32>()? as usize;
+            require(len != 0, "empty archive section")?;
+            let bytes = data.bytes(len)?;
+            let key = digest(bytes, cancel)?;
+            let ordinal = entries.len() as u32;
             require(
-                entries
-                    .insert(
-                        key,
-                        Section {
-                            bytes: record,
-                            ordinal,
-                            kind: OnceLock::new(),
-                        },
-                    )
-                    .is_none(),
+                positions.insert(key, ordinal).is_none(),
                 "duplicate archive section",
             )?;
-        }
-        if !input.bytes.is_empty() {
-            return Err(Error::TrailingBytes);
+            entries.push(Section {
+                range: pool.len() - data.bytes.len() - len..pool.len() - data.bytes.len(),
+                key,
+                ordinal,
+                canonical: OnceLock::new(),
+                verified: OnceLock::new(),
+            });
         }
         Ok(Self {
             role,
             id,
             graph,
+            pool,
+            key,
             entries,
-            next: 0,
+            positions,
         })
     }
+}
+
+pub(super) fn pool(records: &[Vec<u8>], cancel: &CancellationToken) -> Result<Vec<u8>, Error> {
+    let mut out = Output::packed(cancel);
+    for data in records {
+        out.record(&(data.len() as u32))?;
+        out.bytes(data)?;
+    }
+    Ok(out.bytes)
 }
 
 pub(super) fn write(
     role: Role,
     id: &PackageId,
     graph: &[u8],
-    records: &[(Digest, Vec<u8>)],
+    pool: &[u8],
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, Error> {
-    let mut out = Output {
-        bytes: Vec::new(),
-        cancel,
-    };
+    let mut out = Output::new(cancel);
     out.bytes(&role.magic())?;
     out.record(id)?;
     out.record(&(graph.len() as u32))?;
     out.bytes(graph)?;
-    out.record(&(records.len() as u32))?;
-    let mut offset = 0usize;
-    for (key, data) in records {
-        out.record(&(key, offset as u32, data.len() as u32))?;
-        offset = offset
-            .checked_add(data.len())
-            .ok_or(Error::Limit("archive bytes"))?;
-        limit(offset, MAX_FILE_BYTES, "archive bytes")?;
-    }
-    for (_, data) in records {
-        out.bytes(data)?
-    }
+    out.bytes(&digest(pool, cancel)?)?;
+    manifest::pack_blocks(pool, &mut out)?;
     Ok(out.bytes)
 }
 
@@ -196,25 +193,25 @@ mod tests {
     fn directory_checks_the_entire_partition_before_exposing_records() {
         let cancel = CancellationToken::default();
         let id = PackageId::new("lib");
-        let key = digest(b"one", &cancel).unwrap();
-        let record = (key, b"one".to_vec());
-        let mut bytes = write(Role::Library, &id, &[], &[record.clone(), record], &cancel).unwrap();
+        let encode = |data: &[u8]| write(Role::Library, &id, &[], data, &cancel).unwrap();
+        let parse = |data: &[u8], mut remaining| {
+            Directory::parse(data, &cancel, &mut remaining).map(|dir| dir.entries.len())
+        };
+        let mut bytes = encode(b"\x03one\x03one");
         assert!(matches!(
-            Directory::parse(&bytes, &cancel),
+            parse(&bytes, 8),
             Err(Error::Invalid("duplicate archive section"))
         ));
-
-        let second_start = bytes.len() - 6 - 8;
-        bytes[second_start..second_start + 4].copy_from_slice(&2u32.to_le_bytes());
+        assert!(matches!(parse(&bytes, 7), Err(Error::Limit(_))));
         assert!(matches!(
-            Directory::parse(&bytes, &cancel),
-            Err(Error::Invalid("non-contiguous archive sections"))
+            parse(&encode(b"\x00"), 1),
+            Err(Error::Invalid("empty archive section"))
         ));
-
-        bytes[second_start..second_start + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert!(matches!(parse(&encode(b"\x80\x00"), 2), Err(Error::Bin(_))));
+        assert!(matches!(parse(&encode(b"\x05one"), 4), Err(Error::Bin(_))));
         *bytes.last_mut().unwrap() ^= 1;
         assert!(matches!(
-            Directory::parse(&bytes, &cancel),
+            parse(&bytes, 8),
             Err(Error::Invalid("archive section digest"))
         ));
     }

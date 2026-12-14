@@ -256,6 +256,7 @@ pub(crate) struct ModuleLoweringProducts<'a> {
     pub enumerations: &'a [EnumLayout],
     pub abi: &'a ModuleContract,
     pub classifications: &'a [(ConcreteFunctionIdentity, BodyClassification)],
+    pub source_bodies: &'a [(DefinitionId, ConcreteFunctionIdentity)],
 }
 
 /// Project a checked source module's declarations for source-independent products.
