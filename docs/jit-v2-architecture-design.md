@@ -2411,3 +2411,37 @@ the initial implementation gave 6.796 to 4.663 ns. After the above
 restrictions the comparison was 6.658 to 4.596 [4.575,4.617] vs direct
 4.679. VM 13.35 to 10.76 vs direct 10.68. Frozen pre-optimization KBC
 cannot benefit from a source pass. Keep both forms of control.
+
+### JV07 Ordinary provider handoff
+
+Publishing the caller PC selected a checked record. Decoding that same
+word again and routing a Native call through dynamic Script dispatch
+was avoidable. Borrow the active image for this transition, pin retained
+callers separately, reuse the published record, keep the original
+provider admission and result handling. Closure and interface selection
+now accepts banked arguments only and needs no unsafe function. Preserve
+Host authority, callback panic containment and the sticky reentry exit.
+Share one output decoder. Inline direct carriers there and keep aggregate
+encoding and boxing in a separate reference helper.
+
+ABBA on source forms reduced the Native recurrence from 49.83 to 38.18
+ns and Vec for-each from 186.02 to 173.66. A subsequent ABC/CBA screen
+gave 38.29 with a dedicated one-word copy and 38.01 with the standard
+slice copy. Keep the latter. Using Runtime banks for every body containing
+a Native operation gave 36.01 but interferes with independent scalar
+self-tail admission. Reject that coarse policy. In a further balanced
+four-way screen, forcing inlining of the whole handoff changed 37.88 to
+38.13. A duplicate path for plain scalar providers got 33.13 and
+inlining the return codec gave 33.65. Delete the duplicate.
+After splitting the reference work, ordinary Rust heuristics gave 37.97,
+inlining the direct codec 34.19, also forcing the call 33.89 and forcing
+the entire adapter 32.30. Keep only the focused codec hint. VM benefited
+too, 21.48 to 18.33. This still leaves an expensive physical transition
+per short Native computation. The genuine Host control was 110.33
+[110.01,110.58] vs VM 110.74 [110.57,118.14] ns with the selected
+implementation. Treat this as comparable throughput.
+
+Ten SDK, twelve Runtime and five cancellation-enabled SDK tests passed,
+including reference codecs, Native callback roots, retained versions,
+machine stack exhaustion, reentry, panic and cancellation. Structure,
+fmt, workspace Clippy and diff passed.

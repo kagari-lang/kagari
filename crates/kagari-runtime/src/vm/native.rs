@@ -497,6 +497,7 @@ impl Execution<'_> {
         self.call_linked_native(frame, result, linked, handoff)
     }
 
+    #[inline]
     pub(super) fn call_linked_native(
         &mut self,
         frame: CallFrame,
@@ -663,6 +664,9 @@ impl Execution<'_> {
         })
     }
 
+    // Keep direct carriers in the adapter's return path. Heap-backed
+    // representation and boxing remain in the reference helper.
+    #[inline(always)]
     fn materialize_native_output(
         &mut self,
         linked: &PreparedNativeCall,
@@ -684,37 +688,7 @@ impl Execution<'_> {
                 Returned::Ref(self.alloc_host_proxy(handle)?)
             }
             (PreparedNativeResult::Ref { encoding, vtable }, output) => {
-                let slot = match (encoding, output) {
-                    (
-                        PreparedRefResult::Ordering { tags, option },
-                        NativeOutput::Ordering(order),
-                    ) => {
-                        let [less, equal, greater] = tags;
-                        let tag = match order {
-                            Ordering::Less => less,
-                            Ordering::Equal => equal,
-                            Ordering::Greater => greater,
-                        };
-                        let make = |execution: &mut Self| {
-                            execution.enum_leaf(tag, None, cfg!(target_pointer_width = "64"))
-                        };
-                        match option {
-                            Some(layout) => self.native_option_ref(layout, make)?,
-                            None => make(self)?,
-                        }
-                    }
-                    (PreparedRefResult::Direct, NativeOutput::Value(value)) => {
-                        self.materialize_native_ref(value)?
-                    }
-                    (PreparedRefResult::Option(layout), NativeOutput::Option(value)) => {
-                        self.native_option(layout, value)?
-                    }
-                    (
-                        PreparedRefResult::ScalarResult { error_variants },
-                        NativeOutput::ScalarResult(value),
-                    ) => self.native_scalar_result(value, error_variants)?,
-                    _ => unreachable!("link proved the adapter reference carrier"),
-                };
+                let slot = self.materialize_reference_output(encoding, output)?;
                 if let Some(table) = vtable {
                     Returned::Ref(self.box_native_interface(table, slot)?)
                 } else {
@@ -722,6 +696,41 @@ impl Execution<'_> {
                 }
             }
             _ => unreachable!("link proved the adapter result carrier"),
+        })
+    }
+
+    fn materialize_reference_output(
+        &mut self,
+        encoding: PreparedRefResult,
+        output: NativeOutput,
+    ) -> Result<GcSlot, Fault> {
+        Ok(match (encoding, output) {
+            (PreparedRefResult::Ordering { tags, option }, NativeOutput::Ordering(order)) => {
+                let [less, equal, greater] = tags;
+                let tag = match order {
+                    Ordering::Less => less,
+                    Ordering::Equal => equal,
+                    Ordering::Greater => greater,
+                };
+                let make = |execution: &mut Self| {
+                    execution.enum_leaf(tag, None, cfg!(target_pointer_width = "64"))
+                };
+                match option {
+                    Some(layout) => self.native_option_ref(layout, make)?,
+                    None => make(self)?,
+                }
+            }
+            (PreparedRefResult::Direct, NativeOutput::Value(value)) => {
+                self.materialize_native_ref(value)?
+            }
+            (PreparedRefResult::Option(layout), NativeOutput::Option(value)) => {
+                self.native_option(layout, value)?
+            }
+            (
+                PreparedRefResult::ScalarResult { error_variants },
+                NativeOutput::ScalarResult(value),
+            ) => self.native_scalar_result(value, error_variants)?,
+            _ => unreachable!("link proved the adapter reference carrier"),
         })
     }
 
