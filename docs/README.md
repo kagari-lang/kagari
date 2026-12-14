@@ -17,7 +17,7 @@ below; the public Pages site has not been activated by this work.
 | Numeric library | [Scalar method inventory](spec/builtins.md#numeric-scalar-methods), [integer policies](spec/value-semantics.md#explicit-integer-arithmetic), [float edge cases and precision](spec/value-semantics.md#floating-point-utilities-and-math) |
 | Collections and native modules | [Collection interfaces/storage](spec/collection-access.md), [native declarations](spec/standard-declarations.md) |
 | Failure and execution | [Failure semantics](spec/failure-semantics.md), [execution](spec/execution.md), [runtime](spec/runtime.md), [security/access](spec/security.md), [error reporting](spec/error-reporting.md) |
-| Host integration | [Embedding and Rust DTO/Serde conversion](spec/embedding-api.md), [unified registration, Opaque and checked Host access](spec/host-interop.md) |
+| Host integration | [Rust SDK, selectable Std, DTO conversion and reload](spec/embedding-api.md), [unified registration, Opaque and checked Host access](spec/host-interop.md) |
 | Modules and reload | [Packages/workspaces](spec/packages.md), [Modules](spec/modules.md), [loading](spec/module-loading.md), [activation](spec/module-activation.md) |
 | Executable products | [Bytecode](spec/bytecode.md), [artifacts](spec/artifacts.md), [backend contract](spec/codegen-backend.md), [JIT](spec/jit.md), [AOT deployment](spec/aot.md) |
 | Tooling | [Formatter, checker, linter and KBC disassembler](spec/toolchain-tools.md), [Debugger and adapter](spec/debugger.md), [reflection](spec/reflection.md), [language conformance](spec/language-conformance.md) |
@@ -233,10 +233,6 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
   embeddable host console sharing `SnippetCompiler` with debugger Tier 2
   evaluation; not implemented.
-- [User-facing Rust SDK redesign](sdk-api-redesign.md) proposes a single-crate
-  facade with typed and dynamic script calls, selectable Std modules, typed
-  Rust callbacks, owned and rooted values, scoped Host access and coordinated
-  reload. UX01–UX07 are in progress.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter

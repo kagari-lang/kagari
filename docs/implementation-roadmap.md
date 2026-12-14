@@ -2212,9 +2212,16 @@ Remaining host scope stays here or with existing owners, not a replacement HM qu
 
 ## Rust embedding SDK
 
-[UX01–UX07](sdk-api-redesign.md) are active. Replace the facade in stages,
-preserving Runtime ownership and source-free deployment. The SDK plan owns
-migration, acceptance and current progress.
+The [embedding guide](spec/embedding-api.md) owns the SDK surface and
+the [architecture](architecture.md) defines publication ownership. The
+[SDK measurements](performance-baseline.md#rust-sdk-call-and-installation-costs)
+separate call overhead from startup and artifact sizes.
+
+A remaining footprint tradeoff is repeated prerequisite data in the six
+independently verified Std products. If full-profile binary size becomes a
+deployment constraint, measure shared storage against the current math-only
+and full consumers. Preserve exact owner checks, independent verification and
+the ability to omit unrelated adapters and products.
 
 ## Other queued designs
 
