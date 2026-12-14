@@ -4,7 +4,11 @@ use kagari_bytecode::{
     program::{CompactProgram, ConstantOperand, SlotType, TypedConstant},
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{abi::native_call::JIT_STATUS_OK, ids::FunctionRef, jit::PollSite};
+use kagari_exec::{
+    abi::native_call::JIT_STATUS_OK,
+    ids::FunctionRef,
+    jit::{JitBanks, JitLink, PollSite},
+};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -130,6 +134,45 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         execution.scratch.refs[3] = input_slot;
         execution.scratch.scalars[2] = COUNT;
         execution.scratch.refs[0] = replacement;
+        // Publish a pending frame at its first effect. The original
+        // string is visible only through the shadow after replacement.
+        execution
+            .scratch
+            .reserve(5, 4, false, execution.limits)
+            .unwrap();
+        let mut roots = [input_slot, null];
+        let mut scalars = [COUNT, 0];
+        let mut link = JitLink {
+            previous: std::ptr::null_mut(),
+            pc: call_pc as usize,
+            roots: roots.as_mut_ptr().cast(),
+            scalars: scalars.as_mut_ptr(),
+        };
+        let banks = JitBanks {
+            pending: &mut link,
+            roots: roots.as_mut_ptr().cast(),
+            scalars: scalars.as_mut_ptr(),
+        };
+        make_collection_due(execution.heap);
+        execution.scratch.refs[3] = replacement;
+        let before = execution.heap.live_bytes();
+        // SAFETY: the verified repeat has two slots in each bank and starts at word zero.
+        let status = unsafe { invoke_effect_for_test(execution, 0, Some(banks)) };
+        assert_eq!(status, JIT_STATUS_OK);
+        assert!(execution.heap.live_bytes() < before);
+        let array = execution.scratch.refs[4];
+        // SAFETY: the materialized child roots the allocated array.
+        assert_eq!(
+            unsafe { execution.heap.refs(array) }.unwrap(),
+            [input_slot; COUNT as usize]
+        );
+        let materialized = *execution.scratch.frames.last().unwrap();
+        execution
+            .return_to_caller(materialized, Returned::Ref(array))
+            .unwrap();
+        execution.scratch.refs[1] = null;
+        execution.scratch.refs[3] = input_slot;
+        execution.scratch.scalars[2] = COUNT;
         let caller = execution.scratch.frames.last_mut().unwrap();
         caller.pc = body.exec_pc(call_pc as usize);
         let caller = *caller;
@@ -168,7 +211,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let before_effect = execution.heap.live_bytes();
         // SAFETY: the admitted RepeatRef site reads the protected value and
         // the callee holds its canonical u64 count in scalar local zero.
-        let status = unsafe { invoke_effect_for_test(execution, callee_word) };
+        let status = unsafe { invoke_effect_for_test(execution, callee_word, None) };
         assert_eq!(status, JIT_STATUS_OK);
         let retained_bytes = execution.heap.live_bytes();
         assert!(

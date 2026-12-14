@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn scalar_bank(&mut self) -> ir::Value {
+    pub(super) fn scalar_bank(&mut self) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
@@ -74,7 +74,7 @@ impl BodyLowering<'_> {
         )
     }
 
-    fn roots(&mut self) -> ir::Value {
+    pub(super) fn roots(&mut self) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
@@ -83,7 +83,11 @@ impl BodyLowering<'_> {
         )
     }
 
-    fn load_root(&mut self, roots: ir::Value, src: u32) -> Result<ir::Value, BackendCompileError> {
+    pub(super) fn load_root(
+        &mut self,
+        roots: ir::Value,
+        src: u32,
+    ) -> Result<ir::Value, BackendCompileError> {
         Ok(self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
@@ -92,7 +96,7 @@ impl BodyLowering<'_> {
         ))
     }
 
-    fn clear_outgoing(
+    pub(super) fn clear_outgoing(
         &mut self,
         roots: ir::Value,
         first: u32,
@@ -107,7 +111,7 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn store_root(
+    pub(super) fn store_root(
         &mut self,
         roots: ir::Value,
         dst: u32,
@@ -223,7 +227,7 @@ impl BodyLowering<'_> {
         self.write(dst, ty, value)
     }
 
-    fn read_bits(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
+    pub(super) fn read_bits(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         let (ty, value) = self.read(src)?;
         Ok(self.pack_scalar(ty, value))
     }

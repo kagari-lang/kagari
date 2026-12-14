@@ -4,6 +4,7 @@ use cranelift_codegen::settings::ProbestackStrategy;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
     abi::{
         native_call::{
@@ -12,9 +13,10 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitEntryFn,
+        DirectCall, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{
-            Call, CallWithBanks, Constant, Copy, CopyRoot, Effect, Numeric, Stage, StageBank,
+            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Numeric, Stage,
+            StageBank,
         },
         JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
@@ -841,6 +843,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
         let mut new = [UNWRITTEN; 2];
         let mut trace = EffectTrace {
             banks: JitBanks {
+                pending: ptr::null_mut(),
                 roots: ptr::null_mut(),
                 scalars: old.as_mut_ptr(),
             },
@@ -911,10 +914,12 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let mut grown = [0, 0];
         let mut trace = BankTrace {
             banks: JitBanks {
+                pending: ptr::null_mut(),
                 roots: roots.as_mut_ptr(),
                 scalars: scalars.as_mut_ptr(),
             },
             next: JitBanks {
+                pending: ptr::null_mut(),
                 roots: moved.as_mut_ptr(),
                 scalars: grown.as_mut_ptr(),
             },
@@ -1060,5 +1065,83 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             ]
         );
         assert_eq!(trace.polls.sites, [called, called, called]);
+    }
+}
+
+#[test]
+fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
+    unsafe extern "C" fn unexpected_finish(_: *mut c_void, _: i32, _: usize, _: *mut u64) -> i32 {
+        JIT_STATUS_ENGINE_FAULT
+    }
+
+    let leaf = JitBody {
+        slots: vec![],
+        param_count: 0,
+        outgoing_scalars: 0,
+        blocks: vec![JitBlock {
+            instructions: vec![],
+            terminator: Return {
+                pc: 19,
+                value: None,
+            },
+        }],
+    };
+    let site = DirectCall {
+        pc: 3,
+        target: 0,
+        result: None,
+        root_result: None,
+        snapshot: None,
+        sources: Box::default(),
+        terminals: Box::new([(19, None)]),
+        bases: [0, 0],
+        params: [0, 0],
+        ends: [0, 0],
+        consumed: [0, 0],
+        extents: [0, 0],
+        first_out: 0,
+        clear: 0,
+    };
+    let parent = JitBody {
+        slots: vec![],
+        param_count: 0,
+        outgoing_scalars: 0,
+        blocks: vec![JitBlock {
+            instructions: vec![Direct(Box::new(site))],
+            terminator: Trap { pc: 5 },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(leaf), Some(parent)], &CancellationToken::default())
+        .unwrap();
+    assert!(image.largest_frame() >= image.entry(0).unwrap().stack_bytes());
+    let entry = image.entry(1).unwrap();
+    let mut banks = JitBanks {
+        pending: ptr::null_mut(),
+        roots: ptr::null_mut(),
+        scalars: ptr::null_mut(),
+    };
+    for (available, count, status) in [
+        (0, 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 1, ScalarTrap::Trap.status(5).unwrap()),
+    ] {
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(1, available, [0, 0]);
+        ctx.finish = Some(unexpected_finish);
+        let mut out = UNWRITTEN;
+        // SAFETY: the image is live. Neither body has any arguments or
+        // root slots, both fit the machine stack, and all helpers reject.
+        let actual = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+        assert_eq!(actual, status);
+        assert_eq!(ctx.return_pc, usize::MAX);
+        assert_eq!(out, UNWRITTEN);
+        assert_eq!(ctx.direct_entries, count);
+        assert!(banks.pending.is_null());
     }
 }

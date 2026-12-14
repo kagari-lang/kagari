@@ -64,6 +64,16 @@ undo it. Only a complete run of argument copies from live locals into
 distinct outgoing slots can be moved to the miss path. Obtain capacity
 without reserving frames or raising errors for calls that never execute.
 
+A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
+may share the invocation context and use a native-stack shadow after
+checking logical and machine resources. It must retain the precise
+parent PC and all live bank contents. Before any collection, reentry or
+error inspection, publish every pending frame in order. On success the
+verified terminal determines the result slot. Restore the terminal
+sentinel before resuming the caller. A materialized child returns via
+Runtime. Count each actual native entry, including faulted children.
+Backend observation selects the ordinary route.
+
 For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages both banks directly in Runtime's rooted
@@ -74,8 +84,8 @@ headroom independently of VM limits.
 References never travel through the scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. The Runtime invocation begins with
-`JitBanks`. It lends the current frame's initialized roots and scalar slots
-until the next callback. A callback that returns success restores the frame
+`JitBanks`. Its bases identify the current initialized windows until
+the next callback or direct frame change. A callback that returns success restores the frame
 and renews both bases. All live references are visible to the ordinary
 collector on every such transfer. No interior address survives a transfer.
 

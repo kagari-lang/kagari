@@ -657,7 +657,7 @@ never pay back.
 
 ## 6. Implementation order and acceptance
 
-JV00 through JV02 have local evidence below. JV03 is active. The Windows measurements are historical controls.
+JV00 through JV04 have local evidence below. JV05 is active. The Windows measurements are historical controls.
 Treat OC01–OC10 as the starting implementation. Preserve the [existing
 native tests](../crates/kagari/tests/compact_jit.rs) and use the
 [paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
@@ -684,7 +684,7 @@ Test `opt_level=speed` separately against the existing backend configuration.
 ### Performance objectives
 
 Aim for **HotSpot parity** on comparable hot code. These are proposed
-engineering targets. No v2 result has been measured. Cranelift compiles
+engineering targets. Local candidates are measured below. Cranelift compiles
 the IR supplied by Kagari. The runtime and lowering layers must expose
 the same optimization opportunities before attributing a gap to the backend.
 
@@ -1578,3 +1578,209 @@ oracle and distinguishing both setter receivers, six affected cases
 passed under each cancellation policy. Structure, fixture format,
 workspace fmt, workspace Clippy, relative links and diff checks passed.
 Full CI and Windows/Linux execution remain pending.
+
+### JV04 · Actual call edges and calling conventions
+
+**Why direct calls matter.** Count physical entries by selected body in
+a separate JV03 diagnostic worker, two unobserved full-size invocations
+per frozen KBC. In the second List invocation, 4,213,500 of the 8,511,002
+JIT entries executed `is_shorter_than` and another 4,213,500 executed
+`tak`. Towers split 19,668,002 entries almost equally between push, pop,
+move and recursion. Queens spent 8,760,000 entries in `get_row_column`
+out of 12,081,002. Permute called swap 10,078,000 times and permute
+8,660,000 times. NBody had only 250,017 entries with 9,500,052 mixed
+bank transitions. Its frequent work needs installed Native operations
+investigated separately. All fourteen warm probes recorded zero VM
+entries. The original full JV00 DeltaBlue measurement remains mixed.
+
+**Mechanisms and owners.** Wasmtime 50.0.1 at the locked Cranelift
+[revision](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/func_environ.rs#L1828-L1885)
+can call local functions with a shared context and obtain a separate
+target context for imports. Its [entry ABI](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/runtime/vm/vmcontext.rs)
+distinguishes host array calls and internal calls. The
+[stack limit](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/compiler.rs#L498-L546)
+can rely on trap handling unavailable here. Check headroom before
+consuming the generated frame. Use the [final frame layout](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/abi.rs)
+including clobbers, explicit slots, spills and outgoing arguments,
+plus the existing 128-byte allowance per three-pointer call. Keep
+Windows inline probing. Count actual text separately from the
+[16-byte reservation per branch relocation](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/jit/src/compiled_blob.rs#L50-L69).
+The linker may need a veneer for a distant target.
+
+CoreCLR v10.0.0 [Windows x64](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/targetamd64.cpp#L164-L198)
+shares ordinal positions across integer and floating arguments. Its
+[Arm64 classifier](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/targetarm64.cpp#L148-L169)
+uses separate queues for ordinary calls. An [unmanaged transition](https://github.com/dotnet/runtime/blob/v10.0.0/docs/design/coreclr/botr/clr-abi.md#L191-L209)
+activates a frame and protects returned references.
+[GCInfo](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/gcencode.cpp#L4640-L4674)
+relates live pointers to offsets for the Runtime decoder. HotSpot's
+[compiled oop maps](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp)
+assign argument roots to the callee. V8 13.8.258.6
+[Maglev frame iteration](https://github.com/v8/v8/blob/13.8.258.6/src/execution/frames.cc#L2157-L2192)
+distinguishes tagged slots, outgoing arguments and pushed registers.
+Kagari's collector runs at explicit transitions. A generated frame can
+hold a short-lived typed shadow if it publishes all roots into Scratch
+before any observable operation and never scans the machine stack.
+
+**Isolate the transitions.** Disable all call substitutions on both sides.
+Use the JV00 matched protocol, fresh workers, ABBA, ns/iteration.
+Bypassing the interpreter drive on an already selected native target
+reduced step from 112.06 to 105.95 and Option from 204.12 to 192.01.
+Borrowing the active lease and reusing selection lowered step from
+102.57 to 98.87 in the next pair. A Rust entry bridge, generated call
+to the selected function pointer with shared context and Rust return
+bridge reduced step from 94.50 to 63.44 and Option from 178.39 to
+143.32. Native imports paid extra classification (48.26 to 57.05).
+Discard these prototypes. Resolving, committing and unwinding even two
+small Rust transitions for each operation still dominates trivial code.
+
+Compile a private variant for each referenced one-block scalar leaf
+using the same numeric lowering and checked status, with a single
+verified terminal. Retain admission, parent continuation, actual entry
+accounting and fault identity. The fallible call uses the original
+path only on failed preflight. All six modes used one release worker,
+in ABCDEFFEDCBA order. Reverse case order in the second half. The
+last two columns also defer staging to the cold branch.
+
+| ns | Runtime | Native packet | Fast packet | Reload registers | SSA registers | Fast SSA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Step | 113.902 | 4.347 | 4.346 | 4.453 | 2.342 | 2.332 |
+| Helper recurrence | 120.075 | 8.817 | 8.817 | 8.829 | 6.821 | 6.821 |
+| One scalar | 112.280 | 2.172 | 2.187 | 2.118 | 2.088 | 2.071 |
+| Five scalars | 114.740 | 2.408 | 2.454 | 2.548 | 2.158 | 2.137 |
+| Calls | 119.590 | 4.285 | 4.273 | 4.354 | 4.283 | 4.331 |
+
+Five-scalar ARM64 VCode lost `ldr x7, [x1, #32]` and sign-extended
+`w6` directly. Callee text fell 28 to 24 B. Caller text grew 440 to
+452 B with a 144 B frame in both. Fast SSA and ordinary SSA produced
+the same sizes. Step SSA ranges were 2.320–2.364 and 2.330–2.333.
+These private copies would add compilation and storage for precisely
+the kernels that already inline faster. Retain the shared C entry and
+cold staging. Fast is a private, unstable convention. This experiment
+does not validate a Windows register mapping or a new external ABI.
+
+**First independent managed calls.** A caller-owned shadow holds
+initialized copies of the admitted callee slots. While native code
+cannot collect, the machine stack owns these intermediates. A helper
+must hand them to Scratch first. Retain the terminal PC to recover
+the reference result from its actual bank. Never reuse that PC as the
+parent's terminal. In the first comparison the enum match fell from
+105.765 to 5.776 ns. Allowing the verified temporary outgoing slot of
+an immediate constructor then reduced Option from 208.06 to 114.05
+and Result from 209.20 to 115.59. The non-observed counter for Option
+still showed 50,003 Runtime calls to the wrapper alongside 50,003 direct
+producer calls. Enum match hit 50,003 direct calls and only two Runtime
+entries including the driver. Its caller occupied 700 B with a 144 B frame.
+
+Screen with full frozen KBC, one fresh process per side in each half
+of ABBA, one warmup and two samples after the coverage probe. This
+is a mechanism screen. The final benchmark uses its own full protocol.
+Single-return targets reduced Queens from 1,341.80 to 271.82 ms and
+Permute from 1,969.78 to 1,054.51. Richards fell from 3,326.38 to
+2,959.27. Towers was flat and List regressed 1,139.13 to 1,182.08.
+Both hot helpers have distinct returns. Mapping up to four exact
+terminals and allowing effects to publish a pending frame reduced
+Towers from 2,221.36 to 1,250.65 and List from 1,180.74 to 726.77.
+Storage stayed flat at 1,932.81 vs 1,929.95 ms. Recursion and allocation
+still paid repeated Runtime costs. Evaluate chained calls next.
+
+**Adopt chained direct calls.** See the [worked example and ownership
+rules](architecture/runtime/calls.md#same-image-machine-calls).
+A direct child can itself be a caller, including recursion. Each suspended
+native frame owns one 32 B link on Arm64 plus bounded child storage,
+never an Actor-wide parallel stack. Only touched direct sites add shadow
+slots to the emitted frame. The slots contribute to its measured bound
+even on an untaken path. No allocation occurs to publish a chain. It
+requires one linear walk to reverse links and one to install the frames.
+A child that returns before any helper incurs neither walk.
+
+Restrict each target to sixteen blocks, 64 decoded operations, at most
+four return origins, sixteen words per bank including outgoing and the
+previous eight-root caller retirement bound. Each expanded site consumes
+one or more units of the shared 128-unit caller budget. Exclude certified
+scalar self-tail sites. Predeclare compatible compiled targets in wire
+order. Resolve recursive references through the same Cranelift module,
+with one import per distinct callee per caller. The original call still
+handles omitted targets, mixed tiers, retained callers and literal table
+changes. There is no independently patched entry or persistent site cache.
+
+At outer ingress bound physical depth by remaining stack less the
+outer frame and two 128 KiB margins, divided by the largest complete
+machine-frame bound in that image. This can reject a fast path because
+of an unrelated cold function. A rejection only selects the checked
+Runtime path. At every direct edge check that both banks fit, logical
+and machine frames remain, and the initial committed-byte test succeeded.
+A trial with four separate counters reduced Option from 114.15 to
+14.02 ns and Vec iteration from 453.84 to 164.20. It increased enum
+match from 5.84 to 7.23 and total text for that module from 121,612
+to 191,284 B. With a single packed capacity word the same module took
+66.36 ms / 178,540 B to prepare vs 70.34 ms / 191,284 B. Enum match
+fell from 7.14 to 6.08 ns. Each 16-bit lane holds a conservative
+15-bit capacity plus a high bit. No checked demand can exceed 32,767,
+so each independent subtraction is nonnegative before considering the
+high bit. Require all high bits to remain set. Charge only the displacement
+to child outgoing slots after checking the full window. Never round up
+availability. A demand above the representation goes through Runtime.
+
+| Full-size screen, ms | Single child | Chained | Chained process range |
+| --- | ---: | ---: | ---: |
+| Towers | 1254.99 | 264.59 | 264.54–264.64 |
+| List | 733.52 | 256.48 | 256.37–256.60 |
+| Permute | 1054.20 | 187.13 | 186.36–187.90 |
+| Queens | 271.46 | 128.56 | 128.44–128.69 |
+| Storage | 1940.21 | 1911.81 | 1909.62–1914.00 |
+
+Adding scalar-stack input to the same mechanism reduced the full
+`fib(20)` invocation from 2,509.15 to 119.56 µs (multiply the harness's
+per-size-unit statistic by 20). The last comparison moved complete
+argument-copy runs to the cold edge, including permutations. Median
+Fibonacci fell from 120.33 to 115.40 µs, Towers from 246.10 to 208.75 ms,
+List from 250.33 to 230.05 ms and Queens from 111.59 to 106.19 ms.
+Option and Result took 11.44 and 11.61 ns. Vec indexing stayed near
+111 ns vs VM 75. Most residual work needs installed Native analysis.
+
+**Review and recovery.** The initial bridge experiment borrowed the
+caller through Execution while attempting a nested mutable borrow.
+Borrow the immutable active image separately or pin retained code.
+A diagnostic leaf needed correct module visibility and extraction of
+stopped state before reborrowing Execution. The production compiler
+needs mutable module access for imports. Independent review found that a
+completed child PC could survive a later parent trap. Restore the sentinel
+immediately after reading the child's terminal. A real two-body native
+test checks insufficient machine credit, a successful direct call followed
+by a parent trap, untouched result, entry count and the empty link chain.
+Reject unrepresentable windows at projection before allocating a shadow.
+Review also led to a separate chain test where the first effect allocates,
+a suspended caller retains a different temporary, the inner function
+commits a write, traps and retries. The forced-collection Runtime case
+removes the last non-shadow copy of the dynamic string before publishing.
+A separate three-frame SDK path enters interpreted code, invokes Host
+and reenters native code allocating more than a heap quota of garbage.
+The existing unique Host loan, swallowed cancellation, panic containment,
+scheduled drive and retry checks remain in place.
+
+After separating setup, call and continuation lowering, the ARM64
+diagnostic worker reads finalized text. Option step is 712 B with a
+160 B frame. It loads capacity at +56, subtracts the packed demand,
+masks with `0x8000800080008000` and branches. The `bl` at +212 calls
+the 88 B producer. Four static indirect calls include the slow edges.
+The wrapper still materializes a native result word and the shadow.
+On the second invocation, Option and Result each executed one Runtime
+entry and 100,007 direct calls with zero VM entries and zero publications.
+Fibonacci recorded one plus 21,891 direct entries. Towers recorded one
+plus 19,668,001 and 1,201 published frames. List recorded one plus
+8,511,001 and 48,001 published frames. Vec indexing still required
+50,018 Native calls and 50,004 published frames. Richards still entered
+6,579,000 closures. Storage had 9,557,000 ordinary Script calls. Its tree
+constructor has a wide outgoing array window and an 18-block body.
+These are separate diagnostic counts with instrumentation outside timing.
+
+Local checks passed for four generated-code cases, five Runtime cases,
+21 SDK cases, four cancellation-enabled SDK cases, eleven projection
+tests and the standalone frontend-free consumer in both policies.
+The 512 KiB thread test verifies synchronous and scheduled stack
+exhaustion and recovery. Fixed two structure findings by importing
+the signature and memory module at their owners. Structure, fixture
+format, workspace fmt, workspace Clippy and diff checks passed.
+Windows DLL, Linux and exhaustive CI remain pending. No claim of
+external ABI support for private experiments.

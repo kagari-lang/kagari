@@ -1,5 +1,7 @@
 use core::cmp::PartialOrd;
 
+use core::fmt::Display;
+
 use effect_probe::{Driver, cancel_here, drive};
 
 static var COMMITTED: i32 = 0;
@@ -7,6 +9,13 @@ static var COMMITTED: i32 = 0;
 pub fn produce(seed: i32) -> i32 {
     if seed < 0 {
         cancel_here()
+    } else if seed == 23 {
+        var index = 0;
+        while index < 4096 {
+            val garbage = [index];
+            index = garbage[0] + 1;
+        }
+        index + seed
     } else {
         seed * 2 + 1
     }
@@ -24,4 +33,18 @@ pub async fn scheduled_run(driver: Driver, mode: i32, seed: i32) -> i32 {
 
 pub fn committed() -> i32 {
     COMMITTED
+}
+
+fn interpreted(driver: Driver, seed: i32) -> i32 {
+    if "{seed}" == "" {
+        0
+    } else {
+        drive(driver, 0, seed)
+    }
+}
+
+pub fn through_host(driver: Driver, seed: i32) -> i32 {
+    val suspended = [seed + 1];
+    val result = interpreted(driver, seed);
+    suspended[0] + result
 }

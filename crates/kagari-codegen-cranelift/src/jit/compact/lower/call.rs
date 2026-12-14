@@ -17,7 +17,10 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     inline::{Input, MAX_STEPS, Right, Step},
-    jit::{InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitInstruction, JitVmCtx},
+    jit::{
+        InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitInstruction,
+        JitVmCtx,
+    },
 };
 use std::mem::{offset_of, size_of};
 
@@ -70,7 +73,7 @@ impl CallLowering {
         })
     }
 
-    fn stack(&mut self, builder: &mut FunctionBuilder<'_>) -> ir::StackSlot {
+    pub(super) fn stack(&mut self, builder: &mut FunctionBuilder<'_>) -> ir::StackSlot {
         *self.stack.get_or_insert_with(|| {
             // Exactly the outgoing bank followed by one reusable result word.
             // An empty bank still provides an aligned non-null pointer for zero arguments.
@@ -104,28 +107,34 @@ fn admission(
             }
         }
     }
-    let mut admitted = None;
-    for (offset, required) in [
-        (offset_of!(JitVmCtx, inline_depth), i64::from(depth)),
-        (offset_of!(JitVmCtx, inline_slots), i64::from(slots)),
-        (offset_of!(JitVmCtx, inline_refs), i64::from(refs)),
-    ] {
-        if required != 0 {
-            let available =
-                builder
-                    .ins()
-                    .load(types::I32, MemFlagsData::trusted(), vmctx, offset as i32);
-            let fits =
-                builder
-                    .ins()
-                    .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, available, required);
-            admitted = Some(match admitted {
-                Some(other) => builder.ins().band(other, fits),
-                None => fits,
-            });
-        }
+    if depth == 0 {
+        return Ok(None);
     }
-    Ok(admitted)
+    let Some(demand) = JitCapacity::demand(depth.into(), 0, [refs.into(), slots.into()]) else {
+        return Ok(Some(builder.ins().iconst(types::I8, 0)));
+    };
+    Ok(Some(capacity(builder, vmctx, demand).1))
+}
+
+pub(super) fn capacity(
+    builder: &mut FunctionBuilder<'_>,
+    ctx: ir::Value,
+    demand: u64,
+) -> (ir::Value, ir::Value) {
+    let available = builder.ins().load(
+        types::I64,
+        MemFlagsData::trusted(),
+        ctx,
+        offset_of!(JitVmCtx, capacity) as i32,
+    );
+    let balance = builder.ins().iadd_imm_s(available, -(demand as i64));
+    let guards = builder
+        .ins()
+        .band_imm_s(balance, JitCapacity::GUARDS as i64);
+    let ready = builder
+        .ins()
+        .icmp_imm_s(IntCC::Equal, guards, JitCapacity::GUARDS as i64);
+    (available, ready)
 }
 
 impl BodyLowering<'_> {
@@ -240,21 +249,43 @@ impl BodyLowering<'_> {
                 )?;
             }
             InlineArgs::Banks(args) => {
-                let (roots, scalars) = args
-                    .sources
-                    .split_at_checked(usize::from(args.root_sources))
-                    .ok_or_else(|| internal_error("invalid root count"))?;
-                for (i, &src) in roots.iter().enumerate() {
-                    self.copy_root(args.ref_base + i as u32, src)?;
-                }
-                for (i, &src) in scalars.iter().enumerate() {
-                    self.stage_bank(args.scalar_base + i as u32, src)?;
-                }
+                self.stage_sources(
+                    &args.sources,
+                    args.root_sources,
+                    [args.ref_base, args.scalar_base],
+                    None,
+                )?;
                 self.call_with_banks(site.pc as usize, site.result())?;
             }
         }
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
+        Ok(())
+    }
+
+    pub(super) fn stage_sources(
+        &mut self,
+        sources: &[u32],
+        refs: u8,
+        bases: [u32; 2],
+        snapshot: Option<u32>,
+    ) -> Result<(), BackendCompileError> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let (roots, scalars) = sources
+            .split_at_checked(usize::from(refs))
+            .ok_or_else(|| internal_error("invalid root count"))?;
+        for (i, &src) in roots.iter().enumerate() {
+            self.copy_root(bases[0] + i as u32, src)?;
+        }
+        for (i, &src) in scalars.iter().enumerate() {
+            if let Some(first) = snapshot {
+                self.stage(first + i as u32, src)?;
+            } else {
+                self.stage_bank(bases[1] + i as u32, src)?;
+            }
+        }
         Ok(())
     }
 

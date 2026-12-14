@@ -96,6 +96,19 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), bump);
         assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 20);
 
+        if !mixed {
+            // Retry with both windows already warm. A direct leaf must
+            // materialize its failing frame after the first store.
+            let Err(error) = actor.call(caller, (&values, &spare, 0, false), &cancel) else {
+                panic!("warm leaf should trap");
+            };
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            let at = error.location().unwrap();
+            assert_eq!(at.function(), &leaf);
+            assert_eq!(at.word_pc(), divide_pc);
+            assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 20);
+        }
+
         // The same actor must fit the retry into three frames. The returned
         // root must alias the original input, not just contain the same value.
         let before = actor.jit_entries();
@@ -535,4 +548,46 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
         actor.jit_entries() - before,
         if EXECUTION_CANCELLATION { 7 } else { 5 }
     );
+}
+
+#[test]
+fn pending_callers_preserve_temporaries_and_publish_before_the_first_allocation() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let handoff = program
+        .bind::<(ArrayRoot<i32>, i32), ArrayRoot<i32>>("handoff")
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        max_heap_bytes: 32 * 1024,
+        ..Limits::default()
+    });
+    let spare = actor.call(make, (10,), &cancel).unwrap();
+    actor.start_backend_observation();
+    let first = actor.call(handoff, (&spare, 5), &cancel).unwrap();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 5, 0));
+    assert_eq!(actor.call(read, (&first,), &cancel).unwrap(), 20);
+    assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 19);
+    let before = actor.jit_entries();
+    let Err(error) = actor.call(handoff, (&spare, 0), &cancel) else {
+        panic!("expected checked division failure")
+    };
+    assert_eq!(actor.jit_entries() - before, 5);
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let site = error.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("consume"));
+    assert_eq!(site.word_pc(), pc);
+    assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 22);
+    let next = actor.call(handoff, (&spare, 3), &cancel).unwrap();
+    assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 35);
+    assert_eq!(actor.call(read, (&next,), &cancel).unwrap(), 20);
+    assert_eq!(actor.call(read, (&first,), &cancel).unwrap(), 20);
 }

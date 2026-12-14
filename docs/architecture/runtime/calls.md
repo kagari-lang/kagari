@@ -38,6 +38,61 @@ Insufficient room re-enters the original edge. A limit of two including
 the outer caller fails at the call inside next, before the add. Calls
 that could expose intermediate frames or roots remain explicit.
 
+## Same-image machine calls
+
+Consider `retain(make(17), make(3), spare, divisor)` in the
+[handoff fixture](../../../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr).
+The two constructors run left to right. The second can collect.
+The caller must protect the first result. Inside `retain`, the first
+array must survive another call to `consume`, even though it is absent
+from that call's arguments. A successful nested return makes the result
+reachable from the caller before the child disappears.
+
+[Direct projection](../../../crates/kagari-bytecode/src/native/jit/substitute.rs)
+keeps the wire target, signature placement, result bank and exact Return
+positions. The [image compiler](../../../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+declares local targets before emitting calls, including recursive edges.
+One finalized module owns the graph. The active invocation pins that
+module. A different image, exclusion, observer, enabled cancellation or
+Host scope withholds capacity. A target requiring its own literal table
+or outside this compilation uses Runtime selection.
+
+At outer entry, reserve the actual machine frame and helper margin from
+measured available stack. Limit direct nesting by the largest final
+machine frame in this image. Independently bound logical depth, reference
+slots and scalar slots by both limits and already paid Scratch capacity.
+At each taken call, [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+checks both full bank ends before subtracting the displacement to the
+child's outgoing starts. A shortfall follows the original call, which
+can grow Scratch, report a fault or enter another backend. No direct
+machine call starts before all four checks pass.
+
+```text
+Scratch caller → native retain → native consume → allocation
+                   link 1          link 2            |
+Scratch caller → Scratch retain → Scratch consume ← publish
+```
+
+Each native caller owns one reusable aligned shadow with a link,
+initialized slots and a separate result word. A pending link also
+records the parent call PC. The first Runtime transition
+[publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
+oldest first. Reversing links in place takes linear time and constant
+auxiliary space. No operation can collect before publication finishes.
+An effect, interpreter or Host call can now use the existing precise
+scanner, type environments, guard ownership and error handling.
+Publication consumes the links. Subsequent execution uses the renewed
+Scratch bases. A published child returns via ordinary Runtime validation.
+
+If the same link remains pending at successful return, no collecting
+or reentrant operation intervened. Match the actual Return PC against
+the projected terminal set, copy a reference directly to the caller's
+protected destination, clear outgoing roots and restore the parent
+banks. A numerical trap instead publishes pending frames and advances
+to the failing instruction. Earlier writes are final. Each invocation
+contains failures inside Rust callbacks. A stopped chain unwinds with
+status alone and its first failure wins.
+
 ## Native call, prepared slots and mutable services
 
 A Native call uses an installed adapter and checked import layout and callable

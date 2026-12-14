@@ -1,11 +1,13 @@
 //! Enter native bodies after Compact admission. Helpers borrow execution only
 //! for the duration of each synchronous transition.
 mod call;
+mod direct;
 mod effect;
 
 use std::{
     any::Any,
     ffi::c_void,
+    mem,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     ptr,
     sync::Arc,
@@ -16,7 +18,7 @@ use kagari_exec::{
     abi::native_call::{
         EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
     },
-    jit::{JIT_STATUS_TAIL, JitBanks, JitEntry, JitVmCtx, PollSite, ScalarTrap},
+    jit::{JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitVmCtx, PollSite, ScalarTrap},
 };
 use kagari_types::{
     arithmetic::ArithmeticError,
@@ -133,7 +135,8 @@ impl Execution<'_> {
         if body.is_async || frame.pc != body.entry_pc {
             return Ok(None);
         }
-        check_stack(native.stack_bytes(), remaining_stack())?;
+        let remaining = remaining_stack();
+        check_stack(native.stack_bytes(), remaining)?;
         let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
@@ -200,9 +203,20 @@ impl Execution<'_> {
             effect::native_effect,
         );
         context.constants = constants;
-        context.inline_depth = depth;
-        context.inline_slots = slots;
-        context.inline_refs = refs;
+        context.finish = Some(direct::finish);
+        let largest = lease
+            .compiled
+            .image()
+            .expect("native image")
+            .largest_frame();
+        let stack_credit = remaining
+            .unwrap_or_default()
+            .saturating_sub(native.stack_bytes())
+            .saturating_sub(2 * POLL_STACK_MARGIN)
+            .checked_div(largest)
+            .unwrap_or(0)
+            .min(u32::MAX as usize) as u32;
+        context.capacity = JitCapacity::available(depth, stack_credit, [refs, slots]);
         let mut result = 0;
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
         // and roots are exclusively projected from initialized Scratch.
@@ -210,7 +224,16 @@ impl Execution<'_> {
         // The argument pointer is consumed before the first helper.
         // The entry never retains pointers or unwinds through the ABI.
         let status = unsafe { native.invoke(&mut context, args, &mut result) };
-        if let Some(stopped) = state.stopped {
+        let stopped = state.stopped;
+        if context.direct_entries != 0 {
+            let total = &mut self
+                .native
+                .as_deref_mut()
+                .expect("native caller")
+                .jit_entries;
+            *total = total.saturating_add(context.direct_entries);
+        }
+        if let Some(stopped) = stopped {
             return match stopped {
                 Stopped::Fault(fault, origin) => {
                     *fault_origin = origin;
@@ -323,6 +346,7 @@ impl Execution<'_> {
         let scratch = &mut *self.scratch;
         let frame = scratch.frames.last().expect("admitted native frame");
         JitBanks {
+            pending: ptr::null_mut(),
             roots: scratch
                 .refs
                 .as_mut_ptr()
@@ -361,6 +385,14 @@ impl Invocation<'_, '_> {
         let mut origin = FaultOrigin::Instruction;
         self.stopped = Some(
             match catch_unwind(AssertUnwindSafe(|| {
+                if !self.banks.pending.is_null() {
+                    let head = mem::replace(&mut self.banks.pending, ptr::null_mut());
+                    // SAFETY: only the executing native chain can install
+                    // links. Its stack storage stays live across the handoff.
+                    unsafe {
+                        direct::publish(head, self.execution)?;
+                    }
+                }
                 let status = run(self.execution, &mut origin)?;
                 // Successful self-tail restarts also reborrow the scalar
                 // window, even if its address did not change.
@@ -434,10 +466,15 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
 /// # Safety
 /// The active test frame, word PC, and both banks must satisfy the verified JIT
 /// effect contract, including the live reference bank and scalar carriers.
+/// A pending chain requires initialized storage for both complete windows.
 #[cfg(test)]
-pub(super) unsafe fn invoke_effect_for_test(execution: &mut Execution<'_>, pc: usize) -> i32 {
+pub(super) unsafe fn invoke_effect_for_test(
+    execution: &mut Execution<'_>,
+    pc: usize,
+    shadow: Option<JitBanks>,
+) -> i32 {
     let mut state = Invocation {
-        banks: execution.jit_banks(),
+        banks: shadow.unwrap_or_else(|| execution.jit_banks()),
         execution,
         stopped: None,
     };

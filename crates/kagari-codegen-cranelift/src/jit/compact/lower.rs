@@ -1,9 +1,10 @@
 //! Lower verified Compact bodies to the shared native entry ABI.
 mod call;
+mod direct;
 mod managed;
 mod numeric;
 
-use self::{call::CallLowering, numeric::Exit};
+use self::{call::CallLowering, direct::DirectCalls, numeric::Exit};
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
@@ -33,17 +34,34 @@ pub(crate) fn define(
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
+    define_linked(module, symbol, body, cancel, None, &[])
+}
+
+pub(super) fn signature(module: &impl Module) -> Signature {
+    let mut signature = module.make_signature();
+    signature
+        .params
+        .extend([AbiParam::new(module.target_config().pointer_type()); 3]);
+    signature.returns.push(AbiParam::new(types::I32));
+    signature
+}
+
+pub(super) fn define_linked(
+    module: &mut impl Module,
+    symbol: Option<&str>,
+    body: &JitBody,
+    cancel: &CancellationToken,
+    declared: Option<FuncId>,
+    targets: &[Option<FuncId>],
+) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
     let target = module.target_config();
     let pointer = target.pointer_type();
-    let ptr_param = AbiParam::new(pointer);
-    let status = AbiParam::new(types::I32);
     let mut context = module.make_context();
-    context.func.signature.params.extend([ptr_param; 3]);
-    context.func.signature.returns.push(status);
-
+    context.func.signature = signature(module);
+    let direct_calls = DirectCalls::new(body, targets, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
     let prologue = builder.create_block();
@@ -72,6 +90,7 @@ pub(crate) fn define(
         runtime,
         calls,
         effects: None,
+        direct_calls,
         out,
         error,
     };
@@ -80,11 +99,15 @@ pub(crate) fn define(
 
     check_cancel(cancel)?;
     let signature = &context.func.signature;
-    let id = match symbol {
-        Some(name) => module.declare_function(name, Linkage::Export, signature),
-        None => module.declare_anonymous_function(signature),
-    }
-    .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?;
+    let id = if let Some(id) = declared {
+        id
+    } else {
+        match symbol {
+            Some(name) => module.declare_function(name, Linkage::Export, signature),
+            None => module.declare_anonymous_function(signature),
+        }
+        .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?
+    };
     module
         .define_function(id, &mut context)
         .map_err(|e| internal_error(format!("define Compact native body: {e}")))?;
@@ -120,6 +143,19 @@ pub(crate) fn define(
         .checked_add(ABI_OVERHEAD)
         .ok_or_else(|| internal_error("Compact native stack bound overflow"))?;
     let code_bytes = code.code_info().total_size;
+    // Cranelift JIT can redirect a distant call to a 16-byte veneer
+    // following this body. Bound its reach before finalizing relocations.
+    if symbol.is_none() && !targets.is_empty() {
+        let reach = if cfg!(target_arch = "aarch64") {
+            1u64 << 27
+        } else {
+            1u64 << 31
+        };
+        let reserved = (code.buffer.relocs().len() as u64) * 16;
+        if reserved != 0 && u64::from(code_bytes) + reserved >= reach {
+            return Err(internal_error("Compact call veneer out of range"));
+        }
+    }
     Ok((
         id,
         ObjectBody {
@@ -138,6 +174,7 @@ struct BodyLowering<'a> {
     runtime: ir::Value,
     calls: CallLowering,
     effects: Option<ir::SigRef>,
+    direct_calls: DirectCalls,
     out: ir::Value,
     error: ir::Block,
 }
@@ -267,6 +304,7 @@ impl BodyLowering<'_> {
                 result,
                 self_tail,
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
+            JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;

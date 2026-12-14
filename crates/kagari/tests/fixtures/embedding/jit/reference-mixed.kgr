@@ -1,3 +1,5 @@
+use core::cmp::PartialOrd;
+
 use core::fmt::Display;
 
 pub fn make(seed: i32) -> [i32] {
@@ -85,4 +87,26 @@ pub fn carry(items: [i32], signed: i32, unsigned: u32) -> i64 {
     val options = [Choice::First, Choice::Items(items), Choice::Last];
     val tags = update(options[0], 1) * 100 + update(options[1], signed) * 10 + update(options[2], 2);
     widen(Number::Signed(signed)) + widen(Number::Unsigned(unsigned)) + (tags as i64)
+}
+
+fn consume(value: [i32], spare: [i32], divisor: i32) -> [i32] {
+    val saved = [value];
+    var i = 0;
+    while i < 4096 {
+        val garbage = [i];
+        i = garbage[0] + 1;
+    }
+    spare[0] += saved[0][0];
+    spare[0] += 30 / divisor;
+    saved[0]
+}
+
+fn retain(only_here: [i32], temporary: [i32], spare: [i32], divisor: i32) -> [i32] {
+    val result = consume(temporary, spare, divisor);
+    result[0] += only_here[0];
+    result
+}
+
+pub fn handoff(spare: [i32], divisor: i32) -> [i32] {
+    retain(make(17), make(3), spare, divisor)
 }

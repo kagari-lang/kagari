@@ -4,13 +4,16 @@ use super::{CallPolicy, Projection, managed::Layouts, scalar_type};
 use crate::{
     program::{CompactTarget, SlotBank},
     verify::inline::terminal_store,
-    word::{Opcode, Operands},
+    word::{Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     inline::ScalarExpr,
-    jit::{BankArgs, InlineArgs, InlineBody, InlineCall, JitInstruction, Prefix, Transfer},
+    jit::{
+        BankArgs, DirectCall, InlineArgs, InlineBody, InlineCall, JitCapacity, JitInstruction,
+        Prefix, Transfer,
+    },
 };
 use kagari_types::ty::TyKind;
 
@@ -21,6 +24,120 @@ struct Target {
 }
 
 impl Projection<'_> {
+    pub(super) fn direct_call(
+        &self,
+        index: usize,
+        op: &JitInstruction,
+        block: &[JitInstruction],
+    ) -> Option<DirectCall> {
+        if self.calls == CallPolicy::Canonical
+            || EXECUTION_CANCELLATION
+            || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
+        {
+            return None;
+        }
+        let (pc, scalar_result, snapshot) = match *op {
+            JitInstruction::CallWithBanks { pc, scalar_result } => (pc, scalar_result, None),
+            JitInstruction::Call {
+                pc,
+                result,
+                arg_base,
+                arg_count,
+                self_tail: false,
+            } => (pc, result, Some((arg_base, arg_count))),
+            _ => return None,
+        };
+        let (
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                target,
+                ref_base,
+                scalar_base,
+                result,
+            },
+        ) = (self.code[index].opcode, self.code[index].operands)
+        else {
+            return None;
+        };
+        let caller = self.program.function(self.id)?;
+        let id = FunctionRef::new(target as usize);
+        let callee = self.program.function(id)?;
+        let code = self.program.instructions(id)?;
+        let ref_count = callee.refs.len() + usize::from(callee.max_out_refs);
+        let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
+        if callee.is_async
+            || code.len() > 64
+            || caller.max_out_refs > 8
+            || ref_count > DirectCall::BANK_LIMIT
+            || scalar_count > DirectCall::BANK_LIMIT
+        {
+            return None;
+        }
+        let mut terminals = Vec::new();
+        for op in code {
+            let returned = match (result, op.opcode, op.operands) {
+                (ResultSlot::Ref(_), Opcode::ReturnRef, Operands::A { a }) => Some(a),
+                (ResultSlot::Scalar(_), Opcode::ReturnScalar, _)
+                | (ResultSlot::Unit, Opcode::ReturnUnit, _) => None,
+                (_, Opcode::ReturnRef | Opcode::ReturnScalar | Opcode::ReturnUnit, _) => {
+                    return None;
+                }
+                _ => continue,
+            };
+            if terminals.len() == 4 {
+                return None;
+            }
+            terminals.push((op.start_pc as u32, returned));
+        }
+        if terminals.is_empty() {
+            return None;
+        }
+        let root_result = if let ResultSlot::Ref(dst) = result {
+            Some(dst)
+        } else {
+            None
+        };
+        let first_out = caller.refs.len() as u32;
+        let (refs, scalars) = callee.param_counts();
+        if snapshot.is_some_and(|(_, count)| refs != 0 || scalars != count) {
+            return None;
+        }
+        let placed = |n: usize, wire: u32, start: u32, extent: usize| {
+            let base = if n == 0 { start } else { wire };
+            Some((base, base.checked_sub(start)?.checked_add(extent as u32)?))
+        };
+        let (r, rend) = placed(refs, ref_base, first_out, ref_count)?;
+        let (s, send) = placed(scalars, scalar_base, self.scalar_locals, scalar_count)?;
+        JitCapacity::demand(1, 1, [rend, send])?;
+        let bases = [r, s];
+        let sources = defer(
+            block,
+            bases,
+            [refs, scalars],
+            snapshot.map(|(offset, _)| offset),
+        )
+        .unwrap_or_default();
+        Some(DirectCall {
+            sources,
+            pc,
+            target: target as usize,
+            result: scalar_result,
+            root_result,
+            snapshot: snapshot.map(|(offset, _)| offset),
+            terminals: terminals.into(),
+            bases,
+            params: [refs as u8, scalars as u8],
+            ends: [rend, send],
+            consumed: [
+                rend - u32::from(callee.max_out_refs),
+                send - u32::from(callee.max_out_scalars),
+            ],
+            extents: [ref_count as u8, scalar_count as u8],
+            first_out,
+            clear: caller.max_out_refs as u8,
+        })
+    }
+
     pub(super) fn inline_call(
         &self,
         index: usize,
@@ -276,7 +393,8 @@ impl Projection<'_> {
             .iter()
             .map(|slot| scalar_type(slot.semantic_type()))
             .collect::<Option<Box<[_]>>>()?;
-        let sources = defer(block, [ref_base, scalar_base], [refs, scalars]).unwrap_or_default();
+        let sources =
+            defer(block, [ref_base, scalar_base], [refs, scalars], None).unwrap_or_default();
         let args = BankArgs {
             root_sources: if sources.is_empty() { 0 } else { refs as u8 },
             sources,
@@ -316,7 +434,12 @@ fn snapshot(block: &[JitInstruction], base: u32, count: usize) -> Option<InlineA
 
 /// Reorder only copies of live locals to distinct outgoing slots. Any
 /// intervening operation, repeated destination or partial run keeps staging.
-fn defer(block: &[JitInstruction], bases: [u32; 2], counts: [usize; 2]) -> Option<Box<[u32]>> {
+fn defer(
+    block: &[JitInstruction],
+    bases: [u32; 2],
+    counts: [usize; 2],
+    snapshot: Option<u32>,
+) -> Option<Box<[u32]>> {
     let count = counts[0] + counts[1];
     if count == 0 || count > InlineCall::MAX_ARGS {
         return None;
@@ -324,11 +447,12 @@ fn defer(block: &[JitInstruction], bases: [u32; 2], counts: [usize; 2]) -> Optio
     let mut slots = [u32::MAX; InlineCall::MAX_ARGS];
     for op in &block[block.len().checked_sub(count)?..] {
         let (bank, dst, src) = match *op {
-            JitInstruction::CopyRoot { dst, src } => (0, dst, src),
-            JitInstruction::StageBank { dst, src } => (1, dst, src),
+            JitInstruction::CopyRoot { dst, src } if snapshot.is_none() => (0, dst, src),
+            JitInstruction::StageBank { dst, src } if snapshot.is_none() => (1, dst, src),
+            JitInstruction::Stage { outgoing, src } if snapshot.is_some() => (1, outgoing, src),
             _ => return None,
         };
-        let i = dst.checked_sub(bases[bank])? as usize;
+        let i = dst.checked_sub(snapshot.unwrap_or(bases[bank]))? as usize;
         if i >= counts[bank] {
             return None;
         }

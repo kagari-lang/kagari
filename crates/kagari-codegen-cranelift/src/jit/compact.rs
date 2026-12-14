@@ -8,10 +8,10 @@ use super::CodeMemory;
 use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::default_libcall_names;
+use cranelift_module::{Module, default_libcall_names};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage};
+use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction};
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -37,14 +37,32 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .expect("exclusive owner")
             .as_mut()
             .expect("new owner");
-        let mut entries = Vec::with_capacity(bodies.len());
+        let signature = lower::signature(module);
+        let mut entries = vec![None; bodies.len()];
+        let mut targets = Vec::with_capacity(bodies.len());
         for body in bodies {
             check_cancel(cancel)?;
-            let entry = body
-                .as_ref()
-                .map(|body| lower::define(module, None, body, cancel))
-                .transpose()?;
-            entries.push(entry);
+            targets.push(
+                if let Some(body) = body
+                    && eligible(body)
+                {
+                    Some(
+                        module
+                            .declare_anonymous_function(&signature)
+                            .map_err(|e| internal_error(e.to_string()))?,
+                    )
+                } else {
+                    None
+                },
+            );
+        }
+        for (i, body) in bodies.iter().enumerate() {
+            check_cancel(cancel)?;
+            if let Some(body) = body {
+                entries[i] = Some(lower::define_linked(
+                    module, None, body, cancel, targets[i], &targets,
+                )?);
+            }
         }
         check_cancel(cancel)?;
         module
@@ -92,4 +110,17 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendComp
     cancel
         .check()
         .map_err(|_| internal_error("Compact native compilation cancelled"))
+}
+
+/// Constants are tied to the executing module. Retain the ordinary
+/// invocation when the callee needs its own literal table.
+fn eligible(body: &JitBody) -> bool {
+    body.blocks.len() <= 16
+        && body.blocks.iter().all(|b| {
+            b.instructions.len() <= 64
+                && !b
+                    .instructions
+                    .iter()
+                    .any(|op| matches!(op, JitInstruction::Literal { .. }))
+        })
 }

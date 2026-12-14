@@ -275,6 +275,8 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     );
     opcode_pc(&product, "run", Opcode::CallNative);
     opcode_pc(&product, "produce", Opcode::CallNative);
+    opcode_pc(&product, "interpreted", Opcode::FormatBuiltin);
+    opcode_pc(&product, "produce", Opcode::MakeArrayScalar);
     let (engine, schema) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
         slice::from_ref(&contract),
@@ -299,6 +301,8 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .unwrap();
     let committed = program.bind::<(), i32>("committed").unwrap();
     let mut actor = program.runtime(Limits {
+        // Force collections during the reentered allocation loop.
+        max_heap_bytes: 32 * 1024,
         // The scheduled route must fit resume, run and reentered producer exactly.
         frames: 3,
         ..Default::default()
@@ -400,6 +404,19 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         "the async resume stays interpreted; run and reentered producer enter JIT"
     );
     assert_eq!(actor.call(committed, (), &cancel).unwrap(), 17);
+
+    // JIT → interpreter → Host → JIT. The suspended local must survive
+    // more than a heap quota of garbage and the seventh Host acquisition.
+    let through_host = program
+        .bind::<(HostRoot<Driver>, i32), i32>("through_host")
+        .unwrap();
+    actor.start_backend_observation();
+    assert_eq!(
+        actor.call(through_host, (&root, 23), &cancel).unwrap(),
+        24 + 4096 + 23 + 7
+    );
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 2, 0));
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {

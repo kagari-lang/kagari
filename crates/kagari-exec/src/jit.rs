@@ -106,6 +106,8 @@ pub enum JitInstruction {
         result: Option<u32>,
         self_tail: bool,
     },
+    /// A same-image direct candidate with the original call on a miss.
+    Direct(Box<DirectCall>),
     /// A bounded substitution in the exact image, with its original call on a miss.
     Inline(Box<InlineCall>),
     /// Both outgoing banks are already staged in Runtime-owned slots.
@@ -120,6 +122,34 @@ pub enum JitInstruction {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     },
+}
+
+/// Verified placement of a synchronous call without a hidden prefix.
+/// The machine target must still be present and meet leaf restrictions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectCall {
+    pub pc: usize,
+    pub target: usize,
+    pub result: Option<u32>,
+    pub root_result: Option<u32>,
+    /// Relative scalar offset on the native caller stack. None selects
+    /// both prepared banks of the current frame.
+    pub snapshot: Option<u32>,
+    /// Complete adjacent argument copies, roots first, otherwise empty.
+    pub sources: Box<[u32]>,
+    /// Original Return word PCs with their root source, if any.
+    pub terminals: Box<[(u32, Option<u32>)]>,
+    pub bases: [u32; 2],
+    pub params: [u8; 2],
+    pub ends: [u32; 2],
+    pub consumed: [u32; 2],
+    pub extents: [u8; 2],
+    pub first_out: u32,
+    pub clear: u8,
+}
+
+impl DirectCall {
+    pub const BANK_LIMIT: usize = 16;
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.
@@ -403,6 +433,17 @@ pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u
 /// through the refreshed bank. The callback may reenter but never unwind.
 pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
+/// One direct call in the executing native stack. The frame owning the
+/// link also owns both initialized child buffers through synchronous
+/// return. Runtime consumes the chain before any observable operation.
+#[repr(C)]
+pub struct JitLink {
+    pub previous: *mut JitLink,
+    pub pc: usize,
+    pub roots: *mut *mut c_void,
+    pub scalars: *mut u64,
+}
+
 /// Prefix of the Runtime invocation for entries that use managed operations.
 /// Both bases address the current frame's initialized, admitted windows.
 /// A root is an opaque pointer-sized word, including inline enum data.
@@ -410,8 +451,45 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 /// Renew both bases before resuming native code, including self-tail restarts.
 #[repr(C)]
 pub struct JitBanks {
+    /// Unpublished calls, newest first. Null when Scratch is current.
+    pub pending: *mut JitLink,
     pub roots: *mut *mut c_void,
     pub scalars: *mut u64,
+}
+
+/// Independent headroom for logical frames, machine frames and both
+/// outgoing banks. A caller can subtract four demands in one operation.
+/// Each lane starts with a guard bit. With at most 15 bits of demand no
+/// subtraction borrows from its neighbor. Require all guards to survive.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct JitCapacity(u64);
+
+impl JitCapacity {
+    pub const GUARDS: u64 = 0x8000_8000_8000_8000;
+    const LIMIT: u32 = 0x7fff;
+
+    /// Excess capacity is unusable on the fast path. Runtime can still
+    /// admit larger calls at their actual sites.
+    pub fn available(logical: u32, machine: u32, banks: [u32; 2]) -> Self {
+        let lanes = [logical, machine, banks[0], banks[1]].map(|n| n.min(Self::LIMIT));
+        Self(Self::encode(lanes) | Self::GUARDS)
+    }
+
+    pub fn demand(logical: u32, machine: u32, banks: [u32; 2]) -> Option<u64> {
+        let lanes = [logical, machine, banks[0], banks[1]];
+        lanes
+            .iter()
+            .all(|&n| n <= Self::LIMIT)
+            .then(|| Self::encode(lanes))
+    }
+
+    fn encode([logical, machine, refs, scalars]: [u32; 4]) -> u64 {
+        u64::from(logical)
+            | (u64::from(machine) << 16)
+            | (u64::from(refs) << 32)
+            | (u64::from(scalars) << 48)
+    }
 }
 
 /// An actor-local, synchronous invocation context. Its pointers may not escape.
@@ -429,13 +507,14 @@ pub struct JitVmCtx {
     /// Successful entries write the exact body's terminal instruction PC.
     /// References stay in Runtime's root bank; this field does not publish them.
     pub return_pc: usize,
-    /// Admission for substituted calls in this invocation. Zero depth forces the
-    /// canonical path, including for retained code and backend observers.
-    pub inline_depth: u32,
-    /// Available scalar slots measured from the caller's outgoing base.
-    pub inline_slots: u32,
-    /// Available reference slots measured from the outgoing root base.
-    pub inline_refs: u32,
+    /// Zero logical depth forces the original call, including for
+    /// retained code, observation, exclusions, Host and cancellation.
+    pub capacity: JitCapacity,
+    /// Native child entries started within this invocation.
+    pub direct_entries: u64,
+    /// Complete a published child or propagate its error. Required for
+    /// direct calls. Like call and effect, this must contain any unwind.
+    pub finish: Option<unsafe extern "C" fn(*mut c_void, i32, usize, *mut u64) -> i32>,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,
@@ -459,9 +538,9 @@ impl JitVmCtx {
             rem_f32,
             rem_f64,
             return_pc: usize::MAX,
-            inline_depth: 0,
-            inline_slots: 0,
-            inline_refs: 0,
+            capacity: JitCapacity::available(0, 0, [0, 0]),
+            direct_entries: 0,
+            finish: None,
             constants: ptr::null(),
             equal_bytes,
         }
@@ -511,7 +590,11 @@ pub struct JitEntry {
 impl JitEntry {
     /// # Safety
     /// The function must implement the JIT ABI for its exact projected body,
-    /// report its word PCs, and use at most `stack_bytes` before calling a helper.
+    /// report its word PCs and bound its own machine frame by `stack_bytes`.
+    /// Direct calls must consume machine and logical capacity before entry,
+    /// keep the exact target alive in this image, initialize every linked
+    /// window and restore the parent only on success. No pending frame
+    /// or raw address may escape the invocation.
     /// `code_bytes` reports the emitted machine text for this body.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
         Self {
@@ -535,6 +618,11 @@ impl JitEntry {
     /// and match the admitted layouts. The caller must supply the checked
     /// projection for that exact image. All heap and bank addresses expire
     /// on any transition that can collect, relocate storage or reenter.
+    /// Positive direct-call capacity requires a matching current image,
+    /// initialized JitBanks with no pending links, a valid finish callback
+    /// and enough space for the stated number of largest machine frames.
+    /// All observable callbacks must publish pending links oldest first
+    /// into admitted Scratch storage before touching execution state.
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
         // SAFETY: the caller supplies the admitted invocation for this entry.
         unsafe { (self.function)(ctx, args, out) }
@@ -544,6 +632,7 @@ impl JitEntry {
 /// Entries are indexed by the exact Compact function index, not a live dispatch slot.
 #[derive(Debug)]
 pub struct JitImage {
+    largest_frame: usize,
     entries: Box<[Option<JitEntry>]>,
     _owner: Arc<dyn NativeCodeOwner>,
 }
@@ -554,9 +643,20 @@ impl JitImage {
     /// every entry; the table must correspond to the exact projected body order.
     pub unsafe fn new(entries: Vec<Option<JitEntry>>, owner: Arc<dyn NativeCodeOwner>) -> Self {
         Self {
+            largest_frame: entries
+                .iter()
+                .flatten()
+                .map(JitEntry::stack_bytes)
+                .max()
+                .unwrap_or_default(),
             entries: entries.into_boxed_slice(),
             _owner: owner,
         }
+    }
+
+    /// Worst-case machine frame across all bodies linked into this image.
+    pub fn largest_frame(&self) -> usize {
+        self.largest_frame
     }
 
     pub fn body_count(&self) -> usize {

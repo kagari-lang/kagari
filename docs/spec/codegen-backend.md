@@ -51,7 +51,9 @@ JIT and AOT handle eligible synchronous bodies with Compact control flow,
 including multiple returns, back edges and switch tables. It preserves
 width-exact checked arithmetic, shifts and conversions. Floating remainder uses
 an ABI leaf helper. The JIT can substitute [admitted calls](jit.md#runtime-abi-and-safepoints).
-Remaining Script, closure, interface and Native calls enter Runtime for
+Eligible direct calls can also link to a body in the same immutable
+JIT image, subject to [frame and root publication](../architecture/runtime/calls.md#same-image-machine-calls).
+Other Script, closure, interface and Native calls enter Runtime for
 selection and admission. Certified scalar self-tail calls may reuse their frame. An admitted generated closure receives the verified
 scalar capture prefix followed by scalar user arguments. Generated code can directly
 access verified banks and object tails under the [heap contract](../../crates/kagari-exec/src/heap.rs).

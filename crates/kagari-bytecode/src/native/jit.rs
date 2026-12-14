@@ -250,6 +250,12 @@ impl Projection<'_> {
                     };
                     instructions.truncate(instructions.len() - deferred);
                     instructions.push(JitInstruction::Inline(Box::new(site)));
+                } else if budget != 0
+                    && let Some(direct) = self.direct_call(index, &projected, &instructions)
+                {
+                    budget -= 1;
+                    instructions.truncate(instructions.len() - direct.sources.len());
+                    instructions.push(JitInstruction::Direct(Box::new(direct)));
                 } else {
                     instructions.push(projected);
                 }

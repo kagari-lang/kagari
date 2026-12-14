@@ -55,7 +55,7 @@ impl CompiledCode {
         self.image().map_or(0, JitImage::code_bytes)
     }
 
-    fn image(&self) -> Option<&JitImage> {
+    pub(crate) fn image(&self) -> Option<&JitImage> {
         match self {
             Self::Bytecode => None,
             Self::Jit(image) | Self::AotRequired(image) => Some(image),
