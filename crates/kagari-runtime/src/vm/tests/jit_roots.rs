@@ -1,6 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    native::jit::project,
+    native::jit::{CallPolicy, project},
     program::{CompactProgram, ConstantOperand, SlotType, TypedConstant},
     word::{Opcode, Operands, ResultSlot},
 };
@@ -94,7 +94,11 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let verified = verify(fixture());
     let [caller_ref, repeat_ref] = [CALLER, REPEAT].map(FunctionRef::new);
     for body in [caller_ref, repeat_ref] {
-        assert!(project(&verified, body, &cancel).unwrap().is_some());
+        assert!(
+            project(&verified, body, CallPolicy::Canonical, &cancel)
+                .unwrap()
+                .is_some()
+        );
     }
     let staged = StagedProgram::link(verified, &cancel).unwrap();
     let mut vm = Vm::dedicated(staged.image, Limits::default());

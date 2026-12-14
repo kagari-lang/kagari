@@ -8,6 +8,9 @@ mod records {
     pub struct Boxed {
         pub var current: Item,
     }
+    pub fn read_hidden(item: Item) -> i32 {
+        item.hidden
+    }
     pub fn replace(boxed: Boxed, next: Item) -> i32 {
         boxed.current = next;
         2
@@ -17,4 +20,8 @@ mod records {
 fn compound(boxed: records::Boxed, next: records::Item, _not_count: bool) -> i32 {
     boxed.current.count += records::replace(boxed, next);
     boxed.current.count
+}
+
+pub fn through_getter(item: records::Item) -> i32 {
+    records::read_hidden(item)
 }

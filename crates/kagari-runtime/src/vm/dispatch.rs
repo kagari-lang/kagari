@@ -376,7 +376,7 @@ impl Execution<'_> {
                         suffix = body.suffix(body.switch_target(pc, scalars!(instruction.a())));
                         continue;
                     }
-                    Dispatch::LeafCall | Word(CallDirect) => {
+                    Dispatch::InlineCall | Word(CallDirect) => {
                         let caller = self.publish_pc(pc);
                         poll!({});
                         let slot =
@@ -411,13 +411,13 @@ impl Execution<'_> {
                                 break 'direct None;
                             };
                             let handoff = CallHandoff::new(body, caller, bases);
-                            if instruction.dispatch == Dispatch::LeafCall
+                            if instruction.dispatch == Dispatch::InlineCall
                                 && batch
                                 && !observing
                                 && !native_enabled
                                 && let ResultSlot::Scalar(dst) = result
                                 && let Some(bits) =
-                                    handoff.try_leaf(self.scratch, self.heap, callee, self.limits)
+                                    handoff.try_inline(self.scratch, self.heap, callee, self.limits)
                             {
                                 registers = self.scratch.registers(frame);
                                 registers.scalars[dst as usize] = bits;

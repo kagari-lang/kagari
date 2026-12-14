@@ -1,6 +1,9 @@
 //! Wire codec and pre-load admission for multi-body Compact bundles.
 
-use super::{jit::project, scalar::ProjectionError};
+use super::{
+    jit::{CallPolicy, project},
+    scalar::ProjectionError,
+};
 use crate::{
     verify::{ClosureEntry, VerifiedCompactProgram},
     word::MAX_FUNCTION_WORDS,
@@ -211,7 +214,7 @@ pub fn verify_bodies(
                 actual: body.entry_pc,
             });
         }
-        match project(program, id, cancel) {
+        match project(program, id, CallPolicy::Canonical, cancel) {
             Ok(Some(_)) => {}
             Ok(None) => return Err(BundleError::Unsupported { function }),
             Err(ProjectionError::Cancelled) => return Err(BundleError::Cancelled),

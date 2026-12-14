@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{native::jit::project, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    native::jit::{CallPolicy, project},
+    verify::VerifiedCompactProgram,
+};
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     exec_types::GeneratedEntry,
@@ -65,9 +68,14 @@ fn image(
                 }
                 _ => continue,
             };
-        let projected = project(product, FunctionRef::new(index), &cancel)
-            .unwrap()
-            .unwrap();
+        let projected = project(
+            product,
+            FunctionRef::new(index),
+            CallPolicy::Canonical,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!((projected.param_count, projected.outgoing_scalars), (0, 0));
         assert_eq!(projected.slots, [ValueType::I32]);
         assert_eq!(

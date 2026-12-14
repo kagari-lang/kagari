@@ -1,4 +1,4 @@
-use super::{project, project_effect};
+use super::{CallPolicy, project, project_effect};
 use crate::{
     evidence::project_evidence,
     program::{
@@ -66,7 +66,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), &cancel)
+    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
@@ -200,7 +200,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let creator = project(&sealed, FunctionRef::new(0), &cancel)
+    let creator = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -221,7 +221,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             },
         ]
     );
-    let closure = project(&sealed, FunctionRef::new(1), &cancel)
+    let closure = project(&sealed, FunctionRef::new(1), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(closure.param_count, 2);

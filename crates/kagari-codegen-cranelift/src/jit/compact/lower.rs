@@ -237,6 +237,7 @@ impl BodyLowering<'_> {
                 result,
                 self_tail,
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
+            ScalarInstruction::Inline(site) => self.inline_call(site, cancel)?,
             ScalarInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;
             }

@@ -11,7 +11,11 @@ use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{JIT_STATUS_TAIL, JitVmCtx, ScalarBody};
+use kagari_exec::{
+    abi::representation::ValueType,
+    inline::{Arithmetic, Input, ScalarExpr},
+    jit::{InlineCall, JIT_STATUS_TAIL, JitVmCtx, ScalarBody},
+};
 use std::mem::{offset_of, size_of};
 
 const SCALAR_BYTES: usize = size_of::<u64>();
@@ -125,6 +129,104 @@ impl BodyLowering<'_> {
         if let Some(dst) = result {
             self.load_scalar_result(dst, stack, result_offset)?;
         }
+        Ok(())
+    }
+
+    /// Inline a pure value only if the exact invocation admitted all its
+    /// logical frames. A miss stages the original snapshot in a cold block.
+    /// The caller has not published a result, even on arithmetic overflow.
+    pub(super) fn inline_call(
+        &mut self,
+        site: InlineCall,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let args = site
+            .args
+            .get(..usize::from(site.count))
+            .ok_or_else(|| internal_error("invalid Compact JIT inline arity"))?;
+        if site.depth == 0 {
+            return Err(internal_error("missing Compact JIT inline depth"));
+        }
+        let fits = |builder: &mut FunctionBuilder<'_>, offset: usize, required: i64| {
+            let capacity = builder.ins().load(
+                types::I32,
+                MemFlagsData::trusted(),
+                self.vmctx,
+                offset as i32,
+            );
+            builder
+                .ins()
+                .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, capacity, required)
+        };
+        let depth = fits(
+            &mut self.builder,
+            offset_of!(JitVmCtx, inline_depth),
+            site.depth.into(),
+        );
+        let slots = fits(
+            &mut self.builder,
+            offset_of!(JitVmCtx, inline_slots),
+            site.slots.into(),
+        );
+        let mut admitted = self.builder.ins().band(depth, slots);
+        let param = |index: u16| {
+            args.get(usize::from(index))
+                .copied()
+                .map(u32::from)
+                .ok_or_else(|| internal_error("unknown inline parameter"))
+        };
+        let (ty, value) = match site.value {
+            ScalarExpr::Field { .. } => {
+                return Err(internal_error(
+                    "managed inline operation in scalar projection",
+                ));
+            }
+            ScalarExpr::Param(src) => self.read(param(src)?)?,
+            ScalarExpr::Immediate(n) => {
+                let (ty, _) = self.slot(site.result)?;
+                let bits = self.builder.ins().iconst(types::I64, i64::from(n));
+                (ty, self.unpack_scalar(ty, bits)?)
+            }
+            ScalarExpr::Binary { op, lhs, rhs } => {
+                let lhs = self.read_as(param(lhs)?, ValueType::I32)?;
+                let rhs = match rhs {
+                    Input::Param(src) => self.read_as(param(src)?, ValueType::I32)?,
+                    Input::Immediate(n) => self.builder.ins().iconst(types::I32, i64::from(n)),
+                };
+                let (value, overflow) = if op == Arithmetic::AddI32 {
+                    self.builder.ins().sadd_overflow(lhs, rhs)
+                } else {
+                    self.builder.ins().ssub_overflow(lhs, rhs)
+                };
+                let success = self.builder.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
+                admitted = self.builder.ins().band(admitted, success);
+                (ValueType::I32, value)
+            }
+        };
+        let fast = self.builder.create_block();
+        let miss = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+        let join = self.builder.create_block();
+        self.builder.ins().brif(admitted, fast, &[], miss, &[]);
+        self.builder.switch_to_block(fast);
+        self.write(site.result, ty, value)?;
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(miss);
+        // The callback receives only the snapshot pointer. Runtime stages it at
+        // the real base from this call's original verified instruction.
+        for (index, &src) in args.iter().enumerate() {
+            self.stage(index as u32, u32::from(src))?;
+        }
+        self.call(
+            site.pc as usize,
+            0,
+            args.len(),
+            Some(site.result),
+            false,
+            cancel,
+        )?;
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(join);
         Ok(())
     }
 

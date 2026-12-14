@@ -2,6 +2,7 @@
 
 pub(super) mod closures;
 mod flow;
+pub mod inline;
 mod liveness;
 mod origins;
 mod product;
@@ -184,6 +185,7 @@ pub struct VerifiedCompactProgram {
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
     park_liveness: Vec<Box<[ParkLiveness]>>,
+    inline_targets: Vec<Option<inline::InlineTarget>>,
     self_tail_calls: Vec<Box<[SelfTailCall]>>,
 }
 
@@ -207,6 +209,8 @@ pub struct VerifiedCompactParts {
     pub park_liveness: Vec<Box<[ParkLiveness]>>,
     /// Frame-reuse candidates indexed by program-wide `FunctionRef`.
     pub self_tail_calls: Vec<Box<[SelfTailCall]>>,
+    /// Exact-product substitutions, indexed by wire function.
+    pub inline_targets: Vec<Option<inline::InlineTarget>>,
 }
 
 /// Exact, substituted types of one independently checked module-local vtable.
@@ -249,8 +253,10 @@ impl VerifiedCompactProgram {
         }
         evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
 
+        let inline_targets = inline::derive(&program.functions, &decoded, cancel)?;
         budget.check()?;
         Ok(Self {
+            inline_targets,
             program,
             decoded,
             owners,
@@ -271,6 +277,7 @@ impl VerifiedCompactProgram {
             closures: self.closures,
             park_liveness: self.park_liveness,
             self_tail_calls: self.self_tail_calls,
+            inline_targets: self.inline_targets,
         }
     }
 

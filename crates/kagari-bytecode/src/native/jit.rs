@@ -14,10 +14,13 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::{ValueType, builtin_representation},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{ValueType, builtin_representation},
+    },
     ids::FunctionRef,
     jit::{
-        ScalarBlock, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
+        InlineCall, ScalarBlock, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
         ScalarTerminator,
     },
 };
@@ -26,6 +29,15 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+
+/// Select the call contract of the consuming backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPolicy {
+    /// Preserve every call for AOT, instruction-level consumers and probes.
+    Canonical,
+    /// Emit guarded substitutions with the original call on failure.
+    Inline,
+}
 
 /// Project a synchronous body. The scalar ingress prefix keeps Compact order:
 /// captures first, then materialized scalar parameters in signature order.
@@ -45,6 +57,7 @@ use kagari_types::{
 pub fn project(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
+    calls: CallPolicy,
     cancel: &CancellationToken,
 ) -> Result<Option<ScalarBody>, ProjectionError> {
     check(cancel)?;
@@ -83,6 +96,7 @@ pub fn project(
     let code = program.instructions(id).ok_or_else(invalid)?;
     let entry_pc = closure.map_or(0, ClosureEntry::entry_pc);
     let projection = Projection {
+        calls,
         program,
         code,
         constants,
@@ -134,6 +148,7 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
+    calls: CallPolicy,
     program: &'a VerifiedCompactProgram,
     code: &'a [DecodedInstruction],
     constants: &'a [TypedConstant],
@@ -221,7 +236,12 @@ impl Projection<'_> {
                 let Some(projected) = self.instruction(instruction)? else {
                     return Ok(None);
                 };
-                instructions.push(projected);
+                if let Some(site) = self.inline_call(instruction, projected, &instructions) {
+                    instructions.truncate(instructions.len() - usize::from(site.count));
+                    instructions.push(ScalarInstruction::Inline(site));
+                } else {
+                    instructions.push(projected);
+                }
                 // Verification requires a next start for every fallthrough.
                 index += 1;
                 if !matches!(starts.starts[index], Start::Interior) {
@@ -434,6 +454,61 @@ impl Projection<'_> {
                 }
             }
         }))
+    }
+
+    /// Only a consecutive run in this block can become a deferred snapshot.
+    /// A branch into any later stage or call would have split the block.
+    fn inline_call(
+        &self,
+        op: DecodedInstruction,
+        projected: ScalarInstruction,
+        block: &[ScalarInstruction],
+    ) -> Option<InlineCall> {
+        if self.calls == CallPolicy::Canonical
+            || EXECUTION_CANCELLATION
+            || op.opcode != Opcode::CallDirect
+        {
+            return None;
+        }
+        let Operands::CallDirect { target, .. } = op.operands else {
+            return None;
+        };
+        let ScalarInstruction::Call {
+            pc,
+            arg_base,
+            arg_count,
+            result: Some(result),
+            self_tail: false,
+        } = projected
+        else {
+            return None;
+        };
+        let summary = self
+            .program
+            .inline_target(FunctionRef::new(target as usize))?;
+        if summary.depth == 0 || summary.ends[0] != 0 || arg_count > InlineCall::MAX_ARGS {
+            return None;
+        }
+        let mut args = [0; InlineCall::MAX_ARGS];
+        let stages = &block[block.len().checked_sub(arg_count)?..];
+        for (index, stage) in stages.iter().enumerate() {
+            let ScalarInstruction::Stage { outgoing, src } = *stage else {
+                return None;
+            };
+            if outgoing != arg_base + index as u32 {
+                return None;
+            }
+            args[index] = u16::try_from(src).ok()?;
+        }
+        Some(InlineCall {
+            pc: u32::try_from(pc).ok()?,
+            result,
+            args,
+            count: arg_count as u8,
+            depth: u8::try_from(summary.depth).ok()?,
+            slots: u16::try_from(arg_base.checked_add(summary.ends[1])?).ok()?,
+            value: summary.value,
+        })
     }
 
     fn scalar_call(

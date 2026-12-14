@@ -63,16 +63,31 @@ preserving feature-controlled call cancellation and current-code selection.
 No execution transfer budget, GC pressure query or implicit scheduling yield is
 attached to a call or back edge.
 
-The [linker](../../crates/kagari-runtime/src/code/control.rs) can mark
-a direct site whose current target returns a scalar parameter or the
-result of one supported pure operation. After polling and current target
-selection, [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs)
-can execute from staged parameters and write the caller result directly.
-This requires active-image interpreter execution without Host, debugging
-or observation and enough capacity and logical depth for a normal entry.
-Failure leaves all inputs intact for normal admission and exact fault
-reporting. Success clears the complete outgoing reference suffix.
-The action expires with [its image](../simplified-hot-reload-design.md#publication-and-adoption).
+After independent product admission the [verifier](../../crates/kagari-bytecode/src/verify/inline.rs)
+can reduce moves, scalar parameters and nested direct calls to a single
+[expression](../../crates/kagari-exec/src/inline.rs). Each proof requires
+every fallible operation to reach the result. Its logical depth and relative
+bank ends include the original calls. No proof is serialized. A getter
+uses the original declaring body's relocated field instruction and access.
+The [linker](../../crates/kagari-runtime/src/code/control.rs) marks eligible
+sites but retains their exact slots, result and coordinates.
+
+[CallHandoff](../../crates/kagari-runtime/src/vm/call.rs) can use staged
+arguments after ordinary target selection and polling. Check existing
+capacity and limits for the complete logical chain. Require an active-image
+interpreter activation outside Host, debugger, Native and observation.
+With cancellation enabled only one logical call can be substituted here.
+A miss leaves the original call intact. Success clears the complete
+outgoing reference suffix before publishing the result.
+
+The [JIT projection](../../crates/kagari-bytecode/src/native/jit.rs)
+can defer adjacent scalar staging to a cold fallback for the same proof.
+Only unobserved active JIT entries without Host, exclusions, managed banks
+or enabled cancellation have usable inline headroom. The entry snapshot
+is a lower bound even when a helper grows storage. Each machine invocation
+retains its exact code owner. AOT uses the canonical projection.
+See [calls](runtime/calls.md#selection-and-frame-entry) and
+[adoption](../simplified-hot-reload-design.md#publication-and-adoption).
 
 The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
 can remember one successful signature check on each generated receiver.

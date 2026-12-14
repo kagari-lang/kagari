@@ -15,7 +15,9 @@ use kagari_bytecode::{program::SlotBank, word::Opcode};
 #[cfg(test)]
 use kagari_exec::jit::EffectScalars;
 use kagari_exec::{
-    abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
+    abi::native_call::{
+        EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
+    },
     jit::{JIT_STATUS_TAIL, JitEntry, JitVmCtx, PollSite, ScalarTrap},
 };
 use kagari_types::{
@@ -134,6 +136,8 @@ impl Execution<'_> {
             return Ok(None);
         }
         check_stack(native.stack_bytes(), remaining_stack())?;
+        let scalar_only = body.bank_extents[0] == 0;
+        let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let lease = Arc::clone(lease);
         // Reborrow the selected entry from its local owner across helpers.
         let (_, native) = lease
@@ -163,6 +167,34 @@ impl Execution<'_> {
             };
             *count = count.saturating_add(1);
         }
+        // An entered invocation cannot change its adopted image. Its caller
+        // base and physical depth are restored after each successful helper.
+        // Scratch may grow, so this snapshot is a conservative lower bound.
+        let (depth, slots) = if !EXECUTION_CANCELLATION
+            && frame.image == 0
+            && matches!(tier, NativeTier::Jit)
+            && state.exclusions.is_empty()
+            && self.host.is_none()
+            && self.observation.is_none()
+            && scalar_only
+            && self.scratch.admits(
+                [self.scratch.refs.len(), self.scratch.scalars.len()],
+                self.limits,
+            ) {
+            let cap = |n: usize| n.min(u32::MAX as usize);
+            let depth = self
+                .scratch
+                .frames
+                .capacity()
+                .min(self.limits.frames)
+                .saturating_sub(self.scratch.frames.len());
+            (
+                cap(depth) as u32,
+                cap(self.scratch.scalars.capacity()).saturating_sub(outgoing_base) as u32,
+            )
+        } else {
+            (0, 0)
+        };
         let mut state = Invocation {
             execution: self,
             stopped: None,
@@ -173,6 +205,8 @@ impl Execution<'_> {
             native_call,
             effect::native_effect,
         );
+        context.inline_depth = depth;
+        context.inline_slots = slots;
         let mut result = 0;
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
         // remains readable up to the first helper and the result is disjoint.

@@ -4,6 +4,7 @@ use std::{ffi::c_void, sync::Arc};
 use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
     decode_limits::MAX_INSTRUCTIONS,
+    inline::ScalarExpr,
     numeric_exec::payload::operation::ScalarOperation,
     operations::LoopPredicate,
 };
@@ -58,6 +59,8 @@ pub enum ScalarInstruction {
         result: Option<u32>,
         self_tail: bool,
     },
+    /// A bounded scalar expression in the exact image, with its original call on a miss.
+    Inline(InlineCall),
     /// Both outgoing banks are already staged in Runtime-owned slots.
     CallWithBanks {
         pc: usize,
@@ -70,6 +73,24 @@ pub enum ScalarInstruction {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     },
+}
+
+/// A direct scalar call with bounded adjacent snapshots. Source indices
+/// name caller locals. Depth and scalar extent include nested logical calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineCall {
+    pub pc: u32,
+    pub result: u32,
+    pub args: [u16; Self::MAX_ARGS],
+    pub count: u8,
+    pub depth: u8,
+    pub slots: u16,
+    pub value: ScalarExpr,
+}
+
+impl InlineCall {
+    /// Bound cold snapshot expansion even when most parameters are ignored.
+    pub const MAX_ARGS: usize = 8;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +254,11 @@ pub struct JitVmCtx {
     /// Successful entries write the exact body's terminal instruction PC.
     /// References stay in Runtime's root bank; this field does not publish them.
     pub return_pc: usize,
+    /// Admission for pure calls in this invocation. Zero depth forces the
+    /// canonical path, including for retained code and backend observers.
+    pub inline_depth: u32,
+    /// Available scalar slots measured from the caller's outgoing base.
+    pub inline_slots: u32,
 }
 
 impl JitVmCtx {
@@ -250,6 +276,8 @@ impl JitVmCtx {
             rem_f32,
             rem_f64,
             return_pc: usize::MAX,
+            inline_depth: 0,
+            inline_slots: 0,
         }
     }
 }

@@ -26,13 +26,17 @@ handles other script frame transitions, including growth, retained images
 and returns to static initializers. A frame or queued task retains that
 exact executable body.
 
-The interpreter can [complete a selected scalar leaf](../runtime.md#program-product-installation-and-publication)
+The interpreter can [substitute a verified scalar expression](../runtime.md#program-product-installation-and-publication)
 after checking that the same call would fit. For `x = inc(x)` it still
 reads the staged argument, polls at the call and checks depth. If
 `inc` only returns `x + 1`, success can publish the checked result
 without pushing a child. Overflow takes the untouched ordinary call
 and reports the add in `inc`. A retained caller or an observer uses
-ordinary selection from the start.
+ordinary selection from the start. In a forwarding chain, for example
+`next(x) = inc(x)`, a single admission check covers both logical calls.
+Insufficient room re-enters the original edge. A limit of two including
+the outer caller fails at the call inside next, before the add. Calls
+that could expose intermediate frames or roots remain explicit.
 
 ## Native call, prepared slots and mutable services
 

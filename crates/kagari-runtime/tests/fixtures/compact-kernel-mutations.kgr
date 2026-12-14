@@ -102,10 +102,14 @@ fn increment(x: i32) -> i32 {
     x + 1
 }
 
+fn next_value(x: i32) -> i32 {
+    increment(x)
+}
+
 fn calculate(log: Item, x: i32, take: bool) -> i32 {
     log.count += 1;
     if take {
-        divide(10, increment(x))
+        divide(10, next_value(x))
     } else {
         -1
     }

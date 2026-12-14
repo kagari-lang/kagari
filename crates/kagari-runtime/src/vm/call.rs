@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
-use kagari_bytecode::word::{Opcode, ResultSlot};
-use kagari_exec::ids::FunctionRef;
+use kagari_bytecode::word::ResultSlot;
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    ids::FunctionRef,
+    inline::{Arithmetic, Input, ScalarExpr},
+};
 
 use crate::{
     code::{BodyIndex, CodeLease, ExecPc, PreparedFunc},
@@ -227,29 +231,42 @@ impl CallHandoff {
     /// grow the banks or report the logical call failure. A failed checked
     /// operation commits nothing and gets its exact location in the callee.
     #[inline]
-    pub(super) fn try_leaf(
+    pub(super) fn try_inline(
         &self,
         scratch: &mut Scratch,
         heap: &mut GcHeap,
         body: &PreparedFunc,
         limits: Limits,
     ) -> Option<u64> {
-        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
-        let ends = [refs + body.bank_extents[0], scalars + body.bank_extents[1]];
-        if !scratch.admits(ends, limits) {
+        let target = body.inline_target?;
+        if EXECUTION_CANCELLATION && target.depth > 1 {
             return None;
         }
-        let operation = body.record(body.entry_pc);
-        let bits = |slot: u32| scratch.scalars[scalars + slot as usize];
-        let lhs = || bits(operation.b()) as i32;
-        let value = match operation.opcode() {
-            Opcode::ReturnScalar => bits(operation.a()),
-            Opcode::LoadImmI => operation.imm() as i64 as u64,
-            Opcode::AddI32Imm => lhs().checked_add(operation.signed_c())? as u64,
-            Opcode::SubI32Imm => lhs().checked_sub(operation.signed_c())? as u64,
-            Opcode::AddI32 => lhs().checked_add(bits(operation.c()) as i32)? as u64,
-            Opcode::SubI32 => lhs().checked_sub(bits(operation.c()) as i32)? as u64,
-            Opcode::GetStructFieldScalar => {
+        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
+        let ends = [
+            refs.checked_add(target.ends[0] as usize)?,
+            scalars.checked_add(target.ends[1] as usize)?,
+        ];
+        if !scratch.admits_depth(ends, limits, target.depth as usize) {
+            return None;
+        }
+        let bits = |slot: u16| scratch.scalars[scalars + usize::from(slot)];
+        let value = match target.value {
+            ScalarExpr::Param(i) => bits(i),
+            ScalarExpr::Immediate(n) => n as i64 as u64,
+            ScalarExpr::Binary { op, lhs, rhs } => {
+                let left = bits(lhs) as i32;
+                let right = match rhs {
+                    Input::Param(i) => bits(i) as i32,
+                    Input::Immediate(n) => n,
+                };
+                match op {
+                    Arithmetic::AddI32 => left.checked_add(right)? as u64,
+                    Arithmetic::SubI32 => left.checked_sub(right)? as u64,
+                }
+            }
+            ScalarExpr::Field { ordinal } => {
+                let operation = &body.suffix(body.entry_pc)[usize::from(ordinal)];
                 let mut scalars = [0];
                 let mut registers = Registers {
                     refs: &mut scratch.refs[refs..],
@@ -260,7 +277,6 @@ impl CallHandoff {
                 }
                 scalars[0]
             }
-            _ => unreachable!(),
         };
         scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
         Some(value)

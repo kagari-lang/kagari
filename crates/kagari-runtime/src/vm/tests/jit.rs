@@ -8,7 +8,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    native::jit::project,
+    native::jit::{CallPolicy, project},
     program::{CompactProgram, Origin, SlotType},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
@@ -131,7 +131,7 @@ unsafe impl JitPreparation for ScalarShim {
         product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let body = project(product, self.target, cancel)
+        let body = project(product, self.target, CallPolicy::Canonical, cancel)
             .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
         let expected = ScalarBody {
             slots: vec![ValueType::I32],
@@ -632,7 +632,7 @@ unsafe impl JitPreparation for ForLoopFaultShim {
         product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let body = project(product, self.target, cancel)
+        let body = project(product, self.target, CallPolicy::Canonical, cancel)
             .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
         if !body.is_some_and(|body| {
             body.param_count == 2
@@ -923,7 +923,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
         product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        let projected = project(product, self.0, cancel)
+        let projected = project(product, self.0, CallPolicy::Canonical, cancel)
             .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
         assert_eq!(
             projected,

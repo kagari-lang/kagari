@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::ParkLiveness,
+    verify::{ParkLiveness, inline::InlineTarget},
     word::{
         DecodedInstruction, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -95,30 +95,22 @@ pub(super) struct Projection {
     parks: Box<[(ExecPc, ParkLiveness)]>,
 }
 
-/// Classify ordinary targets only after stable slots and all bodies are linked.
-/// The caller keeps its original slot, arguments and result. A different
-/// adopted image must interpret this site as an ordinary direct call.
+/// Keep stable slot and original operands. Only a frame of this image
+/// may use the substituted operation after ordinary slot selection.
 pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
     slots: &[ActiveSlot],
+    targets: &[Option<InlineTarget>],
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
-    let mut eligible = Vec::with_capacity(slots.len());
-    for slot in slots {
-        poll(cancel)?;
-        let target = &bodies[slot.body.0 as usize];
-        eligible.push(
-            !target.is_async && target.entry_pc == ExecPc(0) && target.projection.is_scalar_leaf(),
-        );
-    }
     for body in bodies {
         for call in &mut body.projection.records {
             poll(cancel)?;
-            if call.opcode() == Opcode::CallDirect
-                && !call.is_self_tail()
-                && eligible[call.extension().function_target() as usize]
-            {
-                call.dispatch = Dispatch::LeafCall;
+            if call.opcode() == Opcode::CallDirect && !call.is_self_tail() {
+                let slot = call.extension().function_target() as usize;
+                if targets[slots[slot].body.index() as usize].is_some() {
+                    call.dispatch = Dispatch::InlineCall;
+                }
             }
         }
     }
@@ -126,25 +118,6 @@ pub(super) fn select_calls(
 }
 
 impl Projection {
-    /// No effects, polls, allocation, back edges or temporary roots. Every
-    /// input of the first instruction is a verified parameter. A getter
-    /// can use one scalar slot for its result without touching the caller.
-    fn is_scalar_leaf(&self) -> bool {
-        match &*self.records {
-            [ret] => ret.opcode() == Opcode::ReturnScalar,
-            [op, ret] if ret.opcode() == Opcode::ReturnScalar => match op.opcode() {
-                Opcode::LoadImmI
-                | Opcode::AddI32
-                | Opcode::AddI32Imm
-                | Opcode::SubI32
-                | Opcode::SubI32Imm => op.a() == ret.a(),
-                Opcode::GetStructFieldScalar => op.b() == 0 && ret.a() == 0,
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,

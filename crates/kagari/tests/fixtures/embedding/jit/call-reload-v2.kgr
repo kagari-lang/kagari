@@ -19,6 +19,24 @@ pub fn caller(first: i32, second: i32) -> i32 {
     packed + value
 }
 
+fn combine(left: i32, right: i32) -> i32 {
+    left - right
+}
+
+pub fn through(left: i32, right: i32) -> i32 {
+    combine(left, right)
+}
+
+fn create() -> fn(i32, i32) -> i32 {
+    |a: i32, b: i32| through(a, b)
+}
+
+static val SAVED: fn(i32, i32) -> i32 = create();
+
+pub fn saved(left: i32, right: i32) -> i32 {
+    SAVED(left, right)
+}
+
 fn main() -> i32 {
     caller(7, 2)
 }

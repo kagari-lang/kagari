@@ -23,7 +23,7 @@ use kagari_bytecode::{
     },
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError,
+        VerifyError, inline::InlineTarget,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -633,6 +633,7 @@ impl StagedProgram {
             closures,
             park_liveness,
             self_tail_calls,
+            inline_targets,
             ..
         } = product.into_parts();
         let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
@@ -711,6 +712,7 @@ impl StagedProgram {
                 body,
                 BodyFacts {
                     wire: FunctionRef::new(i),
+                    inline_target: inline_targets[i],
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
                     parks,
@@ -732,7 +734,7 @@ impl StagedProgram {
 
         poll(cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
-        control::select_calls(&mut bodies, &active_funcs, cancel)?;
+        control::select_calls(&mut bodies, &active_funcs, &inline_targets, cancel)?;
         Ok(Self {
             base_image_id: previous.map(|base| base.image.image_id()),
             static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),
@@ -918,6 +920,7 @@ impl SlotPlan {
 
 struct BodyFacts<'a> {
     wire: FunctionRef,
+    inline_target: Option<InlineTarget>,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
     parks: Box<[ParkLiveness]>,
@@ -954,6 +957,7 @@ impl ExecPc {
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
+    pub(super) inline_target: Option<InlineTarget>,
     pub(super) local_refs: usize,
     pub(super) local_scalars: usize,
     /// Physical reference and scalar spans, including outgoing storage.
@@ -992,6 +996,7 @@ impl PreparedFunc {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
+        let inline_target = facts.inline_target;
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
@@ -1175,6 +1180,7 @@ impl PreparedFunc {
         }
 
         Ok(Self {
+            inline_target,
             local_refs: body.refs.len(),
             local_scalars: body.scalars.len(),
             bank_extents: [

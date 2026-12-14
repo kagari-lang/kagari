@@ -271,8 +271,15 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
 fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() {
     let cancel = CancellationToken::default();
     let product = compile_with_level(URI, SOURCE, OptLevel::Release);
-    let [item, count, calculate, divide, increment] =
-        ["item", "count", "calculate", "divide", "increment"].map(|name| function(&product, name));
+    let [item, count, calculate, divide, increment, next] = [
+        "item",
+        "count",
+        "calculate",
+        "divide",
+        "increment",
+        "next_value",
+    ]
+    .map(|name| function(&product, name));
     let pc = |entry, opcode| {
         product
             .instructions(entry)
@@ -283,11 +290,14 @@ fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() 
             .start_pc
     };
     let call_pc = pc(calculate.0, Opcode::CallDirect);
+    let nested_pc = pc(next.0, Opcode::CallDirect);
     let add_pc = pc(increment.0, Opcode::AddI32Imm);
+    assert_eq!(product.inline_target(next.0).unwrap().depth, 2);
     let divide_pc = pc(divide.0, Opcode::NumericBinary);
     let image = StagedProgram::link(product, &cancel).unwrap();
-    let [item, count, calculate, divide, increment] =
-        [item, count, calculate, divide, increment].map(|(_, id)| image.function_ref(&id).unwrap());
+    let [item, count, calculate, divide, increment, next] =
+        [item, count, calculate, divide, increment, next]
+            .map(|(_, id)| image.function_ref(&id).unwrap());
     let mut vm = Vm::dedicated(image.image, Limits::default());
     let log = reference(&mut vm, item, &[Argument::Scalar(0)]);
     let args = |x, take| {
@@ -298,7 +308,7 @@ fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() 
         ]
     };
 
-    // Warm both frames so lack of capacity cannot mask a missing depth check.
+    // Warm all three frames so lack of capacity cannot mask a missing depth check.
     assert!(matches!(
         vm.run(calculate, &args(1, 1), &cancel),
         Ok(Value::Scalar(5))
@@ -311,17 +321,19 @@ fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() 
     assert_eq!(field(&mut vm, count, &log), 2);
 
     for (limit, x, target, pc, expression, committed) in [
-        // A successful leaf must not defer depth exhaustion to the outer call.
-        (1, 1, calculate, call_pc, "increment(x)", 3),
-        (1, i32::MAX as u64, calculate, call_pc, "increment(x)", 4),
-        (2, i32::MAX as u64, increment, add_pc, "x + 1", 5),
-        (2, u64::MAX, divide, divide_pc, "x / y", 6),
+        // The middle call must consume logical depth even after substitution.
+        (1, 1, calculate, call_pc, "next_value(x)", 3),
+        (1, i32::MAX as u64, calculate, call_pc, "next_value(x)", 4),
+        (2, 1, next, nested_pc, "increment(x)", 5),
+        (2, i32::MAX as u64, next, nested_pc, "increment(x)", 6),
+        (3, i32::MAX as u64, increment, add_pc, "x + 1", 7),
+        (3, u64::MAX, divide, divide_pc, "x / y", 8),
     ] {
         vm.limits.frames = limit;
         let Err(error) = vm.run(calculate, &args(x, 1), &cancel) else {
             panic!("the taken branch must fail with {limit} frames");
         };
-        let expected = if limit == 1 {
+        let expected = if limit < 3 {
             matches!(error.fault, Fault::StackOverflow)
         } else if target == increment {
             matches!(error.fault, Fault::Overflow)

@@ -4,7 +4,10 @@ use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    native::{bundle, jit::project},
+    native::{
+        bundle,
+        jit::{CallPolicy, project},
+    },
     verify::ClosureEntry,
 };
 use kagari_codegen_cranelift::CraneliftBackend;
@@ -46,7 +49,14 @@ impl AotBuild {
         let program = artifact.program();
         let draft = program.program();
         let projected = (0..draft.functions.len())
-            .map(|index| project(program, FunctionRef::new(index), cancel))
+            .map(|index| {
+                project(
+                    program,
+                    FunctionRef::new(index),
+                    CallPolicy::Canonical,
+                    cancel,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| AotError(error.to_string()))?;
         if projected.iter().all(Option::is_none) {

@@ -6,7 +6,7 @@ use kagari_bytecode::{
     wire,
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{ids::FunctionRef, inline::ScalarExpr};
 use kagari_mir::passes::OptLevel;
 
 const FIELD_WRITES: &str = include_str!("../../../../tests/fixtures/compact-field-writes.kgr");
@@ -21,6 +21,18 @@ fn source_field_writes_follow_the_rhs_and_commit_to_the_current_child() {
         let verified =
             VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
         let functions = &verified.program().functions;
+        if level == OptLevel::Release {
+            let getter = FunctionRef::new(function_index(functions, "read_hidden"));
+            let caller = FunctionRef::new(function_index(functions, "through_getter"));
+            let ScalarExpr::Field { ordinal } = verified.inline_target(getter).unwrap().value
+            else {
+                panic!("the private read must stay with its declaring body");
+            };
+            let read = verified.instructions(getter).unwrap()[usize::from(ordinal)];
+            assert_eq!(read.opcode, Opcode::GetStructFieldScalar);
+            assert!(verified.instructions(caller).unwrap().iter().any(|op|
+                matches!(op.operands,Operands::CallDirect{target,..} if target as usize==getter.index())));
+        }
         let compound = FunctionRef::new(function_index(functions, "compound"));
         let replace_child = FunctionRef::new(function_index(functions, "replace"));
         let replace_code = verified.instructions(replace_child).unwrap();
@@ -173,9 +185,31 @@ fn field_write_verifier_checks_declared_access_exact_source_and_stable_member() 
         .iter()
         .find(|op| op.start_pc > store.start_pc && op.opcode == Opcode::GetStructFieldScalar)
         .unwrap();
-    let Operands::AggregateRead { dst: later, .. } = later.operands else {
+    let mut leaked = product.clone();
+    let Operands::AggregateRead {
+        receiver: base,
+        dst,
+        layout: owner,
+        ..
+    } = later.operands
+    else {
         unreachable!()
     };
+    replace(
+        &mut leaked.functions[id.index()],
+        later,
+        Operands::AggregateRead {
+            receiver: base,
+            dst,
+            layout: owner,
+            member: AggregateMember::Field(member("hidden")),
+        },
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(leaked, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("struct field read access")
+    );
+    let later = dst;
     for (field, src, error) in [
         (member("fixed"), src, "write to immutable struct field"),
         (member("hidden"), src, "struct field write access"),

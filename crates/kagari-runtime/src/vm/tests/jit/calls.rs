@@ -2,7 +2,7 @@ use std::{cell::Cell, sync::Arc};
 
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::{
-    native::jit::project,
+    native::jit::{CallPolicy, project},
     program::{CompactProgram, ModuleRef, SlotType},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
@@ -133,7 +133,7 @@ unsafe impl JitPreparation for RetainedCallShim {
         };
         let retained = index == CALLER;
         let project = |target| {
-            project(product, target, cancel)
+            project(product, target, CallPolicy::Canonical, cancel)
                 .map_err(|error| JitPreparationError::Compile(error.to_string()))
         };
         let body = project(FunctionRef::new(index))?.ok_or_else(invalid)?;

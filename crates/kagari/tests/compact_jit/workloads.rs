@@ -4,6 +4,7 @@ use kagari::engine::{
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
@@ -15,7 +16,7 @@ const FORMS: &str = include_str!("../../../../benchmarks/suites/matched/source_f
 const CONTROL: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/control.kgr");
 
 #[test]
-fn benchmark_main_and_every_hot_call_enter_natively() {
+fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
     let cancel = CancellationToken::default();
     // Use the benchmark's Std source profile so its implicit imports are unchanged.
     let (session, engine) = standard(io::bindings(|_, _| Ok(())), None, &cancel).unwrap();
@@ -92,13 +93,27 @@ fn benchmark_main_and_every_hot_call_enter_natively() {
         let mut actor = program.runtime(Default::default());
         for (name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
+            // The observer records each actual frame and warms both banks.
+            // Unobserved calls can discard both generic and unused arguments.
+            let physical = if matches!(name, "concrete_generic" | "call_multi_arg_scalar") {
+                actor.start_backend_observation();
+                assert_eq!(actor.call(function, (), &cancel).unwrap(), expected);
+                let counts = actor.take_backend_observation().unwrap();
+                assert_eq!(
+                    (counts.interpreted, counts.jit, counts.aot),
+                    (0, entries, 0)
+                );
+                if EXECUTION_CANCELLATION { entries } else { 1 }
+            } else {
+                entries
+            };
             let before = actor.jit_entries();
             assert_eq!(
                 actor.call(function, (), &cancel).unwrap(),
                 expected,
                 "{name}"
             );
-            assert_eq!(actor.jit_entries() - before, entries, "{name}");
+            assert_eq!(actor.jit_entries() - before, physical, "{name}");
         }
     }
 }

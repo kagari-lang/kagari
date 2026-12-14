@@ -625,7 +625,7 @@ mod native_return {
 
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
-        native::jit::project,
+        native::jit::{CallPolicy, project},
         program::SlotType,
         verify::VerifiedCompactProgram,
         word::{Opcode, Operands},
@@ -664,7 +664,7 @@ mod native_return {
             product: &VerifiedCompactProgram,
             cancel: &CancellationToken,
         ) -> Result<JitImage, JitPreparationError> {
-            let projected = project(product, FunctionRef::new(0), cancel)
+            let projected = project(product, FunctionRef::new(0), CallPolicy::Canonical, cancel)
                 .map_err(|error| JitPreparationError::Compile(error.to_string()))?;
             let expected = ScalarBody {
                 slots: vec![ValueType::I32],

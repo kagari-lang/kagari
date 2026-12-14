@@ -1,5 +1,8 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{native::jit::project, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    native::jit::{CallPolicy, project},
+    verify::VerifiedCompactProgram,
+};
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::{ids::FunctionRef, jit::JitImage};
@@ -18,7 +21,7 @@ unsafe impl JitPreparation for CraneliftPreparation {
     ) -> Result<JitImage, JitPreparationError> {
         check_cancel(cancel)?;
         let bodies: Result<Vec<_>, _> = (0..product.program().functions.len())
-            .map(|index| project(product, FunctionRef::new(index), cancel))
+            .map(|index| project(product, FunctionRef::new(index), CallPolicy::Inline, cancel))
             .collect();
         check_cancel(cancel)?;
         let bodies = bodies.map_err(|error| JitPreparationError::Compile(error.to_string()))?;

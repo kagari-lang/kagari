@@ -6,6 +6,7 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{DriveStatus, Limits},
     error::RuntimeErrorKind,
@@ -90,6 +91,16 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         .unwrap();
     let lowering = release_lowering(&cancel);
     let product = prepare(&checked, &lowering).unwrap();
+    let overflow_pc = opcode_pc(&product, "combine", Opcode::AddI32);
+    let call_pc = opcode_pc(&product, "through", Opcode::CallDirect);
+    let identity = |name| {
+        product
+            .function(function_ref(&product, name))
+            .unwrap()
+            .identity
+            .clone()
+    };
+    let (combine, through) = (identity("combine"), identity("through"));
     let draft = product.program().clone();
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -114,6 +125,49 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7298);
     assert_eq!(actor.jit_entries(), 5);
 
+    // The same overflowing arguments must fail at admission or at the
+    // callee's operation, in that order. A real nested entry warms Scratch.
+    let wrapper = program.bind::<(i32, i32), i32>("through").unwrap();
+    let mut shallow = program.runtime(Limits {
+        frames: 1,
+        ..Limits::default()
+    });
+    let args = (i32::MAX, 1);
+    let denied = shallow.call(wrapper, args, &cancel).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    let at = denied.location().unwrap();
+    assert_eq!(at.function(), &through);
+    assert_eq!(at.word_pc(), call_pc);
+    assert_eq!(shallow.jit_entries(), 1);
+
+    let mut scalar = program.runtime(Limits {
+        frames: 2,
+        ..Limits::default()
+    });
+    let trap = scalar.call(wrapper, args, &cancel).unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = trap.location().unwrap();
+    assert_eq!(at.function(), &combine);
+    assert_eq!(at.word_pc(), overflow_pc);
+    assert_eq!(scalar.jit_entries(), 2);
+    let entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
+    assert_eq!(scalar.call(wrapper, (7, 2), &cancel).unwrap(), 9);
+    assert_eq!(scalar.jit_entries(), 2 + entries);
+
+    // A scalar closure can substitute both through and combine while its
+    // image is current. Warm the static and the complete chain first.
+    let saved = program.bind::<(i32, i32), i32>("saved").unwrap();
+    let mut pinned = program.runtime(Default::default());
+    pinned.start_backend_observation();
+    assert_eq!(pinned.call(saved, (7, 2), &cancel).unwrap(), 9);
+    pinned.take_backend_observation().unwrap();
+    let before = pinned.jit_entries();
+    assert_eq!(pinned.call(saved, (7, 2), &cancel).unwrap(), 9);
+    assert_eq!(
+        pinned.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 4 } else { 2 }
+    );
+
     let stale = program.prepare_update(draft, &cancel).unwrap();
     let replacement = session
         .check_file_replacement(&checked, URI.into(), RELOAD_V2.into(), &cancel)
@@ -124,6 +178,15 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     program.publish(update).unwrap();
     assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
     assert_eq!(actor.jit_entries(), 7);
+    // Only the callee changed. The same actor and wrapper must now subtract.
+    assert_eq!(scalar.call(wrapper, (7, 2), &cancel).unwrap(), 5);
+    assert_eq!(scalar.jit_entries(), 2 + 2 * entries);
+
+    // The retained closure must call the new through, which may inline
+    // its own current combine. Using the retained proof would return 9.
+    let before = pinned.jit_entries();
+    assert_eq!(pinned.call(saved, (7, 2), &cancel).unwrap(), 5);
+    assert_eq!(pinned.jit_entries() - before, 2 + entries);
 
     assert_eq!(
         program.publish(stale).unwrap_err().kind(),

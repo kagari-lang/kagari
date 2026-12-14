@@ -115,7 +115,12 @@ impl Scratch {
     /// The caller can commit lengths without growing or adding an image.
     #[inline]
     pub(super) fn admits(&self, ends: [usize; 2], limits: Limits) -> bool {
-        self.frames.len().checked_add(1).is_some_and(|frames| {
+        self.admits_depth(ends, limits, 1)
+    }
+
+    #[inline]
+    pub(super) fn admits_depth(&self, ends: [usize; 2], limits: Limits, depth: usize) -> bool {
+        self.frames.len().checked_add(depth).is_some_and(|frames| {
             self.has_capacity(ends, frames, self.images.len())
                 && self.fits_limits(ends, frames, self.images.len(), limits)
         })

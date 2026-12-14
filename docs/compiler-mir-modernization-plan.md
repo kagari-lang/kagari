@@ -490,6 +490,273 @@ admission, alias kills, both sides of a binary match and a third-variant
 counterexample. Structure, format, workspace Clippy and diff passed.
 No new exemptions or public API. Full suites remain CI work.
 
+### OC03–OC04 Current-image substitution
+
+**Decision.** Keep one serializable program and the current 12-byte
+linked records. Derive [one bounded expression](../crates/kagari-bytecode/src/verify/inline.rs)
+for each eligible target **after** checking the original instructions,
+origins, dependencies, capture layouts and reload evidence. It cannot
+be supplied by the artifact. Share the [expression](../crates/kagari-exec/src/inline.rs)
+with both engines, including parameter mapping and checked-operation
+identity. The verified product indexes it by wire function. A VM target
+retains it with its own prepared operations. JIT consumes it before
+relocation and owns only the resulting code with the same lease.
+A new product independently derives all proofs. Adoption cannot occur
+halfway through a synchronous activation. A retained frame never uses
+its own proof for a replaceable edge, even if the old slot still exists.
+A newly entered current callee can use its own proofs. No mutable cache
+or separately retired reference. Retaining an exact frame still pins its
+code, providers, literals and types. See [publication](simplified-hot-reload-design.md#publication-and-adoption).
+
+**Scope.** Four bottom-up sweeps with cancellation per function, at most
+16 operations and 16 scalar lanes per candidate, no unbounded traversal.
+Skip longer wrappers, async, unknown calls, recursion and any effect
+without a transfer. Cycles cannot bootstrap a proof. A join, loop,
+multiple exit, mutable alias or capture boundary remains explicit.
+A pure call can consume moves, parameter copies, immediates and other
+proved calls. Symbolically evaluate their ordered snapshots, invalidate
+outgoing lanes on consumption, and require any fallible computation
+to be unique and present in the returned expression. An ignored
+overflow cannot disappear. In `relay(step(relay(x)))` the three
+inner calls reduce to a checked addition with the original parameter.
+The logical depth below the caller is two, not four. The scalar bank
+bound uses the maximum end across the sequential calls. Nested reference
+windows are declined. A direct getter requires a verified parameter,
+a scalar destination at zero and the original body-local **ordinal**.
+Its relocated tag and offset stay with that body. No field operation
+changes its declared accessor. The earlier attempt to emit the read
+under a caller with no private access was correctly rejected. Domain
+checks remain at [Compact admission](../crates/kagari-bytecode/src/verify/structure/aggregates.rs).
+A MIR splice before checking access would have to carry non-forgeable
+scope and original body provenance through independent verification.
+The [prior typed and linked alternatives](#ie18-linked-interpreter-candidates)
+remain relevant. A new whole-program SSA layer or offline KBC rewrite
+would duplicate code, origins and reload dependencies at this scale.
+
+**Recovery.** A link-only dispatch tag replaces the old leaf whitelist.
+No new opcode, activation field or VM operand. Preserve once-only
+evaluation, complete argument staging and the original call PC. Check
+the active lease, normal poll, debug, observation, Host, Native routes,
+nested logical depth and both ends against existing capacities and limits.
+Disable nested substitution with execution cancellation enabled. On a
+miss the canonical call may grow storage or fail at the appropriate edge.
+On arithmetic or field failure it reproduces the exact original fault
+with no committed prefix replay. On success clear all outgoing references.
+No helper, GC point, observable stack inspection or suspend inside an
+elided operation. Extending across those would require virtual roots,
+source frames and commit-aware continuation state. An ordinary Script
+call that may read a backtrace stays physical.
+
+**Ablation.** OC01 host and count KBC, same Release worker, VM only.
+Choose the maximum depth once at verification, run 0, 1, 2, 4 then
+reverse in fresh processes with three warmups and eleven samples.
+No probing in the hot path. ns per iteration, both process medians.
+
+| Work | 0 | 1 | 2 | 4 |
+|---|---:|---:|---:|---:|
+| Step | 27.53/27.46 | 11.87/11.57 | 11.63/11.95 | 11.85/11.63 |
+| Generic | 27.95/27.84 | 12.77/12.72 | 12.71/13.11 | 12.66/12.74 |
+| Forward | 89.58/91.93 | 53.28/53.59 | 11.69/12.01 | 11.57/11.77 |
+| Getter | 28.80/29.05 | 16.13/16.13 | 16.23/16.80 | 16.19/16.14 |
+| Set and get | 50.20/49.53 | 37.19/37.31 | 37.39/38.57 | 37.09/37.34 |
+| Five arguments | 29.69/29.17 | 13.98/13.58 | 14.04/13.62 | 13.57/13.97 |
+| Option chain | 89.15/91.10 | 88.65/88.37 | 88.82/88.39 | 88.11/89.65 |
+
+Step_forward product, 281 functions, 3,915 records. Six proofs at one
+level including two getters, seven direct sites. One additional proof
+and site at two levels. None beyond two here. No use-based or recursive
+cloning. Reserve four levels to cover longer thin wrappers at constant
+expression size. Option chain requires a managed carrier across a join.
+Against the previous leaf code the tagged implementation screened
+13.33 → 11.67 ns Step, 55.55 → 11.67 Forward, 16.76 → 16.31 Getter.
+Different executables. On dev AWFY ABBA (two warmups, three 40–45 ms
+samples) elapsed +1.03%, Bounce +6.06%. Do not infer algorithmic gain.
+Measured drive 18,224 B / 393 static SP references vs 17,924 / 355.
+Check integrated layout again. Two alternatives:
+
+- Remove the site tag and branch directly on callee metadata. Step
+  15.47/14.09, Forward 15.49/13.68 and Getter 18.67/18.72. Dev +1.58%,
+  drive 16,008 B / 239. Shorter machine text alone did not help.
+- Activate a second linked array only **after** a successful inline
+  in a loop with one direct site. Reuse the same ARM handlers until the
+  next uncommitted stop. Require intact stages without incoming interior
+  edges and no extra reference staging. With copies, replace the call.
+  Without copies, place the expression at the first stage, then jump over
+  the call. On a miss resume the original stage. Further forward an
+  immediately preceding identical committed field store into a getter.
+  One-worker mirror order base / copies / no copies / store forwarding.
+  Step 13.40 / 6.57 / 6.96 / 6.99, generic 14.73 / 7.20 / 6.81 / 6.89,
+  Forward 13.41 / 6.57 / 6.87 / 6.90, Getter 19.05 / 18.99 / 7.52 /
+  6.67. The copy trial excludes references. The jump itself costs a
+  dispatch. Two-site methods still cost ~41 ns. Dev +2.29%, Queens
+  +7.30%, drive 16,380 B / 286. Reject the extra leased stream, separate
+  cursor recovery and ARM-only continuation. Correct arithmetic on the
+  sampled inputs alone does not establish general recovery correctness.
+
+**Actual selection.** Temporarily trace successful VM substitutions
+and retained direct dispatch before slot lookup. In the [typed handle
+case](../crates/kagari/tests/async_facade/typed_calls.rs) repeat the
+initial call once to ensure warm capacity. Generated body 122 uses
+slot 103, Immediate(1) in A, declines its marked InlineCall from a
+retained frame, then the new closure uses Immediate(2) in B. Results
+11, 12, 102. Repeat the [parked and cold Future](../crates/kagari-runtime/src/vm/tests/async_execution.rs)
+case with Release in both compiler invocations. Both retained transfers
+from 102 to slot 100 decline InlineCall. Without Release the original
+fixture uses unmarked calls. The same ordinary slot still selects v3.
+Keep the existing general test and remove temporary tracing. In the
+mutation case the depth-two proof actually returned zero before the
+outer divide trapped. With limits one and two, isolate the exact caller
+and intermediate call PCs after a committed field write. With three
+frames confirm both overflow and division by zero at their own callee
+expressions. Debugger and cancellation use original boundaries.
+
+### OC09 Native projection and eligibility
+
+**Source chain.** The [SDK](../crates/kagari/src/engine/jit.rs) projects
+synchronous [verified instructions](../crates/kagari-bytecode/src/native/jit.rs)
+in exact body order. This happens after the stable slot plan and before
+consuming the seal to relocate each call and publish a
+[lease](../crates/kagari-runtime/src/code.rs). The [module](../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+finalizes generated code for that one image. [AOT](spec/aot.md) starts
+from the same seal, emits an object and checks exact correspondence
+before mounting. Neither needs source or MIR. A wire function number
+identifies its body only in that product. Under a retained invocation
+the old wire target for an ordinary call can be wrong. Keep the original
+[helper](../crates/kagari-runtime/src/vm/jit/call.rs) and word PC for
+those invocations, including exclusions, observer and admission misses.
+
+**Primary source checks.** Rechecked the Cargo-pinned Cranelift 0.137.1
+sources at Wasmtime `c307ec81de02852d815e9849f7c89d955c03c30d`.
+Its [inline driver](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inline.rs#L133-L244)
+cannot select the target of a call through JitVmCtx. For direct calls it
+[remaps metadata](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inline.rs#L370-L489)
+attached by the embedding. [Wasmtime's policy](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/wasmtime/src/compile.rs#L693-L793)
+isolates mutually dependent strata and excludes trampolines whose
+physical stack frames are essential. The [CLIF adapter](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/compiler.rs#L1007-L1067)
+borrows an exact function after its own transformations. This requires
+neither an unbounded inliner nor native re-entry through a Rust callback.
+A bounded reduction of pure functions from the verified product can feed
+both interpreter and Cranelift before the [snapshot stores](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs).
+The [prior ABI controls](#ie18-native-lowering-controls) isolate direct
+calls and CLIF substitution under a fixed call target.
+
+Cranelift's [stack map opt-in](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L544-L565)
+requires explicitly identified GC values. Its [backward liveness](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend/safepoints.rs#L180-L236)
+revisits predecessors until sets stabilize and conservatively treats
+branch arguments as live. [Finalization](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L728-L748)
+inserts spills when required. Kagari retains managed edges in Scratch.
+Moving any of them into scalar CLIF registers across a helper would
+require identification, tracing and relocation rules across both engines.
+Pure scalar substitution needs none of that machinery.
+
+**Candidate.** In the scalar step loop the verified argument is staged
+at word 5 and the call at 6 returns to a caller local. Match only
+consecutive stages in the same reachable block. Defer those stores to
+a cold arm. The hot arm reads the already evaluated locals, performs
+checked arithmetic and commits only on success. Consume the callee
+proof only if the caller is in the adopted image, outside observation,
+Host and actor-local exclusions, and all logical frames and relative
+bank ends fit currently committed capacity and limits. Capacity can
+grow during helpers but the same caller and bank bases are restored
+on successful return. A conservative lower bound suffices. On an
+arithmetic failure request the original call at its exact PC. No
+committed prefix repeats, so that call owns failure ordering and
+source location. Keep enabled cancellation, managed windows, recursion,
+reference projections and non-adjacent staging on their existing routes.
+A machine frame containing a cold call may still reserve a packet and
+save registers even if the hot path never uses them. Inspect both the
+actual frame and stores. The [entry](../crates/kagari-runtime/src/vm/jit.rs)
+still admits the generated frame and retains the lease until status and
+return checks complete. There is no extra native child frame on success.
+
+**Production experiment.** Share the callee expression unchanged with
+Cranelift. Require a scalar-only caller and checked blocks, no interior
+entry into the consecutive stage suffix, at most eight stages, u16
+argument sources and bank headroom. The cold callback takes a contiguous
+snapshot. Runtime restores the real bank offsets from the original call.
+Bound the number of deferred stores even for an ignored argument. Preserve
+the ordinary projection for AOT and independent instruction consumers.
+JitVmCtx gains two u32 lower bounds, depth and scalar room. The observation
+probe, retained caller, Host, exclusions, AOT and cancellation do not
+grant inline capacity. No generation lookup or native frame on fast success.
+The native stack preflight still covers actual machine frames. Unknown
+effects and managed transfers retain their existing helpers, locations
+and roots. The 24-byte optional target is per body during admission and
+in the VM. ScalarInstruction measures 40 B in this build. JitVmCtx is 64 B.
+
+Use the OC01 matched worker and the actual SDK backend. Toggle the
+projection policy once per compile. ABBA fresh processes, reversed case
+order in the second half. Original oracle, same KBC, three warmups and
+11 timed invocations. Inspect actor-native entry totals outside the
+timer, and separate per-frame probes. Dump CLIF before finalization and
+the code buffer for bodies without relocations, check CLIF, disassemble
+as ARM64 with llvm-objdump. The former [fixed ABI controls](#ie18-native-lowering-controls)
+use this same compiler and target. Compared all four relevant function
+sections of kg inspect including operands and origins for old and OC01
+Step and Generic. They match, whole artifact hashes differ including
+unrelated Std JSON code. Use the prior isolated results as mechanism
+controls only. No fixed-edge code installed.
+
+| SDK JIT | Canonical ns | Shared ns | Unobserved native entries, 14 invocations |
+|---|---:|---:|---:|
+| Step | 107.63/107.49 | 1.40/1.43 | 700070 → 50031 |
+| Generic | 108.02/108.47 | 1.48/1.48 | 700070 → 50031 |
+| Forward | 430.82/431.00 | 1.46/1.43 | 2800196 → 50031 |
+| One parameter | 108.45/108.42 | 1.36/1.30 | 700070 → 50031 |
+| Five parameters | 116.83/109.85 | 1.36/1.36 | 700070 → 50031 |
+| Getter | 160.44/167.24 | 160.26/160.35 | 700070 → 700070 |
+
+The first invocation can spend a full loop on the initial capacity
+miss. Later invocations retain the two outer native entries. Step's
+observed run still has 50,005 JIT entries, Forward 200,014. Neither has
+VM or AOT entries. Step native preparation 56.44 → 56.41 ms, image
+152,068 → 152,448 B. Step caller text 220 → 296 B, 64 B frame, 14
+static SP references both times. Generic 244 → 316 B, 96 B frame.
+Forward's own body 220 → 376 B, three cold call sites still present.
+No frame-size saving on these guarded expansions.
+
+For Step a stack argument store at +64, BLR x25 at +84 and reload
+at +92 formerly ran in the loop. Now CLIF loads the two u32 bounds
+at context offsets 56/60, uses sadd_overflow, branches and joins the
+value. ARM64 compares against depth one and two scalar slots, uses
+ADDS at +100, tests overflow and retains the value in a register.
+Only a miss stages the argument at +264, supplies word PC 6 and
+executes BLR x20 at +284. Inspect static frame references rather than
+claiming a precise spill count. Hoisting both bounds into the prologue
+increased Step to 308 B / 80 B frame / 17 SP references, Generic to
+328 B / 112 B / 21. Step 1.35/1.43 ns and Generic 1.46/1.44 do not
+justify that cost. Drop hoisting. Extending the initial two-stage
+projection made the five-parameter identity eligible, formerly ~107 ns.
+No changes to managed callback ABI or to native helper semantics.
+
+**Lifecycle tests.** A real scalar closure calls through to combine.
+After warming the static and capacities, saved(7,2) takes two JIT
+entries and returns 9. Keep that closure, publish subtraction, and it
+takes three entries and returns 5. The old closure calls the new
+through, which can consume the new combine. Cancellation-enabled runs
+take four entries on both versions. Check exact overflow, admission
+failure, observer, stale publication, mixed tier, alias, native recursion
+and synchronous Host reentry separately. The earlier generic benchmark
+asserted 5,001 entries for unobserved execution. It exposed the new
+physical count of one. Preserve the 5,001 assertion under observation
+and assert the one actual entry independently, also for five parameters.
+
+**Verification.** The compiler's field fixture now has a public
+cross-module getter for a private i32. The getter owns an inline field
+ordinal and the caller retains the original direct call. Rewriting a
+read in a foreign body to the same private field is rejected specifically
+for struct field read access. Both field tests, 12 bytecode projection
+and admission cases, typed handle reload, seven Runtime selection and
+fault cases and four cancellation cases passed. Actual JIT samples
+cover mixed scalar and reference execution, retained closures, recursive
+stack bounds, Host reentry, observed generic and five-argument counts,
+reload and stale publication. Three cancellation-enabled SDK cases
+passed. The first structure check flagged expanded formatting in a test
+module. Importing the exact canonical policy variant kept uses short.
+No new re-export, unsafe production code or structure exception.
+Fixture formatting, structure, Cargo format, workspace Clippy and diff
+checks passed. Windows AOT and full suites remain CI-only.
+
 ## IE14–IE23 Inlining, reload and abstraction costs
 
 Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.
