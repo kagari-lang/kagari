@@ -760,3 +760,161 @@ operations inside those frames crossed back into Rust? Use separate diagnostic
 workers to trace cold and warm entries, lowering and failures. A probe with
 observation enabled forces canonical calls. It cannot establish either
 an inline hit or the absence of helper traffic on the timed route.
+
+### JV00 Execution path and experiments
+
+Consider one successful iteration of `counter.value = (counter.value * 3 + 7) % 251`.
+The multiplication, addition and remainder are visible to the optimizer. The
+[effect emitter](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs)
+also writes two source indices, two values, one output index and a zero
+result into an invocation-local packet for **each** field operation, including
+absent operands. The packet occupies 40 bytes on this target. Every callback
+has a checked status. Measure the final stores separately from the six CLIF
+stores per packet.
+
+```text
+field read    -> packet -> native_effect -> recover frame and lease -> dispatch
+scalar result <- packet <- scalar bank  <- checked field load
+checked multiply, add, remainder
+field write   -> packet -> native_effect -> scalar bank -> checked store
+```
+
+The [callback](../crates/kagari-runtime/src/vm/jit/effect.rs) advances the
+logical PC, clones the exact lease, resolves the instruction and transfers
+the packet's scalar inputs. The object is already in the rooted bank.
+The common dispatcher still has to distinguish the operation. In contrast,
+the interpreter can use a [prepared bank-local field index](architecture/runtime/scalar-execution.md)
+and already borrowed bank windows. Both engines retain the old field if
+the multiplication overflows. A store followed by an independent trap must
+remain visible. The two cases constrain where a guard can transfer control.
+
+A getter adds a staged receiver and a [banked call](../crates/kagari-runtime/src/vm/jit/call.rs).
+A scalar-only helper snapshots its outgoing arguments on the native stack.
+Both paths enter Rust, choose the target and admit a frame with the original
+bank extents. A compiled child re-enters through `try_run_native`, pins code,
+checks headroom and constructs another context. Its successful terminal PC
+is validated before return handoff. Dynamic calls use receiver-specific
+selection. The checked path also owns panic containment, sticky faults and
+the recovery location. Only the physical transfers and repeated resolution
+are candidates for elimination. In particular, a lease pinned for the whole
+invocation might supply the callback's immutable metadata without another
+reference count update. Isolate effect and call callbacks before combining.
+
+### JV00 Reference mechanisms
+
+The locked Cranelift 0.137.1 source identifies commit
+`c307ec81de02852d815e9849f7c89d955c03c30d`. In
+[Context::optimize](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L156-L197)
+all three settings build the CFG and dominators, remove unreachable code
+and constant phis, and resolve aliases. Both speed settings enter the
+same e-graph pass. Compare actual code hashes. The
+[arithmetic rules](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/opts/arithmetic.isle#L129-L171)
+can replace signed constant remainder with reciprocal multiplication.
+They can also fold `srem x, -1` to zero. Kagari must guard `MIN % -1`
+before letting the backend apply that rule. Verify the guard's failure
+path even if the resulting remainder has no uses.
+
+For the upstream build corresponding to the local Zulu 17.0.7+7 VM,
+[HotSpot C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/library_call.cpp)
+builds separate value and overflow nodes in `inline_math_overflow`.
+`inline_math_mathExact` retains JVM state for uncommon-trap reexecution.
+Kagari can branch to the original call with evaluated arguments only
+while every provisional result remains private. No general deoptimization
+metadata is available. C2's [inline policy](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/bytecodeInfo.cpp)
+considers call frequency, accumulated size, depth and recursion. A static
+Kagari summary should bound flattened work across nested calls and charge
+each expansion at its use, including repeated uses of the same small leaf.
+These source mechanisms motivate the controls. JVM compilation logs and
+Kagari code dumps must establish what the actual compilers did.
+
+### JV00 M1 Max control
+
+Clean `main` at `c3f7c69a75cac9b71761f84f3fefbcbf6e2e9a0f`, macOS 26.6.2
+ARM64, Apple M1 Max, 10 logical CPUs, 32 GiB. Rust and Cargo 1.100.0,
+LLVM 23.1.5, Cranelift 0.137.1 default `none`, workspace Release,
+default parallelism, locked dependencies, SDK source, jit and stdlib,
+vendored PUC Lua 5.4.9, default GC and automatic cancellation off.
+Single-threaded workers run sequentially. No forced affinity or control
+over desktop activity, clock frequency or thermals. The initial Release
+build took 26.19 s with an existing Cargo cache. SHA-256 of the worker
+`8d6a3d8fd871d87d20eecf3d807c7be5a5ccccbe74fc28686dada49d606e3f3c`
+matches OC10. These are fresh measurements. One-minute host load
+was 4.20 before the build and 39.16 just after it. Treat small differences
+across sessions cautiously.
+
+```sh
+cargo build --release --locked -p kagari-bench --bin kagari-bench
+uv run python scripts/bench.py run matched --group forms --runs 3
+uv run python scripts/bench.py run matched --runs 3
+uv run python scripts/bench.py run micro --runs 3
+uv run python scripts/bench.py run awfy --full --engines vm,lua,jit,java-int,java-jit
+```
+
+The first three suites checked all 64 workloads. Selected ns per loop
+iteration, median of three process medians, with min–max JIT process
+medians. Final column gives observed script entries per invocation.
+The two components are JIT and interpreter. Observation disables
+substitution even for the generic control.
+
+| Case | VM | JIT | JIT range | Observed entries |
+|---|---:|---:|---:|---:|
+| array_i32_rw | 10.116 | 54.853 | 54.741–55.223 | 2 / 0 |
+| closure_stateless | 24.880 | 150.785 | 147.015–151.893 | 50005 / 0 |
+| field_direct | 4.157 | 26.393 | 26.200–26.422 | 2 / 0 |
+| field_getter | 17.807 | 160.550 | 160.414–163.517 | 50005 / 0 |
+| field_methods | 32.021 | 288.537 | 288.464–290.936 | 100008 / 0 |
+| forms_concrete_generic | 21.842 | 4.633 | 4.633–4.650 | 5001 / 0 |
+| forms_direct | 11.967 | 4.617 | 4.617–4.625 | 1 / 0 |
+| forms_field | 13.442 | 56.508 | 56.375–56.733 | 1 / 0 |
+| forms_helper | 32.083 | 110.975 | 109.558–112.008 | 5001 / 0 |
+| forms_host_callback | 20.683 | 46.833 | 46.783–46.933 | 1 / 0 |
+| forms_interface | 52.467 | 131.175 | 131.133–135.042 | 5001 / 0 |
+| forms_native | 20.675 | 46.817 | 46.775–46.867 | 1 / 0 |
+| option_branch | 8.883 | 0.936 | 0.936–0.938 | 2 / 0 |
+| option_chain | 86.182 | 351.773 | 351.670–359.213 | 100008 / 0 |
+| step_call | 13.232 | 1.401 | 1.400–1.402 | 50005 / 0 |
+| vec_each | 228.382 | 1141.924 | 1139.207–1144.102 | 243755 / 0 |
+| vec_index | 73.236 | 414.982 | 414.679–416.996 | 100005 / 0 |
+
+The direct recurrence and generic form differ by 0.35% in this sample, yet the helper takes about 24 times as long. The field form
+uses one frame and takes about 12 times as long as the direct recurrence.
+Its cost cannot come from child frame admission. The original `maps`
+probe is mixed with 22,073 JIT and 4,000 interpreted entries.
+
+Both full AWFY rounds completed in 1,131.77 s including 1.16 s setup.
+All 14 KBC inputs were cache hits and checked against their individual
+SHA-256 hashes. Workload digest `bda1be1a72b3ba726fadd950063bd516e31feda136dcc74489bde3b9dd47c8e9`.
+The digest of sorted UTF-8 lines `name SPACE artifact_sha256 LF` is
+`1f08147a8b093dac90d1ef4045bab5f9f331a68c462114f4dd4248c467da2836`. One-minute load 7.81 → 2.19.
+No thermal or power warning reported. Zulu OpenJDK 17.0.7+7 with
+`-Xss16m`, JVM defaults or `-Xint`. Normal GC on all routes. One fresh
+process per engine, case and round. Each process ran two warmups and
+three verified single invocations. Use the median of round medians
+in ms, the range of the two JIT medians and the median of paired
+round ratios. JVM defaults here do not establish C2 convergence.
+The observed probe in the last column ran on a separate actor.
+
+| Workload | VM | JIT | Lua | Java -Xint | Java default | VM/JIT | JIT/Java | JIT range | Probe JIT / VM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 318.094 | 1362.682 | 505.914 | 474.434 | 29.078 | 0.233 | 46.87 | 1360.148–1365.217 | 9002 / 0 |
+| mandelbrot | 186.416 | 39.547 | 181.378 | 298.375 | 38.150 | 4.715 | 1.04 | 39.013–40.080 | 4 / 0 |
+| nbody | 369.078 | 2820.284 | 390.811 | 1219.256 | 15.157 | 0.131 | 186.12 | 2813.426–2827.142 | 250017 / 0 |
+| queens | 491.708 | 3078.727 | 472.868 | 394.071 | 11.398 | 0.160 | 270.21 | 3071.323–3086.132 | 12082002 / 0 |
+| permute | 609.000 | 4392.862 | 627.796 | 513.510 | 17.401 | 0.139 | 252.45 | 4389.563–4396.160 | 18740002 / 0 |
+| list | 560.107 | 6240.035 | 556.958 | 1083.004 | 17.214 | 0.090 | 362.49 | 6216.787–6263.284 | 8511002 / 0 |
+| towers | 920.148 | 6069.669 | 677.732 | 919.662 | 17.359 | 0.152 | 349.66 | 5956.295–6183.043 | 19668602 / 0 |
+| bounce | 522.867 | 3639.923 | 615.845 | 417.836 | 11.227 | 0.144 | 324.22 | 3623.606–3656.239 | 10393502 / 0 |
+| storage | 961.731 | 3406.638 | 1360.571 | 1303.753 | 81.691 | 0.282 | 41.70 | 3402.177–3411.099 | 9560002 / 0 |
+| json | 619.897 | 2670.938 | 597.635 | 2416.520 | 56.279 | 0.232 | 47.46 | 2669.136–2672.741 | 6895004 / 0 |
+| richards | 1658.184 | 9557.574 | 2571.392 | 2589.192 | 73.013 | 0.173 | 130.90 | 9537.300–9577.847 | 24074702 / 0 |
+| deltablue | 435.545 | 2213.125 | 357.655 | 386.771 | 16.766 | 0.197 | 132.31 | 2208.529–2217.721 | 7694240 / 56 |
+| cd | 1198.744 | 6251.638 | 1229.300 | 971.050 | 61.031 | 0.192 | 102.44 | 6239.787–6263.489 | 26428626 / 0 |
+| havlak | 1780.358 | 8115.763 | 2339.927 | 1738.073 | 47.616 | 0.219 | 172.74 | 8050.091–8181.435 | 28797038 / 0 |
+
+The interpreter scored **1.0886× Lua** overall (micro 1.0790×, macro
+1.1060×). JVM default scored 24.5907× Lua and `-Xint` 0.8260×.
+Mandelbrot alone beat the VM on the JIT route. Its scalar loop takes
+1.04× Java default time. List takes 362.49×. Both DeltaBlue probes
+include 56 interpreted entries, so there is **no pure JIT aggregate**.
+Keep the mixed workload in the diagnosis. Individual rows describe the
+requested execution policy, including its Rust transitions.
