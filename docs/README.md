@@ -163,6 +163,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   Windows and M1 Max measurements guide the proposed order of work on
   shared expressions, managed operations and remaining native calls.
   JV00–JV07 remain queued.
+- [Modular bytecode packages and application archives](modular-bytecode-plan.md)
+  proposes linkable `.kbc` packages and runnable `.kapp` applications sharing one
+  verifier and linker. MB00–MB06 cover independent Std products, delivery and reload.
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and
   compiler-free hosts. LA00–LA09 and the shared integer overflow policy

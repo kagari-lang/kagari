@@ -2217,11 +2217,16 @@ the [architecture](architecture.md) defines publication ownership. The
 [SDK measurements](performance-baseline.md#rust-sdk-call-and-installation-costs)
 separate call overhead from startup and artifact sizes.
 
-A remaining footprint tradeoff is repeated prerequisite data in the six
-independently verified Std products. If full-profile binary size becomes a
-deployment constraint, measure shared storage against the current math-only
-and full consumers. Preserve exact owner checks, independent verification and
-the ability to omit unrelated adapters and products.
+The [modular bytecode plan](modular-bytecode-plan.md#evidence-and-precedent)
+owns repeated prerequisite data in the six Std products. Preserve selective
+installation, independent verification and exact provider ownership.
+
+## Modular bytecode and applications
+
+[MB00–MB06](modular-bytecode-plan.md) are active. Establish the baseline,
+implement relocatable package records and coordinate the provider and consumer
+switch before application delivery and reload acceptance. Keep compiler-free
+execution and exact provider ownership throughout.
 
 ## Other queued designs
 
