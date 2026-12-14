@@ -156,3 +156,80 @@ fn negative_factor_needs_all_incoming_bits_and_a_single_consumer() {
         assert_eq!(op(sum), Opcode::Fadd);
     }
 }
+
+#[test]
+fn unsigned_comparison_needs_the_entire_index_range_and_preserves_edge_values() {
+    let mut func = Function::new();
+    func.signature.params.push(AbiParam::new(I64));
+    func.signature.returns.push(AbiParam::new(I64));
+    let [entry, equal, high, signed, done] = std::array::from_fn(|_| func.dfg.make_block());
+    let input = func.dfg.append_block_param(entry, I64);
+    let index = func.dfg.append_block_param(equal, I64);
+    let out = func.dfg.append_block_param(done, I64);
+    let mut c = FuncCursor::new(&mut func);
+    c.insert_block(entry);
+    let masked = c.ins().band_imm_u(input, 255);
+    let length = c.ins().iconst(I64, 256);
+    let valid = c.ins().icmp(IntCC::UnsignedLessThan, masked, length);
+    let safe = c
+        .ins()
+        .brif(valid, equal, &[masked.into()], done, &[input.into()]);
+    c.insert_block(equal);
+    let last = c.ins().iconst(I64, 255);
+    let valid = c.ins().icmp(IntCC::UnsignedLessThan, index, last);
+    let boundary = c.ins().brif(valid, high, &[], done, &[index.into()]);
+    c.insert_block(high);
+    let big = c.ins().iconst(I64, 1i64 << 32);
+    let valid = c.ins().icmp(IntCC::UnsignedLessThan, big, length);
+    let wide = c.ins().brif(valid, done, &[big.into()], signed, &[]);
+    c.insert_block(signed);
+    let negative = c.ins().iconst(I64, -1);
+    let valid = c.ins().icmp(IntCC::UnsignedLessThan, negative, length);
+    let sign = c
+        .ins()
+        .brif(valid, done, &[negative.into()], done, &[length.into()]);
+    c.insert_block(done);
+    c.ins().return_(&[out]);
+    simplify(&mut func, &CancellationToken::default()).unwrap();
+    verify_function(&func, &settings::Flags::new(settings::builder())).unwrap();
+    let InstructionData::Jump { destination, .. } = func.dfg.insts[safe] else {
+        panic!("proven access still conditional");
+    };
+    assert_eq!(destination.block(&func.dfg.value_lists), equal);
+    assert_eq!(func.dfg.inst_values(safe).collect::<Vec<_>>(), [masked]);
+    for branch in [boundary, wide, sign] {
+        assert_eq!(func.dfg.insts[branch].opcode(), Opcode::Brif);
+    }
+}
+
+#[test]
+fn only_a_unique_taken_edge_carries_the_limit_to_a_separate_jump() {
+    for both in [true, false] {
+        let mut func = Function::new();
+        func.signature.params.push(AbiParam::new(I32));
+        let [entry, head, check, latch, done] = std::array::from_fn(|_| func.dfg.make_block());
+        let limit = func.dfg.append_block_param(entry, I32);
+        let index = func.dfg.append_block_param(head, I32);
+        let mut c = FuncCursor::new(&mut func);
+        c.insert_block(entry);
+        let zero = c.ins().iconst(I32, 0);
+        c.ins().jump(head, &[zero.into()]);
+        c.insert_block(head);
+        let one = c.ins().iconst(I32, 1);
+        let (next, overflow) = c.ins().sadd_overflow(index, one);
+        c.ins().brif(overflow, done, &[], check, &[]);
+        c.insert_block(check);
+        let again = c.ins().icmp(IntCC::SignedLessThan, next, limit);
+        c.ins()
+            .brif(again, latch, &[], if both { latch } else { done }, &[]);
+        c.insert_block(latch);
+        c.ins().jump(head, &[next.into()]);
+        c.insert_block(done);
+        c.ins().return_(&[]);
+
+        simplify(&mut func, &CancellationToken::default()).unwrap();
+        verify_function(&func, &settings::Flags::new(settings::builder())).unwrap();
+        let step = func.dfg.insts[func.dfg.value_def(next).unwrap_inst()].opcode();
+        assert_eq!(step, if both { SaddOverflow } else { Iadd });
+    }
+}

@@ -14,8 +14,11 @@ use self::{
 use super::{Target, check_cancel};
 use crate::internal_error;
 use cranelift_codegen::{
-    RelocTarget,
-    ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types},
+    CodegenResult, Context, RelocTarget,
+    control::ControlPlane,
+    ir::{self, AbiParam, InstBuilder, MemFlagsData, Opcode, Signature, condcodes::IntCC, types},
+    isa::TargetIsa,
+    settings::OptLevel,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
@@ -83,6 +86,7 @@ pub(super) fn define_linked(
     let out = builder.block_params(prologue)[2];
     let error = builder.create_block();
     builder.append_block_param(error, types::I32);
+    builder.set_cold_block(error);
     let runtime = builder.ins().load(
         pointer,
         MemFlagsData::trusted(),
@@ -112,9 +116,13 @@ pub(super) fn define_linked(
     };
     lower.emit_body(body, args, cancel)?;
     lower.builder.finalize(target);
-    ranges::simplify(&mut context.func, cancel)?;
-
+    let analyzed = ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
+    if analyzed && symbol.is_none() {
+        optimize_loop(body, &mut context, module.isa())
+            .map_err(|e| internal_error(format!("optimize native loop: {e}")))?;
+        check_cancel(cancel)?;
+    }
     let signature = &context.func.signature;
     let id = if let Some(id) = declared {
         id
@@ -180,6 +188,48 @@ pub(super) fn define_linked(
             code_bytes,
         },
     ))
+}
+
+// Only run the extra pass on bounded loops with repeated opportunities
+// for address and tag reuse. Count unsigned tests even after proving their
+// branches, since their address computations can still be redundant.
+fn optimize_loop(body: &JitBody, context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
+    if isa.flags().opt_level() != OptLevel::None
+        || !body.blocks.iter().any(|b| {
+            matches!(
+                b.terminator,
+                ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
+            )
+        })
+    {
+        return Ok(());
+    }
+    let func = &context.func;
+    let mut guards = 0;
+    for block in &func.layout {
+        for inst in func.layout.block_insts(block) {
+            let data = &func.dfg.insts[inst];
+            match data.opcode() {
+                // Reciprocal expansion regresses hot remainders. Calls to
+                // other bodies make reuse less likely across the loop.
+                Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv | Opcode::Call => {
+                    return Ok(());
+                }
+                Opcode::Icmp if data.cond_code() == Some(IntCC::UnsignedLessThan) => guards += 1,
+                _ => {}
+            }
+        }
+    }
+    if guards < 2 {
+        return Ok(());
+    }
+    // Follow Cranelift 0.137's e-graph preconditions. JITModule still
+    // owns code emission and all relocations.
+    context.flowgraph();
+    context.eliminate_unreachable_code(isa)?;
+    context.remove_constant_phis(isa)?;
+    context.func.dfg.resolve_all_aliases();
+    context.egraph_pass(isa, &mut ControlPlane::default())
 }
 
 struct BodyLowering<'a> {
@@ -516,17 +566,20 @@ impl BodyLowering<'_> {
         exit: Exit,
         condition: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        match exit {
-            Exit::Trap(pc) => {
-                let status = self.trap_status(trap, pc)?;
-                self.stop_if(condition, status);
-            }
-            Exit::Miss(miss) => {
-                let next = self.builder.create_block();
-                self.builder.ins().brif(condition, miss, &[], next, &[]);
-                self.builder.switch_to_block(next);
-            }
+        let failed = match exit {
+            Exit::Trap(_) => self.builder.create_block(),
+            Exit::Miss(miss) => miss,
+        };
+        let next = self.builder.create_block();
+        self.builder.ins().brif(condition, failed, &[], next, &[]);
+        if let Exit::Trap(pc) = exit {
+            // Materialize the status and word PC only on a taken failure.
+            self.builder.set_cold_block(failed);
+            self.builder.switch_to_block(failed);
+            let status = self.trap_status(trap, pc)?;
+            self.builder.ins().jump(self.error, &[status.into()]);
         }
+        self.builder.switch_to_block(next);
         Ok(())
     }
 

@@ -4293,3 +4293,94 @@ roots, late competing writers, a repeated dynamic extent with a live
 old alias, the first invalid element after advancing the count slot,
 GC, pending calls and Host reentry. Full suites and other targets remain
 CI work.
+
+### JV21 Prove the taken edge and keep failures cold
+
+In `a[i & 255] += 1` on a fresh 256-element array the two accesses
+share the extent. Neither the element value nor the counter is
+implicitly bounded by this mask. Extend [JV17](#jv17-bounded-range-proofs-after-substitution)
+on finalized CLIF. Replace a single-use unsigned less-than branch
+with its **true** edge, including its arguments, only when the entire
+signed index interval is nonnegative and ends below every possible
+length. Retain the full carrier through this proof. For a separate
+`JumpBack` carry the signed comparison bound only to the same SSA value,
+through one block entered exclusively by the true edge. Count every
+incoming edge including duplicate destinations in the existing bounded
+scan. A compiler poll with another conditional exit can still block
+the proof. A missing proof leaves the original checks and PCs intact.
+
+[Cranelift 0.137.1 cold blocks](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L355-L361)
+guide machine layout. An edge argument defined before the branch
+previously cost two AArch64 moves on **every** checked update. Materialize
+the precise status in a cold successor, retain one shared error return,
+and leave speculative misses and dynamic helper statuses unchanged.
+The [AArch64 backend](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/lower.isle#L3100-L3110)
+still materializes an overflow flag. Verified `adds, cset, tst, b.ne`
+in VCode and final text for the element update. No counter overflow
+branch or bounds branches remain there.
+
+Same JV14 protocol with JV18 KBC, four pairs per step. Bounds alone
+reduced packed i32 / reference array time from 62.56 / 58.40 to
+56.92 / 50.67 µs. The unique predecessor rule took 56.96 / 50.65 to
+47.40 / 46.83. Cold status took checked calls from 8.06 to 6.46 and
+flat field updates from 46.77 to 31.40. Packed / flat text changed
+from 736 / 388 B at JV20 to 404 / 364 after the proofs and 420 / 372
+after the split. Result chain regressed 147.50 → 155.40 µs on that
+last step. Discarded a separate widen-then-narrow simplifier. It kept
+both address calculations and packed time went from 47.08 to 47.94.
+
+#### Selective Cranelift optimization
+
+[Cranelift's optimization sequence](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L160-L199)
+can merge repeated address computations but also
+[expands constant remainders](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/opts/arithmetic.isle#L156-L164).
+With identical cold status handling, global speed improved packed i32
+47.10 → 33.44 but regressed arithmetic 31.73 → 48.81 and calls 6.46 →
+11.38. The latter replaces `udiv, msub` with a multiply-high, correction
+and shifts. Enabling the e-graph on all loops without integer division
+or remainder retained the gains, but increased JIT preparation for
+the original suite by 23%. A full AWFY JIT screen (two opposite-order
+pairs, one warmup and two samples) gave 0.998 overall, NBody 0.906,
+Bounce 1.048. Even restricting to bodies with array or enum transfers
+spent 6.9 ms in extra passes on 37 of 116 bodies linked for maps.
+
+```mermaid
+flowchart LR
+    V[Verified image] --> L[Lower body and guarded substitutions]
+    L --> R[Budgeted SSA proofs]
+    R -->|Converged JIT loop candidate| E[Cranelift e-graph]
+    R -->|Other functions and AOT| M[Module definition]
+    E --> M
+    M --> S[Final frame and code bounds]
+    S --> I[Image-owned executable entries]
+```
+
+Retain the e-graph for a bounded, converged JIT body with a loop,
+at least two unsigned less-than tests, no direct machine call and
+no surviving integer divide or remainder. These tests estimate
+opportunities for reuse, never establish safety. A missed check can
+still call Runtime. Calls remain memory barriers. Keep a single module
+definition path for frame sizing, code ownership and relocations.
+It repeats some CFG setup for selected bodies. Revisit the filter
+when Cranelift changes its cost model or permits per-body optimization
+at module definition. No change to the global ISA flags or AOT policy.
+
+Four pairs against cold status alone. Checked packed 47.19 → 33.56
+(33.38–34.54), reference 46.77 → 42.85, flat 31.23 → 31.25, Option
+116.46 → 108.75, Result 155.17 → 131.98. Wrapping packed 41.35 →
+32.12. Checked arithmetic / branches / calls / f64 31.77 / 213.67 /
+6.48 / 46.67. Recursive Fibonacci still 116.21. Sums of per-workload
+median native preparation for the original / source forms / 11-case
+micro selections rose 3.7 / 2.9 / 4.8%, text within 0.6%. The shared
+data module behind packed reads alone took 5.25 → 6.14 ms. The micro
+selection adds tail recursion, two arrays, two field loops, both
+chains, interface polymorphism, f64, step call and getter. Compare
+integrated AWFY again after the shared MIR change.
+
+Independent review checked duplicate targets, aliases, work limits,
+callback barriers and ordering of Cranelift passes. A focused pre-fix
+case retained the checked increment on a unique true predecessor.
+Eight codegen cases, 13 SDK cases and four with cancellation passed,
+including exact trap sites, signed elements, high indices, effect
+order, pending roots, source-free execution and reentry. Structure,
+format, workspace Clippy and diff passed. Full matrices remain in CI.

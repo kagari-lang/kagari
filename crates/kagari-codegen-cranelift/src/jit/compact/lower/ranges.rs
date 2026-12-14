@@ -8,7 +8,8 @@ use super::check_cancel;
 use cranelift_codegen::{
     entity::SecondaryMap,
     ir::{
-        DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value, ValueDef,
+        Block, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value,
+        ValueDef,
         condcodes::IntCC,
         types::{F32, F64, I32, I64},
     },
@@ -93,12 +94,22 @@ impl Interval {
     }
 }
 
-fn applicable(func: &Function) -> bool {
+#[derive(Default, Clone, Copy)]
+enum Incoming {
+    #[default]
+    Unseen,
+    Taken(Inst),
+    Other,
+}
+
+fn eligible_edges(func: &Function) -> Option<SecondaryMap<Block, Incoming>> {
     let dfg = &func.dfg;
-    if dfg.num_values().max(dfg.num_insts()) > MAX_ENTITIES {
-        return false;
+    if dfg.num_values().max(dfg.num_insts()).max(dfg.num_blocks()) > MAX_ENTITIES {
+        return None;
     }
     // One jump table can carry many more arguments than the instruction count.
+    let mut incoming = SecondaryMap::with_capacity(dfg.num_blocks());
+    incoming[func.layout.entry_block()?] = Incoming::Other;
     let mut remaining = MAX_ENTITIES;
     let mut candidate = false;
     for block in &func.layout {
@@ -111,27 +122,40 @@ fn applicable(func: &Function) -> bool {
                     | Opcode::SmulOverflow
                     | Opcode::Srem
                     | Opcode::Fadd
+            ) || matches!(
+                data,
+                InstructionData::IntCompare {
+                    cond: IntCC::UnsignedLessThan,
+                    ..
+                }
             );
             if data.opcode().is_branch() {
-                for edge in data.branch_destination(&dfg.jump_tables, &dfg.exception_tables) {
-                    let Some(left) = remaining.checked_sub(1 + edge.len(&dfg.value_lists)) else {
-                        return false;
+                for (index, edge) in data
+                    .branch_destination(&dfg.jump_tables, &dfg.exception_tables)
+                    .iter()
+                    .enumerate()
+                {
+                    remaining = remaining.checked_sub(1 + edge.len(&dfg.value_lists))?;
+                    let entry = &mut incoming[edge.block(&dfg.value_lists)];
+                    *entry = match (*entry, index, data.opcode()) {
+                        (Incoming::Unseen, 0, Opcode::Brif) => Incoming::Taken(inst),
+                        _ => Incoming::Other,
                     };
-                    remaining = left;
                 }
             }
         }
     }
-    candidate
+    candidate.then_some(incoming)
 }
 
+/// Returns true if the graph fit the work budget and the facts converged.
 pub(super) fn simplify(
     func: &mut Function,
     cancel: &CancellationToken,
-) -> Result<(), BackendCompileError> {
-    if !applicable(func) {
-        return Ok(());
-    }
+) -> Result<bool, BackendCompileError> {
+    let Some(incoming) = eligible_edges(func) else {
+        return Ok(false);
+    };
     func.dfg.resolve_all_aliases();
     let mut facts = Facts::with_default(Interval::EMPTY);
     facts.resize(func.dfg.num_values());
@@ -156,16 +180,16 @@ pub(super) fn simplify(
                     changed |= facts[result].merge(next);
                 }
                 if data.opcode().is_branch() {
-                    changed |= propagate(dfg, &mut facts, data);
+                    changed |= propagate(dfg, &mut facts, data, incoming[block]);
                 }
             }
         }
         if !changed {
             rewrite(func, &facts);
-            break;
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type) -> Interval {
@@ -223,8 +247,19 @@ fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type)
 // Iterate actual BlockCalls. A branch can target the same block twice with
 // different arguments. A call result, restart or unguarded entry cannot
 // inherit a restriction from another edge.
-fn propagate(dfg: &DataFlowGraph, facts: &mut Facts, data: InstructionData) -> bool {
-    let guard = if let InstructionData::Brif { arg, .. } = data
+fn propagate(
+    dfg: &DataFlowGraph,
+    facts: &mut Facts,
+    data: InstructionData,
+    incoming: Incoming,
+) -> bool {
+    // A loop can reach its header via a separate back-edge jump.
+    // Only a unique true predecessor carries the guard through that jump.
+    let branch = match (data.opcode(), incoming) {
+        (Opcode::Jump, Incoming::Taken(parent)) => dfg.insts[parent],
+        _ => data,
+    };
+    let guard = if let InstructionData::Brif { arg, .. } = branch
         && let ValueDef::Result(test, 0) = dfg.value_def(arg)
         && let InstructionData::IntCompare {
             opcode: Opcode::Icmp,
@@ -332,16 +367,19 @@ fn rewrite(func: &mut Function, facts: &Facts) {
                 }
             }
             InstructionData::Brif { arg, blocks, .. } if uses[arg] == 1 => {
-                if let ValueDef::Result(op, 1) = func.dfg.value_def(arg)
-                    && remove_overflow(&mut func.dfg, facts, op)
-                {
-                    // The only use of the overflow flag was this branch. Keep
-                    // every argument on the success edge, including SSA joins.
-                    func.dfg.insts[inst] = InstructionData::Jump {
-                        opcode: Opcode::Jump,
-                        destination: blocks[1],
-                    };
-                }
+                let destination = match func.dfg.value_def(arg) {
+                    ValueDef::Result(op, 1) if remove_overflow(&mut func.dfg, facts, op) => {
+                        blocks[1]
+                    }
+                    ValueDef::Result(test, 0) if in_range(&func.dfg, facts, test) => blocks[0],
+                    _ => continue,
+                };
+                // Preserve all arguments to the proven edge. The condition
+                // has no other use, even for two edges to the same block.
+                func.dfg.insts[inst] = InstructionData::Jump {
+                    opcode: Opcode::Jump,
+                    destination,
+                };
             }
             _ => {}
         }
@@ -376,6 +414,25 @@ fn negated(dfg: &DataFlowGraph, facts: &Facts, term: Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+// The signed interval order implies unsigned order only within
+// the nonnegative half of the carrier. Never truncate a script index.
+fn in_range(dfg: &DataFlowGraph, facts: &Facts, test: Inst) -> bool {
+    let InstructionData::IntCompare {
+        opcode: Opcode::Icmp,
+        cond: IntCC::UnsignedLessThan,
+        args: [index, length],
+    } = dfg.insts[test]
+    else {
+        return false;
+    };
+    let (x, y) = (facts[index], facts[length]);
+    matches!(dfg.value_type(index), I32 | I64)
+        && x != Interval::EMPTY
+        && y != Interval::EMPTY
+        && x.lo >= 0
+        && x.hi < y.lo
 }
 
 fn remove_overflow(dfg: &mut DataFlowGraph, facts: &Facts, op: Inst) -> bool {

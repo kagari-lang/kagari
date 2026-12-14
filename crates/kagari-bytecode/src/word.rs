@@ -61,13 +61,13 @@
 //! `JumpBackLong` take non-positive offsets (including a self-loop) and always
 //! poll before the transfer. Conditional branches and `Switch` target only
 //! forward instruction starts. `Switch` matches discrete scalar values only.
-//! All counted loops check `index + sign_extend(step)` in their
-//! signed width and trap without writing on overflow. On success they commit
-//! `index` before comparing the new value with the
-//! distinct `limit` slot. `ForLoop` tests signed less-than and `ForLoopNe`
+//! Counted loops compute `index + sign_extend(step)` in their signed width.
+//! Overflow traps before writing in checked programs and wraps in wrapping
+//! programs. Commit `index` before comparing it with the distinct `limit`
+//! slot. `ForLoop` tests signed less-than and `ForLoopNe`
 //! tests inequality, even if the step skipped the limit. If true, poll before
 //! taking the strictly backward transfer; otherwise fall through. The required
-//! origin at the logical start identifies the checked update. The required
+//! origin at the logical start identifies the update. The required
 //! origin at the offset extension identifies the original back-edge poll;
 //! that word is never a branch target.
 //! Tag `0x1c` is reserved and invalid, including after a `Wide` prefix.
