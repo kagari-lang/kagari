@@ -295,6 +295,15 @@ pub struct BankArgs {
 /// Reads name the caller destination. Writes name a callee parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineBody {
+    /// A fresh scalar-only receiver has no other use. Recreate its
+    /// final stage and constructor before the original call on a miss.
+    Fresh {
+        pc: u32,
+        stage: u32,
+        src: u32,
+        root: u32,
+        result: u32,
+    },
     /// A preceding scalar write supplied this getter's result in the caller.
     Forward {
         src: u32,
@@ -324,7 +333,8 @@ pub struct InlineCall {
 impl InlineCall {
     pub fn result(&self) -> Option<u32> {
         match self.body {
-            InlineBody::Forward { result, .. }
+            InlineBody::Fresh { result, .. }
+            | InlineBody::Forward { result, .. }
             | InlineBody::Scalar { result, .. }
             | InlineBody::Field {
                 transfer: Transfer::ReadScalar(result),

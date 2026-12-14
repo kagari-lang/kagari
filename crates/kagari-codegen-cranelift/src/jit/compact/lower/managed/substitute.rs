@@ -17,7 +17,12 @@ impl BodyLowering<'_> {
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
         let roots = self.roots();
-        if let InlineBody::Forward { src, result } = site.body {
+        if let InlineBody::Forward { src, result } | InlineBody::Fresh { src, result, .. } =
+            site.body
+        {
+            if let InlineBody::Fresh { root, .. } = site.body {
+                self.clear_outgoing(roots, root, 1)?;
+            }
             let (ty, value) = self.read(src)?;
             self.write(result, ty, value)?;
         } else if let InlineBody::Field {

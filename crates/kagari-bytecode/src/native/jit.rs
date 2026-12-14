@@ -22,7 +22,7 @@ use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
     ids::FunctionRef,
     jit::{
-        InlineArgs, JitBlock, JitBody, JitInstruction, ScalarCondition, ScalarOperand,
+        InlineArgs, InlineBody, JitBlock, JitBody, JitInstruction, ScalarCondition, ScalarOperand,
         ScalarTerminator,
     },
 };
@@ -248,7 +248,12 @@ impl Projection<'_> {
                         InlineArgs::Snapshot { count, .. } => usize::from(*count),
                         InlineArgs::Banks(args) => args.sources.len(),
                     };
-                    instructions.truncate(instructions.len() - deferred);
+                    let constructor = if matches!(site.body, InlineBody::Fresh { .. }) {
+                        2
+                    } else {
+                        0
+                    };
+                    instructions.truncate(instructions.len() - deferred - constructor);
                     instructions.push(JitInstruction::Inline(Box::new(site)));
                 } else if budget != 0
                     && let Some(direct) = self.direct_call(index, &projected, &instructions)

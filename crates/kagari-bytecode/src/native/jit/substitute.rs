@@ -205,7 +205,9 @@ impl Projection<'_> {
             }
             _ => self.bank_args(index, target, ends, block)?,
         };
-        let body = forward(&body, &args, block).unwrap_or(body);
+        let body = forward(&body, &args, block)
+            .or_else(|| self.fresh(index, &body, &args, block))
+            .unwrap_or(body);
         let site = InlineCall {
             pc: pc.try_into().ok()?,
             args,
@@ -215,6 +217,64 @@ impl Projection<'_> {
         };
         *budget = remaining;
         Some(site)
+    }
+
+    /// The sealed direct call proves exact receiver identity and
+    /// layout. Restrict to scalar tails so skipping construction never
+    /// drops a storage check or hides an escaping edge.
+    fn fresh(
+        &self,
+        index: usize,
+        body: &InlineBody,
+        args: &InlineArgs,
+        block: &[JitInstruction],
+    ) -> Option<InlineBody> {
+        let InlineBody::Field {
+            receiver: 0,
+            layout,
+            transfer: Transfer::ReadScalar(result),
+        } = *body
+        else {
+            return None;
+        };
+        let args = direct_sources(args)?;
+        let [root] = *args.sources else {
+            return None;
+        };
+        if layout.tuple || layout.refs != 0 || self.code[index].opcode != Opcode::CallDirect {
+            return None;
+        }
+        let [
+            ..,
+            JitInstruction::StageBank { dst: stage, src },
+            JitInstruction::Effect { pc, .. },
+            JitInstruction::CopyRoot { .. },
+        ] = block
+        else {
+            return None;
+        };
+        let op = self.code[index.checked_sub(2)?];
+        let Operands::Construct {
+            scalar_base, dst, ..
+        } = op.operands
+        else {
+            return None;
+        };
+        if op.opcode != Opcode::MakeStruct
+            || op.start_pc != *pc
+            || dst != root
+            || *stage != scalar_base + u32::from(layout.ordinal)
+            || !self.program.single_use_constructor(self.id, *pc as u32)
+        {
+            return None;
+        }
+        Some(InlineBody::Fresh {
+            pc: *pc as u32,
+            stage: *stage,
+            src: *src,
+            root,
+            result,
+        })
     }
 
     fn body_at(&self, target: Target, result: Option<u32>) -> Option<(InlineBody, u32, [u32; 2])> {

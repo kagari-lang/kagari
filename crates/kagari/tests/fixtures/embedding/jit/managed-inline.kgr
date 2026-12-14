@@ -49,3 +49,29 @@ pub fn apply(seed: i32, delta: i32) -> i32 {
     val view: Step = seed;
     view.step(delta) + view.bias()
 }
+
+struct Sample {
+    val other: i32,
+    val number: i32
+}
+
+fn get(sample: Sample) -> i32 {
+    sample.number
+}
+
+pub fn fresh(value: i32) -> i32 {
+    get(Sample { other: 13, number: value })
+}
+
+pub fn twice(value: i32) -> i32 {
+    val sample = Sample { other: 13, number: value };
+    get(sample) + get(sample)
+}
+
+fn first(sample: Sample) -> i32 {
+    sample.other
+}
+
+pub fn earlier(value: i32) -> i32 {
+    first(Sample { other: 13, number: value })
+}

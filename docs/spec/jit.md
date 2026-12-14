@@ -216,3 +216,10 @@ Generated code must initialize the complete header and both typed tails,
 publish the result and retire outgoing roots before any possible transfer
 or failure. This requires the active installation, no Host or observation,
 and an allocation with no additional generation or registration work.
+
+An unobserved admitted getter may consume the scalar value of a fresh
+object without allocating it if no other use can observe the object or
+its identity. Preserve checked argument evaluation, the exact declaring
+field, logical frame limits and current call selection. A guard miss
+must restore construction before the call, including its original fault
+location. Heap quotas charge actual storage only.

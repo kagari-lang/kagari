@@ -196,6 +196,7 @@ pub struct VerifiedCompactProgram {
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
+    single_use: Vec<(u32, u32)>,
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
@@ -259,6 +260,7 @@ impl VerifiedCompactProgram {
         let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
+        let mut single_use = Vec::new();
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
@@ -266,6 +268,7 @@ impl VerifiedCompactProgram {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
             known_receivers.extend(verified.known_receivers);
+            single_use.extend(verified.single_use.into_iter().map(|pc| (index as u32, pc)));
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
             park_liveness.push(verified.park_liveness);
@@ -287,12 +290,22 @@ impl VerifiedCompactProgram {
             program,
             decoded,
             known_receivers,
+            single_use,
             owners,
             vtable_abis,
             closures,
             park_liveness,
             self_tail_calls,
         })
+    }
+
+    /// Only the adjacent outgoing move reads this local in the code.
+    /// This static count excludes debugger watches. Elision also requires
+    /// one unsplit block, an unobserved activation and an admitted getter.
+    pub(crate) fn single_use_constructor(&self, id: FunctionRef, pc: u32) -> bool {
+        self.single_use
+            .binary_search(&(id.index() as u32, pc))
+            .is_ok()
     }
 
     pub(crate) fn layout(&self, module: ModuleRef) -> &ModuleLayout {

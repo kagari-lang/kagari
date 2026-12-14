@@ -249,6 +249,10 @@ impl BodyLowering<'_> {
                 )?;
             }
             InlineArgs::Banks(args) => {
+                if let InlineBody::Fresh { pc, stage, src, .. } = site.body {
+                    self.stage_bank(stage, src)?;
+                    self.effect(pc as usize, [None, None], None)?;
+                }
                 self.stage_sources(
                     &args.sources,
                     args.root_sources,

@@ -31,6 +31,7 @@ pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
     pub owner: usize,
     pub known_receivers: Vec<KnownReceiver>,
+    pub single_use: Vec<u32>,
     pub park_liveness: Box<[ParkLiveness]>,
     pub self_tail_calls: Box<[SelfTailCall]>,
 }
@@ -93,11 +94,20 @@ pub(super) fn verify_function<'a>(
     let mut used_calls = vec![false; function.interface_calls.len()];
     let mut parks = Vec::new();
     let mut dynamic = false;
+    let mut candidates = Vec::new();
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.work(1)?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
         let (mut step, origin_required) = checker.instruction(instruction, next, budget)?;
+        if instruction.opcode == Opcode::MakeStruct
+            && next == Some(Opcode::MoveToOutRef)
+            && let Operands::Construct { dst, .. } = instruction.operands
+            && let Operands::Ab { b, .. } = decoded[index + 1].operands
+            && dst == b
+        {
+            candidates.push((instruction.start_pc as u32, dst));
+        }
         match instruction.operands {
             Operands::CallInterface { contract, .. } => {
                 used_calls[contract as usize] = true;
@@ -148,7 +158,33 @@ pub(super) fn verify_function<'a>(
     } else {
         Vec::new()
     };
+    // Reuse checked effects. A second read (including on another
+    // path) rules out elision. Decline local array ranges wholesale
+    // to avoid expanding them or charging the verifier twice.
+    let mut single_use = Vec::new();
+    if !candidates.is_empty() {
+        let mut reads = vec![0u8; ref_count];
+        for step in &steps {
+            budget.check()?;
+            if matches!(step.effect.window, flow::Window::LocalRefs(_)) {
+                candidates.clear();
+                break;
+            }
+            for slot in step.effect.reads.into_iter().flatten() {
+                if let Some(n) = reads.get_mut(slot as usize) {
+                    *n = n.saturating_add(1);
+                }
+            }
+        }
+        for (pc, dst) in candidates {
+            budget.check()?;
+            if reads[dst as usize] == 1 {
+                single_use.push(pc);
+            }
+        }
+    }
     Ok(VerifiedBody {
+        single_use,
         decoded,
         known_receivers,
         owner,

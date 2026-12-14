@@ -2263,3 +2263,48 @@ the prototype's predecessor with old timestamps briefly reused a stale
 release dependency referring to the removed cursor. Rebuilding the
 affected inputs fixed the diagnostic build. Structure, fmt, Clippy,
 fixture format and diff passed. Windows DLL and full CI remain open.
+
+### JV07 Eliminate a fresh receiver
+
+In `read_struct(ShortLivedStruct { payload: state + 1 })`, MIR cannot
+assume that a reloadable ordinary call will always be a getter. Earlier
+MIR replacement of local projection-only tuples, enums and immutable
+uses remains independent. Compare C2 17.0.7+7
+[escape proof](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/escape.cpp)
+and [scalar replacement](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp).
+Kagari does not reconstruct virtual objects at arbitrary safepoints.
+A sparse, seal-only pair of u32s identifies a constructor whose receiver
+slot has just one static read, the adjacent outgoing move. Count checked
+effects with a saturating byte per reference local in candidate functions
+only. Reject local array input ranges conservatively. Do not serialize
+these facts or retain them in Runtime. No extra read work is charged
+against the artifact admission limit. Cancellation checks bound the scans.
+
+Projection requires one unsplit block ending in the exact scalar stage,
+constructor, outgoing receiver copy and admitted getter. No hidden
+receiver, reference fields, or intermediate effect. The source local
+still holds the last staged field selected by the callee. On success,
+retire the old destination and outgoing roots and use that scalar.
+A miss first stages that same value, executes the original constructor
+and then the original call. Arithmetic and prior effects never replay.
+A second use, including a possible alias, defeats the proof.
+
+ABBA at JV00 settings, against the GC leaf, gave 6.573 to 1.040 ns
+[1.037,1.042], preallocated control 1.586 to 1.594. Eager preparation
+72.235 to 72.065 ms. Release ARM64 loop text 496 to 368 B and stack
+bound 224 to 208 B. The checked `adds` and admission comparison remain.
+The `blr` reservation, header and payload stores, shape check and
+reload vanished from the hot path. Unobserved counters showed 50,003
+getter hits and zero allocations, bytes and collections after warmup.
+A cold run retained 50,003 allocations and three collections. This is
+specific to a complete non-escape proof. Boxed enum consumption by
+a branch and Vec iteration stayed within 1% here.
+
+Independent review confirmed exact declaration/layout matching across
+modules and the same-block and observation constraints. Added a second
+field, a differently ordered read and a one-frame miss. A static object
+filling the quota distinguishes elision, observer materialization and
+multiple uses. Verified result, fault kind, exact constructor and call
+PCs, pending collection and retained closure dispatch. Four regular SDK,
+two cancellation SDK and eleven bytecode tests passed.
+Structure, formatting, workspace Clippy, fixture checks and diff passed.

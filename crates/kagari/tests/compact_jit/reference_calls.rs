@@ -530,6 +530,58 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
 }
 
 #[test]
+fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let pc = opcode_pc(&product, "fresh", Opcode::MakeStruct);
+    let call = opcode_pc(&product, "fresh", Opcode::CallDirect);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    let fresh = program.bind::<(i32,), i32>("fresh").unwrap();
+    let twice = program.bind::<(i32,), i32>("twice").unwrap();
+    let mut actor = program.runtime(Limits {
+        max_heap_bytes: 16,
+        ..Limits::default()
+    });
+    // Warm the call windows and keep the only physical slot live.
+    assert_eq!(actor.call(inspect, (), &cancel).unwrap(), 17);
+    actor.start_backend_observation();
+    let error = actor.call(fresh, (71,), &cancel).unwrap_err();
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 1);
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), pc);
+    let result = actor.call(fresh, (-82,), &cancel);
+    if EXECUTION_CANCELLATION {
+        assert_eq!(
+            result.unwrap_err().kind(),
+            RuntimeErrorKind::ResourceLimitExceeded
+        );
+    } else {
+        assert_eq!(result.unwrap(), -82);
+    }
+    assert_eq!(
+        actor.call(twice, (42,), &cancel).unwrap_err().kind(),
+        RuntimeErrorKind::ResourceLimitExceeded
+    );
+    let mut roomy = program.runtime(Limits::default());
+    assert_eq!(roomy.call(fresh, (71,), &cancel).unwrap(), 71);
+    assert_eq!(roomy.call(twice, (-12,), &cancel).unwrap(), -24);
+    let earlier = program.bind::<(i32,), i32>("earlier").unwrap();
+    assert_eq!(roomy.call(earlier, (91,), &cancel).unwrap(), 13);
+    let mut shallow = program.runtime(Limits {
+        frames: 1,
+        ..Limits::default()
+    });
+    let failure = shallow.call(fresh, (37,), &cancel).unwrap_err();
+    assert_eq!(failure.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(failure.location().unwrap().word_pc(), call);
+}
+
+#[test]
 fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispatch() {
     const SOURCE: &str =
         include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-generic-interface.kgr");
