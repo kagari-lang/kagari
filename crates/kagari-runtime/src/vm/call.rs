@@ -8,13 +8,13 @@ use kagari_exec::{
 };
 
 use crate::{
-    code::{BodyIndex, CodeLease, ExecPc, PreparedFunc},
+    code::{BodyIndex, CodeLease, ExecPc, PreparedFunc, aggregate::field_operand},
     heap::{GcHeap, GcSlot, InterfaceReceiver},
 };
 
 use super::{
     CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT,
-    jit::check_native_call_stack, scratch::Registers,
+    jit::check_native_call_stack,
 };
 
 /// Ownership transfer for both overlapping banks. The caller retains its locals;
@@ -36,6 +36,19 @@ pub(super) enum CallPrefix<'a> {
     Closure(Captures<'a>),
     Future(Captures<'a>),
     Interface(InterfaceReceiver),
+}
+
+impl CallPrefix<'_> {
+    #[inline]
+    fn banks(&self) -> (&[GcSlot], &[u64]) {
+        match self {
+            CallPrefix::None => (&[], &[]),
+            CallPrefix::Closure(captures) | CallPrefix::Future(captures) => {
+                (captures.refs, captures.scalars)
+            }
+            CallPrefix::Interface(receiver) => receiver.banks(),
+        }
+    }
 }
 
 pub(super) struct ScriptCall<'body, 'prefix> {
@@ -234,15 +247,16 @@ impl CallHandoff {
     pub(super) fn try_inline(
         &self,
         scratch: &mut Scratch,
-        heap: &mut GcHeap,
+        heap: &GcHeap,
         body: &PreparedFunc,
+        prefix: &CallPrefix<'_>,
         limits: Limits,
     ) -> Option<u64> {
         let target = body.inline_target?;
         if EXECUTION_CANCELLATION && target.depth > 1 {
             return None;
         }
-        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
+        let ([refs, scalars], _) = self.placement(body, prefix);
         let ends = [
             refs.checked_add(target.ends[0] as usize)?,
             scalars.checked_add(target.ends[1] as usize)?,
@@ -250,7 +264,14 @@ impl CallHandoff {
         if !scratch.admits_depth(ends, limits, target.depth as usize) {
             return None;
         }
-        let bits = |slot: u16| scratch.scalars[scalars + usize::from(slot)];
+        let (edges, values) = prefix.banks();
+        let bits = |slot: u16| {
+            let slot = usize::from(slot);
+            values
+                .get(slot)
+                .copied()
+                .unwrap_or_else(|| scratch.scalars[scalars + (slot - values.len())])
+        };
         let value = match target.value {
             ScalarExpr::Param(i) => bits(i),
             ScalarExpr::Immediate(n) => n as i64 as u64,
@@ -267,15 +288,17 @@ impl CallHandoff {
             }
             ScalarExpr::Field { ordinal } => {
                 let operation = &body.suffix(body.entry_pc)[usize::from(ordinal)];
-                let mut scalars = [0];
-                let mut registers = Registers {
-                    refs: &mut scratch.refs[refs..],
-                    scalars: &mut scalars,
-                };
-                if !registers.try_field(operation, heap) {
-                    return None;
-                }
-                scalars[0]
+                let slot = operation.a() as usize;
+                let object = edges
+                    .get(slot)
+                    .copied()
+                    .unwrap_or_else(|| scratch.refs[refs + (slot - edges.len())]);
+                let (tag, offset) = field_operand(operation);
+                // SAFETY: the checked receiver is rooted in the caller's
+                // outgoing bank or live prefix until this read completes.
+                // The linked field belongs to the original verified callee.
+                let (_, fields) = unsafe { heap.fields(object, tag) }?;
+                *fields.get(offset)?
             }
         };
         scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
@@ -359,12 +382,21 @@ impl CallHandoff {
     pub(super) fn try_enter_active(
         self,
         scratch: &mut Scratch,
+        heap: &GcHeap,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
         limits: Limits,
     ) -> Option<()> {
         if target.retained.is_some() {
             return None;
+        }
+        if let ResultSlot::Scalar(dst) = result
+            && let Some(bits) = self.try_inline(scratch, heap, target.body, &target.prefix, limits)
+        {
+            let caller = scratch.frames.last_mut().expect("active dynamic caller");
+            scratch.scalars[caller.scalar_base as usize + dst as usize] = bits;
+            caller.pc = caller.pc.next();
+            return Some(());
         }
         let ([refs, scalars], users) = self.placement(target.body, &target.prefix);
         let frame = CallFrame {
@@ -486,13 +518,7 @@ impl ReservedCall<'_> {
         let [refs, scalars] = self.ends;
         let ref_base = self.frame.ref_base as usize;
         let scalar_base = self.frame.scalar_base as usize;
-        let (prefix_refs, prefix_scalars): (&[_], &[_]) = match &self.prefix {
-            CallPrefix::None => (&[], &[]),
-            CallPrefix::Closure(captures) | CallPrefix::Future(captures) => {
-                (captures.refs, captures.scalars)
-            }
-            CallPrefix::Interface(receiver) => receiver.banks(),
-        };
+        let (prefix_refs, prefix_scalars) = self.prefix.banks();
         scratch.enter_refs(self.ref_outgoing, ref_base, self.users[0], refs);
         scratch.set_scalar_end(scalars);
         bind_prefix(&mut scratch.refs, ref_base, self.users[0], prefix_refs);

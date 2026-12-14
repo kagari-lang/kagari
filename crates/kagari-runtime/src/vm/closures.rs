@@ -71,10 +71,6 @@ impl Execution<'_> {
         caller_body: &PreparedFunc,
         instruction: &PreparedInstruction,
     ) -> bool {
-        #[cfg(test)]
-        if self.before_instruction.is_some() {
-            return false;
-        }
         let caller = *self.scratch.frames.last().expect("active caller");
         if caller.image != 0 {
             return false;
@@ -84,18 +80,24 @@ impl Execution<'_> {
             caller: caller.body,
             source: instruction.a(),
         };
+        // A unique exact constructor in this active frame fixes the body.
+        // Always read the current capture tails, even on a loop backedge.
         // SAFETY: this verified caller keeps the receiver rooted through
         // admission. A new proof requires the same checks as a retained call.
-        let Some(index) = (unsafe {
-            self.heap
-                .active_callable(receiver, self.image.image_id(), site, |target| {
-                    check_callable(self.image, target, |signature| {
-                        matches_slot(caller_body, site.source, signature)
+        let Some(index) = caller_body
+            .closure_site(instruction.a())
+            .exact
+            .or_else(|| unsafe {
+                self.heap
+                    .active_callable(receiver, self.image.image_id(), site, |target| {
+                        check_callable(self.image, target, |signature| {
+                            matches_slot(caller_body, site.source, signature)
+                        })
+                        .ok()
+                        .map(|resolved| resolved.index)
                     })
-                    .ok()
-                    .map(|resolved| resolved.index)
-                })
-        }) else {
+            })
+        else {
             return false;
         };
         let body = self
@@ -109,6 +111,7 @@ impl Execution<'_> {
         CallHandoff::new(caller_body, caller, [instruction.b(), instruction.c()])
             .try_enter_active(
                 self.scratch,
+                self.heap,
                 ScriptCall {
                     index,
                     body,
@@ -217,7 +220,7 @@ impl Execution<'_> {
 }
 
 fn matches_slot(caller: &PreparedFunc, source: u32, signature: &Signature) -> bool {
-    let TyKind::Function { params, result } = caller.closure_type(source).kind() else {
+    let TyKind::Function { params, result } = caller.closure_site(source).ty.kind() else {
         unreachable!("verified closure receiver type");
     };
     signature.params == *params && signature.result == **result

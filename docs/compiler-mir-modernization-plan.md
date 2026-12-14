@@ -757,6 +757,91 @@ No new re-export, unsafe production code or structure exception.
 Fixture formatting, structure, Cargo format, workspace Clippy and diff
 checks passed. Windows AOT and full suites remain CI-only.
 
+### OC07 Dynamic receiver selection and shared call admission
+
+A closure created once and called 50,003 times rarely benefits from
+saving just its allocation. In a disposable VM experiment prove an
+unaliased single receiver in a synchronous scalar-only region, with
+no reentry, no other ref use and no branch into the defining prefix.
+Supply either no capture or a captured constant. Constructor removal
+is legal only within that closed region. Keep depth checks and overflow
+fallback with the original effective prefix. No dynamic guard or typed
+escape proof allows treating a mutable Cell as its current value.
+
+Same OC01 micro KBC and single Release worker. Mirror order normal /
+known target and prefix with box / omit private box / also inline.
+Stateless 56.13 / 32.28 / 32.68 / 13.11 ns. Captured read 57.99 /
+36.58 / 36.99 / 12.93. In separate checks count 50,003 physical entries
+in the middle two arms. Last arm removes one constructor and completes
+50,002 calls without physical entry after one capacity miss. Cell and
+rotating interface do not enter the prototype. Remove this second
+arithmetic interpreter, constant-capture recognizer and per-function
+flag. The materialization difference alone is below resolution.
+
+**One receiver proof.** As in [V8's call reduction](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-call-reducer.cc#L4311-L4329),
+distinguish a known lexical constructor from observed target frequency.
+After [definite initialization](../crates/kagari-bytecode/src/verify/flow.rs),
+count [reachable definitions](../crates/kagari-bytecode/src/verify/receiver.rs)
+including incoming parameters, captures and temporary writes. Follow at
+most eight single-writer reference moves back to the matching constructor.
+Both sweeps are bounded by the verified word count and check cancellation.
+Resolve the two ordinals under the exact lease after relocation. A unique
+writer does not prove identical contents or non-escape. Always read the
+current rooted object and its immutable capture tail. In particular
+overwriting the staged argument at word 10 in closure_captured_read
+must not change the captured one. Multiple applications flowing through
+the loop in interface_poly are dynamic. Guard an interface contract's
+one known Script site by ordinal and actual application, use the original
+view and current table for all misses and Native providers. Rebuild on
+publication. The actual witness, provider, ownership and dynamic result
+rules are unchanged. No new generic dictionary. A named closure remains
+a current-slot selection.
+
+**Transfer.** Poll before selecting the dynamic target. Reuse ordinary
+Script admission with a receiver or capture prefix. On eligible active
+interpreter calls read logical parameters from that prefix and then
+the already staged windows, using the same expression and stack limits
+as a direct call. A getter reads the checked callee field from the rooted
+prefix or outgoing receiver. This also removes the old destination-zero
+restriction. Advance the original caller only after a successful result.
+Retained code, Host, native tiers, stepping and observation keep ordinary
+calls. A captured mutable Cell still runs the actual body. A boxed
+argument to for_each is a parameter, and the invoked method may itself
+be updated. A local constructor in the caller proves neither ownership
+nor a particular target inside that replacement.
+
+**Evidence.** OC01 host and settings. Same micro KBC, unchanged forms
+source, Rust oracles, named cases in forward and reverse, three warmups
+and eleven samples. Each comparison uses fresh mirrored processes and
+separate Release binaries except the private experiment. Fixed interface
+79.57/79.92 ns → 54.12/54.42 keeping table lookup but reusing active
+admission → 51.19/51.56 also binding the known site. Rotating receiver
+73.90/73.62 → 47.73/49.52 → 48.17/49.07. Separate check worker counts
+5,000 known on the former and all 50,003 dynamic on the latter.
+After integrating scalar substitution, removing just static interface
+resolution gave 56.41/54.54 vs 51.69/51.46 and dev AWFY −0.22%.
+Retain the shared proof and guard for the verified fixed case.
+
+Binding the closure slot reduced stateless / read / Cell from
+56.16 / 58.53 / 78.06 to 33.87 / 37.88 / 58.38. Adding shared
+expression substitution gave 24.69 / 25.71 / 57.83. Rotating interface
+fell to 36.29 with ordinary target selection still occurring. Vec_each
+238.94. Against the direct-only candidate, dev AWFY ABBA (40 ms)
+−2.04%, including changes on zero-hit paths. Treat as sensitivity to
+binary layout. The final integrated comparison supersedes it.
+
+**Review.** An independent review caught a weak oracle where two
+specializations would have returned the same number. The strengthened
+loop rotates to a receiver returning 17 and constructs a fresh closure
+capturing the previous sum each turn. Check 77 → 107 through reload,
+with separate positive and negative receiver-source assertions. A first
+draft used PartialOrd in a source-only fixture with no Core imports.
+Use the Boolean backedge control instead. Nineteen Runtime interface,
+closure, mutation and mixed-entry cases, five cancellation cases and
+three real JIT cases passed. Reviewed the new read-only field borrow,
+live prefix, stale image rejection and capture aliases. No new exemption,
+re-export or feature. Structure, formatting, Clippy and diff checks pass.
+
 ## IE14–IE23 Inlining, reload and abstraction costs
 
 Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.

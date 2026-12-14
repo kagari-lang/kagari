@@ -26,9 +26,10 @@ use kagari_types::scalar::{BuiltinType, error::ScalarError};
 
 use super::{
     Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
-    call::CallHandoff,
+    call::{CallHandoff, CallPrefix},
     debug::DebugDispatch,
     futures::PendingAwait,
+    interfaces::{InterfaceDispatch, InterfaceMode},
     numeric::{i32_remainder, scalar_fault},
 };
 use crate::code::ExecPc;
@@ -416,8 +417,13 @@ impl Execution<'_> {
                                 && !observing
                                 && !native_enabled
                                 && let ResultSlot::Scalar(dst) = result
-                                && let Some(bits) =
-                                    handoff.try_inline(self.scratch, self.heap, callee, self.limits)
+                                && let Some(bits) = handoff.try_inline(
+                                    self.scratch,
+                                    self.heap,
+                                    callee,
+                                    &CallPrefix::None,
+                                    self.limits,
+                                )
                             {
                                 registers = self.scratch.registers(frame);
                                 registers.scalars[dst as usize] = bits;
@@ -441,24 +447,41 @@ impl Execution<'_> {
                         }
                         resume!(entered, entered.pc);
                     }
+                    Word(Opcode::CallInterface) => {
+                        let caller = self.publish_pc(pc);
+                        let mode = if batch && !observing && !native_enabled && caller.image == 0 {
+                            InterfaceMode::Batch
+                        } else {
+                            InterfaceMode::Interpreter
+                        };
+                        match self.call_interface(caller, instruction, mode)? {
+                            InterfaceDispatch::CompletedNative(_) => {
+                                registers = self.scratch.registers(frame);
+                            }
+                            InterfaceDispatch::Script if mode == InterfaceMode::Batch => {
+                                let entered = current!();
+                                resume!(entered, entered.pc);
+                            }
+                            InterfaceDispatch::Script => {
+                                fresh_frame = native_enabled || observing;
+                                continue 'frame;
+                            }
+                        }
+                    }
                     Word(Opcode::CallClosure) => {
                         self.publish_pc(pc);
                         poll!({});
-                        let entered_in_loop = !native_enabled
-                            && debug.is_none()
-                            && self.try_call_active_closure(body, instruction);
-                        if !entered_in_loop {
-                            self.call_closure(body, instruction, false)?;
-                            fresh_frame = native_enabled || observing;
+                        if batch
+                            && !observing
+                            && !native_enabled
+                            && self.try_call_active_closure(body, instruction)
+                        {
+                            let entered = current!();
+                            resume!(entered, entered.pc);
                         }
-                        if !entered_in_loop {
-                            continue 'frame;
-                        }
-                        if observing {
-                            self.observe_interpreted();
-                        }
-                        let entered = current!();
-                        resume!(entered, entered.pc);
+                        self.call_closure(body, instruction, false)?;
+                        fresh_frame = native_enabled || observing;
+                        continue 'frame;
                     }
                     Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let returned = match op {

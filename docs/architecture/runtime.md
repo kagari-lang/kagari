@@ -89,6 +89,16 @@ retains its exact code owner. AOT uses the canonical projection.
 See [calls](runtime/calls.md#selection-and-frame-entry) and
 [adoption](../simplified-hot-reload-design.md#publication-and-adoption).
 
+[Unique receiver origins](../../crates/kagari-bytecode/src/verify/receiver.rs)
+can bind a generated closure body or an interface implementation in
+that same image. A repeated constructor in a loop can produce different
+captures on each iteration. Read the actual rooted receiver and its
+current prefix at every call. Multiple reaching writes, parameters and
+unknown upcasts remain dynamic. A shared interface contract must match
+the original call site and boxed application before using its selected
+Script target. Either route can consume an admitted scalar expression
+after selecting the current target.
+
 The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
 can remember one successful signature check on each generated receiver.
 Reuse requires the same active image, caller body and typed receiver slot.

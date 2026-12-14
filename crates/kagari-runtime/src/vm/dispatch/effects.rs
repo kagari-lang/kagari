@@ -9,10 +9,7 @@ use super::FrameEffect;
 use crate::{
     code::{BodyIndex, ClosureTarget, PreparedFunc, aggregate::AggregateSite},
     heap::GcSlot,
-    vm::{
-        CallFrame, Execution, Fault, aggregate::TailAllocation, futures::Await,
-        interfaces::InterfaceDispatch,
-    },
+    vm::{CallFrame, Execution, Fault, aggregate::TailAllocation, futures::Await},
 };
 
 impl Execution<'_> {
@@ -166,19 +163,6 @@ impl Execution<'_> {
             }
             Opcode::UpcastInterface => {
                 self.upcast_interface(frame, instruction.a(), instruction.b())?;
-            }
-            Opcode::CallInterface => {
-                self.check_cancel()?;
-                if let InterfaceDispatch::EnteredScript = self.call_interface(
-                    frame,
-                    instruction.a(),
-                    ext.interface_contract(),
-                    [instruction.b(), instruction.c()],
-                    ext.interface_result().expect("verified interface result"),
-                    false,
-                )? {
-                    return Ok(FrameEffect::EnteredFrame);
-                }
             }
             Opcode::MakeCellRef
             | Opcode::MakeCellScalar

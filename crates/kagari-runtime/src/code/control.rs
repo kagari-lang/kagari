@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{ParkLiveness, inline::InlineTarget},
+    verify::{KnownReceiver, ParkLiveness, inline::InlineTarget},
     word::{
         DecodedInstruction, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -11,7 +11,10 @@ use kagari_bytecode::{
 };
 use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
-use super::{ActiveSlot, BodyFacts, ExecPc, LinkError, PreparedFunc, numeric, poll, scalar_bits};
+use super::{
+    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
+    interfaces::InterfaceTables, numeric, poll, scalar_bits,
+};
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
 /// reverse table per instruction. Single-word bodies need no index at all.
@@ -101,8 +104,35 @@ pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
     slots: &[ActiveSlot],
     targets: &[Option<InlineTarget>],
+    receivers: &[KnownReceiver],
+    interfaces: &InterfaceTables,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
+    for site in receivers {
+        poll(cancel)?;
+        let caller = &mut bodies[site.function.index()];
+        let pc = ExecPc(site.call);
+        let op = *caller.record(pc);
+        let constructor = *caller.record(ExecPc(site.constructor));
+        match op.opcode() {
+            Opcode::CallClosure => {
+                debug_assert_eq!(constructor.opcode(), Opcode::MakeClosure);
+                if let ClosureTarget::Exact(index) =
+                    ClosureTarget::decode(constructor.extension().function_target())
+                {
+                    caller.closure_sites[op.a() as usize]
+                        .as_mut()
+                        .expect("checked closure slot")
+                        .exact = Some(index);
+                }
+            }
+            Opcode::CallInterface => {
+                debug_assert_eq!(constructor.opcode(), Opcode::MakeInterface);
+                interfaces.bind_script(caller, pc, constructor.extension().bits(), slots);
+            }
+            _ => unreachable!("verified dynamic call"),
+        }
+    }
     for body in bodies {
         for call in &mut body.projection.records {
             poll(cancel)?;

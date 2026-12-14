@@ -6,6 +6,7 @@ pub mod inline;
 mod liveness;
 mod origins;
 mod product;
+mod receiver;
 mod structure;
 mod tail;
 
@@ -176,11 +177,23 @@ pub struct SelfTailCall {
     pub return_pc: usize,
 }
 
+/// One dynamic call whose receiver has a unique constructor in this body.
+/// Both ordinals index this product's decoded instructions, including capture
+/// declarations. A constructor can execute repeatedly with different objects.
+/// This does not establish non-escape, capture contents or a cross-image target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownReceiver {
+    pub function: FunctionRef,
+    pub call: u32,
+    pub constructor: u32,
+}
+
 /// An immutable compact product with independently verified tables and code.
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
     program: CompactProgram,
     decoded: Vec<Vec<DecodedInstruction>>,
+    known_receivers: Vec<KnownReceiver>,
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
@@ -198,6 +211,8 @@ pub struct VerifiedCompactParts {
     pub program: CompactProgram,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
+    /// Receiver sources in function and instruction order. No wire metadata.
+    pub known_receivers: Vec<KnownReceiver>,
     /// Owning module of each program-wide `FunctionRef`.
     pub owners: Vec<ModuleRef>,
     /// Per module and vtable index, the exact checked interface application.
@@ -240,12 +255,14 @@ impl VerifiedCompactProgram {
         let mut budget = Budget::new(cancel);
         let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
+        let mut known_receivers = Vec::new();
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
         for index in 0..program.functions.len() {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
+            known_receivers.extend(verified.known_receivers);
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
             park_liveness.push(verified.park_liveness);
@@ -253,12 +270,13 @@ impl VerifiedCompactProgram {
         }
         evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
 
-        let inline_targets = inline::derive(&program.functions, &decoded, cancel)?;
+        let inline_targets = inline::derive(&program.functions, &decoded, &closures, cancel)?;
         budget.check()?;
         Ok(Self {
             inline_targets,
             program,
             decoded,
+            known_receivers,
             owners,
             vtable_abis,
             closures,
@@ -272,6 +290,7 @@ impl VerifiedCompactProgram {
         VerifiedCompactParts {
             program: self.program,
             decoded: self.decoded,
+            known_receivers: self.known_receivers,
             owners: self.owners,
             vtable_abis: self.vtable_abis,
             closures: self.closures,
@@ -279,6 +298,11 @@ impl VerifiedCompactProgram {
             self_tail_calls: self.self_tail_calls,
             inline_targets: self.inline_targets,
         }
+    }
+
+    /// Independently proved call receivers in function and instruction order.
+    pub fn known_receivers(&self) -> &[KnownReceiver] {
+        &self.known_receivers
     }
 
     /// Resolve the owning module of a program-wide function ID.

@@ -9,7 +9,7 @@ use kagari_exec::{
     inline::{Arithmetic, Input, ScalarExpr},
 };
 
-use super::{VerifiedCompactProgram, VerifyError};
+use super::{ClosureEntry, VerifiedCompactProgram, VerifyError};
 use crate::{
     program::CompactFunction,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
@@ -40,6 +40,7 @@ impl VerifiedCompactProgram {
 pub(super) fn derive(
     functions: &[CompactFunction],
     decoded: &[Vec<DecodedInstruction>],
+    closures: &[Option<ClosureEntry>],
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<InlineTarget>>, VerifyError> {
     // Each sweep visits at most the verified product size. Recursive
@@ -51,12 +52,13 @@ pub(super) fn derive(
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             if known[id].is_some()
                 || f.is_async
-                || f.identity.generated.is_some()
+                || (f.identity.generated.is_some() && closures[id].is_none())
                 || decoded[id].len() > MAX_OPS
             {
                 continue;
             }
-            if let Some(summary) = summarize(f, &decoded[id], &known, depth) {
+            if let Some(summary) = summarize(f, &decoded[id], closures[id].as_ref(), &known, depth)
+            {
                 known[id] = Some(summary);
                 changed = true;
             }
@@ -71,10 +73,14 @@ pub(super) fn derive(
 fn summarize(
     f: &CompactFunction,
     code: &[DecodedInstruction],
+    closure: Option<&ClosureEntry>,
     known: &[Option<InlineTarget>],
     limit: u32,
 ) -> Option<InlineTarget> {
-    let (ret, steps) = code.split_last()?;
+    // Capture declarations are a parameter prefix, never operations.
+    let entry = closure.map_or(0, ClosureEntry::entry_pc);
+    let start = code.partition_point(|op| op.start_pc < entry);
+    let (ret, steps) = code[start..].split_last()?;
     let (Opcode::ReturnScalar, Operands::A { a: result }) = (ret.opcode, ret.operands) else {
         return None;
     };
@@ -84,7 +90,10 @@ fn summarize(
         return None;
     }
     let mut slots = [None; LANES];
-    let (refs, scalars) = f.param_counts();
+    let (user_refs, user_scalars) = f.param_counts();
+    let (hidden_refs, hidden_scalars) = closure.map_or((0, 0), ClosureEntry::capture_counts);
+    let refs = user_refs + hidden_refs;
+    let scalars = user_scalars + hidden_scalars;
     for (i, slot) in slots[..scalars].iter_mut().enumerate() {
         *slot = Some(ScalarExpr::Param(i as u16));
     }
@@ -131,7 +140,7 @@ fn summarize(
                 )
             }
             (Opcode::GetStructFieldScalar, Operands::AggregateRead { receiver, dst, .. })
-                if (receiver as usize) < refs && dst == 0 =>
+                if (receiver as usize) < refs =>
             {
                 checks += 1;
                 (

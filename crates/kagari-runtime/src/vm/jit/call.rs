@@ -10,7 +10,7 @@ use crate::{
         CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
         call::{CallHandoff, CallPrefix, ScriptCall},
         dispatch::ReturnBoundary,
-        interfaces::InterfaceDispatch,
+        interfaces::{InterfaceDispatch, InterfaceMode},
     },
 };
 
@@ -137,21 +137,12 @@ impl Execution<'_> {
                 self.finish_jit_child(floor, origin)
             }
             Opcode::CallInterface if args.is_null() => {
-                self.check_cancel()?;
                 let floor = self.scratch.frames.len();
-                let result = ext.interface_result().ok_or(Fault::InvalidEntry)?;
-                match self.call_interface(
-                    caller,
-                    instruction.a(),
-                    ext.interface_contract(),
-                    [instruction.b(), instruction.c()],
-                    result,
-                    true,
-                )? {
-                    InterfaceDispatch::CompletedNative => {
+                match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
+                    InterfaceDispatch::CompletedNative(result) => {
                         Ok(self.completed_jit_call(caller, result))
                     }
-                    InterfaceDispatch::EnteredScript => self.finish_jit_child(floor, origin),
+                    InterfaceDispatch::Script => self.finish_jit_child(floor, origin),
                 }
             }
             _ => Err(Fault::InvalidEntry),

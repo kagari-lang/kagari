@@ -8,10 +8,10 @@ mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
-    Budget, ClosureEntry, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
+    Budget, ClosureEntry, KnownReceiver, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
     origins::{Origins, Watches},
     product::Product,
-    require, tail,
+    receiver, require, tail,
 };
 use crate::{
     catalog::interfaces as interface_catalog,
@@ -30,6 +30,7 @@ use std::collections::{HashMap, hash_map::Entry};
 pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
     pub owner: usize,
+    pub known_receivers: Vec<KnownReceiver>,
     pub park_liveness: Box<[ParkLiveness]>,
     pub self_tail_calls: Box<[SelfTailCall]>,
 }
@@ -91,13 +92,18 @@ pub(super) fn verify_function<'a>(
     let mut steps = Vec::with_capacity(decoded.len());
     let mut used_calls = vec![false; function.interface_calls.len()];
     let mut parks = Vec::new();
+    let mut dynamic = false;
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.work(1)?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
         let (mut step, origin_required) = checker.instruction(instruction, next, budget)?;
         match instruction.operands {
-            Operands::CallInterface { contract, .. } => used_calls[contract as usize] = true,
+            Operands::CallInterface { contract, .. } => {
+                used_calls[contract as usize] = true;
+                dynamic = true;
+            }
+            Operands::CallClosure { .. } => dynamic = true,
             Operands::Await { .. } => parks.push(liveness::await_site(
                 instruction.start_pc as u32,
                 function.refs.len(),
@@ -137,8 +143,14 @@ pub(super) fn verify_function<'a>(
         &mut parks, ref_count, &decoded, &steps, &flow, &watches, budget,
     )?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
+    let known_receivers = if dynamic {
+        receiver::collect(index, ref_count, params[0], &decoded, &steps, &flow, budget)?
+    } else {
+        Vec::new()
+    };
     Ok(VerifiedBody {
         decoded,
+        known_receivers,
         owner,
         park_liveness: parks.into_boxed_slice(),
         self_tail_calls,

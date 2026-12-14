@@ -335,13 +335,47 @@ fn bounded_generic_boxes_require_the_original_proof_and_exact_specialization() {
         VerifyError::InvalidProduct("compact interface construction witness")
     );
 
+    let (wire, route) = function(&product, "routed");
+    let code = product.instructions(wire).unwrap();
+    let sources = product
+        .known_receivers()
+        .iter()
+        .filter(|site| site.function == wire);
+    // The second receiver changes on a loop edge. Its call shares the
+    // first call's method signature but cannot inherit its witness.
+    let sites: Vec<_> = code
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| matches!(op.opcode, Opcode::CallClosure | Opcode::CallInterface))
+        .map(|(index, op)| {
+            let maker = sources
+                .clone()
+                .find(|site| site.call as usize == index)
+                .map(|site| code[site.constructor as usize].opcode);
+            (op.opcode, maker)
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            (Opcode::CallInterface, Some(Opcode::MakeInterface)),
+            (Opcode::CallInterface, None),
+            (Opcode::CallClosure, Some(Opcode::MakeClosure)),
+        ]
+    );
     let [make_first, make_second, invoke] =
         ["make_first", "make_second", "invoke"].map(|name| function(&product, name).1);
     let staged = StagedProgram::link(product, &cancel).unwrap();
+    let route = staged.bind_named(&route).unwrap();
     let [make_first, make_second, invoke] =
         [make_first, make_second, invoke].map(|id| staged.bind_named(&id).unwrap());
     let shared = Arc::new(SharedProgram::new(staged));
     let mut vm = Vm::actor(shared.clone(), Limits::default());
+    assert!(matches!(
+        vm.run_named(&route, &[Argument::Scalar(1)], &cancel)
+            .unwrap(),
+        Value::Scalar(77)
+    ));
     let first = rooted(
         vm.run_named(&make_first, &[Argument::Scalar(6)], &cancel)
             .unwrap(),
@@ -370,6 +404,11 @@ fn bounded_generic_boxes_require_the_original_proof_and_exact_specialization() {
         })
         .unwrap();
     shared.publish(current).unwrap();
+    assert!(matches!(
+        vm.run_named(&route, &[Argument::Scalar(1)], &cancel)
+            .unwrap(),
+        Value::Scalar(107)
+    ));
     assert!(matches!(
         vm.run_named(&invoke, &[Argument::Ref(&first)], &cancel)
             .unwrap(),

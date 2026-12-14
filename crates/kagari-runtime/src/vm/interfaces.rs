@@ -1,6 +1,9 @@
 mod reflection;
 
-use kagari_bytecode::{program::SlotBank, word::ResultSlot};
+use kagari_bytecode::{
+    program::SlotBank,
+    word::{ResultSlot, read::PreparedInstruction},
+};
 
 use crate::{
     code::{ClosureTarget, interfaces::InterfaceTarget},
@@ -14,8 +17,16 @@ use super::{
 };
 
 pub(super) enum InterfaceDispatch {
-    EnteredScript,
-    CompletedNative,
+    Script,
+    CompletedNative(ResultSlot),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InterfaceMode {
+    /// Interpreter in the active image, with no observers or native tier.
+    Batch,
+    Interpreter,
+    Native,
 }
 
 impl Execution<'_> {
@@ -126,12 +137,15 @@ impl Execution<'_> {
     pub(super) fn call_interface(
         &mut self,
         caller: CallFrame,
-        receiver: u32,
-        contract: u32,
-        bases: [u32; 2],
-        result: ResultSlot,
-        from_native: bool,
+        instruction: &PreparedInstruction,
+        mode: InterfaceMode,
     ) -> Result<InterfaceDispatch, Fault> {
+        self.check_cancel()?;
+        let receiver = instruction.a();
+        let bases = [instruction.b(), instruction.c()];
+        let ext = instruction.extension();
+        let contract = ext.interface_contract();
+        let result = ext.interface_result().ok_or(Fault::InvalidEntry)?;
         let caller_body = self.body(caller);
         let source = caller_body.interface_view(receiver);
         let call = caller_body.interface_call(contract);
@@ -142,13 +156,18 @@ impl Execution<'_> {
         // The site is frame-local, but every boxed witness selects its target
         // in the current execution image. Actor heaps cannot cross lineages.
         let image = self.image;
-        let target = image
-            .interface_method(application, source, call)
-            .ok_or(Fault::InvalidInterface)?;
+        let target = if mode == InterfaceMode::Batch
+            && let Some(body) = call.known(caller.pc, application)
+        {
+            InterfaceTarget::Script(ClosureTarget::Exact(body))
+        } else {
+            image
+                .interface_method(application, source, call)
+                .ok_or(Fault::InvalidInterface)?
+        };
         if receiver.is_null() {
             return Err(Fault::InvalidInterface);
         }
-        let handoff = self.call_handoff(caller, bases);
         let index = match target {
             InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
                 image.body_index(slot).expect("linked interface method")
@@ -156,28 +175,38 @@ impl Execution<'_> {
             InterfaceTarget::Script(ClosureTarget::Exact(index)) => index,
             InterfaceTarget::Native(slot) => {
                 let linked = image.native_call(slot);
-                let handoff = handoff.stage_interface_receiver(
+                let handoff = self.call_handoff(caller, bases).stage_interface_receiver(
                     self.scratch,
                     receiver,
                     linked.argument_counts,
                     self.limits,
                 )?;
                 self.call_linked_native(caller, result, linked, handoff)?;
-                return Ok(InterfaceDispatch::CompletedNative);
+                return Ok(InterfaceDispatch::CompletedNative(result));
             }
         };
         let body = image.code.body(index).expect("linked interface target");
-        self.admit_script_call(
-            handoff,
-            ScriptCall {
-                index,
-                body,
-                retained: None,
-                prefix: CallPrefix::Interface(receiver),
-            },
-            result,
-            from_native,
-        )?;
-        Ok(InterfaceDispatch::EnteredScript)
+        let script = || ScriptCall {
+            index,
+            body,
+            retained: None,
+            prefix: CallPrefix::Interface(receiver),
+        };
+        // A miss cannot commit the receiver prefix or consume user arguments.
+        // Ordinary admission then owns bank growth and precise failures.
+        if mode != InterfaceMode::Batch
+            || self
+                .call_handoff(caller, bases)
+                .try_enter_active(self.scratch, self.heap, script(), result, self.limits)
+                .is_none()
+        {
+            self.admit_script_call(
+                self.call_handoff(caller, bases),
+                script(),
+                result,
+                mode == InterfaceMode::Native,
+            )?;
+        }
+        Ok(InterfaceDispatch::Script)
     }
 }

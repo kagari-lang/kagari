@@ -630,6 +630,7 @@ impl StagedProgram {
             decoded,
             owners,
             vtable_abis,
+            known_receivers,
             closures,
             park_liveness,
             self_tail_calls,
@@ -734,7 +735,14 @@ impl StagedProgram {
 
         poll(cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
-        control::select_calls(&mut bodies, &active_funcs, &inline_targets, cancel)?;
+        control::select_calls(
+            &mut bodies,
+            &active_funcs,
+            &inline_targets,
+            &known_receivers,
+            &interfaces,
+            cancel,
+        )?;
         Ok(Self {
             base_image_id: previous.map(|base| base.image.image_id()),
             static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),
@@ -954,6 +962,14 @@ impl ExecPc {
     }
 }
 
+/// The checked local type and an optional same-image generated body.
+/// A single reaching constructor fixes the body, not the contents.
+#[derive(Debug, Clone)]
+pub(super) struct ClosureSite {
+    pub(super) ty: Ty,
+    pub(super) exact: Option<BodyIndex>,
+}
+
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
@@ -978,7 +994,7 @@ pub(super) struct PreparedFunc {
     hash_plans: Box<[Option<HashPlan>]>,
     /// Only scalar array constructors need more than the opcode's bank.
     array_kinds: Box<[Option<ArrayKind>]>,
-    closure_types: Box<[Option<Ty>]>,
+    closure_sites: Box<[Option<ClosureSite>]>,
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
 
@@ -1003,7 +1019,7 @@ impl PreparedFunc {
         let mut numeric_sites = Vec::new();
         let mut hash_plans = Vec::new();
         let mut array_kinds = Vec::new();
-        let mut closure_types = Vec::new();
+        let mut closure_sites = Vec::new();
         let interface_calls = body
             .interface_calls
             .iter()
@@ -1094,13 +1110,16 @@ impl PreparedFunc {
                     array_kinds[dst as usize] = Some(ArrayKind::for_element(element));
                 }
                 Operands::CallClosure { receiver, .. } => {
-                    if closure_types.is_empty() {
-                        closure_types.resize(body.refs.len(), None);
+                    if closure_sites.is_empty() {
+                        closure_sites.resize(body.refs.len(), None);
                     }
                     let SlotType::Value(ty) = &body.refs[receiver as usize] else {
                         unreachable!("verified closure receiver");
                     };
-                    closure_types[receiver as usize] = Some(ty.clone());
+                    closure_sites[receiver as usize] = Some(ClosureSite {
+                        ty: ty.clone(),
+                        exact: None,
+                    });
                 }
                 Operands::MakeInterface { table, .. } => {
                     *last = CompactOp(link.interfaces.table(&link.module.identity, table));
@@ -1208,7 +1227,7 @@ impl PreparedFunc {
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
             array_kinds: array_kinds.into_boxed_slice(),
-            closure_types: closure_types.into_boxed_slice(),
+            closure_sites: closure_sites.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
             constants: link.linked.constants.clone(),
@@ -1235,8 +1254,8 @@ impl PreparedFunc {
             .expect("linked tuple hash plan")
     }
 
-    pub(super) fn closure_type(&self, receiver: u32) -> &Ty {
-        self.closure_types[receiver as usize]
+    pub(super) fn closure_site(&self, receiver: u32) -> &ClosureSite {
+        self.closure_sites[receiver as usize]
             .as_ref()
             .expect("verified closure receiver type")
     }

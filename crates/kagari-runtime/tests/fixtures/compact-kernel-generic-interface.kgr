@@ -46,3 +46,36 @@ pub fn make_second(value: i32) -> Read {
 pub fn invoke(view: Read) -> i32 {
     view.read() + view.bias()
 }
+
+impl Base for Second {
+    fn bias(self) -> i32 {
+        2
+    }
+}
+
+impl Read for Second {
+    fn read(self) -> i32 {
+        17
+    }
+}
+
+pub fn routed(change: bool) -> i32 {
+    val stable: Read = Packet { witness: First {}, payload: 6 };
+    var cursor = stable;
+    var more = true;
+    var sum = 0;
+    loop {
+        val old = sum;
+        val bump = |n: i32| n + old;
+        sum += stable.read() + bump(cursor.read());
+        if change {
+            cursor = Second {};
+        }
+        if more {
+            more = false;
+        } else {
+            break;
+        }
+    }
+    sum
+}

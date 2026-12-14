@@ -36,14 +36,33 @@ use kagari_types::{
 use crate::native::binding::NativeLinkFault;
 
 use super::{
-    ClosureTarget, LinkError, SlotPlan, StagedProgram, native::NativeAdmission, poll,
-    reload::ReloadPlan,
+    ActiveSlot, BodyIndex, ClosureTarget, ExecPc, LinkError, PreparedFunc, SlotPlan, StagedProgram,
+    native::NativeAdmission, poll, reload::ReloadPlan,
 };
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InterfaceCall {
     view: ViewId,
     slot: u32,
+    known: Option<KnownMethod>,
+}
+
+/// A contract may be shared across sites. Bound its storage to the first
+/// proved Script site. Every other PC still performs dynamic selection.
+#[derive(Clone, Copy, Debug)]
+struct KnownMethod {
+    pc: ExecPc,
+    application: u32,
+    body: BodyIndex,
+}
+
+impl InterfaceCall {
+    /// Only active callers can use this image-local body index.
+    #[inline]
+    pub(crate) fn known(self, pc: ExecPc, application: u32) -> Option<BodyIndex> {
+        let known = self.known?;
+        (known.pc == pc && known.application == application).then_some(known.body)
+    }
 }
 
 /// An existing linked interface call selected from declared public metadata.
@@ -92,6 +111,33 @@ pub(crate) struct InterfaceTables {
 }
 
 impl InterfaceTables {
+    /// Resolve through the same box view and witness as ordinary selection.
+    /// Native providers always use the general path.
+    pub(super) fn bind_script(
+        &self,
+        caller: &mut PreparedFunc,
+        pc: ExecPc,
+        application: u32,
+        slots: &[ActiveSlot],
+    ) {
+        let op = *caller.record(pc);
+        let source = caller.interface_view(op.a());
+        let call = &mut caller.interface_calls[op.extension().interface_contract() as usize];
+        if call.known.is_none()
+            && let Some(InterfaceTarget::Script(target)) = self.method(application, source, *call)
+        {
+            let body = match target {
+                ClosureTarget::Named(slot) => slots[slot.index()].body,
+                ClosureTarget::Exact(index) => index,
+            };
+            call.known = Some(KnownMethod {
+                pc,
+                application,
+                body,
+            });
+        }
+    }
+
     pub(crate) fn select_view(
         &self,
         application: u32,
@@ -285,6 +331,7 @@ impl StagedProgram {
                     receiver: receiver.clone(),
                     source,
                     call: InterfaceCall {
+                        known: None,
                         view: view.id,
                         slot,
                     },
@@ -532,7 +579,11 @@ impl<'a> InterfaceLink<'a> {
             &signature.params[1..],
             &signature.result,
         )?;
-        Ok(InterfaceCall { view, slot })
+        Ok(InterfaceCall {
+            view,
+            slot,
+            known: None,
+        })
     }
 
     fn trait_abi(&self, declaration: &DefinitionId) -> Option<&'a TraitDef> {
