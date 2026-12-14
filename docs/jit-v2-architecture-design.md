@@ -4493,3 +4493,63 @@ to these bounds, expanded checked JIT is 3.92 / 8.08 / 7.66 times as
 slow including managed setup. No change to general language arithmetic.
 Both policies at all three levels, script checks, fresh and reuse JVM
 oracles, javac lint, structure, format, workspace Clippy and diff passed.
+
+### JV24 Place direct children in admitted Scratch
+
+[Lua 5.4.9 precall](https://www.lua.org/source/5.4/ldo.c.html#luaD_precall)
+places a callee over already staged arguments after checking stack
+space. Kagari has separate rooted and scalar banks and must reconstruct
+precise, versioned logical frames. Share [placement and limits](../crates/kagari-runtime/src/vm/call.rs)
+with ordinary admission. Use one scalar result word for snapshots,
+banked calls and direct calls. Preserve caller snapshots when later
+arguments mutate earlier sources. An empty scalar snapshot still has
+a non-null address. See the [actual call graph](architecture/runtime/calls.md#same-image-machine-calls).
+
+Delete JitLink, native child shadows, list reversal and two copies per
+published frame. Use the high end of the spare CallFrame allocation for
+parent PCs. With S spare frames of F bytes and i already consumed,
+i × F ≤ S × (F − 4) + i × 4, so writing at most i new frames at the low
+end cannot overwrite any unread PC. Align for u32. Obtain addresses
+from [Vec allocations](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.as_mut_ptr).
+Keep Rust slice access within initialized lengths and follow the
+[set_len contract](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.set_len)
+after the last child. Complete ends fit before each call. Every start
+lies inside or immediately after the parent's initialized extent.
+Thus the windows cover each extension without holes. Keep execution
+and nested leases pinned. A successful helper may grow storage and
+renews all addresses. A pure lookup, allocation reservation or
+cancellation poll cannot expose unpublished roots.
+
+A wide → narrow → wider test forces collection with the only live
+string in the last child. Check both parent PCs, the skipped root,
+a scalar suffix outside the original length and both returning roots.
+A real callback distinguishes two sibling calls to the same child.
+Exercise the exact depth limit, failure PC and reuse after rejection.
+A stale JV16 test expected two warm entries before reload. Reproduced
+one with the complete JV24 code change removed. The current closure
+composes the nested scalar action. Assert six observed cold entries,
+one warm (three with cancellation) and three after publication, plus
+the new result. Independent review checked capture placement, growth
+under reentry and publication order.
+
+Four JV14 pairs vs JV22. Removing the shadows reduced Fibonacci
+116.25 → 106.69 µs, arrays 376.56 → 349.46, maps 1206.46 → 1108.56,
+Vec push/pop 18846 → 17162. JV12 standard map full 1207.25 → 1113.56,
+hit 302.65 → 277.13. Shared return storage removed 28 more lines with
+original cases within 1% of the first implementation. The Fibonacci
+body now uses a 224 B bound (320 before), text 924 B (912 before).
+Original suite text 156148 → 155156 B. Preparation within 1% per step.
+
+Same full screen as JV22, two pairs against JV22. VM micro / macro / overall
+1.003 / 0.998 / 1.002. JIT 0.988 / 0.953 / 0.975, overall 204.00 →
+198.93 ms, including Havlak 958.63 → 907.35 and Richards 491.46 →
+464.45. Towers 208.27 → 213.68. Separate instrumentation on a warm
+full input counts direct children / published children. Richards
+24,074,701 / 1,021 and List 8,509,501 / 6,001 warrant a cheaper direct
+protocol. Havlak 15,321,160 / 5,698,310 and JSON 6,419,401 / 4,386,701
+also need fewer stateful callbacks. Instrumentation counted each
+successful publication step independently of elapsed time.
+
+Eight Runtime, five codegen, 15 SDK and six cancellation SDK cases,
+fixture formatting, structure, format, workspace Clippy and diff passed.
+Other platforms and complete suites remain CI work.

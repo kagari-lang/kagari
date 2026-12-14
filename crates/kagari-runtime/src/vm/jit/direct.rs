@@ -1,27 +1,26 @@
 //! Materialize a pending same-image chain before its first Runtime
-//! operation. No shadow address may survive this synchronous handoff.
+//! operation. The already initialized child banks stay in place.
 use super::{Invocation, Stopped, scalar_trap};
 use crate::{
     heap::GcSlot,
-    vm::{Execution, Fault, ReturnTo, call::CallHandoff},
+    vm::{CallFrame, Execution, Fault, ReturnTo, call::CallHandoff},
 };
 use kagari_bytecode::word::{Opcode, ResultSlot};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{DirectCall, JitLink, ScalarTrap},
+    jit::{DirectCall, ScalarTrap},
 };
 use std::{
     ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
-    ptr,
 };
 
 /// Resolve a current generated closure only. This leaf neither
 /// publishes nor reenters and never exposes the weak table to code.
 pub(super) unsafe extern "C" fn resolve(runtime: *mut c_void, receiver: usize) -> usize {
     // SAFETY: the running body owns this invocation, and the verified
-    // operand names a live local in its current (possibly shadow) bank.
+    // operand names a live local in its current Scratch window.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     let slot = unsafe { state.banks.roots.cast::<GcSlot>().add(receiver).read() };
     let found = catch_unwind(AssertUnwindSafe(|| {
@@ -38,34 +37,36 @@ pub(super) unsafe extern "C" fn resolve(runtime: *mut c_void, receiver: usize) -
     }
 }
 
-/// Materialize every parked caller before collecting or growing either bank.
+const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
+
+/// Materialize parked calls before collecting or growing either bank.
 ///
 /// # Safety
-/// Each link and both initialized windows belong to a live suspended
-/// native caller. Links are distinct and form a finite singly linked list.
-/// Scratch has already admitted the entire chain and cannot move here.
-pub(super) unsafe fn publish(mut head: *mut JitLink, e: &mut Execution<'_>) -> Result<(), Fault> {
-    // Consume the links once. Reverse them in place so the oldest call
-    // enters first, without allocating or recursing on the Rust stack.
-    let mut oldest = ptr::null_mut();
-    // SAFETY: the sole consumer holds the native callers suspended.
-    while let Some(link) = unsafe { head.as_mut() } {
-        let previous = link.previous;
-        link.previous = oldest;
-        oldest = head;
-        head = previous;
+/// The admitted PCs occupy the high end of spare frame storage, one per
+/// call in entry order. Every corresponding child has initialized its
+/// complete windows. No bank or frame allocation may move until commit.
+pub(super) unsafe fn publish(
+    sites: *const u32,
+    count: usize,
+    e: &mut Execution<'_>,
+) -> Result<(), Fault> {
+    let scratch = &mut *e.scratch;
+    let depth = scratch.frames.len();
+    let mut caller = *scratch.frames.last().ok_or(Fault::InvalidEntry)?;
+    let mut ends = [scratch.refs.len(), scratch.scalars.len()];
+    if count == 0 || caller.image != 0 || !scratch.admits_depth(ends, e.limits, count) {
+        return Err(Fault::InvalidEntry);
     }
-    // SAFETY: links and windows survive the entire publication.
-    while let Some(link) = unsafe { oldest.as_ref() } {
-        oldest = link.previous;
-        e.advance(link.pc);
-        let caller = *e.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-        let owner = &e.image.code;
+    let slots = scratch.frames.as_mut_ptr().wrapping_add(depth - 1);
+    let owner = &e.image.code;
+    for i in 0..count {
         let from = owner.body(caller.body).ok_or(Fault::InvalidEntry)?;
-        let op = from.instruction(link.pc);
-        if caller.image != 0 {
-            return Err(Fault::InvalidEntry);
-        }
+        // SAFETY: the top frame is already live. Each additional frame
+        // written at the low end leaves at least one word at the high
+        // end per remaining spare slot, preserving all unread PCs.
+        let pc = unsafe { sites.add(i).read() };
+        caller.pc = from.exec_pc(pc as usize);
+        let op = from.record(caller.pc);
         let (index, bases, result) = match op.opcode() {
             Opcode::CallDirect => {
                 let target = FunctionRef::new(op.extension().function_target() as usize);
@@ -78,7 +79,13 @@ pub(super) unsafe fn publish(mut head: *mut JitLink, e: &mut Execution<'_>) -> R
             Opcode::CallClosure => {
                 // The suspended caller retains the exact receiver. No
                 // collection or adoption can intervene before publication.
-                let slot = e.scratch.refs[caller.ref_base as usize + op.a() as usize];
+                let index = caller.ref_base as usize + op.a() as usize;
+                if index >= ends[0] {
+                    return Err(Fault::InvalidEntry);
+                }
+                // SAFETY: the active caller or its admitted native parent
+                // initialized this local. It may still be in spare capacity.
+                let slot = unsafe { scratch.refs.as_ptr().add(index).read() };
                 (
                     e.heap.generated_target(slot, e.image.image_id()),
                     [op.b(), op.c()],
@@ -95,27 +102,29 @@ pub(super) unsafe fn publish(mut head: *mut JitLink, e: &mut Execution<'_>) -> R
             return Err(Fault::InvalidEntry);
         }
         let handoff = CallHandoff::new(from, caller, bases);
-        let frame = handoff
-            .try_enter_direct(e.scratch, index, body, result, e.limits)
+        let (frame, next, skipped) = handoff
+            .direct_frame(scratch, index, body, result, e.limits)
             .ok_or(Fault::InvalidEntry)?;
-        // SAFETY: only a previously admitted direct call can reach this
-        // point. The checked windows are in bounds. Publication finishes
-        // before the effect can allocate, reenter or inspect the roots.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                link.roots.cast(),
-                e.scratch.refs.as_mut_ptr().add(frame.ref_base as usize),
-                refs,
-            );
-            ptr::copy_nonoverlapping(
-                link.scalars,
-                e.scratch
-                    .scalars
-                    .as_mut_ptr()
-                    .add(frame.scalar_base as usize),
-                scalars,
-            );
+        // Only skipped parent roots are dead. A child tail may already
+        // contain its running descendant's inputs.
+        for slot in skipped {
+            // SAFETY: admission bounds the base and all preceding slots.
+            unsafe { scratch.refs.as_mut_ptr().add(slot).write(GcSlot::NULL) };
         }
+        // SAFETY: this pointer starts at the existing top. Depth admission
+        // reserves count additional frames without any reallocation.
+        unsafe { slots.add(i).write(caller) };
+        caller = frame;
+        ends = next;
+    }
+    // SAFETY: each child starts within its parent's initialized extent.
+    // Every extension is fully initialized. Commit only the deepest ends:
+    // a narrow intermediate must not truncate a wider descendant.
+    unsafe {
+        slots.add(count).write(caller);
+        scratch.frames.set_len(depth + count);
+        scratch.refs.set_len(ends[0]);
+        scratch.scalars.set_len(ends[1]);
     }
     Ok(())
 }
@@ -124,7 +133,7 @@ pub(super) unsafe fn publish(mut head: *mut JitLink, e: &mut Execution<'_>) -> R
 ///
 /// # Safety
 /// The caller passes its active invocation with either a live pending
-/// shadow or a published child frame, and valid scalar storage on success.
+/// call or a published child frame, and valid scalar storage on success.
 pub(super) unsafe extern "C" fn finish(
     runtime: *mut c_void,
     status: i32,

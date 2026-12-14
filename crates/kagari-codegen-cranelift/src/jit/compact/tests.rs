@@ -888,7 +888,8 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
         let mut new = [UNWRITTEN; 2];
         let mut trace = EffectTrace {
             banks: JitBanks {
-                pending: ptr::null_mut(),
+                pending: 0,
+                sites: ptr::null_mut(),
                 roots: ptr::null_mut(),
                 scalars: old.as_mut_ptr(),
             },
@@ -960,12 +961,14 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let mut grown = [0, 0];
         let mut trace = BankTrace {
             banks: JitBanks {
-                pending: ptr::null_mut(),
+                pending: 0,
+                sites: ptr::null_mut(),
                 roots: roots.as_mut_ptr(),
                 scalars: scalars.as_mut_ptr(),
             },
             next: JitBanks {
-                pending: ptr::null_mut(),
+                pending: 0,
+                sites: ptr::null_mut(),
                 roots: moved.as_mut_ptr(),
                 scalars: grown.as_mut_ptr(),
             },
@@ -1166,9 +1169,12 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         .unwrap();
     assert!(image.largest_frame() >= image.entry(0).unwrap().stack_bytes());
     let entry = image.entry(1).unwrap();
+    let mut roots = [ptr::null_mut(); 1];
+    let mut sites = [u32::MAX];
     let mut banks = JitBanks {
-        pending: ptr::null_mut(),
-        roots: ptr::null_mut(),
+        pending: 0,
+        sites: sites.as_mut_ptr(),
+        roots: roots.as_mut_ptr(),
         scalars: ptr::null_mut(),
     };
     let table = [1_u64, 0];
@@ -1189,14 +1195,15 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         ctx.finish = Some(unexpected_finish);
         let mut out = UNWRITTEN;
         // SAFETY: the live image and table outlast the call. The child's
-        // only root is private to its shadow. No arguments or collecting
-        // operations are involved and all helpers reject.
+        // root and pending PC fit the supplied windows. No arguments or
+        // collecting operations are involved and all helpers reject.
         let actual = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
         assert_eq!(actual, status);
         assert_eq!(ctx.return_pc, usize::MAX);
         assert_eq!(out, UNWRITTEN);
         assert_eq!(ctx.direct_entries, count);
-        assert!(banks.pending.is_null());
+        assert_eq!(banks.pending, 0);
+        assert_eq!(sites[0], if count == 0 { u32::MAX } else { 3 });
     }
 }
 
@@ -1237,7 +1244,8 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         let mut roots = [ptr, ptr];
         let mut scalars = [0, index];
         let mut banks = JitBanks {
-            pending: ptr::null_mut(),
+            pending: 0,
+            sites: ptr::null_mut(),
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
         };

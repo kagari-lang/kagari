@@ -528,29 +528,24 @@ pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u
 /// through the refreshed bank. The callback may reenter but never unwind.
 pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
-/// One direct call in the executing native stack. The frame owning the
-/// link also owns both initialized child buffers through synchronous
-/// return. Runtime consumes the chain before any observable operation.
-#[repr(C)]
-pub struct JitLink {
-    pub previous: *mut JitLink,
-    pub pc: usize,
-    pub roots: *mut *mut c_void,
-    pub scalars: *mut u64,
-}
-
 /// Prefix of the Runtime invocation for entries that use managed operations.
 /// Both bases address the current frame's initialized, admitted windows.
+/// Direct calls overlap the outgoing suffix with child storage, including
+/// prepaid capacity beyond the current vector lengths. Initialize every
+/// child slot before entry. Only publication changes those lengths.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
 /// Stateful callbacks renew both bases before resuming native code, including
 /// self-tail handoffs. A successful cancellation poll leaves them unchanged.
 #[repr(C)]
 pub struct JitBanks {
-    /// Unpublished calls, newest first. Null when Scratch is current.
-    pub pending: *mut JitLink,
+    /// Outstanding direct children since the last stateful transfer.
+    pub pending: usize,
     pub roots: *mut *mut c_void,
     pub scalars: *mut u64,
+    /// One caller word PC per spare logical frame, oldest first.
+    /// Only the pending prefix has been initialized.
+    pub sites: *mut u32,
 }
 
 /// Independent headroom for logical frames, machine frames and both
@@ -595,7 +590,7 @@ pub struct JitVmCtx {
     /// a valid JitBanks prefix for the exact projected body.
     pub runtime: *mut c_void,
     /// Checks cancellation at a call or taken back edge without collecting.
-    /// Success leaves the activation, pending links and both banks untouched.
+    /// Success leaves the activation, pending calls and both banks untouched.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
     pub call: JitCallFn,
     pub effect: JitEffectFn,
@@ -738,9 +733,14 @@ impl JitEntry {
     /// in its original local root. This exception never covers interior
     /// pointers, other root slots or the contents of a mutable field.
     /// Positive direct-call capacity requires a matching current image,
-    /// initialized JitBanks with no pending links, a valid finish callback
+    /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.
-    /// All observable callbacks must publish pending links oldest first
+    /// Starting at the current outgoing bases, each bank must be exclusively
+    /// writable through its capacity lane. A successful helper must restore
+    /// at least that much storage at the renewed bases. The sites buffer
+    /// must hold one u32 per spare logical frame. Its initialized prefix
+    /// stays private to this invocation until the next publication.
+    /// All observable callbacks must publish pending calls oldest first
     /// into admitted Scratch storage before touching execution state.
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
         // SAFETY: the caller supplies the admitted invocation for this entry.

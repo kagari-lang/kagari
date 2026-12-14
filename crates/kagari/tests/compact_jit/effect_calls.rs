@@ -1,4 +1,4 @@
-use super::{compile, instructions, opcode_pc, release_lowering, warm_inline_call};
+use super::{compile, function_ref, instructions, opcode_pc, release_lowering, warm_inline_call};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -9,6 +9,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
+    native::jit::{self, CallPolicy},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
@@ -24,6 +25,7 @@ use kagari_exec::{
         },
     },
     ids::FunctionRef,
+    jit::JitInstruction,
     native_import::binding_id,
 };
 use kagari_runtime::{
@@ -213,6 +215,24 @@ impl NativeFn for CancelHere {
     }
 }
 
+struct CallerPc;
+
+impl NativeFn for CallerPc {
+    type Args = ();
+    type Output = i32;
+
+    fn call(ctx: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
+        let trace = ctx.capture_backtrace()?;
+        let [child, parent, entry] = trace.frames() else {
+            panic!("expected three suspended script frames: {trace:?}");
+        };
+        assert_eq!(child.function().declaration.name(), Some("trace_child"));
+        assert_eq!(parent.function().declaration.name(), Some("trace_parent"));
+        assert_eq!(entry.function().declaration.name(), Some("trace_entry"));
+        Ok(parent.word_pc() as i32)
+    }
+}
+
 fn host_contract() -> ExecutableModule {
     let declaration = Driver::declaration();
     let owner = declaration.module();
@@ -243,6 +263,7 @@ fn host_contract() -> ExecutableModule {
                 }),
             ),
             native_declaration(owner, "cancel_here", &[], None),
+            native_declaration(owner, "caller_pc", &[], None),
         ],
         host_schemas: vec![TypeDeclaration {
             declaration,
@@ -277,6 +298,28 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     opcode_pc(&product, "produce", Opcode::CallNative);
     opcode_pc(&product, "interpreted", Opcode::FormatBuiltin);
     opcode_pc(&product, "produce", Opcode::MakeArrayScalar);
+    let second_pc = instructions(&product, "trace_parent")
+        .iter()
+        .filter(|op| op.opcode == Opcode::CallDirect)
+        .nth(1)
+        .expect("two calls to the same child")
+        .start_pc as i32;
+    if !EXECUTION_CANCELLATION {
+        // A Runtime-only call would report the same PC without exercising publication.
+        for (name, expected) in [("trace_entry", 1), ("trace_parent", 2)] {
+            let id = function_ref(&product, name);
+            let body = jit::project(&product, id, CallPolicy::Inline, &cancel)
+                .unwrap()
+                .unwrap();
+            let direct = body
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .filter(|op| matches!(op, JitInstruction::Direct(_)))
+                .count();
+            assert_eq!(direct, expected, "{name}");
+        }
+    }
     let (engine, schema) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
         slice::from_ref(&contract),
@@ -287,6 +330,10 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
             package.bind_native(
                 &contract.native_declarations[1].declaration,
                 typed::<CancelHere>(),
+            )?;
+            package.bind_native(
+                &contract.native_declarations[2].declaration,
+                typed::<CallerPc>(),
             )?;
             Ok(schema)
         },
@@ -307,6 +354,17 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         frames: 3,
         ..Default::default()
     });
+    // Observation forces ordinary calls and warms all three frame windows.
+    // The first child returns zero. Only its sibling reaches the Native callback.
+    let trace = program.bind::<(), i32>("trace_entry").unwrap();
+    warm_inline_call(&mut actor, trace, &cancel, "trace_entry", second_pc, 4);
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor.call_with_cancel(trace, (), &cancel).unwrap(),
+        second_pc
+    );
+    assert_eq!(actor.jit_entries() - before, 4);
+
     let swallowed = Arc::new(AtomicBool::new(false));
     let registration = actor
         .register_host::<Driver, _>(

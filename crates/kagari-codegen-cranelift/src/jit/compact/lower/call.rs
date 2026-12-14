@@ -33,9 +33,8 @@ pub(super) struct CallLowering {
     signature: ir::SigRef,
     param_count: usize,
     outgoing_scalars: usize,
-    result_offset: i32,
     stack: Option<ir::StackSlot>,
-    banked_result: Option<ir::StackSlot>,
+    result: Option<ir::StackSlot>,
 }
 
 impl CallLowering {
@@ -46,11 +45,11 @@ impl CallLowering {
         body: &JitBody,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        let result_offset = body
-            .outgoing_scalars
-            .checked_mul(SCALAR_BYTES)
-            .filter(|&offset| offset <= i32::MAX as usize - SCALAR_BYTES)
-            .ok_or_else(|| internal_error("Compact JIT call area exceeds CLIF stack slot range"))?;
+        if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
+            return Err(internal_error(
+                "Compact JIT call area exceeds CLIF stack slot range",
+            ));
+        }
         let pointer = module.target_config().pointer_type();
         let function = builder.ins().load(
             pointer,
@@ -73,24 +72,25 @@ impl CallLowering {
             signature: builder.import_signature(signature),
             param_count: body.param_count,
             outgoing_scalars: body.outgoing_scalars,
-            result_offset: result_offset as i32,
             stack: None,
-            banked_result: None,
+            result: None,
         })
     }
 
     pub(super) fn stack(&mut self, builder: &mut FunctionBuilder<'_>) -> ir::StackSlot {
-        *self.stack.get_or_insert_with(|| {
-            // Exactly the outgoing bank followed by one reusable result word.
-            // An empty bank still provides an aligned non-null pointer for zero arguments.
-            let bytes = self.result_offset as u32 + SCALAR_BYTES as u32;
-            builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                bytes,
-                SCALAR_BYTES.trailing_zeros() as u8,
-            ))
-        })
+        *self
+            .stack
+            .get_or_insert_with(|| stack_words(builder, self.outgoing_scalars))
     }
+}
+
+fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir::StackSlot {
+    debug_assert!(words > 0);
+    builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (words * SCALAR_BYTES) as u32,
+        SCALAR_BYTES.trailing_zeros() as u8,
+    ))
 }
 
 /// Relative to this caller's two outgoing bank bases, including any
@@ -185,26 +185,24 @@ impl BodyLowering<'_> {
         if self_tail && arg_count != self.calls.param_count {
             return Err(internal_error("invalid Compact JIT self-tail arity"));
         }
-        let stack = self.calls.stack(&mut self.builder);
-        let args =
+        let out = self.result_address();
+        let args = if arg_count == 0 {
+            // A non-null, aligned empty snapshot distinguishes this call
+            // from one using the Runtime banks.
+            out
+        } else {
+            let stack = self.calls.stack(&mut self.builder);
             self.builder
                 .ins()
-                .stack_addr(self.pointer, stack, (arg_base * SCALAR_BYTES) as i32);
-        let result_offset = self.calls.result_offset;
-        let out = self
-            .builder
-            .ins()
-            .stack_addr(self.pointer, stack, result_offset);
+                .stack_addr(self.pointer, stack, (arg_base * SCALAR_BYTES) as i32)
+        };
         let status = if self_tail {
             self.tail_call(pc, args, out, cancel)?
         } else {
             self.invoke_call(pc, args, out)
         };
         self.check_status(status);
-        if let Some(dst) = result {
-            self.load_scalar_result(dst, stack, result_offset)?;
-        }
-        Ok(())
+        self.load_scalar_result(result, out)
     }
 
     /// Substitute a call only if the exact invocation admitted all its
@@ -355,27 +353,42 @@ impl BodyLowering<'_> {
         Ok(value)
     }
 
+    // All outgoing calls complete synchronously. One result word suffices
+    // even when a function mixes snapshots, banked and direct calls.
+    pub(super) fn result_address(&mut self) -> ir::Value {
+        let slot = *self
+            .calls
+            .result
+            .get_or_insert_with(|| stack_words(&mut self.builder, 1));
+        self.builder.ins().stack_addr(self.pointer, slot, 0)
+    }
+
+    pub(super) fn load_scalar_result(
+        &mut self,
+        result: Option<u32>,
+        out: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        if let Some(dst) = result {
+            let bits = self
+                .builder
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), out, 0);
+            self.write_bits(dst, bits)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn call_with_banks(
         &mut self,
         pc: usize,
         result: Option<u32>,
     ) -> Result<(), BackendCompileError> {
-        let stack = *self.calls.banked_result.get_or_insert_with(|| {
-            self.builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                SCALAR_BYTES as u32,
-                SCALAR_BYTES.trailing_zeros() as u8,
-            ))
-        });
+        let out = self.result_address();
         // Null selects Runtime's staged banks, never the scalar self-tail route.
         let args = self.builder.ins().iconst(self.pointer, 0);
-        let out = self.builder.ins().stack_addr(self.pointer, stack, 0);
         let status = self.invoke_call(pc, args, out);
         self.check_status(status);
-        if let Some(dst) = result {
-            self.load_scalar_result(dst, stack, 0)?;
-        }
-        Ok(())
+        self.load_scalar_result(result, out)
     }
 
     fn invoke_call(&mut self, pc: usize, args: ir::Value, out: ir::Value) -> ir::Value {

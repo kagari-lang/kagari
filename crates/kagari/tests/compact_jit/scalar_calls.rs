@@ -169,12 +169,16 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let mut pinned = program.runtime(Default::default());
     pinned.start_backend_observation();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
-    pinned.take_backend_observation().unwrap();
+    let counts = pinned.take_backend_observation().unwrap();
+    // saved, static initializer, create, closure, through and combine.
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 6, 0));
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
+    // The region now composes the scalar action inside the current closure.
+    // Cancellation preserves the ordinary closure and through entries.
     assert_eq!(
         pinned.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 2 }
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
 
     let stale = program.prepare_update(draft, &cancel).unwrap();
@@ -337,6 +341,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-machine-stack.kgr", MIXED, &cancel);
     let function = function_ref(&product, "non_tail");
+    let call_pc = opcode_pc(&product, "non_tail", Opcode::CallDirect);
     assert!(product.self_tail_calls(function).unwrap().is_empty());
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -344,6 +349,20 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
         .unwrap()
         .into_shared();
     let recur = program.bind::<(i32,), i32>("non_tail").unwrap();
+    // Warm the exact logical limit. One more recursive step then
+    // publishes the admitted chain before rejecting the next call.
+    let mut tight = program.runtime(RuntimeLimits {
+        frames: 16,
+        ..RuntimeLimits::default()
+    });
+    assert_eq!(tight.call_with_cancel(recur, (15,), &cancel).unwrap(), 17);
+    let before = tight.jit_entries();
+    let denied = tight.call_with_cancel(recur, (16,), &cancel).unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(denied.location().unwrap().word_pc(), call_pc);
+    assert_eq!(tight.jit_entries() - before, 16);
+    assert_eq!(tight.call_with_cancel(recur, (1,), &cancel).unwrap(), 3);
+
     let scheduled = program
         .bind_async::<(i32,), i32>("scheduled_non_tail")
         .unwrap();

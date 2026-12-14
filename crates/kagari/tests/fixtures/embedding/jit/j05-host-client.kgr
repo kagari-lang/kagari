@@ -2,7 +2,7 @@ use core::cmp::PartialOrd;
 
 use core::fmt::Display;
 
-use effect_probe::{Driver, cancel_here, drive};
+use effect_probe::{Driver, caller_pc, cancel_here, drive};
 
 static var COMMITTED: i32 = 0;
 
@@ -47,4 +47,21 @@ pub fn through_host(driver: Driver, seed: i32) -> i32 {
     val suspended = [seed + 1];
     val result = interpreted(driver, seed);
     suspended[0] + result
+}
+
+fn trace_child(value: i32) -> i32 {
+    if value == 0 {
+        caller_pc()
+    } else {
+        value - 1
+    }
+}
+
+fn trace_parent(seed: i32) -> i32 {
+    val next = trace_child(seed);
+    trace_child(next)
+}
+
+pub fn trace_entry() -> i32 {
+    trace_parent(1)
 }

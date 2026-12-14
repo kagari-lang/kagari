@@ -125,8 +125,9 @@ reload of the same receiver and field can use the committed bits.
 No fallback may follow that commit.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
-may share the invocation context and use a native-stack shadow after
-checking logical and machine resources. It must retain the precise
+may share the invocation context and overlap the caller's outgoing
+area with the child's initialized Scratch windows after checking logical
+and machine resources. It must retain the precise
 parent PC and all live bank contents. Before any collection, reentry or
 error inspection, publish every pending frame in order. On success the
 verified terminal determines the result slot. Restore the terminal

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
 use kagari_exec::{
@@ -412,19 +412,18 @@ impl CallHandoff {
         ([base(0), base(1)], users)
     }
 
-    /// A direct active call has no retained lease. Captures, if any,
-    /// are already in the shadow and use ordinary user-window placement.
-    /// Publication copies the entire initialized shadow immediately.
+    /// Direct calls share one placement and admission proof. Captures
+    /// are prepended at the user-window base by the native caller.
     #[inline]
-    pub(super) fn try_enter_direct(
-        self,
-        scratch: &mut Scratch,
+    pub(super) fn direct_frame(
+        &self,
+        scratch: &Scratch,
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
         limits: RuntimeLimits,
-    ) -> Option<CallFrame> {
-        let ([refs, scalars], users) = self.placement(body, &CallPrefix::None);
+    ) -> Option<(CallFrame, [usize; 2], Range<usize>)> {
+        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
         let ends = [refs + body.bank_extents[0], scalars + body.bank_extents[1]];
         if !scratch.admits(ends, limits) {
             return None;
@@ -438,7 +437,21 @@ impl CallHandoff {
             image: 0,
             destination: CallFrame::to_caller(result),
         };
-        scratch.enter_refs(self.outgoing[0], refs, users[0], ends[0]);
+        Some((frame, ends, self.outgoing[0]..refs))
+    }
+
+    /// The VM has staged only the arguments. Initialize the remaining slots.
+    #[inline]
+    pub(super) fn try_enter_direct(
+        self,
+        scratch: &mut Scratch,
+        index: BodyIndex,
+        body: &PreparedFunc,
+        result: ResultSlot,
+        limits: RuntimeLimits,
+    ) -> Option<CallFrame> {
+        let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, limits)?;
+        scratch.enter_refs(skipped.start, skipped.end, body.ref_param_count, ends[0]);
         scratch.set_scalar_end(ends[1]);
         scratch.frames.push(frame);
         Some(frame)

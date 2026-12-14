@@ -649,21 +649,6 @@ impl BodyLowering<'_> {
         self.builder.ins().return_(&[ok]);
     }
 
-    fn load_scalar_result(
-        &mut self,
-        dst: u32,
-        stack: ir::StackSlot,
-        offset: i32,
-    ) -> Result<(), BackendCompileError> {
-        let (ty, _) = self.slot(dst)?;
-        let bits = self
-            .builder
-            .ins()
-            .stack_load(self.pointer, types::I64, stack, offset);
-        let value = self.unpack_scalar(ty, bits)?;
-        self.write(dst, ty, value)
-    }
-
     fn block(&self, index: usize) -> Result<ir::Block, BackendCompileError> {
         self.blocks
             .get(index)

@@ -401,9 +401,21 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
 impl Execution<'_> {
     fn jit_banks(&mut self) -> JitBanks {
         let scratch = &mut *self.scratch;
-        let frame = scratch.frames.last().expect("admitted native frame");
+        let frame = *scratch.frames.last().expect("admitted native frame");
+        // Keep one PC per spare frame at the high end of the allocation.
+        // Only Runtime needs to know the size or layout of CallFrame.
+        let spare = scratch.frames.capacity() - scratch.frames.len();
+        let sites = scratch
+            .frames
+            .as_mut_ptr()
+            .wrapping_add(scratch.frames.capacity())
+            .cast::<u32>()
+            .wrapping_sub(spare);
+        // Project directly from each Vec allocation. Admitted direct
+        // children can occupy spare slots beyond the initialized prefix.
         JitBanks {
-            pending: ptr::null_mut(),
+            pending: 0,
+            sites,
             roots: scratch
                 .refs
                 .as_mut_ptr()
@@ -418,7 +430,7 @@ impl Execution<'_> {
 }
 
 /// Generated code sees only the JitBanks prefix. Reentry has its own
-/// invocation and may move either backing vector.
+/// invocation and may move any backing vector.
 #[repr(C)]
 struct Invocation<'run, 'vm> {
     banks: JitBanks,
@@ -442,12 +454,12 @@ impl Invocation<'_, '_> {
         let mut origin = FaultOrigin::Instruction;
         self.stopped = Some(
             match catch_unwind(AssertUnwindSafe(|| {
-                if !self.banks.pending.is_null() {
-                    let head = mem::replace(&mut self.banks.pending, ptr::null_mut());
-                    // SAFETY: only the executing native chain can install
-                    // links. Its stack storage stays live across the handoff.
+                if self.banks.pending != 0 {
+                    let count = mem::take(&mut self.banks.pending);
+                    // SAFETY: the executing chain initialized the pending
+                    // PC prefix and both banks at the admitted placement.
                     unsafe {
-                        direct::publish(head, self.execution)?;
+                        direct::publish(self.banks.sites, count, self.execution)?;
                     }
                 }
                 let status = run(self.execution, &mut origin)?;
@@ -551,14 +563,29 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
 pub(super) unsafe fn invoke_effect_for_test(
     execution: &mut Execution<'_>,
     pc: usize,
-    shadow: Option<JitBanks>,
+    pending: Option<(&[u32], [usize; 2])>,
 ) -> i32 {
+    let mut banks = execution.jit_banks();
+    if let Some((sites, [refs, scalars])) = pending {
+        let frames = &execution.scratch.frames;
+        assert!(sites.len() <= frames.capacity() - frames.len());
+        // SAFETY: each spare frame holds one PC and the input slice is
+        // disjoint from frame storage. The offsets name the deepest child.
+        unsafe {
+            banks
+                .sites
+                .copy_from_nonoverlapping(sites.as_ptr(), sites.len())
+        };
+        banks.pending = sites.len();
+        banks.roots = banks.roots.wrapping_add(refs);
+        banks.scalars = banks.scalars.wrapping_add(scalars);
+    }
     let mut state = Invocation {
-        banks: shadow.unwrap_or_else(|| execution.jit_banks()),
+        banks,
         execution,
         stopped: None,
     };
-    // SAFETY: verified test sites and all invocation data are live and disjoint.
+    // SAFETY: test inputs and any pending windows stay live until publication.
     unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc) }
 }
 

@@ -83,7 +83,7 @@ older values use ordinary selection. A match can substitute an eligible
 region or enter the ordinary direct protocol. The chosen body controls
 both capture prefixes. On publication the suspended caller still roots
 the same receiver, so Runtime can recover the target without an extra
-field in every link. No table address or cached target escapes.
+field per direct call. No table address or cached target escapes.
 
 At outer entry, reserve the actual machine frame and helper margin from
 measured available stack. Limit direct nesting by the largest final
@@ -95,24 +95,48 @@ child's outgoing starts. A shortfall follows the original call, which
 can grow Scratch, report a fault or enter another backend. No direct
 machine call starts before all four checks pass.
 
-```text
-Scratch caller → native retain → native consume → allocation
-                   link 1          link 2            |
-Scratch caller → Scratch retain → Scratch consume ← publish
+```mermaid
+flowchart LR
+    I[Pinned image and admitted Scratch] --> W[Current caller windows]
+    W --> A{Depth, machine stack and both bank ends fit}
+    A -->|No| B[Original call and PC]
+    A -->|Yes| F[Child windows overlap outgoing arguments]
+    F --> P[Append parent PC to spare frame storage]
+    P --> C[Direct machine entry]
+    C -->|Unpublished success| R[Return to protected caller slot]
+    C -->|Stateful transition or failure| M[Publish frames oldest first]
+    B --> M
+    M --> S[Commit lengths and clear skipped roots]
+    S --> G[Runtime, collection or reentry]
+    G -->|Success| V[Refresh windows and complete published returns]
 ```
 
-Each native caller owns one reusable aligned shadow with a link,
-initialized slots and a separate result word. A pending link also
-records the parent call PC. The first Runtime transition
+The native caller keeps one reusable result word and, for calls that
+need it, a scalar argument snapshot. The child uses the same Scratch
+suffix as ordinary admission. Banked arguments already occupy
+their slots. A deferred source always names a parent local. Read captures
+before writing the prefix and zero every unused child word. Empty user
+windows start at the parent's outgoing base even if the closure captures
+values. The complete initialized child storage can extend past the
+current vector lengths, never past the admitted capacities.
+
+The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
-oldest first. Reversing links in place takes linear time and constant
-auxiliary space. No operation can collect before publication finishes.
+oldest first. Runtime reserves one word PC per spare frame at the high
+end of the same allocation. The backend only appends a word and
+increments the pending count. Publication consumes PCs in order and
+writes full frames from the low end. Each remaining frame has room for
+at least one word, so this cannot overwrite an unread PC.
+Each step clears skipped parent roots and records the exact logical
+frame. Commit all three lengths only after the final child, since its
+banks can be wider than an intermediate frame. No frame contents move.
+No operation can collect before publication finishes.
 An effect, interpreter or Host call can now use the existing precise
 scanner, type environments, guard ownership and error handling.
-Publication consumes the links. Subsequent execution uses the renewed
+Publication resets the pending count. Subsequent execution uses the renewed
 Scratch bases. A published child returns via ordinary Runtime validation.
 
-If the same link remains pending at successful return, no collecting
+If the pending count is nonzero at successful return, no collecting
 or reentrant operation intervened. Match the actual Return PC against
 the projected terminal set, copy a reference directly to the caller's
 protected destination, clear outgoing roots and restore the parent

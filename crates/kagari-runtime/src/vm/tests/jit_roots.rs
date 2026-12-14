@@ -4,11 +4,7 @@ use kagari_bytecode::{
     program::{CompactProgram, ConstantOperand, SlotType, TypedConstant},
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
-    ids::FunctionRef,
-    jit::{JitBanks, JitLink, PollSite},
-};
+use kagari_exec::{abi::native_call::JIT_STATUS_OK, ids::FunctionRef, jit::PollSite};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -26,9 +22,10 @@ use crate::{
 
 const CALLER: usize = 0;
 const REPEAT: usize = 1;
+const OUTER: usize = 2;
 const COUNT: u64 = 3;
 
-fn fixture() -> CompactProgram {
+fn fixture() -> (CompactProgram, [u32; 2]) {
     let mut program = empty_product("jit-root-window");
     program.modules[0].constants.push(TypedConstant {
         ty: BuiltinType::String,
@@ -39,35 +36,59 @@ fn fixture() -> CompactProgram {
     let count_ty = Ty::builtin(BuiltinType::U64);
     let caller = add_body(&mut program, "caller", array.clone());
     let repeat = add_body(&mut program, "repeat", array.clone());
-    for body in [caller, repeat] {
+    let outer = add_body(&mut program, "outer", array.clone());
+    for body in [caller, repeat, outer] {
         parameter(&mut program, body, "value", &string);
         parameter(&mut program, body, "count", &count_ty);
         program.functions[body]
             .refs
             .push(SlotType::Value(array.clone()));
     }
-    let caller = &mut program.functions[caller];
-    caller.max_out_refs = 2;
-    caller.max_out_scalars = 2;
-    emit(caller, Opcode::MoveToOutRef, Operands::Ab { a: 3, b: 0 });
-    emit(caller, Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 });
-    // Leave the dynamic string rooted only in the nonfirst outgoing slot.
-    emit(
-        caller,
-        Opcode::LoadString,
-        Operands::Index { reg: 0, index: 0 },
-    );
-    emit(
-        caller,
-        Opcode::CallDirect,
-        Operands::CallDirect {
-            ref_base: 3,
-            scalar_base: 2,
-            result: ResultSlot::Ref(1),
-            target: REPEAT as u32,
-        },
-    );
-    emit(caller, Opcode::ReturnRef, Operands::A { a: 1 });
+    // The outer root window is wider than both descendants. Its scalar
+    // window is narrower. The two calls have distinct word PCs.
+    let sites = [
+        (outer, caller, [6, 1], [2, 1]),
+        (caller, repeat, [2, 2], [3, 2]),
+    ]
+    .map(|(index, target, outgoing, [ref_base, scalar_base])| {
+        let body = &mut program.functions[index];
+        [body.max_out_refs, body.max_out_scalars] = outgoing;
+        emit(
+            body,
+            Opcode::MoveToOutRef,
+            Operands::Ab { a: ref_base, b: 0 },
+        );
+        emit(
+            body,
+            Opcode::MoveToOutScalar,
+            Operands::Ab {
+                a: scalar_base,
+                b: 0,
+            },
+        );
+        emit(
+            body,
+            Opcode::LoadString,
+            Operands::Index { reg: 0, index: 0 },
+        );
+        if index == caller {
+            // A staged root preceding the actual user window must die at handoff.
+            emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
+        }
+        let pc = body.words.len() as u32;
+        emit(
+            body,
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                ref_base,
+                scalar_base,
+                result: ResultSlot::Ref(1),
+                target: target as u32,
+            },
+        );
+        emit(body, Opcode::ReturnRef, Operands::A { a: 1 });
+        pc
+    });
 
     let repeat = &mut program.functions[repeat];
     repeat.scalars.push(SlotType::Value(count_ty));
@@ -77,7 +98,7 @@ fn fixture() -> CompactProgram {
         Operands::Abc { a: 1, b: 0, c: 0 },
     );
     emit(repeat, Opcode::ReturnRef, Operands::A { a: 1 });
-    program
+    (program, sites)
 }
 
 fn make_collection_due(heap: &mut GcHeap) {
@@ -91,9 +112,11 @@ fn make_collection_due(heap: &mut GcHeap) {
 #[test]
 fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let cancel = CancellationToken::default();
-    let verified = verify(fixture());
-    let [caller_ref, repeat_ref] = [CALLER, REPEAT].map(FunctionRef::new);
-    for body in [caller_ref, repeat_ref] {
+    let (program, sites @ [outer_pc, call_pc]) = fixture();
+    assert_ne!(outer_pc, call_pc);
+    let verified = verify(program);
+    let [outer_ref, caller_ref, repeat_ref] = [OUTER, CALLER, REPEAT].map(FunctionRef::new);
+    for body in [outer_ref, caller_ref, repeat_ref] {
         assert!(
             project(&verified, body, CallPolicy::Canonical, &cancel)
                 .unwrap()
@@ -104,10 +127,86 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
     let scoped_base = vm.heap.scoped_base();
     let baseline = vm.heap.live_bytes();
+    let null = GcSlot::NULL;
+    let input = root_string(&mut vm, "pending 🦀");
+    let input_slot = vm.heap.root_slot(&input.root).unwrap();
+    vm.with_execution([8, 2], &cancel, |execution| {
+        execution
+            .enter(outer_ref, &[Argument::Ref(&input), Argument::Scalar(COUNT)])
+            .unwrap();
+        drop(input);
+        let replacement = execution.image.function(outer_ref).unwrap().literal_slot(0);
+        let scratch = &mut execution.scratch;
+        scratch
+            .reserve_chain([8, 5], 3, 0, execution.limits)
+            .unwrap();
+        // Simulate two admitted native children. Only the innermost
+        // argument still roots the string. Publishing the intermediate
+        // window separately would discard the staged scalar suffix.
+        assert_eq!([scratch.refs.len(), scratch.scalars.len()], [8, 2]);
+        scratch.refs[0] = replacement;
+        scratch.refs[2] = replacement;
+        scratch.refs[4] = replacement;
+        scratch.refs[5] = input_slot;
+        scratch.scalars[1] = COUNT;
+        let spare = scratch.scalars.spare_capacity_mut();
+        spare[0].write(0);
+        spare[1].write(COUNT);
+        spare[2].write(0);
+        make_collection_due(execution.heap);
+        let before = execution.heap.live_bytes();
+        // SAFETY: both verified call windows and their gaps are initialized.
+        // Repeat starts at word zero with two roots and two scalars.
+        let status = unsafe { invoke_effect_for_test(execution, 0, Some((&sites, [5, 3]))) };
+        assert_eq!(status, JIT_STATUS_OK);
+        assert!(execution.heap.live_bytes() < before);
+        let [outer, caller, repeat] = execution.scratch.frames.as_slice() else {
+            panic!("expected both pending calls to be published");
+        };
+        let (outer, caller, repeat) = (*outer, *caller, *repeat);
+        assert_eq!(execution.body(outer).word_pc(outer.pc), outer_pc as usize);
+        assert_eq!(execution.body(caller).word_pc(caller.pc), call_pc as usize);
+        assert_eq!((caller.ref_base, caller.scalar_base), (2, 1));
+        assert_eq!((repeat.ref_base, repeat.scalar_base), (5, 3));
+        let array = execution.scratch.refs[6];
+        assert_eq!(
+            execution.scratch.refs,
+            [
+                replacement,
+                null,
+                replacement,
+                null,
+                null,
+                input_slot,
+                array
+            ]
+        );
+        assert_eq!(execution.scratch.scalars, [COUNT, COUNT, 0, COUNT, 0]);
+        // SAFETY: the materialized child roots the allocated array.
+        assert_eq!(
+            unsafe { execution.heap.refs(array) }.unwrap(),
+            [input_slot; COUNT as usize]
+        );
+        let resumed = execution
+            .return_to_caller(repeat, Returned::Ref(array))
+            .unwrap();
+        assert_eq!(
+            execution.scratch.refs,
+            [replacement, null, replacement, array, null, null]
+        );
+        execution
+            .return_to_caller(resumed, Returned::Ref(array))
+            .unwrap();
+        assert_eq!(
+            execution.scratch.refs,
+            [replacement, array, null, null, null, null, null, null]
+        );
+        assert_eq!(execution.scratch.scalars, [COUNT, COUNT]);
+    });
+
     let input = root_string(&mut vm, "dynamic 🦀");
     let input_slot = vm.heap.root_slot(&input.root).unwrap();
     vm.with_execution([4, 3], &cancel, |execution| {
-        let null = GcSlot::NULL;
         execution
             .enter(
                 caller_ref,
@@ -116,67 +215,17 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             .unwrap();
         drop(input);
 
-        // Stage the verified call's inputs and admit its callee directly.
-        // No attempt is made to enter machine code or bypass its stack guard.
-        let caller = *execution.scratch.frames.last().unwrap();
+        // Exercise ordinary admission with an independently rooted input.
         let image = execution.image;
-        let body = image.code.body(caller.body).unwrap();
-        let call_pc = body
-            .packed_instructions()
-            .scan(body.word_pc(body.entry_pc) as u32, |pc, op| {
-                let start = *pc;
-                *pc = op.next_pc(*pc as usize) as u32;
-                Some((start, op.opcode()))
-            })
-            .find_map(|(pc, opcode)| (opcode == Opcode::CallDirect).then_some(pc))
-            .unwrap();
+        let body = image.function(caller_ref).unwrap();
         let replacement = body.literal_slot(0);
-        execution.scratch.refs[3] = input_slot;
-        execution.scratch.scalars[2] = COUNT;
         execution.scratch.refs[0] = replacement;
-        // Publish a pending frame at its first effect. The original
-        // string is visible only through the shadow after replacement.
-        execution
-            .scratch
-            .reserve(5, 4, false, execution.limits)
-            .unwrap();
-        let mut roots = [input_slot, null];
-        let mut scalars = [COUNT, 0];
-        let mut link = JitLink {
-            previous: std::ptr::null_mut(),
-            pc: call_pc as usize,
-            roots: roots.as_mut_ptr().cast(),
-            scalars: scalars.as_mut_ptr(),
-        };
-        let banks = JitBanks {
-            pending: &mut link,
-            roots: roots.as_mut_ptr().cast(),
-            scalars: scalars.as_mut_ptr(),
-        };
-        make_collection_due(execution.heap);
-        execution.scratch.refs[3] = replacement;
-        let before = execution.heap.live_bytes();
-        // SAFETY: the verified repeat has two slots in each bank and starts at word zero.
-        let status = unsafe { invoke_effect_for_test(execution, 0, Some(banks)) };
-        assert_eq!(status, JIT_STATUS_OK);
-        assert!(execution.heap.live_bytes() < before);
-        let array = execution.scratch.refs[4];
-        // SAFETY: the materialized child roots the allocated array.
-        assert_eq!(
-            unsafe { execution.heap.refs(array) }.unwrap(),
-            [input_slot; COUNT as usize]
-        );
-        let materialized = *execution.scratch.frames.last().unwrap();
-        execution
-            .return_to_caller(materialized, Returned::Ref(array))
-            .unwrap();
-        execution.scratch.refs[1] = null;
+        execution.scratch.refs[2] = replacement;
         execution.scratch.refs[3] = input_slot;
         execution.scratch.scalars[2] = COUNT;
         let caller = execution.scratch.frames.last_mut().unwrap();
         caller.pc = body.exec_pc(call_pc as usize);
         let caller = *caller;
-        let body = image.code.body(caller.body).unwrap();
         let call = body.instruction(call_pc as usize);
         execution
             .call(
