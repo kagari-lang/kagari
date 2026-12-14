@@ -6,6 +6,7 @@ mod tests;
 
 use super::check_cancel;
 use cranelift_codegen::{
+    Context,
     entity::SecondaryMap,
     ir::{
         Block, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value,
@@ -461,4 +462,49 @@ fn remove_overflow(dfg: &mut DataFlowGraph, facts: &Facts, op: Inst) -> bool {
     };
     dfg.make_inst_results_reusing(op, ty, [Some(value)].into_iter());
     true
+}
+
+/// Remember the last single-entry successor on each arm of a condition.
+/// RPO visits dominators first. An unrelated test can replace a useful
+/// fact, but cannot authorize a fold without dominance at the new use.
+pub(super) fn fold_proven_edges(context: &mut Context) {
+    let func = &mut context.func;
+    let mut known = SecondaryMap::<Value, [Option<Block>; 2]>::with_capacity(func.dfg.num_values());
+    let mut changed = false;
+    for &block in context.domtree.cfg_rpo() {
+        let Some(inst) = func.layout.last_inst(block) else {
+            continue;
+        };
+        let InstructionData::Brif { arg, blocks, .. } = func.dfg.insts[inst] else {
+            continue;
+        };
+        let arms = &mut known[arg];
+        if let Some(index) = arms.iter().position(|edge| {
+            edge.is_some_and(|target| context.domtree.block_dominates(target, block))
+        }) {
+            // Keep the original BlockCall, including its arguments. Removing
+            // edges can only strengthen the original graph's dominance facts.
+            func.dfg.insts[inst] = InstructionData::Jump {
+                opcode: Opcode::Jump,
+                destination: blocks[index],
+            };
+            changed = true;
+            continue;
+        }
+        // Cranelift counts predecessor instructions. Both arms of the
+        // same instruction can supply different values to the same block.
+        let targets = blocks.map(|edge| edge.block(&func.dfg.value_lists));
+        if targets[0] != targets[1] {
+            for (arm, target) in arms.iter_mut().zip(targets) {
+                if context.domtree.idom(target) == Some(block)
+                    && context.cfg.pred_iter(target).nth(1).is_none()
+                {
+                    *arm = Some(target);
+                }
+            }
+        }
+    }
+    if changed {
+        context.flowgraph();
+    }
 }

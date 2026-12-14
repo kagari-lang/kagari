@@ -4344,14 +4344,15 @@ spent 6.9 ms in extra passes on 37 of 116 bodies linked for maps.
 flowchart LR
     V[Verified image] --> L[Lower body and guarded substitutions]
     L --> R[Budgeted SSA proofs]
-    R -->|Converged JIT loop candidate| E[Cranelift e-graph]
+    R -->|Selected loop or expanded JIT body| E[Cranelift e-graph]
     R -->|Other functions and AOT| M[Module definition]
-    E --> M
+    E --> D[Reuse dominating outcomes]
+    D --> M
     M --> S[Final frame and code bounds]
     S --> I[Image-owned executable entries]
 ```
 
-Retain the e-graph for a bounded, converged JIT body with a loop,
+JV21 selected a bounded, converged JIT body with a loop,
 at least two unsigned less-than tests, no direct machine call and
 no surviving integer divide or remainder. These tests estimate
 opportunities for reuse, never establish safety. A missed check can
@@ -5175,3 +5176,58 @@ timing differences to changed lowering. Ten SDK cases, four with
 cancellation, two codegen cases, fixture format and the four local
 checks passed. Production +3, tests +53 effective lines. Full test and
 cross-platform coverage remains CI scope.
+
+### JV35 Reuse dominating outcomes after expansion
+
+An iterator step can introduce repeated bounds and representation tests
+in a caller that also makes a real call. The original JV21 filter skipped
+it. Admit bodies which spent part of their substitution budget alongside
+the original call-free loops. Both still require bounded, converged
+analysis, two unsigned comparisons and no surviving integer division
+or remainder. Keep AOT and explicit optimizing ISA modes unchanged.
+
+[LLVM 20.1.8 GVN](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/GVN.cpp#L2425-L2446)
+propagates equalities from distinct outgoing edges. Here reuse only the
+identical SSA condition after [Cranelift 0.137.1's e-graph](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L361-L396).
+For example, the second test of a still live length comparison under
+its success edge becomes a jump with the original arguments. Remember
+one single-entry target per outcome per value in reverse postorder.
+The [dominator tree](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/dominator_tree.rs#L358-L364)
+must prove the target dominates the use. A common destination or a
+second predecessor supplies no fact. Deleting edges preserves proofs
+on remaining paths. Refresh the CFG after changes. No assumption about
+memory, equal slot numbers, aliasing or a previous iteration survives
+an SSA redefinition. Retire this linear pass when upstream handles it.
+
+Four JV14 pairs per step. Enabling the e-graph on expanded bodies
+alone reduced `vec_iter` from 669 to 525 µs. Searching 24 ancestors
+per test reduced it from 520 to 407 and `vec_each` from 614 to 549.
+The linear version matched both within 0.2%. Discard a tag rewrite
+(List +3.4% in isolation) and applying the pass to all multiply
+guarded functions (+4.8% preparation, Richards −2.3%, no consistent
+gain on the other six full cases or 11 micro workloads).
+
+Final vs JV34, same KBC. Four pairs, 11 micro workloads. `vec_iter`
+656.48 → 405.96 µs, `vec_each` 615.69 → 544.08. Enum and polymorphic
+dispatch ran 3.8% and 3.5% slower with overlapping ranges. All 28
+enum and 13 dispatch bodies were byte-identical. Preparation 269.49 →
+273.53 ms, text 597896 → 594212 B. JV12 map full 1054.77 → 1041.04 µs,
+Vec grow unchanged. Collection link 94.74 → 96.72 ms, text 155204 →
+153784 B. The iterator core lost 14 of 46 conditional branches in
+CLIF, VCode and AArch64 (1932 → 1604 B), but CLIF loads 77 → 50
+became 69 → 76 machine loads including spills. Queens 75 → 56 branches,
+3028 → 2528 B. Further work needs to address register pressure.
+
+Two full JV30 pairs, all 14 JIT-only. Time ratio 0.935. List
+190.35 → 135.67 ms, Permute 106.49 → 78.37, Towers 158.38 → 136.48
+and Queens 58.94 → 50.70. The other ten were within 1.6%. Micro /
+macro / all now 97.36 / 261.49 / 138.55 ms. Against the longer JV08
+HotSpot control these short screens still cost 4.90 / 7.97 / 5.83×.
+Investigate the remaining 14.94× on Havlak, including copying and
+storing a new Buffer on growth.
+
+Independent review and two CFG witnesses cover edge arguments, joins
+and a loop whose condition changes. Nine codegen, 13 SDK and four
+cancellation cases passed along with structure, format, workspace
+Clippy and diff. Eight crates +46 production, +71 test. Exhaustive
+and cross-platform tests remain with CI.

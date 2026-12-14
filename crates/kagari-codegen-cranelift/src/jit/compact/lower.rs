@@ -44,6 +44,8 @@ use std::{
     mem::{offset_of, size_of},
 };
 
+const REGION_BUDGET: usize = 128;
+
 pub(crate) fn define(
     module: &mut impl Module,
     symbol: Option<&str>,
@@ -124,17 +126,18 @@ pub(super) fn define_linked(
         region: None,
         allocations: BTreeMap::new(),
         bodies,
-        region_budget: 128,
+        region_budget: REGION_BUDGET,
         out,
         error,
     };
     lower.emit_body(body, ingress, cancel)?;
+    let expanded = lower.region_budget < REGION_BUDGET;
     lower.builder.finalize(target);
     let analyzed = ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
     if analyzed && symbol.is_none() {
-        optimize_loop(body, &mut context, module.isa())
-            .map_err(|e| internal_error(format!("optimize native loop: {e}")))?;
+        optimize_managed(body, expanded, &mut context, module.isa())
+            .map_err(|e| internal_error(format!("optimize managed operations: {e}")))?;
         check_cancel(cancel)?;
     }
     let signature = &context.func.signature;
@@ -156,11 +159,15 @@ pub(super) fn define_linked(
     }
 }
 
-// Only run the extra pass on bounded loops with repeated opportunities
-// for address and tag reuse. Count unsigned tests even after proving their
-// branches, since their address computations can still be redundant.
-fn optimize_loop(body: &JitBody, context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
-    if isa.flags().opt_level() != OptLevel::None || !abi::has_loop(body) {
+// A substituted region can introduce loops and repeated guards even
+// when the original caller has no back edge or also calls other bodies.
+fn optimize_managed(
+    body: &JitBody,
+    expanded: bool,
+    context: &mut Context,
+    isa: &dyn TargetIsa,
+) -> CodegenResult<()> {
+    if isa.flags().opt_level() != OptLevel::None || !(expanded || abi::has_loop(body)) {
         return Ok(());
     }
     let func = &context.func;
@@ -169,11 +176,9 @@ fn optimize_loop(body: &JitBody, context: &mut Context, isa: &dyn TargetIsa) -> 
         for inst in func.layout.block_insts(block) {
             let data = &func.dfg.insts[inst];
             match data.opcode() {
-                // Reciprocal expansion regresses hot remainders. Calls to
-                // other bodies make reuse less likely across the loop.
-                Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv | Opcode::Call => {
-                    return Ok(());
-                }
+                // Do not introduce reciprocal expansion on hot remainders.
+                Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv => return Ok(()),
+                Opcode::Call if !expanded => return Ok(()),
                 Opcode::Icmp if data.cond_code() == Some(IntCC::UnsignedLessThan) => guards += 1,
                 _ => {}
             }
@@ -188,7 +193,9 @@ fn optimize_loop(body: &JitBody, context: &mut Context, isa: &dyn TargetIsa) -> 
     context.eliminate_unreachable_code(isa)?;
     context.remove_constant_phis(isa)?;
     context.func.dfg.resolve_all_aliases();
-    context.egraph_pass(isa, &mut ControlPlane::default())
+    context.egraph_pass(isa, &mut ControlPlane::default())?;
+    ranges::fold_proven_edges(context);
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

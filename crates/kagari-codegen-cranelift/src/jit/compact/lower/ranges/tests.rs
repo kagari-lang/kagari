@@ -233,3 +233,82 @@ fn only_a_unique_taken_edge_carries_the_limit_to_a_separate_jump() {
         assert_eq!(step, if both { SaddOverflow } else { Iadd });
     }
 }
+
+/// Both arms may pass different arguments to one destination. Only
+/// branches inside a uniquely reached arm can rely on its direction.
+#[test]
+fn repeated_condition_preserves_edge_arguments_and_forgets_both_arms_at_a_join() {
+    let mut context = Context::new();
+    let f = &mut context.func;
+    f.signature.params.push(AbiParam::new(I32));
+    f.signature.returns.push(AbiParam::new(I32));
+    let [entry, yes, no, merge, same, exit] = std::array::from_fn(|_| f.dfg.make_block());
+    let x = f.dfg.append_block_param(entry, I32);
+    let at_merge = f.dfg.append_block_param(merge, I32);
+    let next = f.dfg.append_block_param(same, I32);
+    let result = f.dfg.append_block_param(exit, I32);
+    let mut c = FuncCursor::new(f);
+    c.insert_block(entry);
+    let zero = c.ins().iconst(I32, 0);
+    let flag = c.ins().icmp(IntCC::SignedLessThan, x, zero);
+    c.ins().brif(flag, yes, &[], no, &[]);
+    let folded = [yes, no].map(|block| {
+        c.insert_block(block);
+        c.ins()
+            .brif(flag, merge, &[x.into()], merge, &[zero.into()])
+    });
+    c.insert_block(merge);
+    let joined = c
+        .ins()
+        .brif(flag, same, &[zero.into()], same, &[at_merge.into()]);
+    c.insert_block(same);
+    let ambiguous = c.ins().brif(flag, exit, &[next.into()], exit, &[x.into()]);
+    c.insert_block(exit);
+    c.ins().return_(&[result]);
+
+    context.flowgraph();
+    fold_proven_edges(&mut context);
+    let f = &context.func;
+    verify_function(f, &settings::Flags::new(settings::builder())).unwrap();
+    for (inst, expected) in folded.into_iter().zip([x, zero]) {
+        assert_eq!(f.dfg.insts[inst].opcode(), Opcode::Jump);
+        assert_eq!(f.dfg.inst_values(inst).collect::<Vec<_>>(), [expected]);
+    }
+    for inst in [joined, ambiguous] {
+        assert_eq!(f.dfg.insts[inst].opcode(), Opcode::Brif);
+    }
+}
+
+#[test]
+fn a_changing_loop_condition_reaches_the_join_through_both_arms() {
+    let mut context = Context::new();
+    let f = &mut context.func;
+    f.signature.params.push(AbiParam::new(I32));
+    let [entry, head, via, join, exit] = std::array::from_fn(|_| f.dfg.make_block());
+    let input = f.dfg.append_block_param(entry, I32);
+    let flag = f.dfg.append_block_param(head, I32);
+    let mut c = FuncCursor::new(f);
+    c.insert_block(entry);
+    let zero = c.ins().iconst(I32, 0);
+    c.ins().jump(head, &[input.into()]);
+    c.insert_block(head);
+    let first = c.ins().brif(flag, via, &[], join, &[]);
+    c.insert_block(via);
+    let repeated = c.ins().brif(flag, join, &[], exit, &[]);
+    c.insert_block(join);
+    // Head dominates this block. Neither of its outgoing edges does.
+    // A nonzero input reaches this test first with true, then false.
+    let again = c.ins().brif(flag, head, &[zero.into()], exit, &[]);
+    c.insert_block(exit);
+    c.ins().return_(&[]);
+
+    context.flowgraph();
+    fold_proven_edges(&mut context);
+    context
+        .verify(&settings::Flags::new(settings::builder()))
+        .unwrap();
+    let insts = &context.func.dfg.insts;
+    assert_eq!(insts[first].opcode(), Opcode::Brif);
+    assert_eq!(insts[repeated].opcode(), Opcode::Jump);
+    assert_eq!(insts[again].opcode(), Opcode::Brif);
+}
