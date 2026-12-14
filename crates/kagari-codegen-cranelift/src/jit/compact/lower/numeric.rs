@@ -365,6 +365,18 @@ impl BodyLowering<'_> {
             FloatType::F32 => (types::F32, offset_of!(JitVmCtx, rem_f32)),
             FloatType::F64 => (types::F64, offset_of!(JitVmCtx, rem_f64)),
         };
+        self.scalar_leaf(ty, offset, lhs, rhs)
+    }
+
+    /// Both arguments and the result use the same ABI type. No Runtime
+    /// state is exposed and pending frames stay private to the caller.
+    pub(super) fn scalar_leaf(
+        &mut self,
+        ty: Type,
+        offset: usize,
+        lhs: ir::Value,
+        rhs: ir::Value,
+    ) -> ir::Value {
         let callee = self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),

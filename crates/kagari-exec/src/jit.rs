@@ -8,6 +8,7 @@ use crate::{
     inline::ScalarExpr,
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
+    protocol_exec::hashing::ScalarHash,
 };
 
 /// One projected synchronous body. Scalars are locals, roots are bank indices;
@@ -45,6 +46,12 @@ pub enum JitInstruction {
         dst: u32,
         lhs: ScalarOperand,
         rhs: Option<ScalarOperand>,
+    },
+    /// A verified builtin with no failure, callback or cancellation edge.
+    Hash {
+        dst: u32,
+        src: u32,
+        kind: ScalarHash,
     },
     /// The representation belongs to the exact closed enum application.
     Enum {
@@ -607,6 +614,8 @@ pub struct JitVmCtx {
     /// Reserve an existing page slot without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
+    /// Pure builtin hash. Takes no execution state and cannot observe roots.
+    pub hash_scalar: extern "C" fn(ScalarHash, u64) -> u64,
 }
 
 impl JitVmCtx {
@@ -621,6 +630,7 @@ impl JitVmCtx {
             poll,
             call,
             effect,
+            hash_scalar: ScalarHash::compute,
             rem_f32,
             rem_f64,
             return_pc: usize::MAX,

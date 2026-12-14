@@ -268,6 +268,13 @@ impl BodyLowering<'_> {
                 let (ty, value) = self.read(src)?;
                 self.write(dst, ty, value)?;
             }
+            JitInstruction::Hash { dst, src, kind } => {
+                let tag = self.builder.ins().iconst(types::I64, kind as i64);
+                let bits = self.read_bits(src)?;
+                let hash =
+                    self.scalar_leaf(types::I64, offset_of!(JitVmCtx, hash_scalar), tag, bits);
+                self.write(dst, ValueType::I64, hash)?;
+            }
             JitInstruction::Numeric {
                 pc,
                 op,

@@ -155,8 +155,13 @@ window. Wrong tags take the original fault path. A literal indexes the
 executing lease's constant table. String equality uses identity, byte
 length and a bounded byte comparison, preserving Runtime's polling for
 long equal-length strings. Cell reads and scalar writes can use the field
-layout. Cell reference writes retain Runtime parkability checks. Ranges
-and hashing use the ordinary effect callback.
+layout. Cell reference writes retain Runtime parkability checks. Ranges,
+strings and tuples being hashed, and checked character hashes use the
+ordinary effect callback. With execution cancellation disabled a verified
+built-in integer, boolean or unit hash may use the shared scalar leaf.
+It preserves the structural hash's atom tag, carrier width and count
+prefix. It cannot access Runtime or introduce a safepoint. Cancellation
+retains both checks around the original hash operation.
 
 GC checks occur only
 before managed allocation/backing growth with complete roots, including when the

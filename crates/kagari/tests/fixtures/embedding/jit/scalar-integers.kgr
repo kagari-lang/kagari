@@ -1,5 +1,7 @@
 use core::cmp::PartialOrd;
 
+use core::hash::Hash;
+
 pub fn add_byte(left: u8, right: u8) -> u8 {
     left + right
 }
@@ -70,4 +72,8 @@ pub fn widen_signed(value: i16) -> u64 {
 
 pub fn bool_to_byte(value: bool) -> u8 {
     value as u8
+}
+
+pub fn hash_widths(signed: i32, narrow: u32, wide: u64, flag: bool) -> i64 {
+    signed.hash() ^ narrow.hash() ^ wide.hash() ^ flag.hash()
 }

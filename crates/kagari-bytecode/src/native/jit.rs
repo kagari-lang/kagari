@@ -28,6 +28,7 @@ use kagari_exec::{
         InlineArgs, InlineBody, InlineCall, JitBlock, JitBody, JitInstruction, ScalarCondition,
         ScalarOperand, ScalarTerminator,
     },
+    protocol_exec::hashing::ScalarHash,
 };
 use kagari_types::{
     callable::Signature,
@@ -485,6 +486,23 @@ impl Projection<'_> {
                 JitInstruction::Constant { dst: reg, bits }
             }
             (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
+            (Opcode::HashValue, Operands::Abc { a: dst, b: src, c }) => {
+                let input = HashInput::decode(c).ok_or(ProjectionError::Function(self.id))?;
+                if self.calls == CallPolicy::Inline
+                    && !EXECUTION_CANCELLATION
+                    && let HashInput::Scalar(ty) = input
+                    && let Some(kind) = ScalarHash::for_slot(builtin_representation(ty))
+                {
+                    JitInstruction::Hash { dst, src, kind }
+                } else {
+                    let source = matches!(input, HashInput::Scalar(_)).then_some(src);
+                    JitInstruction::Effect {
+                        pc,
+                        inputs: [source, None],
+                        output: Some(dst),
+                    }
+                }
+            }
             (Opcode::MoveToOutScalar, Operands::Ab { a, b }) if !self.managed_staging => {
                 JitInstruction::Stage {
                     outgoing: a - self.scalar_locals,
@@ -621,10 +639,6 @@ fn project_effect(instruction: DecodedInstruction) -> Option<JitInstruction> {
     let (inputs, output) = match (instruction.opcode, instruction.operands) {
         (Opcode::MakeRange, Operands::MakeRange { start, end, .. }) => ([start, end], None),
         (Opcode::RangeBound, Operands::RangeBound { upper, .. }) => ([Some(upper), None], None),
-        (Opcode::HashValue, Operands::Abc { a, b, c }) => {
-            let source = matches!(HashInput::decode(c)?, HashInput::Scalar(_)).then_some(b);
-            ([source, None], Some(a))
-        }
         (Opcode::MakeCellScalar | Opcode::WriteCellScalar, Operands::Ab { b: src, .. })
         | (Opcode::SetStructFieldScalar, Operands::StructFieldWrite { src, .. })
         | (Opcode::HostSetFieldScalar, Operands::Field { value: src, .. })

@@ -3809,3 +3809,94 @@ nine SDK JIT cases including two updates, retained initialization, quotas,
 Host and collection, plus structure, formatting, Clippy and diff. Independent
 review covered flag preservation, old recipes, full-width sentinel and
 slot reuse. Full suites, other targets and AOT remain CI scope.
+
+### JV11 Matched kernel controls
+
+Run the [expanded controls](../benchmarks/README.md#jit-isolation-controls)
+at `a1a9fe285` on the JV08 machine, locked Release builds as before. Rotate
+three pairs of processes (none and original, speed and source forms,
+speed_and_size and filtered micro on saved KBC) through all three starting
+positions, raw first except in the second round which reverses both
+process and case order. Use the [audit](#matched-execution-and-preparation)
+warmups and samples. All checksums matched. Probes reported full native.
+The extra micro controls were struct_field_rw, tail_recursion, step_call,
+step_generic, field_direct, field_getter, closure_stateless and
+closure_captured_read. Best median by raw kernel, µs per call, range of
+three process medians in parentheses. Shared recurrence reference is
+counted once per distinct abstraction tested.
+
+| Case | Raw variant and level | Raw | JIT | Ratio |
+| --- | --- | ---: | ---: | ---: |
+| Arithmetic | signed, none | 31.43 (31.36–31.70) | 45.96 | 1.46 |
+| Branches | bounded, speed | 205.62 (205.37–206.08) | 244.50 | 1.19 |
+| Calls | bounded inline, none | 6.31 (6.29–6.33) | 17.79 | 2.82 |
+| Fibonacci | one level inline, speed_and_size | 23.17 (23.12–23.23) | 116.88 | 5.04 |
+| Direct / helper | bounded, speed_and_size | 18.92 (18.82–18.92) | 23.54 / 23.79 | 1.24 / 1.26 |
+| Concrete generic / interface | same | 18.92 | 22.04 / 24.71 | 1.17 / 1.31 |
+| Floating point | exact subtraction, none | 46.96 (46.95–47.24) | 108.75 | 2.32 |
+| Packed i32 | speed | 31.51 (31.50–31.65) | 155.67 | 4.94 |
+| Field read/write | two slots, speed_and_size | 31.60 (31.49–31.73) | 186.88 | 5.91 |
+| Polymorphic | indirect, speed_and_size | 142.11 (141.84–144.46) | 5781.54 | 40.68 |
+
+These are diagnostic comparisons. Packed storage is reused and cleared.
+Field storage is a stack object. Promoting both fields takes 31.60 µs.
+The polymorphic reference assumes resolved method addresses. Promoting
+all three receivers and fields takes 31.49 µs. Unexpanded raw recursion
+takes 29.47 µs. The recurrence with an indirect call takes 24.70 µs.
+No irreducible ordinary script call claim follows from an indirect control.
+Arithmetic takes 47.42 at speed. Machine inspection of the JIT shows
+both loop additions materializing overflow status and the cold PC on
+each iteration. The float loop has a dependent multiply and add even for
+exact -1. Do not contract arbitrary floating expressions or relax NaN
+and signed-zero semantics. All target gaps are still open.
+
+### JV12 Scalar hashing
+
+HotSpot 17.0.7+7 separates [non-safepoint leaves](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/callnode.hpp#L738-L754)
+from [full runtime calls](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/graphKit.cpp#L2307-L2337).
+A leaf alone does not imply unrestricted alias or motion facts. Here the
+[protocol owner](../crates/kagari-exec/src/protocol_exec/hashing.rs)
+constructs exactly the same atom for the interpreter, tuple fold and
+native scalar hash. Only the verified total carrier subset may lower to a
+two-word host leaf. It receives no VM, heap, roots or Host capability.
+Keep the original effect for canonical/AOT, cancellation (two polls),
+fallible character decoding, text and tuples. User methods remain calls.
+Reuse floating remainder's leaf ABI lowering. There is no inline hash
+algorithm or provider-specific table in the backend.
+
+Four pairs of the full [collection worker](../benchmarks/examples/script_collections/main.rs)
+before/after on identical sources, as in JV09, reversing both cases and
+engines in pairs two and three. All oracles and native probes passed.
+JIT run medians in µs. Load average was elevated after builds.
+
+| N = 1,000 | Before | After |
+| --- | ---: | ---: |
+| Open with hashing | 472.58 (469.13–491.88) | 138.08 (135.33–139.38) |
+| Same with growth | 617.56 | 190.83 |
+| Open without hash protocol | 48.79 | 48.58 |
+| Standard full | 1416.08 (1415.25–1476.08) | 1276.50 (1275.13–1279.83) |
+| Standard hit / replace | 352.50 / 317.92 | 318.83 / 280.00 |
+| Standard reuse | 1384.96 | 1233.58 |
+
+Repeated separately with counters at native entry, direct publication
+(per link), finish, call and effect callbacks. Compare the same build
+with scalar leaf projection disabled. In each of fourteen unobserved
+invocations open hashing publishes 4,001 → 1 links and 4,002 → 2 effects.
+Standard still publishes 10,010 links with 8,009 call callbacks and
+4,042 → 42 effects. Both eliminate 4,000 hash callbacks. In the CLIF,
+VCode and relocated text for insert_hashed, an indirect call remains but
+receives the carrier and bits instead of publishing roots. Body text
+1396 → 1412 B, whole image 148524 → 148524 B. JIT setup including
+verification and link 84.93 → 84.42 ms. Diagnose guard protocols, missing
+read composition and frame costs next.
+
+Checks passed for canonical and optimized projections in both policies,
+ABI result, SDK integer/float, retained closure, frontend-free standard
+contracts (`scripts/check_features.py --standard-only`), fixture formatting
+and all local implementation gates. An initial SDK filter selected zero
+frontend-free cases. Only the standalone consumer runs that target.
+Independent review checked sign extension, tags and string hashing.
+Compared the previous and current atom implementations with 65,536
+deterministic inputs per carrier including character failures, plus four
+tuple folds containing empty, ASCII and multibyte text. All matched.
+Full tests, cross-target and AOT execution remain CI scope.

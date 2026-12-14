@@ -178,6 +178,13 @@ fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
     backends.returns("narrow", (0x8000_0000_0000_00ffu64,), -1i8);
     backends.returns("widen_signed", (-2i16,), u64::MAX - 1);
     backends.returns("bool_to_byte", (true,), 1u8);
+
+    // Preserve the actual hash bits across all three integer carriers,
+    // including unsigned u32 in the I64 slot and sign extension of i32.
+    let [native, reference] = backends
+        .call::<_, i64>("hash_widths", (i32::MIN, u32::MAX, u64::MAX, true))
+        .map(Result::unwrap);
+    assert_eq!(native, reference);
 }
 
 #[test]

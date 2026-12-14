@@ -17,7 +17,7 @@ use kagari_exec::{
         DirectCall, InstalledOp, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity,
         JitEntryFn,
         JitInstruction::{
-            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Literal, Numeric,
+            Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Hash, Literal, Numeric,
             Primitive, Stage, StageBank,
         },
         JitVmCtx, PollSite,
@@ -29,6 +29,7 @@ use kagari_exec::{
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
+    protocol_exec::hashing::{Part, ScalarHash, single},
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
@@ -328,7 +329,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
 #[test]
 fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
     let mut owner = host_module();
-    let [integer, float] = compile(
+    let [integer, float, hash] = compile(
         &mut owner,
         [
             JitBody {
@@ -398,10 +399,30 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                     },
                 }],
             },
+            JitBody {
+                slots: vec![I32, I64],
+                param_count: 1,
+                outgoing_scalars: 0,
+                blocks: vec![JitBlock {
+                    instructions: vec![Hash {
+                        dst: 1,
+                        src: 0,
+                        kind: ScalarHash::I32,
+                    }],
+                    terminator: Return {
+                        pc: 1,
+                        value: Some(1),
+                    },
+                }],
+            },
         ],
     );
     let args = [(-20i64) as u64, 2];
     let returned = instruction(12);
+    assert_eq!(
+        invoke(hash, &args[..1], None),
+        (JIT_STATUS_OK, single(Part::I32(-20)), vec![])
+    );
     assert_eq!(
         invoke(integer, &args, None),
         (JIT_STATUS_OK, (-18i64) as u64, vec![])

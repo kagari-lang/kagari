@@ -4,7 +4,10 @@ use super::{add_body, emit, module, program};
 use crate::{
     evidence::project_evidence,
     native::{
-        jit::{CallPolicy::Canonical, project},
+        jit::{
+            CallPolicy::{Canonical, Inline},
+            project,
+        },
         scalar::ProjectionError,
     },
     program::{
@@ -20,7 +23,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
-    abi::representation::ValueType,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
@@ -30,6 +33,7 @@ use kagari_exec::{
         payload::operation::{FloatType, ScalarOperation, ShiftKind},
     },
     operations::LoopPredicate,
+    protocol_exec::hashing::ScalarHash,
     updates::BodyClassification,
 };
 use kagari_types::{
@@ -427,6 +431,21 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
         hash.blocks[0].instructions,
         [effect(0, [Some(0), None], Some(1))]
     );
+    let optimized = project(&program, FunctionRef::new(2), Inline, &cancel)
+        .unwrap()
+        .unwrap();
+    if EXECUTION_CANCELLATION {
+        assert_eq!(optimized, hash);
+    } else {
+        assert_eq!(
+            optimized.blocks[0].instructions,
+            [JitInstruction::Hash {
+                dst: 1,
+                src: 0,
+                kind: ScalarHash::I32,
+            }]
+        );
+    }
 }
 
 #[test]

@@ -49,13 +49,14 @@ fn qualify(
             ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => {}
             _ => return None,
         }
-        // Float remainder also uses a pure leaf with no Runtime access.
+        // Float remainder and scalar hashing use pure leaves with no Runtime access.
         for (at, op) in block.instructions.iter().enumerate() {
             match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
                 | JitInstruction::Numeric { .. }
+                | JitInstruction::Hash { .. }
                 | JitInstruction::StageBank { .. }
                 | JitInstruction::Enum {
                     operation:
