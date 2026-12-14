@@ -167,6 +167,7 @@ fn optimize_managed(
     }
     let func = &context.func;
     let mut guards = 0;
+    let mut word_test = false;
     for block in &func.layout {
         for inst in func.layout.block_insts(block) {
             let data = &func.dfg.insts[inst];
@@ -174,14 +175,18 @@ fn optimize_managed(
                 // Do not introduce reciprocal expansion on hot remainders.
                 Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv => return Ok(()),
                 Opcode::Call if !expanded => return Ok(()),
+                Opcode::Brif => {
+                    let condition = func.dfg.inst_args(inst)[0];
+                    word_test |= matches!(func.dfg.value_type(condition), types::I32 | types::I64);
+                }
                 Opcode::Icmp if data.cond_code() == Some(IntCC::UnsignedLessThan) => guards += 1,
                 _ => {}
             }
         }
     }
-    // A loop can also repeat an expanded call's capacity test
-    // without any unsigned bounds checks.
-    if guards < 2 && !(expanded && abi::has_loop(body)) {
+    // Loops can also repeat expanded capacity tests or reuse arithmetic
+    // across word-sized sign guards, e.g. both uses of i + 1 in a sum.
+    if guards < 2 && !((expanded || word_test) && abi::has_loop(body)) {
         return Ok(());
     }
     // Follow Cranelift 0.137's e-graph preconditions. JITModule still

@@ -7,6 +7,7 @@ mod tests;
 use super::check_cancel;
 use cranelift_codegen::{
     Context,
+    cursor::{Cursor, FuncCursor},
     entity::SecondaryMap,
     ir::{
         Block, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value,
@@ -73,10 +74,9 @@ impl Interval {
         *self != old
     }
 
-    // Arithmetic on the mathematical endpoints is exact even for i64 × i64.
-    // A possible wrap leaves the *entire* result domain, including the wrapped
-    // value on any overflow path, available to subsequent instructions.
-    fn arithmetic(self, op: Opcode, rhs: Self, domain: Self) -> Option<Self> {
+    // Exact even for i64 × i64. The check on this operation sees both
+    // mathematical endpoints before restricting the result for later uses.
+    fn arithmetic(self, op: Opcode, rhs: Self, domain: Self) -> Arithmetic {
         let (a, b) = (i128::from(self.lo), i128::from(self.hi));
         let (x, y) = (i128::from(rhs.lo), i128::from(rhs.hi));
         let (lo, hi) = match op {
@@ -86,13 +86,36 @@ impl Interval {
                 let ends = [a * x, a * y, b * x, b * y];
                 (*ends.iter().min().unwrap(), *ends.iter().max().unwrap())
             }
-            _ => return None,
+            _ => {
+                return Arithmetic {
+                    values: domain,
+                    fits: false,
+                };
+            }
         };
-        (lo >= i128::from(domain.lo) && hi <= i128::from(domain.hi)).then_some(Self {
-            lo: lo as i64,
-            hi: hi as i64,
-        })
+        let (min, max) = (i128::from(domain.lo), i128::from(domain.hi));
+        let fits = min <= lo && hi <= max;
+        let checked = matches!(
+            op,
+            Opcode::SaddOverflow | Opcode::SsubOverflow | Opcode::SmulOverflow
+        );
+        let values = if fits || (checked && lo <= max && min <= hi) {
+            Self {
+                lo: lo.max(min) as i64,
+                hi: hi.min(max) as i64,
+            }
+        } else {
+            // A wrap may cross the signed discontinuity. Also decline
+            // to reason from an operation with no successful result.
+            domain
+        };
+        Arithmetic { values, fits }
     }
+}
+
+struct Arithmetic {
+    values: Interval,
+    fits: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -149,6 +172,13 @@ fn eligible_edges(func: &Function) -> Option<SecondaryMap<Block, Incoming>> {
     candidate.then_some(incoming)
 }
 
+/// Run once on the finalized graph before general CLIF optimization.
+/// Only `BodyLowering::arithmetic` emits signed overflow operations.
+/// Its fresh success block dominates every use of the numeric result.
+/// A trap or speculative miss never sees that result. Therefore later
+/// users of a checked result can intersect its range with the domain.
+/// The overflow flag itself gets no such restriction.
+///
 /// Returns true if the graph fit the work budget and the facts converged.
 pub(super) fn simplify(
     func: &mut Function,
@@ -238,7 +268,7 @@ fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type)
                     hi: y.hi - 1,
                 },
                 Opcode::Band if y.lo >= 0 => Interval { lo: 0, hi: y.hi },
-                _ => x.arithmetic(opcode, y, full).unwrap_or(full),
+                _ => x.arithmetic(opcode, y, full).values,
             }
         }
         _ => full,
@@ -369,7 +399,7 @@ fn rewrite(func: &mut Function, facts: &Facts) {
             }
             InstructionData::Brif { arg, blocks, .. } if uses[arg] == 1 => {
                 let destination = match func.dfg.value_def(arg) {
-                    ValueDef::Result(op, 1) if remove_overflow(&mut func.dfg, facts, op) => {
+                    ValueDef::Result(op, 1) if simplify_overflow(func, facts, op, inst) => {
                         blocks[1]
                     }
                     ValueDef::Result(test, 0) if in_range(&func.dfg, facts, test) => blocks[0],
@@ -436,7 +466,12 @@ fn in_range(dfg: &DataFlowGraph, facts: &Facts, test: Inst) -> bool {
         && x.hi < y.lo
 }
 
-fn remove_overflow(dfg: &mut DataFlowGraph, facts: &Facts, op: Inst) -> bool {
+// An in-domain proof deletes the failure edge. Otherwise an operation
+// on nonnegative values growing upwards (or negative ones downwards)
+// crosses the sign bit exactly on overflow. Zero belongs to the first
+// group. Keep both original successors and their arguments.
+fn simplify_overflow(func: &mut Function, facts: &Facts, op: Inst, branch: Inst) -> bool {
+    let dfg = &mut func.dfg;
     let InstructionData::Binary { opcode, args } = dfg.insts[op] else {
         return false;
     };
@@ -449,19 +484,36 @@ fn remove_overflow(dfg: &mut DataFlowGraph, facts: &Facts, op: Inst) -> bool {
     let value = dfg.first_result(op);
     let ty = dfg.value_type(value);
     let [x, y] = args.map(|arg| facts[arg]);
-    if !matches!(ty, I32 | I64)
-        || x == Interval::EMPTY
-        || y == Interval::EMPTY
-        || x.arithmetic(opcode, y, Interval::full(ty)).is_none()
-    {
+    if !matches!(ty, I32 | I64) || x == Interval::EMPTY || y == Interval::EMPTY {
         return false;
     }
+    let fits = x.arithmetic(opcode, y, Interval::full(ty)).fits;
+    if !fits {
+        let invert = match plain {
+            Opcode::Iadd if x.lo >= 0 && y.lo >= 0 => false,
+            Opcode::Iadd if x.hi < 0 && y.hi <= 0 => true,
+            Opcode::Isub if x.lo >= 0 && y.hi <= 0 => false,
+            Opcode::Isub if x.hi < 0 && y.lo >= 0 => true,
+            _ => return false,
+        };
+        let mut cursor = FuncCursor::new(func);
+        cursor.goto_inst(branch);
+        let sign = cursor.ins().band_imm_u(value, 1i64 << (ty.bits() - 1));
+        let InstructionData::Brif { arg, blocks, .. } = &mut func.dfg.insts[branch] else {
+            unreachable!()
+        };
+        *arg = sign;
+        if invert {
+            blocks.swap(0, 1);
+        }
+    }
+    let dfg = &mut func.dfg;
     dfg.insts[op] = InstructionData::Binary {
         opcode: plain,
         args,
     };
     dfg.make_inst_results_reusing(op, ty, [Some(value)].into_iter());
-    true
+    fits
 }
 
 /// Remember the last single-entry successor on each arm of a condition.

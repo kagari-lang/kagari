@@ -5593,3 +5593,71 @@ reference call file exceeded the structure limit, then repeated
 four SDK and three cancellation cases. Checked fixture format
 and all local gates. Eight crates +35 effective production lines
 to 119294. CI owns broad suites and other targets.
+
+### JV43 Use the range of successful integer results
+
+On `total += i + 2`, even `0 <= i < n` permits the inner add to
+overflow at MAX − 1. Keep that test. Its successful result lies
+between two and MAX. A nonnegative total stays nonnegative until its
+own overflow. The [range pass](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+uses full i128 mathematical endpoints to prove each operation safe.
+Only later uses can intersect a checked sum, difference or product
+with the type domain. Decline an empty intersection. Possible wrapping
+still yields the full domain. This depends on the private
+[producer](../crates/kagari-codegen-cranelift/src/jit/compact/lower/numeric.rs)
+and pass order. Every use of the numeric result follows the fresh
+success block. A miss consumes the original snapshot. Join the actual
+fallback return before using any bound. Arbitrary CLIF would require
+a separate proof of this condition.
+
+Specialize the sign identities in
+[OpenJDK 17.0.7 Math](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/java.base/share/classes/java/lang/Math.java#L849-L914)
+for signed i32 and i64. When a nonnegative base grows, even the
+largest mathematical result fits in the unsigned width. Its sign
+bit is set exactly on overflow. A strictly negative base decreasing
+can reach minus two to the width, wrapping to zero. Test for a
+**clear** sign bit then. Preserve both original edges, arguments
+and PCs. No dependence on an unchecked negation of MIN.
+[Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/lower.isle#L3319-L3332)
+selects a bit branch. Include loops with a word condition in JV35's
+existing e-graph selection. On the original `total += i + 1`
+the increment and summand now share one add. AArch64 repeats two
+adds, one TBNZ, compare and branch. The update has two TBNZs.
+Whole direct functions 88 / 116 → 80 / 100 B.
+
+JV38 four pairs vs JV42. Comparing to the old base for a one-sided
+delta raised step call 20.92 → 31.25 µs. Testing the sign alone
+regressed the initial direct sum 2.24 → 2.58. Restricting to known
+constants fixed it but left the updated sum at 3.28.
+With the new input, sending every otherwise eligible loop through
+the e-graph raised JIT preparation on JV39's 15 checked cases
+419.53 → 432.58 ms. Final selection 420.08 → 422.90, text
+903784 → 902712 B. Checked flat, call, forward, generic and direct
+field 20.90–22.23 → 15.79 µs, tail +2.3%. Arithmetic and calls
+31.92 and 6.48 µs, flat vs JV42. Branches 214.33 → 218.48 (+2%).
+Embedding direct before publication plain / registered 2.24 / 2.24 →
+1.73 / 1.74 µs, updated 3.90 / 4.31 → 2.50 / 2.50. Updated calls
+4.83 → 3.59 on both.
+
+Two paired full JV30 rounds, all native, ratio 0.978. Sieve 102.76 →
+75.00 ms (0.727–0.733). Its core loses six CSETs, gains four bit
+branches and the whole image shrinks 2476 → 2388 B. Queens +1.7%
+with identical machine code. Micro / macro / overall vs warmed JV08
+Java 4.55 / 7.27 / 5.38. Same JV43 binary on both sides with
+`--compare-overflow --only sieve`, checked 76.11, wrapping 71.19
+ms (0.928–0.943). Same-worker JV38 four pairs for the 15 cases,
+checked vs wrapping. Direct field and all four step forms within
+1%, packed i32 25.83 vs 24.25 µs, getter 31.29 vs 21.60, methods
+72.02 vs 64.21, Vec iteration 412.79 vs 392.38. Independent sign review and exhaustive signed
+eight-bit arithmetic model, 32896 qualifying pairs per operation.
+
+Twelve backend and eleven SDK cases, another two and five with
+cancellation, passed. Strengthened [the original callback test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+to return MIN from the miss of `x + 4`. A following subtraction
+must still trap with untouched output. The
+[SDK](../crates/kagari/tests/compact_jit/scalar_cfg.rs) compares
+success at the bounds and two distinct failing PCs per direction,
+then checks a negative signed remainder on the wrapping artifact.
+Rechecked these changes under both builds. Fixture format and local
+gates passed. Effective production +44. Other targets and broad
+suites remain with CI. Next remove caller-side return selection.

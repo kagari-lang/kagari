@@ -261,6 +261,8 @@ impl BodyLowering<'_> {
             (Mul, Checked, false) => self.builder.ins().umul_overflow(lhs, rhs),
             (Div | Rem, _, _) => unreachable!("division and remainder have separate traps"),
         };
+        // Range analysis assumes every use of the checked result is
+        // dominated by trap_if's fresh success block, even on a miss.
         self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
         Ok(value)
     }

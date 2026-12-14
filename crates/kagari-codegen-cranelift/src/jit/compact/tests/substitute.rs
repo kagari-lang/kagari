@@ -40,7 +40,20 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             param_count: 3,
             outgoing_scalars: 3,
             blocks: vec![JitBlock {
-                instructions: vec![Inline(Box::new(site))],
+                instructions: vec![
+                    Constant { dst: 1, bits: 4 },
+                    Inline(Box::new(site)),
+                    Numeric {
+                        pc: 43,
+                        op: ScalarOperation::Integer {
+                            domain: IntegerType::I32,
+                            op: IntegerBinaryOp::Sub,
+                        },
+                        dst: 0,
+                        lhs: Slot(0),
+                        rhs: Some(Immediate(1)),
+                    },
+                ],
                 terminator: Return {
                     pc: 44,
                     value: Some(0),
@@ -55,21 +68,32 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
         assert_eq!(trace.polls.sites, [called]);
         let (outcome, trace) = invoke_call(entry, &[3, 4, 5], CallReply::Scalar(99), None);
-        assert_eq!(outcome, (JIT_STATUS_OK, 7));
+        assert_eq!(outcome, (JIT_STATUS_OK, 6));
         assert!(trace.calls.is_empty());
         assert_eq!(trace.polls.sites, [called]);
     } else {
-        assert_eq!(outcome, (JIT_STATUS_OK, 7));
+        assert_eq!(outcome, (JIT_STATUS_OK, 6));
         assert!(trace.polls.sites.is_empty());
     }
 
     // Overflow replays the unmodified snapshot. The callback alone polls
     // and owns the outcome, here a recognizable stand-in for the callee.
-    let args = [i32::MAX as u64, 1, 5];
+    let args = [i32::MAX as u64, 8, 5];
+    let staged = [args[0], 4, args[2]];
     let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(99), None);
-    assert_eq!(trace.calls, [(42, args)]);
+    assert_eq!(trace.calls, [(42, staged)]);
     assert_eq!(trace.polls.sites, [called]);
-    assert_eq!(outcome, (JIT_STATUS_OK, 99));
+    assert_eq!(outcome, (JIT_STATUS_OK, 98));
+
+    // The fast sum is at least MIN + 4. That bound cannot survive
+    // the join with the original call's independent return value.
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(i32::MIN as u64), None);
+    assert_eq!(trace.calls, [(42, staged)]);
+    assert_eq!(trace.polls.sites, [called]);
+    assert_eq!(
+        outcome,
+        (ScalarTrap::Overflow.status(43).unwrap(), UNWRITTEN)
+    );
 }
 
 #[test]

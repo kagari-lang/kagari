@@ -145,6 +145,8 @@ fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
     backends.returns("mul_word", (i16::MIN, -1i16), i16::MIN);
     backends.returns("mul_wide", (1u64 << 63, 2u64), 0u64);
     backends.returns("shared_factor", (1u64 << 63,), 0u64);
+    // A wrapping sum can become negative before signed remainder.
+    backends.returns("signed_chain", (i64::MAX, false), (i64::MIN + 2) % 97);
     for (rem, reason) in [(false, DIVISION_BY_ZERO), (true, REMAINDER_BY_ZERO)] {
         let pc = backends.traps::<_, i64>("signed_div_rem", (i64::MIN, 0i64, rem), reason);
         assert_eq!(
@@ -227,6 +229,15 @@ fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
         backends.traps::<_, u64>("shared_factor", (1u64 << 63,), OVERFLOW),
         immediate_pcs[0]
     );
+
+    // Either operation can cross the sign bit. Compare the exact
+    // first failing PC with the interpreter on both sides of zero.
+    for (negative, expected) in [(false, i64::MAX % 97), (true, i64::MIN)] {
+        backends.returns("signed_chain", (i64::MAX - 3, negative), expected);
+        let [first, second] = [i64::MAX, i64::MAX - 1]
+            .map(|input| backends.traps::<_, i64>("signed_chain", (input, negative), OVERFLOW));
+        assert_ne!(first, second);
+    }
 
     let [div_pc, rem_pc] = [
         (false, -3i64, DIVISION_BY_ZERO),
