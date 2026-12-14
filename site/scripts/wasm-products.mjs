@@ -141,7 +141,10 @@ export async function productInputs(identity) {
       assert(!entry.isSymbolicLink(), `Symlink in Rust inputs: ${name}`);
       if (entry.isDirectory()) {
         if (!['target', '.git'].includes(entry.name)) await visit(path, name);
-      } else if (entry.isFile() && (/\.(rs|kgr)$/u.test(name) || entry.name === 'Cargo.toml')) files[name] = sha256(await readFile(path));
+      } else if (entry.isFile() && (/\.(rs|kgr)$/u.test(name) || entry.name === 'Cargo.toml'
+          || (prefix === 'crates/kagari-stdlib/image' && /\.(kbc|map)$/u.test(name)))) {
+        files[name] = sha256(await readFile(path));
+      }
     }
   }
   await visit(join(repositoryRoot, 'crates'), 'crates');
@@ -150,7 +153,6 @@ export async function productInputs(identity) {
     'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml',
     'site/scripts/wasm-products.mjs',
     'crates/kagari-core-image/core.kbc', 'crates/kagari-core-image/core.map',
-    'crates/kagari-stdlib/image/standard.kbc', 'crates/kagari-stdlib/image/standard.map',
   ]) {
     const bytes = await optionalFile(join(repositoryRoot, name));
     files[name] = bytes === null ? null : sha256(bytes);

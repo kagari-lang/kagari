@@ -4,13 +4,16 @@ use std::{any::Any, collections::HashSet, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
+use kagari_exec::ids::FunctionRef;
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    code::NamedEntry,
     heap::{GcError, GcHeap, GcSlot, storage::StringBuilder},
     host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
 };
+
+#[cfg(test)]
+use crate::code::NamedEntry;
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm,
@@ -54,6 +57,7 @@ impl Vm {
 
     /// Lend one external Rust payload to a synchronous entry without exposing
     /// the actor, store, or an unbranded scoped capability to the caller.
+    #[cfg(test)]
     pub(crate) fn run_scoped_host<T: Any + Send>(
         &mut self,
         schema: &Arc<HostSchema>,
@@ -62,12 +66,19 @@ impl Vm {
         arguments: &[Argument<'_>],
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
-        cancel.check().map_err(|_| Fault::Cancelled)?;
-        self.adopt()?;
-        let function = self
-            .active
-            .resolve_named(entry)
-            .ok_or(Fault::InvalidEntry)?;
+        let function = self.select_named(entry, cancel)?;
+        self.run_selected_host(schema, value, function, arguments, cancel)
+    }
+
+    /// Install the temporary loan only after selection and argument conversion.
+    pub(crate) fn run_selected_host<T: Any + Send>(
+        &mut self,
+        schema: &Arc<HostSchema>,
+        value: &mut T,
+        function: FunctionRef,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
         let body = self.active.function(function).ok_or(Fault::InvalidEntry)?;
         let [first, tail @ ..] = body.signature.params.as_slice() else {
             return Err(Fault::InvalidEntry.into());
@@ -103,6 +114,7 @@ impl Vm {
                 args.push(Argument::Ref(&proxy));
                 args.extend_from_slice(arguments);
                 Execution {
+                    conversion_limits: self.conversion_limits,
                     image: &self.active,
                     scratch,
                     heap: &mut self.heap,

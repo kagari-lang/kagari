@@ -1485,12 +1485,23 @@ and [Host interop](spec/host-interop.md).
 
 ## Embedding API
 
-The SDK composes `SourceSession`, the Runtime-owned `Engine`, verified `Program`
-and actor-local `Runtime`. `SharedProgram` adds compatible publication. A
-bound `TypedFunc` or `AsyncFunc` can be used by sibling actors, subject to exact
-argument, result and actor-root checks. Application registration and reflection
-use the checked declaration/type/field contract, with scoped access to Rust
-payloads. See [embedding](spec/embedding-api.md).
+The [SDK](spec/embedding-api.md) owns three embedding types. An immutable
+`Engine` shares a sealed Runtime engine, actor defaults and optional source
+provider evidence. It opens an isolated `SourceSession` per compilation.
+`Program` owns a detached linked image and immutable checked inputs for replay.
+`SharedProgram` adds a revision coordinator shared by clones. Runtime owns
+the actor, typed and dynamic handles, root leases and checked execution. Its
+source-free contracts have no dependency on SDK compilation.
+
+During update preparation the SDK captures the baseline and Runtime pins its
+committed base. The builder checks that the baseline is still current before
+input acquisition. Source lowering receives that base's retained demands and
+headers. All I/O, compilation, verification and linking occur outside the
+coordinator lock. Commit rechecks revision identity and cancellation under the
+lock, publishes through Runtime and swaps the prebuilt replay state. The
+retired capture is released after unlocking. Actors never take this lock.
+Dropping the last program handle releases replay inputs independently of live
+actors and their provider leases.
 
 ## Debugger and Tooling
 

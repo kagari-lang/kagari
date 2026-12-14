@@ -59,7 +59,12 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
     );
 
     let before_fallback = actor.jit_entries();
-    assert_eq!(actor.call(fallback, (9, -7, 1), &cancel).unwrap(), -7);
+    assert_eq!(
+        actor
+            .call_with_cancel(fallback, (9, -7, 1), &cancel)
+            .unwrap(),
+        -7
+    );
     assert_eq!(
         actor.jit_entries(),
         before_fallback,

@@ -356,7 +356,7 @@ impl CompactProviders {
             let function = program.bind::<(), ()>(entry)?;
             program
                 .runtime(RuntimeLimits::default())
-                .call(function, (), cancel)
+                .call_with_cancel(function, (), cancel)
                 .map_err(|error| format!("Compact execution of {entry}: {error:?}"))?;
         }
         Ok(())
@@ -374,7 +374,7 @@ impl CompactProviders {
         let mut actor = program.runtime(RuntimeLimits::default());
         let scope = actor.task_scope();
         let handle = scope.handle(&mut actor)?;
-        let task = actor.submit(function, (&handle,), cancel)?;
+        let task = actor.submit_with_cancel(function, (&handle,), cancel)?;
         if actor.drive_ready()? != DriveStatus::Idle {
             return Err("bundled Task probe is waiting for external completion".into());
         }

@@ -84,7 +84,7 @@ fn invoke(
 ) -> i32 {
     match function {
         Some(function) => runtime
-            .call(function, (), cancel)
+            .call_with_cancel(function, (), cancel)
             .expect("Kagari named execution"),
         None => run_entry(runtime, cancel),
     }

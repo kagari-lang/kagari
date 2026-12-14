@@ -541,6 +541,7 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
     let mut scratch = Scratch::default();
     assert!(matches!(
         Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,

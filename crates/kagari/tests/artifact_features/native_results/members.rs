@@ -306,13 +306,16 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         ..Default::default()
     });
     let make = program.bind::<(), NativeRoot<Player>>("make").unwrap();
-    let scripted = actor.call(make, (), &cancel).unwrap();
+    let scripted = actor.call_with_cancel(make, (), &cancel).unwrap();
     assert_eq!(actor.read_native(&scripted, |state| state.hp).unwrap(), 100);
     drop(scripted);
     let player = actor
         .call_native_associated(&construct, (100,), &cancel)
         .unwrap();
-    assert_eq!(actor.call(hit, (&player, 5), &cancel).unwrap(), 95);
+    assert_eq!(
+        actor.call_with_cancel(hit, (&player, 5), &cancel).unwrap(),
+        95
+    );
     assert_eq!(
         actor
             .call_native_method(&player, &by_declaration, (10,), &cancel)
@@ -416,8 +419,10 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
         .call_native_method(&player, &inspect, (), &cancel)
         .unwrap();
     assert_eq!(actor.string(&text).unwrap(), "hp=68");
-    let text = actor.call(describe, (&player,), &cancel).unwrap();
+    let text = actor
+        .call_with_cancel(describe, (&player,), &cancel)
+        .unwrap();
     assert_eq!(actor.string(&text).unwrap(), "trait hp=68");
-    let text = actor.call(ordinary, (), &cancel).unwrap();
+    let text = actor.call_with_cancel(ordinary, (), &cancel).unwrap();
     assert_eq!(actor.string(&text).unwrap(), "script");
 }

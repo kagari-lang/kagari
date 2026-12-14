@@ -811,7 +811,9 @@ fn lowers_short_circuit_boolean_operators_into_branches(
     let check = linked.bind_async::<(bool, bool), bool>("check").unwrap();
     let mut actor = linked.runtime(Default::default());
     for flag in [false, true] {
-        let task = actor.submit(check, (flag, false), cancel).unwrap();
+        let task = actor
+            .submit_with_cancel(check, (flag, false), cancel)
+            .unwrap();
         let mut stops = Vec::new();
         actor
             .drive_observed(&mut |point| {

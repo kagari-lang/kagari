@@ -165,7 +165,9 @@ fn conditions_and_discarded_results_keep_effects_without_payloads() {
         (true, 1, 1245),
     ] {
         assert_eq!(
-            actor.call(trace, (ready, count), &cancel).unwrap(),
+            actor
+                .call_with_cancel(trace, (ready, count), &cancel)
+                .unwrap(),
             expected
         );
     }

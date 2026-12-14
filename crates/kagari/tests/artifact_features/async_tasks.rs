@@ -59,7 +59,7 @@ fn source_free_authored_future_runs_without_providers() {
         .unwrap();
     let mut runtime = program.runtime(Default::default());
     let run = program.bind_async::<(), i32>("run").unwrap();
-    let task = runtime.submit(run, (), &cancel).unwrap();
+    let task = runtime.submit_with_cancel(run, (), &cancel).unwrap();
     assert!(task.outcome().is_none(), "admission performs no drive");
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 42);
@@ -103,13 +103,13 @@ fn source_free_structured_pair_contract() {
     let factory = program.bind::<(), FutureRoot<i32>>("run").unwrap();
     let mut runtime = program.runtime(Default::default());
 
-    let queued = runtime.submit(run, (), &cancel).unwrap();
+    let queued = runtime.submit_with_cancel(run, (), &cancel).unwrap();
     assert!(queued.outcome().is_none());
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 34);
 
     let scope = runtime.task_scope();
-    let cold = runtime.call(factory, (), &cancel).unwrap();
+    let cold = runtime.call_with_cancel(factory, (), &cancel).unwrap();
     let task = scope.spawn(&mut runtime, &cold).unwrap();
     drop(cold);
     assert!(task.outcome().is_none());

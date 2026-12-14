@@ -4,6 +4,27 @@ Kagari is an early-stage strongly typed scripting language. It adopts a Rust-ins
 
 The current goal of the project is to build a language system suitable for embedding into host applications: one with clear type-system boundaries, stable runtime abstractions, first-class hot reload, and low-friction interoperability with Rust.
 
+## Embed Kagari in Rust
+
+```rust
+use kagari::prelude::*;
+
+fn main() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile("pub fn add(a: i32, b: i32) -> i32 { a + b }")?;
+    let add = program.bind::<(i32, i32), i32>("add")?;
+    let mut actor = program.actor();
+    assert_eq!(actor.call(add, (1, 2))?, 3);
+    Ok(())
+}
+```
+
+Enable `std-math` and call `.with_std_modules([StdModule::Math])` for just math.
+Enable `stdlib` and call `.with_stdlib()` for all groups. For a compiler-free
+host disable the default features and use `engine.load_bytes(bytes)`. The
+[embedding guide](docs/spec/embedding-api.md) covers registration, ownership,
+cancellation and reload. See the [Rust examples](crates/kagari/examples).
+
 ## Project Status
 
 Kagari is still an early language, but the repository now contains an end-to-end implementation slice. The implemented pipeline includes parsing, semantic analysis, IR lowering, bytecode lowering and verification, `.kbc` artifact construction and validation, VM execution, hot-reload validation metadata, host registration boundaries, cooperative cancellation, debugger hooks, and an optional baseline Cranelift JIT backend.

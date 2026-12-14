@@ -70,7 +70,7 @@ impl NativeTarget {
         }
     }
 
-    pub(crate) fn declaration(self) -> DefinitionId {
+    pub fn declaration(self) -> DefinitionId {
         let owner = ModuleIdentity::new(self.package, self.module)
             .expect("bounded Native target module path");
         DefinitionId::root(owner)

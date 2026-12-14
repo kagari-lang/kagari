@@ -115,7 +115,7 @@ fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
         .decode_dto(&root, Default::default(), &cancel)
         .unwrap()
         .0;
-    let script = actor.call(inspect, (&root,), &cancel).unwrap();
+    let script = actor.call_with_cancel(inspect, (&root,), &cancel).unwrap();
     assert_eq!(actor.string(&script).unwrap(), "initial");
     assert_eq!(again.label, "initial");
     assert_eq!(

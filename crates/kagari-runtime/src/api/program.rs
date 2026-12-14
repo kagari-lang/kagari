@@ -12,7 +12,10 @@ use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram};
 use kagari_exec::{
     exec_types::named::NamedDeclaration, exports::path::PublicPathError, updates::DemandEnvelope,
 };
-use kagari_types::ty::Ty;
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, TyKind},
+};
 use thiserror::Error;
 
 use crate::{
@@ -26,11 +29,13 @@ use crate::{
 };
 
 use super::{
+    runtime::dynamic::Func,
     runtime::{
         Runtime,
+        conversion::{CallParameters, CallResult},
         reflection::{StructField, StructFieldBindError},
     },
-    value::{FutureRoot, Parameter, Parameters, ValueType},
+    value::{FutureRoot, Parameters, ValueType},
 };
 
 /// Detached linked code. Dedicated runtimes keep its exact image and have no
@@ -147,6 +152,11 @@ impl Program {
         }
     }
 
+    /// Bind a closed synchronous export for checked, dynamically typed calls.
+    pub fn function(&self, path: &str) -> Result<Func, BindError> {
+        dynamic_function(&self.linked, path)
+    }
+
     /// Inspect a public function declaration relative to the root, even if generic
     /// and not executable. The result describes the target but does not bind it.
     pub fn function_metadata(&self, path: &str) -> Result<FunctionMetadata, PublicPathError> {
@@ -185,11 +195,11 @@ impl Program {
 
     /// Bind a closed callable via its exact public path relative to the root.
     /// Neither an unexported declaration nor the separate `main` is a fallback.
-    pub fn bind<A: Parameters, R: ValueType>(
+    pub fn bind<A: CallParameters, R: CallResult>(
         &self,
         path: &str,
     ) -> Result<TypedFunc<A, R>, BindError> {
-        self.binding(path)?.typed(R::ty())
+        self.binding(path)?.typed(None)
     }
 
     /// Bind the public factory with the exact `Future<R>` result.
@@ -197,18 +207,24 @@ impl Program {
         &self,
         path: &str,
     ) -> Result<AsyncFunc<A, R>, BindError> {
-        self.binding(path)?
-            .typed(FutureRoot::<R>::ty())
-            .map(AsyncFunc)
+        self.binding(path)?.typed(None).map(AsyncFunc)
     }
 
     /// Bind a public function whose leading argument matches the installed Host schema.
-    pub fn bind_scoped<T: Any + Send, A: Parameters, R: ValueType>(
+    pub fn bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
         &self,
         path: &str,
         schema: &Arc<HostSchema>,
     ) -> Result<ScopedFunc<T, A, R>, BindError> {
         self.binding(path)?.scoped(schema)
+    }
+
+    /// Select the leading Host declaration from this function's verified signature.
+    pub fn bind_scoped_from_signature<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<ScopedFunc<T, A, R>, BindError> {
+        self.binding(path)?.inferred_scope()
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
@@ -223,6 +239,11 @@ impl SharedProgram {
     /// Create an isolated actor that adopts this lineage's publications at execution boundaries.
     pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
         Runtime::actor(self.publication.clone(), limits, self.pages.clone())
+    }
+
+    /// Resolve the entry and its signature in one committed publication.
+    pub fn function(&self, path: &str) -> Result<Func, BindError> {
+        dynamic_function(&self.publication.committed(), path)
     }
 
     /// Inspect a declaration in the current committed publication, not an actor's epoch.
@@ -266,11 +287,11 @@ impl SharedProgram {
 
     /// Look up the path in the current publication. A retained binding keeps
     /// its selected declaration even if a later publication retargets the path.
-    pub fn bind<A: Parameters, R: ValueType>(
+    pub fn bind<A: CallParameters, R: CallResult>(
         &self,
         path: &str,
     ) -> Result<TypedFunc<A, R>, BindError> {
-        self.binding(path)?.typed(R::ty())
+        self.binding(path)?.typed(None)
     }
 
     /// Bind the public `Future<R>` factory in the current publication.
@@ -278,18 +299,24 @@ impl SharedProgram {
         &self,
         path: &str,
     ) -> Result<AsyncFunc<A, R>, BindError> {
-        self.binding(path)?
-            .typed(FutureRoot::<R>::ty())
-            .map(AsyncFunc)
+        self.binding(path)?.typed(None).map(AsyncFunc)
     }
 
     /// Bind the public scoped Host function in the current publication.
-    pub fn bind_scoped<T: Any + Send, A: Parameters, R: ValueType>(
+    pub fn bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
         &self,
         path: &str,
         schema: &Arc<HostSchema>,
     ) -> Result<ScopedFunc<T, A, R>, BindError> {
         self.binding(path)?.scoped(schema)
+    }
+
+    /// Select the leading Host declaration from this function's verified signature.
+    pub fn bind_scoped_from_signature<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<ScopedFunc<T, A, R>, BindError> {
+        self.binding(path)?.inferred_scope()
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
@@ -364,37 +391,69 @@ fn bind_struct<A: Parameters>(
     })
 }
 
+fn dynamic_function(program: &StagedProgram, path: &str) -> Result<Func, BindError> {
+    let binding = ExportBinding {
+        entry: program.bind_export(path).ok_or(BindError::Missing)?,
+        image: program.image.clone(),
+    };
+    Func::bind(program, binding.entry, binding.signature()?)
+}
+
 struct ExportBinding {
     entry: NamedEntry,
     image: Arc<ProgramImage>,
 }
 
 impl ExportBinding {
-    fn typed<A: Parameters, R>(self, result: Ty) -> Result<TypedFunc<A, R>, BindError> {
-        self.check_signature(result, A::matches)?;
+    fn typed<A: CallParameters, R: CallResult>(
+        self,
+        leading: Option<&Ty>,
+    ) -> Result<TypedFunc<A, R>, BindError> {
+        let signature = self.signature()?;
+        let schemas = &self.image.code.dto_schemas;
+        let params = match (leading, signature.params.as_slice()) {
+            (None, params) => params,
+            (Some(expected), [first, tail @ ..]) if first == expected => tail,
+            _ => return Err(BindError::Signature),
+        };
+        if !A::accepts(params, schemas) || !R::accepts_result(&signature.result, schemas) {
+            return Err(BindError::Signature);
+        }
         Ok(TypedFunc {
             entry: self.entry,
             signature: PhantomData,
         })
     }
 
-    fn scoped<T: Any + Send, A: Parameters, R: ValueType>(
+    fn scoped<T: Any + Send, A: CallParameters, R: CallResult>(
         self,
         schema: &Arc<HostSchema>,
     ) -> Result<ScopedFunc<T, A, R>, BindError> {
-        self.check_signature(
-            R::ty(),
-            |params| matches!(params, [host, tail @ ..] if host == schema.ty() && A::matches(tail)),
-        )?;
         self.image
             .host_bindings()
             .ok_or(HostFault::MissingSchema)?
             .check_schema::<T>(schema)?;
+        let function = self.typed::<A, R>(Some(schema.ty()))?;
         Ok(ScopedFunc {
-            entry: self.entry,
+            entry: function.entry,
             schema: schema.clone(),
             signature: PhantomData,
         })
+    }
+
+    fn inferred_scope<T: Any + Send, A: CallParameters, R: CallResult>(
+        self,
+    ) -> Result<ScopedFunc<T, A, R>, BindError> {
+        let Some(TyKind::Host(id)) = self.signature()?.params.first().map(Ty::kind) else {
+            return Err(BindError::Signature);
+        };
+        let schema = self
+            .image
+            .host_bindings()
+            .ok_or(HostFault::MissingSchema)?
+            .schema_for_declaration(id)?
+            .clone();
+        self.scoped(&schema)
     }
 
     fn check_signature(
@@ -402,17 +461,22 @@ impl ExportBinding {
         result: Ty,
         matches_params: impl FnOnce(&[Ty]) -> bool,
     ) -> Result<(), BindError> {
+        let signature = self.signature()?;
+        if signature.result != result || !matches_params(&signature.params) {
+            return Err(BindError::Signature);
+        }
+        Ok(())
+    }
+
+    fn signature(&self) -> Result<&Signature, BindError> {
         let body = self
             .image
             .resolve_named(&self.entry)
             .and_then(|slot| self.image.function(slot))
             .ok_or(BindError::Missing)?;
-        if body.is_async
-            || body.signature.result != result
-            || !matches_params(&body.signature.params)
-        {
+        if body.is_async {
             return Err(BindError::Signature);
         }
-        Ok(())
+        Ok(&body.signature)
     }
 }

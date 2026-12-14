@@ -1,0 +1,7 @@
+mod a;
+
+mod b;
+
+pub fn value() -> i32 {
+    a::value() * 10 + b::value()
+}

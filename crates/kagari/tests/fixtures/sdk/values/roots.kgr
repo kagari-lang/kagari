@@ -1,0 +1,12 @@
+pub struct Counter {
+    pub var count: i32,
+}
+
+pub fn make() -> Counter {
+    Counter { count: 0 }
+}
+
+pub fn increment(value: Counter) -> i32 {
+    value.count += 1;
+    value.count
+}

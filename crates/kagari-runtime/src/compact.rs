@@ -11,6 +11,9 @@ pub use crate::{
         program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update},
         runtime::{
             Outcome, Runtime, ScalarCompletion, StringCompletion, Task,
+            conversion::{CallParameters, CallResult, Root},
+            diagnostics::ConversionStage,
+            dynamic::{Func, ValType, Value},
             entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
         },
         value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},

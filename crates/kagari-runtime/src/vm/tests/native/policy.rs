@@ -407,7 +407,7 @@ fn receiver_policy_is_linked_to_the_typed_adapter_and_mutation_survives_the_loan
     let linked = engine.link(load(), &cancel).unwrap();
     let entry = linked.bind::<(i32,), i32>("exercise_loans").unwrap();
     let mut runtime = linked.runtime(RuntimeLimits::default());
-    assert_eq!(runtime.call(entry, (3,), &cancel).unwrap(), 38);
+    assert_eq!(runtime.call_with_cancel(entry, (3,), &cancel).unwrap(), 38);
 }
 
 #[test]

@@ -114,17 +114,19 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     assert!(REQUESTS.replace(Some(send)).is_none());
     let mut actor = program.runtime(Default::default());
 
-    drop(actor.call(cold, (17,), &cancel).unwrap());
+    drop(actor.call_with_cancel(cold, (17,), &cancel).unwrap());
     assert!(
         requests.try_recv().is_err(),
         "dropping a cold Future starts no Native producer"
     );
-    let input = actor.call(cold, (21,), &cancel).unwrap();
+    let input = actor.call_with_cancel(cold, (21,), &cancel).unwrap();
     assert!(
         requests.try_recv().is_err(),
         "creating a Future starts no Native producer"
     );
-    let first = actor.submit(receive, (&input,), &cancel).unwrap();
+    let first = actor
+        .submit_with_cancel(receive, (&input,), &cancel)
+        .unwrap();
     drop(input);
     assert!(requests.try_recv().is_err(), "admission performs no drive");
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -138,7 +140,9 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     let shared = actor.pending_string_waiter(&complete).unwrap();
-    let peer = actor.submit(scoped, (&handle, &shared), &cancel).unwrap();
+    let peer = actor
+        .submit_with_cancel(scoped, (&handle, &shared), &cancel)
+        .unwrap();
     drop(shared);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     first.cancel();
@@ -148,7 +152,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
         RuntimeErrorKind::Cancelled
     );
     assert!(peer.outcome().is_none());
-    assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 0);
+    assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 0);
 
     let wake = Arc::new(Wakes::default());
     actor.set_task_waker(Waker::from(wake.clone()));
@@ -167,7 +171,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     let text = peer.outcome().unwrap().result().unwrap();
     assert_eq!(actor.string(&text).unwrap(), "one reply 🦀");
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
-    assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 1);
+    assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 1);
     assert_eq!(wake.0.load(Ordering::SeqCst), 1);
     assert!(requests.try_recv().is_err());
     drop(REQUESTS.take());
@@ -187,8 +191,10 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
     let (send, requests) = mpsc::channel();
     assert!(REQUESTS.replace(Some(send)).is_none());
     let mut actor = program.runtime(Default::default());
-    let input = actor.call(cold, (4,), &cancel).unwrap();
-    let running = actor.submit(receive, (&input,), &cancel).unwrap();
+    let input = actor.call_with_cancel(cold, (4,), &cancel).unwrap();
+    let running = actor
+        .submit_with_cancel(receive, (&input,), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let (_, complete) = requests.try_recv().unwrap();
     assert!(complete.fail(HostError::new("request failed")));
@@ -199,6 +205,6 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(error.to_string().contains("request failed"));
     assert!(error.location().is_some());
-    assert_eq!(actor.call(resumes, (), &cancel).unwrap(), 0);
+    assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 0);
     drop(REQUESTS.take());
 }

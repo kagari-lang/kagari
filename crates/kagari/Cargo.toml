@@ -7,11 +7,19 @@ license.workspace = true
 [features]
 default = ["source", "native"]
 cancellation = ["kagari-exec/cancellation", "kagari-runtime/cancellation", "kagari-compiler?/cancellation", "kagari-codegen?/cancellation", "kagari-codegen-cranelift?/cancellation", "kagari-stdlib?/cancellation"]
-source = ["dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
+source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
 aot-load = ["dep:libloading", "dep:blake3"]
 aot-build = ["dep:kagari-codegen-cranelift", "aot-load"]
 serde = ["kagari-runtime/serde"]
-stdlib = ["source", "dep:kagari-stdlib", "dep:kagari-std-source"]
+derive = ["dep:kagari-derive"]
+std-modules = ["dep:kagari-stdlib"]
+std-collections = ["std-modules", "kagari-stdlib/collections"]
+std-math = ["std-modules", "kagari-stdlib/math"]
+std-json = ["std-modules", "kagari-stdlib/json", "std-collections"]
+std-random = ["std-modules", "kagari-stdlib/random", "std-collections"]
+std-debug = ["std-modules", "kagari-stdlib/debug"]
+std-io = ["std-modules", "kagari-stdlib/io"]
+stdlib = ["kagari-stdlib/full", "std-collections", "std-math", "std-json", "std-random", "std-debug", "std-io"]
 native = ["dep:kagari-codegen", "dep:kagari-compiler", "dep:kagari-mir"]
 jit = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift"]
 
@@ -22,12 +30,12 @@ libloading = { version = "0.9", optional = true }
 [dependencies]
 kagari-core-image.workspace = true
 kagari-core-source = { workspace = true, optional = true }
-kagari-std-source = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
 blake3 = { version = "1", optional = true }
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
-kagari-stdlib = { workspace = true, optional = true }
+kagari-stdlib = { path = "../kagari-stdlib", optional = true, default-features = false }
+kagari-derive = { workspace = true, optional = true }
 kagari-package = { workspace = true, optional = true }
 kagari-codegen = { workspace = true, optional = true }
 kagari-compiler = { workspace = true, default-features = false, optional = true }
@@ -55,19 +63,19 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 
 [[example]]
 name = "async_tasks"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "runtime_initialization"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "persistent_static"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "execution_completion"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "regenerate_feature_artifact"
@@ -80,7 +88,7 @@ test = true
 
 [[example]]
 name = "definition_pipeline"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "export_declarations"
@@ -88,46 +96,46 @@ required-features = ["source"]
 
 [[example]]
 name = "host_objects"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "package_workspace"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "aot_host"
-required-features = ["aot-load"]
+required-features = ["aot-load", "stdlib"]
 
 [build-dependencies]
 blake3 = { version = "1", optional = true }
 
 [[example]]
 name = "serde_interop"
-required-features = ["stdlib", "serde"]
+required-features = ["source", "derive", "serde"]
 
 [[example]]
 name = "scoped_host"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "architecture_baseline"
-required-features = ["stdlib", "jit"]
+required-features = ["source", "stdlib", "jit"]
 
 [[example]]
 name = "foundation_baseline"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "vec_microbenchmark"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "hash_microbenchmark"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "host_interfaces"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "host_reentry"
@@ -136,15 +144,15 @@ required-features = ["source"]
 
 [[example]]
 name = "scoped_execution"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "source_modules"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "source_queries"
-required-features = ["stdlib"]
+required-features = ["source", "stdlib"]
 
 [[example]]
 name = "typed_native"
@@ -152,4 +160,4 @@ required-features = ["source"]
 
 [[example]]
 name = "value_interop"
-required-features = ["stdlib"]
+required-features = ["source", "derive"]

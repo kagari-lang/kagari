@@ -35,13 +35,13 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         });
         let (input, done) = actor.pending_scalar::<i32>().unwrap();
         let task = actor
-            .submit(read, (&input, 41, edit.is_some()), &cancel)
+            .submit_with_cancel(read, (&input, 41, edit.is_some()), &cancel)
             .unwrap();
         drop(input);
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
         assert!(actor.parked_location(task.debug_target(), 0).is_some());
         if let Some(edit) = edit {
-            assert!(actor.call(edit, (41,), &cancel).unwrap());
+            assert!(actor.call_with_cancel(edit, (41,), &cancel).unwrap());
         }
 
         let ballast = actor.root_string(&ballast, &cancel).unwrap();
@@ -75,7 +75,10 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
                 assert_eq!(error.to_string(), format!("native call failed: {message}"));
             }
         }
-        assert_eq!(actor.call(release, (), &cancel).unwrap(), edit.is_some());
+        assert_eq!(
+            actor.call_with_cancel(release, (), &cancel).unwrap(),
+            edit.is_some()
+        );
     }
 }
 
@@ -91,7 +94,7 @@ fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     let order = program.bind::<(), i32>("digit_order").unwrap();
     let next = program.bind::<(), u64>("next_word").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let task = actor.submit(shuffle, (), &cancel).unwrap();
+    let task = actor.submit_with_cancel(shuffle, (), &cancel).unwrap();
 
     // The first back edge in shuffle follows the completed swap, not a draw retry.
     let mut observed = false;
@@ -124,6 +127,6 @@ fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     } else {
         (20143, 0x7eca_04eb_af4a_5eea)
     };
-    assert_eq!(actor.call(order, (), &cancel).unwrap(), digits);
-    assert_eq!(actor.call(next, (), &cancel).unwrap(), word);
+    assert_eq!(actor.call_with_cancel(order, (), &cancel).unwrap(), digits);
+    assert_eq!(actor.call_with_cancel(next, (), &cancel).unwrap(), word);
 }

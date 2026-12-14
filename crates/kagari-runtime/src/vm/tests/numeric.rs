@@ -89,6 +89,7 @@ fn compiled_numeric_escapes_preserve_exact_carriers_and_failure_origins() {
         };
         let mut scratch = Scratch::default();
         let nan = Execution {
+            conversion_limits: Default::default(),
             image: &image.image,
             heap: &mut GcHeap::new(),
             statics: &mut StaticCells::default(),

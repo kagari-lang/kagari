@@ -50,6 +50,7 @@ fn observed(
     let function = vm.active.resolve_named(entry).unwrap();
     let mut scratch = Scratch::default();
     let result = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

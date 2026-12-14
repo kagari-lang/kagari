@@ -72,7 +72,7 @@ fn write_entry<T: Serialize + 'static>(
         .bind::<(DtoRoot<SerdeDto<EntrySchema, T>>,), ()>("write_entry")
         .unwrap();
     let entry = actor.encode_dto(SerdeDto::new(entry), Default::default(), cancel)?;
-    actor.call(write, (&entry,), cancel)
+    actor.call_with_cancel(write, (&entry,), cancel)
 }
 
 #[test]
@@ -111,8 +111,8 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         value: "original".into(),
     };
     let assert_contents = |actor: &mut Runtime| {
-        assert_eq!(actor.call(count, (), &cancel).unwrap(), 1);
-        let entry = actor.call(read, (KEY,), &cancel).unwrap();
+        assert_eq!(actor.call_with_cancel(count, (), &cancel).unwrap(), 1);
+        let entry = actor.call_with_cancel(read, (KEY,), &cancel).unwrap();
         let entry = actor
             .decode_dto(&entry, Default::default(), &cancel)
             .unwrap();
@@ -128,7 +128,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         .bind_struct::<()>("empty_slot", "Slot", &[])
         .unwrap();
     let slot = actor.call_struct(&make, (), &cancel).unwrap();
-    let entry = actor.call(read, (KEY,), &cancel).unwrap();
+    let entry = actor.call_with_cancel(read, (KEY,), &cancel).unwrap();
     actor
         .reflect_set_field::<OptionalEntry>(&slot, "current", &entry, &cancel)
         .unwrap();
@@ -188,8 +188,8 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         let write = program
             .bind::<(DtoRoot<SerdeDto<EntrySchema, CancelledEntry>>,), ()>("write_entry")
             .unwrap();
-        actor.call(write, (&entry,), &cancel).unwrap();
-        let entry = actor.call(read, (KEY,), &cancel).unwrap();
+        actor.call_with_cancel(write, (&entry,), &cancel).unwrap();
+        let entry = actor.call_with_cancel(read, (KEY,), &cancel).unwrap();
         let entry = actor
             .decode_dto(&entry, Default::default(), &cancel)
             .unwrap();

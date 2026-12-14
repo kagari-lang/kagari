@@ -184,8 +184,8 @@ fn source_free_native_bindings_execute_and_release_scopes() {
     // String, array and Vec allocations share this heap budget. Leaked roots,
     // retained cursors or unrefunded sort scratch would exhaust it across calls.
     for _ in 0..128 {
-        assert_eq!(actor.call(methods, (), &cancel).unwrap(), 42);
-        assert_eq!(actor.call(vector, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(methods, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(vector, (), &cancel).unwrap(), 42);
     }
 }
 
@@ -202,7 +202,7 @@ fn source_free_list_sorting_copies_or_mutates_as_requested() {
         ..RuntimeLimits::default()
     });
     for _ in 0..128 {
-        assert!(actor.call(sorting, (), &cancel).unwrap());
+        assert!(actor.call_with_cancel(sorting, (), &cancel).unwrap());
     }
 }
 
@@ -217,7 +217,10 @@ fn source_free_hash_collections_dispatch_through_dynamic_views() {
         .bind::<(), i32>("required_hash_collections")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    assert_eq!(actor.call(collections, (), &cancel).unwrap(), 4313);
+    assert_eq!(
+        actor.call_with_cancel(collections, (), &cancel).unwrap(),
+        4313
+    );
 }
 
 #[test]
@@ -231,7 +234,7 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
         .bind::<(), bool>("required_deque_random_math")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    assert!(actor.call(run, (), &cancel).unwrap());
+    assert!(actor.call_with_cancel(run, (), &cancel).unwrap());
 
     for (name, message) in [
         (
@@ -244,7 +247,7 @@ fn source_free_deque_shuffle_and_math_use_checked_std_bindings() {
         ),
     ] {
         let call = program.bind::<(), bool>(name).unwrap();
-        let error = actor.call(call, (), &cancel).unwrap_err();
+        let error = actor.call_with_cancel(call, (), &cancel).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
         assert_eq!(error.to_string(), message);
     }
@@ -261,7 +264,7 @@ fn source_free_json_round_trips_an_explicit_conversion() {
     assert!(
         program
             .runtime(RuntimeLimits::default())
-            .call(run, (), &cancel)
+            .call_with_cancel(run, (), &cancel)
             .unwrap()
     );
 }

@@ -265,7 +265,7 @@ fn source_reload_adds_one_local_static_across_generic_instances_and_preserves_it
     let run = shared.bind::<(bool,), i32>("run").unwrap();
     let mut active = shared.runtime(Default::default());
     let mut idle = shared.runtime(Default::default());
-    assert_eq!(active.call(run, (false,), &cancel).unwrap(), 0);
+    assert_eq!(active.call_with_cancel(run, (false,), &cancel).unwrap(), 0);
 
     let replace = |text: &str| {
         let candidate = source
@@ -275,14 +275,14 @@ fn source_reload_adds_one_local_static_across_generic_instances_and_preserves_it
     };
     let added = replace(include_str!("fixtures/local-static-added.kgr")).unwrap();
     shared.publish(added).unwrap();
-    assert_eq!(active.call(run, (false,), &cancel).unwrap(), 1);
+    assert_eq!(active.call_with_cancel(run, (false,), &cancel).unwrap(), 1);
 
     // Reorder declarations, read through a closure and change the step.
     // The other specialization should see the same cell on the active actor.
     let changed = replace(include_str!("fixtures/local-static-updated.kgr")).unwrap();
     shared.publish(changed).unwrap();
-    assert_eq!(active.call(run, (true,), &cancel).unwrap(), 3);
-    assert_eq!(idle.call(run, (true,), &cancel).unwrap(), 2);
+    assert_eq!(active.call_with_cancel(run, (true,), &cancel).unwrap(), 3);
+    assert_eq!(idle.call_with_cancel(run, (true,), &cancel).unwrap(), 2);
 
     let removal = source.prepare_update(&shared, &first, &lowering);
     assert!(matches!(
@@ -290,7 +290,7 @@ fn source_reload_adds_one_local_static_across_generic_instances_and_preserves_it
         Err(SourceUpdateError::Link(LinkError::IncompatibleStatic(ref id)))
             if id.name() == Some("count") && id.parent().and_then(|owner| owner.name()) == Some("next")
     ));
-    assert_eq!(active.call(run, (false,), &cancel).unwrap(), 5);
+    assert_eq!(active.call_with_cancel(run, (false,), &cancel).unwrap(), 5);
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
         .into_shared();
     let mut actor = shared.runtime(Default::default());
     let factory = shared.bind_async::<(), i32>("work").unwrap();
-    let old = actor.submit(factory, (), &cancel).unwrap();
+    let old = actor.submit_with_cancel(factory, (), &cancel).unwrap();
     assert!(old.outcome().is_none());
 
     let candidate = session
@@ -360,7 +360,7 @@ fn compact_source_reload_preserves_old_async_body_and_relowers_its_current_targe
         RuntimeErrorKind::StaleHandle
     );
 
-    let fresh = actor.submit(factory, (), &cancel).unwrap();
+    let fresh = actor.submit_with_cancel(factory, (), &cancel).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(old.outcome().unwrap().result().unwrap(), 42);
     assert_eq!(fresh.outcome().unwrap().result().unwrap(), 100);
@@ -538,7 +538,7 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
             assert_eq!(effects.lock().unwrap().len(), iteration);
 
             if EXECUTION_CANCELLATION {
-                let task = actor.submit(forever, (), &cancel).unwrap();
+                let task = actor.submit_with_cancel(forever, (), &cancel).unwrap();
                 let target = task.debug_target();
                 let mut steps = 0;
                 assert_eq!(
@@ -559,7 +559,7 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
                     RuntimeErrorKind::Cancelled
                 );
             }
-            assert_eq!(actor.call(healthy, (), &cancel).unwrap(), 42);
+            assert_eq!(actor.call_with_cancel(healthy, (), &cancel).unwrap(), 42);
         }
         assert!(
             effects
@@ -796,7 +796,7 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
     for _ in 0..128 {
         assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
         for entry in functions {
-            assert_eq!(actor.call(entry, (), &cancel).unwrap(), 42);
+            assert_eq!(actor.call_with_cancel(entry, (), &cancel).unwrap(), 42);
         }
     }
 
@@ -804,8 +804,8 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
     let path = |name: &str| format!("{CELLS}::{name}");
     let root = program.bind::<(), i32>("answer").unwrap();
     let nested = program.bind::<(), i32>(&path("answer")).unwrap();
-    assert_eq!(actor.call(root, (), &cancel).unwrap(), -1);
-    assert_eq!(actor.call(nested, (), &cancel).unwrap(), 42);
+    assert_eq!(actor.call_with_cancel(root, (), &cancel).unwrap(), -1);
+    assert_eq!(actor.call_with_cancel(nested, (), &cancel).unwrap(), 42);
     assert!(matches!(
         program.bind::<(), i32>("alias_model::answer"),
         Err(BindError::Missing)
@@ -815,8 +815,8 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
     let nested = program
         .bind_async::<(), i32>(&path("answer_async"))
         .unwrap();
-    let root = actor.submit(root, (), &cancel).unwrap();
-    let nested = actor.submit(nested, (), &cancel).unwrap();
+    let root = actor.submit_with_cancel(root, (), &cancel).unwrap();
+    let nested = actor.submit_with_cancel(nested, (), &cancel).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(root.outcome().unwrap().result().unwrap(), -1);
     assert_eq!(nested.outcome().unwrap().result().unwrap(), 42);
@@ -882,7 +882,7 @@ fn source_free_residuals_preserve_the_converted_error_payload() {
         ..Default::default()
     });
     for _ in 0..128 {
-        assert_eq!(actor.call(residuals, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(residuals, (), &cancel).unwrap(), 42);
         let returned = actor.run_entry(&cancel).unwrap();
         let failure = actor.entry_failure(&returned).unwrap().expect("outer Err");
         assert_eq!(failure.payload.scalar::<i64>(), Some(42));

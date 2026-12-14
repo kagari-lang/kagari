@@ -343,6 +343,7 @@ fn resume_on_empty_scratch_reserves_the_wider_callers_outgoing_window() {
     let mut original = Scratch::default();
     let mut fresh = Scratch::default();
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

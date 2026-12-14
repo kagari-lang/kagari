@@ -189,7 +189,7 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
     let independent = StagedProgram::link(verify(literal_array("new κ")), &cancel).unwrap();
     let mut foreign = Vm::dedicated(independent.image, RuntimeLimits::default());
     assert!(
-        matches!(foreign.run_named(&make, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
+        matches!(foreign.run_named(&make, &[], &cancel), Err(error) if matches!(error.fault, Fault::InvalidHandle))
     );
 }
 

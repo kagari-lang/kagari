@@ -1,8 +1,8 @@
 //! Compiler-free host for a trusted bundle built by `kg build --aot`.
-use kagari::aot::{AotBundle, AotPolicy};
-use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{HostError, jit::BackendCounts};
-use kagari_stdlib::{io as script_io, portable};
+use kagari::{
+    Engine,
+    advanced::{AotBundle, AotPolicy, BackendCounts, CancellationToken, HostError},
+};
 use std::{
     env,
     io::{self, Write},
@@ -23,27 +23,22 @@ fn main() {
     let bundle = unsafe { AotBundle::load(&path, &cancel) }.expect("trusted bundle");
     // The CLI producer installs std::io. Loading validates all carried native
     // declarations, including services unused by the selected entry.
-    let output = script_io::bindings(|text, suffix| {
-        let mut stdout = io::stdout().lock();
-        stdout
-            .write_all(text.as_bytes())
-            .and_then(|()| stdout.write_all(suffix.as_bytes()))
-            .and_then(|()| stdout.flush())
-            .map_err(|error| HostError::new(error.to_string()))
-    });
-    let engine = portable::installation(
-        portable::InstallationOptions {
-            output: Some(output),
-            ..Default::default()
-        },
-        &cancel,
-    )
-    .expect("standard provider installation")
-    .into_engine();
-    let program = bundle
-        .link(&engine, AotPolicy::RequireEntry, &cancel)
+    let engine = Engine::builder()
+        .with_stdlib()
+        .with_output(|text, suffix| {
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.write_all(suffix.as_bytes()))
+                .and_then(|()| stdout.flush())
+                .map_err(|error| HostError::new(error.to_string()))
+        })
+        .build_with_cancel(&cancel)
+        .expect("standard provider installation");
+    let program = engine
+        .link_aot(bundle, AotPolicy::RequireEntry, &cancel)
         .expect("link native entry");
-    let mut runtime = program.runtime(Default::default());
+    let mut runtime = program.actor();
     runtime.start_backend_observation();
     let value = runtime.run_entry(&cancel).expect("execute native entry");
     let counts = runtime.take_backend_observation().expect("observe frames");

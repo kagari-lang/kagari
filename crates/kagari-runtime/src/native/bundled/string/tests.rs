@@ -51,7 +51,7 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
 
-    let Err(error) = actor.call(slice, (2, 3), &cancel) else {
+    let Err(error) = actor.call_with_cancel(slice, (2, 3), &cancel) else {
         panic!("a slice inside a UTF-8 scalar must trap");
     };
     assert!(matches!(
@@ -68,19 +68,22 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
         max_heap_bytes: 0,
         ..RuntimeLimits::default()
     });
-    let Err(error) = bounded.call(slice, (0, 1), &cancel) else {
+    let Err(error) = bounded.call_with_cancel(slice, (0, 1), &cancel) else {
         panic!("a bounded actor must still admit the one-byte result")
     };
     assert!(matches!(error.fault, Fault::Heap(GcError::LimitExceeded)));
     let denied = error.location.unwrap();
     assert_eq!((denied.body, denied.pc), (site.body, site.pc));
-    let valid = actor.call(slice, (1, 7), &cancel).unwrap();
+    let valid = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
     assert_eq!(actor.string(&valid).unwrap(), "é🙂");
 
     let compare = program.bind::<(u64, u64), i32>("compare_slice").unwrap();
     // The tens digit is cmp, the units digit is partial_cmp in reverse order.
     for (range, expected) in [((0, 1), 13), ((1, 3), 22), ((3, 7), 31), ((2, 3), -1)] {
-        assert_eq!(actor.call(compare, range, &cancel).unwrap(), expected);
+        assert_eq!(
+            actor.call_with_cancel(compare, range, &cancel).unwrap(),
+            expected
+        );
     }
     assert_eq!(actor.string(&valid).unwrap(), "é🙂");
 }

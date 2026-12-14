@@ -76,7 +76,7 @@ fn source_free_try_carriers_execute_with_selected_residual_calls() {
         ..RuntimeLimits::default()
     });
     for _ in 0..if cfg!(miri) { 1 } else { 16 } {
-        assert_eq!(actor.call(entry, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(entry, (), &cancel).unwrap(), 42);
     }
 }
 

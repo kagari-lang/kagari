@@ -392,6 +392,7 @@ mod tests {
         assert!(!vm.heap.collection_due());
         vm.heap.fail_mark_growth = true;
         let mut execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,

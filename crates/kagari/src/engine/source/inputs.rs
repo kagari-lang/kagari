@@ -96,7 +96,6 @@ impl CheckedInputs {
         &self.environment
     }
 
-    #[cfg(test)]
     pub(crate) fn root(&self) -> &ModuleIdentity {
         &self.root
     }
@@ -117,7 +116,19 @@ impl CheckedInputs {
     }
 
     fn is_foundation_document(&self, file: &SourceFile) -> bool {
-        is_foundation_file(file) || is_foundation_package(file.module_identity().package())
+        is_foundation_file(file)
+            || is_foundation_package(file.module_identity().package())
+            || self
+                .source_providers
+                .providers
+                .owns_package(file.module_identity().package())
+    }
+
+    pub(super) fn editable_count(&self) -> usize {
+        self.sources
+            .files()
+            .filter(|file| !self.is_foundation_document(file))
+            .count()
     }
 
     fn documents(&self, cancel: &CancellationToken) -> CompileResult<Vec<DocumentInput<'_>>> {
@@ -427,7 +438,7 @@ fn source_text_chunks<'a>(
     })
 }
 
-fn source_error(message: impl Into<String>) -> EmbeddingError {
+pub(super) fn source_error(message: impl Into<String>) -> EmbeddingError {
     EmbeddingError::Source {
         message: message.into(),
     }
@@ -524,7 +535,7 @@ mod tests {
         let answer = program.bind::<(), i32>("answer").unwrap();
         program
             .runtime(Default::default())
-            .call(answer, (), &cancel)
+            .call_with_cancel(answer, (), &cancel)
             .unwrap()
     }
 

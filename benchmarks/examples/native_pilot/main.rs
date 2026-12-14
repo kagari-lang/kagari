@@ -102,25 +102,38 @@ fn main() {
     let rounds = if check { 1 } else { WARMUPS + SAMPLES };
     for round in 0..rounds {
         let sample = (!check).then_some(round);
-        let actual = timed(sample, "math_gcd", || runtime.call(gcd, (CALLS,), &cancel)).unwrap();
+        let actual = timed(sample, "math_gcd", || {
+            runtime.call_with_cancel(gcd, (CALLS,), &cancel)
+        })
+        .unwrap();
         assert_eq!(actual, sum);
         let actual = timed(sample, "math_lerp", || {
-            runtime.call(lerp, (CALLS,), &cancel)
+            runtime.call_with_cancel(lerp, (CALLS,), &cancel)
         })
         .unwrap();
         assert_eq!(actual.to_bits(), half_sum.to_bits());
-        runtime.call(prepare_sort, (ELEMENTS,), &cancel).unwrap();
-        timed(sample, "vec_sort_by", || runtime.call(sort, (), &cancel)).unwrap();
+        runtime
+            .call_with_cancel(prepare_sort, (ELEMENTS,), &cancel)
+            .unwrap();
+        timed(sample, "vec_sort_by", || {
+            runtime.call_with_cancel(sort, (), &cancel)
+        })
+        .unwrap();
         for (index, &value) in sorted.iter().enumerate() {
-            assert_eq!(runtime.call(at, (index as u64,), &cancel).unwrap(), value);
+            assert_eq!(
+                runtime
+                    .call_with_cancel(at, (index as u64,), &cancel)
+                    .unwrap(),
+                value
+            );
         }
         let parsed = timed(sample, "json_parse", || {
-            runtime.call(parse, (&input,), &cancel)
+            runtime.call_with_cancel(parse, (&input,), &cancel)
         })
         .unwrap();
         assert!(parsed);
         let output = timed(sample, "json_stringify", || {
-            runtime.call(stringify, (), &cancel)
+            runtime.call_with_cancel(stringify, (), &cancel)
         })
         .unwrap();
         assert_eq!(runtime.string(&output).unwrap(), json);

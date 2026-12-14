@@ -16,6 +16,7 @@ pub(super) struct Attributes {
     pub(super) rename: Option<String>,
     pub(super) rename_all: Option<String>,
     pub(super) kagari_name: Option<String>,
+    pub(super) kagari_path: Option<LitStr>,
     pub(super) skip: bool,
 }
 
@@ -50,10 +51,13 @@ impl Attributes {
                     ));
                 }
                 attribute.parse_nested_meta(|meta| {
-                    if !meta.path.is_ident("name") {
-                        return Err(meta.error("unsupported KagariSchema attribute"));
+                    if meta.path.is_ident("name") && options.kagari_name.is_none() {
+                        options.kagari_name = Some(meta.value()?.parse::<LitStr>()?.value());
+                    } else if meta.path.is_ident("path") && options.kagari_path.is_none() {
+                        options.kagari_path = Some(meta.value()?.parse::<LitStr>()?);
+                    } else {
+                        return Err(meta.error("expected a unique DTO name or path"));
                     }
-                    options.kagari_name = Some(meta.value()?.parse::<LitStr>()?.value());
                     Ok(())
                 })?;
             } else if attribute.path().is_ident("repr") {

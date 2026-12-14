@@ -50,7 +50,7 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
     let ping = program.bind::<(), i32>("ping")?;
     let job = runtime.call_struct(&make, (), cancel)?;
 
-    assert!(runtime.call(handle, (&scope_handle,), cancel)?);
+    assert!(runtime.call_with_cancel(handle, (&scope_handle,), cancel)?);
     assert!(
         io.take_request().is_none(),
         "admission runs no Native producer"
@@ -65,7 +65,7 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
     ] {
         let request = io.take_request().ok_or("missing fake request")?;
         assert_eq!((request.service, request.input), (service, input));
-        assert_eq!(runtime.call(ping, (), cancel)?, 42);
+        assert_eq!(runtime.call_with_cancel(ping, (), cancel)?, 42);
         runtime.set_task_waker(wake.clone());
         assert!(request.completion.complete(reply)?);
         assert!(!request.completion.complete(-1)?);
@@ -90,7 +90,7 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
     );
     println!("Task completed with 300 after two RPC/database pairs");
 
-    let task = runtime.submit(observed, (&scope_handle,), cancel)?;
+    let task = runtime.submit_with_cancel(observed, (&scope_handle,), cancel)?;
     runtime.set_task_waker(wake.clone());
     assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
     let late = io.take_request().ok_or("missing cancellable request")?;
@@ -105,17 +105,17 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
     assert!(late.cancellation.check().is_err());
     assert!(!late.completion.complete(999)?);
     assert!(cancel.check().is_ok());
-    assert!(!runtime.call(handle, (&scope_handle,), cancel)?);
+    assert!(!runtime.call_with_cancel(handle, (&scope_handle,), cancel)?);
     assert_eq!(
         runtime.reflect_get_field::<i32>(&job, "total", cancel)?,
         300
     );
-    assert_eq!(runtime.call(ping, (), cancel)?, 42);
+    assert_eq!(runtime.call_with_cancel(ping, (), cancel)?, 42);
     println!("Task cancelled by scope close; late reply rejected");
 
     let scope = runtime.task_scope();
     let scope_handle = scope.handle(&mut runtime)?;
-    let task = runtime.submit(observed, (&scope_handle,), cancel)?;
+    let task = runtime.submit_with_cancel(observed, (&scope_handle,), cancel)?;
     runtime.set_task_waker(wake.clone());
     assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
     let failed = io.take_request().ok_or("missing failing request")?;

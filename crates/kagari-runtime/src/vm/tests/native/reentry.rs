@@ -383,6 +383,7 @@ fn native_reentry_rebases_both_live_banks_and_recovers_after_inner_trap() {
     };
     let mut scratch = Scratch::default();
     let Value::Ref(result) = (Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -469,6 +470,7 @@ fn callback_unwind_cleans_up_and_return_does_not_poll_cancellation() {
     };
     let mut scratch = Scratch::default();
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         image: &linked.image,

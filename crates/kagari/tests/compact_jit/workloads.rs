@@ -97,7 +97,10 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             // Unobserved calls can discard both generic and unused arguments.
             let physical = if matches!(name, "concrete_generic" | "call_multi_arg_scalar") {
                 actor.start_backend_observation();
-                assert_eq!(actor.call(function, (), &cancel).unwrap(), expected);
+                assert_eq!(
+                    actor.call_with_cancel(function, (), &cancel).unwrap(),
+                    expected
+                );
                 let counts = actor.take_backend_observation().unwrap();
                 assert_eq!(
                     (counts.interpreted, counts.jit, counts.aot),
@@ -109,7 +112,7 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             };
             let before = actor.jit_entries();
             assert_eq!(
-                actor.call(function, (), &cancel).unwrap(),
+                actor.call_with_cancel(function, (), &cancel).unwrap(),
                 expected,
                 "{name}"
             );

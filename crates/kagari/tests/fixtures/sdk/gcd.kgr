@@ -1,0 +1,5 @@
+use std::math::gcd;
+
+pub fn gcd_test() -> u64 {
+    gcd(12i64, 8i64)
+}

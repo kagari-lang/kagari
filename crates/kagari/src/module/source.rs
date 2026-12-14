@@ -1,0 +1,267 @@
+//! Derive authored declarations from closed registration facts. Source admission
+//! checks these documents against the independently installed executable records.
+use super::ProviderSpec;
+use crate::{Error, Result, error::EmbeddingError};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{ModuleIdentity, definition::DefinitionId},
+};
+use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, TypeDefKind};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
+};
+use kagari_types::{
+    scalar::BuiltinType,
+    surface::builtin_type_spec,
+    ty::{Ty, TyKind},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
+
+#[derive(Default)]
+struct Document<'a> {
+    children: BTreeSet<&'a str>,
+    provider: Option<&'a ProviderSpec>,
+}
+
+pub(super) fn render(
+    providers: &[ProviderSpec],
+    cancel: &CancellationToken,
+) -> Result<SourceSnapshot> {
+    let mut tree = BTreeMap::<ModuleIdentity, Document>::new();
+    for provider in providers {
+        cancel.check()?;
+        let owner = &provider.executable.identity;
+        tree.entry(owner.clone()).or_default().provider = Some(provider);
+        for (i, segment) in owner.segments().enumerate() {
+            let parent = owner.prefix(i).expect("proper module prefix");
+            tree.entry(parent).or_default().children.insert(segment);
+        }
+    }
+    let mut scopes = BTreeMap::new();
+    let mut documents = Vec::new();
+    for (owner, document) in tree {
+        cancel.check()?;
+        let scope = scopes
+            .entry(owner.package().clone())
+            .or_insert_with(PackageScope::default);
+        let mut body = String::new();
+        for child in document.children {
+            writeln!(body, "pub mod {child};").unwrap();
+        }
+        if let Some(spec) = document.provider {
+            let mut writer = Writer {
+                owner: &owner,
+                scope,
+                body: &mut body,
+            };
+            writer.declarations(spec, cancel)?;
+        }
+        let key = format!(
+            "provider://{}/{}.kgr",
+            owner.package(),
+            owner.segments().collect::<Vec<_>>().join("/")
+        );
+        documents.push(CapturedSource {
+            key: key.clone(),
+            display_name: key,
+            module: owner,
+            text: body,
+        });
+    }
+    let packages =
+        PackageEnvironment::new(scopes).map_err(|error| Error::Configuration(error.to_string()))?;
+    Ok(SourceDatabase::new("/")
+        .map_err(EmbeddingError::from)?
+        .replace_captured(documents, packages, cancel)
+        .map_err(EmbeddingError::from)?)
+}
+
+struct Writer<'a> {
+    owner: &'a ModuleIdentity,
+    scope: &'a mut PackageScope,
+    body: &'a mut String,
+}
+
+impl Writer<'_> {
+    fn declarations(&mut self, spec: &ProviderSpec, cancel: &CancellationToken) -> Result<()> {
+        let module = &spec.executable;
+        for schema in module
+            .host_schemas
+            .iter()
+            .chain(&module.native_storage)
+            .chain(&spec.dtos)
+        {
+            cancel.check()?;
+            self.schema(schema)?;
+        }
+        let mut methods = BTreeMap::<u32, Vec<&NativeDeclaration>>::new();
+        for function in &module.native_declarations {
+            cancel.check()?;
+            if function.declaration.depth() == 1 {
+                self.function(function, false)?;
+            } else {
+                let id = function
+                    .declaration
+                    .parent()
+                    .and_then(DefinitionId::occurrence)
+                    .ok_or_else(|| {
+                        Error::Configuration("method has no implementation identity".into())
+                    })?;
+                methods.entry(id).or_default().push(function);
+            }
+        }
+        for group in methods.values() {
+            let receiver = &group[0].function.signature.params[0].ty;
+            self.body.push_str("impl ");
+            self.ty(receiver)?;
+            self.body.push_str(" {\n");
+            for function in group {
+                self.function(function, true)?;
+            }
+            self.body.push_str("}\n");
+        }
+        Ok(())
+    }
+
+    fn schema(&mut self, schema: &TypeDeclaration) -> Result<()> {
+        let def = &schema.definition;
+        let kind = match def.kind {
+            TypeDefKind::NativeStorage(_) | TypeDefKind::Native(_) => {
+                writeln!(self.body, "pub native struct {};", def.name).unwrap();
+                return Ok(());
+            }
+            TypeDefKind::Struct => "struct",
+            TypeDefKind::Host(_) => "host struct",
+            TypeDefKind::Enum => "enum",
+        };
+        writeln!(self.body, "pub {kind} {} {{", def.name).unwrap();
+        for field in &def.fields {
+            let keyword = if field.mutable { "var" } else { "val" };
+            write!(self.body, "    pub {keyword} {}: ", field.name).unwrap();
+            self.ty(&field.ty)?;
+            self.body.push_str(",\n");
+        }
+        for variant in &def.variants {
+            write!(self.body, "    {}", variant.name).unwrap();
+            if !variant.payload.is_empty() {
+                let labels = variant.shape.labels();
+                self.body
+                    .push_str(if labels.is_some() { " { " } else { "(" });
+                for (index, ty) in variant.payload.iter().enumerate() {
+                    if index != 0 {
+                        self.body.push_str(", ")
+                    }
+                    if let Some(labels) = labels {
+                        write!(self.body, "{}: ", labels[index]).unwrap();
+                    }
+                    self.ty(ty)?;
+                }
+                self.body
+                    .push_str(if labels.is_some() { " }" } else { ")" });
+            }
+            self.body.push_str(",\n");
+        }
+        self.body.push_str("}\n");
+        Ok(())
+    }
+
+    fn function(&mut self, function: &NativeDeclaration, method: bool) -> Result<()> {
+        let signature = &function.function.signature;
+        if method {
+            self.body.push_str("    ")
+        }
+        write!(self.body, "pub native fn {}(", signature.name).unwrap();
+        for (i, param) in signature.params.iter().enumerate() {
+            if i > 0 {
+                self.body.push_str(", ")
+            }
+            if method && i == 0 {
+                self.body.push_str("self");
+                continue;
+            }
+            write!(self.body, "{}: ", param.name).unwrap();
+            self.ty(&param.ty)?;
+        }
+        self.body.push(')');
+        if !matches!(
+            signature.return_type.kind(),
+            TyKind::Builtin(BuiltinType::Unit)
+        ) {
+            self.body.push_str(" -> ");
+            self.ty(&signature.return_type)?;
+        }
+        self.body.push_str(";\n");
+        Ok(())
+    }
+
+    fn nominal(&mut self, id: &DefinitionId) -> Result<()> {
+        let owner = id.module();
+        if owner != self.owner {
+            if owner.package().as_str() == "kagari-core" {
+                self.body.push_str("core::");
+            } else if owner.package().as_str() == "kagari-alloc" {
+                self.body.push_str("alloc::");
+            } else if owner.package() == self.owner.package() {
+                self.body.push_str("crate::");
+            } else {
+                let package = owner.package();
+                self.scope
+                    .dependency_aliases
+                    .insert(package.as_str().to_owned(), package.clone());
+                write!(self.body, "{package}::").unwrap();
+            }
+            for segment in owner.segments() {
+                write!(self.body, "{segment}::").unwrap()
+            }
+        }
+        self.body.push_str(
+            id.name()
+                .ok_or_else(|| Error::Configuration("unnamed provider type".into()))?,
+        );
+        Ok(())
+    }
+
+    fn ty(&mut self, ty: &Ty) -> Result<()> {
+        match ty.kind() {
+            TyKind::Builtin(BuiltinType::String) => self.body.push_str("alloc::string::String"),
+            TyKind::Builtin(kind) => self
+                .body
+                .push_str(builtin_type_spec(*kind).expect("builtin type").name),
+            TyKind::Host(id) => self.nominal(id)?,
+            TyKind::Struct(t) | TyKind::Enum(t) | TyKind::NativeObject(t) => {
+                self.nominal(&t.declaration)?;
+                if !t.arguments.is_empty() {
+                    self.sequence("<", &t.arguments, ">")?;
+                }
+            }
+            TyKind::Tuple(items) => self.sequence("(", items, ")")?,
+            TyKind::Array(item) => {
+                self.body.push('[');
+                self.ty(item)?;
+                self.body.push(']');
+            }
+            _ => {
+                return Err(Error::Configuration(format!(
+                    "unsupported provider type {ty:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn sequence(&mut self, open: &str, items: &[Ty], close: &str) -> Result<()> {
+        self.body.push_str(open);
+        for (index, ty) in items.iter().enumerate() {
+            if index != 0 {
+                self.body.push_str(", ")
+            }
+            self.ty(ty)?;
+        }
+        self.body.push_str(close);
+        Ok(())
+    }
+}

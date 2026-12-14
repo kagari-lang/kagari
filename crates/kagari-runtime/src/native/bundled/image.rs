@@ -117,36 +117,6 @@ pub(super) struct SelectedBinding {
 }
 
 impl ImageMap {
-    pub(super) fn omit(&mut self, owner: &ModuleIdentity) {
-        self.providers.remove(owner);
-        self.bindings.retain(|(module, _), _| module != owner);
-    }
-
-    // An omitted optional owner grants no adapter authority, but the map must
-    // still correspond exactly to that owner's declarations in the image.
-    pub(super) fn omit_checked(
-        &mut self,
-        owner: &ModuleIdentity,
-        targets: &mut BTreeMap<DefinitionId, NativeDeclaration>,
-        cancel: &CancellationToken,
-    ) -> NativeResult<()> {
-        for ((module, _), id) in &self.bindings {
-            check_cancel(cancel)?;
-            if module == owner && targets.remove(id).is_none() {
-                return Err(conflict(format_args!(
-                    "missing or repeated omitted Native target {id:?}"
-                )));
-            }
-        }
-        if targets.keys().any(|id| id.module() == owner) {
-            return Err(conflict(format_args!(
-                "unmatched omitted Native targets for {owner}"
-            )));
-        }
-        self.omit(owner);
-        Ok(())
-    }
-
     pub(super) fn authorize(
         mut self,
         adapters: impl IntoIterator<Item = (ModuleIdentity, Vec<Binding>)>,

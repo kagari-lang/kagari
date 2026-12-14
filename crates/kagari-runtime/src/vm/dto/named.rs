@@ -10,6 +10,8 @@ use crate::{code::aggregate::FieldTag, native::binding::NativeFault, vm::Fault};
 
 use super::{
     DtoLayout, DtoMember, DtoValue, at_member,
+    derive::DtoDefinition,
+    schema::DtoSchemas,
     types::{Codec, Conversion, Decode, DtoDecode, DtoEncode, DtoType, Encode, Reference},
 };
 
@@ -92,6 +94,74 @@ pub trait DtoRecord: Sized + 'static {
     fn read(fields: &mut DtoReader<'_, '_, '_>) -> Result<Self, NativeFault>;
 }
 
+// The marker distinguishes built-in structural carriers from independently
+// registered records. Callers cannot implement either conversion mechanism.
+trait Field<K> {
+    fn field_type(scope: &Conversion<'_, '_>) -> Result<Ty, Fault>;
+}
+
+trait WriteField<K>: Field<K> {
+    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault>;
+}
+
+trait ReadField<K>: Field<K> + Sized {
+    fn read_field(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault>;
+}
+
+impl<T: DtoType> Field<()> for T {
+    fn field_type(_: &Conversion<'_, '_>) -> Result<Ty, Fault> {
+        Ok(<T as Codec>::ty())
+    }
+}
+
+impl<T: DtoEncode> WriteField<()> for T {
+    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+        self.encode(scope, depth)
+    }
+}
+
+impl<T: DtoDecode> ReadField<()> for T {
+    fn read_field(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        T::decode(value, scope, depth)
+    }
+}
+
+impl<T: DtoDefinition> Field<((),)> for T {
+    fn field_type(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
+        registered::<T>(&scope.lease.dto_schemas).map(|(ty, _)| ty)
+    }
+}
+
+impl<T: DtoDefinition> WriteField<((),)> for T
+where
+    T::Codec: RegisteredCodec<T>,
+{
+    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+        encode_registered(self, scope, depth)
+    }
+}
+
+impl<T: DtoDefinition> ReadField<((),)> for T
+where
+    T::Codec: RegisteredCodec<T>,
+{
+    fn read_field(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        decode_registered(value, scope, depth)
+    }
+}
+
 pub struct DtoWriter<'a, 'scope, 'vm> {
     scope: &'a mut Conversion<'scope, 'vm>,
     fields: &'a Members,
@@ -99,23 +169,36 @@ pub struct DtoWriter<'a, 'scope, 'vm> {
     depth: usize,
 }
 
+#[allow(
+    private_bounds,
+    reason = "only checked field codecs may cross a DTO boundary"
+)]
 impl DtoWriter<'_, '_, '_> {
     /// Write an exact field once in a script struct.
-    pub fn field<T: DtoEncode>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
+    pub fn field<T: WriteField<K>, K>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
         let index = self.fields.index(name)?;
         self.write(index, value)
             .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
     }
 
     /// Write one exact positional element in an enum payload.
-    pub fn element<T: DtoEncode>(&mut self, index: usize, value: T) -> Result<(), NativeFault> {
+    pub fn element<T: WriteField<K>, K>(
+        &mut self,
+        index: usize,
+        value: T,
+    ) -> Result<(), NativeFault> {
         self.write(index, value)
             .map_err(|error| at_member(error, DtoMember::Element(index)).into())
     }
 
-    fn write<T: DtoEncode>(&mut self, index: usize, value: T) -> Result<(), Fault> {
-        let slot = member::<T>(&self.fields.types, &mut self.children, index)?;
-        *slot = Some(value.encode(self.scope, self.depth)?);
+    fn write<T: WriteField<K>, K>(&mut self, index: usize, value: T) -> Result<(), Fault> {
+        let slot = member(
+            T::field_type(self.scope)?,
+            &self.fields.types,
+            &mut self.children,
+            index,
+        )?;
+        *slot = Some(value.write_field(self.scope, self.depth)?);
         Ok(())
     }
 }
@@ -127,41 +210,46 @@ pub struct DtoReader<'a, 'scope, 'vm> {
     depth: usize,
 }
 
+#[allow(
+    private_bounds,
+    reason = "only checked field codecs may cross a DTO boundary"
+)]
 impl DtoReader<'_, '_, '_> {
     pub fn variant(&self) -> Option<&str> {
         self.fields.variant.as_deref()
     }
 
     /// Copy an exact field from the captured script struct.
-    pub fn field<T: DtoDecode>(&mut self, name: &str) -> Result<T, NativeFault> {
+    pub fn field<T: ReadField<K>, K>(&mut self, name: &str) -> Result<T, NativeFault> {
         let index = self.fields.index(name)?;
         self.read(index)
             .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
     }
 
     /// Copy an exact positional element from the captured enum payload.
-    pub fn element<T: DtoDecode>(&mut self, index: usize) -> Result<T, NativeFault> {
+    pub fn element<T: ReadField<K>, K>(&mut self, index: usize) -> Result<T, NativeFault> {
         self.read(index)
             .map_err(|error| at_member(error, DtoMember::Element(index)).into())
     }
 
-    fn read<T: DtoDecode>(&mut self, index: usize) -> Result<T, Fault> {
-        if self.fields.types.get(index) != Some(&T::ty()) {
+    fn read<T: ReadField<K>, K>(&mut self, index: usize) -> Result<T, Fault> {
+        if self.fields.types.get(index) != Some(&T::field_type(self.scope)?) {
             return Err(Fault::InvalidAggregateLayout);
         }
         let child = self.children[index]
             .take()
             .ok_or(Fault::DtoDuplicateMember)?;
-        T::decode(child, self.scope, self.depth)
+        T::read_field(child, self.scope, self.depth)
     }
 }
 
-fn member<'a, T: DtoType>(
+fn member<'a>(
+    ty: Ty,
     types: &[Ty],
     children: &'a mut [Option<DtoValue>],
     index: usize,
 ) -> Result<&'a mut Option<DtoValue>, Fault> {
-    if types.get(index) != Some(&T::ty()) {
+    if types.get(index) != Some(&ty) {
         return Err(Fault::InvalidAggregateLayout);
     }
     if children[index].is_some() {
@@ -254,38 +342,47 @@ impl<S: DtoSchema, T: DtoRecord> Codec for NamedDto<S, T> {
 impl<S: DtoSchema, T: DtoRecord> Encode for NamedDto<S, T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
-        let schema = scope
-            .lease
+        let lease = scope.lease.clone();
+        let schema = lease
             .dto_schemas
             .definition_for_value::<S, T>(&S::declaration())
             .ok_or(Fault::InvalidAggregateLayout)?;
-        let ordinal = self
-            .0
-            .variant()
-            .map(|name| {
-                schema
-                    .variants
-                    .iter()
-                    .position(|variant| variant.name == name)
-                    .ok_or(Fault::InvalidAggregateLayout)
-            })
-            .transpose()?;
-        let fields = Members::new(schema, ordinal)?;
-        let layout = fields.layout(Self::ty(), scope)?;
-        let mut writer = DtoWriter {
-            scope,
-            fields: &fields,
-            children: (0..fields.types.len()).map(|_| None).collect(),
-            depth: depth + 1,
-        };
-        self.0.write(&mut writer).map_err(NativeFault::into_fault)?;
-        let children = writer
-            .children
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or(Fault::DtoMissingMember)?;
-        writer.scope.construct(&layout, &children)
+        encode_record(self.0, scope, depth, Self::ty(), schema)
     }
+}
+
+fn encode_record<T: DtoRecord>(
+    value: T,
+    scope: &mut Conversion<'_, '_>,
+    depth: usize,
+    ty: Ty,
+    schema: &TypeDef,
+) -> Result<DtoValue, Fault> {
+    let ordinal = value
+        .variant()
+        .map(|name| {
+            schema
+                .variants
+                .iter()
+                .position(|variant| variant.name == name)
+                .ok_or(Fault::InvalidAggregateLayout)
+        })
+        .transpose()?;
+    let fields = Members::new(schema, ordinal)?;
+    let layout = fields.layout(ty, scope)?;
+    let mut writer = DtoWriter {
+        scope,
+        fields: &fields,
+        children: (0..fields.types.len()).map(|_| None).collect(),
+        depth: depth + 1,
+    };
+    value.write(&mut writer).map_err(NativeFault::into_fault)?;
+    let children = writer
+        .children
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(Fault::DtoMissingMember)?;
+    writer.scope.construct(&layout, &children)
 }
 
 impl<S: DtoSchema, T: DtoRecord> Decode for NamedDto<S, T> {
@@ -295,33 +392,120 @@ impl<S: DtoSchema, T: DtoRecord> Decode for NamedDto<S, T> {
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
-        let schema = scope
-            .lease
+        let lease = scope.lease.clone();
+        let schema = lease
             .dto_schemas
             .definition_for_value::<S, T>(&S::declaration())
             .ok_or(Fault::InvalidAggregateLayout)?;
-        let root = value.root()?;
-        let ty = Self::ty();
-        let ordinal = (!schema.variants.is_empty())
-            .then(|| scope.enum_tag(root, &ty).map(usize::from))
-            .transpose()?;
-        let fields = Members::new(schema, ordinal)?;
-        let layout = fields.layout(ty, scope)?;
-        let children = scope
-            .snapshot(&layout, value)?
-            .into_iter()
-            .map(Some)
-            .collect();
-        let mut reader = DtoReader {
-            scope,
-            fields: &fields,
-            children,
-            depth: depth + 1,
-        };
-        let result = T::read(&mut reader).map_err(NativeFault::into_fault)?;
-        if reader.children.iter().any(Option::is_some) {
-            return Err(Fault::DtoMissingMember);
-        }
-        Ok(Self::new(result))
+        decode_record(value, scope, depth, Self::ty(), schema).map(Self::new)
     }
+}
+
+fn decode_record<T: DtoRecord>(
+    value: DtoValue,
+    scope: &mut Conversion<'_, '_>,
+    depth: usize,
+    ty: Ty,
+    schema: &TypeDef,
+) -> Result<T, Fault> {
+    let root = value.root()?;
+    let ordinal = (!schema.variants.is_empty())
+        .then(|| scope.enum_tag(root, &ty).map(usize::from))
+        .transpose()?;
+    let fields = Members::new(schema, ordinal)?;
+    let layout = fields.layout(ty, scope)?;
+    let children = scope
+        .snapshot(&layout, value)?
+        .into_iter()
+        .map(Some)
+        .collect();
+    let mut reader = DtoReader {
+        scope,
+        fields: &fields,
+        children,
+        depth: depth + 1,
+    };
+    let result = T::read(&mut reader).map_err(NativeFault::into_fault)?;
+    if reader.children.iter().any(Option::is_some) {
+        return Err(Fault::DtoMissingMember);
+    }
+    Ok(result)
+}
+
+/// The derive selects the checked codec. Authority still comes from this
+/// publication's independent Rust-type registration, never the Rust shape alone.
+pub(crate) trait RegisteredCodec<T> {
+    fn encode(
+        value: T,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+        ty: Ty,
+        schema: &TypeDef,
+    ) -> Result<DtoValue, Fault>;
+
+    fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+        ty: Ty,
+        schema: &TypeDef,
+    ) -> Result<T, Fault>;
+}
+
+impl<T: DtoRecord> RegisteredCodec<T> for T {
+    fn encode(
+        value: T,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+        ty: Ty,
+        schema: &TypeDef,
+    ) -> Result<DtoValue, Fault> {
+        scope.node(depth)?;
+        encode_record(value, scope, depth, ty, schema)
+    }
+
+    fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+        ty: Ty,
+        schema: &TypeDef,
+    ) -> Result<T, Fault> {
+        scope.node(depth)?;
+        decode_record(value, scope, depth, ty, schema)
+    }
+}
+
+pub(crate) fn encode_registered<T: DtoDefinition>(
+    value: T,
+    scope: &mut Conversion<'_, '_>,
+    depth: usize,
+) -> Result<DtoValue, Fault>
+where
+    T::Codec: RegisteredCodec<T>,
+{
+    let lease = scope.lease.clone();
+    let (ty, schema) = registered::<T>(&lease.dto_schemas)?;
+    <T::Codec as RegisteredCodec<T>>::encode(value, scope, depth, ty, schema)
+}
+
+pub(crate) fn decode_registered<T: DtoDefinition>(
+    value: DtoValue,
+    scope: &mut Conversion<'_, '_>,
+    depth: usize,
+) -> Result<T, Fault>
+where
+    T::Codec: RegisteredCodec<T>,
+{
+    let lease = scope.lease.clone();
+    let (ty, schema) = registered::<T>(&lease.dto_schemas)?;
+    <T::Codec as RegisteredCodec<T>>::decode(value, scope, depth, ty, schema)
+}
+
+fn registered<T: DtoDefinition>(schemas: &DtoSchemas) -> Result<(Ty, &TypeDef), Fault> {
+    let id = schemas.target::<T>().ok_or(Fault::InvalidAggregateLayout)?;
+    let schema = schemas
+        .for_declaration(id)
+        .ok_or(Fault::InvalidAggregateLayout)?;
+    Ok((T::KIND.ty(id.clone()), schema))
 }

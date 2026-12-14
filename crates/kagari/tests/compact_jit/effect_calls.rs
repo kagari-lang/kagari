@@ -317,22 +317,34 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     let root = actor.root_host(&registration).unwrap();
 
     // Warm the marker alone so each effectful call has exactly two script frames.
-    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 0);
+    assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 0);
     let before = actor.jit_entries();
-    assert_eq!(actor.call(run, (&root, 0, 10), &cancel).unwrap(), 32);
+    assert_eq!(
+        actor
+            .call_with_cancel(run, (&root, 0, 10), &cancel)
+            .unwrap(),
+        32
+    );
     assert_eq!(actor.jit_entries() - before, 2, "run and producer");
 
     let before = actor.jit_entries();
     let attempt = CancellationToken::default();
     if EXECUTION_CANCELLATION {
-        let error = actor.call(run, (&root, 1, -2), &attempt).unwrap_err();
+        let error = actor
+            .call_with_cancel(run, (&root, 1, -2), &attempt)
+            .unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
         assert!(
             swallowed.load(Ordering::Relaxed),
             "provider never reached its Ok(999) path"
         );
     } else {
-        assert_eq!(actor.call(run, (&root, 1, -2), &attempt).unwrap(), 997);
+        assert_eq!(
+            actor
+                .call_with_cancel(run, (&root, 1, -2), &attempt)
+                .unwrap(),
+            997
+        );
         assert!(!swallowed.load(Ordering::Relaxed));
     }
     assert_eq!(
@@ -342,32 +354,39 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     );
     let committed_after_attempt = if EXECUTION_CANCELLATION { 22 } else { 999 };
     assert_eq!(
-        actor.call(committed, (), &cancel).unwrap(),
+        actor.call_with_cancel(committed, (), &cancel).unwrap(),
         committed_after_attempt
     );
 
     let before = actor.jit_entries();
-    let panic = catch_unwind(AssertUnwindSafe(|| actor.call(run, (&root, 2, 7), &cancel)))
-        .expect_err("provider panic did not resume to the Rust caller");
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        actor.call_with_cancel(run, (&root, 2, 7), &cancel)
+    }))
+    .expect_err("provider panic did not resume to the Rust caller");
     assert_eq!(
         panic.downcast_ref::<ProviderPanic>(),
         Some(&ProviderPanic(15))
     );
     assert_eq!(actor.jit_entries() - before, 2);
     assert_eq!(
-        actor.call(committed, (), &cancel).unwrap(),
+        actor.call_with_cancel(committed, (), &cancel).unwrap(),
         committed_after_attempt
     );
 
     // Reacquire the same unique loan; the scheduled route below will also use
     // the full frame limit. Pre-fault Rust payload mutations are not rolled back.
     let before = actor.jit_entries();
-    assert_eq!(actor.call(run, (&root, 0, 3), &cancel).unwrap(), 14);
+    assert_eq!(
+        actor.call_with_cancel(run, (&root, 0, 3), &cancel).unwrap(),
+        14
+    );
     assert_eq!(actor.jit_entries() - before, 2);
-    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 11);
+    assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 11);
 
     let before = actor.jit_entries();
-    let observed = actor.submit(scheduled, (&root, 0, 4), &cancel).unwrap();
+    let observed = actor
+        .submit_with_cancel(scheduled, (&root, 0, 4), &cancel)
+        .unwrap();
     assert!(observed.outcome().is_none());
     assert_eq!(actor.jit_entries(), before);
     let mut saw_run = false;
@@ -386,10 +405,12 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         before,
         "observation also disables JIT inside the Host callback's reentry"
     );
-    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 14);
+    assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 14);
 
     let before = actor.jit_entries();
-    let native = actor.submit(scheduled, (&root, 0, 5), &cancel).unwrap();
+    let native = actor
+        .submit_with_cancel(scheduled, (&root, 0, 5), &cancel)
+        .unwrap();
     assert!(native.outcome().is_none());
     assert_eq!(actor.jit_entries(), before);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -399,7 +420,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         2,
         "the async resume stays interpreted; run and reentered producer enter JIT"
     );
-    assert_eq!(actor.call(committed, (), &cancel).unwrap(), 17);
+    assert_eq!(actor.call_with_cancel(committed, (), &cancel).unwrap(), 17);
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {
@@ -461,13 +482,13 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     // Initialize TRACE before the four-frame helper route stores the Err.
     let initial = actor.run_entry(&cancel).unwrap();
     assert!(actor.entry_failure(&initial).unwrap().is_none());
-    actor.call(save, (17,), &cancel).unwrap();
-    let first = actor.call(invoke, (1,), &cancel).unwrap();
+    actor.call_with_cancel(save, (17,), &cancel).unwrap();
+    let first = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert_eq!(actor.string(&first).unwrap(), "retained-v1");
     let marker = actor.run_entry(&cancel).unwrap();
     let failure = actor.entry_failure(&marker).unwrap().expect("v1 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(17));
-    let v1_trap = actor.call(current, (0,), &cancel).unwrap_err();
+    let v1_trap = actor.call_with_cancel(current, (0,), &cancel).unwrap_err();
     assert_eq!(v1_trap.kind(), RuntimeErrorKind::ScriptTrap);
     let v1 = v1_trap.location().unwrap();
     assert_eq!(
@@ -494,7 +515,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     program.publish(update).unwrap();
 
     let before = actor.jit_entries();
-    let Err(error) = actor.call(invoke, (0,), &cancel) else {
+    let Err(error) = actor.call_with_cancel(invoke, (0,), &cancel) else {
         panic!("the retained closure did not reach the current trap");
     };
     // HashValue in the closed helper is intentionally interpreted; its ordinary
@@ -522,13 +543,13 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     let failure = actor.entry_failure(&marker).unwrap().expect("v2 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(117));
 
-    let retained = actor.call(invoke, (1,), &cancel).unwrap();
+    let retained = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert!(ptr::eq(
         actor.string(&first).unwrap(),
         actor.string(&retained).unwrap()
     ));
-    actor.call(save, (29,), &cancel).unwrap();
-    let fresh = actor.call(invoke, (1,), &cancel).unwrap();
+    actor.call_with_cancel(save, (29,), &cancel).unwrap();
+    let fresh = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert_eq!(actor.string(&fresh).unwrap(), "fresh-v2");
 }
 
@@ -562,42 +583,42 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
         ..Default::default()
     });
     assert_eq!(
-        actor.call(order, (), &cancel).unwrap(),
+        actor.call_with_cancel(order, (), &cancel).unwrap(),
         0,
         "initializers stay cold"
     );
 
     let before = actor.jit_entries();
-    assert_eq!(actor.call(number, (), &cancel).unwrap(), 1);
+    assert_eq!(actor.call_with_cancel(number, (), &cancel).unwrap(), 1);
     assert_eq!(actor.jit_entries() - before, 3, "reader, initializer, note");
     let before = actor.jit_entries();
-    actor.call(store, (), &cancel).unwrap();
+    actor.call_with_cancel(store, (), &cancel).unwrap();
     assert_eq!(
         actor.jit_entries() - before,
         6,
         "store, RHS note, initializer, make_items, its note and churn"
     );
     assert_eq!(
-        actor.call(order, (), &cancel).unwrap(),
+        actor.call_with_cancel(order, (), &cancel).unwrap(),
         123,
         "RHS ran once before initialization"
     );
 
     // Each churn loop allocates far more than the heap limit. During the
     // initializer the pending RHS is a frame root; here only the static roots it.
-    assert_eq!(actor.call(churn, (7,), &cancel).unwrap(), 1792);
+    assert_eq!(actor.call_with_cancel(churn, (7,), &cancel).unwrap(), 1792);
     let before = actor.jit_entries();
-    assert_eq!(actor.call(number, (), &cancel).unwrap(), 1);
-    assert_eq!(actor.call(items, (), &cancel).unwrap(), 12);
+    assert_eq!(actor.call_with_cancel(number, (), &cancel).unwrap(), 1);
+    assert_eq!(actor.call_with_cancel(items, (), &cancel).unwrap(), 12);
     assert_eq!(
         actor.jit_entries() - before,
         2,
         "warm reads did not rerun recipes"
     );
-    assert_eq!(actor.call(order, (), &cancel).unwrap(), 123);
+    assert_eq!(actor.call_with_cancel(order, (), &cancel).unwrap(), 123);
 
     let before = actor.jit_entries();
-    let first = actor.call(broken, (), &cancel).unwrap_err();
+    let first = actor.call_with_cancel(broken, (), &cancel).unwrap_err();
     assert_eq!(
         actor.jit_entries() - before,
         4,
@@ -609,7 +630,7 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
         "100 / (tag % 2)"
     );
     let before = actor.jit_entries();
-    let retry = actor.call(broken, (), &cancel).unwrap_err();
+    let retry = actor.call_with_cancel(broken, (), &cancel).unwrap_err();
     assert_eq!(
         actor.jit_entries() - before,
         1,
@@ -623,8 +644,8 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
         "{retry}"
     );
     assert_eq!(retry.location().unwrap().word_pc(), poisoned_pc);
-    assert_eq!(actor.call(order, (), &cancel).unwrap(), 1234);
-    assert_eq!(actor.call(items, (), &cancel).unwrap(), 12);
+    assert_eq!(actor.call_with_cancel(order, (), &cancel).unwrap(), 1234);
+    assert_eq!(actor.call_with_cancel(items, (), &cancel).unwrap(), 12);
 }
 
 #[test]
@@ -662,7 +683,11 @@ fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
         for &(name, value, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
             let before = actor.jit_entries();
-            assert_eq!(actor.call(function, (), &cancel).unwrap(), value, "{name}");
+            assert_eq!(
+                actor.call_with_cancel(function, (), &cancel).unwrap(),
+                value,
+                "{name}"
+            );
             assert_eq!(actor.jit_entries() - before, entries, "{name}");
         }
     }
@@ -759,7 +784,7 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         let function = program.bind::<(), i32>(name).unwrap();
         let before = actor.jit_entries();
         assert_eq!(
-            actor.call(function, (), &cancel).unwrap(),
+            actor.call_with_cancel(function, (), &cancel).unwrap(),
             expected,
             "{name}"
         );

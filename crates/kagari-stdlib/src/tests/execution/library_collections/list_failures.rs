@@ -40,7 +40,7 @@ fn vec_nc04a_equality_checks_revisions_only_on_the_next_read() {
     let effects = program.bind::<(), DtoRoot<(i32, u64)>>("effects").unwrap();
     for (mode, expected) in [(0, (1426, 0)), (1, (1425, 0)), (2, (1425, 0)), (3, (11, 2))] {
         let mut actor = program.runtime(Default::default());
-        let result = actor.call(attempt, (mode,), &cancel);
+        let result = actor.call_with_cancel(attempt, (mode,), &cancel);
         match mode {
             // A mismatch returns without reading the edited right vector again.
             0 | 3 => assert!(!result.unwrap()),
@@ -56,7 +56,7 @@ fn vec_nc04a_equality_checks_revisions_only_on_the_next_read() {
                 );
             }
         }
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
                 .decode_dto(&snapshot, Default::default(), &cancel)
@@ -96,10 +96,18 @@ fn vec_nc02_exclusive_edit_rejects_aliases_and_cursor_reads() {
     ] {
         let attempt = program.bind::<(), ()>(member).unwrap();
         let mut actor = program.runtime(Default::default());
-        let error = actor.call(attempt, (), &cancel).expect_err(member);
+        let error = actor
+            .call_with_cancel(attempt, (), &cancel)
+            .expect_err(member);
         assert_vec_fault(error, "collection access conflict");
-        assert!(actor.call(unchanged, (), &cancel).unwrap(), "{member}");
-        assert!(actor.call(push, (), &cancel).unwrap(), "{member}");
+        assert!(
+            actor.call_with_cancel(unchanged, (), &cancel).unwrap(),
+            "{member}"
+        );
+        assert!(
+            actor.call_with_cancel(push, (), &cancel).unwrap(),
+            "{member}"
+        );
     }
 }
 
@@ -113,16 +121,16 @@ fn vec_nc02_cursor_survives_set_and_reserve_but_not_push() {
     let push = program.bind::<(), bool>("push").unwrap();
     let read = program.bind::<(), DtoRoot<Option<i32>>>("read").unwrap();
     let mut actor = program.runtime(Default::default());
-    actor.call(start, (), &cancel).unwrap();
+    actor.call_with_cancel(start, (), &cancel).unwrap();
     assert_vec_fault(
-        actor.call(invalid, (), &cancel).unwrap_err(),
+        actor.call_with_cancel(invalid, (), &cancel).unwrap_err(),
         "collection index out of bounds",
     );
-    assert!(actor.call(nonstructural, (), &cancel).unwrap());
-    assert!(actor.call(push, (), &cancel).unwrap());
+    assert!(actor.call_with_cancel(nonstructural, (), &cancel).unwrap());
+    assert!(actor.call_with_cancel(push, (), &cancel).unwrap());
     assert_invalidated(
         actor
-            .call(read, (), &cancel)
+            .call_with_cancel(read, (), &cancel)
             .err()
             .expect("read after push"),
     );
@@ -170,8 +178,8 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
             max_heap_bytes: 8192,
             ..Default::default()
         });
-        actor.call(start, (), &cancel).unwrap();
-        let result = actor.call(attempt, (should_cancel,), token);
+        actor.call_with_cancel(start, (), &cancel).unwrap();
+        let result = actor.call_with_cancel(attempt, (should_cancel,), token);
         if should_cancel {
             assert!(interrupt.check().is_err());
             #[cfg(feature = "cancellation")]
@@ -186,7 +194,7 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
             assert_eq!(error.to_string(), "integer division by zero");
         }
-        let snapshot = actor.call(contents, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(contents, (), &cancel).unwrap();
         let (len, a, b, c, d) = actor
             .decode_dto(&snapshot, Default::default(), &cancel)
             .unwrap();
@@ -199,7 +207,7 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
         }
         keys.sort_unstable();
         assert_eq!(keys, [0, 1, 2, 3]);
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         let expected = if should_cancel && !cfg!(feature = "cancellation") {
             (5, 5, 136)
         } else {
@@ -211,7 +219,7 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
                 .unwrap(),
             expected
         );
-        assert_invalidated(actor.call(read, (), &cancel).unwrap_err());
+        assert_invalidated(actor.call_with_cancel(read, (), &cancel).unwrap_err());
     }
 }
 
@@ -231,10 +239,10 @@ fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
     let mut actor = program.runtime(Default::default());
 
     let retain = program.bind::<(), ()>("retain_attempt").unwrap();
-    let error = actor.call(retain, (), &cancel).unwrap_err();
+    let error = actor.call_with_cancel(retain, (), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
     assert_eq!(error.to_string(), "integer division by zero");
-    let snapshot = actor.call(retained, (), &cancel).unwrap();
+    let snapshot = actor.call_with_cancel(retained, (), &cancel).unwrap();
     let (calls, len, kept, a, b) = actor
         .decode_dto(&snapshot, Default::default(), &cancel)
         .unwrap();
@@ -244,10 +252,10 @@ fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
     assert_eq!(unvisited, [3, 4]);
 
     let dedup = program.bind::<(), ()>("dedup_attempt").unwrap();
-    let error = actor.call(dedup, (), &cancel).unwrap_err();
+    let error = actor.call_with_cancel(dedup, (), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
     assert_eq!(error.to_string(), "integer division by zero");
-    let snapshot = actor.call(deduped, (), &cancel).unwrap();
+    let snapshot = actor.call_with_cancel(deduped, (), &cancel).unwrap();
     let (calls, len, first, second, a, b) = actor
         .decode_dto(&snapshot, Default::default(), &cancel)
         .unwrap();
@@ -272,14 +280,14 @@ fn aliased_list_edits_commit_before_wrapped_invalidation_and_allow_cutoff() {
     });
 
     for _ in 0..128 {
-        let error = actor.call(attempt, (), &cancel).unwrap_err();
+        let error = actor.call_with_cancel(attempt, (), &cancel).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(error.to_string(), "integer division by zero");
         assert_eq!(
             error.location().unwrap().function().declaration.name(),
             Some("structurally_modified_iterator")
         );
-        let snapshot = actor.call(committed, (), &cancel).unwrap();
+        let snapshot = actor.call_with_cancel(committed, (), &cancel).unwrap();
         let snapshot = actor
             .decode_dto(&snapshot, Default::default(), &cancel)
             .unwrap();
@@ -289,6 +297,6 @@ fn aliased_list_edits_commit_before_wrapped_invalidation_and_allow_cutoff() {
         assert_eq!(snapshot, (2, 1, 1, 1, 2, 0));
         // A take cursor that reached its limit stops before observing another
         // mutation. A fresh cursor can still read the fully edited list.
-        assert!(actor.call(cutoff, (), &cancel).unwrap());
+        assert!(actor.call_with_cancel(cutoff, (), &cancel).unwrap());
     }
 }

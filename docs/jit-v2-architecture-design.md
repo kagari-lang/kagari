@@ -443,8 +443,8 @@ perform the required checks in order and commit entry only on success.
 
 1. **Logical execution.** Account for frames and bytes using the same
    [Scratch rules](../crates/kagari-runtime/src/vm/scratch.rs) as the
-   interpreter. The current fields are `Limits.frames` and `Limits.bytes`.
-   The [SDK proposal](sdk-api-redesign.md) renames the type to `RuntimeLimits`.
+   interpreter. Use `RuntimeLimits.frames` and `RuntimeLimits.bytes` from
+   the [embedding contract](spec/embedding-api.md).
    Count scalar and reference windows, frame records, retained images and
    guards even when values occupy machine registers. Share Runtime's checked
    reservation calculation. A depth counter and shadow slots alone do not

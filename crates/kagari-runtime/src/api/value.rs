@@ -6,6 +6,8 @@ use kagari_types::{
     ty::{NominalTy, Ty},
 };
 
+use super::runtime::conversion::{CallArgument, CallParameters, CallResult};
+
 use crate::{
     host::HostHandle,
     native::binding::{ReferenceType, host::HostDeclaration},
@@ -161,7 +163,10 @@ impl<T> FutureRoot<T> {
     private_bounds,
     reason = "argument construction is private to the runtime"
 )]
-pub trait Parameter: for<'a> sealed::Parameter<Arg<'a> = Self::Input<'a>> {
+pub trait Parameter:
+    for<'a> CallArgument<Given<'a> = Self::Input<'a>>
+    + for<'a> sealed::Parameter<Arg<'a> = Self::Input<'a>>
+{
     type Input<'a>;
 
     fn ty() -> Ty;
@@ -169,7 +174,7 @@ pub trait Parameter: for<'a> sealed::Parameter<Arg<'a> = Self::Input<'a>> {
 
 /// A sealed argument carrier that can also be returned by a typed call.
 #[allow(private_bounds, reason = "VM value decoding is private to the runtime")]
-pub trait ValueType: Parameter + sealed::ValueType + Sized + 'static {}
+pub trait ValueType: Parameter + CallResult + sealed::ValueType + Sized + 'static {}
 
 impl<T: Scalar> Parameter for T {
     type Input<'a> = T;
@@ -390,7 +395,10 @@ impl<T: ValueType> sealed::ValueType for FutureRoot<T> {
 /// }
 /// ```
 #[allow(private_bounds, reason = "bank encoding is private to the runtime")]
-pub trait Parameters: for<'a> sealed::Parameters<Args<'a> = Self::Inputs<'a>> {
+pub trait Parameters:
+    for<'a> CallParameters<Arguments<'a> = Self::Inputs<'a>>
+    + for<'a> sealed::Parameters<Args<'a> = Self::Inputs<'a>>
+{
     type Inputs<'a>;
 }
 

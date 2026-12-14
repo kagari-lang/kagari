@@ -93,9 +93,9 @@ fn main() {
     let root_score = program.bind::<(), i32>("score").unwrap();
     let score = program.bind::<(), i32>(&path("score")).unwrap();
     let selected = program.bind::<(), i32>(&path("selected")).unwrap();
-    assert_eq!(actor.call(root_score, (), &cancel).unwrap(), -1);
-    assert_eq!(actor.call(score, (), &cancel).unwrap(), 100);
-    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 100);
+    assert_eq!(actor.call_with_cancel(root_score, (), &cancel).unwrap(), -1);
+    assert_eq!(actor.call_with_cancel(score, (), &cancel).unwrap(), 100);
+    assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 100);
     let new = program
         .bind_associated_function::<(), Player>(&avatar, &[], "new", &[])
         .unwrap();
@@ -130,14 +130,16 @@ fn main() {
             .unwrap();
     };
 
-    let player = actor.call(new, (), &cancel).unwrap();
-    let alias = actor.call(roundtrip, (&player,), &cancel).unwrap();
+    let player = actor.call_with_cancel(new, (), &cancel).unwrap();
+    let alias = actor
+        .call_with_cancel(roundtrip, (&player,), &cancel)
+        .unwrap();
     assert_eq!(hp(&mut actor, &player, &initial_hp), 100);
     set_hp(&mut actor, &alias, &initial_hp, 90);
     let player_receiver = actor.call_struct(&reflect, (&player,), &cancel).unwrap();
     assert_eq!(
         actor
-            .call_method(&player_receiver, &damage, (10,), &cancel)
+            .call_method_with_cancel(&player_receiver, &damage, (10,), &cancel)
             .unwrap(),
         80
     );
@@ -146,7 +148,7 @@ fn main() {
         .unwrap();
     let healed = finish(&mut actor, healed);
     assert_eq!(hp(&mut actor, &healed, &initial_hp), 85);
-    let fresh_player = actor.submit(fresh, (), &cancel).unwrap();
+    let fresh_player = actor.submit_with_cancel(fresh, (), &cancel).unwrap();
     let fresh_player = finish(&mut actor, fresh_player);
     assert_eq!(hp(&mut actor, &fresh_player, &initial_hp), 100);
 
@@ -179,8 +181,10 @@ fn main() {
     let echo = program
         .bind_async::<(Player,), Player>(&path("roundtrip_async"))
         .unwrap();
-    let argument = actor.call(new, (), &cancel).unwrap();
-    let pending = actor.submit(echo, (&argument,), &cancel).unwrap();
+    let argument = actor.call_with_cancel(new, (), &cancel).unwrap();
+    let pending = actor
+        .submit_with_cancel(echo, (&argument,), &cancel)
+        .unwrap();
     set_hp(&mut actor, &argument, &initial_hp, 123);
     drop(argument);
     assert!(pending.outcome().is_none());
@@ -199,10 +203,13 @@ fn main() {
     program.publish(update).unwrap();
     // The retained alias follows the current body of its original declaration.
     // A new lookup follows the newly published alias target.
-    assert_eq!(actor.call(score, (), &cancel).unwrap(), 200);
-    assert_eq!(actor.call(selected, (), &cancel).unwrap(), 200);
+    assert_eq!(actor.call_with_cancel(score, (), &cancel).unwrap(), 200);
+    assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 200);
     let retargeted = program.bind::<(), i32>(&path("selected")).unwrap();
-    assert_eq!(actor.call(retargeted, (), &cancel).unwrap(), 201);
+    assert_eq!(
+        actor.call_with_cancel(retargeted, (), &cancel).unwrap(),
+        201
+    );
 
     assert_eq!(
         actor
@@ -215,7 +222,9 @@ fn main() {
     assert_eq!(hp(&mut actor, &old_player, &initial_hp), 123);
     set_hp(&mut actor, &old_player, &initial_hp, 124);
     assert_eq!(hp(&mut actor, &old_player, &initial_hp), 124);
-    let current_echo = actor.submit(echo, (&old_player,), &cancel).unwrap();
+    let current_echo = actor
+        .submit_with_cancel(echo, (&old_player,), &cancel)
+        .unwrap();
     let current_echo = finish(&mut actor, current_echo);
     assert_eq!(hp(&mut actor, &current_echo, &initial_hp), 125);
 
@@ -223,17 +232,17 @@ fn main() {
         .bind_struct_field::<i32>(&avatar, &[], "hp")
         .unwrap();
     let current = program.bind_async::<(), Player>(&path("make")).unwrap();
-    let new_player = actor.submit(current, (), &cancel).unwrap();
+    let new_player = actor.submit_with_cancel(current, (), &cancel).unwrap();
     let new_player = finish(&mut actor, new_player);
     assert_eq!(hp(&mut actor, &new_player, &current_hp), 200);
-    let retained_player = actor.submit(make, (), &cancel).unwrap();
+    let retained_player = actor.submit_with_cancel(make, (), &cancel).unwrap();
     let retained_player = finish(&mut actor, retained_player);
     assert_eq!(hp(&mut actor, &retained_player, &current_hp), 200);
-    let constructed = actor.call(new, (), &cancel).unwrap();
+    let constructed = actor.call_with_cancel(new, (), &cancel).unwrap();
     assert_eq!(hp(&mut actor, &constructed, &current_hp), 200);
     assert_eq!(
         actor
-            .call_method(&player_receiver, &damage, (3,), &cancel)
+            .call_method_with_cancel(&player_receiver, &damage, (3,), &cancel)
             .unwrap(),
         80
     );

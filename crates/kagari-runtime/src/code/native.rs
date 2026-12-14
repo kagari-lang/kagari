@@ -455,7 +455,7 @@ impl<'a> NativeTargets<'a> {
                 Err(error) => return Ok(PendingImport::unavailable(error)),
             }
         }
-        let payload_tags = if matches!(invoker, NativeInvoker::Plain(_)) {
+        let payload_tags = if matches!(invoker, NativeInvoker::Plain(_) | NativeInvoker::Bound(_)) {
             storage.payload_tags(&import.signature.params)
         } else {
             Box::default()

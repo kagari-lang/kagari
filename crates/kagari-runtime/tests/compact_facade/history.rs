@@ -54,18 +54,21 @@ fn script_history_runs_from_source_and_standalone_bytecode() {
     let capture = shared.bind::<(i32,), ()>("capture").unwrap();
     let apply = shared.bind::<(i32,), i32>("apply").unwrap();
     let mut actor = shared.runtime(limited_heap());
-    actor.call(capture, (4,), &cancel).unwrap();
+    actor.call_with_cancel(capture, (4,), &cancel).unwrap();
     let next = HISTORY
         .replace("value * 2", "value * 3")
         .replace("adjust(value + offset) + 1", "adjust(value + offset) + 10");
     let update = shared.prepare_update(compile(&next), &cancel).unwrap();
     shared.publish(update).unwrap();
-    actor.call(capture, (5,), &cancel).unwrap();
+    actor.call_with_cancel(capture, (5,), &cancel).unwrap();
     collect_under_quota(&mut actor, &cancel);
     // Both closures call current adjust, but the older one retains its +1 body
     // and its captured offset across the backing buffer's growth and GC.
     for expected in [34, 22, -1] {
-        assert_eq!(actor.call(apply, (3,), &cancel).unwrap(), expected);
+        assert_eq!(
+            actor.call_with_cancel(apply, (3,), &cancel).unwrap(),
+            expected
+        );
     }
 }
 
@@ -94,26 +97,34 @@ fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
     let mut sibling = program.runtime(RuntimeLimits::default());
     assert_eq!(
         sibling
-            .call_method(&owner, &len, (), cancel)
+            .call_method_with_cancel(&owner, &len, (), cancel)
             .unwrap_err()
             .kind(),
         RuntimeErrorKind::StaleHandle
     );
-    assert_eq!(actor.call(inspect, (), cancel).unwrap(), 1);
+    assert_eq!(actor.call_with_cancel(inspect, (), cancel).unwrap(), 1);
     assert_eq!(
-        actor.call(write, (), cancel).unwrap_err().kind(),
+        actor
+            .call_with_cancel(write, (), cancel)
+            .unwrap_err()
+            .kind(),
         RuntimeErrorKind::HostCallFailure
     );
     assert_eq!(
-        actor.call(read, (), cancel).unwrap_err().kind(),
+        actor.call_with_cancel(read, (), cancel).unwrap_err().kind(),
         RuntimeErrorKind::HostCallFailure
     );
-    assert_eq!(actor.call_method(&owner, &len, (), cancel).unwrap(), 1);
+    assert_eq!(
+        actor
+            .call_method_with_cancel(&owner, &len, (), cancel)
+            .unwrap(),
+        1
+    );
 
     // The callback's 4 KiB array cannot fit beside live ballast. A failed
     // revision must neither replace the entry nor strand the exclusive guard.
     let ballast = actor.root_string(&"b".repeat(6 * 1024), cancel).unwrap();
-    let Err(error) = actor.call(collect, (23,), cancel) else {
+    let Err(error) = actor.call_with_cancel(collect, (23,), cancel) else {
         panic!("the callback must exceed the live quota");
     };
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
@@ -123,9 +134,14 @@ fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
     );
     assert_eq!(actor.string(&ballast).unwrap().len(), 6 * 1024);
     drop(ballast);
-    let result = actor.call(collect, (23,), cancel).unwrap();
+    let result = actor.call_with_cancel(collect, (23,), cancel).unwrap();
     assert_eq!(actor.string(&result).unwrap(), "stored 17|fresh 🦀 23");
-    assert_eq!(actor.call_method(&owner, &len, (), cancel).unwrap(), 0);
+    assert_eq!(
+        actor
+            .call_method_with_cancel(&owner, &len, (), cancel)
+            .unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -142,7 +158,7 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     let mut actor = shared.runtime(limited_heap());
     let step = shared.bind::<(), StringRoot>("step").unwrap();
     let assert_step = |actor: &mut Runtime, expected| {
-        let result = actor.call(step, (), &cancel).unwrap();
+        let result = actor.call_with_cancel(step, (), &cancel).unwrap();
         assert_eq!(actor.string(&result).unwrap(), expected);
     };
     assert_step(&mut actor, "A: staged");

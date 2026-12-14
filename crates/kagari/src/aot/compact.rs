@@ -13,7 +13,7 @@ use kagari_exec::{
         NativeBundleManifest, symbol,
     },
 };
-use kagari_runtime::compact::{Engine, Program};
+use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
 use std::{path::Path, sync::Arc};
 
 /// The complete verified artifact and its optional per-body native implementation.
@@ -96,7 +96,7 @@ impl AotBundle {
         engine: &Engine,
         policy: AotPolicy,
         cancel: &CancellationToken,
-    ) -> Result<Program, AotError> {
+    ) -> Result<Program, AotAdmissionError> {
         let (program, _) = self.artifact.into_parts();
         // SAFETY: load associated this image with this exact verifier seal.
         unsafe {
@@ -107,7 +107,6 @@ impl AotBundle {
                 cancel,
             )
         }
-        .map_err(|error| AotError(error.to_string()))
     }
 }
 

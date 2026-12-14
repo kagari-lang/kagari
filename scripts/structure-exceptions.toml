@@ -6,16 +6,9 @@
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, ScalarCompletion, StringCompletion, Task, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, NativeTarget}, payload::NativeData, }, scalar::Scalar, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
-reason = "RE03 embedders share the canonical actor, publication proofs and sealed Host/Native installation. Public integration tests exercise branded callbacks, edge-free managed storage and detached String completion without exposing raw bank coordinates, heap slots, or registries."
+declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, ScalarCompletion, StringCompletion, Task, conversion::{CallParameters, CallResult, Root}, diagnostics::ConversionStage, dynamic::{Func, ValType, Value}, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, NativeTarget}, payload::NativeData, }, scalar::Scalar, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
+reason = "The SDK shares Runtime actors, typed and dynamic handles, conversion stages and explicit roots. SDK value tests and direct Runtime consumers use checked call and Host/Native installation contracts without exposing raw bank coordinates, heap slots or registries."
 evidence = "docs/architecture/runtime.md"
-
-[[exceptions]]
-path = "crates/kagari/src/lib.rs"
-rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::compact::{ AsyncFunc, Engine, HostPackage, Program, Runtime, SharedProgram, TypedFunc, };"
-reason = "The embedding SDK umbrella exposes the Runtime-owned installation, linked program, actor and typed handles without defining SDK wrappers."
-evidence = "docs/spec/embedding-api.md"
 
 [[exceptions]]
 path = "crates/kagari/src/engine/source.rs"
@@ -86,7 +79,7 @@ path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
 declaration = "pub use crate::{ api::value::DtoRoot, vm::dto::{ derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape}, named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto}, types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType}, }, };"
 evidence = "docs/architecture/runtime.md"
-reason = "The serde_interop example uses the optional Serde carrier with the same admitted nominal DTO schemas and owned actor roots as the direct codec."
+reason = "Direct consumers such as the compact composition map entry tests use DtoRoot with independently admitted schemas. The SDK derives and actor conversions use the same checked field, shape and limit contracts."
 
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
@@ -150,3 +143,171 @@ rule = "reexport-whitelist"
 declaration = "pub use crate::api::program::native_members::{ NativeAssociatedFunction, NativeMemberBindError, NativeMemberSelector, NativeMethod, };"
 reason = "Typed inherent Native member handles expose only existing retained call witnesses and preserve actor-local payload authority."
 evidence = "docs/architecture/runtime.md"
+
+[[exceptions]]
+path = "crates/kagari/src/__private.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::{ compact::{ DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape, DtoWriter, HostType, InstallError, ManagedType, NativeData, NativeFault, NativeTarget, }, host::HostField, };"
+reason = "SDK derive expansions require the exact checked DTO, Host and Native contracts in standalone consumers without a direct Runtime dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/__private.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{SerdeDto, SerdeFieldType};"
+reason = "KagariSchema describes checked Serde fields using the same Runtime contracts as the encoder."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/__private.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_types::ty::Ty;"
+reason = "The generated schema field implementation returns the canonical declaration type without an extra types dependency in the consumer."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use module::{ModuleBuilder, NativeBundle, NativeModule};"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use engine::builder::{Engine, EngineBuilder};"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use failure::{Error, Result};"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::{ compact::{ AsyncFunc, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx, NativeFault, NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, };"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use program::{Executable, Program, SharedProgram};"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData};"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_derive::KagariSchema;"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_stdlib::selection::StdModule;"
+reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/prelude.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ AsyncFunc, DriveStatus, Engine, EngineBuilder, Executable, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, SharedProgram, Task, TypedFunc, ValType, Value, };"
+reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/prelude.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{HostType, KagariType, KagariValue, NativeData};"
+reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/prelude.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::KagariSchema;"
+reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/prelude.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::StdModule;"
+reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::program::reload::PreparedUpdate;"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_base::{ cancellation::CancellationToken, identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId}, };"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{ BindError, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, SharedHost, StructField, StructMethod, StructRoot, TypeMetadata, UniqueHost, Watchdog, };"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::engine::{ packages::PackageBuildSet, source::{ArtifactOptions, SourceSession}, };"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_stdlib::portable::JsonLimits;"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::aot::{AotBundle, AotError, AotPolicy};"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_package::project::{ProjectInputs, ProjectOptions};"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::jit::BackendCounts;"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_types::ty::Ty;"
+reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"

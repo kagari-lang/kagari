@@ -1,4 +1,5 @@
 //! Engine configuration and sealed registration state.
+pub(crate) mod builder;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 mod jit;
 #[cfg(feature = "source")]

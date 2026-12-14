@@ -194,7 +194,7 @@ fn large_frames_keep_static_recipes_and_execute_after_stripped_roundtrip() {
         .unwrap();
     let result = installed.bind::<(), i32>("result").unwrap();
     let mut actor = installed.runtime(Default::default());
-    assert_eq!(actor.call(result, (), &cancel).unwrap(), 742);
+    assert_eq!(actor.call_with_cancel(result, (), &cancel).unwrap(), 742);
 }
 
 #[test]

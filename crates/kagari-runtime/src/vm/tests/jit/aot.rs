@@ -136,7 +136,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     assert!(
         matches!(actor.start_entry(&cancel), Err(error) if matches!(error.fault, Fault::RequiredAotSchedulerEntry))
     );
-    assert_eq!(actor.call(named, (), &cancel).unwrap(), 7);
+    assert_eq!(actor.call_with_cancel(named, (), &cancel).unwrap(), 7);
 
     let interrupted = CancellationToken::default();
     CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));

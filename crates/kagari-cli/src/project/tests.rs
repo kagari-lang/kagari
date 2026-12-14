@@ -124,7 +124,10 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         };
         let expected = if entry == "tool" { 19 } else { 42 };
         let mut actor = program.runtime(Default::default());
-        assert_eq!(actor.call(handle, (), &cancel).unwrap(), expected);
+        assert_eq!(
+            actor.call_with_cancel(handle, (), &cancel).unwrap(),
+            expected
+        );
     }
     run_from(
         ProjectAction::Run,
@@ -184,7 +187,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     let program = engine.link(verified, &cancel).unwrap();
     let answer = program.bind::<(), i32>("answer").unwrap();
     let mut actor = program.runtime(Default::default());
-    assert_eq!(actor.call(answer, (), &cancel).unwrap(), 43);
+    assert_eq!(actor.call_with_cancel(answer, (), &cancel).unwrap(), 43);
     assert!(!directory.join("app/Kagari.lock").exists());
     assert!(!directory.join("app/src/target").exists());
 }

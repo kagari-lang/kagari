@@ -1,0 +1,237 @@
+//! The SDK's typed conversions use the same actor as dynamic roots and callbacks.
+#![cfg(feature = "source")]
+
+use kagari::advanced::BindError;
+#[cfg(feature = "derive")]
+use kagari::advanced::LinkError;
+use kagari::{
+    Error, RuntimeErrorKind,
+    advanced::{CancellationToken, ConversionLimits, ConversionStage},
+    prelude::*,
+};
+
+#[cfg(feature = "derive")]
+#[derive(Debug, PartialEq, KagariValue)]
+struct Score {
+    points: i32,
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .module("game", |m| m.dto::<Score>())?
+        .build()?;
+    let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/provider.kgr"))?;
+    let program = engine.load_bytes(&bytes)?;
+    let copy = program.bind::<(Score,), Score>("echo")?;
+    let keep = program.bind::<(Score,), Root<Score>>("echo")?;
+    let reuse = program.bind::<(Root<Score>,), Root<Score>>("echo")?;
+    let increment = program.bind::<(Root<Score>,), Score>("increment")?;
+    let mut actor = program.actor();
+    let owned = actor.call(copy, (Score { points: 7 },))?;
+    assert_eq!(owned.points, 7);
+    let root = actor.call(keep, (owned,))?;
+    let same = actor.call(reuse, (&root,))?;
+    assert_eq!(actor.call(increment, (&root,))?.points, 8);
+    assert_eq!(actor.read_root(&same)?.points, 8);
+    let mut other = program.actor();
+    assert_eq!(
+        other.call(reuse, (&root,)).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn script_owned_conversion_needs_exact_authority_including_mutability() -> kagari::Result<()> {
+    #[derive(Debug, PartialEq, KagariValue)]
+    #[kagari(path = "game::players::Score")]
+    struct Score {
+        points: i32,
+    }
+
+    let source = include_str!("fixtures/sdk/values/script.kgr");
+    let unregistered = Engine::builder()
+        .build()?
+        .compile_module("game::players", source)?;
+    assert!(matches!(
+        unregistered.bind::<(Score,), Score>("echo"),
+        Err(Error::Bind(BindError::Signature))
+    ));
+    let engine = Engine::builder().authorize_dto::<Score>()?.build()?;
+    let program = engine.compile_module("game::players", source)?;
+    let echo = program.bind::<(Score,), Score>("echo")?;
+    assert_eq!(
+        program.actor().call(echo, (Score { points: 4 },))?.points,
+        4
+    );
+    assert!(matches!(
+        engine.compile_module(
+            "game::players",
+            include_str!("fixtures/sdk/values/readonly.kgr")
+        ),
+        Err(Error::Link(error)) if matches!(*error, LinkError::DtoSchema(ref id) if id.name() == Some("Score"))
+    ));
+    Ok(())
+}
+
+#[test]
+fn borrowed_callback_returns_a_structural_result() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .module("application::text", |m| {
+            m.func("split_once", |text: &str, sep: &str| {
+                text.split_once(sep)
+                    .map(|(left, right)| (left.to_owned(), right.to_owned()))
+            })
+        })?
+        .build()?;
+    let program = engine.compile(include_str!("fixtures/sdk/values/split.kgr"))?;
+    let run = program.bind::<(), Option<(String, String)>>("run")?;
+    assert_eq!(
+        program.actor().call(run, ())?,
+        Some(("a".into(), "b".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .with_conversion_limits(ConversionLimits {
+            max_string_bytes: 4,
+            ..ConversionLimits::default()
+        })
+        .build()?;
+    let program = engine.compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
+    let write = program.bind::<(String,), String>("write")?;
+    let calls = program.bind::<(), i32>("calls")?;
+    let dedicated = program.actor();
+    let shared = program.into_shared();
+    for mut actor in [
+        dedicated,
+        shared.actor_with_limits(RuntimeLimits::default()),
+    ] {
+        let err = actor.call(write, ("12345".into(),)).unwrap_err();
+        assert_eq!(
+            err.conversion_stage(),
+            Some(ConversionStage::Input { index: 0 })
+        );
+        assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(actor.call(calls, ())?, 0);
+        let err = actor.call(write, ("ok".into(),)).unwrap_err();
+        assert_eq!(err.conversion_stage(), Some(ConversionStage::Output));
+        assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(actor.call(calls, ())?, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn dynamic_rejection_precedes_script_effects_and_the_handle_remains_reusable() -> kagari::Result<()>
+{
+    let program = Engine::builder()
+        .build()?
+        .compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
+    let add = program.function("add")?;
+    assert!(matches!(
+        program.function("snapshot"),
+        Err(Error::Bind(BindError::Signature))
+    ));
+    let calls = program.bind::<(), i32>("calls")?;
+    let mut actor = program.actor();
+    assert_eq!(
+        actor
+            .call_dynamic(&add, &[Value::I32(1)])
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::ArgumentCountMismatch {
+            expected: 2,
+            actual: 1
+        }
+    );
+    assert_eq!(
+        actor
+            .call_dynamic(&add, &[Value::I32(1), Value::Bool(true)])
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::ArgumentTypeMismatch {
+            index: 1,
+            expected: ValType::I32,
+            actual: ValType::Bool
+        }
+    );
+    assert_eq!(actor.call(calls, ())?, 0);
+    assert!(matches!(
+        actor.call_dynamic(&add, &[Value::I32(1), Value::I32(2)])?,
+        Value::I32(3)
+    ));
+    assert_eq!(actor.call(calls, ())?, 1);
+    assert!(matches!(
+        actor.call_dynamic(&add, &[Value::I32(-2), Value::I32(1)])?,
+        Value::I32(-1)
+    ));
+    assert_eq!(actor.call(calls, ())?, 2);
+    Ok(())
+}
+
+#[test]
+fn dynamic_struct_lease_survives_collection_only_in_its_actor() -> kagari::Result<()> {
+    let program = Engine::builder()
+        .build()?
+        .compile(include_str!("fixtures/sdk/values/roots.kgr"))?;
+    let make = program.function("make")?;
+    let increment = program.function("increment")?;
+    let mut actor = program.actor();
+    let args = [actor.call_dynamic(&make, &[])?];
+    drop(actor.root("x".repeat(512 * 1024))?);
+    assert!(matches!(
+        actor.call_dynamic(&increment, &args)?,
+        Value::I32(1)
+    ));
+    assert_eq!(
+        program
+            .actor()
+            .call_dynamic(&increment, &args)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert!(matches!(
+        actor.call_dynamic(&increment, &args)?,
+        Value::I32(2)
+    ));
+    Ok(())
+}
+
+#[test]
+fn dynamic_string_leases_are_released_when_a_callback_requests_cancellation() -> kagari::Result<()>
+{
+    let engine = Engine::builder()
+        .module("game", |m| {
+            m.func_with_ctx("interrupt", |cx: &mut NativeCtx<'_, '_>| {
+                cx.cancel().cancel()
+            })
+        })?
+        .build()?;
+    let program = engine.compile(include_str!("fixtures/sdk/values/cancel.kgr"))?;
+    let consume = program.function("consume")?;
+    let mut actor = program.actor_with_limits(RuntimeLimits {
+        max_heap_bytes: 96 * 1024,
+        ..RuntimeLimits::default()
+    });
+    let args = [Value::String("x".repeat(64 * 1024))];
+    // Each call fits by itself. A leaked temporary root prevents the second one.
+    for _ in 0..2 {
+        let token = CancellationToken::default();
+        let result = actor.call_dynamic_with_cancel(&consume, &args, &token);
+        assert!(token.check().is_err());
+        if cfg!(feature = "cancellation") {
+            assert_eq!(result.unwrap_err().kind(), RuntimeErrorKind::Cancelled);
+        } else {
+            assert!(matches!(result?, Value::String(text) if text.len() == 64 * 1024));
+        }
+    }
+    Ok(())
+}

@@ -60,12 +60,17 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
     let scope = actor.task_scope();
     let capability = scope.handle(&mut actor).unwrap();
     let (input, complete) = actor.pending_scalar::<i32>().unwrap();
-    assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
-    let [left, right] = [observe, other].map(|waiter| actor.submit(waiter, (), &cancel).unwrap());
+    assert!(
+        actor
+            .call_with_cancel(submit, (&capability, &input), &cancel)
+            .unwrap()
+    );
+    let [left, right] =
+        [observe, other].map(|waiter| actor.submit_with_cancel(waiter, (), &cancel).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(complete.complete(4).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
-    let late = actor.submit(observe, (), &cancel).unwrap();
+    let late = actor.submit_with_cancel(observe, (), &cancel).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
 
     let mut producer_site = None;
@@ -122,11 +127,19 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
     assert!(actor.take_task_event().is_none());
 
     let (input, complete) = actor.pending_scalar::<i32>().unwrap();
-    assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+    assert!(
+        actor
+            .call_with_cancel(submit, (&capability, &input), &cancel)
+            .unwrap()
+    );
     for _ in 0..20 {
-        assert!(actor.call(relay, (&capability,), &cancel).unwrap());
+        assert!(
+            actor
+                .call_with_cancel(relay, (&capability,), &cancel)
+                .unwrap()
+        );
     }
-    let chained = actor.submit(observe, (), &cancel).unwrap();
+    let chained = actor.submit_with_cancel(observe, (), &cancel).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(complete.complete(4).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -166,13 +179,17 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
         let peer_scope = actor.task_scope();
         let peer = peer_scope.handle(&mut actor).unwrap();
         let (input, complete) = actor.pending_scalar::<i32>().unwrap();
-        assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+        assert!(
+            actor
+                .call_with_cancel(submit, (&capability, &input), &cancel)
+                .unwrap()
+        );
         if cause == TaskCancellation::Explicit {
-            actor.call(cancel_current, (), &cancel).unwrap();
+            actor.call_with_cancel(cancel_current, (), &cancel).unwrap();
         }
-        assert!(actor.call(relay, (&peer,), &cancel).unwrap());
+        assert!(actor.call_with_cancel(relay, (&peer,), &cancel).unwrap());
         scope.close(&mut actor).unwrap();
-        let dependent = actor.submit(observe, (), &cancel).unwrap();
+        let dependent = actor.submit_with_cancel(observe, (), &cancel).unwrap();
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
         let outcome = dependent.outcome().unwrap();
         let error = outcome.result().unwrap_err();
@@ -204,7 +221,11 @@ fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_on
     let scope = actor.task_scope();
     let capability = scope.handle(&mut actor).unwrap();
 
-    assert!(actor.call(business, (&capability,), &cancel).unwrap());
+    assert!(
+        actor
+            .call_with_cancel(business, (&capability,), &cancel)
+            .unwrap()
+    );
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert!(
         actor.take_task_event().is_none(),
@@ -213,7 +234,11 @@ fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_on
 
     for _ in 0..258 {
         let (input, complete) = actor.pending_scalar::<i32>().unwrap();
-        assert!(actor.call(submit, (&capability, &input), &cancel).unwrap());
+        assert!(
+            actor
+                .call_with_cancel(submit, (&capability, &input), &cancel)
+                .unwrap()
+        );
         assert!(complete.complete(4).unwrap());
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     }
@@ -244,7 +269,11 @@ fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_on
     let peer_id = peer.id();
     let handle = peer.handle(&mut actor).unwrap();
     let (input, complete) = actor.pending_scalar::<i32>().unwrap();
-    assert!(actor.call(submit, (&handle, &input), &cancel).unwrap());
+    assert!(
+        actor
+            .call_with_cancel(submit, (&handle, &input), &cancel)
+            .unwrap()
+    );
     drop(peer);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let Some(TaskEvent::Failed(closed)) = actor.take_task_event() else {

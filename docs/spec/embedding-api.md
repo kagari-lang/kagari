@@ -1,11 +1,152 @@
 # Kagari Embedding API Specification
 
-The SDK exports the Runtime-owned `Engine`, `Program`, `SharedProgram`, `Runtime`
-and typed callable handles. A `Program` is the verified executable linked against
-independently authorized providers. It creates actors with `runtime(Limits)`.
-Actors share code and sealed providers while each owns mutable script state, roots,
-Host capabilities and pending work. The [`kagari` examples](../../crates/kagari/examples)
-show complete artifact, source, Host loan, Native, DTO, async and AOT routes.
+Use the `kagari` crate as the SDK. Its `Engine` holds a frozen provider installation,
+`Program` owns a linked image and `SharedProgram` coordinates a live installation.
+All three are `Send + Sync`. The SDK re-exports the actual actor type from
+`kagari-runtime`. Move a `Runtime` between threads with exclusive access. Each
+actor owns its script state, roots, Host capabilities and pending work.
+
+## Getting started
+
+```rust
+use kagari::prelude::*;
+
+fn main() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.compile("pub fn add(a: i32, b: i32) -> i32 { a + b }")?;
+    let add = program.bind::<(i32, i32), i32>("add")?;
+    let mut actor = program.actor();
+    assert_eq!(actor.call(add, (1, 2))?, 3);
+    assert_eq!(actor.call(add, (3, 4))?, 7);
+    Ok(())
+}
+```
+
+Import `Executable` (included in the prelude) for both program types. Binding
+checks a signature once. Reuse the handle across sibling actors. Each call
+checks the lineage and selects the actor's current implementation. An unrelated
+installation, even one loaded from the same bytes, rejects the handle with
+`InvalidHandle`. A root from a sibling actor fails with `StaleHandle`.
+The prelude leaves Rust's `Result<T, E>` available. SDK setup and publication
+use `kagari::Result<T>`. Actor operations return `ExecutionError`. Propagating
+with `?` preserves the execution error, its kind and diagnostic provenance
+inside `kagari::Error::Execution`. Use `is_cancelled()` to recognize cancellation
+across preparation and execution.
+
+Use a dynamic handle when the calling host discovers the signature at run time.
+
+```rust
+use kagari::prelude::*;
+
+fn add(program: &Program, actor: &mut Runtime) -> kagari::Result<()> {
+    let function = program.function("add")?;
+    assert_eq!(function.params(), &[ValType::I32, ValType::I32]);
+    assert_eq!(function.return_type(), &ValType::I32);
+    let result = actor.call_dynamic(&function, &[Value::I32(3), Value::I32(4)])?;
+    assert!(matches!(result, Value::I32(7)));
+    Ok(())
+}
+```
+
+Dynamic calls support unit, exact scalar types, owned strings and actor-local
+struct roots. Unsupported signatures fail at lookup. Argument count and
+type errors report expected and actual values, including the zero-based
+position of a type error, before the script runs. The checked result never
+implicitly coerces a number. `bind_method` takes the type path and member
+name. Pass the rooted receiver separately to `call_method`. Use
+`bind_associated` for an associated function and the `_with_types` forms for
+linked generic applications. See the [SDK tests](../../crates/kagari/tests/sdk.rs)
+and [examples](../../crates/kagari/examples).
+
+## Build features and installation
+
+Core and Alloc are included. Defaults enable `source` and `native`. A host
+using only stripped KBC can turn defaults off. Select optional features on
+the same dependency, including when the dependency is renamed. Add `derive`
+for `HostType`, `NativeData`, `KagariType` and `KagariValue`. Enable `serde`
+as well for `KagariSchema`. Derive expansions use the SDK's hidden support
+module so the host need not depend directly on implementation crates.
+`kagari::advanced` exposes explicit cancellation, conversion policies, reflection
+and Host adapters, source sessions and package inputs, and trusted AOT admission
+under their respective features.
+
+| Cargo feature | Engine selection | Additional selection |
+| --- | --- | --- |
+| `std-collections` | `StdModule::Collections` | |
+| `std-math` | `StdModule::Math` | |
+| `std-json` | `StdModule::Json` | Collections |
+| `std-random` | `StdModule::Random` | Collections |
+| `std-debug` | `StdModule::Debug` | |
+| `std-io` | `StdModule::Io` | |
+| `stdlib` | `with_stdlib()` | All six groups |
+
+For example, a host built with `stdlib` may still create one engine with
+`Engine::builder().with_std_modules([StdModule::Math]).build()?` and another
+with all six groups. Selections form a union. The math-only engine sees
+`std::math::gcd` and has no `Vec` in either the prelude or the explicit
+collections namespace. No other group opts into I/O. `with_output` accepts a
+shared sink taking the borrowed message and the suffix (`""` or `"\\n"`).
+Building with a sink requires I/O. Its default sink writes to stdout.
+`with_json_limits` sets the adapter's byte limits. The selected documents,
+aliases, prelude and installed bindings agree for checking and linking.
+Each group has a [verified product and map](../../crates/kagari-stdlib/image).
+These independent products can repeat prerequisite bytes on disk.
+
+Use `with_jit()` under `jit` to request native execution for eligible bodies.
+Initialization can fail at build time. `link_aot` takes a previously authenticated
+and loaded bundle, a policy and a cancellation token. See the
+[trusted host](../../crates/kagari/examples/aot_host.rs). Native deployment
+requires separate trust in executable code.
+
+## Registering modules and values
+
+```rust
+use kagari::prelude::*;
+
+fn configure() -> kagari::Result<Engine> {
+    Engine::builder()
+        .module("game::combat", |module| {
+            module.func("bonus", |attack: i32| attack.saturating_mul(2))
+        })?
+        .build()
+}
+```
+
+The first path segment identifies the package. For reusable installations
+configure a `NativeModule::builder(path)`, call `build()?` and use
+`add_module`, `add_modules` or `add_bundle`. `extend` runs another configuration
+function on the same builder. Callbacks can execute concurrently on different
+actors. Keep captured services thread-safe. The builder resolves all module
+owners before linking any callback. Duplicate definitions and missing or
+ambiguous types fail the installation. A closed declaration supplies metadata.
+The separately installed callback supplies the implementation. Source builds
+can publish matching provider documents with `engine.export_declarations(dir)`.
+The analyzer can use the exported Host tree for navigation. Standalone
+`kg check --offline` needs ordinary path package inputs for that source or
+an actual Host input supplied by the embedder. The editor tree alone grants
+no implementation. See [borrowed strings and owned results](../../crates/kagari/examples/typed_native.rs).
+
+Register a provider DTO with `module.dto::<T>()`. For a script-owned DTO, give
+the derive an exact `#[kagari(path = "game::players::Score")]` and opt in
+with `authorize_dto::<Score>()?`. Use `compile_module("game::players", text)`
+for a loose document with that identity. Matching field names alone never
+grant access. See [value interop](../../crates/kagari/examples/value_interop.rs)
+and [Serde](../../crates/kagari/examples/serde_interop.rs).
+
+A context callback using a `NativeRef` can name the shared call lifetime
+explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).
+The checked Native receiver loan may be shared or exclusive. It cannot escape
+the callback. Use `host_func` with a `HostFn` for checked Host borrows.
+An ordinary string callback can take `&str` directly.
+
+Use `T` for independent snapshots or `Root<T>` to preserve identity across
+calls and collections. Pass a root argument as `(&root,)`. `actor.root(value)`
+creates a lease and `actor.read_root(&root)` takes a fresh snapshot. Conversion
+failure during output decoding preserves completed script mutations. Inspect
+`ExecutionError::conversion_stage()` for the boundary. Configure
+`with_conversion_limits` separately from `with_runtime_limits`. Both
+`actor()` and `actor_with_limits(limits)` inherit the conversion budget. An
+explicit actor override affects execution resources only.
 
 ## Source packages
 
@@ -70,8 +211,9 @@ session's convenience default profile to loose recipient packages.
 
 ## Installed programs and public paths
 
-`Engine::link` admits a verified executable against the engine's providers and
-returns `Program`. `Program::into_shared` enables publication for that
+SDK compilation and artifact loading use the Runtime engine's `link` operation
+to check a verified executable against the installed providers. They return an
+SDK `Program`. `Program::into_shared` enables publication for that
 installation. `bind::<Args, Return>(path)` selects a checked exported function and
 verifies its carriers before calls. The same typed handle can be used in sibling
 actors created from the linked program. A foreign program, wrong carrier or
@@ -79,8 +221,9 @@ foreign actor-local root rejects at its corresponding binding or invocation
 boundary.
 
 `function_metadata` and `public_type` expose the declared public surface.
-`bind_struct`, `bind_struct_field`, `bind_method` and the interface and
-Native member binding APIs require their exact type, member and application.
+`bind_struct_field` and `bind_method` check their exact type, member and
+application. Direct Runtime consumers can also use `bind_struct` and the
+interface and Native member binding APIs.
 Reflection and DTO APIs only inspect or convert values supported by the checked
 contract. Readonly capabilities do not gain write access. The APIs do not expose
 raw pointers or add arbitrary types/member metadata to the installation.
@@ -94,13 +237,20 @@ public metadata and access of the selected actor object.
 
 ## Compile and load flow
 
-1. Obtain a `VerifiedCompactProgram` from source preparation, the artifact verifier,
-   or the trusted build pipeline.
-2. Create an engine from `core_engine`, `stdlib` composition or `HostPackage`.
-3. Link the complete verified executable and create an actor.
-4. Bind typed functions or use `run_entry`/`start_entry` for the checked `main`.
-5. Invoke `call` for synchronous functions or submit asynchronous work through the
-   actor.
+1. Build an engine once. Use `compile`, `compile_file` or `compile_package` with
+   `source`. The package route accepts one root beneath the selected manifest
+   directory. Use explicit project inputs for workspace selection or wider trees.
+2. Use `export_bytes` for stripped KBC and `load_bytes` to verify and link.
+   A source attachment allows inspection only. For individual compilation steps,
+   open `engine.source_session(None)` with the same frozen provider profile.
+3. Create an actor. Bind typed functions or use `run_entry` and `start_entry`
+   for the checked main entry. Use `bind_async` and `submit` for async work.
+4. For cooperative cancellation, append `_with_cancel` and pass a final
+   `&CancellationToken` to a builder, compilation, loading, reload, synchronous
+   call, conversion or submission operation. Default calls have independent
+   cancellation state. The first clone, subscription, cancellation or identity
+   comparison initializes the shared state for that token. Polling alone
+   requires no allocation. Submission cancellation ends at admission.
 
 ### Entry results
 
@@ -120,8 +270,10 @@ other references can remain opaque. Presentation is a host decision.
 
 ### Scoped external Host entry
 
-Obtain a scoped function with `bind_scoped` and call `Runtime::scope_host` with
-the exact Host schema and Rust payload. The borrowed value is available within
+Use `bind_scoped::<T, A, R>(path)` for a leading Host parameter of Rust type
+`T`. The argument tuple `A` excludes that receiver. Binding checks the installed
+schema from the signature. Pass the handle by reference to `Runtime::scope_host`
+with the Rust payload and remaining arguments. The borrowed value is available within
 the synchronous activation and obeys the same readonly, owner and dynamic loan
 checks as durable external Host capabilities. The scope ends when the call
 returns, traps, is cancelled or unwinds. See [Host interop](host-interop.md#external-host-access-and-scope).
@@ -189,11 +341,32 @@ inner calls select current implementations. See [module activation](module-activ
 
 ## Source updates
 
-`SourceSession::check_file_replacement` rechecks a detached captured replacement
+`into_shared()` consumes the detached program. Previously created actors stay
+on the original image. Shared actors adopt committed code at the Runtime
+publication boundary. Clones coordinate through the same revision.
+
+| Operation | Successful change |
+| --- | --- |
+| `reload_source(text)` | Replace the sole loose document and preserve its identity. |
+| `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the active manifest directory. Unknown, ambiguous, duplicate and provider targets fail the batch. |
+| `reload_package()` | Reacquire the manifest and dependency closure from disk, replacing in-memory edits. |
+| `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
+| `reload_bytes(bytes)`, `reload_kbc_file(path)` | Verify a complete compatible successor and clear source replay, even with attached source. |
+
+An artifact-only installation has no replay state. Source edits after binary
+publication return `MissingCompilationContext`. A failed candidate leaves the
+last successful inputs and implementation intact. Two drafts prepared against
+the same base cannot both commit. Foreign or stale drafts return
+`UpdateConflict`. Prepare a new candidate explicitly after resolving a conflict.
+For example, after changing A in an A/B pair, a later edit to B retains the
+new A unless the first update failed. Reloading the whole package replaces
+both with disk contents.
+
+For lower-level source tooling, `SourceSession::check_file_replacement` rechecks a detached captured replacement
 without editing the session. `prepare_update` lowers the new checked capture against
 the shared program's retained demand envelope before Runtime stages it. A checked
 capture from another source profile cannot be substituted for the expected profile.
-After publication the host may choose its new source baseline explicitly.
+This low-level route operates on Runtime installations. The SDK coordinator owns replay for SDK installations.
 
 ## Exact source inspection
 

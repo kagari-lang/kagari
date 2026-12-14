@@ -25,7 +25,8 @@ use crate::{
     code::Bindings,
     heap::storage::native::NativePayload,
     host::{
-        HostBindings, HostFault, HostFieldBinding, HostSchema, HostType, binding::FieldCarrier,
+        HostBindings, HostFault, HostField, HostFieldBinding, HostSchema, HostType,
+        binding::FieldCarrier,
     },
     native::{
         binding::{
@@ -34,6 +35,7 @@ use crate::{
             storage::{NativeStorageFault, valid_storage},
         },
         bundled::CompactProviders,
+        provider::{Callback, DtoContract},
     },
     vm::dto::{derive::DtoDefinition, named::DtoSchema},
 };
@@ -94,6 +96,39 @@ pub enum InstallError {
 }
 
 impl<'a> HostPackage<'a> {
+    /// Bind a checked closure only to its exact signature and receiver policy.
+    pub fn bind_callback(
+        &mut self,
+        id: &DefinitionId,
+        callback: Callback,
+    ) -> Result<(), InstallError> {
+        let authorized = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
+        let function = &authorized.function;
+        if !self.native.admits_payloads(&callback.operation)
+            || function.host_policy.is_some()
+            || function.method_policy.receiver_access != callback.receiver
+            || function.signature.return_type != callback.signature.result
+            || !function
+                .signature
+                .params
+                .iter()
+                .map(|param| &param.ty)
+                .eq(&callback.signature.params)
+        {
+            return Err(native_error(id, NativeLinkFault::Mismatch));
+        }
+        self.native
+            .bind_operation((*authorized).clone(), callback.operation)
+            .map_err(|source| native_error(id, source))
+    }
+
+    /// Consume the same prepared schema graph used to declare SDK provider types.
+    pub fn bind_dto_contract(&mut self, contract: DtoContract) -> Result<(), InstallError> {
+        self.native
+            .dtos
+            .bind_graph(&contract.root, contract.carrier, contract.derived)
+    }
+
     /// Stage Rust's complete derived schema graph as ordinary writable script
     /// declarations. Linking checks it against the independently compiled owner.
     pub fn bind_derived_dto<S: DtoSchema, T: DtoDefinition>(&mut self) -> Result<(), InstallError> {
@@ -220,8 +255,17 @@ impl<'a> HostPackage<'a> {
         &mut self,
         id: &DefinitionId,
     ) -> Result<Arc<HostSchema>, InstallError> {
+        self.bind_host_fields(id, T::host_fields())
+    }
+
+    /// Bind previously projected fields against the checked installation.
+    pub fn bind_host_fields<T: HostType>(
+        &mut self,
+        id: &DefinitionId,
+        fields: Vec<HostField<T>>,
+    ) -> Result<Arc<HostSchema>, InstallError> {
         let schema = self.bind_type::<T>(id)?;
-        for field in T::host_fields() {
+        for field in fields {
             let field_id = id
                 .child(DefinitionKind::Field, field.name, 0)
                 .ok()

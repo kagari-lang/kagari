@@ -14,7 +14,33 @@ use crate::{
     },
 };
 
+/// Direction of a failed owned conversion relative to script execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversionStage {
+    /// Zero-based index of the argument that failed before script entry.
+    Input { index: usize },
+    /// Decoding failed after the script returned. Its effects are committed.
+    Output,
+}
+
+impl ConversionStage {
+    pub(in crate::api) fn failure(self, cause: Fault) -> Fault {
+        Fault::Conversion {
+            stage: self,
+            cause: Box::new(cause),
+        }
+    }
+}
+
 impl ExecutionError {
+    /// Whether an owned value failed conversion before or after script execution.
+    pub fn conversion_stage(&self) -> Option<ConversionStage> {
+        match &self.fault {
+            Fault::Conversion { stage, .. } => Some(*stage),
+            _ => None,
+        }
+    }
+
     /// Classify a failure independently of its diagnostic text or source data.
     pub fn kind(&self) -> RuntimeErrorKind {
         fault_kind(&self.fault)
@@ -63,7 +89,7 @@ impl ExecutionError {
                 Fault::TaskDependency(failure) => return Some(failure),
                 Fault::NativeCallback(error) => &error.fault,
                 Fault::PairBranch(error) => &error.fault,
-                Fault::DtoMember { cause, .. } => cause,
+                Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
                 _ => return None,
             };
         }
@@ -76,11 +102,27 @@ fn fault_kind(mut fault: &Fault) -> RuntimeErrorKind {
             Fault::NativeCallback(error) => &error.fault,
             Fault::TaskDependency(error) => &error.original.fault,
             Fault::PairBranch(error) => &error.fault,
-            Fault::DtoMember { cause, .. } => cause,
+            Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
             _ => break,
         };
     }
     match fault {
+        Fault::ArgumentCountMismatch { expected, actual } => {
+            RuntimeErrorKind::ArgumentCountMismatch {
+                expected: *expected,
+                actual: *actual,
+            }
+        }
+        Fault::ArgumentTypeMismatch {
+            index,
+            expected,
+            actual,
+        } => RuntimeErrorKind::ArgumentTypeMismatch {
+            index: *index,
+            expected: expected.clone(),
+            actual: actual.clone(),
+        },
+        Fault::InvalidHandle => RuntimeErrorKind::InvalidHandle,
         Fault::Cancelled => RuntimeErrorKind::Cancelled,
         Fault::Overflow | Fault::Numeric(_) | Fault::Trap | Fault::WrongEnumVariant { .. } => {
             RuntimeErrorKind::ScriptTrap

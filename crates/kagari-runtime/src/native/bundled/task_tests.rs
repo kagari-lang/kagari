@@ -232,8 +232,12 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let handle = scope.handle(&mut actor).unwrap();
     let (gate, complete) = actor.pending_scalar::<i32>().unwrap();
     let (other_gate, other_complete) = actor.pending_scalar::<i32>().unwrap();
-    let observer = actor.submit(wait, (&handle, &gate), &cancel).unwrap();
-    let stopped = actor.submit(stop, (&handle, &other_gate), &cancel).unwrap();
+    let observer = actor
+        .submit_with_cancel(wait, (&handle, &gate), &cancel)
+        .unwrap();
+    let stopped = actor
+        .submit_with_cancel(stop, (&handle, &other_gate), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     let outcome = stopped.outcome().unwrap();
     let stopped = outcome.result().unwrap_err();
@@ -250,7 +254,9 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
         .bind_async::<(TaskScopeRoot, StringRoot), StringRoot>("spawn_managed")
         .unwrap();
     let input = actor.root_string("managed 🦀", &cancel).unwrap();
-    let result = actor.submit(managed, (&handle, &input), &cancel).unwrap();
+    let result = actor
+        .submit_with_cancel(managed, (&handle, &input), &cancel)
+        .unwrap();
     drop(input);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let output = result.outcome().unwrap().result().unwrap();
@@ -271,7 +277,7 @@ fn compact_spawn_transfers_an_external_future_and_cancel_retires_its_wait() {
         let (gate, complete) = actor.pending_scalar::<i32>().unwrap();
         let (trigger, release) = actor.pending_scalar::<bool>().unwrap();
         let waiter = actor
-            .submit(endpoint, (&handle, &gate, &trigger), &cancel)
+            .submit_with_cancel(endpoint, (&handle, &gate, &trigger), &cancel)
             .unwrap();
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
         assert!(release.complete(stop).unwrap());
@@ -311,13 +317,15 @@ fn compact_spawn_checks_actor_evaluation_order_and_leaves_rejected_futures_cold(
         Err(error) if matches!(error.fault, Fault::InvalidEntry)
     ));
     assert!(
-        matches!(sibling.call(ordering, (&handle, 8), &cancel), Err(error) if matches!(error.fault, Fault::Heap(_)))
+        matches!(sibling.call_with_cancel(ordering, (&handle, 8), &cancel), Err(error) if matches!(error.fault, Fault::Heap(_)))
     );
 
     let mut rejected = None;
     for n in 0..512 {
         let future = actor.create_future(ready, (n,), &cancel).unwrap();
-        let status = actor.call(start, (&handle, &future), &cancel).unwrap();
+        let status = actor
+            .call_with_cancel(start, (&handle, &future), &cancel)
+            .unwrap();
         if status != 0 {
             assert_eq!(status, 2);
             assert!(n > 0);
@@ -325,24 +333,44 @@ fn compact_spawn_checks_actor_evaluation_order_and_leaves_rejected_futures_cold(
             break;
         }
         assert!(
-            matches!(actor.call(start, (&handle, &future), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
+            matches!(actor.call_with_cancel(start, (&handle, &future), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
         );
     }
     let rejected = rejected.expect("bounded queue rejects excess work");
     scope.close(&mut actor).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
-    assert_eq!(actor.call(ordering, (&handle, 8), &cancel).unwrap(), 91);
-    assert_eq!(actor.call(start, (&handle, &rejected), &cancel).unwrap(), 1);
+    assert_eq!(
+        actor
+            .call_with_cancel(ordering, (&handle, 8), &cancel)
+            .unwrap(),
+        91
+    );
+    assert_eq!(
+        actor
+            .call_with_cancel(start, (&handle, &rejected), &cancel)
+            .unwrap(),
+        1
+    );
     let next_scope = actor.task_scope();
     let next = next_scope.handle(&mut actor).unwrap();
-    assert_eq!(actor.call(start, (&next, &rejected), &cancel).unwrap(), 0);
+    assert_eq!(
+        actor
+            .call_with_cancel(start, (&next, &rejected), &cancel)
+            .unwrap(),
+        0
+    );
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert!(
-        matches!(actor.call(start, (&next, &rejected), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
+        matches!(actor.call_with_cancel(start, (&next, &rejected), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
     );
     drop(next_scope);
-    assert_eq!(actor.call(ordering, (&next, 4), &cancel).unwrap(), 51);
+    assert_eq!(
+        actor
+            .call_with_cancel(ordering, (&next, 4), &cancel)
+            .unwrap(),
+        51
+    );
     assert!(
-        matches!(actor.call(start, (&next, &rejected), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
+        matches!(actor.call_with_cancel(start, (&next, &rejected), &cancel), Err(error) if matches!(error.fault, Fault::FutureClaimed))
     );
 }

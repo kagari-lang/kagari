@@ -1,14 +1,18 @@
 use crate::source::program::lower_program_with_demands;
 use crate::tests::common::{bare_compilation, bare_program, source_free_compact};
 use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
+use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::compact::Engine;
+use kagari_stdlib::{portable, selection::Selection};
 use kagari_types::ty::Ty;
 
 #[test]
 fn bundled_provider_images_round_trip_without_sources() {
     let cancel = Default::default();
-    for (bytes, map) in [kagari_core_image::PAIR, kagari_stdlib::portable::PAIR] {
+    for (bytes, map) in
+        std::iter::once(CORE_PAIR).chain(Selection::all().iter().map(portable::pair))
+    {
         let artifact = CompactArtifact::from_bytes(bytes, &cancel).unwrap();
         assert!(artifact.source_package().is_none());
         assert_eq!(artifact.to_bytes(&cancel).unwrap(), bytes);
@@ -41,8 +45,14 @@ fn a_generic_enum_executes_only_its_closed_payload_layout() {
     let linked = Engine::default().link(verified, &cancel).unwrap();
     let classify = linked.bind::<(bool,), i32>("classify").unwrap();
     let mut actor = linked.runtime(Default::default());
-    assert_eq!(actor.call(classify, (true,), &cancel).unwrap(), 42);
-    assert_eq!(actor.call(classify, (false,), &cancel).unwrap(), 0);
+    assert_eq!(
+        actor.call_with_cancel(classify, (true,), &cancel).unwrap(),
+        42
+    );
+    assert_eq!(
+        actor.call_with_cancel(classify, (false,), &cancel).unwrap(),
+        0
+    );
 }
 
 #[test]

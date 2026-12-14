@@ -110,6 +110,7 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
         consumed = Some((frame.body, unused));
     };
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

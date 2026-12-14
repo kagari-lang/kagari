@@ -1,22 +1,59 @@
 //! Standalone consumer: a stripped Compact artifact is the only program input.
-use kagari::engine::core_engine;
+use kagari::{Engine, Executable, Program, ValType, Value};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use std::{env, fs};
 
-fn run_core_fixture(artifact_env: &str) -> Option<bool> {
+fn load(artifact_env: &str) -> Program {
     let cancel = CancellationToken::default();
     let path = env::var_os(artifact_env).expect("run check_features.py --core-only");
-    let artifact = CompactArtifact::from_bytes(&fs::read(path).unwrap(), &cancel).unwrap();
+    let bytes = fs::read(path).unwrap();
+    let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(artifact.source_package().is_none());
-    let (verified, _) = artifact.into_parts();
-    let engine = core_engine(&cancel).unwrap();
-    let program = engine.link(verified, &cancel).unwrap();
-    let result = program
-        .runtime(Default::default())
-        .run_entry(&cancel)
-        .unwrap();
-    result.scalar::<bool>()
+    Engine::builder()
+        .build()
+        .unwrap()
+        .load_bytes(&bytes)
+        .unwrap()
+}
+
+fn run_core_fixture(artifact_env: &str) -> Option<bool> {
+    load(artifact_env)
+        .actor()
+        .run_entry(&CancellationToken::default())
+        .unwrap()
+        .scalar::<bool>()
+}
+
+#[test]
+fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Result<()> {
+    let program = load("KAGARI_DYNAMIC_ARTIFACT");
+    let mut actor = program.actor();
+    let step = program.function("step")?;
+    assert_eq!(step.params(), &[ValType::I32, ValType::I32]);
+    assert_eq!(step.return_type(), &ValType::I32);
+    assert!(matches!(
+        actor.call_dynamic(&step, &[Value::I32(39), Value::I32(3)])?,
+        Value::I32(42)
+    ));
+    assert_eq!(
+        actor.call(program.bind::<(i32, i32), i32>("step")?, (39, 3))?,
+        42
+    );
+    let mixed = program.function("other_scalars")?;
+    assert!(matches!(
+        actor.call_dynamic(
+            &mixed,
+            &[
+                Value::Bool(true),
+                Value::I64(0),
+                Value::F64(1.25),
+                Value::Unit
+            ]
+        )?,
+        Value::F64(2.5)
+    ));
+    Ok(())
 }
 
 #[test]

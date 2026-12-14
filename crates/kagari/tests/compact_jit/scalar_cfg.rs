@@ -1,12 +1,12 @@
 use super::{compile, instructions, opcode_pc};
 use kagari::{
-    Program, Runtime,
+    Runtime,
     engine::{core_engine, with_jit},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_runtime::{
-    compact::{ExecutionError, Parameters, ValueType},
+    compact::{ExecutionError, Parameters, Program, ValueType},
     error::RuntimeErrorKind,
 };
 
@@ -52,14 +52,14 @@ impl Backends {
         let native_func = native.bind::<A, R>(name).unwrap();
         let reference_func = reference.bind::<A, R>(name).unwrap();
         let entries = actor.jit_entries();
-        let actual = actor.call(native_func, args, &self.cancel);
+        let actual = actor.call_with_cancel(native_func, args, &self.cancel);
         assert_eq!(
             actor.jit_entries(),
             entries + 1,
             "{name} did not enter JIT (error: {:?})",
             actual.as_ref().err()
         );
-        let expected = interpreter.call(reference_func, args, &self.cancel);
+        let expected = interpreter.call_with_cancel(reference_func, args, &self.cancel);
         assert_eq!(interpreter.jit_entries(), 0, "{name}");
         [actual, expected]
     }

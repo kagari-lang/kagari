@@ -13,43 +13,37 @@ A Rust function or trait implementation alone supplies neither declaration.
 ## Declare what the script may call
 
 The <a href={source('crates/kagari/examples/typed_native.rs')}>typed Native example</a>
-captures <a href={source('crates/kagari/examples/typed_native/text.kgr')}>`text.kgr`</a>
-under `application::text`. The document owns the signature and documentation:
+registers a Rust closure under `application::text`. The two string arguments
+are borrowed for the call. The callback copies the parts into owned strings
+before returning. This is a **closed** declaration. Both fields of the
+optional result have a concrete type.
 
-```kagari
-pub native fn split_once(text: String, separator: String) -> Option<(String, String)>;
+```rust
+use kagari::Engine;
+
+fn install() -> kagari::Result<Engine> {
+    Engine::builder()
+        .module("application::text", |module| {
+            module.func("split_once", |text: &str, separator: &str| {
+                text.split_once(separator)
+                    .map(|(head, tail)| (head.to_owned(), tail.to_owned()))
+            })
+        })?
+        .build()
+}
 ```
-
-This declaration is **closed**. `Option` is generic, but both fields of this
-particular result are known. An ordinary Native declaration cannot introduce
-type parameters or inherit them from an impl. A concrete call does not make an
-open declaration valid. Put generic algorithms and trait defaults in Script;
-call closed Rust helpers where needed. The language-owned operations for tasks,
-Futures, arrays, ranges and Alloc storage are not provider extension points.
 
 ## Bind the implementation, then install
 
-`SourceSession::with_providers` checks the captured provider documents against
-independent `ExecutableModule` records. The client package still needs the
-`application` alias to resolve the import. The example exports the client and
-installs the Rust operation separately, using the authorized declaration ID:
+Building the engine resolves all registered modules. It checks executable
+contracts independently of the client. Source builds also supply the matching
+declarations to analysis. Use `engine.export_declarations(dir)` to publish
+these documents for editor tooling. They grant no callback authority.
 
-```rust
-let providers = CompactProviders::core(&cancel).unwrap();
-let (engine, ()) = HostPackage::install_with_providers(
-    providers,
-    slice::from_ref(&contract),
-    &cancel,
-    |package| package.bind_native(&binding, typed::<SplitOnce>()),
-)
-.unwrap();
-```
-
-`SplitOnce` implements `NativeFn`. Its two arguments are call-scoped string
-references. It borrows the text with `cx.string`, copies the two fields into
-owned strings and encodes the pair with `cx.encode_dto`. The result is an
-optional rooted pair. `NativeFault` reports an execution failure; a Script
-`Err(e)` is ordinary data.
+For lower-level adapters, `func_with_ctx` allows explicit access to
+`NativeCtx`. A `NativeRef` belongs to one call. End text borrows before
+allocating or reentering the runtime. A `NativeFault` reports execution
+failure. A script `Err(e)` is ordinary data.
 
 Run `cargo run -p kagari --example typed_native` from the repository root. The
 example links a stripped artifact, calls `split_text` and checks both a match

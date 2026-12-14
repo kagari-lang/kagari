@@ -1,0 +1,8 @@
+use game::combat::Player;
+
+use game::inventory::read_level;
+
+pub fn hit(p: Player) -> i32 {
+    p.hp = p.hp - read_level(p);
+    p.hp
+}

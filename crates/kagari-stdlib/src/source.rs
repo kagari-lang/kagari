@@ -1,27 +1,44 @@
 //! Native module registration shared by image generation and portable installation.
-use crate::{collections, debug, json, math, namespaces, portable::InstallationOptions, random};
+#[cfg(feature = "collections")]
+use crate::collections;
+#[cfg(feature = "debug")]
+use crate::debug;
+#[cfg(feature = "io")]
+use crate::io;
+#[cfg(feature = "json")]
+use crate::json;
+#[cfg(feature = "math")]
+use crate::math;
+#[cfg(feature = "random")]
+use crate::random;
+use crate::{namespaces, portable::InstallationOptions, selection::StdModule};
 use kagari_base::identity::ModuleIdentity;
 use kagari_runtime::native::bundled::NativeModule;
 
-/// Collect each selected module once, including its storage and installation options.
-/// Only independently checked declarations authorize these registrations.
-pub fn inventory(options: InstallationOptions) -> Vec<(ModuleIdentity, NativeModule)> {
-    let mut modules = vec![
-        module("collections", collections::register),
-        module("debug", debug::register),
-        module("json", |m| json::register(m, options.json)),
-        module("math", math::register),
-        module("random", random::register),
-    ];
-    if let Some(output) = options.output {
-        modules.push(module("io", |m| m.extend(output)));
-    }
-    modules
+/// Register the selected group. Its independently checked image authorizes each adapter.
+pub fn registration(
+    group: StdModule,
+    options: &mut InstallationOptions,
+) -> (ModuleIdentity, NativeModule) {
+    let owner = namespaces::module("std", group.name()).expect("bundled Std module path fits");
+    let mut module = NativeModule::new();
+    register(group, &mut module, options);
+    (owner, module)
 }
 
-fn module(path: &str, register: impl FnOnce(&mut NativeModule)) -> (ModuleIdentity, NativeModule) {
-    let owner = namespaces::module("std", path).expect("bundled Std module path fits");
-    let mut module = NativeModule::new();
-    register(&mut module);
-    (owner, module)
+fn register(group: StdModule, _module: &mut NativeModule, _options: &mut InstallationOptions) {
+    match group {
+        #[cfg(feature = "collections")]
+        StdModule::Collections => collections::register(_module),
+        #[cfg(feature = "debug")]
+        StdModule::Debug => debug::register(_module),
+        #[cfg(feature = "json")]
+        StdModule::Json => json::register(_module, _options.json),
+        #[cfg(feature = "math")]
+        StdModule::Math => math::register(_module),
+        #[cfg(feature = "random")]
+        StdModule::Random => random::register(_module),
+        #[cfg(feature = "io")]
+        StdModule::Io => _module.extend(_options.output.take().unwrap_or_else(io::stdout)),
+    }
 }

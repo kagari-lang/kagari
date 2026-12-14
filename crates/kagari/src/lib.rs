@@ -18,12 +18,40 @@ pub mod engine;
 pub mod error;
 pub mod program;
 
-pub use kagari_runtime::compact::{
-    AsyncFunc, Engine, HostPackage, Program, Runtime, SharedProgram, TypedFunc,
+pub mod module;
+pub use module::{ModuleBuilder, NativeBundle, NativeModule};
+#[cfg(feature = "derive")]
+#[doc(hidden)]
+pub mod __private;
+pub mod advanced;
+mod failure;
+pub mod prelude;
+
+pub use engine::builder::{Engine, EngineBuilder};
+pub use failure::{Error, Result};
+pub use kagari_runtime::{
+    compact::{
+        AsyncFunc, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx, NativeFault,
+        NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value,
+    },
+    error::RuntimeErrorKind,
 };
+pub use program::{Executable, Program, SharedProgram};
+
+#[cfg(feature = "derive")]
+pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData};
+
+#[cfg(all(feature = "derive", feature = "serde"))]
+pub use kagari_derive::KagariSchema;
+
+#[cfg(feature = "std-modules")]
+pub use kagari_stdlib::selection::StdModule;
 
 #[cfg(feature = "source")]
 use crate::error::EmbeddingError;
 
 #[cfg(feature = "source")]
-pub type CompileResult<T> = Result<T, EmbeddingError>;
+use std::result::Result as RustResult;
+
+#[cfg(feature = "source")]
+pub type CompileResult<T> = RustResult<T, EmbeddingError>;

@@ -152,7 +152,10 @@ fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
             .decode_dto(&root, Default::default(), &cancel)
             .unwrap()
             .0;
-        assert_eq!(actor.call(inspect, (&root,), &cancel).unwrap(), 20);
+        assert_eq!(
+            actor.call_with_cancel(inspect, (&root,), &cancel).unwrap(),
+            20
+        );
         assert_eq!(decoded.target_id, 8);
         assert_eq!(decoded.damage, 20);
         assert_eq!(decoded.local, LocalState);

@@ -121,6 +121,10 @@ def check_semantic_feature_boundaries(output: Path) -> None:
         ("sdk-source", "kagari", ("--no-default-features", "--features", "source"), "normal,build",
          semantic | {"kagari-source", "kagari-syntax", "kagari-package"}, {"kagari-stdlib", "kagari-std-source"}),
         ("sdk-stdlib", "kagari", ("--no-default-features", "--features", "stdlib"), "normal,build",
+         {"kagari-stdlib", "serde_json"}, semantic | {"kagari-std-source", "kagari-source", "kagari-compiler"}),
+        ("sdk-std-math", "kagari", ("--no-default-features", "--features", "std-math"), "normal,build",
+         {"kagari-stdlib"}, semantic | {"kagari-std-source", "kagari-source", "kagari-compiler", "serde_json"}),
+        ("sdk-source-stdlib", "kagari", ("--no-default-features", "--features", "source,stdlib"), "normal,build",
          semantic | {"kagari-stdlib", "kagari-std-source"}, set()),
     ]
     for label, package, features, edges, required, forbidden in cases:
@@ -253,7 +257,7 @@ def write_consumer_manifest(output: Path, mode: str) -> Path:
     if mode == "jit":
         lines += ['jit = ["kagari/jit"]', 'cancellation = ["kagari/cancellation"]']
     if mode == "conversions":
-        lines += ['stdlib = ["kagari/stdlib", "dep:kagari-source"]']
+        lines += ['stdlib = ["kagari/source", "kagari/stdlib", "dep:kagari-source"]']
     if mode == "native-enums":
         lines += ['source = ["kagari/source", "dep:kagari-source"]']
     if not minimal:
@@ -324,7 +328,7 @@ def emit_fixture(source: Path, name: str, *, provider_flag: str | None = None) -
     subprocess.run([
         "cargo", "run", "--locked", "--offline", "-p", "kagari",
         "--no-default-features", "--features",
-        "source" if provider_flag else "stdlib",
+        "source" if provider_flag else "source,stdlib",
         "--example", "regenerate_feature_artifact", "--",
         *([provider_flag] if provider_flag else []), str(source), str(artifact),
     ], cwd=ROOT, check=True)
@@ -336,7 +340,181 @@ def emit_mixed_fixture() -> None:
                  "feature_artifact.kbc", provider_flag="--fixture")
 
 
+def check_derives() -> None:
+    """Compile macro expansions with only a renamed SDK in the extern prelude."""
+    output = OUTPUT / "derive"
+    (output / "src").mkdir(parents=True, exist_ok=True)
+    sdk = json.dumps(str(ROOT / "crates/kagari"))
+    (output / "Cargo.toml").write_text(f"""[workspace]
+[package]
+name = "renamed-sdk-derives"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+kg = {{ package = "kagari", path = {sdk}, default-features = false }}
+
+[features]
+derive = ["kg/derive"]
+serde = ["kg/serde"]
+
+[profile.dev]
+opt-level = 1
+""")
+    (output / "src/lib.rs").write_text('''use kg::prelude::*;
+
+pub fn result() -> Result<kg::Result<()>, u8> {
+    let _ = Engine::builder();
+    Ok(Ok(()))
+}
+
+#[cfg(feature = "derive")]
+#[derive(HostType)]
+pub struct Player {
+    hp: i32,
+    #[kagari(readonly)]
+    level: i32,
+}
+
+#[cfg(feature = "derive")]
+#[derive(Clone, Copy, Debug, NativeData, KagariType)]
+#[kagari(path = "game::damage::Config")]
+pub struct Config {
+    multiplier: i32,
+}
+
+#[cfg(feature = "derive")]
+pub fn install() -> kg::Result<Engine> {
+    Engine::builder().module("game::damage", |module| {
+        module.host_type::<Player>("Player")?;
+        module.native_type::<Config>("Config")?;
+        module.method("Config", "multiplier", |config: &Config| config.multiplier)?;
+        module.dto::<shadowed::Pick>()?;
+        module.func("pick", |number: i32| shadowed::Pick::Left(number))
+    })?.build()
+}
+
+#[cfg(feature = "derive")]
+pub mod shadowed {
+    use kg::KagariValue;
+    pub type Result<T> = kg::Result<T>;
+    pub type Option = ();
+
+    #[derive(KagariValue)]
+    pub enum Pick {
+        Left(i32),
+        None,
+    }
+}
+
+#[cfg(all(feature = "derive", feature = "serde"))]
+#[derive(KagariSchema)]
+pub struct Score {
+    pub points: i32,
+}
+''')
+    (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
+    for features in ("", "derive", "derive,serde"):
+        flags = ["--offline", "--features", features]
+        graph = subprocess.check_output(
+            ["cargo", "tree", "--edges", "normal,build", "--prefix", "none", *flags],
+            cwd=output, text=True)
+        packages = {line.split()[0] for line in graph.splitlines() if line.strip()}
+        assert ("kagari-derive" in packages) == bool(features), features
+        forbidden = {"kagari-source", "kagari-compiler", "kagari-sema", "kagari-codegen"}
+        assert not packages & forbidden, (features, packages & forbidden)
+        subprocess.run(["cargo", "check", "--locked", "--target-dir", str(ROOT / "target"),
+                        *flags], cwd=output, check=True)
+
+
+def check_std_modules() -> None:
+    """Emit and run matching source-free SDK artifacts without workspace dev dependencies."""
+    output = OUTPUT / "std-modules"
+    (output / "src").mkdir(parents=True, exist_ok=True)
+    manifest = output / "Cargo.toml"
+    manifest.write_text(f"""[workspace]
+[package]
+name = "kagari-std-consumer"
+version = "0.0.0"
+edition = "2024"
+
+[features]
+source = ["kagari/source"]
+std-math = ["kagari/std-math"]
+stdlib = ["kagari/stdlib"]
+
+[dependencies]
+kagari = {{ path = {json.dumps(str(ROOT / "crates/kagari"))}, default-features = false }}
+
+[profile.dev]
+opt-level = 1
+""")
+    (output / "Cargo.lock").write_bytes((ROOT / "Cargo.lock").read_bytes())
+    (output / "src/main.rs").write_text("""
+use kagari::prelude::*;
+use std::{env, fs};
+
+fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "stdlib")]
+    let engine = Engine::builder().with_stdlib().build()?;
+    #[cfg(feature = "std-math")]
+    let engine = Engine::builder().with_std_modules([StdModule::Math]).build()?;
+    let artifact = env::args_os().nth(1).unwrap();
+    #[cfg(feature = "source")]
+    fs::write(&artifact, engine.export_bytes(&fs::read_to_string(env::args_os().nth(2).unwrap())?)?)?;
+    #[cfg(not(feature = "source"))]
+    {
+        let program = engine.load_bytes(&fs::read(artifact)?)?;
+        let mut actor = program.actor();
+        #[cfg(feature = "std-math")]
+        assert_eq!(actor.call(program.bind::<(), u64>("gcd_test")?, ())?, 4);
+        #[cfg(feature = "stdlib")]
+        assert_eq!(actor.call(program.bind::<(), i32>("required_methods")?, ())?, 42);
+    }
+    Ok(())
+}
+""")
+    groups = {"collections", "math", "json", "random", "debug", "io"}
+    image_dir = ROOT / "crates/kagari-stdlib/image"
+    binary = ROOT / "target/debug" / ("kagari-std-consumer.exe" if os.name == "nt" else "kagari-std-consumer")
+    args = ["--offline", "--manifest-path", str(manifest)]
+    run = ["cargo", "run", *args, "--target-dir", str(ROOT / "target")]
+    for feature, fixture, expected in [
+        ("std-math", "sdk/gcd.kgr", {"math"}),
+        ("stdlib", "standard_methods.kgr", groups),
+    ]:
+        graph = subprocess.check_output(
+            ["cargo", "tree", *args, "--features", feature, "--edges", "normal,build", "--prefix", "none"],
+            cwd=ROOT, text=True,
+        )
+        (output / f"{feature}-graph.log").write_text(graph)
+        packages = {line.split()[0] for line in graph.splitlines() if line.strip()}
+        forbidden = {"kagari-compiler", "kagari-mir", "kagari-source", "kagari-std-source", "kagari-core-source",
+                     "kagari-sema", "kagari-hir", "kagari-syntax", "kagari-package"}
+        assert not packages & forbidden, (feature, packages & forbidden)
+        assert "kagari-stdlib" in packages and ("serde_json" in packages) == ("json" in expected), feature
+        artifact = output / f"{feature}.kbc"
+        artifact.unlink(missing_ok=True)
+        source = ROOT / "crates/kagari/tests/fixtures" / fixture
+        subprocess.run([*run, "--locked", "--features", f"source,{feature}", "--", str(artifact), str(source)],
+                       cwd=ROOT, check=True)
+        subprocess.run([*run, "--locked", "--features", feature, "--", str(artifact)], cwd=ROOT, check=True)
+        executable = binary.read_bytes()
+        for extension in ("kbc", "map"):
+            embedded = {group for group in groups if (image_dir / f"{group}.{extension}").read_bytes() in executable}
+            assert embedded == expected, (feature, extension, embedded, expected)
+        print(f"{feature}: stripped artifact execution and embedded provider inventory pass", flush=True)
+
+
 def run(mode: str) -> None:
+    if mode in {"matrix", "std-modules"}:
+        check_std_modules()
+        if mode == "std-modules":
+            return
+    if mode in {"matrix", "derive"}:
+        check_derives()
+        if mode == "derive":
+            return
     if mode == "emit-mixed":
         emit_mixed_fixture()
         return
@@ -357,6 +535,9 @@ def run(mode: str) -> None:
 
     test_env = os.environ.copy()
     if mode == "core":
+        test_env["KAGARI_DYNAMIC_ARTIFACT"] = str(emit_fixture(
+            ROOT / "crates/kagari/tests/fixtures/embedding/jit/scalar-before.kgr",
+            "dynamic_scalar.kbc", provider_flag="--core-only"))
         test_env["KAGARI_POINT_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/embedding/installation/authored-point.kgr",
             "authored_point.kbc", provider_flag="--core-only"))
@@ -394,7 +575,7 @@ def run(mode: str) -> None:
         async_tasks.unlink(missing_ok=True)
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "stdlib", "--example", "async_tasks",
+            "--no-default-features", "--features", "source,stdlib", "--example", "async_tasks",
             "--", str(async_tasks),
         ], cwd=ROOT, check=True)
         test_env["KAGARI_ASYNC_TASKS_ARTIFACT"] = str(async_tasks)
@@ -494,6 +675,10 @@ def run(mode: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--std-modules-only", dest="mode", action="store_const", const="std-modules",
+                      help="check SDK Std selection, stripped execution and image pruning")
+    mode.add_argument("--derive-only", dest="mode", action="store_const", const="derive",
+                      help="compile the renamed SDK derive consumer without source or defaults")
     mode.add_argument("--boundaries-only", dest="mode", action="store_const", const="boundaries",
                       help="check workspace dependency boundaries without compiling or running tests")
     mode.add_argument("--core-only", dest="mode", action="store_const", const="core",

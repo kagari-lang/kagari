@@ -102,7 +102,7 @@ pub(super) fn run(options: &Options) {
                 return entry.call::<i32>(()).expect("numeric Lua execution");
             }
             runtime
-                .call(function, (), &cancel)
+                .call_with_cancel(function, (), &cancel)
                 .expect("numeric execution")
         };
         for _ in 0..options.warmups {

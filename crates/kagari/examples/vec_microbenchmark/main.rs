@@ -92,7 +92,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut runtime = program.runtime(Default::default());
             measure(&label, samples, expected_checksum(elements, sorted), || {
                 runtime
-                    .call(entry, (elements, sorted), &cancel)
+                    .call_with_cancel(entry, (elements, sorted), &cancel)
                     .unwrap_or_else(|error| panic!("{label}: {error:?}"))
             });
         }

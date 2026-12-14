@@ -88,7 +88,12 @@ fn decoded_reverse_conversions_execute_once_with_exact_payloads() {
     let checked_scalars = program.bind::<(), i32>("checked_scalars").unwrap();
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
-    assert_eq!(actor.call(checked_scalars, (), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor
+            .call_with_cancel(checked_scalars, (), &cancel)
+            .unwrap(),
+        42
+    );
 }
 
 fn artifact_program(cancel: &CancellationToken) -> VerifiedCompactProgram {

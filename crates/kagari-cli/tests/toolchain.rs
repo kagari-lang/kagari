@@ -192,8 +192,12 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
 
-    let success = actor.submit(submit, (&handle, false), &cancel).unwrap();
-    let stopped = actor.submit(submit, (&handle, true), &cancel).unwrap();
+    let success = actor
+        .submit_with_cancel(submit, (&handle, false), &cancel)
+        .unwrap();
+    let stopped = actor
+        .submit_with_cancel(submit, (&handle, true), &cancel)
+        .unwrap();
     assert!(success.outcome().is_none());
     assert!(stopped.outcome().is_none());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);

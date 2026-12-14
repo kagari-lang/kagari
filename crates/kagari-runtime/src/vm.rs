@@ -48,6 +48,7 @@ use thiserror::Error;
 
 use self::{
     async_failure::TaskFailure,
+    dto::types::ConversionLimits,
     futures::PendingAwait,
     jit::ActorNative,
     publication::{SharedProgram, Subscription},
@@ -55,6 +56,7 @@ use self::{
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
 use super::{
+    api::runtime::{diagnostics::ConversionStage, dynamic::ValType},
     code::{
         BodyIndex, CodeLease, ExecPc, NamedEntry, PreparedFunc, ProgramImage, symbols::ErrorSource,
     },
@@ -153,6 +155,26 @@ pub(super) enum Fault {
 
     #[error("String display exceeds the one MiB formatting limit")]
     StringFormatLimit,
+
+    #[error("expected {expected} arguments, got {actual}")]
+    ArgumentCountMismatch { expected: usize, actual: usize },
+
+    #[error("argument {index}: expected {expected:?}, got {actual:?}")]
+    ArgumentTypeMismatch {
+        index: usize,
+        expected: ValType,
+        actual: ValType,
+    },
+
+    #[error("{stage:?} conversion: {cause}")]
+    Conversion {
+        stage: ConversionStage,
+        #[source]
+        cause: Box<Fault>,
+    },
+
+    #[error("the selected function is absent from this actor's publication lineage")]
+    InvalidHandle,
 
     #[error("invalid compact entry or arguments")]
     InvalidEntry,
@@ -352,6 +374,7 @@ pub(super) struct Vm {
     native: ActorNative,
     observation: Option<BackendCounts>,
     limits: RuntimeLimits,
+    pub(super) conversion_limits: ConversionLimits,
 }
 
 impl Vm {
@@ -368,6 +391,7 @@ impl Vm {
             native: ActorNative::default(),
             observation: None,
             heap: GcHeap::with_limit(limits.max_heap_bytes),
+            conversion_limits: ConversionLimits::default(),
             limits,
         }
     }
@@ -384,6 +408,7 @@ impl Vm {
             native: ActorNative::default(),
             observation: None,
             heap: GcHeap::with_limit(limits.max_heap_bytes),
+            conversion_limits: ConversionLimits::default(),
             limits,
         }
     }
@@ -394,13 +419,23 @@ impl Vm {
         arguments: &[Argument<'_>],
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
-        cancel.check().map_err(|_| Fault::Cancelled)?;
-        self.adopt()?;
-        let function = self
-            .active
-            .resolve_named(entry)
-            .ok_or(Fault::InvalidEntry)?;
+        let function = self.select_named(entry, cancel)?;
         self.run_current(function, arguments, cancel)
+    }
+
+    /// Pin the actor's call selection before touching fallible argument codecs.
+    pub(super) fn select_named(
+        &mut self,
+        entry: &NamedEntry,
+        cancel: &CancellationToken,
+    ) -> Result<FunctionRef, Fault> {
+        self.admit(cancel)?;
+        self.active.resolve_named(entry).ok_or(Fault::InvalidHandle)
+    }
+
+    pub(super) fn admit(&mut self, cancel: &CancellationToken) -> Result<(), Fault> {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.adopt()
     }
 
     /// Select the verified artifact entry, not a name in the export namespace.
@@ -462,7 +497,7 @@ impl Vm {
         }
     }
 
-    fn run_current(
+    pub(super) fn run_current(
         &mut self,
         function: FunctionRef,
         arguments: &[Argument<'_>],
@@ -492,6 +527,7 @@ impl Vm {
             loan.scratch()
         };
         let mut execution = Execution {
+            conversion_limits: self.conversion_limits,
             image: &self.active,
             scratch,
             heap: &mut self.heap,
@@ -635,6 +671,7 @@ struct Execution<'a> {
     heap: &'a mut GcHeap,
     statics: &'a mut StaticCells,
     limits: RuntimeLimits,
+    conversion_limits: ConversionLimits,
     cancel: &'a CancellationToken,
     host: Option<HostAccess<'a>>,
     tasks: Option<&'a mut driver::TaskRuntime>,

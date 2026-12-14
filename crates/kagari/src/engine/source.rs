@@ -4,6 +4,7 @@ pub mod analysis;
 pub(crate) mod compilation;
 mod exports;
 pub(crate) mod inputs;
+pub(crate) mod replay;
 
 #[cfg(feature = "stdlib")]
 pub use exports::standard;
@@ -44,7 +45,7 @@ use kagari_source::{
     },
 };
 use kagari_syntax::parser::ParseLimits;
-use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
+use std::{cell::RefCell, collections::BTreeSet, env, sync::Arc};
 
 pub(super) fn analysis_error(error: AnalysisError) -> EmbeddingError {
     match error {
@@ -162,7 +163,14 @@ impl SourceSession {
     ) -> CompileResult<Self> {
         let sources = match root {
             Some(root) => SourceDatabase::new(root)?,
-            None => SourceDatabase::default(),
+            None => {
+                let cwd = env::current_dir().map_err(|error| EmbeddingError::Source {
+                    message: error.to_string(),
+                })?;
+                SourceDatabase::new(cwd.to_str().ok_or_else(|| EmbeddingError::Source {
+                    message: "non-UTF-8 working directory".into(),
+                })?)?
+            }
         };
         let analysis = SemanticDb::new(sources.root())?;
         Ok(Self {
@@ -362,6 +370,12 @@ impl SourceSession {
             }
         }
         let mut assembly = source.assembly();
+        for file in &captured.documents {
+            let owner = file.module_identity().package();
+            if let Some(scope) = providers.package_environment().scope(owner) {
+                assembly.add_aliases([owner], &scope.dependency_aliases);
+            }
+        }
         assembly.add_files(captured.documents);
         if !importers.is_empty() {
             assembly.add_aliases(&importers, &captured.bundle.aliases);

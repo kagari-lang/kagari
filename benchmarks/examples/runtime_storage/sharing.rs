@@ -119,9 +119,12 @@ impl Recipient {
     }
 
     fn initialize(&mut self, cancel: &CancellationToken) {
-        assert_eq!(self.actor.call(self.main, (), cancel).unwrap(), 42);
+        assert_eq!(
+            self.actor.call_with_cancel(self.main, (), cancel).unwrap(),
+            42
+        );
         if let Some(calls) = self.calls {
-            assert_eq!(self.actor.call(calls, (), cancel).unwrap(), 1);
+            assert_eq!(self.actor.call_with_cancel(calls, (), cancel).unwrap(), 1);
         }
     }
 }
@@ -167,7 +170,10 @@ fn lifecycle(
             match options.installation {
                 Installation::Shared => recipient.main = first.main,
                 Installation::Fresh => {
-                    let error = recipient.actor.call(first.main, (), cancel).unwrap_err();
+                    let error = recipient
+                        .actor
+                        .call_with_cancel(first.main, (), cancel)
+                        .unwrap_err();
                     assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
                     assert_eq!(error.to_string(), "invalid compact entry or arguments");
                 }

@@ -199,7 +199,9 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
         .unwrap();
     let mut runtime = program.runtime(Default::default());
     let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
-    let waiter = runtime.submit(wait, (&pending,), &cancel).unwrap();
+    let waiter = runtime
+        .submit_with_cancel(wait, (&pending,), &cancel)
+        .unwrap();
     drop(pending);
     browser.session.runtime = Some(runtime);
     assert_eq!(response(browser.start())["status"], "runnable");
@@ -232,7 +234,9 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
     assert!(!complete.complete(7).unwrap());
 
     let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
-    let retired = runtime.submit(wait, (&pending,), &cancel).unwrap();
+    let retired = runtime
+        .submit_with_cancel(wait, (&pending,), &cancel)
+        .unwrap();
     drop(pending);
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(response(browser.reset())["status"], "idle");

@@ -103,7 +103,7 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
         "n + 2147483647"
     );
     let add = program.bind::<(i32,), i32>("add_three").unwrap();
-    let sync_error = runtime.call(add, (1,), &cancel).unwrap_err();
+    let sync_error = runtime.call_with_cancel(add, (1,), &cancel).unwrap_err();
     let sync_location = sync_error.location.unwrap();
     assert_eq!(location.image_id, sync_location.image_id);
     assert_eq!(location.pc, sync_location.pc);

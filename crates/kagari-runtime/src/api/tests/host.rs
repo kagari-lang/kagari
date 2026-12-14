@@ -62,10 +62,10 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     let unrelated = engine.link(stripped(draft, &cancel), &cancel).unwrap();
     drop(engine);
     let update = initial
-        .bind_scoped::<i32, (i32, i32), i32>("update", &player)
+        .bind_scoped_from_signature::<i32, (i32, i32), i32>("update")
         .unwrap();
     assert!(matches!(
-        initial.bind_scoped::<u32, (i32, i32), i32>("update", &player),
+        initial.bind_scoped_from_signature::<u32, (i32, i32), i32>("update"),
         Err(BindError::Host(HostFault::WrongRustType))
     ));
     let (_, impostor) = HostPackage::install(slice::from_ref(&provider), &cancel, |package| {
@@ -82,8 +82,8 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     let mut hp = 3;
     let mut foreign = unrelated.runtime(RuntimeLimits::default());
     assert!(matches!(
-        foreign.scope_host(&update, &mut hp, (7, 8), &cancel),
-        Err(error) if matches!(error.fault, Fault::InvalidEntry) && error.location.is_none()
+        foreign.scope_host_with_cancel(&update, &mut hp, (7, 8), &cancel),
+        Err(error) if matches!(error.fault, Fault::InvalidHandle) && error.location.is_none()
     ));
     assert_eq!(hp, 3);
 
@@ -91,7 +91,7 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     let mut runtime = shared.runtime(RuntimeLimits::default());
     assert_eq!(
         runtime
-            .scope_host(&update, &mut hp, (7, 8), &cancel)
+            .scope_host_with_cancel(&update, &mut hp, (7, 8), &cancel)
             .unwrap(),
         8
     );
@@ -102,7 +102,7 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
         .bind_scoped::<i32, (), i32>("read_boxed", &player)
         .unwrap();
     let error = runtime
-        .scope_host(&boxed, &mut hp, (), &cancel)
+        .scope_host_with_cancel(&boxed, &mut hp, (), &cancel)
         .unwrap_err();
     assert!(matches!(
         error.fault,
@@ -112,7 +112,7 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
     assert_eq!(hp, 8);
     assert_eq!(
         runtime
-            .scope_host(&update, &mut hp, (11, 12), &cancel)
+            .scope_host_with_cancel(&update, &mut hp, (11, 12), &cancel)
             .unwrap(),
         12
     );

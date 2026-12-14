@@ -1,0 +1,4 @@
+pub fn len() -> u64 {
+    val items: Vec<i32> = Vec::new();
+    items.len()
+}

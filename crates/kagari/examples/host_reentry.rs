@@ -206,11 +206,17 @@ fn main() {
         )
         .unwrap();
     let channel = actor.root_host(&channel).unwrap();
-    assert_eq!(actor.call(run, (&channel,), &cancel).unwrap(), 42);
+    assert_eq!(
+        actor.call_with_cancel(run, (&channel,), &cancel).unwrap(),
+        42
+    );
     let first = IndexedRoot::from(retained.lock().unwrap().take().unwrap());
     // Repeated calls on the bounded actor force collection while `first` is live.
     for _ in 0..128 {
-        assert_eq!(actor.call(run, (&channel,), &cancel).unwrap(), 42);
+        assert_eq!(
+            actor.call_with_cancel(run, (&channel,), &cancel).unwrap(),
+            42
+        );
     }
     assert_eq!(
         actor.reflect_get_index::<i32>(&first, 0, &cancel).unwrap(),

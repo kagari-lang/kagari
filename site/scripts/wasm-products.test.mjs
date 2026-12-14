@@ -39,7 +39,8 @@ test('product freshness hashes the bundled Core and Std image pairs', async () =
   const { files } = await productInputs({});
   for (const name of [
     'crates/kagari-core-image/core.kbc', 'crates/kagari-core-image/core.map',
-    'crates/kagari-stdlib/image/standard.kbc', 'crates/kagari-stdlib/image/standard.map',
+    ...['collections', 'math', 'json', 'random', 'debug', 'io'].flatMap((group) =>
+      ['kbc', 'map'].map((suffix) => `crates/kagari-stdlib/image/${group}.${suffix}`)),
   ]) {
     assert.equal(files[name], sha256(await readFile(join(repositoryRoot, name))), name);
   }

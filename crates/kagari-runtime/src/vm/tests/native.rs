@@ -274,7 +274,7 @@ fn one_provider_installation_links_independent_source_free_artifacts() {
         assert_eq!(
             program
                 .runtime(RuntimeLimits::default())
-                .call(run, (-2,), &cancel)
+                .call_with_cancel(run, (-2,), &cancel)
                 .unwrap(),
             expected
         );
@@ -369,6 +369,7 @@ fn source_free_native_admission_precedes_execution_and_returns_a_protected_strin
     };
     let mut scratch = Scratch::default();
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -692,6 +693,7 @@ fn native_reentry_preserves_outer_banks_and_initializer_after_a_nested_trap() {
     };
     let mut scratch = Scratch::default();
     let result = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

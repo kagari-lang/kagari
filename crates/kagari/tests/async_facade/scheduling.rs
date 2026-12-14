@@ -58,7 +58,9 @@ fn join_claims_both_branches_together_and_retains_input_order() {
         .unwrap();
     let mut actor = program.runtime(Default::default());
     let (input, done) = actor.pending_scalar::<i32>().unwrap();
-    let duplicate = actor.submit(ordered, (&input, &input), &cancel).unwrap();
+    let duplicate = actor
+        .submit_with_cancel(ordered, (&input, &input), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let outcome = duplicate.outcome().unwrap();
     let error = outcome.result().unwrap_err();
@@ -66,7 +68,7 @@ fn join_claims_both_branches_together_and_retains_input_order() {
     assert_eq!(error.to_string(), "invalid compact entry or arguments");
     assert!(error.location().is_some());
 
-    let unchanged = actor.submit(take, (&input,), &cancel).unwrap();
+    let unchanged = actor.submit_with_cancel(take, (&input,), &cancel).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(done.complete(42).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -74,7 +76,9 @@ fn join_claims_both_branches_together_and_retains_input_order() {
 
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
-    let task = actor.submit(ordered, (&left, &right), &cancel).unwrap();
+    let task = actor
+        .submit_with_cancel(ordered, (&left, &right), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(right_done.complete(2).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -97,7 +101,9 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
     let mut actor = program.runtime(Default::default());
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
-    let failed = actor.submit(failed_pair, (&left, &right), &cancel).unwrap();
+    let failed = actor
+        .submit_with_cancel(failed_pair, (&left, &right), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(right_done.complete(1).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -110,7 +116,9 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
 
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
-    let cancelled = actor.submit(ordered, (&left, &right), &cancel).unwrap();
+    let cancelled = actor
+        .submit_with_cancel(ordered, (&left, &right), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     cancelled.cancel();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -145,23 +153,28 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     };
     let mut first_actor = shared.runtime(limits);
     let mut second_actor = shared.runtime(limits);
-    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 0);
-    assert_eq!(second_actor.call(calls, (), &cancel).unwrap(), 0);
+    assert_eq!(first_actor.call_with_cancel(calls, (), &cancel).unwrap(), 0);
+    assert_eq!(
+        second_actor.call_with_cancel(calls, (), &cancel).unwrap(),
+        0
+    );
 
     let (input, done) = first_actor.pending_scalar::<i32>().unwrap();
     let before = first_actor.jit_entries();
-    let parked = first_actor.submit(work, (&input, 11), &cancel).unwrap();
+    let parked = first_actor
+        .submit_with_cancel(work, (&input, 11), &cancel)
+        .unwrap();
     assert_eq!(first_actor.jit_entries(), before);
     assert!(parked.outcome().is_none());
     assert_eq!(first_actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(first_actor.jit_entries() - before, HELPER_ENTRIES);
     assert!(parked.outcome().is_none());
-    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 1);
+    assert_eq!(first_actor.call_with_cancel(calls, (), &cancel).unwrap(), 1);
 
     let (cold_input, cold_done) = first_actor.pending_scalar::<i32>().unwrap();
     let before = first_actor.jit_entries();
     let queued = first_actor
-        .submit(work, (&cold_input, 33), &cancel)
+        .submit_with_cancel(work, (&cold_input, 33), &cancel)
         .unwrap();
     assert!(cold_done.complete(7).unwrap());
     assert!(queued.outcome().is_none());
@@ -186,7 +199,9 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
         .unwrap();
     let (input, fresh_done) = second_actor.pending_scalar::<i32>().unwrap();
     let before = second_actor.jit_entries();
-    let fresh = second_actor.submit(work, (&input, 22), &cancel).unwrap();
+    let fresh = second_actor
+        .submit_with_cancel(work, (&input, 22), &cancel)
+        .unwrap();
     assert!(fresh_done.complete(7).unwrap());
     assert!(fresh.outcome().is_none());
     assert_eq!(second_actor.jit_entries(), before);
@@ -197,7 +212,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     // The cold v1 resume uses current helpers, but retains its +100 expression.
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 4167);
     assert!(parked.outcome().is_none());
-    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 3);
+    assert_eq!(first_actor.call_with_cancel(calls, (), &cancel).unwrap(), 3);
 
     let before = first_actor.jit_entries();
     assert!(done.complete(7).unwrap());
@@ -207,16 +222,30 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     assert_eq!(first_actor.jit_entries() - before, HELPER_ENTRIES);
     // The parked v1 resume reads its pre-reload array and calls the v2 helper.
     assert_eq!(parked.outcome().unwrap().result().unwrap(), 2155);
-    assert_eq!(first_actor.call(calls, (), &cancel).unwrap(), 4);
+    assert_eq!(first_actor.call_with_cancel(calls, (), &cancel).unwrap(), 4);
 
     let before = second_actor.jit_entries();
     assert_eq!(second_actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(second_actor.jit_entries() - before, 2 * HELPER_ENTRIES);
     assert_eq!(fresh.outcome().unwrap().result().unwrap(), 4556);
-    assert_eq!(second_actor.call(calls, (), &cancel).unwrap(), 2);
-    assert_eq!(detached.call(helper, (7,), &cancel).unwrap(), 17);
-    assert_eq!(first_actor.call(helper, (7,), &cancel).unwrap(), 2007);
-    assert_eq!(second_actor.call(helper, (7,), &cancel).unwrap(), 2007);
+    assert_eq!(
+        second_actor.call_with_cancel(calls, (), &cancel).unwrap(),
+        2
+    );
+    assert_eq!(
+        detached.call_with_cancel(helper, (7,), &cancel).unwrap(),
+        17
+    );
+    assert_eq!(
+        first_actor.call_with_cancel(helper, (7,), &cancel).unwrap(),
+        2007
+    );
+    assert_eq!(
+        second_actor
+            .call_with_cancel(helper, (7,), &cancel)
+            .unwrap(),
+        2007
+    );
 }
 
 #[rstest]
@@ -243,7 +272,12 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
     let mut actor = shared.runtime(Default::default());
     let [(left, left_done), (right, right_done)] = [11, 22].map(|tag| {
         let (input, done) = actor.pending_scalar::<i32>().unwrap();
-        (actor.submit(work, (&input, tag), &cancel).unwrap(), done)
+        (
+            actor
+                .submit_with_cancel(work, (&input, tag), &cancel)
+                .unwrap(),
+            done,
+        )
     });
     assert_eq!(actor.jit_entries(), 0);
     let mut awaiting = [None, None];

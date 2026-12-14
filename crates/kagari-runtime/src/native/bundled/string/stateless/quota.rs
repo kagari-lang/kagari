@@ -27,7 +27,7 @@ fn expanding_case_admits_one_flat_result_and_recovers_after_rejection() {
     let peak = string_bytes(text.len()) + string_bytes(expected.len());
     let mut short = program.runtime(limits(peak - 1));
     let source = short.root_string(&text, &cancel).unwrap();
-    let Err(error) = short.call(upper, (&source,), &cancel) else {
+    let Err(error) = short.call_with_cancel(upper, (&source,), &cancel) else {
         panic!("one byte short of the flat output layout")
     };
     assert_limit(error.fault);
@@ -35,14 +35,14 @@ fn expanding_case_admits_one_flat_result_and_recovers_after_rejection() {
 
     let mut exact = program.runtime(limits(peak));
     let source = exact.root_string(&text, &cancel).unwrap();
-    let first = exact.call(upper, (&source,), &cancel).unwrap();
-    let Err(error) = exact.call(upper, (&source,), &cancel) else {
+    let first = exact.call_with_cancel(upper, (&source,), &cancel).unwrap();
+    let Err(error) = exact.call_with_cancel(upper, (&source,), &cancel) else {
         panic!("a second output cannot coexist with the rooted first result")
     };
     assert_limit(error.fault);
     assert_eq!(exact.string(&first).unwrap(), expected);
     drop(first);
-    let retried = exact.call(upper, (&source,), &cancel).unwrap();
+    let retried = exact.call_with_cancel(upper, (&source,), &cancel).unwrap();
     assert_eq!(exact.string(&retried).unwrap(), expected);
 }
 
@@ -62,12 +62,12 @@ fn failed_some_wrapper_releases_the_completed_slice_for_retry() {
     let source = actor.root_string(&text, &cancel).unwrap();
     let blocker = actor.root_string(&blocker, &cancel).unwrap();
     let args = (&source, field.len() as u64);
-    let Err(error) = actor.call(prefix, args, &cancel) else {
+    let Err(error) = actor.call_with_cancel(prefix, args, &cancel) else {
         panic!("the Some wrapper must coexist with its String payload")
     };
     assert_limit(error.fault);
     drop(blocker);
-    let retried = actor.call(prefix, args, &cancel).unwrap();
+    let retried = actor.call_with_cancel(prefix, args, &cancel).unwrap();
     assert_eq!(actor.string(&retried).unwrap(), field);
     assert_eq!(actor.string(&source).unwrap(), text);
 }
@@ -96,7 +96,7 @@ fn long_literal_search_needs_no_table_and_split_charges_the_field() {
         let text = actor.root_string(&text, &cancel).unwrap();
         let pattern = actor.root_string(&pattern, &cancel).unwrap();
         for call in [split_once, split] {
-            let first = actor.call(call, (&text, &pattern), &cancel);
+            let first = actor.call_with_cancel(call, (&text, &pattern), &cancel);
             if admits {
                 assert_eq!(actor.string(&first.unwrap()).unwrap(), field);
             } else {
@@ -107,7 +107,9 @@ fn long_literal_search_needs_no_table_and_split_charges_the_field() {
             }
             // Overlapping matches remain searchable after a failed materialization.
             assert_eq!(
-                actor.call(reverse, (&text, &pattern), &cancel).unwrap(),
+                actor
+                    .call_with_cancel(reverse, (&text, &pattern), &cancel)
+                    .unwrap(),
                 (field.len() + 'é'.len_utf8()) as u64
             );
         }
@@ -133,7 +135,8 @@ fn replacen_charges_packed_output_and_snapshot_then_releases_temporary_storage()
         let mut actor = program.runtime(limits(budget));
         let pattern = actor.root_string(&pattern, &cancel).unwrap();
         let replacement_root = actor.root_string(&replacement, &cancel).unwrap();
-        let result = actor.call(replace, (&pattern, &pattern, &replacement_root), &cancel);
+        let result =
+            actor.call_with_cancel(replace, (&pattern, &pattern, &replacement_root), &cancel);
         if admits {
             assert_eq!(actor.string(&result.unwrap()).unwrap(), replacement);
         } else {
@@ -171,23 +174,37 @@ fn builder_growth_and_snapshot_keep_the_committed_prefix_on_quota_failure() {
     let mut actor = program.runtime(limits(14 * 1024));
     let text = "é".repeat(2048);
     let source = actor.root_string(&text, &cancel).unwrap();
-    let builder = actor.call(filled, (&source,), &cancel).unwrap();
+    let builder = actor.call_with_cancel(filled, (&source,), &cancel).unwrap();
 
     // The 4 KiB source and original buffer fit with a snapshot, but not an
     // 8 KiB replacement. Retry after dropping the external source root.
-    assert_limit(actor.call(append, (&builder,), &cancel).unwrap_err().fault);
-    let before = actor.call(snapshot, (&builder,), &cancel).unwrap();
+    assert_limit(
+        actor
+            .call_with_cancel(append, (&builder,), &cancel)
+            .unwrap_err()
+            .fault,
+    );
+    let before = actor
+        .call_with_cancel(snapshot, (&builder,), &cancel)
+        .unwrap();
     assert_eq!(actor.string(&before).unwrap(), text);
     drop((before, source));
-    assert_eq!(actor.call(append, (&builder,), &cancel).unwrap(), 4100);
+    assert_eq!(
+        actor
+            .call_with_cancel(append, (&builder,), &cancel)
+            .unwrap(),
+        4100
+    );
 
     let blocker = actor.root_string(&text, &cancel).unwrap();
-    let Err(error) = actor.call(snapshot, (&builder,), &cancel) else {
+    let Err(error) = actor.call_with_cancel(snapshot, (&builder,), &cancel) else {
         panic!("the snapshot must coexist with all reserved bytes")
     };
     assert_limit(error.fault);
     drop(blocker);
-    let after = actor.call(snapshot, (&builder,), &cancel).unwrap();
+    let after = actor
+        .call_with_cancel(snapshot, (&builder,), &cancel)
+        .unwrap();
     assert_eq!(actor.string(&after).unwrap(), format!("{text}🙂"));
 }
 

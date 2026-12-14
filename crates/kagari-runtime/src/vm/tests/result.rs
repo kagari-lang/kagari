@@ -169,6 +169,7 @@ fn explicit_try_checks_the_err_variant_before_reading_its_payload() {
     };
     let mut scratch = Scratch::default();
     let result = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

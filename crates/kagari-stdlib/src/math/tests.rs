@@ -20,7 +20,7 @@ fn numerical_contracts() {
     let mut actor = program.runtime(Default::default());
     for name in ["signed_powers", "unsigned_powers", "float_host_methods"] {
         let test = program.bind::<(), bool>(name).unwrap();
-        assert!(actor.call(test, (), &cancel).unwrap(), "{name}");
+        assert!(actor.call_with_cancel(test, (), &cancel).unwrap(), "{name}");
     }
     integer_properties(&program, &mut actor, &cancel);
     float_guards(&program, &mut actor, &cancel);
@@ -68,12 +68,12 @@ fn integer_properties(program: &Program, actor: &mut Runtime, cancel: &Cancellat
                 .find(|&multiple| a != 0 && b != 0 && multiple % a == 0 && multiple % b == 0)
                 .unwrap_or(0);
             assert_eq!(
-                actor.call(gcd, (left, right), cancel).unwrap(),
+                actor.call_with_cancel(gcd, (left, right), cancel).unwrap(),
                 expected_gcd,
                 "gcd({left}, {right})"
             );
             assert_eq!(
-                actor.call(lcm, (left, right), cancel).unwrap(),
+                actor.call_with_cancel(lcm, (left, right), cancel).unwrap(),
                 expected_lcm,
                 "lcm({left}, {right})"
             );
@@ -81,16 +81,18 @@ fn integer_properties(program: &Program, actor: &mut Runtime, cancel: &Cancellat
     }
 
     assert_eq!(
-        actor.call(lcm, (i64::MAX, -i64::MAX), cancel).unwrap(),
+        actor
+            .call_with_cancel(lcm, (i64::MAX, -i64::MAX), cancel)
+            .unwrap(),
         i64::MAX as u64
     );
     assert_eq!(
-        actor.call(lcm, (i64::MAX, 2), cancel).unwrap(),
+        actor.call_with_cancel(lcm, (i64::MAX, 2), cancel).unwrap(),
         u64::MAX - 1
     );
     for call in [gcd, lcm] {
         for args in [(i64::MIN, 0), (0, i64::MIN)] {
-            let failure = actor.call(call, args, cancel).unwrap_err();
+            let failure = actor.call_with_cancel(call, args, cancel).unwrap_err();
             assert_eq!(failure.kind(), RuntimeErrorKind::HostCallFailure);
             assert!(
                 failure
@@ -100,7 +102,9 @@ fn integer_properties(program: &Program, actor: &mut Runtime, cancel: &Cancellat
             );
         }
     }
-    let failure = actor.call(lcm, (i64::MAX, 3), cancel).unwrap_err();
+    let failure = actor
+        .call_with_cancel(lcm, (i64::MAX, 3), cancel)
+        .unwrap_err();
     assert_eq!(failure.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(
         failure
@@ -119,7 +123,7 @@ fn float_guards(program: &Program, actor: &mut Runtime, cancel: &CancellationTok
                 .unwrap();
             let inf = $float::INFINITY;
             let nan = $float::NAN;
-            let mut log = |x, base| actor.call(log, (x, base), cancel).unwrap();
+            let mut log = |x, base| actor.call_with_cancel(log, (x, base), cancel).unwrap();
             for (x, base) in [
                 (0.0, 1.0),
                 (2.0, -2.0),
@@ -135,7 +139,11 @@ fn float_guards(program: &Program, actor: &mut Runtime, cancel: &CancellationTok
             assert!(log(0.0, inf).is_nan());
             assert!((log(27.0, 3.0) - 3.0).abs() < $tolerance);
 
-            let mut lerp = |x, target, t| actor.call(lerp, (x, target, t), cancel).unwrap();
+            let mut lerp = |x, target, t| {
+                actor
+                    .call_with_cancel(lerp, (x, target, t), cancel)
+                    .unwrap()
+            };
             let negative_zero: $float = -0.0;
             assert_eq!(
                 lerp(negative_zero, nan, -0.0).to_bits(),
@@ -181,12 +189,12 @@ fn constant_bits(program: &Program, actor: &mut Runtime, cancel: &CancellationTo
     for (index, (expected32, expected64)) in expected32.into_iter().zip(expected64).enumerate() {
         let args = (index as u64,);
         assert_eq!(
-            actor.call(constants32, args, cancel).unwrap(),
+            actor.call_with_cancel(constants32, args, cancel).unwrap(),
             expected32.to_bits(),
             "f32 constant {index}"
         );
         assert_eq!(
-            actor.call(constants64, args, cancel).unwrap(),
+            actor.call_with_cancel(constants64, args, cancel).unwrap(),
             expected64.to_bits(),
             "f64 constant {index}"
         );

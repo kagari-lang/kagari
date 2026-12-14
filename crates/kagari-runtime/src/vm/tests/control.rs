@@ -79,6 +79,7 @@ fn empty_source_loop_polls_at_its_zero_offset_back_edge() {
     };
     let mut scratch = Scratch::default();
     let Err(error) = (Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,
@@ -156,6 +157,7 @@ fn finite_execution_observes_cancellation_only_at_enabled_boundaries() {
             let with_ballast = heap.live_bytes();
             assert!(heap.collection_due_for(0));
             let result = Execution {
+                conversion_limits: Default::default(),
                 native: None,
                 observation: None,
                 tasks: None,
@@ -494,6 +496,7 @@ fn observe_fault(
         }
     };
     let mut execution = Execution {
+        conversion_limits: Default::default(),
         native: None,
         observation: None,
         tasks: None,

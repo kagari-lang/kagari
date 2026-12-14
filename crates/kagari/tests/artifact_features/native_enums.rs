@@ -242,10 +242,10 @@ fn source_free_native_enums_retain_nested_payloads() {
         ..RuntimeLimits::default()
     });
     for _ in 0..if cfg!(miri) { 1 } else { 8 } {
-        assert_eq!(actor.call(values, (), &cancel).unwrap(), 42);
-        assert_eq!(actor.call(aliases, (), &cancel).unwrap(), 42);
-        assert_eq!(actor.call(scalars, (), &cancel).unwrap(), 42);
-        assert_eq!(actor.call(record, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(values, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(aliases, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(scalars, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(record, (), &cancel).unwrap(), 42);
     }
 }
 
@@ -288,11 +288,11 @@ fn native_enum_operations_check_variant_owner_tag_and_fields() {
         // One failure could leave a leaked object within the actor's budget.
         // Replaying the complete failing call forces those scopes to be reclaimed.
         for _ in 0..1024 {
-            let error = actor.call(call, (), &cancel).unwrap_err();
+            let error = actor.call_with_cancel(call, (), &cancel).unwrap_err();
             assert_eq!(error.kind(), kind, "{entry}: {error}");
             assert!(error.to_string().contains(diagnostic), "{entry}: {error}");
         }
-        assert_eq!(actor.call(values, (), &cancel).unwrap(), 42);
+        assert_eq!(actor.call_with_cancel(values, (), &cancel).unwrap(), 42);
     }
 }
 

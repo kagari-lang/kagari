@@ -1,5 +1,7 @@
+pub(crate) mod conversion;
 mod debug;
-mod diagnostics;
+pub(crate) mod diagnostics;
+pub(crate) mod dynamic;
 pub(crate) mod entry;
 mod host;
 mod native;
@@ -27,6 +29,7 @@ use crate::{
     },
 };
 
+use self::conversion::{CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
     value::{DtoRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
@@ -62,6 +65,12 @@ impl Runtime {
         // Install the pool before any roots or objects exist.
         vm.heap.use_page_pool(pages);
         Self { vm, watchdog: None }
+    }
+
+    /// Set the bounds applied to each owned value conversion on this actor.
+    pub fn with_conversion_limits(mut self, limits: ConversionLimits) -> Self {
+        self.vm.conversion_limits = limits;
+        self
     }
 
     /// Number of Compact JIT entries started by this actor, including faulted
@@ -116,17 +125,28 @@ impl Runtime {
     }
 
     /// Invoke a typed handle in its lineage, using the actor's selected publication.
-    pub fn call<A: Parameters, R: ValueType>(
+    pub fn call<A: CallParameters, R: CallResult>(
         &mut self,
         function: TypedFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, ExecutionError> {
+        self.call_with_cancel(function, inputs, &CancellationToken::default())
+    }
+
+    /// Invoke a typed handle with the supplied cancellation token.
+    pub fn call_with_cancel<A: CallParameters, R: CallResult>(
+        &mut self,
+        function: TypedFunc<A, R>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<R, ExecutionError> {
-        let args = A::encode(inputs);
-        let result = self.with_execution_cancel(cancel, |vm, cancel| {
-            vm.run_named(&function.entry, args.as_ref(), cancel)
-        })?;
-        Ok(R::read(&result))
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            let slot = vm.select_named(&function.entry, cancel)?;
+            let value = A::execute(inputs, vm, cancel, None, |vm, args| {
+                vm.run_current(slot, args, cancel)
+            })?;
+            Ok(R::finish(value, vm, cancel)?)
+        })
     }
 
     /// Lend `value` as the leading parameter for one synchronous entry. The
@@ -143,34 +163,48 @@ impl Runtime {
     ///     payload: &'a mut i32,
     ///     cancel: &CancellationToken,
     /// ) -> &'a mut i32 {
-    ///     actor.scope_host(entry, payload, (), cancel).unwrap()
+    ///     actor.scope_host_with_cancel(entry, payload, (), cancel).unwrap()
     /// }
     /// ```
-    pub fn scope_host<T: Any + Send, A: Parameters, R: ValueType>(
+    pub fn scope_host<T: Any + Send, A: CallParameters, R: CallResult>(
         &mut self,
         function: &ScopedFunc<T, A, R>,
         value: &mut T,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, ExecutionError> {
+        self.scope_host_with_cancel(function, value, inputs, &CancellationToken::default())
+    }
+
+    /// Lend a Host value for one cancellable synchronous call.
+    pub fn scope_host_with_cancel<T: Any + Send, A: CallParameters, R: CallResult>(
+        &mut self,
+        function: &ScopedFunc<T, A, R>,
+        value: &mut T,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<R, ExecutionError> {
-        let args = A::encode(inputs);
-        let result = self.with_execution_cancel(cancel, |vm, cancel| {
-            vm.run_scoped_host(
-                &function.schema,
-                value,
-                &function.entry,
-                args.as_ref(),
-                cancel,
-            )
-        })?;
-        Ok(R::read(&result))
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            let slot = vm.select_named(&function.entry, cancel)?;
+            let result = A::execute(inputs, vm, cancel, None, |vm, args| {
+                vm.run_selected_host(&function.schema, value, slot, args, cancel)
+            })?;
+            Ok(R::finish(result, vm, cancel)?)
+        })
     }
 
     /// Select and run the factory now, then reserve its cold Future for the
     /// scheduler. A later publication cannot replace the selected resume body.
-    /// `cancel` applies to factory evaluation and admission; use `Task::cancel`
-    /// to stop an admitted task.
     pub fn submit<A: Parameters, R: ValueType>(
+        &mut self,
+        function: AsyncFunc<A, R>,
+        inputs: A::Inputs<'_>,
+    ) -> Result<Task<R>, ExecutionError> {
+        self.submit_with_cancel(function, inputs, &CancellationToken::default())
+    }
+
+    /// Cancel factory evaluation and admission with `cancel`. After admission
+    /// use `Task::cancel` to stop the task.
+    pub fn submit_with_cancel<A: Parameters, R: ValueType>(
         &mut self,
         function: AsyncFunc<A, R>,
         inputs: A::Inputs<'_>,
@@ -189,7 +223,7 @@ impl Runtime {
         inputs: A::Inputs<'_>,
         cancel: &CancellationToken,
     ) -> Result<FutureRoot<R>, ExecutionError> {
-        self.call(function.0, inputs, cancel)
+        self.call_with_cancel(function.0, inputs, cancel)
     }
 
     /// Open a task scope owned by this actor. Dropping it requests cancellation.

@@ -705,11 +705,31 @@ dependencies. SDK examples alone can mask missing dependencies.
 
 ### Migration status
 
-UX01 started. The Runtime now calls its execution and conversion limits
-`RuntimeLimits` and `ConversionLimits`. Existing fields and defaults are
-unchanged. Selected SDK builds with and without defaults passed before
-migration. The rename passed workspace Clippy, formatting, structure and diff checks. The facade,
-feature and consumer checks remain pending. Full matrices belong to CI.
+UX01 through UX06 are implemented. UX07 is validating the integrated SDK.
+The embedding specification owns the new public surface and the architecture
+describes transactional publication. Focused tests exercised the detached
+and live paths, staged directory switching, competing updates, actual JIT
+entry, DTOs, Host and Native callbacks, independent derive consumers and
+feature-selected source-free Std products. Windows drive paths now keep
+canonical keys separate from display names. Source staging preserves the
+initial manifest-relative package families. A candidate missing retained
+modules correctly failed lowering, so the success fixture retains its modules.
+
+Initial scalar measurements found one heap allocation for each default call
+and two more for dynamic argument buffers. The SDK uses Rust 1.100.1
+[OnceLock](https://doc.rust-lang.org/1.100.1/std/sync/struct.OnceLock.html)
+to materialize private shared state only when cloning, cancelling, subscribing
+or comparing token identities. Polling before initialization cannot miss a
+completed cancellation. Dynamic invocation keeps four arguments inline,
+with fallible spill and the same root and validation lifetime. Integration
+passed on the targeted SDK, retained generic and async, cancellation and
+provider cases. The independent core, renamed derive, math and full Std
+consumers passed. The AOT host built without default features. The selected
+tests also cover the fallible Windows path and retained-module cases above.
+The Std feature split required regenerating Core and per-group images. A Windows package capture
+initially returned `UnsupportedUncPath`. Display normalization and a compatible
+staged fixture resolved the integration errors. Final measurement and
+documentation consolidation remain. CI owns the complete matrix.
 
 Migrate affected callers in the phase replacing their entrypoint. Preserve
 existing format and ABI identifiers. Keep unrelated backend work out of this

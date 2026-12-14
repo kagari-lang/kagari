@@ -50,7 +50,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
     let updated = actor
         .reflect_set_index::<i32>(&array, 1, -41, &cancel)
         .unwrap();
-    assert_eq!(actor.call(number, (), &cancel).unwrap(), -41);
+    assert_eq!(actor.call_with_cancel(number, (), &cancel).unwrap(), -41);
     actor
         .reflect_set_index::<i32>(&updated, 1, 18, &cancel)
         .unwrap();
@@ -67,7 +67,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
     actor
         .reflect_set_index::<StringRoot>(&labels, 0, &source, &cancel)
         .unwrap();
-    let script_label = actor.call(label, (), &cancel).unwrap();
+    let script_label = actor.call_with_cancel(label, (), &cancel).unwrap();
     assert_eq!(actor.string(&script_label).unwrap(), text);
     assert_eq!(
         actor.reflect_type_of(&script_label).unwrap(),

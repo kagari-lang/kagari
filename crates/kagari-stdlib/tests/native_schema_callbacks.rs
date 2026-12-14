@@ -186,7 +186,7 @@ fn typed_native_callbacks_isolate_dto_data_and_share_native_identity() {
         max_heap_bytes: 4096,
         ..Default::default()
     });
-    let output = actor.call(main, (), &cancel).unwrap();
+    let output = actor.call_with_cancel(main, (), &cancel).unwrap();
     assert_eq!(
         actor
             .decode_dto(&output, Default::default(), &cancel)

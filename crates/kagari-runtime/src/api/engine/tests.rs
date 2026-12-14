@@ -213,7 +213,9 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
         let registration = actor.register_host::<Player, _>(&player, hp).unwrap();
         actor.root_host(&registration).unwrap()
     });
-    let error = actor.call(call, (&player,), &cancel).unwrap_err();
+    let error = actor
+        .call_with_cancel(call, (&player,), &cancel)
+        .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(
         error.location().unwrap().function().declaration.name(),
@@ -223,7 +225,7 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
     // failed shared call. The independent returned object remains unchanged.
     assert_eq!(
         actor
-            .call(adjust, (&player, &source, 0, &keep), &cancel)
+            .call_with_cancel(adjust, (&player, &source, 0, &keep), &cancel)
             .unwrap(),
         23
     );
@@ -291,10 +293,19 @@ fn installed_host_natives_transfer_durable_handles_but_cannot_return_a_scoped_lo
         vm.run_scoped_host(&player, &mut scoped_hp, &check, &[], &cancel),
         Ok(Value::Scalar(22))
     ));
-    assert!(matches!(
-        vm.run_named(&update, &args(3), &CancellationToken::default()),
-        Err(error) if matches!(error.fault, Fault::Cancelled)
-    ));
+    let requested = CancellationToken::default();
+    let Err(error) = vm.run_named(&update, &args(3), &requested) else {
+        panic!("the cancelled callback returns a failure");
+    };
+    assert!(requested.check().is_err());
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(error.fault, Fault::Cancelled));
+    } else {
+        assert!(matches!(
+            error.fault,
+            Fault::Native(NativeFault::Failed("cancelled Host callback"))
+        ));
+    }
 }
 
 #[test]

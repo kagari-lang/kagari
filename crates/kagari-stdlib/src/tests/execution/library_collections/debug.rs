@@ -20,7 +20,7 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
     );
     let nested = program.bind::<(), StringRoot>("nested").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let result = actor.call(nested, (), &cancel).unwrap();
+    let result = actor.call_with_cancel(nested, (), &cancel).unwrap();
     assert_eq!(actor.string(&result).unwrap(), "[[\"中\\n\"], []]");
 
     let map = program.bind::<(i32, bool), StringRoot>("map").unwrap();
@@ -43,8 +43,8 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
             max_heap_bytes: 8192,
             ..RuntimeLimits::default()
         });
-        let result = actor.call(entry, (mode, view), &cancel);
-        let snapshot = actor.call(effects, (), &cancel).unwrap();
+        let result = actor.call_with_cancel(entry, (mode, view), &cancel);
+        let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         let (trace, work, rows, items) = actor
             .decode_dto(&snapshot, Default::default(), &cancel)
             .unwrap();
@@ -124,17 +124,19 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     // A three-byte codepoint straddles the builder's copy chunk boundary.
     let large = "中".repeat(1500);
     let text = actor.root_string(&large, &cancel).unwrap();
-    let result = actor.call(render, (512, 0, &text), &cancel).unwrap();
+    let result = actor
+        .call_with_cancel(render, (512, 0, &text), &cancel)
+        .unwrap();
     assert_eq!(actor.string(&result).unwrap(), expected(512, &large));
-    assert_eq!(actor.call(calls, (), &cancel).unwrap(), 512);
+    assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 512);
     drop(result);
-    let result = actor.call(render, (512, 47, &text), &interrupt);
+    let result = actor.call_with_cancel(render, (512, 47, &text), &interrupt);
     assert!(interrupt.check().is_err());
     #[cfg(feature = "cancellation")]
     {
         let err = result.err().expect("cancelled Debug succeeded");
         assert_eq!(err.kind(), RuntimeErrorKind::Cancelled);
-        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 47);
+        assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 47);
     }
     #[cfg(not(feature = "cancellation"))]
     {
@@ -142,9 +144,11 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
             actor.string(&result.unwrap()).unwrap(),
             expected(512, &large)
         );
-        assert_eq!(actor.call(calls, (), &cancel).unwrap(), 512);
+        assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 512);
     }
-    let result = actor.call(render, (2, 0, &text), &cancel).unwrap();
+    let result = actor
+        .call_with_cancel(render, (2, 0, &text), &cancel)
+        .unwrap();
     assert_eq!(actor.string(&result).unwrap(), expected(2, &large));
 
     let mut limited = program.runtime(RuntimeLimits {
@@ -157,14 +161,16 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     // Retry to expose leaked capacity, then render on the same actor successfully.
     let mut previous = None;
     for _ in 0..3 {
-        let Err(err) = limited.call(render, (1024, 0, &text), &cancel) else {
+        let Err(err) = limited.call_with_cancel(render, (1024, 0, &text), &cancel) else {
             panic!("Debug exceeded the quota without trapping");
         };
         assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-        let completed = limited.call(calls, (), &cancel).unwrap();
+        let completed = limited.call_with_cancel(calls, (), &cancel).unwrap();
         assert!((1..1024).contains(&completed));
         assert_eq!(completed, *previous.get_or_insert(completed));
     }
-    let result = limited.call(render, (4, 0, &text), &cancel).unwrap();
+    let result = limited
+        .call_with_cancel(render, (4, 0, &text), &cancel)
+        .unwrap();
     assert_eq!(limited.string(&result).unwrap(), expected(4, short));
 }

@@ -82,7 +82,7 @@ pub(super) fn run(options: &Options) {
 
     // Force lazy static initialization before any warmup, sample or observer.
     let prepare = program.bind::<(), u64>("prepare_arrays").unwrap();
-    assert_eq!(runtime.call(prepare, (), &cancel).unwrap(), 1);
+    assert_eq!(runtime.call_with_cancel(prepare, (), &cancel).unwrap(), 1);
     let lua = lua_with_native_step();
     let exports: Table = lua.load(LUA).set_name(LUA_FILE).eval().unwrap();
     if let Some(name) = selected {
@@ -107,7 +107,7 @@ pub(super) fn run(options: &Options) {
             if engine == "lua54" {
                 entry.call::<i32>(()).unwrap()
             } else {
-                runtime.call(function, (), &cancel).unwrap()
+                runtime.call_with_cancel(function, (), &cancel).unwrap()
             }
         };
         warm_pair(options, &label, expected, &mut execute);

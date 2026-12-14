@@ -29,9 +29,9 @@ fn main() {
     let login = program.bind::<(), i32>("on_login").expect("public entry");
     let tick = program.bind::<(), i32>("tick").expect("public entry");
     let damage = program.bind::<(i32,), i32>("damage").expect("public alias");
-    let login = actor.call(login, (), &cancel).unwrap();
-    let tick = actor.call(tick, (), &cancel).unwrap();
-    let damage = actor.call(damage, (21,), &cancel).unwrap();
+    let login = actor.call_with_cancel(login, (), &cancel).unwrap();
+    let tick = actor.call_with_cancel(tick, (), &cancel).unwrap();
+    let damage = actor.call_with_cancel(damage, (21,), &cancel).unwrap();
     assert_eq!((login, tick, damage), (40, 2, 42));
     println!("on_login={login}, tick={tick}, damage(21)={damage}");
 }

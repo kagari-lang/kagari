@@ -97,6 +97,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
             }
         };
         let result = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,
@@ -147,6 +148,7 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     for frames in [1, 2] {
         let mut scratch = Scratch::default();
         let mut execution = Execution {
+            conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,

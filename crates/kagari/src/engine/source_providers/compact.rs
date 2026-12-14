@@ -1,8 +1,8 @@
 //! Cold source-provider bootstrap for trusted staged Compact library images.
 
 use super::{InstalledBundle, ProviderCapture, SourceProviders};
-#[cfg(feature = "stdlib")]
-use crate::engine::bundled_image::compact::{standard_owners, standard_sources};
+#[cfg(feature = "std-modules")]
+use crate::engine::bundled_image::compact::standard_sources;
 use crate::{
     CompileResult,
     engine::bundled_image::compact::{core_owners, core_sources},
@@ -12,9 +12,14 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::{CompactArtifact, provider};
 use kagari_core_image as core_image;
 use kagari_exec::{declarations::executable::ExecutableModule, source::checked_text_fingerprint};
+#[cfg(feature = "std-modules")]
+use kagari_runtime::native::bundled::installation::compact::dependency_matches;
 use kagari_source::{package::PackageEnvironment, source_database::SourceSnapshot};
-#[cfg(feature = "stdlib")]
-use kagari_stdlib::portable;
+#[cfg(feature = "std-modules")]
+use kagari_stdlib::{
+    documents, portable,
+    selection::{Selection, StdModule},
+};
 use std::{collections::BTreeSet, fmt::Display, sync::Arc};
 
 impl SourceProviders {
@@ -28,25 +33,57 @@ impl SourceProviders {
         Self::finish_compact_capture(source, evidence, bundle, cancel)
     }
 
-    /// Stage the full Core/Std source profile without installing any runtime providers.
     #[cfg(feature = "stdlib")]
     pub(in crate::engine) fn load_standard(cancel: &CancellationToken) -> CompileResult<Arc<Self>> {
-        let core = embedded_core(cancel)?;
-        let standard = portable::verified(cancel).map_err(|error| staging_error(error, cancel))?;
-        Self::capture_standard(core, standard, cancel)
+        Self::load_selected(Selection::all(), cancel)
     }
 
-    #[cfg(feature = "stdlib")]
-    fn capture_standard(
-        core: &CompactArtifact,
-        standard: &CompactArtifact,
+    #[cfg(feature = "std-modules")]
+    pub(in crate::engine) fn load_selected(
+        selection: Selection,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
-        check_owners(standard, core_owners().chain(standard_owners()), cancel)?;
+        if selection.is_empty() {
+            return Self::load_core(cancel);
+        }
+        Self::capture_standard(
+            embedded_core(cancel)?,
+            selection,
+            |group| portable::verified(group, cancel).map_err(|error| staging_error(error, cancel)),
+            cancel,
+        )
+    }
+
+    #[cfg(feature = "std-modules")]
+    fn capture_standard<'a>(
+        core: &CompactArtifact,
+        selection: Selection,
+        lookup: impl Fn(StdModule) -> CompileResult<&'a CompactArtifact>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
         let (foundation, mut evidence) = project_core(core, cancel)?;
-        check_shared_foundation(core, standard, cancel)?;
-        let source = standard_sources(&foundation, cancel)?;
-        evidence.extend(project(standard, standard_owners(), &source, cancel)?);
+        let source = standard_sources(&foundation, selection, cancel)?;
+        for group in selection.iter() {
+            let standard = lookup(group)?;
+            let members = group.selection();
+            let expected = core_owners().chain(members.iter().flat_map(documents::owners));
+            check_owners(standard, expected, cancel)?;
+            check_shared_contracts(core, standard, core_owners(), cancel)?;
+            for dependency in members.iter().filter(|&other| other != group) {
+                check_shared_contracts(
+                    lookup(dependency)?,
+                    standard,
+                    documents::owners(dependency),
+                    cancel,
+                )?;
+            }
+            evidence.extend(project(
+                standard,
+                documents::owners(group),
+                &source,
+                cancel,
+            )?);
+        }
         let bundle = InstalledBundle::with_standard_defaults(source.package_ids())?;
         Self::finish_compact_capture(source, evidence, bundle, cancel)
     }
@@ -182,24 +219,25 @@ fn project<'a>(
     Ok(evidence)
 }
 
-#[cfg(feature = "stdlib")]
-fn check_shared_foundation(
+#[cfg(feature = "std-modules")]
+fn check_shared_contracts<'a>(
     core: &CompactArtifact,
     standard: &CompactArtifact,
+    owners: impl Iterator<Item = &'a ModuleIdentity>,
     cancel: &CancellationToken,
 ) -> CompileResult<()> {
     let core = &core.program().program().modules;
     let standard = &standard.program().program().modules;
-    for owner in core_owners() {
+    for owner in owners {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let core = core.iter().find(|module| &module.identity == owner);
         let standard = standard.iter().find(|module| &module.identity == owner);
         if !core
             .zip(standard)
-            .is_some_and(|(core, standard)| core.contract == standard.contract)
+            .is_some_and(|(core, standard)| dependency_matches(core, standard))
         {
             return Err(staging_error(
-                format_args!("Std carries a different Core contract for {owner}"),
+                format_args!("Std carries a different dependency contract for {owner}"),
                 cancel,
             ));
         }
@@ -233,7 +271,7 @@ mod tests {
     use kagari_bytecode::artifact::CompactArtifact;
     use kagari_core_source::packaged_modules;
     use kagari_source::source::SourceFile;
-    use kagari_stdlib::{io, portable::compact_installation};
+    use kagari_stdlib::{io, portable::compact_installation, selection::Selection};
     use kagari_types::{language::binding::future_declaration, ty::TyKind};
     use std::sync::{Arc, Mutex};
 
@@ -244,18 +282,43 @@ mod tests {
     fn staged_sdk_source_spawns_an_evaluated_future_from_stripped_artifact() {
         let cancel = CancellationToken::default();
         let images = generate_compact(false, &cancel).unwrap();
-        let [core, standard] = images.as_slice() else {
+        let [core, groups @ ..] = images.as_slice() else {
             panic!("expected Core and Std candidates");
         };
+        let pairs = Selection::all()
+            .iter()
+            .zip(
+                groups
+                    .iter()
+                    .map(|image| (image.bytes.as_slice(), image.map.as_str())),
+            )
+            .collect::<Vec<_>>();
         let task_owner = ModuleIdentity::new("kagari-core", ["task"]).unwrap();
         let bytes = {
             let core = CompactArtifact::from_bytes(&core.bytes, &cancel).unwrap();
-            let standard = CompactArtifact::from_bytes(&standard.bytes, &cancel).unwrap();
+            let standard = pairs
+                .iter()
+                .map(|(group, (bytes, _))| {
+                    (*group, CompactArtifact::from_bytes(bytes, &cancel).unwrap())
+                })
+                .collect::<Vec<_>>();
             assert!(matches!(
-                SourceProviders::capture_standard(&core, &core, &cancel),
+                SourceProviders::capture_standard(&core, Selection::all(), |_| Ok(&core), &cancel),
                 Err(EmbeddingError::Source { message }) if message.contains("missing library image owner")
             ));
-            let providers = SourceProviders::capture_standard(&core, &standard, &cancel).unwrap();
+            let providers = SourceProviders::capture_standard(
+                &core,
+                Selection::all(),
+                |group| {
+                    Ok(&standard
+                        .iter()
+                        .find(|(other, _)| *other == group)
+                        .unwrap()
+                        .1)
+                },
+                &cancel,
+            )
+            .unwrap();
             let checked = {
                 let engine = SourceSession::new(None, providers).unwrap();
                 let checked = engine.compile_source(SourceFile::new(URI, SOURCE)).unwrap();
@@ -338,13 +401,8 @@ mod tests {
             sink.lock().unwrap().push(format!("{text}{suffix}"));
             Ok(())
         });
-        let providers = compact_installation(
-            (&core.bytes, &core.map),
-            (&standard.bytes, &standard.map),
-            Some(output),
-            &cancel,
-        )
-        .unwrap();
+        let providers =
+            compact_installation((&core.bytes, &core.map), &pairs, Some(output), &cancel).unwrap();
         assert_eq!(
             providers
                 .run_task_scope_i32(program, "run", &cancel)

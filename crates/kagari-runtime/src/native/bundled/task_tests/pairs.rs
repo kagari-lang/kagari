@@ -31,13 +31,13 @@ fn script_join_is_cold_and_checks_both_operands_before_claiming_either() {
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
     let (trigger, release) = actor.pending_scalar::<bool>().unwrap();
     let pair = actor
-        .submit(deferred, (&left, &right, &trigger), &cancel)
+        .submit_with_cancel(deferred, (&left, &right, &trigger), &cancel)
         .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
 
     // `deferred` has constructed its composition, but the right input must
     // still be independently claimable while the composition is cold.
-    let thief = actor.submit(take, (&right,), &cancel).unwrap();
+    let thief = actor.submit_with_cancel(take, (&right,), &cancel).unwrap();
     assert!(right_done.complete(7).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert_eq!(thief.outcome().unwrap().result().unwrap(), 7);
@@ -49,7 +49,7 @@ fn script_join_is_cold_and_checks_both_operands_before_claiming_either() {
     ));
 
     // The failed right operand must not have consumed the valid left input.
-    let surviving = actor.submit(take, (&left,), &cancel).unwrap();
+    let surviving = actor.submit_with_cancel(take, (&left,), &cancel).unwrap();
     assert!(left_done.complete(11).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(surviving.outcome().unwrap().result().unwrap(), 11);
@@ -74,7 +74,9 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
     let mut actor = program.runtime(RuntimeLimits::default());
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<bool>().unwrap();
-    let pair = actor.submit(ordered, (&left, &right), &cancel).unwrap();
+    let pair = actor
+        .submit_with_cancel(ordered, (&left, &right), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
     assert!(right_done.complete(true).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -89,7 +91,7 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
         let [(a, a_done), (b, b_done), (c, c_done)] =
             [(); 3].map(|()| actor.pending_scalar::<i32>().unwrap());
         let outer = actor
-            .submit(scoped, (&handle, &a, &b, &c), &cancel)
+            .submit_with_cancel(scoped, (&handle, &a, &b, &c), &cancel)
             .unwrap();
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
         assert!(outer.outcome().is_none());
@@ -129,14 +131,18 @@ fn pair_admission_claims_before_scope_spawn_returns_and_rejects_task_wait_cycles
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     let [(a, a_done), (b, b_done)] = [(); 2].map(|()| actor.pending_scalar::<i32>().unwrap());
-    assert!(matches!(actor.call(transfer, (&handle, &a, &b), &cancel),
-        Err(error) if matches!(error.fault, Fault::FutureClaimed)));
+    assert!(
+        matches!(actor.call_with_cancel(transfer, (&handle, &a, &b), &cancel),
+        Err(error) if matches!(error.fault, Fault::FutureClaimed))
+    );
     // The later trap does not undo the already accepted pair.
     assert!(a_done.complete(1).unwrap());
     assert!(b_done.complete(2).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
 
-    let parent = actor.submit(cycle, (&handle,), &cancel).unwrap();
+    let parent = actor
+        .submit_with_cancel(cycle, (&handle,), &cancel)
+        .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert!(
         matches!(&parent.outcome().unwrap().result().unwrap_err().fault,

@@ -74,10 +74,11 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     });
 
     for (mixed, bump, expected, spare_after) in [(false, 7, 52, 45), (true, 3, 51, 48)] {
-        let values = actor.call(make, (10,), &cancel).unwrap();
-        let spare = actor.call(make, (20,), &cancel).unwrap();
+        let values = actor.call_with_cancel(make, (10,), &cancel).unwrap();
+        let spare = actor.call_with_cancel(make, (20,), &cancel).unwrap();
         let before = actor.jit_entries();
-        let Err(error) = actor.call(caller, (&values, &spare, 0, mixed), &cancel) else {
+        let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, mixed), &cancel)
+        else {
             panic!("expected a leaf division trap (mixed={mixed})");
         };
         assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
@@ -90,23 +91,38 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
             source_expression(location.source().unwrap(), "reference-mixed.kgr", MIXED),
             "100 / divisor"
         );
-        assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), bump);
-        assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 20);
+        assert_eq!(
+            actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
+            bump
+        );
+        assert_eq!(
+            actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+            20
+        );
 
         // The same actor must fit the retry into three frames. The returned
         // root must alias the original input, not just contain the same value.
         let before = actor.jit_entries();
         let returned = actor
-            .call(caller, (&values, &spare, 4, mixed), &cancel)
+            .call_with_cancel(caller, (&values, &spare, 4, mixed), &cancel)
             .unwrap();
         assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
-        assert_eq!(actor.call(read, (&returned,), &cancel).unwrap(), expected);
-        assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), spare_after);
+        assert_eq!(
+            actor.call_with_cancel(read, (&returned,), &cancel).unwrap(),
+            expected
+        );
+        assert_eq!(
+            actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+            spare_after
+        );
         let returned = IndexedRoot::from(returned);
         actor
             .reflect_set_index::<i32>(&returned, 0, 91, &cancel)
             .unwrap();
-        assert_eq!(actor.call(read, (&values,), &cancel).unwrap(), 91);
+        assert_eq!(
+            actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
+            91
+        );
     }
 }
 
@@ -233,14 +249,19 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     // Both calls to interpreted middle return into native code; only escape
     // actually returns the scoped capability to the host boundary.
     let mut hp = 17;
-    assert_eq!(actor.scope_host(&scoped, &mut hp, (), &cancel).unwrap(), 17);
+    assert_eq!(
+        actor
+            .scope_host_with_cancel(&scoped, &mut hp, (), &cancel)
+            .unwrap(),
+        17
+    );
     assert_eq!(
         actor.jit_entries(),
         3,
         "scoped, leaf, and observe enter JIT"
     );
     let before = actor.jit_entries();
-    let Err(error) = actor.scope_host(&escape, &mut hp, (), &cancel) else {
+    let Err(error) = actor.scope_host_with_cancel(&escape, &mut hp, (), &cancel) else {
         panic!("a scoped Host loan escaped through a native result");
     };
     assert_eq!(
@@ -257,7 +278,9 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let mut next = 53;
     let before = actor.jit_entries();
     assert_eq!(
-        actor.scope_host(&scoped, &mut next, (), &cancel).unwrap(),
+        actor
+            .scope_host_with_cancel(&scoped, &mut next, (), &cancel)
+            .unwrap(),
         53
     );
     assert_eq!(actor.jit_entries() - before, 3);
@@ -267,7 +290,9 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     for (name, pc, expression) in stores {
         let store = program.bind_scoped::<i32, (), i32>(name, &schema).unwrap();
         let before = actor.jit_entries();
-        let error = actor.scope_host(&store, &mut hp, (), &cancel).unwrap_err();
+        let error = actor
+            .scope_host_with_cancel(&store, &mut hp, (), &cancel)
+            .unwrap_err();
         assert_eq!(actor.jit_entries() - before, 1, "{name}");
         assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
         assert_eq!(
@@ -299,7 +324,10 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.register_host::<Player, _>(&schema, 0_i32).unwrap();
-    assert_eq!(actor.call(array_ref_rw, (), &cancel).unwrap(), 8);
+    assert_eq!(
+        actor.call_with_cancel(array_ref_rw, (), &cancel).unwrap(),
+        8
+    );
     assert_eq!(actor.jit_entries(), 1, "array_ref_rw_host");
 }
 
@@ -376,7 +404,7 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
             let function = program.bind::<(), i32>(name).unwrap();
             let before = actor.jit_entries();
             let result = actor
-                .call(function, (), &cancel)
+                .call_with_cancel(function, (), &cancel)
                 .unwrap_or_else(|error| panic!("run {name}: {error}"));
             assert_eq!(result, expected, "{name}");
             assert_eq!(actor.jit_entries() - before, entries, "{name}");

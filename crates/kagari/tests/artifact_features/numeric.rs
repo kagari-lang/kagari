@@ -30,7 +30,9 @@ fn source_free_numeric_sampling_executes_and_reclaims_temporary_objects() {
     for _ in 0..16 {
         assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
         assert_eq!(
-            actor.call(checksum.clone(), (), &cancel).unwrap(),
+            actor
+                .call_with_cancel(checksum.clone(), (), &cancel)
+                .unwrap(),
             0x396d503bb05c761a
         );
     }

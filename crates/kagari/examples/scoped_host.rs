@@ -193,11 +193,13 @@ fn main() {
         .unwrap();
     let mut actor = program.runtime(Default::default());
     let player = actor.root_native(Player { hp: 60 }, &cancel).unwrap();
-    let owned_hp = actor.call(heal, (&player,), &cancel).unwrap();
+    let owned_hp = actor.call_with_cancel(heal, (&player,), &cancel).unwrap();
     assert_eq!(owned_hp, 70);
     assert_eq!(actor.read_native(&player, |data| data.hp).unwrap(), 70);
     actor.edit_native(&player, |data| data.hp += 1).unwrap();
-    let alias_hp = actor.call(inspect, (&player,), &cancel).unwrap();
+    let alias_hp = actor
+        .call_with_cancel(inspect, (&player,), &cancel)
+        .unwrap();
     assert_eq!(alias_hp, 71);
     println!("opaque hp after script heal={owned_hp}");
     println!("opaque hp after Rust edit={alias_hp}");

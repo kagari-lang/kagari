@@ -2,15 +2,15 @@
 use super::InstalledBundle;
 use crate::{CompileResult, error::EmbeddingError};
 use kagari_base::identity::PackageId;
-use kagari_std_source::LIBRARY;
+use kagari_stdlib::documents;
 use std::collections::BTreeSet;
 
 impl InstalledBundle {
     pub(super) fn with_standard_defaults(owners: BTreeSet<PackageId>) -> CompileResult<Self> {
         Ok(Self {
             owners,
-            aliases: LIBRARY.aliases(),
-            prelude: LIBRARY
+            aliases: documents::library().aliases(),
+            prelude: documents::library()
                 .offered_preludes()
                 .next()
                 .transpose()

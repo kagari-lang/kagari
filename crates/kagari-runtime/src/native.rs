@@ -7,3 +7,4 @@ pub(super) mod task;
 pub mod bundled;
 pub mod managed;
 pub mod payload;
+pub mod provider;

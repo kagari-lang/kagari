@@ -75,7 +75,7 @@ fn historical_enum_workloads_execute_under_the_compact_heap_quota() {
         let mut runtime = program.runtime(limits);
         for _ in 0..7 {
             assert_eq!(
-                runtime.call(entry, (INPUT,), &cancel).unwrap(),
+                runtime.call_with_cancel(entry, (INPUT,), &cancel).unwrap(),
                 SUM,
                 "{name}"
             );
@@ -154,13 +154,17 @@ fn assert_storage(
         // This allocation needs the retired ballast to be swept while the Vec is rooted.
         drop(runtime.root_string(&pressure, cancel).unwrap());
         assert_eq!(
-            runtime.call_method(&values, &len, (), cancel).unwrap(),
+            runtime
+                .call_method_with_cancel(&values, &len, (), cancel)
+                .unwrap(),
             INPUT,
             "{name}"
         );
         if let Some(sum) = &sum {
             assert_eq!(
-                runtime.call_method(&values, sum, (), cancel).unwrap(),
+                runtime
+                    .call_method_with_cancel(&values, sum, (), cancel)
+                    .unwrap(),
                 SUM,
                 "{name}"
             );

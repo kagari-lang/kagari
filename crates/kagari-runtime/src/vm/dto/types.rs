@@ -15,7 +15,7 @@ use crate::{
     vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag},
 };
 
-use super::{DtoAncestor, DtoLayout, DtoValue, enum_storage};
+use super::{DtoAncestor, DtoLayout, DtoValue, enum_storage, schema::DtoSchemas};
 
 /// An exact script-side type carried by an owned Rust DTO conversion.
 #[allow(
@@ -89,7 +89,10 @@ pub(crate) struct Conversion<'scope, 'vm> {
 }
 
 impl<'scope, 'vm> Conversion<'scope, 'vm> {
-    pub(super) fn new(execution: &'scope mut Execution<'vm>, limits: ConversionLimits) -> Self {
+    pub(in crate::vm) fn new(
+        execution: &'scope mut Execution<'vm>,
+        limits: ConversionLimits,
+    ) -> Self {
         let lease = Arc::clone(execution.native_lease());
         Self {
             execution,
@@ -219,7 +222,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     }
 }
 
-fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
+pub(crate) fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
     match value {
         DtoValue::Ref(root, _) => Ok(root),
         DtoValue::Scalar { .. } => Err(Fault::InvalidAggregateLayout),
@@ -249,6 +252,35 @@ impl Execution<'_> {
 }
 
 impl Vm {
+    pub(crate) fn dto_schemas(&self) -> &DtoSchemas {
+        &self.active.code.dto_schemas
+    }
+
+    pub(crate) fn convert<T>(
+        &mut self,
+        cancel: &CancellationToken,
+        f: impl FnOnce(&mut Conversion<'_, '_>) -> Result<T, Fault>,
+    ) -> Result<T, Fault> {
+        let limits = self.conversion_limits;
+        self.with_execution([0, 0], cancel, |execution| {
+            f(&mut Conversion::new(execution, limits))
+        })
+    }
+
+    pub(crate) fn encode_string_argument(
+        &mut self,
+        value: &str,
+        limits: ConversionLimits,
+        cancel: &CancellationToken,
+    ) -> Result<TypedRoot, Fault> {
+        self.with_execution([0, 0], cancel, |execution| {
+            let mut scope = Conversion::new(execution, limits);
+            scope.node(0)?;
+            scope.string_bytes(value.len())?;
+            reference(scope.make_string(value)?)
+        })
+    }
+
     pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,

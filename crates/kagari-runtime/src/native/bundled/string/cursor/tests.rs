@@ -46,7 +46,10 @@ fn string_cursors_deliver_explicit_utf8_items_through_direct_and_interface_calls
     let mut actor = program.runtime(RuntimeLimits::default());
     for name in ["lexical_split", "other_cursors"] {
         let check = program.bind::<(), bool>(name).unwrap();
-        assert!(actor.call(check, (), &cancel).unwrap(), "{name}");
+        assert!(
+            actor.call_with_cancel(check, (), &cancel).unwrap(),
+            "{name}"
+        );
     }
 }
 
@@ -74,7 +77,9 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
         .root_string(&format!("{field}é|discardé|élast"), &cancel)
         .unwrap();
     let separator = actor.root_string("é|", &cancel).unwrap();
-    let cursor = actor.call(make, (&source, &separator), &cancel).unwrap();
+    let cursor = actor
+        .call_with_cancel(make, (&source, &separator), &cancel)
+        .unwrap();
     let view = actor
         .call_interface_func(&make_view, (&cursor,), &cancel)
         .unwrap();
@@ -92,12 +97,12 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
         "{error:?}"
     );
     drop(blocker);
-    let item = actor.call(pull, (&cursor,), &cancel).unwrap();
+    let item = actor.call_with_cancel(pull, (&cursor,), &cancel).unwrap();
     assert_eq!(actor.string(&item).unwrap(), field);
     drop(item);
 
     assert!(
-        matches!(actor.call(trap, (&cursor, 0), &cancel), Err(error) if matches!(error.fault, Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))))
+        matches!(actor.call_with_cancel(trap, (&cursor, 0), &cancel), Err(error) if matches!(error.fault, Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))))
     );
     let item = actor
         .call_interface_method(&view, &next, (), &cancel)

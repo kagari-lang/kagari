@@ -1,11 +1,15 @@
 //! Static Serde shape discovery honors only the reviewed finite attribute subset.
 mod attributes;
+use crate::support::{Support, dto_name};
 use attributes::{Attributes, Location, short_name};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Result, ext::IdentExt};
 
 pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    let support = Support::resolve()?;
+    let runtime = support.compact;
+    let script_ty = support.ty;
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
         return Err(Error::new_spanned(
             &input.generics,
@@ -14,12 +18,11 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     }
     let attributes = Attributes::parse(&input.attrs, Location::Container)?;
     let ident = &input.ident;
-    let name = attributes
-        .kagari_name
-        .as_ref()
-        .or(attributes.rename.as_ref())
-        .cloned()
-        .unwrap_or_else(|| ident.unraw().to_string());
+    let (name, path) = dto_name(
+        ident,
+        attributes.kagari_name.or(attributes.rename),
+        attributes.kagari_path,
+    )?;
     short_name(&name, ident)?;
     let (kind, body) = match &input.data {
         Data::Struct(data) => {
@@ -45,7 +48,10 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 let ty = &field.ty;
                 schemas.push(quote! { (#name, registration.serde_field::<#ty>()?) });
             }
-            (quote! { Struct }, quote! { Struct(vec![#(#schemas),*]) })
+            (
+                quote! { Struct },
+                quote! { Struct(::std::vec![#(#schemas),*]) },
+            )
         }
         Data::Enum(data) => {
             let mut schemas = vec![];
@@ -79,7 +85,9 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                         types.push(&field.ty);
                     }
                 }
-                schemas.push(quote! { (#name, vec![#(registration.serde_field::<#types>()?),*]) });
+                schemas.push(
+                    quote! { (#name, ::std::vec![#(registration.serde_field::<#types>()?),*]) },
+                );
             }
             if schemas.is_empty() {
                 return Err(Error::new_spanned(
@@ -87,7 +95,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     "KagariSchema requires at least one non-skipped variant",
                 ));
             }
-            (quote! { Enum }, quote! { Enum(vec![#(#schemas),*]) })
+            (quote! { Enum }, quote! { Enum(::std::vec![#(#schemas),*]) })
         }
         Data::Union(_) => {
             return Err(Error::new_spanned(
@@ -97,22 +105,25 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
-        impl ::kagari_runtime::compact::DtoDefinition for #ident {
-            const NAME: &'static str = #name;
-            const KIND: ::kagari_runtime::compact::DtoKind = ::kagari_runtime::compact::DtoKind::#kind;
+        impl #runtime::DtoDefinition for #ident {
+            type Codec = #runtime::SerdeDto<(), Self>;
 
-            fn dto_shape(registration: &mut ::kagari_runtime::compact::DtoRegistration<'_>) -> Result<::kagari_runtime::compact::DtoShape, ::kagari_runtime::compact::InstallError> {
+            #path
+            const NAME: &'static str = #name;
+            const KIND: #runtime::DtoKind = #runtime::DtoKind::#kind;
+
+            fn dto_shape(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#runtime::DtoShape, #runtime::InstallError> {
                 let _ = &registration;
-                Ok(::kagari_runtime::compact::DtoShape::#body)
+                ::core::result::Result::Ok(#runtime::DtoShape::#body)
             }
         }
 
-        impl ::kagari_runtime::compact::DtoFieldType for #ident {
-            fn dto_field_type(registration: &mut ::kagari_runtime::compact::DtoRegistration<'_>) -> Result<::kagari_types::ty::Ty, ::kagari_runtime::compact::InstallError> {
+        impl #runtime::DtoFieldType for #ident {
+            fn dto_field_type(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#script_ty, #runtime::InstallError> {
                 registration.dependency::<Self>()
             }
         }
 
-        impl ::kagari_runtime::compact::SerdeFieldType for #ident {}
+        impl #runtime::SerdeFieldType for #ident {}
     })
 }

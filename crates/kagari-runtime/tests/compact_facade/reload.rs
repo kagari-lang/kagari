@@ -34,7 +34,9 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     let shared = program.into_shared();
     let mut first = shared.runtime(RuntimeLimits::default());
     let mut sibling = shared.runtime(RuntimeLimits::default());
-    let queued = first.submit(task_entry, (2, 6), &cancel).unwrap();
+    let queued = first
+        .submit_with_cancel(task_entry, (2, 6), &cancel)
+        .unwrap();
     assert!(queued.outcome().is_none());
 
     let different_lineage = link().into_shared();
@@ -62,8 +64,12 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         "KG_RUNTIME_STALE_HANDLE"
     );
     let current_entry = shared.bind_async::<(i32, i32), i32>("bounded").unwrap();
-    let new = sibling.submit(task_entry, (2, 6), &cancel).unwrap();
-    let cancelled = sibling.submit(current_entry, (2, 6), &cancel).unwrap();
+    let new = sibling
+        .submit_with_cancel(task_entry, (2, 6), &cancel)
+        .unwrap();
+    let cancelled = sibling
+        .submit_with_cancel(current_entry, (2, 6), &cancel)
+        .unwrap();
     cancelled.cancel();
     assert_eq!(sibling.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(new.outcome().unwrap().result().unwrap(), 2046);
@@ -74,15 +80,18 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     assert_eq!(first.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(queued.outcome().unwrap().result().unwrap(), 1046);
 
-    assert_eq!(frozen.call(wide, (2,), &cancel).unwrap(), 38);
-    assert_eq!(sibling.call(wide, (2,), &cancel).unwrap(), 47);
+    assert_eq!(frozen.call_with_cancel(wide, (2,), &cancel).unwrap(), 38);
+    assert_eq!(sibling.call_with_cancel(wide, (2,), &cancel).unwrap(), 47);
     let current_wide = shared.bind::<(i32,), i32>("wide_caller").unwrap();
     let mut small: Runtime = shared.runtime(RuntimeLimits {
         frames: 1,
         ..RuntimeLimits::default()
     });
     assert_eq!(
-        small.call(current_wide, (2,), &cancel).unwrap_err().code(),
+        small
+            .call_with_cancel(current_wide, (2,), &cancel)
+            .unwrap_err()
+            .code(),
         "KG_RUNTIME_STACK_OVERFLOW"
     );
 }
