@@ -34,6 +34,7 @@ pub(in crate::api) enum Prepared<'a> {
 }
 
 impl Prepared<'_> {
+    #[inline]
     pub(in crate::api) fn argument(&self) -> Argument<'_> {
         match self {
             Self::Direct(value) => *value,
@@ -139,7 +140,7 @@ macro_rules! tuple {
                 let prepared = [$($ty::prepare($arg, vm, cancel, $idx)?,)+];
                 match leading {
                     Some(root) => run(vm, &[Argument::Ref(root), $(prepared[$idx].argument()),+]),
-                    None => run(vm, &prepared.each_ref().map(Prepared::argument)),
+                    None => run(vm, &[$(prepared[$idx].argument()),+]),
                 }
             }
         }
@@ -164,6 +165,8 @@ macro_rules! direct_input {
                 *ty == <Self as Parameter>::ty()
             }
 
+            // Expose the infallible direct carrier to downstream tuple monomorphizations.
+            #[inline]
             fn prepare<'a>(input: Self::Arg<'a>, _: &mut Vm, _: &CancellationToken, _: usize)
                 -> Result<Prepared<'a>, Fault> {
                 Ok(Prepared::Direct(<Self as sealed::Parameter>::argument(input)))
@@ -183,6 +186,7 @@ macro_rules! direct {
                 *ty == <Self as Parameter>::ty()
             }
 
+            #[inline]
             fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
                 Ok(<Self as sealed::ValueType>::read(&value))
             }

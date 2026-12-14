@@ -39,6 +39,82 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## Rust SDK call and installation costs
+
+The December 14, 2026 Windows comparison used an Intel Core i7-10700F
+(16 logical processors), rustc 1.100.1 MSVC, Cargo dev with opt-level 1,
+default build parallelism, a single synchronous interpreter actor and no
+JIT. The comparison uses independent path consumers with default features
+disabled, `source` enabled, and `cancellation` either off or on. The new
+consumer also enables `derive` for the DTO sample. The baseline at
+`5af16022f` includes only the limits rename. It calls Runtime directly.
+The new consumer uses the [SDK surface](spec/embedding-api.md) and the
+same Runtime call path as a direct user.
+
+Each process warmed each operation once. Record median elapsed time per
+operation over five batches, then the median of three process runs per
+configuration, alternating checkout order. Black-box inputs and results.
+Count Rust allocation requests through a System allocator wrapper with a
+relaxed atomic counter. These timings include that bookkeeping. They do
+not measure retained memory, GC heap bytes or a production release build.
+The [add fixture](../crates/kagari/tests/fixtures/sdk/add.kgr) used the same
+source name and defaults in both builds. Bind once for repeated calls.
+
+| Warm operation | Batch | Before off | SDK off | Before on | SDK on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Install Core providers and source profile | 3 | 3.52 ms | 3.54 ms | 3.59 ms | 3.51 ms |
+| Fresh session, check, prepare and link | 3 | 53.02 ms | 50.62 ms | 51.71 ms | 51.82 ms |
+| Verify and link stripped KBC | 50 | 145 µs | 145 µs | 146 µs | 146 µs |
+| Bind typed add | 20,000 | 190 ns | 192 ns | 186 ns | 192 ns |
+| Typed call with reused token | 200,000 | 150 ns | 153 ns | 150 ns | 154 ns |
+| Typed call with fresh scope | 200,000 | 215 ns | 154 ns | 216 ns | 155 ns |
+| Dynamic call with fresh scope | 200,000 | unavailable | 204 ns | unavailable | 204 ns |
+
+The old fresh-scope row constructs a token for each invocation. The SDK
+uses `call` or `call_dynamic`. The reused-token row uses the original
+three-argument `call` or today's `call_with_cancel`. Scalar inputs were
+`(3i32, 4i32)` or the corresponding borrowed `Value` slice. The warm
+binding and repeated scalar paths averaged zero allocator requests except
+for one per old fresh token. The first implementation also allocated once
+per default call and twice more for dynamic argument vectors.
+[Cancellation state](../crates/kagari-base/src/cancellation.rs) now uses
+[Rust 1.100.1 OnceLock](https://doc.rust-lang.org/1.100.1/std/sync/struct.OnceLock.html)
+for each independent scope. Sharing or cancelling the token can allocate.
+[Dynamic preparation](../crates/kagari-runtime/src/api/runtime/dynamic.rs)
+keeps four inputs inline, with fallible spill and explicit temporary roots.
+
+At `981523fee` reused-token calls took 165 and 167 ns respectively. The
+consumer's LLVM IR (`cargo rustc -- --emit=llvm-ir`) still invoked fallible
+scalar preparation twice and iterated a mapped array to borrow the results.
+Inlining the direct carriers and projecting the fixed tuple positions lets
+the downstream consumer specialize those operations. The same ownership
+and error path remains for managed values. The final difference from the
+direct baseline was 3–4 ns on this machine. These observations apply to
+this small fixture and compiler profile.
+
+For the [one-field Score](../crates/kagari/tests/fixtures/sdk/values/provider.kgr)
+use the three bindings in [the value integration test](../crates/kagari/tests/sdk_values.rs).
+With 10,000 calls per batch, owned echo measured 2,142 / 2,212 ns
+(off / on, 17.004 allocations on average). Passing a previously rooted
+Score by reference and dropping the returned lease measured 459 / 471 ns
+(2 allocations). A final `read_root` snapshot measured 904 / 904 ns
+(8 allocations). For N calls on an existing root include N lease operations
+and one snapshot. Creating a fresh root costs extra. The retained identity
+has different semantics from N copies.
+
+**Build and storage.** Independent cold target directories with cached
+dependencies took 4m01s before and 3m26s after for the initial off-policy
+dev builds. Other Cargo builds ran concurrently. Those one-off observations
+predate tuning and cannot establish a build speedup. Final off-policy probe
+executables measured 16,424,448 and 16,842,240 bytes respectively. The new
+probe also exercised dynamic and derived DTO calls. Neither probe enabled
+Std. Independently, math-only embeds one 751,358-byte KBC. All six
+[Std group products](../crates/kagari-stdlib/image) total 5,493,988 KBC bytes
+versus 1,598,765 bytes for the previous combined product, excluding maps.
+Each group carries a verifiable prerequisite closure. The independent
+consumers in [check_features.py](../scripts/check_features.py) verify which
+products are actually present in math-only and full builds.
+
 ## OC10 integrated comparison
 
 Initial A at `7e0acd701`, final B at `c313ad10e`, clean main.

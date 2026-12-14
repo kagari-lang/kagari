@@ -728,8 +728,13 @@ consumers passed. The AOT host built without default features. The selected
 tests also cover the fallible Windows path and retained-module cases above.
 The Std feature split required regenerating Core and per-group images. A Windows package capture
 initially returned `UnsupportedUncPath`. Display normalization and a compatible
-staged fixture resolved the integration errors. Final measurement and
-documentation consolidation remain. CI owns the complete matrix.
+staged fixture resolved the integration errors. The [repeat measurement](performance-baseline.md#rust-sdk-call-and-installation-costs)
+showed that the generic preparation array still invoked scalar adapters and a
+mapped iterator. Inline direct conversions and borrow fixed tuple slots
+without changing the lifetime of managed temporaries. Reused-token times
+moved from 165 / 167 ns to 153 / 154 ns with cancellation off / on. Scoped
+tests, workspace Clippy, structure, formatting and diff checks passed.
+CI owns the complete matrix.
 
 Migrate affected callers in the phase replacing their entrypoint. Preserve
 existing format and ABI identifiers. Keep unrelated backend work out of this
