@@ -63,3 +63,17 @@ pub fn semantic_representation(ty: &Ty) -> ValueType {
         _ => ValueType::HeapObject,
     }
 }
+
+/// True for verified reference values whose ordinary field-storage
+/// check cannot encounter a Host proxy or transparent tuple. An enum
+/// may reuse a direct edge only for a struct or array. This does not
+/// establish parkability, which follows transitive ownership edges.
+pub fn opaque_storage_reference(ty: &Ty) -> bool {
+    matches!(
+        ty.kind(),
+        TyKind::Struct(_)
+            | TyKind::Array(_)
+            | TyKind::Builtin(BuiltinType::String)
+            | TyKind::Enum(_)
+    )
+}

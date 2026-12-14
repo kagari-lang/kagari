@@ -672,6 +672,27 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
 }
 
 #[test]
+fn promoted_reference_join_preserves_the_selected_child_identity() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let program = link_jit(product, &cancel);
+    let update = program.bind::<(bool,), i32>("update_selected").unwrap();
+    // Both mutable children fit. Either cursor would exceed the quota.
+    // The read-only helper must see the same child after the branch.
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 32,
+        ..Default::default()
+    });
+    for (second, score) in [(false, 72), (true, 17)] {
+        assert_eq!(
+            actor.call_with_cancel(update, (second,), &cancel).unwrap(),
+            score
+        );
+    }
+}
+
+#[test]
 fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispatch() {
     const SOURCE: &str =
         include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-generic-interface.kgr");

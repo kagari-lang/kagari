@@ -34,6 +34,8 @@ impl EnumStorage {
         for (index, payload) in variants.enumerate() {
             match payload {
                 [] => {}
+                // Exec's opaque_storage_reference relies on every direct
+                // payload excluding both Host proxies and transparent tuples.
                 [ty] if storage.is_none()
                     && matches!(ty.kind(), TyKind::Struct(_) | TyKind::Array(_))
                     && index < usize::from(u8::MAX) =>

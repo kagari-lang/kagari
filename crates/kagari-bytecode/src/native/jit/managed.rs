@@ -3,10 +3,11 @@
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::representation::opaque_storage_reference,
     heap::ArrayKind,
     jit::{EnumInput, EnumOp, FieldLayout, FieldShape, JitInstruction, TagStorage, Transfer},
 };
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
 
 use super::ProjectionError;
@@ -41,23 +42,13 @@ impl<'a> Layouts<'a> {
         if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
             return Ok(None);
         }
-        // Runtime's storage check rejects Host proxies and descends into
-        // tuple fields. Only closed ordinary carriers whose representation
-        // excludes both can use an unbarriered edge store. Keep the full
-        // Runtime route, including fault order, for all other writes.
         let source = match (op.opcode, op.operands) {
             (Opcode::SetStructFieldRef, Operands::StructFieldWrite { src, .. })
             | (Opcode::ArraySetRef, Operands::Abc { c: src, .. }) => Some(src),
             _ => None,
         };
         if let Some(src) = source
-            && !matches!(
-                self.function.refs[src as usize].semantic_type().kind(),
-                TyKind::Struct(_)
-                    | TyKind::Array(_)
-                    | TyKind::Builtin(BuiltinType::String)
-                    | TyKind::Enum(_)
-            )
+            && !opaque_storage_reference(self.function.refs[src as usize].semantic_type())
         {
             return Ok(None);
         }

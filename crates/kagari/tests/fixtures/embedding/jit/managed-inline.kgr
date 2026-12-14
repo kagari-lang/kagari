@@ -75,3 +75,27 @@ fn first(sample: Sample) -> i32 {
 pub fn earlier(value: i32) -> i32 {
     first(Sample { other: 13, number: value })
 }
+
+struct Node {
+    var number: i32,
+}
+
+struct Cursor {
+    var current: Node,
+}
+
+fn read_number(node: Node) -> i32 {
+    val cursor = Cursor { current: node };
+    cursor.current.number
+}
+
+pub fn update_selected(second: bool) -> i32 {
+    val a = Node { number: 1 };
+    val b = Node { number: 2 };
+    val cursor = Cursor { current: a };
+    if second {
+        cursor.current = b;
+    }
+    cursor.current.number = 7;
+    read_number(a) * 10 + b.number
+}

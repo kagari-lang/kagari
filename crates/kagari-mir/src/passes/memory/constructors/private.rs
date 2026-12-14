@@ -1,7 +1,7 @@
 //! After local copies have folded, a fresh object may have only
 //! direct field reads and writes. Reuse ordinary local promotion for
 //! all joins and loops. No pointer or alias can observe the new home.
-use super::{Constructor, Layouts, Point, admit, count_uses, same_type};
+use super::{Constructor, Layouts, Point, admit, admitted_struct_field, count_uses, same_type};
 use crate::{
     function::{BasicBlock, MirFunction, MirLocal},
     ids::{LocalId, TempId},
@@ -10,7 +10,7 @@ use crate::{
     verify::MirVerificationError,
 };
 use kagari_base::identity::DefinitionKind;
-use kagari_types::ty::NominalTy;
+use kagari_types::ty::{NominalTy, TyKind};
 use std::{collections::HashMap, mem};
 
 pub(super) fn promote(
@@ -25,23 +25,23 @@ pub(super) fn promote(
         }
         work.charge(1)?;
         if function.effects.allocates
-            && function.effects.writes_aggregate
             && !function.effects.may_suspend
             // A relocated or inherited body can have a different
             // lexical accessor. Leave it for independent verification.
             && function.instance.generated.is_none()
-            && function.instance.declaration.kind()==Some(DefinitionKind::Function)
+            && function.instance.declaration.kind() == Some(DefinitionKind::Function)
         {
-            replace(function, layouts, ceiling, work)?;
+            // Replacing a wrapper can expose a child. Only a committed
+            // removal of a struct-valued field can request another pass.
+            // Recount all uses after SSA placement under the same ceiling.
+            while work.used < ceiling {
+                if !promote_layer(function, layouts, ceiling, work)? {
+                    break;
+                }
+            }
         }
     }
     Ok(())
-}
-
-#[derive(Default)]
-struct Accesses {
-    writes: bool,
-    sites: Vec<Point>,
 }
 
 struct Extra {
@@ -51,20 +51,20 @@ struct Extra {
     src: MirValue,
 }
 
-fn replace(
+/// Return whether a committed promotion can expose a nested struct.
+fn promote_layer(
     function: &mut MirFunction,
     layouts: &Layouts<'_>,
     ceiling: usize,
     work: &mut Work<'_>,
-) -> Result<(), MirVerificationError> {
-    let mut bases = HashMap::<TempId, Accesses>::new();
+) -> Result<bool, MirVerificationError> {
+    let mut bases = HashMap::<TempId, Vec<Point>>::new();
     let mut origins = Vec::new();
-    let mut has_write = false;
     for (block, body) in function.blocks.iter().enumerate() {
         work.charge(1)?;
         for (pos, op) in body.instructions.iter().enumerate() {
             work.charge(1)?;
-            let (base, write) = match op {
+            let base = match op {
                 Instruction::MakeStruct {
                     dst,
                     fields,
@@ -75,18 +75,15 @@ fn replace(
                     origins.push(((block, pos), dst.temp, fields.len()));
                     continue;
                 }
-                Instruction::ReadAggregateField { base, .. } => (*base, false),
-                Instruction::WriteAggregateField { base, .. } => (*base, true),
+                Instruction::ReadAggregateField { base, .. }
+                | Instruction::WriteAggregateField { base, .. } => base,
                 _ => continue,
             };
-            let uses = bases.entry(base.temp).or_default();
-            has_write |= write;
-            uses.writes |= write;
-            uses.sites.push((block, pos));
+            bases.entry(base.temp).or_default().push((block, pos));
         }
     }
-    if origins.is_empty() || !has_write {
-        return Ok(());
+    if origins.is_empty() || bases.is_empty() {
+        return Ok(false);
     }
     let uses = count_uses(function, work)?;
     let original = function.locals.len();
@@ -95,16 +92,17 @@ fn replace(
     let limit = usize::from(u16::MAX).min((temps + original).next_multiple_of(64) - temps);
     let mut undo = Vec::new();
     let mut extras = Vec::new();
+    let mut exposed = false;
     for ((block, pos), temp, width) in origins {
         let home = function.locals.len();
         if home >= limit || work.used >= ceiling {
             break;
         }
         work.charge(1)?;
-        let Some(access) = bases.get(&temp) else {
+        let Some(sites) = bases.get(&temp) else {
             continue;
         };
-        if !access.writes || access.sites.len() != uses[temp.index()] {
+        if sites.len() != uses[temp.index()] {
             continue;
         }
         if width > limit - home
@@ -116,11 +114,11 @@ fn replace(
         }
         let op = &function.blocks[block].instructions[pos];
         let Some(Constructor::Struct { owner, fields }) =
-            admit(op, &function.semantic, layouts, work)?
+            admit(op, &function.semantic, layouts, admitted_struct_field, work)?
         else {
             continue;
         };
-        if !eligible(function, owner, &fields, &access.sites, work)? {
+        if !eligible(function, owner, &fields, sites, work)? {
             continue;
         }
         // Inputs have already executed in source order. Admission gives us
@@ -130,6 +128,7 @@ fn replace(
             let src = initial.expect("complete admitted layout");
             let local = LocalId::new(home + slot);
             let ty = function.semantic.registers[&src.temp.index()].clone();
+            exposed |= matches!(ty.kind(), TyKind::Struct(_));
             function.locals.push(MirLocal {
                 name: String::new(),
                 ty: src.ty,
@@ -150,7 +149,7 @@ fn replace(
                 });
             }
         }
-        for &(b, i) in &access.sites {
+        for &(b, i) in sites {
             work.charge(1)?;
             let op = &mut function.blocks[b].instructions[i];
             let next = match *op {
@@ -171,6 +170,7 @@ fn replace(
     }
     if !undo.is_empty() {
         if !place(function, original, &extras, ceiling, work)? {
+            exposed = false;
             for ((block, pos), op) in undo {
                 work.charge(1)?;
                 function.blocks[block].instructions[pos] = op;
@@ -182,7 +182,7 @@ fn replace(
         }
         function.locals.truncate(original);
     }
-    Ok(())
+    Ok(exposed)
 }
 
 // All points still use original coordinates. Preflight the three columns

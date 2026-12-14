@@ -4828,3 +4828,77 @@ Compiler (11), Runtime (1) and SDK (2), including the source-free provider
 projection, retained demand, portable exports and authored language
 witnesses after export. The local structure, format, workspace Clippy and
 diff checks passed. Broader suites and platform builds remain in CI.
+
+### JV29 Promote private reference fields
+
+In [the alias witness](../crates/kagari/tests/fixtures/embedding/jit/managed-inline.kgr)
+a private cursor selects `a` or `b`. Writing 7 through the cursor must
+change exactly one of the original nodes. Before promotion a 32 B heap
+held the two nodes but failed on the cursor at PC 9. Only the home of
+the reference can disappear. Copying the referenced object would
+change the observable scores 72 and 17. [Quota](spec/runtime.md)
+charges surviving allocations.
+
+Reuse [JV22](#jv22-promote-complete-private-scalar-layouts) with the
+same local module, ordinary function, suspension, debugger, SSA and
+all-use checks. Extend complete field admission to exact ordinary
+references under [Exec's storage rule](../crates/kagari-exec/src/abi/representation.rs),
+also used by the Compact writer of managed field and array stores.
+A direct enum payload can expose only a struct or array. Preserve
+transparent tuple and Host checks even on unprojected inputs. This gives
+no permission to park an object. Retain the existing scalar gate for
+general straight-line projections outside the local proof.
+
+```mermaid
+flowchart LR
+    W[Whole-function use counts] --> G[Check every field and every use]
+    G -->|Escaping or unproved| K[Keep constructor and operations]
+    G -->|Private| S[Place field values in ordinary SSA]
+    S -->|Skip| K
+    S -->|Committed struct reference| W
+    S -->|Done| F[Verify and emit Compact]
+    K --> F
+```
+
+Each repeat consumes at least one constructor. Recount the child in the
+new body under the same work budget. A child that escapes or travels on
+a join edge keeps its identity. An unaliased child with only field uses
+can itself become scalars. Both engines consume the same verified KBC.
+
+Six JV14 pairs per policy on freshly compiled artifacts at JV28 and
+the first reference implementation. All 46 micro products were regenerated
+each way. Nine changed in the shared data module. Full AWFY had 14
+identical artifact hashes. In the field loop the two allocations and
+five field sites disappear. Execution on 50003 iterations, µs.
+
+| Case | VM before → after | JIT before → after | JIT after range |
+| --- | ---: | ---: | ---: |
+| Nested checked | 537.58 → 296.56 | 175.90 → 31.88 | 31.29–31.88 |
+| Flat checked | 293.67 → 296.52 | 31.56 → 31.77 | 31.25–32.17 |
+| Nested wrapping | 529.10 → 287.92 | 164.90 → 31.27 | 31.25–31.33 |
+| Flat wrapping | 291.92 → 288.94 | 31.23 → 31.25 | 31.21–31.79 |
+
+Checked nested and flat now match byte for byte in projected body, CLIF,
+VCode and native core. Nested 1176 → 176 B and 192 → 128 B stack bound.
+Across the nine checked loads, total preparation 57.05 → 53.47 ms and
+text 81920 → 72808 B. Repeated JV11 controls at all three optimization
+levels gave checked nested 31.25 vs 31.04 µs for scalarized CLIF.
+Packed i32 39.46 vs 31.09 and Fibonacci 98.63 vs inlined 22.80 remain
+outside the limits. Revisit address generation and recursive admission.
+
+A write elsewhere in a function is immaterial. With that old filter
+restored the same witness exhausted the heap in the read-only helper
+at PC 1. Removing it leaves all 46 checked, 46 wrapping and 14 full
+checked AWFY artifacts identical to the first implementation. Six
+rotated runs per compiler, one fresh release AWFY compile worker with
+shared SDK per run, alternating case order in pairs, empty output
+directory, including launch and I/O. Median wall for all 14 at JV28
+3.213 s (3.163–3.270), first implementation 3.223 s, final 3.227 s
+(3.185–3.314). Paired final ratio 1.007, no compile gain inferred.
+
+Local checks passed for seven MIR memory/admission cases, seven SDK
+actual-native and alias cases, three Runtime Host rejection cases, and
+the extended witness with and without cancellation. Fixture format and
+the four repository checks passed. JV28 → JV29 production +16 and
+tests +18 effective lines in the eight owners. Other platforms and
+exhaustive suites remain CI scope.

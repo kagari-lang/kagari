@@ -1,4 +1,4 @@
-//! Replace private mutable fields with SSA locals. Other constructors
+//! Replace private fields with SSA locals. Other constructors
 //! require only projections in their barrier-free region.
 mod private;
 use super::{Layouts, memory_barrier, same_type};
@@ -9,7 +9,12 @@ use crate::{
     passes::{PassStatistics, Work, dead::RemovalPlan},
     verify::MirVerificationError,
 };
-use kagari_exec::{abi::representation::builtin_representation, slots::SemanticSlots};
+use kagari_exec::{
+    abi::representation::{
+        builtin_representation, opaque_storage_reference, semantic_representation,
+    },
+    slots::SemanticSlots,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
@@ -120,9 +125,13 @@ fn find_projections(
                 Instruction::MakeTuple { dst, .. }
                 | Instruction::MakeEnum { dst, .. }
                 | Instruction::MakeStruct { dst, .. } => {
-                    if let Some(constructor) =
-                        admit(instruction, &function.semantic, layouts, work)?
-                    {
+                    if let Some(constructor) = admit(
+                        instruction,
+                        &function.semantic,
+                        layouts,
+                        admitted_scalar,
+                        work,
+                    )? {
                         constructors.insert(dst.temp, (point, region, constructor));
                     }
                 }
@@ -171,6 +180,7 @@ fn admit<'a>(
     instruction: &'a Instruction,
     semantic: &SemanticSlots,
     layouts: &Layouts<'_>,
+    field_ok: impl Fn(&SemanticSlots, MirValue, &Ty) -> bool,
     work: &mut Work<'_>,
 ) -> Result<Option<Constructor<'a>>, MirVerificationError> {
     match instruction {
@@ -235,8 +245,7 @@ fn admit<'a>(
                 let Some(target) = layout.get(field.slot) else {
                     return Ok(None);
                 };
-                if initialized[field.slot].is_some()
-                    || !admitted_scalar(semantic, field.value, &target.ty)
+                if initialized[field.slot].is_some() || !field_ok(semantic, field.value, &target.ty)
                 {
                     return Ok(None);
                 }
@@ -249,6 +258,15 @@ fn admit<'a>(
         }
         _ => Ok(None),
     }
+}
+
+// All field inputs, including unprojected ones, must pass storage
+// admission. Forward a reference itself, never a mutable referent.
+fn admitted_struct_field(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
+    admitted_scalar(semantic, value, ty)
+        || (opaque_storage_reference(ty)
+            && value.ty == semantic_representation(ty)
+            && semantic.registers.get(&value.temp.index()) == Some(ty))
 }
 
 fn admitted_scalar(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
