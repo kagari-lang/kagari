@@ -1,14 +1,22 @@
 //! Substitute bounded control flow before emitting any call protocol.
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
-use super::{BodyLowering, call::capacity, scalar_type};
+use super::{
+    BodyLowering,
+    call::{capacity, inline_ends},
+    scalar_type,
+};
 use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, types};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{
-    DirectCall, EnumOp, JitBody, JitCapacity, JitInstruction, ScalarTerminator, Transfer,
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    jit::{
+        DirectCall, EnumOp, InlineBody, InstalledOp, JitBody, JitCapacity, JitInstruction,
+        ScalarTerminator, Transfer,
+    },
 };
 use std::mem;
 
@@ -41,23 +49,32 @@ fn qualify(
         depth: 1,
         banks: site.ends,
     };
+    let mut returns = false;
     for (i, block) in body.blocks.iter().enumerate() {
-        *budget = budget.checked_sub(1 + block.instructions.len())?;
+        *budget = budget.checked_sub(1)?;
         match block.terminator {
             ScalarTerminator::Branch { yes, no, .. } if yes > i && no > i => {}
             ScalarTerminator::Jump { target, poll: None } if target > i => {}
-            ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => {}
+            ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => returns = true,
+            // No predecessor can commit. Leave the entire failing block,
+            // including any effects before the trap, to the original call.
+            ScalarTerminator::Trap { .. } => continue,
             _ => return None,
         }
+        *budget = budget.checked_sub(block.instructions.len())?;
         // Float remainder and scalar hashing use pure leaves with no Runtime access.
         for (at, op) in block.instructions.iter().enumerate() {
-            match op {
+            let nested = match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
                 | JitInstruction::Numeric { .. }
                 | JitInstruction::Hash { .. }
                 | JitInstruction::StageBank { .. }
+                | JitInstruction::Primitive {
+                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
+                    ..
+                }
                 | JitInstruction::Enum {
                     operation:
                         EnumOp::Construct { .. }
@@ -73,7 +90,7 @@ fn qualify(
                 | JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
-                } => {}
+                } => continue,
                 // Only the outermost callee may commit. No instruction
                 // remaining after this point can miss, trap or collect.
                 JitInstruction::Field {
@@ -86,19 +103,40 @@ fn qualify(
                     )
                     && (at + 1 == block.instructions.len()
                         || at + 2 == block.instructions.len()
-                            && forwarded(op, &block.instructions[at + 1]).is_some()) => {}
-                JitInstruction::Direct(child) => {
-                    let nested = qualify(bodies, child, levels - 1, budget)?;
-                    demand.depth = demand.depth.max(nested.depth + 1);
-                    for (n, end) in demand.banks.iter_mut().enumerate() {
-                        *end = (*end).max(site.consumed[n].checked_add(nested.banks[n])?);
+                            && forwarded(op, &block.instructions[at + 1]).is_some()) =>
+                {
+                    continue;
+                }
+                JitInstruction::Direct(child) => qualify(bodies, child, levels - 1, budget)?,
+                JitInstruction::Inline(child)
+                    if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
+                {
+                    match &child.body {
+                        InlineBody::Scalar { value, .. } => {
+                            // The instruction itself already paid for one step.
+                            let (steps, _) = value.computation()?;
+                            *budget = budget.checked_sub(steps.len().saturating_sub(1))?;
+                        }
+                        InlineBody::Field {
+                            transfer: Transfer::ReadScalar(_),
+                            ..
+                        } => {}
+                        _ => return None,
+                    }
+                    Demand {
+                        depth: child.depth.into(),
+                        banks: inline_ends(child),
                     }
                 }
                 _ => return None,
+            };
+            demand.depth = demand.depth.max(nested.depth + 1);
+            for (n, end) in demand.banks.iter_mut().enumerate() {
+                *end = (*end).max(site.consumed[n].checked_add(nested.banks[n])?);
             }
         }
     }
-    Some(demand)
+    returns.then_some(demand)
 }
 
 /// An adjacent reload of exactly the same field observes the committed bits.
@@ -126,6 +164,34 @@ fn forwarded(store: &JitInstruction, load: &JitInstruction) -> Option<(u32, u32)
 }
 
 impl BodyLowering<'_> {
+    /// A region's private SSA state has no physical call frame. All nested
+    /// guards recover at the outer site with its untouched inputs and PC.
+    pub(super) fn miss_block(&mut self) -> ir::Block {
+        if let Some(region) = &self.region {
+            return region.miss;
+        }
+        let miss = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+        miss
+    }
+
+    pub(super) fn recover(
+        &mut self,
+        miss: ir::Block,
+        fallback: impl FnOnce(&mut Self) -> Result<(), BackendCompileError>,
+    ) -> Result<(), BackendCompileError> {
+        if self.region.is_some() {
+            return Ok(());
+        }
+        let join = self.builder.create_block();
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(miss);
+        fallback(self)?;
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(join);
+        Ok(())
+    }
+
     pub(super) fn try_region(
         &mut self,
         site: &DirectCall,
@@ -144,19 +210,11 @@ impl BodyLowering<'_> {
             return Ok(false);
         };
         self.region_budget -= cap - budget;
-        let miss = self.builder.create_block();
-        self.builder.set_cold_block(miss);
-        let fast = self.builder.create_block();
-        let join = self.builder.create_block();
+        let miss = self.miss_block();
         let (_, ready) = capacity(&mut self.builder, self.vmctx, need);
-        self.builder.ins().brif(ready, fast, &[], miss, &[]);
-        self.builder.switch_to_block(fast);
+        self.require(ready, miss);
         self.expand(site, miss, cancel)?;
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(miss);
-        self.fallback_call(site, cancel)?;
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(join);
+        self.recover(miss, |this| this.fallback_call(site, cancel))?;
         Ok(true)
     }
 
@@ -212,7 +270,7 @@ impl BodyLowering<'_> {
         let parent = self.region.replace(region);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
-        let bits = self.region_body(body, site, cancel)?;
+        let bits = self.region_body(body, site, miss, cancel)?;
         self.region = parent;
         self.slots = slots;
         self.blocks = blocks;
@@ -228,6 +286,7 @@ impl BodyLowering<'_> {
         &mut self,
         body: &JitBody,
         site: &DirectCall,
+        miss: ir::Block,
         cancel: &CancellationToken,
     ) -> Result<ir::Value, BackendCompileError> {
         let join = self.builder.create_block();
@@ -235,6 +294,10 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(self.blocks[0], &[]);
         for (index, block) in body.blocks.iter().enumerate() {
             self.builder.switch_to_block(self.blocks[index]);
+            if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
+                self.builder.ins().jump(miss, &[]);
+                continue;
+            }
             let mut previous = None;
             for op in &block.instructions {
                 if let Some((src, dst)) = previous.and_then(|last| forwarded(last, op)) {

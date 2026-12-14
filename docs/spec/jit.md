@@ -103,6 +103,13 @@ undo it. Only a complete run of argument copies from live locals into
 distinct outgoing slots can be moved to the miss path. Obtain capacity
 without reserving frames or raising errors for calls that never execute.
 
+A bounded region can compose these scalar and getter actions with
+verified reads from the installed provider. Nested operations keep private
+temporaries and share the outer call's miss edge. A block ending in a
+trap can leave the region only before its first instruction, so any
+preceding effects in that block still run exactly once in the callee.
+An outer write remains terminal and cannot precede such a transfer.
+
 Small forward branches may substitute a whole chain under this guard.
 Compute maximum depth and both bank ends over all candidate paths.
 Read-only intermediate roots can live in registers only until the end of

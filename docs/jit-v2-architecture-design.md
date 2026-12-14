@@ -4006,3 +4006,35 @@ Dissimilar methods remain dynamic. Independent review and five SDK tests
 in both policies covered updates, retained closures, shallow frames,
 observation and dynamic forms. Fixture and local implementation checks
 passed. Full and cross-platform tests remain CI scope.
+
+### JV16 Compose bounded reads with one recovery edge
+
+LLVM 20.1.8 [separates guards from outlined work](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/PartialInlining.cpp#L133-L152).
+Kagari already owns the complete original call. For example a Vec
+read calls a guard, reads the buffer and may trap. The earlier
+[region](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+rejected both the guard's failure block and the installed read. Now
+all nested pure operations share the outer recovery PC, including
+previously substituted scalar actions and field reads. Read private
+staged slots from the immediate caller's SSA values. A terminal trap
+block transfers to the original call **before** executing any part of
+that block. No predecessor can have committed. A terminal scalar store
+remains exclusive to an outer return. Charge nested depth and bank
+ends, keeping the three-level and 24/128 budgets. No new representation.
+
+JV15 → JV16 on the same micro protocol as JV14. Vec index 719.79 →
+264.21 µs, get 1124.13 → 306.19, iter 1557.60 → 1113.40, each 2737.19 →
+1798.65, push/pop 19868.83 → 19217.15. Get preparation 38.42 → 38.13 ms,
+93040 → 92388 B. Buffer read, Option/Result chains and field controls
+changed by less than 3%. JV12 collection protocol, growing Vec 218.67 →
+189.21 and full standard map 1285.17 → 1252.52. JV10 two-pair full JIT
+screen −0.22% overall, Havlak −3.65%, DeltaBlue −1.50%. The local
+improvements leave most end-to-end cost intact. Investigate publication,
+reference traffic and arithmetic next.
+
+All oracles and frame probes passed. Nine SDK and three backend tests,
+the mixed nested guard in both cancellation modes, fixture formatting,
+structure, fmt, Clippy and diff passed. The new case distinguishes
+a caller mutation from one on the trap path and checks vacancy, full
+width bounds, overflow and depth. Independent review confirmed no
+commit before replay. Full and cross-platform suites remain CI work.

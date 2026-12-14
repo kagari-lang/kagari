@@ -959,6 +959,113 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
 }
 
 #[test]
+fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let limit_pc = opcode_pc(&product, "selected", Opcode::CallDirect);
+    let add_pc = opcode_pc(&product, "increment", Opcode::AddI32Imm);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let select = program
+        .bind::<(ArrayRoot<i32>, u64), i32>("guarded_buffer")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        frames: 3,
+        ..Default::default()
+    });
+    let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
+    actor.start_backend_observation();
+    assert_eq!(
+        actor
+            .call_with_cancel(select, (&items, 1), &cancel)
+            .unwrap(),
+        2
+    );
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (4, 0));
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor
+            .call_with_cancel(select, (&items, 1), &cancel)
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+
+    // The caller's increment precedes both misses. Only the logical bounds
+    // failure also runs the mutation in the block ending in a trap.
+    for (index, kind, expression, committed) in [
+        (
+            0,
+            RuntimeErrorKind::ScriptTrap,
+            "window.storage.read(index)",
+            3,
+        ),
+        (
+            1u64 << 32,
+            RuntimeErrorKind::HostCallFailure,
+            "alloc::buffer::fail_bounds()",
+            14,
+        ),
+    ] {
+        let error = actor
+            .call_with_cancel(select, (&items, index), &cancel)
+            .unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(
+            source_expression(
+                error.location().unwrap().source().unwrap(),
+                "reference-mixed.kgr",
+                MIXED
+            ),
+            expression
+        );
+        assert_eq!(
+            actor.call_with_cancel(read, (&items,), &cancel).unwrap(),
+            committed
+        );
+    }
+    let full = actor
+        .call_with_cancel(make, (i32::MAX - 1,), &cancel)
+        .unwrap();
+    let overflow = actor
+        .call_with_cancel(select, (&full, 1), &cancel)
+        .unwrap_err();
+    assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = overflow.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("increment"));
+    assert_eq!(at.word_pc(), add_pc);
+    assert_eq!(
+        actor.call_with_cancel(read, (&full,), &cancel).unwrap(),
+        i32::MAX
+    );
+
+    let mut shallow = program.runtime(RuntimeLimits {
+        frames: 2,
+        ..Default::default()
+    });
+    let items = shallow.call_with_cancel(make, (0,), &cancel).unwrap();
+    let denied = shallow
+        .call_with_cancel(select, (&items, 1), &cancel)
+        .unwrap_err();
+    assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+    let at = denied.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("selected"));
+    assert_eq!(at.word_pc(), limit_pc);
+    assert_eq!(
+        shallow.call_with_cancel(read, (&items,), &cancel).unwrap(),
+        1
+    );
+}
+
+#[test]
 fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_return() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);

@@ -93,6 +93,16 @@ impl CallLowering {
     }
 }
 
+/// Relative to this caller's two outgoing bank bases, including any
+/// deeper calls already flattened into the verified computation.
+pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
+    let refs = match &site.args {
+        InlineArgs::Snapshot { .. } => 0,
+        InlineArgs::Banks(args) => args.refs,
+    };
+    [refs.into(), site.slots.into()]
+}
+
 /// The minimum available capacity is fixed at entry. A failed aggregate
 /// check only selects canonical calls, never reports failure or reserves
 /// anything. The original path and PC still decide whether admission fails.
@@ -106,17 +116,16 @@ fn admission(
     for op in body.blocks.iter().flat_map(|b| &b.instructions) {
         check_cancel(cancel)?;
         if let JitInstruction::Inline(site) = op {
+            let [r, s] = inline_ends(site);
             depth = depth.max(site.depth);
-            slots = slots.max(site.slots);
-            if let InlineArgs::Banks(args) = &site.args {
-                refs = refs.max(args.refs);
-            }
+            slots = slots.max(s);
+            refs = refs.max(r);
         }
     }
     if depth == 0 {
         return Ok(None);
     }
-    let Some(demand) = JitCapacity::demand(depth.into(), 0, [refs.into(), slots.into()]) else {
+    let Some(demand) = JitCapacity::demand(depth.into(), 0, [refs, slots]) else {
         return Ok(Some(builder.ins().iconst(types::I8, 0)));
     };
     Ok(Some(capacity(builder, vmctx, demand).1))
@@ -209,16 +218,14 @@ impl BodyLowering<'_> {
         if site.depth == 0 {
             return Err(internal_error("missing Compact JIT inline depth"));
         }
-        let admitted = self
-            .calls
-            .admitted
-            .ok_or_else(|| internal_error("missing inline admission"))?;
-        let fast = self.builder.create_block();
-        let miss = self.builder.create_block();
-        self.builder.set_cold_block(miss);
-        let join = self.builder.create_block();
-        self.builder.ins().brif(admitted, fast, &[], miss, &[]);
-        self.builder.switch_to_block(fast);
+        let miss = self.miss_block();
+        if self.region.is_none() {
+            let admitted = self
+                .calls
+                .admitted
+                .ok_or_else(|| internal_error("missing inline admission"))?;
+            self.require(admitted, miss);
+        }
         match &site.args {
             InlineArgs::Snapshot { sources, count } => {
                 let args = sources
@@ -239,39 +246,34 @@ impl BodyLowering<'_> {
             }
             InlineArgs::Banks(args) => self.bank_value(site, args, miss)?,
         }
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(miss);
-        match &site.args {
+        self.recover(miss, |this| match &site.args {
             InlineArgs::Snapshot { sources, count } => {
                 for (index, &src) in sources[..usize::from(*count)].iter().enumerate() {
-                    self.stage(index as u32, u32::from(src))?;
+                    this.stage(index as u32, u32::from(src))?;
                 }
-                self.call(
+                this.call(
                     site.pc as usize,
                     0,
                     usize::from(*count),
                     site.result(),
                     false,
                     cancel,
-                )?;
+                )
             }
             InlineArgs::Banks(args) => {
                 if let InlineBody::Fresh { pc, stage, src, .. } = site.body {
-                    self.stage_bank(stage, src)?;
-                    self.effect(pc as usize, [None, None], None)?;
+                    this.stage_bank(stage, src)?;
+                    this.effect(pc as usize, [None, None], None)?;
                 }
-                self.stage_sources(
+                this.stage_sources(
                     &args.sources,
                     args.root_sources,
                     [args.ref_base, args.scalar_base],
                     None,
                 )?;
-                self.call_with_banks(site.pc as usize, site.result())?;
+                this.call_with_banks(site.pc as usize, site.result())
             }
-        }
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(join);
-        Ok(())
+        })
     }
 
     pub(super) fn stage_sources(

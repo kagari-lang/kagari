@@ -100,8 +100,21 @@ impl BodyLowering<'_> {
         self.bank_word(roots, src)
     }
 
-    // Physical storage only. Region arguments are SSA values and
-    // cannot enter linked operations or collecting constructors.
+    /// The scalar counterpart of load_root for outgoing arguments. A
+    /// nested call sees the stage of its immediate caller, never Scratch.
+    fn load_staged(
+        &mut self,
+        bank: ir::Value,
+        slot: u32,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if let Some(region) = &self.region {
+            return Ok(self.builder.use_var(region.staged[slot as usize]));
+        }
+        self.bank_word(bank, slot)
+    }
+
+    // Physical storage only. Region arguments go through load_root
+    // or load_staged and cannot enter a collecting constructor.
     pub(super) fn bank_word(
         &mut self,
         bank: ir::Value,
@@ -229,35 +242,7 @@ impl BodyLowering<'_> {
             Transfer::ReadScalar(dst) => Some(dst),
             Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => None,
         };
-        self.missed_effect(miss, pc, inputs, output)
-    }
-
-    fn effect_miss(&mut self) -> ir::Block {
-        if let Some(region) = &self.region {
-            return region.miss;
-        }
-        let miss = self.builder.create_block();
-        self.builder.set_cold_block(miss);
-        miss
-    }
-
-    fn missed_effect(
-        &mut self,
-        miss: ir::Block,
-        pc: usize,
-        inputs: [Option<u32>; 2],
-        output: Option<u32>,
-    ) -> Result<(), BackendCompileError> {
-        if self.region.is_some() {
-            return Ok(());
-        }
-        let join = self.builder.create_block();
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(miss);
-        self.effect(pc, inputs, output)?;
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(join);
-        Ok(())
+        self.recover(miss, |this| this.effect(pc, inputs, output))
     }
 
     pub(super) fn write_bits(
@@ -299,7 +284,7 @@ impl BodyLowering<'_> {
         layout: FieldLayout,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
-        let miss = self.effect_miss();
+        let miss = self.miss_block();
         let roots = self.roots();
         let ptr = self.object(roots, receiver, miss)?;
         let offset = self.field_offset(ptr, layout, transfer, miss)?;
@@ -428,7 +413,7 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid managed array transfer"));
         }
-        let miss = self.effect_miss();
+        let miss = self.miss_block();
         let roots = self.roots();
         let ptr = self.object(roots, receiver, miss)?;
         let position = self.read_bits(index)?;
@@ -518,7 +503,7 @@ impl BodyLowering<'_> {
         first_out: u32,
         clear: u8,
     ) -> Result<(), BackendCompileError> {
-        let miss = self.effect_miss();
+        let miss = self.miss_block();
         let active = self.builder.ins().load(
             types::I8,
             MemFlagsData::trusted(),
@@ -534,7 +519,7 @@ impl BodyLowering<'_> {
                     FloatType::F64 => ValueType::F64,
                 };
                 let bank = self.scalar_bank();
-                let bits = self.bank_word(bank, index)?;
+                let bits = self.load_staged(bank, index)?;
                 let value = self.unpack_scalar(ty, bits)?;
                 let result = self.builder.ins().sqrt(value);
                 self.write(dst, ty, result)?;
@@ -574,7 +559,7 @@ impl BodyLowering<'_> {
             kind => {
                 let ptr = self.object(roots, receiver, miss)?;
                 let bank = self.scalar_bank();
-                let position = self.bank_word(bank, index)?;
+                let position = self.load_staged(bank, index)?;
                 match kind {
                     InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
                         if !matches!(
@@ -611,7 +596,7 @@ impl BodyLowering<'_> {
                                 heap::HEADER,
                             );
                         } else {
-                            let bits = self.bank_word(bank, index + 1)?;
+                            let bits = self.load_staged(bank, index + 1)?;
                             self.store_element(element, base, bits, miss)?;
                         }
                         None
@@ -621,13 +606,7 @@ impl BodyLowering<'_> {
             }
         };
         self.clear_outgoing(roots, first_out, clear)?;
-        let join = self.builder.create_block();
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(miss);
-        self.call_with_banks(pc, scalar)?;
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(join);
-        Ok(())
+        self.recover(miss, |this| this.call_with_banks(pc, scalar))
     }
 
     fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value) -> ir::Value {
@@ -716,7 +695,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let roots = self.roots();
         let (same, miss) = if text {
-            let miss = self.effect_miss();
+            let miss = self.miss_block();
             let a = self.object(roots, left, miss)?;
             let b = self.object(roots, right, miss)?;
             (self.text_equal(a, b, miss), Some(miss))
@@ -733,7 +712,7 @@ impl BodyLowering<'_> {
         let wide = self.builder.ins().uextend(types::I64, value);
         self.write_bits(dst, wide)?;
         if let Some(miss) = miss {
-            self.missed_effect(miss, pc, [None, None], Some(dst))?;
+            self.recover(miss, |this| this.effect(pc, [None, None], Some(dst)))?;
         }
         Ok(())
     }

@@ -6,7 +6,7 @@ use kagari_exec::{
     jit::{EnumInput, EnumOp, TagStorage},
 };
 
-use super::{BodyLowering, offset};
+use super::BodyLowering;
 
 impl BodyLowering<'_> {
     pub(in crate::jit::compact::lower) fn enumeration(
@@ -30,17 +30,8 @@ impl BodyLowering<'_> {
                 EnumInput::Empty => self.builder.ins().iconst(self.pointer, prefix as i64),
                 EnumInput::Direct(slot) => self.load_root(roots, slot)?,
                 EnumInput::Scalar(slot) => {
-                    let bits = if let Some(region) = &self.region {
-                        self.builder.use_var(region.staged[slot as usize])
-                    } else {
-                        let bank = self.scalar_bank();
-                        self.builder.ins().load(
-                            types::I64,
-                            MemFlagsData::trusted(),
-                            bank,
-                            offset(slot, 8)?,
-                        )
-                    };
+                    let bank = self.scalar_bank();
+                    let bits = self.load_staged(bank, slot)?;
                     let high = self
                         .builder
                         .ins()
@@ -54,7 +45,7 @@ impl BodyLowering<'_> {
             self.clear_outgoing(roots, first_out, clear)?;
             return Ok(());
         }
-        let miss = self.effect_miss();
+        let miss = self.miss_block();
         let output = match op {
             EnumOp::Construct { .. } => unreachable!(),
             EnumOp::Direct { receiver } => {
@@ -107,7 +98,7 @@ impl BodyLowering<'_> {
                 Some(dst)
             }
         };
-        self.missed_effect(miss, pc, [None, None], output)
+        self.recover(miss, |this| this.effect(pc, [None, None], output))
     }
 
     fn enum_tag(&mut self, word: ir::Value, storage: TagStorage, miss: ir::Block) -> ir::Value {

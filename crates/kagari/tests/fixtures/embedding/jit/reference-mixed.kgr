@@ -156,6 +156,35 @@ pub fn from_buffer(index: u64) -> i32 {
     buffer.read(index) as i32
 }
 
+struct Window {
+    val storage: Buffer<[i32]>,
+    val limit: u64
+}
+
+fn window_limit(window: Window) -> u64 {
+    window.limit
+}
+
+fn increment(value: i32) -> i32 {
+    value + 1
+}
+
+fn selected(window: Window, items: [i32], index: u64) -> i32 {
+    if index >= window_limit(window) {
+        items[0] += 10;
+        alloc::buffer::fail_bounds();
+    }
+    increment(window.storage.read(index)[0])
+}
+
+pub fn guarded_buffer(items: [i32], index: u64) -> i32 {
+    val storage: Buffer<[i32]> = Buffer::new(2u64);
+    storage.write(1u64, items);
+    val window = Window { storage, limit: 2u64 };
+    items[0] += 1;
+    selected(window, items, index)
+}
+
 fn detach(item: [i32], write: u64, read: u64) -> [i32] {
     val buffer: Buffer<[i32]> = Buffer::new(2u64);
     item[0] += 1;

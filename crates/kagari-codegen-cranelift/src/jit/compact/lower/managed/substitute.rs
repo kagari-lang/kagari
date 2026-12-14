@@ -1,6 +1,6 @@
 //! Read live receivers from rooted outgoing windows. Misses occur before
 //! clearing any staged roots and resume at the caller's original call PC.
-use super::{BodyLowering, offset};
+use super::BodyLowering;
 use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -153,11 +153,7 @@ impl BodyLowering<'_> {
             return self.read_bits(*slot);
         }
         let bank = self.scalar_bank();
-        let slot = args.scalar_base + index;
-        Ok(self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), bank, offset(slot, 8)?))
+        self.load_staged(bank, args.scalar_base + index)
     }
 
     fn interface_receiver(
