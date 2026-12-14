@@ -1,0 +1,37 @@
+use core::cmp::PartialOrd;
+
+struct Item {
+    val payload: i32
+}
+
+pub fn direct(count: i32) -> i32 {
+    var value = 0;
+    var total = 0;
+    while value < count {
+        total += value + 1;
+        value += 1;
+    }
+    total
+}
+
+pub fn allocate(count: i32) -> i32 {
+    var item = Item { payload: 0 };
+    var i = 0;
+    while i < count {
+        item = Item { payload: item.payload + 1 };
+        i += 1;
+    }
+    item.payload
+}
+
+pub fn wrap(count: i32) -> i32 {
+    var row = [[0]];
+    var i = 0;
+    while i < count {
+        val cell = row[0];
+        cell[0] += 1;
+        row = [cell];
+        i += 1;
+    }
+    row[0][0]
+}

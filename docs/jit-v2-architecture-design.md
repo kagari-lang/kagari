@@ -1,5 +1,9 @@
 # Kagari JIT v2 architecture design
 
+**After BL06.** The [compiler and JIT audit](#compiler-and-jit-audit)
+maps the running implementation, compares matched workloads and isolates
+the costs of Host registration, cancellation, reload and hashing.
+
 **JV00–JV07 local implementation and evidence.** Authorized on
 2026-12-14 from `c3f7c69a7`. Start with [final evidence](#jv07-final-evidence)
 for the local decision, remaining performance gaps and platform gates.
@@ -3294,3 +3298,326 @@ failure. Full workspace tests, exhaustive matrices, Linux and Windows
 native tests and the real x64 Windows MSVC DLL build, mount, calls and
 stack probes remain CI or target-host work. No AOT performance ratio
 can be established on this Mac.
+
+## Compiler and JIT audit
+
+**Phase 1, 2026-12-14.** Production revision `bd3476406` with the benchmark
+additions in this tree. No production path changed. The largest controlled
+difference is in a program with **no Host operation**. Registering a Host
+type moved a 5,000-call loop from 7.19 to 547.25 µs. The direct expression
+stayed near 7 µs. Start by separating eligibility for a pure call from
+unrelated installation state. Treat the [older full AWFY comparison](#longer-java-warmup)
+as historical. It was measured on `fa09851ee`, before the SDK and delivery
+changes. No new AWFY aggregate or speedup prediction follows from this audit.
+
+### Execution ownership
+
+```mermaid
+flowchart TD
+    S[Checked source] --> M[MIR SSA and bounded passes]
+    M --> K[Compact product]
+    D[Source-free package or application] --> K
+    K --> V[VerifiedCompactProgram and InlineTarget]
+    V --> P[PreparedFunc and VM InlineAction]
+    V --> J[JitBody projections]
+    P --> L[Link installed operations in place]
+    J --> L
+    L --> C[Cranelift CLIF and native image]
+    P --> I[Portable VM with bounded ARM64 segments]
+    I --> R[Runtime admission, roots and version selection]
+    C --> R
+```
+
+The [linker](../crates/kagari-runtime/src/code.rs) projects before consuming
+the seal, builds prepared functions and [specializes](../crates/kagari-runtime/src/code/compiled.rs)
+eligible operations in those projections. The arrows show data dependencies.
+VM and JIT can call each other through Runtime. Interpreter-only installations
+do not need native preparation.
+
+| Fact or representation | Owner and lifetime | Boundary to keep |
+| --- | --- | --- |
+| [Verified MIR](../crates/kagari-mir/src/passes.rs) | Compiler, one checked transformation sequence | Existing promotion, memory, CSE and loop passes can use permanent local proofs. Reverify results and preserve source and update obligations. |
+| [InlineTarget](../crates/kagari-bytecode/src/verify/inline.rs) | Verifier, exact sealed product | One checked expression plus depth and bank demands serves two consumers. A new implementation can invalidate the choice of callee. |
+| [PreparedFunc](../crates/kagari-runtime/src/code.rs) and [JitBody](../crates/kagari-exec/src/jit.rs) | Runtime installation, selected code image | VM actions and native projections have different consumers. Installed provider identity and layout belong at link. Do not push backend policy into the wire format. |
+| JitBanks and JitLink | Running activation and suspended native parent | Preserve live roots, fault PCs and completed effects before a collecting call. Reborrow bank bases after helpers. |
+| [CLIF](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs) | Backend, one compilation | Choose instructions, registers and cold paths from supplied proofs. No type resolution or independent reload policy. |
+
+For example, a parked v1 Future resumes its old body after publication, but
+its ordinary `helper()` must run v2, even within one module. Unconditional
+source-level inlining would freeze v1. A replacement needs permanent proof
+or a current-image guard and the original call with already evaluated inputs.
+Preserve logical admission, cancellation, ordered traps and the
+[retained-body rules](spec/module-activation.md#live-installations-and-call-selection).
+Source-free installations must retain the optimization opportunity.
+
+### Embedding and publication
+
+[Reproduction](../benchmarks/README.md#jit-isolation-controls). Each cell
+is µs for a complete 5,000-iteration loop **before → after** one successful
+update. Four fresh processes per feature build, alternating build order and
+swapping plain/registered on the second and fourth runs. Both installations
+load identical bytes from the same export per version. The actor and bound
+handles survive publication. Direct and helper change from `i + 1` to `i + 2`.
+Neither allocation loop changes. The struct loop carries the preceding item.
+The array loop repeatedly wraps one mutable cell in a new reference array.
+
+| Environment | Direct | Through helper | Struct | Reference array |
+| --- | ---: | ---: | ---: | ---: |
+| Plain | 7.05 → 6.99 | 7.19 → 7.22 | 31.67 → 298.59 | 51.01 → 207.12 |
+| Unused Host registration | 6.96 → 7.02 | 547.25 → 547.82 | 211.42 → 311.28 | 238.49 → 238.41 |
+| Cancellation | 27.85 → 27.80 | 559.35 → 560.39 | 229.30 → 327.97 | 230.21 → 229.66 |
+| Both | 27.76 → 27.71 | 559.05 → 556.83 | 233.66 → 332.40 | 261.26 → 261.41 |
+
+**Host.** Unobserved JIT entries per helper loop changed from 1 to 5,001
+in all three restricted configurations. Ranges before publication were
+7.16–7.24 µs plain and 544.82–549.84 registered. [Actor creation](../crates/kagari-runtime/src/vm.rs)
+installs a HostStore. [Native entry](../crates/kagari-runtime/src/vm/jit.rs)
+already selected JIT when it checks Host access. It then supplies zero
+fast-call capacity and withholds several hooks. [Inline admission](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
+sends the helper to the original call. The separate canonical probe
+recorded 5,001 JIT frames and zero VM/AOT in every helper case. Using that
+probe for timing would hide the difference. Cancellation also changes
+[projection](../crates/kagari-bytecode/src/native/jit/substitute.rs) and
+link specialization, so its cost cannot be assigned entirely to polling.
+
+**Actual access.** A separate scoped package uses the same signature for
+both kernels and checks the field against a distinct argument before timing.
+Without a field read it took 7.24 → 6.58 µs, with one read per iteration
+211.49 → 211.96. With cancellation the corresponding pairs were
+27.98 → 27.85 and 259.98 → 254.86. The update changes the starting total.
+These rows include scope setup. They cannot be subtracted from the
+ordinary helper loop to price a Host borrow.
+
+**Reload.** The plain struct and reference array loops cost 9.43× and
+4.06× as much after publication. Both still entered JIT once. The reserve
+hook requires epoch zero. [Struct provenance](../crates/kagari-runtime/src/heap/structure_origins.rs)
+also adds weak generation tracking for later structs. The allocation plan
+shares one gate across structs, enums and reference arrays. Separate
+generation recording from reservation eligibility before considering a
+different allocator. The experiment does not partition GC, provenance and
+fallback costs. The shared script has no source changes to those two loops.
+
+For the plain installation, median v1/v2 exports took 54.30/52.58 ms,
+SDK load including verification, linking and JIT 1.91 ms, update preparation
+2.07 ms and publication about 4 µs. Registration yielded 1.90 ms load and
+2.00 ms preparation. Export excludes engine construction. Publication
+excludes later actor adoption. Timings exclude these setup steps from loops.
+
+### Matched execution and preparation
+
+Apple M1 Max, 10 cores, 32 GiB, macOS 26.6.2 arm64, Rust/Cargo 1.100.0,
+Cranelift 0.137.1, Zulu Server 17.0.7+7. Locked workspace Release,
+default parallelism, benchmark package defaults (source, Std and eager
+JIT), normal GC, default limits, cancellation off unless shown. Fresh
+processes, one workload thread, sequential timing without concurrent builds
+or profiling. No CPU affinity, thermal isolation or forced OS cache flush.
+One-minute load average declined from 34.00 after builds to 8.06 during
+the main series. Treat small differences cautiously. Recompile script
+products from source, no frozen KBC. Use medians of process medians, time
+per invocation after dividing by batch. Compare rows individually.
+
+Build `cargo build --locked --release -p kagari-bench --bin kagari-bench --example script_collections`.
+Run three rounds. Rotate the first engine in Java / raw none / raw speed,
+then rotate the first suite in `target/release/kagari-bench` with no arguments,
+`--source-forms` and `--micro-ops`. Run `target/release/examples/script_collections`
+once per round. Reverse case order in round two. Use [the isolation commands](../benchmarks/README.md#jit-isolation-controls)
+for raw and Java. All use 11 samples after 6 calibrated warmup batches for
+raw/Java or 3 warmups for Kagari. A separate Java diagnostic saw level 4
+compilations for all seven methods. All 64 Kagari case probes saw JIT
+and no interpreted frames. Batch checksums and sizes agreed across the
+seven shared rows. The embedding experiment above uses its own four pairs.
+
+| Complete call, µs | N | HotSpot | CL none | CL speed | Kagari JIT | JIT process range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Integer sum | 50000 | 39.36 | 31.62 | 47.47 | 46.83 | 46.83–46.88 |
+| Branches | 30000 | 258.35 | 227.00 | 255.66 | 245.58 | 243.71–249.00 |
+| Calls | 10000 | 22.21 | 13.96 | 24.75 | 18.04 | 18.04–18.21 |
+| Fibonacci | 20 | 19.05 | 29.85 | 29.77 | 118.46 | 117.21–119.63 |
+| Direct recurrence | 5000 | 27.03 | 22.87 | 26.67 | 23.88 | 23.88–23.96 |
+| Helper recurrence | 5000 | 26.89 | 24.29 | 26.88 | 24.21 | 24.21–24.21 |
+| Packed i32 | 50003 | 25.79 | 31.82 | 31.94 | 156.42 | 156.21–160.96 |
+
+[Raw CLIF](../benchmarks/examples/raw_cranelift/main.rs) executes ordinary
+native calls, while HotSpot and Kagari may inline. Hand-inlining `mix`
+gave 13.55–13.65 µs at none and 23.00–23.21 at speed. Expanding one
+recursive level gave medians of 28.75 and 23.42. Raw module construction,
+verification and compilation of all eleven bodies took 0.95 and 1.30 ms.
+The raw and Java array cases clear reused storage. Kagari creates a managed
+array. Raw code has no reload, roots, logical frames or recoverable traps.
+This is a kernel control, not a general performance ceiling. The
+[Cranelift and C2 reference mechanisms](#jv00-reference-mechanisms) explain
+why global optimization flags alone do not predict throughput.
+
+| Per image, ms except bytes | Source to artifact | Decode and verify | VM link | Link with JIT | Native bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arithmetic | 180.97 | 0.174 | 0.053 | 0.428 | 584 |
+| Maps | 246.79 | 16.396 | 2.775 | 31.936 | 80324 |
+| Shared forms | 163.02 | 13.576 | 2.345 | 24.865 | 64052 |
+| Median of 46 micro images | 261.40 | 14.005 | 2.324 | 24.733 | 64660 |
+
+Take each image's median across runs first. Source includes encoding,
+excludes SDK construction. VM link and native preparation are alternative
+paths after artifact verification. Neither is charged to steady execution.
+The [BL06 tiny-package issue](bytecode-size-and-loading-plan.md#open-result-for-small-inputs)
+has different inputs and remains open.
+
+### Collection attribution
+
+The [collection example](../benchmarks/examples/script_collections/main.rs)
+checked 37 cases in VM and JIT plus its Rust and Lua controls. N = 1,000.
+Each row below reports complete JIT µs, with fresh actors, untimed observed
+preflight and unobserved samples. All observed script frames were native.
+
+| Vector | Reserved | Growth | Map | Full | Clustered |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Raw array | 7.58 | — | Expanded open table | 31.13 | 56.83 |
+| Expanded | 15.08 | 20.71 | Open with methods | 48.29 | 77.54 |
+| Methods | 23.63 | 29.29 | Chains | 53.96 | 83.88 |
+| Standard | 215.04 | 218.04 | Open with hash protocol | 473.08 | — |
+| | | | Standard | 1429.25 | 1421.54 |
+
+Standard map reuse still took 1395.46 µs. The [restricted table](../benchmarks/examples/script_collections/maps.kgr)
+uses positive integer keys, zero for vacancy, no deletion and 2,048 initial
+buckets. Full uses `i * 17 + 1`. The methods/expanded difference includes
+Option handling and control flow. The 45.9× standard/expanded ratio cannot
+be assigned to missed inlining. Hashing also changes collision distribution.
+
+**Hold the buckets fixed.** In two temporary copies of the same example,
+add `val codes: [i64]` to `Open` and initialize it from one lazy static
+array of 17,002 zeros populated with `codes[key] = key.hash()` for all
+1,000 full-case keys. First access is in preflight. In B only, replace both
+`key.hash()` expressions in `insert_hashed` and `get_hashed` with
+`self.codes[key]`. Keep the original mask, probing, method calls and keys.
+Run `--only map_hashed_full` in four alternating A/B pairs, reversing
+backend order every second pair. Both returned 47,995 with 4,004 observed
+JIT frames and zero VM frames on the native route.
+
+| Hash source | VM µs | JIT µs | JIT range |
+| --- | ---: | ---: | ---: |
+| Recompute at each use | 458.27 | 472.52 | 471.96–474.67 |
+| Read the same code through the table | 401.02 | 75.33 | 74.54–77.08 |
+
+A separate direct static lookup control took 423.88 µs JIT versus 475.71
+for the original. Where the replacement load occurs matters. The
+[projection](../crates/kagari-bytecode/src/native/jit.rs) sends HashValue
+through an effect, [Runtime](../crates/kagari-runtime/src/vm/hashing.rs)
+performs the scalar hash and cancellation checks, and the effect can
+also preclude region expansion. The 6.27× difference covers the whole
+path, including changed optimization eligibility. Precomputation is a
+diagnostic only. It would be invalid for arbitrary keys and replaceable
+implementations.
+
+### Code footprint and removal candidates
+
+From the repository root, run the [inventory](../scripts/measure_jit_sources.py).
+
+```sh
+uv run --with tree-sitter==0.25.2 --with tree-sitter-rust==0.24.2 python scripts/measure_jit_sources.py
+```
+
+885 tracked Rust files, 233,373 physical lines. Use the structure checker's
+lexical comment handling, test module reachability and cfg analysis. Mask
+test items inside mixed files before counting non-test lines. Integration
+tests include their Rust fixtures. Other includes examples and build scripts.
+Static estimate across features. No macro expansion, generated OUT_DIR
+content, assembly or Kagari source. The benchmark package is separate.
+
+| Crate | Non-test src | Tests | Other | Effective Rust |
+| --- | ---: | ---: | ---: | ---: |
+| kagari-runtime | 32522 | 27050 | 0 | 59572 |
+| kagari-exec | 23626 | 11165 | 9 | 34800 |
+| kagari-compiler | 22450 | 20214 | 357 | 43021 |
+| kagari-bytecode | 18570 | 8904 | 0 | 27474 |
+| kagari-mir | 12556 | 8071 | 0 | 20627 |
+| kagari | 6069 | 13062 | 3614 | 22745 |
+| kagari-codegen-cranelift | 3678 | 1284 | 0 | 4962 |
+| kagari-codegen | 67 | 0 | 0 | 67 |
+| Total | 119538 | 89750 | 3980 | 213268 |
+
+No measured deletion budget follows from source volume. Review by ownership.
+
+- **Trace the old declaration path first.** In Exec, `declarations/module.rs`
+  and children, `script.rs`, `conversion.rs` and `fingerprint.rs` span 1,598
+  non-test effective lines. No external production construction of this
+  ModuleDecl or ScriptExpr was found. The SDK's same-named export model is
+  separate. [ImplDecl](../crates/kagari-exec/src/exec_types/proofs/implementation.rs)
+  and [application validation](../crates/kagari-exec/src/declarations/applications.rs)
+  have other consumers. Isolate the module-specific path before deletion.
+  Preserve independent scoped registration and schema assertions.
+- **Separate MIR operations from canonical identity.** [Lowering](../crates/kagari-compiler/src/source/lower/expr/calls.rs)
+  constructs a typed Closure for a checked value call. Investigate deleting
+  the untyped MIR Value arm after checking all producers. DynamicCall still
+  normalizes real edges in [canonicalization](../crates/kagari-mir/src/program/updates/canonical.rs).
+  Numeric operations serve [unary and binary expressions](../crates/kagari-compiler/src/source/lower/expr/operators.rs)
+  and [compound assignment](../crates/kagari-compiler/src/source/lower/place.rs).
+  A shared operation must preserve once-only place evaluation and writeback.
+- **Keep independent evidence.** Exec updates, MIR program/updates, Bytecode
+  evidence and Compiler source/provenance/update, including their root Rust
+  modules, contain 7,543 non-test and 6,090 test lines. Wire paths overlap.
+  [BL02 delivery](../crates/kagari-exec/src/updates/wire/delivery.rs) already
+  omits reconstructible facts. The [verifier](../crates/kagari-bytecode/src/evidence.rs)
+  reuses decoded instructions. [Publication](../crates/kagari-runtime/src/code/demand.rs)
+  needs classification, targets and selections. [Regression cases](../crates/kagari-exec/src/updates/tests.rs)
+  show an eliminated closure retaining outgoing obligations and identical
+  instructions with changed initializer tokens. Scanning surviving calls
+  alone loses information. Try sharing field traversal at one record first,
+  following [the existing macro](../crates/kagari-exec/src/updates/references.rs).
+  Keep wire budgets, identity remapping and verification separately testable.
+- **Retain small boundaries.** The [codegen interface](../crates/kagari-codegen/src/compact.rs)
+  owns an unsafe stack, root and executable-lifetime contract. Keep Windows
+  AOT, SDK conversion surfaces and the bounded macOS ARM64 interpreter
+  segment. [IE12](performance-baseline.md#ie12-arm64-segments-on-m1-max)
+  measured 21.37% lower elapsed time on eight selected inputs. No portable
+  speedup or new assembly coverage is assumed.
+
+### Decisions for the next experiment
+
+Prioritize the first two controls before a general ABI or allocator rewrite.
+Each trial should remove one repeated operation, name the proof owner and
+expiry, preserve a cold route and show the same result, failure location
+and effects on both routes. Compare warm execution, load, native bytes and
+net production code. Retire a superseded mechanism with its replacement.
+
+1. **Runtime admission.** Test an already verified scalar helper with an
+   unused Host registry. Separate proof of no Host access from invocation
+   checks for reentry, exclusions, pending faults, stack and cancellation.
+   Compare direct and helper on identical bytes, both feature builds, before
+   and after publication. Keep actual [scoped Host and trap tests](../crates/kagari/tests/compact_jit/reference_calls.rs)
+   and the observer as counterexamples. No global guard removal.
+2. **Allocation.** First isolate post-update reference arrays, then structs
+   with origin registration. Check full and exhausted quotas, GC, aliasing,
+   origin lookup and retained references after another publication. A
+   changed allocator would require separate evidence of allocation cost.
+3. **Hashing and array reads.** Compare the existing scalar hash effect
+   with a proven non-collecting leaf computing the identical hash. Track
+   actual helper, publication and region counts. For repeated `p.x + p.y`
+   reuse a dominating shape check only while the receiver and bank are
+   stable. A [full object header](../crates/kagari-runtime/src/heap/storage.rs)
+   includes mutable GC flags. Cranelift 0.137.1
+   [memory flags](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/memflags.rs#L296-L360)
+   require proof for movement across guards and immutability through return.
+   Preserve the store permission check. Compare none and speed independently.
+4. **Composition and remaining calls.** The [projector](../crates/kagari-bytecode/src/native/jit.rs)
+   chooses Inline before Direct. [Region qualification](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+   accepts nested Direct and rejects Inline. In `run → branching wrapper →
+   checked leaf` vary only inner substitution and measure outer eligibility,
+   text and fault PCs. Also check whether one cold site's maximum bank
+   demand forces hot calls to miss. Keep proof extraction shared.
+   Self-tail already [jumps after Runtime returns](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs).
+   Measure selection and staging before that jump. Tail recursion took
+   36.04 µs JIT vs 13.71 VM, polymorphic interface 5,871 vs 1,853.
+   [JV07](#actual-execution-in-z) counted **frames** published, not callbacks.
+   Towers had 19,668,001 linked calls but only 138 published frames.
+   Havlak and JSON published 5,698,310 and 4,386,701. Count chain lengths,
+   copied bytes and triggering operations separately before replacing
+   [JitLink](../crates/kagari-runtime/src/vm/jit/direct.rs) or changing the
+   [JV04 calling convention](#jv04--actual-call-edges-and-calling-conventions).
+
+**Local verification.** Both raw settings, default Java packed mode and
+the reused-buffer controls, both embedding builds (20 rows each), the
+collection and matched checks and the matched empty/single-input test
+passed. The structure checker reported seven qualified paths in the new
+examples. Imported the names and repeated the checks. Structure, Rust
+and fixture formatting, workspace all-target Clippy with warnings denied
+and diff checks passed. Cross-platform performance, full workspace tests
+and exhaustive feature combinations remain outside this local audit.

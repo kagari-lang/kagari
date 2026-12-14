@@ -186,8 +186,16 @@ public final class MatchedRunner {
     return sum;
   }
 
+  // The raw Cranelift comparison isolates access and clearing from allocation.
+  private static final int[] scratch = Boolean.getBoolean("kagari.reusePacked") ? new int[256] : null;
+
   private static int packed(int n) {
-    int[] values = new int[256];
+    int[] values = scratch;
+    if (values == null) {
+      values = new int[256];
+    } else {
+      java.util.Arrays.fill(values, 0);
+    }
     for (int i = 0; i < n; i = addExact(i, 1)) {
       int index = i & 255;
       values[index] = addExact(values[index], 1);

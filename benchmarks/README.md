@@ -21,6 +21,7 @@ do not combine them into a language score.
 | Question | Suite or workflow |
 | --- | --- |
 | How long does a complete loop or call take? | [Matched workloads and embedding](#matched-workloads-and-embedding) |
+| What changes with a bare JIT, Host registration or reload? | [JIT isolation controls](#jit-isolation-controls) |
 | Which operations account for a difference? | [Fast interpreter micro runs](#fast-interpreter-micro-runs), [instruction counts](#instruction-counts) |
 | What does it cost to admit tasks, share code or reload? | [Runtime](#runtime) |
 | How do collection implementations and provider boundaries compare? | [Standard library](#standard-library) |
@@ -110,6 +111,54 @@ HotSpot can remove whole objects or simplify a loop. The timings include
 those optimizations and cannot establish physical allocation counts.
 Java has no matching actor, Host capabilities, reload or VM stack quotas.
 Keep these per-case controls separate from the AWFY score.
+
+### JIT isolation controls
+
+Run from the repository root. Keep builds and diagnostics outside timing.
+The [audit](../docs/jit-v2-architecture-design.md#compiler-and-jit-audit)
+specifies the case order, aggregation, machine and limits of comparison.
+
+```sh
+cargo build --locked --release -p kagari-bench --example raw_cranelift
+target/release/examples/raw_cranelift none --check
+target/release/examples/raw_cranelift speed --check
+target/release/examples/raw_cranelift none
+target/release/examples/raw_cranelift speed
+mkdir -p target/bench/java-matched
+javac -encoding UTF-8 -d target/bench/java-matched benchmarks/tools/MatchedRunner.java
+java -Dkagari.reusePacked=true -cp target/bench/java-matched MatchedRunner \
+  arithmetic branches calls fibonacci forms_direct forms_helper array_i32_rw
+```
+
+[Handwritten CLIF](examples/raw_cranelift/kernels.rs) uses checked i32
+arithmetic on bounded inputs. An unexpected overflow terminates the process.
+There is no managed stack, collector or reload. The runner checks multiple
+inputs against a Rust oracle before measurement. The first seven rows match
+the Java inputs and checksums. Both clear a reused 256-element array with
+this JVM option. Without it Java still allocates. The two extra rows inline
+`mix` and one recursive level respectively. Use `--reverse` to reverse
+the raw cases. Aggregation and batch calibration match the Java controls.
+
+```sh
+cargo build --locked --release -p kagari-bench --example embedding_jit
+cp target/release/examples/embedding_jit target/embedding-plain
+cargo build --locked --release -p kagari-bench --example embedding_jit --features kagari/cancellation
+cp target/release/examples/embedding_jit target/embedding-cancel
+target/embedding-plain --check
+target/embedding-cancel --check --reverse
+target/embedding-plain
+target/embedding-cancel
+```
+
+[Embedding](examples/embedding_jit/main.rs) exports the same two package
+versions once for the plain and registered installations. A separate
+scoped package exercises real Host access. Keep the actor and handles
+across publication. `--reverse` swaps the first two installations.
+`--check` observes canonical frames and then checks warm unobserved calls.
+In timing mode stdout reports unobserved batch totals for ns, checksum
+and native entries. Divide by batch. Stderr reports setup in ns. Each
+row doubles to at least 10 ms, warms three batches and measures eleven.
+Cancellation builds use a live, uncancelled token.
 
 ## Fast interpreter micro runs
 
