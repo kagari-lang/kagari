@@ -122,10 +122,12 @@ and both bank ends over all candidate paths.
 Read-only intermediate roots can live in registers only until the end of
 the non-collecting region. A miss must resume the original outer call
 with the exact already evaluated inputs. A successful substitution
-counts no physical callee entry. A return block of the outermost
-substituted body can stage ordinary field, scalar Cell and array writes
-using the same access checks as the original operations. Preserve the
-value and address at each store. Subsequent field reads observe the
+counts no physical callee entry. A return block can stage ordinary
+field, scalar Cell, array and installed Buffer writes using the same
+access and storage checks as the original operations. A nested body
+may do this only when every substituted ancestor returns immediately
+after that call with no staged writes of its own. Preserve the value
+and address at each store. Subsequent field reads observe the
 latest matching write, including through another alias. No read of a
 potentially modified array, managed call, poll or collection can intervene.
 After the last possible failure, commit in program order. No fallback

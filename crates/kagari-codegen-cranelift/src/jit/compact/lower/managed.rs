@@ -683,12 +683,7 @@ impl BodyLowering<'_> {
                         if element == ArrayKind::Ref {
                             // Admission excludes any reachable Host proxy.
                             // Storage and parking checks are both vacuous.
-                            let edge = self.load_root(roots, receiver + 1)?;
-                            let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
-                            self.require(valid, miss);
-                            self.builder
-                                .ins()
-                                .store(MemFlagsData::trusted(), edge, base, 0);
+                            self.store_edge(roots, receiver + 1, base, 0, miss)?;
                         } else {
                             let bits = self.load_staged(bank, index + 1)?;
                             self.store_element(element, base, bits, miss)?;

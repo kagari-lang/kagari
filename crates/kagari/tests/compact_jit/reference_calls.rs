@@ -857,6 +857,61 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
 }
 
 #[test]
+fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let write = opcode_pc(&product, "store_item", Opcode::CallNative);
+    let read = opcode_pc(&product, "filled_at", Opcode::CallNative);
+    let program = link_jit(product, &cancel);
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let peek = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let exchange = program
+        .bind::<(ArrayRoot<i32>, u64, u64), i32>("exchange_slot")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        frames: 4,
+        ..Default::default()
+    });
+    let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
+    actor.start_backend_observation();
+    assert_eq!(
+        actor
+            .call_with_cancel(exchange, (&items, 1, 1), &cancel)
+            .unwrap(),
+        1
+    );
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor
+            .call_with_cancel(exchange, (&items, 1, 1), &cancel)
+            .unwrap(),
+        2
+    );
+    // fill may finish with store_item. Its parent still has a fallible read.
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 4 } else { 2 }
+    );
+    for (put, pick, name, pc, saved) in [
+        (1, 1u64 << 32, "filled_at", read, 3),
+        (1u64 << 32, 1, "store_item", write, 4),
+    ] {
+        let error = actor
+            .call_with_cancel(exchange, (&items, put, pick), &cancel)
+            .unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some(name));
+        assert_eq!(at.word_pc(), pc);
+        assert_eq!(
+            actor.call_with_cancel(peek, (&items,), &cancel).unwrap(),
+            saved
+        );
+    }
+}
+
+#[test]
 fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);

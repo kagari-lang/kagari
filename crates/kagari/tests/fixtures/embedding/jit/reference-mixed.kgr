@@ -189,6 +189,24 @@ fn increment(value: i32) -> i32 {
     value + 1
 }
 
+fn store_item(storage: Buffer<[i32]>, items: [i32], index: u64) {
+    items[0] += 1;
+    storage.write(index, items);
+}
+
+fn fill(storage: Buffer<[i32]>, items: [i32], index: u64) {
+    store_item(storage, items, index);
+}
+
+fn filled_at(storage: Buffer<[i32]>, items: [i32], index: u64, pick: u64) -> i32 {
+    fill(storage, items, index);
+    storage.read(pick)[0]
+}
+
+pub fn exchange_slot(items: [i32], index: u64, pick: u64) -> i32 {
+    filled_at(Buffer::new(2u64), items, index, pick)
+}
+
 fn selected(window: Window, items: [i32], index: u64) -> i32 {
     if index >= window_limit(window) {
         items[0] += 10;

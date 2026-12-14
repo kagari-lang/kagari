@@ -5139,3 +5139,39 @@ repeated Havlak improvement. Richards and DeltaBlue at 1.012 each.
 Ten SDK JIT and three cancellation cases, the four repository checks
 and links passed. Production +2 effective lines. No interpreter or
 artifact change. Full tests and other targets remain CI work.
+
+### JV34 Share the terminal commit across returning calls
+
+In [Vec](../library/std/std/collections/sequence/vec.kgr), `set` returns
+immediately after `replace_at`. After its guard and bounds check the
+latter writes the installed Buffer slot and returns. Reuse
+[JV32](#jv32-commit-returning-stores-in-order) through a nested call
+only if it is the last instruction of a returning block at **every**
+substituted level. The caller has no pending stores. Private result
+and argument retirement cannot miss. Buffer reference writes now share
+the existing non-null edge store with arrays. Preserve the installed
+provider, issued handle, element, extent and cancellation checks.
+
+[The native test](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+adds a read after `fill`, which ends with `store_item`. The read can
+fail. Keep its caller boundary, expand the returning pair, and observe
+exactly one increment whether the write or the later read fails. The
+two failures have distinct verified PCs. JV33 entered four bodies on
+the warm success, JV34 two, observed and cancellable execution four.
+
+Four JV12 pairs against JV33. Standard Vec µs reserved 170.96 →
+162.42, growing 172.90 → 163.69, optional 172.04 → 162.19. Text
+154756 → 155204 B, JIT link 94.39 → 94.61 ms. One direct site
+disappears in each of two callers in CLIF, VCode and AArch64.
+Growing direct calls 4013 → 2013, publications still 2011. Four
+JV14 pairs, eight cases within 1%, including `vec_push_pop` at
+17.11 ms with 250005 direct and 250003 published. Separate the
+repeated storage identity write and the shift callback next.
+
+Two full JV30 pairs on JSON, DeltaBlue, CD and Havlak, ratios 0.977,
+0.993, 1.000 and 1.030. All 178 JSON and 226 Havlak finalized bodies
+match the preceding machine bytes exactly. Do not attribute those
+timing differences to changed lowering. Ten SDK cases, four with
+cancellation, two codegen cases, fixture format and the four local
+checks passed. Production +3, tests +53 effective lines. Full test and
+cross-platform coverage remains CI scope.

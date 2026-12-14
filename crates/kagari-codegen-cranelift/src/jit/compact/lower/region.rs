@@ -40,6 +40,7 @@ fn qualify(
     bodies: &[Option<JitBody>],
     site: &DirectCall,
     levels: usize,
+    can_commit: bool,
     budget: &mut usize,
 ) -> Option<Demand> {
     if levels == 0
@@ -64,7 +65,7 @@ fn qualify(
             }
             ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => {
                 returns = true;
-                true
+                can_commit
             }
             // No predecessor can commit. Leave the entire failing block,
             // including any effects before the trap, to the original call.
@@ -74,7 +75,7 @@ fn qualify(
         *budget = budget.checked_sub(block.instructions.len())?;
         // Float remainder and scalar hashing use pure leaves with no Runtime access.
         let mut writes = 0;
-        for op in &block.instructions {
+        for (index, op) in block.instructions.iter().enumerate() {
             let nested = match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
@@ -100,7 +101,11 @@ fn qualify(
                 | JitInstruction::Array {
                     transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
                     ..
-                } if levels == MAX_LEVELS && returning => {
+                }
+                | JitInstruction::Primitive {
+                    kind: InstalledOp::Write(_),
+                    ..
+                } if returning => {
                     writes += 1;
                     continue;
                 }
@@ -120,7 +125,12 @@ fn qualify(
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
                 } => continue,
-                JitInstruction::Direct(child) => qualify(bodies, child, levels - 1, budget)?,
+                JitInstruction::Direct(child) => {
+                    // A child can commit only if every expanded ancestor
+                    // returns immediately, with no staged writes of its own.
+                    let terminal = returning && index + 1 == block.instructions.len();
+                    qualify(bodies, child, levels - 1, terminal, budget)?
+                }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
                 {
@@ -222,7 +232,7 @@ impl BodyLowering<'_> {
         // The whole nested candidate spends the caller's remaining work.
         // A rejected site cannot consume the allowance of subsequent sites.
         let mut budget = self.region_budget;
-        let Some(demand) = qualify(self.bodies, site, MAX_LEVELS, &mut budget) else {
+        let Some(demand) = qualify(self.bodies, site, MAX_LEVELS, true, &mut budget) else {
             return Ok(false);
         };
         let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks) else {
