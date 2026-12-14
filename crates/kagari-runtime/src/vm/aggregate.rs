@@ -309,7 +309,7 @@ impl Execution<'_> {
             Opcode::EnumTag | Opcode::TestEnumVariant => AggregateSite::tag(instruction),
             _ => AggregateSite::field(instruction),
         };
-        let direct = struct_ordinal(instruction);
+        let direct = direct_ordinal(instruction);
         if let Some(expected) = direct
             && instruction.opcode() == Opcode::GetEnumPayloadRef
         {
@@ -335,7 +335,7 @@ impl Execution<'_> {
             }
             AggregateSite::Construct { .. }
             | AggregateSite::InlineEnum { .. }
-            | AggregateSite::DirectStruct
+            | AggregateSite::DirectRef
             | AggregateSite::BoxEdge { .. }
             | AggregateSite::RangeBound { .. } => {
                 unreachable!("linked aggregate read site")
@@ -413,13 +413,13 @@ impl Execution<'_> {
 
 /// The linker has replaced the original enum payload position by a marker.
 #[inline]
-fn struct_ordinal(instruction: &PreparedInstruction) -> Option<u16> {
+fn direct_ordinal(instruction: &PreparedInstruction) -> Option<u16> {
     instruction.flags_c().checked_sub(1).map(u16::from)
 }
 
 /// # Safety
 /// The slot is live in this heap with the exact linked enum representation.
-/// Only an empty variant can be immediate for a direct struct application.
+/// Only an empty variant can be immediate for a direct reference application.
 #[inline]
 pub(super) unsafe fn enum_tag(
     heap: &GcHeap,
@@ -593,7 +593,7 @@ impl Registers<'_> {
         let receiver = self.refs[instruction.a() as usize];
         // SAFETY: the live verified local keeps the exact enum receiver here.
         let Ok(value) =
-            (unsafe { enum_tag_bits(heap, receiver, site, struct_ordinal(instruction)) })
+            (unsafe { enum_tag_bits(heap, receiver, site, direct_ordinal(instruction)) })
         else {
             return false;
         };

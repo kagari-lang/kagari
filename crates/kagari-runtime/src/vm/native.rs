@@ -766,7 +766,7 @@ impl Execution<'_> {
             // this registration. The scope spans the allocating Some wrapper.
             unsafe { execution.heap.scoped_set(root, payload) };
             execution.reject_host_storage(&[payload])?;
-            if layout.storage.struct_tag() == Some(layout.some) {
+            if layout.storage.direct_tag() == Some(layout.some) {
                 return Ok(payload);
             }
             execution.poll_tail([1, 0])?;

@@ -111,7 +111,7 @@ impl<'call> NativeCtx<'call, '_> {
         let slot = self.execution.scratch.refs[value.index()];
         self.execution.check_parkable(&[slot], false)?;
         // SAFETY: the exact receiver is rooted by the live argument window.
-        let tag = unsafe { enum_tag(self.execution.heap, slot, contract.storage.struct_tag()) }?;
+        let tag = unsafe { enum_tag(self.execution.heap, slot, contract.storage.direct_tag()) }?;
         if usize::from(tag) >= contract.variants.len() {
             return Err(Fault::InvalidAggregateLayout.into());
         }
@@ -148,7 +148,7 @@ impl<'call> NativeCtx<'call, '_> {
     {
         let (expected, contract) = self.enum_variant(self.argument_type(value)?, variant)?;
         let variant = &contract.variants[usize::from(expected)];
-        let direct = contract.storage.struct_tag();
+        let direct = contract.storage.direct_tag();
         let mut counts = [0; 2];
         let mut coordinate = None;
         for (index, ty) in variant.payload.iter().enumerate() {

@@ -372,7 +372,7 @@ Lkg_array_set_ref:
     add x12, x12, #8
 .endm
 
-// Only a verified single struct variant can have a nonzero C marker.
+// Only a verified single reference variant can have a nonzero C marker.
 // A null or empty immediate must fault in Rust before publishing a value.
 Lkg_enum_ref:
     ldrb w11, [x1, #8]

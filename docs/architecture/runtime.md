@@ -70,7 +70,12 @@ every fallible operation to reach the result. Its logical depth and relative
 bank ends include the original calls. No proof is serialized. A getter
 uses the original declaring body's relocated field instruction and access.
 The [linker](../../crates/kagari-runtime/src/code/control.rs) marks eligible
-sites but retains their exact slots, result and coordinates.
+sites but retains their exact slots, result and coordinates. After
+relocation it can also mark a terminal scalar field store or a field
+comparison that branches directly to a unit return. The VM re-reads
+the receiver each time. A non-returning edge runs the original body.
+All admission and receiver checks precede a terminal write. No later
+miss can replay that write.
 
 [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs) can use staged
 arguments after ordinary target selection and polling. Check existing
@@ -265,15 +270,15 @@ a box with a traced edge. In `Some(None)` the outer box holds the inner
 immediate in its reference tail. Null never means `None`.
 
 If exactly one variant has a payload, that payload is one script
-struct and its ordinal is below 255, the same 64-bit slot can carry
-the struct directly. For example, `Missing | Found(Node) | Expired`
+struct or array and its ordinal is below 255, the same 64-bit slot can
+carry the object directly. For example, `Missing | Found(Node) | Expired`
 uses two distinct immediates and the original Node pointer. The
 [linked layout](../../crates/kagari-runtime/src/code/aggregate.rs)
 selects this per concrete application and checks it across publication.
 The linked read's C byte holds the payload ordinal plus one, or zero
 for ordinary projection. The original field position is already
-resolved into a bank offset. A struct header need never identify a
-variant. A wrong empty case fails before publishing a payload.
+resolved into a bank offset. Neither an array nor a struct header needs to identify
+a variant. A wrong empty case fails before publishing a payload.
 Unwrapping preserves the same object and all its aliases. GC reaches
 the child directly. Host retention checks still traverse it. Other
 one-edge variants use a traced allocation, including the outer Some

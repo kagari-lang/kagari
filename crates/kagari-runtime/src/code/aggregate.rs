@@ -46,7 +46,7 @@ pub(crate) enum AggregateSite {
         tag: u16,
         payload: bool,
     },
-    DirectStruct,
+    DirectRef,
     BoxEdge {
         tag: u16,
     },
@@ -157,12 +157,12 @@ pub(crate) fn inline_variant(counts: [usize; 2], inline_payloads: bool) -> bool 
 
 /// Storage for nonempty variants of one exact nominal application. Empty
 /// variants always use the existing immediate on 64-bit targets. The sole
-/// struct variant can then carry the actual non-null struct slot unchanged.
+/// reference variant can reuse a non-null, non-immediate object slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnumStorage {
     Boxed,
     Scalar,
-    Struct(u8),
+    Direct(u8),
 }
 
 impl EnumStorage {
@@ -175,12 +175,12 @@ impl EnumStorage {
             match payload {
                 [] => {}
                 [ty] if storage.is_none()
-                    && matches!(ty.kind(), TyKind::Struct(_))
+                    && matches!(ty.kind(), TyKind::Struct(_) | TyKind::Array(_))
                     && index < usize::from(u8::MAX) =>
                 {
-                    storage = Some(Self::Struct(index as u8))
+                    storage = Some(Self::Direct(index as u8))
                 }
-                [ty] if !matches!(storage, Some(Self::Struct(_)))
+                [ty] if !matches!(storage, Some(Self::Direct(_)))
                     && matches!(
                         ty.kind(),
                         TyKind::Builtin(
@@ -203,9 +203,9 @@ impl EnumStorage {
         storage.unwrap_or(Self::Scalar)
     }
 
-    pub(crate) fn struct_tag(self) -> Option<u16> {
+    pub(crate) fn direct_tag(self) -> Option<u16> {
         match self {
-            Self::Struct(tag) => Some(u16::from(tag)),
+            Self::Direct(tag) => Some(u16::from(tag)),
             _ => None,
         }
     }
@@ -562,7 +562,7 @@ impl ModuleAggregates {
             let primary = &mut words[index];
             let [op, a, b, _] = primary.to_le_bytes();
             let marker = match self.enums[layout as usize].storage {
-                EnumStorage::Struct(ordinal) => ordinal + 1,
+                EnumStorage::Direct(ordinal) => ordinal + 1,
                 _ => 0,
             };
             *primary = CompactOp::from_le_bytes([op, a, b, marker]);
@@ -591,8 +591,8 @@ impl ModuleAggregates {
                         let plan = &self.enums[index];
                         let tag = variant as u16;
                         let counts = plan.variants[variant as usize].counts;
-                        if plan.storage.struct_tag() == Some(tag) {
-                            AggregateSite::DirectStruct
+                        if plan.storage.direct_tag() == Some(tag) {
+                            AggregateSite::DirectRef
                         } else if inline_variant(counts, plan.storage == EnumStorage::Scalar) {
                             AggregateSite::InlineEnum {
                                 tag,

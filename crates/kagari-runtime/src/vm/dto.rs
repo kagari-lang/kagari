@@ -233,8 +233,8 @@ impl Execution<'_> {
         // without keeping any borrow across a root operation or a visitor.
         let actual = unsafe {
             if let FieldTag::Enum(expected) = layout.tag {
-                check_variant(self.heap, slot, expected, storage.struct_tag())?;
-                if storage.struct_tag() == Some(expected) {
+                check_variant(self.heap, slot, expected, storage.direct_tag())?;
+                if storage.direct_tag() == Some(expected) {
                     let [field] = layout.fields.as_ref() else {
                         return Err(Fault::InvalidAggregateLayout);
                     };
@@ -345,7 +345,7 @@ impl Execution<'_> {
             self.reject_host_storage(refs)?;
         }
         if let FieldTag::Enum(tag) = tag {
-            if storage.struct_tag() == Some(tag) {
+            if storage.direct_tag() == Some(tag) {
                 return match (refs, scalars) {
                     ([edge], []) => Ok(*edge),
                     _ => Err(Fault::InvalidAggregateLayout),

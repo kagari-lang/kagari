@@ -1,7 +1,8 @@
 struct Item {
     val key: i32,
     var count: i32,
-    var spare: i32
+    var spare: i32,
+    var revision: u64
 }
 
 struct Holder {
@@ -10,7 +11,7 @@ struct Holder {
 }
 
 fn item(count: i32) -> Item {
-    Item { key: 40, count: count, spare: 90 }
+    Item { key: 40, count: count, spare: 90, revision: 0u64 }
 }
 
 fn holder(original: Item) -> Holder {
@@ -120,13 +121,14 @@ fn assign(target: Item, value: i32) {
 }
 
 fn mark_changed(target: Item) {
-    if target.count != 7 {
+    if target.revision != 7u64 {
         target.spare += 1;
     }
 }
 
 fn write_then_increment(target: Item, value: i32) -> i32 {
     assign(target, value);
+    target.revision = value as u64;
     mark_changed(target);
     increment(value)
 }

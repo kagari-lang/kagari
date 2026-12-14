@@ -60,6 +60,36 @@ pub fn unwrap_lookup(value: Lookup) -> i32 {
     }
 }
 
+enum Chain {
+    End,
+    Link([Chain])
+}
+
+fn ring() -> Chain {
+    val items = [Chain::End];
+    val head = Chain::Link(items);
+    items[0] = head;
+    head
+}
+
+fn cut(head: Chain) -> Chain {
+    match head {
+        Chain::Link(items) => {
+            val next = items[0];
+            items[0] = Chain::End;
+            next
+        },
+        Chain::End => Chain::End,
+    }
+}
+
+fn linked(head: Chain) -> bool {
+    match head {
+        Chain::Link(_) => true,
+        Chain::End => false,
+    }
+}
+
 fn main() -> i32 {
     read(make(0))
 }

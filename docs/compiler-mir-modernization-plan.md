@@ -902,6 +902,70 @@ arithmetic choice exhaustive. Scoped runtime mutation, cancellation,
 guard, collection, equality, async retention and actual native call
 checks, fixture formatting and the four repository gates passed.
 
+### OC10 Array payload follow-up
+
+The first integrated build `1b9f3e8da` was measured on clean main
+with the complete OC01 protocol. Live micro 1.0758× Lua, macro
+1.1114×, overall 1.0884×. Independent per-case full ABBA A/B
+1.0433×, 1.0294× and 1.0383×. List 1.2433× but Storage 0.9655×.
+All routes and artifact hashes matched. Investigate that regression
+before closing. Same input and full ABBA, OC01 worker with A and B
+products 1,054.77 → 1,035.86 ms. Fixed A product across original,
+OC02 and integrated workers in ABCCBA order 1,048.41 / 1,072.18 /
+1,067.47 ms. The slowdown follows the executable. No proof of a
+specific machine instruction as cause. In the same diagnostic VM,
+Storage uses 221,955,011 → 217,859,011 instructions, including
+4,096,000 fewer field projections. Both still reserve 10,923,001
+objects, 433,808,016 object bytes and collect 1,999 times. There
+are no substituted calls.
+
+In [a tree](../benchmarks/suites/awfy/micro/storage.kgr),
+`Tree::Array(children)` wraps an actual non-null managed array.
+A root of the precise array type cannot be an uninitialized slot
+or an immediate enum, even if every element is immediate. The
+[OC02 proof](#oc02-single-struct-enum-storage) extends directly to
+this case. Element writes still mutate the same array, including
+when the wrapper is stored into its own payload. Retain element
+bounds, storage and alias checks and trace the original array.
+Use the same ordinal marker, layout equality and both Rust and ARM
+readers. Rename the linked action to DirectRef. No new metadata,
+tag bit, branch in the interpreter, special collection method or
+wire change. This supersedes the initial exclusion of arrays.
+No generalization to arbitrary references. In particular, nested
+enums can carry their own empty immediates. Strings have separate
+leaf storage, closures and interfaces have additional ownership
+contracts. Retain their boxes absent separate evidence.
+
+Toggle only array eligibility while linking in a temporary Release
+worker. Full Storage ABBA, same product as the integrated build,
+two warmups and three samples. A 1,069.05 / 1,090.11 ms and B
+964.02 / 981.36 ms, all oracles pass. Remove the switch. Keep the
+general rule and test a separate recursive enum around an array.
+Force collection with the back edge present, cut it and retain
+only the projected alias across another collection. The change
+must still be visible through that alias.
+
+A separate check of the OC08 mutation fixture showed that i32
+equality was already fused to JumpIfEqI32. Thus the behavior test
+passed without exercising the intended conditional path. Use the
+same u64 comparison as the library and verify actual branch selection
+in a temporary trace. Keep all depth, trap and state assertions.
+Observed left inputs 7 / 2,147,483,647 / 7 and taken / fall-through /
+taken, with a single suffix mutation and two admitted terminal stores.
+Remove all tracing. The array change vs the first integrated worker,
+14-case grouped dev ABBA with 40 ms samples, yielded −9.81% Storage,
+−1.06% geometric mean. Use the subsequent full pairing for acceptance.
+
+Review of the eight consumer files found no new access or borrow.
+The two added unsafe collections in the test have external roots and
+no loans. No new production unsafe, import scope, re-export, layout
+size or structure exception. Runtime mutation, recursive array, enum
+projection, Native, DTO, switch and induction differential tests passed.
+The source-free inspection tests live under core_calls, not a standalone
+compact_facade target. Corrected the command and both async stepping
+and declared-field reflection passed. Fixture format, structure,
+workspace format, Clippy and diff checks passed.
+
 ## IE14–IE23 Inlining, reload and abstraction costs
 
 Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.

@@ -531,6 +531,37 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
 }
 
 #[test]
+fn recursive_array_payload_preserves_a_cycle_and_mutation_through_the_returned_alias() {
+    let cancel = CancellationToken::default();
+    let product = compile_with_level("ring.kgr", AGGREGATES, OptLevel::Release);
+    let [ring, cut, linked] = ["ring", "cut", "linked"].map(|name| wire_body(&product, name));
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image, Limits::default());
+    let Value::Ref(head) = vm.run(ring, &[], &cancel).unwrap() else {
+        panic!()
+    };
+    // SAFETY: the external root is the only path to the array and its back edge.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    let Value::Ref(alias) = vm.run(cut, &[Argument::Ref(&head)], &cancel).unwrap() else {
+        panic!()
+    };
+    drop(head);
+    // SAFETY: the returned alias must now keep the mutated array alive.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert!(matches!(
+        vm.run(linked, &[Argument::Ref(&alias)], &cancel),
+        Ok(Value::Scalar(1))
+    ));
+    let Value::Ref(end) = vm.run(cut, &[Argument::Ref(&alias)], &cancel).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        vm.run(linked, &[Argument::Ref(&end)], &cancel),
+        Ok(Value::Scalar(0))
+    ));
+}
+
+#[test]
 fn reload_accepts_layout_renumbering_but_rejects_same_size_member_reordering() {
     let cancel = CancellationToken::default();
     const URI: &str = "compact-kernel-aggregates.kgr";

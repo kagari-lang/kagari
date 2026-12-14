@@ -201,7 +201,7 @@ impl Execution<'_> {
             }
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
                 let slot = match body.aggregate_site(ext.bits()) {
-                    AggregateSite::DirectStruct => {
+                    AggregateSite::DirectRef => {
                         let edge = self.scratch.refs[r(instruction.a())];
                         self.reject_host_storage(&[edge])?;
                         edge

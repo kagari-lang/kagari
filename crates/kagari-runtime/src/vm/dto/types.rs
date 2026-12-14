@@ -149,7 +149,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             return Err(Fault::InvalidAggregateLayout);
         }
         let slot = self.execution.heap.root_slot(root.root())?;
-        let direct = enum_storage(&self.lease, ty)?.struct_tag();
+        let direct = enum_storage(&self.lease, ty)?.direct_tag();
         // SAFETY: the exact enum root resolves in this actor and remains owned.
         unsafe { enum_tag(self.execution.heap, slot, direct) }
     }
@@ -185,7 +185,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         let storage = layout.storage(&self.lease)?;
         // A transparent enum aliases its payload. Check ancestry only when
         // visiting that child, after applying the logical enum's DTO limits.
-        if storage.struct_tag().is_none() {
+        if storage.direct_tag().is_none() {
             let mut ancestor = parent.as_deref();
             while let Some(current) = ancestor {
                 if self.execution.heap.root_slot(current.root.root())? == slot {
@@ -200,7 +200,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         let mut values = self.execution.dto_snapshot(layout, &root, storage)?;
         // A direct enum owns no physical node. Propagate the parent chain
         // unchanged so that its child is not its own ancestor.
-        if storage.struct_tag().is_some() {
+        if storage.direct_tag().is_some() {
             if let [DtoValue::Ref(_, ancestry)] = values.as_mut_slice() {
                 *ancestry = parent;
             }
