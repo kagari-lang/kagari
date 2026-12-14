@@ -1,7 +1,7 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
 //! checked overflow stops the process. There is no Runtime trap adapter.
-use super::{Method, READERS};
+use super::{BUCKETS, Method, READERS};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
@@ -228,13 +228,18 @@ fn branch(b: &mut FunctionBuilder, state: Value, specialized: bool) -> Value {
     out
 }
 
+// All indices are proved in range of the live, aligned i32 buffer.
+fn address(b: &mut FunctionBuilder, base: Value, index: Value) -> Value {
+    let ty = b.func.dfg.value_type(base);
+    let index = b.ins().uextend(ty, index);
+    let offset = b.ins().ishl_imm_u(index, 2);
+    b.ins().iadd(base, offset)
+}
+
 fn packed<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value, i: Value, one: Value) {
     // The caller supplies 256 aligned i32s. The mask bounds every access.
     let index = b.ins().band_imm_u(i, 255);
-    let address_type = b.func.dfg.value_type(ptr);
-    let index = b.ins().uextend(address_type, index);
-    let offset = b.ins().ishl_imm_u(index, 2);
-    let addr = b.ins().iadd(ptr, offset);
+    let addr = address(b, ptr, index);
     let mem = MemFlagsData::trusted();
     let old = b.ins().load(I32, mem, addr, 0);
     let value = add::<CHECKED>(b, old, one);
@@ -252,6 +257,106 @@ fn checksum<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value) -> Value {
     add::<CHECKED>(b, sum, last)
 }
 
+// The caller bounds n by the capacity of the freshly cleared packed tail.
+// After pass one size == n. Neither growth nor a logical bounds miss is possible.
+fn vector<const CHECKED: bool>(b: &mut FunctionBuilder, n: Value, data: Value) -> Value {
+    let mem = MemFlagsData::trusted();
+    let zero = b.ins().iconst(I32, 0);
+    let one = b.ins().iconst(I32, 1);
+    counted(b, n, [], |b, i, []| {
+        let slot = address(b, data, i);
+        let value = nonnegative_rem(b, i, 97);
+        b.ins().store(mem, value, slot, 0);
+        []
+    });
+    counted(b, n, [], |b, i, []| {
+        let slot = address(b, data, i);
+        let value = b.ins().load(I32, mem, slot, 0);
+        let value = mul::<CHECKED>(b, value, 3);
+        let value = add::<CHECKED>(b, value, one);
+        b.ins().store(mem, value, slot, 0);
+        []
+    });
+    let [sum] = counted(b, n, [zero], |b, i, [sum]| {
+        let slot = address(b, data, i);
+        let value = b.ins().load(I32, mem, slot, 0);
+        [add::<CHECKED>(b, sum, value)]
+    });
+    sum
+}
+
+// Zero marks an empty bucket. Every subscript is masked on entry and
+// after advancement. A slot always exists at or below half occupancy.
+fn probe(b: &mut FunctionBuilder, keys: Value, key: Value) -> (Value, Value, Value) {
+    let scan = b.create_block();
+    let advance = b.create_block();
+    let done = b.create_block();
+    let index = b.append_block_param(scan, I32);
+    let mask = (BUCKETS - 1) as i64;
+    let first = b.ins().band_imm_u(key, mask);
+    b.ins().jump(scan, &[first.into()]);
+    b.switch_to_block(scan);
+    let slot = address(b, keys, index);
+    let occupant = b.ins().load(I32, MemFlagsData::trusted(), slot, 0);
+    let empty = b.ins().icmp_imm_s(IntCC::Equal, occupant, 0);
+    let hit = b.ins().icmp(IntCC::Equal, occupant, key);
+    let stop = b.ins().bor(empty, hit);
+    b.ins().brif(stop, done, &[], advance, &[]);
+    b.switch_to_block(advance);
+    let next = b.ins().iadd_imm_s(index, 1);
+    let next = b.ins().band_imm_u(next, mask);
+    b.ins().jump(scan, &[next.into()]);
+    b.switch_to_block(done);
+    (index, slot, hit)
+}
+
+fn map<const CHECKED: bool>(b: &mut FunctionBuilder, args: &[Value]) -> Value {
+    let [n, stride, keys, values]: [Value; 4] = args.try_into().unwrap();
+    let mem = MemFlagsData::trusted();
+    let zero = b.ins().iconst(I32, 0);
+    let one = b.ins().iconst(I32, 1);
+    let missing = b.ins().iconst(I32, -1);
+    // n <= 1024 and 1 <= stride <= 2048 prove positive unique i32 keys
+    // and i * 2 <= 2047 throughout insertion, so growth is unreachable.
+    let key = |b: &mut FunctionBuilder, i| {
+        let product = b.ins().imul(i, stride);
+        b.ins().iadd(product, one)
+    };
+    let insert = |b: &mut FunctionBuilder, key, value| {
+        let (index, slot, _) = probe(b, keys, key);
+        b.ins().store(mem, key, slot, 0);
+        let slot = address(b, values, index);
+        b.ins().store(mem, value, slot, 0);
+    };
+    let get = |b: &mut FunctionBuilder, key| {
+        let (index, _, hit) = probe(b, keys, key);
+        // Vacant buckets also have initialized storage.
+        let slot = address(b, values, index);
+        let value = b.ins().load(I32, mem, slot, 0);
+        b.ins().select(hit, value, missing)
+    };
+    counted(b, n, [], |b, i, []| {
+        let k = key(b, i);
+        let value = nonnegative_rem(b, i, 97);
+        insert(b, k, value);
+        []
+    });
+    counted(b, n, [], |b, i, []| {
+        let k = key(b, i);
+        let value = get(b, k);
+        let updated = add::<CHECKED>(b, value, one);
+        // The expanded script explicitly searches again for replacement.
+        insert(b, k, updated);
+        []
+    });
+    let [sum] = counted(b, n, [zero], |b, i, [sum]| {
+        let k = key(b, i);
+        let value = get(b, k);
+        [add::<CHECKED>(b, sum, value)]
+    });
+    sum
+}
+
 pub(super) fn emit<const CHECKED: bool>(
     b: &mut FunctionBuilder,
     name: &str,
@@ -265,6 +370,8 @@ pub(super) fn emit<const CHECKED: bool>(
             return rotate::<CHECKED>(b, n, args[1], name == "interface_poly_scalarized");
         }
         "float_f64_loop" => return float_loop(b, n),
+        "vec_expanded_reserved" => return vector::<CHECKED>(b, n, args[1]),
+        "map_expanded" => return map::<CHECKED>(b, args),
         "struct_field_flat_rw" | "struct_field_scalarized" => {
             return fields::<CHECKED>(b, n, args.get(1).copied());
         }

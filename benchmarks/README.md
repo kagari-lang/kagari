@@ -163,6 +163,30 @@ indirect call or three invariant reads. Its table replaces managed witness
 selection, allocation and root maintenance. Treat these variants as cost
 controls and avoid counting the same kernel more than once in an aggregate.
 
+Use `--collections` to run just the packed collection controls at each
+Cranelift level. Run the same names in fresh JDK 17 JVMs. Omit
+`-Dkagari.reusePacked=true` for a separate allocation-inclusive control.
+
+```sh
+for level in none speed speed_and_size; do
+    target/release/examples/raw_cranelift "$level" --collections
+done
+for name in vec_expanded_reserved map_expanded_full map_expanded_clustered; do
+    java -Dkagari.reusePacked=true -cp target/bench/java-matched MatchedRunner "$name"
+done
+cargo run --locked --release -p kagari-bench --example script_collections
+```
+
+Compare the `vec_expanded,reserved`, `map_expanded,full` and
+`map_expanded,clustered` rows with those same kernels. Each call fills,
+updates and sums 1,000 packed i32 entries. The vector has exactly 1,000
+slots. Both map streams use two 2,048-word arrays, zero as vacancy, keys
+`i * stride + 1` with stride 17 or 8, masked linear probing and a second
+search on replacement. Bounds on the inputs rule out growth. CLIF and
+reused Java buffers include clearing and verify final occupancy outside
+timing. Kagari also constructs managed objects. The generic standard map
+uses its own hash, equality and collision policy. Keep those costs separate.
+
 For paired runtime or backend changes the worker also accepts filtered
 native runs on identical KBC. Use an empty directory for emission. Discard
 it on compiler or artifact changes. Each process still verifies, links,

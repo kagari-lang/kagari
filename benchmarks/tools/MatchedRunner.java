@@ -4,6 +4,7 @@ import static java.lang.Math.subtractExact;
 
 import java.nio.IntBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.OptionalInt;
@@ -42,6 +43,9 @@ public final class MatchedRunner {
       for (int i = 0; i < 11; i++) {
         long elapsed = batch(count);
         System.out.println(name + "," + input + "," + count + "," + i + "," + elapsed + "," + sink);
+      }
+      if (reusePacked && run instanceof ExpandedMap table) {
+        table.checkPositions(input);
       }
     }
   }
@@ -186,16 +190,117 @@ public final class MatchedRunner {
     return sum;
   }
 
-  // The raw Cranelift comparison isolates access and clearing from allocation.
-  private static final int[] scratch = Boolean.getBoolean("kagari.reusePacked") ? new int[256] : null;
+  // Packed storage is cleared inside each invocation. When reuse is disabled
+  // the JVM provides the zeroes as part of the timed allocation.
+  private static final int ROWS = 1000;
+  private static final boolean reusePacked = Boolean.getBoolean("kagari.reusePacked");
+  private static final int[] scratch = reusePacked ? new int[256] : null;
+  private static final int[] vector = reusePacked ? new int[ROWS] : null;
+
+  private static int[] cleared(int[] storage, int length) {
+    if (storage == null) {
+      return new int[length];
+    }
+    Arrays.fill(storage, 0, length, 0);
+    return storage;
+  }
+
+  private static int expandedVector(int n) {
+    int[] data = cleared(vector, n);
+    for (int i = 0; i < n; i++) {
+      data[i] = i % 97;
+    }
+    for (int i = 0; i < n; i++) {
+      data[i] = addExact(multiplyExact(data[i], 3), 1);
+    }
+    int sum = 0;
+    for (int i = 0; i < n; i++) {
+      sum = addExact(sum, data[i]);
+    }
+    return sum;
+  }
+
+  // Both streams use the same Java method. Read the stride once per
+  // invocation, alongside the runner's volatile size.
+  private static final class ExpandedMap implements IntUnaryOperator {
+    private static final int BUCKETS = 2048;
+    private final int[] keyBuffer = reusePacked ? new int[BUCKETS] : null;
+    private final int[] valueBuffer = reusePacked ? new int[BUCKETS] : null;
+    private volatile int stride;
+
+    ExpandedMap(int stride) {
+      this.stride = stride;
+    }
+
+    private static int probe(int[] keys, int key) {
+      int at = key & (BUCKETS - 1);
+      while (keys[at] != 0 && keys[at] != key) {
+        at = (at + 1) & (BUCKETS - 1);
+      }
+      return at;
+    }
+
+    private static int get(int[] keys, int[] values, int key) {
+      int at = probe(keys, key);
+      return keys[at] == key ? values[at] : -1;
+    }
+
+    private static void insert(int[] keys, int[] values, int key, int value) {
+      int at = probe(keys, key);
+      keys[at] = key;
+      values[at] = value;
+    }
+
+    @Override
+    public int applyAsInt(int n) {
+      int step = stride;
+      // The same bounds as the CLIF caller prove unique, positive int keys
+      // and enough empty buckets throughout the initial fill.
+      if (n < 0 || n > BUCKETS / 2 || step < 1 || step > BUCKETS) {
+        throw new IllegalArgumentException();
+      }
+      int[] keys = cleared(keyBuffer, BUCKETS);
+      int[] values = cleared(valueBuffer, BUCKETS);
+      for (int i = 0; i < n; i++) {
+        insert(keys, values, i * step + 1, i % 97);
+      }
+      for (int i = 0; i < n; i++) {
+        int key = i * step + 1;
+        int updated = addExact(get(keys, values, key), 1);
+        insert(keys, values, key, updated); // Probe again, as in map_expanded.
+      }
+      int sum = 0;
+      for (int i = 0; i < n; i++) {
+        sum = addExact(sum, get(keys, values, i * step + 1));
+      }
+      return sum;
+    }
+
+    // Both streams have the same checksum. Check the final reusable layout
+    // separately after timing, using a first-vacancy oracle.
+    void checkPositions(int n) {
+      boolean[] occupied = new boolean[BUCKETS];
+      for (int i = 0; i < n; i++) {
+        int key = i * stride + 1;
+        int at = key % BUCKETS;
+        while (occupied[at]) {
+          at = (at + 1) % BUCKETS;
+        }
+        occupied[at] = true;
+        if (keyBuffer[at] != key || valueBuffer[at] != i % 97 + 1) {
+          throw new AssertionError("Incorrect key or value in bucket " + at);
+        }
+      }
+      for (int at = 0; at < BUCKETS; at++) {
+        if (!occupied[at] && (keyBuffer[at] != 0 || valueBuffer[at] != 0)) {
+          throw new AssertionError("Expected empty bucket " + at);
+        }
+      }
+    }
+  }
 
   private static int packed(int n) {
-    int[] values = scratch;
-    if (values == null) {
-      values = new int[256];
-    } else {
-      java.util.Arrays.fill(values, 0);
-    }
+    int[] values = cleared(scratch, 256);
     for (int i = 0; i < n; i = addExact(i, 1)) {
       int index = i & 255;
       values[index] = addExact(values[index], 1);
@@ -458,7 +563,10 @@ public final class MatchedRunner {
       new Case("buffer_read", 50000, 225000, MatchedRunner::buffer),
       new Case("vec_index", 50000, 225000, MatchedRunner::vecIndex),
       new Case("vec_iter", 50000, 225000, MatchedRunner::vecIter),
-      new Case("vec_each", 50000, 225000, MatchedRunner::vecEach)
+      new Case("vec_each", 50000, 225000, MatchedRunner::vecEach),
+      new Case("vec_expanded_reserved", ROWS, 141985, MatchedRunner::expandedVector),
+      new Case("map_expanded_full", ROWS, 47995, new ExpandedMap(17)),
+      new Case("map_expanded_clustered", ROWS, 47995, new ExpandedMap(8))
     };
     System.out.println("workload,size,batch,sample,ns,checksum");
     if (args.length == 0) {
@@ -467,7 +575,7 @@ public final class MatchedRunner {
       }
     } else {
       for (String name : args) {
-        java.util.Arrays.stream(cases).filter(c -> c.name.equals(name)).findFirst()
+        Arrays.stream(cases).filter(c -> c.name.equals(name)).findFirst()
             .orElseThrow(() -> new IllegalArgumentException(name)).measure();
       }
     }

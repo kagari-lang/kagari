@@ -4448,3 +4448,48 @@ reference (separate runs). The main constraint is still managed work.
 Production inventory 120,638 effective lines (+1,100 since the audit),
 including 12,709 in MIR and 4,309 in the backend. Continue with matched
 collection controls and removal of the direct-call shadow.
+
+### JV23 Packed collection controls
+
+Extend [raw CLIF and MatchedRunner](../benchmarks/README.md) with the
+reserved vector and two open-table streams from script_collections.
+Same JV08 machine and release build. Separate preparation, use fresh
+processes for each configuration, check the route outside execution.
+Rotate none, speed, speed_and_size, JDK 17 reused, JDK 17 fresh and
+script by two positions per round, reversing group order on odd rounds
+and case order in the middle two. Four rounds. One JVM per case.
+Use the existing 20 ms batch calibration, six warm batches and eleven
+samples for CLIF and Java, three warmups and eleven calls per script
+case. Compare process medians in µs per invocation. Separate HotSpot
+compilation logs show level 4 normal entries for both methods on all
+three reuse inputs. The map stride is a runtime argument. All three
+sizes and sums matched (1,000 entries, 141,985 or 47,995). Verify
+the exact key positions and empty buckets independently after timing.
+Test the CLIF collision limit separately.
+
+| Kernel | Raw best checked | HotSpot reuse / fresh | Expanded VM / JIT | Methods JIT | Standard JIT |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reserved vector | 2.088 (2.085–2.092) | 1.390 / 1.504 | 58.10 / 7.63 | 22.92 | 183.13 |
+| Stride 17 | 4.269 (4.267–4.271) | 3.077 / 3.172 | 101.33 / 28.79 | 45.69 | 1203.63 |
+| Stride 8 | 7.909 (7.795–8.020) | 9.470 / 9.278 | 186.85 / 53.75 | 70.79 | 1194.67 |
+
+The raw checked winner was none for all three. The two map controls
+share the same machine entry, occupancy and linear probing. Hashing
+the original keys instead changes collisions. The protocol-based open
+table took 135.19 µs at stride 17. The standard map changes both the
+algorithm and abstraction costs. Do not count its full difference as
+an optimizer gap. Even with no method calls in the inner script loops,
+the vector retains its mutable wrapper and explicit logical bounds.
+The fixed array alone measured 2.77 µs. Investigate reference-bearing
+constructors and cold growth edges after the call transition.
+
+A second four-round rotation used the three CLIF levels with checks
+on then off. All public test inputs satisfy the checks. Vector entries
+are at most 289 and map entries at most 97, with at most 1,000
+summands. The nontrapping CLIF is thus a stronger valid reference
+on these inputs. Best vector / stride 17 / stride 8 medians 1.948 /
+3.564 / 7.013 µs, all none (checked 2.084 / 4.272 / 7.791). Relative
+to these bounds, expanded checked JIT is 3.92 / 8.08 / 7.66 times as
+slow including managed setup. No change to general language arithmetic.
+Both policies at all three levels, script checks, fresh and reuse JVM
+oracles, javac lint, structure, format, workspace Clippy and diff passed.

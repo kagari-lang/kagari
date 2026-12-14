@@ -36,6 +36,14 @@ const CASES: [(&str, i32, i32); 19] = [
     ("calls_specialized", 10000, 8283268),
 ];
 
+const BUCKETS: usize = 2048;
+const ROWS: i32 = 1000;
+const _: () = assert!(BUCKETS.is_power_of_two() && BUCKETS * (BUCKETS / 2) < i32::MAX as usize);
+const COLLECTIONS: [(&str, i32, i32); 3] = [
+    ("vec_expanded_reserved", ROWS, 141985),
+    ("map_expanded_full", ROWS, 47995),
+    ("map_expanded_clustered", ROWS, 47995),
+];
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
 
 // Two-word interface surrogate. The call site already has the implementation
@@ -64,6 +72,7 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
         .into_iter()
         .chain(CASES.map(|case| case.0))
         .chain(READERS)
+        .chain(["vec_expanded_reserved", "map_expanded"])
     {
         let mut ctx = module.make_context();
         let sig = &mut ctx.func.signature;
@@ -73,9 +82,13 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
         } else {
             I32
         }));
-        if matches!(
+        if name == "map_expanded" {
+            sig.params
+                .extend([I32, pointer, pointer].map(AbiParam::new));
+        } else if matches!(
             name,
             "array_i32_rw"
+                | "vec_expanded_reserved"
                 | "struct_field_flat_rw"
                 | "forms_indirect"
                 | "interface_poly"
@@ -118,6 +131,8 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "float_f64_loop" => return 2 + 5 * (n % 2),
+        "vec_expanded_reserved" => return (0..n).map(|i| i % 97 * 3 + 1).sum(),
+        "map_expanded_full" | "map_expanded_clustered" => return (0..n).map(|i| i % 97 + 1).sum(),
         "struct_field_flat_rw" | "struct_field_scalarized" => return 5 + 3 * (n / 2) + n % 2,
         "interface_poly" | "interface_poly_scalarized" => {
             return 6 * (n / 3) + [0, 1, 3][(n % 3) as usize];
@@ -185,21 +200,53 @@ fn measure((name, n, expected): (&str, i32, i32), check: bool, mut run: impl FnM
     }
 }
 
+// Check exact post-replacement positions, including untouched buckets.
+// A correct aggregate checksum alone would miss a change in collision policy.
+fn check_table(n: i32, stride: i32, keys: &[i32], values: &[i32]) {
+    let mut occupied = [false; BUCKETS];
+    for i in 0..n {
+        let key = i * stride + 1;
+        let home = key as usize % BUCKETS;
+        let at = (home..BUCKETS)
+            .chain(0..home)
+            .find(|&j| !occupied[j])
+            .unwrap();
+        assert_eq!((keys[at], values[at]), (key, i % 97 + 1));
+        occupied[at] = true;
+    }
+    for (i, used) in occupied.into_iter().enumerate() {
+        if !used {
+            assert_eq!((keys[i], values[i]), (0, 0));
+        }
+    }
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let opt = args.next().expect("expected none, speed or speed_and_size");
     assert!(matches!(opt.as_str(), "none" | "speed" | "speed_and_size"));
     let mut check = false;
     let mut overflow_checks = true;
-    let mut cases = CASES;
+    let mut collections = false;
+    let mut reverse = false;
     for arg in args {
         match arg.as_str() {
             "--check" => check = true,
             "--overflow-checks=on" => overflow_checks = true,
             "--overflow-checks=off" => overflow_checks = false,
-            "--reverse" => cases.reverse(),
+            "--collections" => collections = true,
+            "--reverse" => reverse = true,
             _ => panic!("unknown option {arg}"),
         }
+    }
+    let mut cases = if collections {
+        Vec::new()
+    } else {
+        CASES.to_vec()
+    };
+    cases.extend(COLLECTIONS);
+    if reverse {
+        cases.reverse();
     }
     let start = Instant::now();
     let (module, ids) = compile(&opt, overflow_checks);
@@ -209,11 +256,46 @@ fn main() {
     );
     println!("workload,size,batch,sample,ns,checksum");
     for case in cases {
-        let ptr = module.get_finalized_function(ids[case.0]);
+        let kernel = match case.0 {
+            "map_expanded_full" | "map_expanded_clustered" => "map_expanded",
+            name => name,
+        };
+        let ptr = module.get_finalized_function(ids[kernel]);
         // SAFETY: compile declares these host C signatures. All pointers
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
-        match case.0 {
+        match kernel {
+            "map_expanded" => {
+                let f: unsafe extern "C" fn(i32, i32, *mut i32, *mut i32) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                let mut keys = [0i32; BUCKETS];
+                let mut values = [0i32; BUCKETS];
+                let mut run = |n: i32, stride: i32| {
+                    assert!(n >= 0 && n as usize <= BUCKETS / 2);
+                    assert!((1..=BUCKETS as i32).contains(&stride));
+                    keys.fill(0);
+                    values.fill(0);
+                    unsafe { f(n, stride, keys.as_mut_ptr(), values.as_mut_ptr()) }
+                };
+                // All keys begin in one bucket at the no-growth limit.
+                let limit = (BUCKETS / 2) as i32;
+                assert_eq!(run(limit, BUCKETS as i32), oracle(case.0, limit));
+                let stride = if case.0 == "map_expanded_full" { 17 } else { 8 };
+                measure(case, check, |n| run(n, black_box(stride)));
+                check_table(case.1, stride, &keys, &values);
+            }
+            "vec_expanded_reserved" => {
+                let f: unsafe extern "C" fn(i32, *mut i32) -> i32 = unsafe { mem::transmute(ptr) };
+                let mut data = [0i32; ROWS as usize];
+                measure(case, check, |n| {
+                    let data = &mut data[..n as usize];
+                    data.fill(0);
+                    unsafe { f(n, data.as_mut_ptr()) }
+                });
+                for (i, value) in data.into_iter().enumerate() {
+                    assert_eq!(value, i as i32 % 97 * 3 + 1);
+                }
+            }
             "array_i32_rw" => {
                 let f: unsafe extern "C" fn(i32, *mut i32) -> i32 = unsafe { mem::transmute(ptr) };
                 let mut buffer = [0i32; 256];
