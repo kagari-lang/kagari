@@ -90,6 +90,60 @@ fn sdk_jit_enters_native_code() -> kagari::Result<()> {
 }
 
 #[test]
+fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Result<()> {
+    let source = include_str!("fixtures/sdk/overflow.kgr");
+    let checked = Engine::builder().build()?;
+    let wrapping = Engine::builder().with_overflow_checks(false).build()?;
+    let checked_bytes = checked.export_bytes(source)?;
+    let wrapped_app = wrapping.export_app_bytes(source)?;
+    let loaded = wrapping.load_bytes(&checked_bytes)?;
+    assert!(loaded.overflow_checks());
+    let mut actor = loaded.actor();
+    let error = actor
+        .call(loaded.bind::<(), i32>("deposit")?, ())
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer overflow");
+    assert_eq!(
+        actor.call(loaded.bind::<(), i32>("inspect")?, ())?,
+        i32::MAX
+    );
+    assert!(actor.call(loaded.bind::<(i32,), bool>("methods")?, (i32::MAX,))?);
+
+    let app = checked.load_bytes(&wrapped_app)?;
+    assert!(!app.overflow_checks());
+    let mut actor = app.actor();
+    assert_eq!(
+        actor
+            .run_entry(&CancellationToken::default())?
+            .scalar::<i32>(),
+        Some(i32::MIN)
+    );
+    assert_eq!(actor.call(app.bind::<(), i32>("inspect")?, ())?, i32::MIN);
+    assert!(actor.call(app.bind::<(i32,), bool>("methods")?, (i32::MAX,))?);
+    let bounds = actor
+        .call(app.bind::<(i32,), i32>("read")?, (i32::MAX,))
+        .unwrap_err();
+    assert_eq!(bounds.to_string(), "array index out of bounds");
+    let advance = app.bind::<(u64,), u64>("advance")?;
+    assert_eq!(actor.call(advance, (u64::MAX - 1,))?, u64::MAX);
+    let exhausted = actor.call(advance, (u64::MAX,)).unwrap_err();
+    assert_eq!(exhausted.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(exhausted.to_string(), "integer overflow");
+
+    let shared = wrapping.compile(ADD)?.into_shared();
+    let add = shared.bind::<(i32, i32), i32>("add")?;
+    let mut actor = shared.actor();
+    assert!(matches!(shared.reload_bytes(&checked.export_bytes(ADD)?),
+        Err(Error::Link(error)) if matches!(*error, LinkError::IncompatibleOverflowPolicy { .. })
+    ));
+    assert!(!shared.overflow_checks());
+    shared.reload_source(ADD)?;
+    assert_eq!(actor.call(add, (i32::MAX, 1))?, i32::MIN);
+    Ok(())
+}
+
+#[test]
 fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<()> {
     let engine = Engine::builder().build()?;
     let program = engine.compile(V1)?;

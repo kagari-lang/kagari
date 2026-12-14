@@ -60,7 +60,7 @@ CONTROLS = tuple(f"roots_{population}_{order}_{mode}"
 MATCHED_CONFIG = ("rustc", "cargo", "machine", "profile", "features", "parallelism",
                   "environment", "workload_sha256", "lock_sha256", "suite", "workload",
                   "samples_per_process", "warmups_per_route", "setup_samples_per_workload",
-                  "setup_scope", "interpreter_only", "check")
+                  "setup_scope", "interpreter_only", "check", "overflow_checks")
 IMAGE_PATHS = ("candidate_executable", "baseline_executable")
 
 
@@ -169,6 +169,7 @@ def validate_report(report: dict) -> dict[tuple[int, str, str, str], list[dict]]
     metadata = report["metadata"]
     for key in (*MATCHED_CONFIG, "binary_sha256", "revision", "runs", "paired"):
         require(key in metadata, f"missing metadata: {key}")
+    require(metadata["overflow_checks"] in ("on", "off"), "invalid script overflow policy")
     require(isinstance(metadata["machine"], dict) and metadata["machine"], "missing machine evidence")
     for value in (metadata["binary_sha256"], metadata["lock_sha256"], metadata["workload_sha256"]):
         require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), "invalid SHA-256 evidence")

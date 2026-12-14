@@ -1,14 +1,25 @@
-use super::{compile, instructions, opcode_pc};
+use super::{compile, function_ref, instructions, opcode_pc, release_lowering};
 use kagari::{
     Runtime,
-    engine::{core_engine, with_jit},
+    engine::{
+        core_engine,
+        source::{SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    native::jit::{self, CallPolicy},
+    verify::VerifiedCompactProgram,
+    word::Opcode,
+};
 use kagari_runtime::{
     compact::{ExecutionError, Parameters, Program, ValueType},
     error::RuntimeErrorKind,
 };
+use kagari_source::source::SourceFile;
+use kagari_types::arithmetic::OverflowPolicy;
 
 use std::fmt::Debug;
 
@@ -93,6 +104,91 @@ impl Backends {
         assert_eq!(native.word_pc(), interpreter.word_pc(), "{name}");
         native.word_pc()
     }
+}
+
+#[test]
+fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let mut lowering = release_lowering(&cancel);
+    lowering.overflow = OverflowPolicy::Wrapping;
+    let load = |source| {
+        let checked = session
+            .compile_source(SourceFile::new("memory:///wrap.kgr", source))
+            .unwrap();
+        let product = prepare(&checked, &lowering).unwrap();
+        let bytes = CompactArtifact::from_verified(product, &cancel)
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap();
+        CompactArtifact::from_bytes(&bytes, &cancel)
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    let product = load(INTEGERS);
+    // The offline producer has no source settings and uses canonical calls.
+    let offline = jit::project(
+        &product,
+        function_ref(&product, "mul_wide"),
+        CallPolicy::Canonical,
+        &cancel,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(offline.overflow, OverflowPolicy::Wrapping);
+    let mut backends = Backends::link(product, cancel.clone());
+    backends.returns("add_byte", (u8::MAX, 1u8), 0u8);
+    backends.returns("negate_byte", (i8::MIN,), i8::MIN);
+    backends.returns("sub_word", (i16::MIN, 1i16), i16::MAX);
+    backends.returns("sub_unsigned_word", (0u16, 1u16), u16::MAX);
+    backends.returns("mul_word", (i16::MIN, -1i16), i16::MIN);
+    backends.returns("mul_wide", (1u64 << 63, 2u64), 0u64);
+    backends.returns("shared_factor", (1u64 << 63,), 0u64);
+    for (rem, reason) in [(false, DIVISION_BY_ZERO), (true, REMAINDER_BY_ZERO)] {
+        let pc = backends.traps::<_, i64>("signed_div_rem", (i64::MIN, 0i64, rem), reason);
+        assert_eq!(
+            backends.traps::<_, i64>("signed_div_rem", (i64::MIN, -1i64, rem), OVERFLOW),
+            pc
+        );
+    }
+    backends.traps::<_, i8>("signed_shift", (i8::MIN, 8i16), SHIFT_OUT_OF_RANGE);
+
+    let mixed = load(include_str!("../fixtures/embedding/jit/mixed-calls.kgr"));
+    let remainder = opcode_pc(&mixed, "checked", Opcode::NumericBinary);
+    let mut calls = Backends::link(mixed, cancel.clone());
+    for (program, actor) in [&mut calls.interpreter, &mut calls.native] {
+        let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
+        actor.call_with_cancel(outer, (5, 7), &cancel).unwrap();
+        let before = actor.jit_entries();
+        // The discarded multiply can disappear. The live sum wraps inside
+        // the substitution. A later zero divisor still faults in the leaf.
+        assert_eq!(
+            actor
+                .call_with_cancel(outer, (i32::MAX, 7), &cancel)
+                .unwrap(),
+            i32::MAX.wrapping_add(7) % 7
+        );
+        if before > 0 {
+            assert_eq!(actor.jit_entries(), before + 1);
+        }
+        let error = actor
+            .call_with_cancel(outer, (i32::MAX, 0), &cancel)
+            .unwrap_err();
+        assert_eq!(error.to_string(), REMAINDER_BY_ZERO);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("checked"));
+        assert_eq!(at.word_pc(), remainder);
+    }
+    assert!(calls.native.1.jit_entries() > 0);
+    assert_eq!(calls.interpreter.1.jit_entries(), 0);
+
+    let product = load(CFG);
+    opcode_pc(&product, "until_equal", Opcode::ForLoopNeI32);
+    opcode_pc(&product, "counted_wide", Opcode::ForLoopI64);
+    let mut backends = Backends::link(product, cancel);
+    backends.returns("until_equal", (i32::MAX - 1, i32::MIN + 2), 2i32);
+    backends.returns("counted_wide", (i64::MAX, i64::MIN + 7), 5i64);
 }
 
 #[test]

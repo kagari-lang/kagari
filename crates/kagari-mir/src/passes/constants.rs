@@ -12,6 +12,10 @@ use crate::{
     passes::{PassStatistics, Work, scalar::Scalar},
     verify::{MirVerificationError, constant_fits},
 };
+use kagari_types::{
+    arithmetic::OverflowPolicy,
+    ty::{Ty, TyKind},
+};
 use std::{collections::VecDeque, mem};
 
 #[cfg(test)]
@@ -95,6 +99,7 @@ enum Event {
 }
 
 struct Sccp {
+    overflow: OverflowPolicy,
     release: bool,
     facts: Vec<Fact>,
     users: Vec<Vec<User>>,
@@ -109,6 +114,7 @@ impl Sccp {
         work.charge(function.temps.len().saturating_mul(2))?;
         work.charge(function.blocks.len().saturating_mul(2))?;
         let mut sccp = Self {
+            overflow: work.overflow,
             release: work.release,
             facts: vec![Fact::Unknown; function.temps.len()],
             users: vec![Vec::new(); function.temps.len()],
@@ -252,6 +258,7 @@ impl Sccp {
     fn visit_instruction(&mut self, function: &MirFunction, block: usize, index: usize) {
         let instruction = &function.blocks[block].instructions[index];
         if let Some(dst) = instruction.output() {
+            let output = function.semantic.registers.get(&dst.temp.index());
             let mut incoming = match instruction {
                 Instruction::MakeEnum { variant, .. } if self.release => Fact::Variant(*variant),
                 Instruction::TestEnumVariant { value, variant, .. } if self.release => {
@@ -261,10 +268,10 @@ impl Sccp {
                         _ => Fact::Varying,
                     }
                 }
-                _ => evaluate(instruction, &self.facts),
+                _ => evaluate(instruction, &self.facts, output, self.overflow),
             };
             if let Fact::Constant(value) = incoming
-                && !value.fits(function.semantic.registers.get(&dst.temp.index()))
+                && !output.is_some_and(|ty| constant_fits(&value.constant(), ty))
             {
                 incoming = Fact::Varying;
             }
@@ -326,8 +333,7 @@ impl Sccp {
                     && let Fact::Constant(value) = self.facts[dst.temp.index()]
                 {
                     let constant = value.constant();
-                    // Legacy narrow arithmetic can produce a physical intermediate
-                    // that a later range check traps on. Do not materialize it as a literal.
+                    // Recheck the exact destination, including propagated block arguments.
                     if function
                         .semantic
                         .registers
@@ -368,7 +374,18 @@ pub(super) fn select_arm(block: &mut BasicBlock, condition: bool) {
     }));
 }
 
-fn evaluate(instruction: &Instruction, facts: &[Fact]) -> Fact {
+fn evaluate(
+    instruction: &Instruction,
+    facts: &[Fact],
+    output: Option<&Ty>,
+    overflow: OverflowPolicy,
+) -> Fact {
+    // Ordinary arithmetic has the same type as its result. A physical I64
+    // carrier alone cannot distinguish i64 from u8, u16 or u32.
+    let output = match output.map(Ty::kind) {
+        Some(TyKind::Builtin(kind)) => Some(*kind),
+        _ => None,
+    };
     let fact = |value: MirValue| facts[value.temp.index()];
     match instruction {
         Instruction::LoadConst { constant, .. } => {
@@ -377,21 +394,23 @@ fn evaluate(instruction: &Instruction, facts: &[Fact]) -> Fact {
         Instruction::Move { src, .. } => fact(*src),
         Instruction::Convert {
             src, conversion, ..
-        } => fact(*src).map(|value| value.convert(*conversion)),
-        Instruction::Unary { op, operand, .. } => fact(*operand).map(|value| value.unary(*op)),
-        Instruction::Binary { op, lhs, rhs, .. } => {
-            fact(*lhs).map_pair(fact(*rhs), |lhs, rhs| lhs.binary(*op, rhs))
+        } => fact(*src).map(|value| value.convert(*conversion, overflow)),
+        Instruction::Unary { op, operand, .. } => {
+            fact(*operand).map(|value| value.unary(*op, output?, overflow))
         }
+        Instruction::Binary { op, lhs, rhs, .. } => fact(*lhs).map_pair(fact(*rhs), |lhs, rhs| {
+            lhs.binary(*op, rhs, output?, overflow)
+        }),
         Instruction::Numeric {
             operation,
             lhs,
             rhs,
             ..
         } => match rhs {
-            Some(rhs) => {
-                fact(*lhs).map_pair(fact(*rhs), |lhs, rhs| lhs.numeric(*operation, Some(rhs)))
-            }
-            None => fact(*lhs).map(|lhs| lhs.numeric(*operation, None)),
+            Some(rhs) => fact(*lhs).map_pair(fact(*rhs), |lhs, rhs| {
+                lhs.numeric(*operation, Some(rhs), overflow)
+            }),
+            None => fact(*lhs).map(|lhs| lhs.numeric(*operation, None, overflow)),
         },
         _ => Fact::Varying,
     }

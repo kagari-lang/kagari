@@ -575,6 +575,7 @@ mod tests {
             bodies: vec![caller.identity.clone(), closure.identity.clone()],
         };
         let mut program = CompactProgram {
+            overflow: Default::default(),
             root: ModuleRef::new(0),
             modules: vec![root, hash],
             functions: vec![caller, closure],

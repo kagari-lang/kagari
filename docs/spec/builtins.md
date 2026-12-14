@@ -597,7 +597,7 @@ unsigned types.
 | `rotate_left`, `rotate_right` | `count: u32` | `T`, count modulo bit width |
 | `wrapping_add_signed` (unsigned only) | `rhs: i8/i16/i32/i64` for receiver `u8/u16/u32/u64`, respectively | Unsigned receiver type |
 
-Ordinary operators remain checked and trapping, not wrapping or saturating.
+Ordinary operators follow the [script policy](value-semantics.md#explicit-integer-arithmetic).
 Checked division/remainder return `None` for zero divisors and signed MIN / -1 or
 MIN % -1. All three integer powers return 1 for exponent zero; their policies
 are defined in [value semantics](value-semantics.md#explicit-integer-arithmetic).
@@ -704,7 +704,7 @@ select the same applied implementation. Multiple applications of the same protoc
 are selected by the RHS type; unrelated same-named traits remain ambiguous.
 Different operand/result types are allowed;
 no implicit numeric conversion or RHS default type parameter is introduced.
-Matching builtin numeric types use their existing checked instructions. User
+Matching builtin numeric types use their ordinary numeric instructions. User
 Struct/enum implementations run ordinary methods; their effects are not rolled
 back on failure. These traits do not enable compound-assignment overloads.
 See [operators.kgr](../../examples/syntax/operators.kgr).
@@ -783,7 +783,7 @@ A Script destination can implement any of these contracts without stdlib. The
 [numeric Script reductions](../../library/core/core/num.kgr) call the selected
 `Iterable::iter` once and `Iterator::next` until the first `None`. They add or
 multiply in encounter order at the declared scalar width. Empty sums return
-zero and empty products return one. Integer overflow traps; floating operations
+zero and empty products return one. Integer operations follow the script policy. Floating operations
 retain their ordinary rounding and exceptional values. Completed iterator
 effects survive failure. Std supplies `FromIterator` for Vec, VecDeque, HashSet
 and HashMap.
@@ -837,7 +837,10 @@ share source progress and adapter state. An item stays consumed if its callback
 fails. Filter and filter_map skip rejected items in source order. They do not
 fuse a resumable source after None. Skip discards only its initial allowance;
 take(0) never advances its source and a consumed take allowance remains exhausted.
-Enumerate starts at zero and uses checked u64 increment. Take/skip allowances
+Enumerate starts at zero. Count, enumerate and structural revisions trap
+on u64 exhaustion in both profiles. The diverging Core operation
+`core::iter::fail_overflow() -> !` reports an integer overflow script trap.
+An iterator item pulled before exhaustion stays consumed. Take/skip allowances
 remain u64 logical counts, not machine allocation sizes: a large allowance is
 valid even when it exceeds the host's addressable storage.
 

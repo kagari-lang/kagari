@@ -159,12 +159,7 @@ fn module(blocks: Vec<BasicBlock>, temps: usize, locals: usize) -> MirModule {
 fn run(module: MirModule, limit: usize, rotate: bool) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work {
-        used: 0,
-        limit,
-        cancel: &cancel,
-        release: true,
-    };
+    let mut work = Work::checked(&cancel, true, limit);
     if rotate {
         rotation::apply(&mut raw, &mut work).unwrap();
     }
@@ -582,6 +577,7 @@ fn capture_snapshot(mut raw: MirModule, snapshot: MirValue) -> MirProgram {
         selections: vec![],
     };
     MirProgram {
+        overflow: Default::default(),
         root: raw.identity.clone(),
         exports: Default::default(),
         update_evidence: updates::build(slice::from_ref(&raw), inputs, &Default::default())
@@ -712,12 +708,7 @@ fn optional_planning_leaves_headroom_across_the_whole_module() {
     }
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-    let mut work = Work {
-        used: 0,
-        limit: 400,
-        cancel: &cancel,
-        release: true,
-    };
+    let mut work = Work::checked(&cancel, true, 400);
     apply(&mut raw, &mut work).unwrap();
     assert!(work.used <= work.limit / 2, "{} visits", work.used);
     let result = verify_mir(raw, &cancel).unwrap();

@@ -40,12 +40,16 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let signature = lower::signature(module);
         let mut entries = vec![None; bodies.len()];
         let mut targets = Vec::with_capacity(bodies.len());
+        let mut overflow = None;
         for body in bodies {
             check_cancel(cancel)?;
             let Some(body) = body else {
                 targets.push(None);
                 continue;
             };
+            if *overflow.get_or_insert(body.overflow) != body.overflow {
+                return Err(internal_error("mixed integer policies in one JIT image"));
+            }
             let id = module
                 .declare_anonymous_function(&signature)
                 .map_err(|e| internal_error(e.to_string()))?;

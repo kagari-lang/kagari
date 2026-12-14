@@ -47,6 +47,7 @@ unsafe impl JitPreparation for UnitCompiler {
 
 fn empty() -> JitBody {
     JitBody {
+        overflow: Default::default(),
         slots: vec![],
         param_count: 0,
         outgoing_scalars: 0,

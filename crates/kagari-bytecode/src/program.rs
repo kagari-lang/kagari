@@ -15,6 +15,7 @@ use kagari_exec::{
     updates::UpdateEvidence,
 };
 use kagari_types::{
+    arithmetic::OverflowPolicy,
     callable::Signature,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -43,6 +44,8 @@ impl ModuleRef {
 /// The program-wide module graph, body table, and source-free executable facts.
 #[derive(Debug, Clone)]
 pub struct CompactProgram {
+    /// The entire executable graph uses one resolved arithmetic policy.
+    pub overflow: OverflowPolicy,
     pub root: ModuleRef,
     pub modules: Vec<CompactModule>,
     /// Each `FunctionRef` indexes this table, independent of the calling module.

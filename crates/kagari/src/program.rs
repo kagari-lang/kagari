@@ -132,6 +132,12 @@ pub trait Executable: sealed::Sealed {
 macro_rules! executable {
     ($ty:ty) => {
         impl $ty {
+            /// Whether ordinary integer arithmetic in this executable checks overflow.
+            /// The setting is fixed across compatible updates.
+            pub fn overflow_checks(&self) -> bool {
+                self.inner.overflow_policy().is_checked()
+            }
+
             /// Create an isolated Runtime with the engine's defaults.
             pub fn actor(&self) -> Runtime {
                 self.actor_with_limits(self.limits.runtime)

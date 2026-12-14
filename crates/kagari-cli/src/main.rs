@@ -42,7 +42,11 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
-        Command::BuildAot { source, output } => aot::build(&source, &output),
+        Command::BuildAot {
+            source,
+            output,
+            script,
+        } => aot::build(&source, &output, script),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
             aot::run(&bundle)
@@ -72,10 +76,11 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             source,
             output,
             kind,
-        } => compact::build_source(&source, &output, kind),
-        Command::RunSource { source } => {
+            script,
+        } => compact::build_source(&source, &output, kind, script),
+        Command::RunSource { source, script } => {
             require_run_target(&source, false)?;
-            compact::run_source(&source, cli.jit)
+            compact::run_source(&source, script, cli.jit)
         }
         Command::RunArtifact {
             artifact,
@@ -211,10 +216,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {source: "main.kgr".into(), output: "release.aot".into()})]
+    #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
     #[case::run_aot_bundle(&["run", "--aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
-    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {source: "main.kgr".into(), output: "main.kbc".into(), kind: ArtifactKind::Package})]
-    #[case::application(&["build", "--app", "main.kgr"], Command::BuildSource {source: "main.kgr".into(), output: "main.kapp".into(), kind: ArtifactKind::Application})]
+    #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {script: Default::default(), source: "main.kgr".into(), output: "main.kbc".into(), kind: ArtifactKind::Package})]
+    #[case::application(&["build", "--app", "main.kgr"], Command::BuildSource {script: Default::default(), source: "main.kgr".into(), output: "main.kapp".into(), kind: ArtifactKind::Application})]
     fn parses_pipeline_commands(#[case] args: &[&str], #[case] command: Command) {
         assert_eq!(
             parse(args),
@@ -234,7 +239,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::source_with_jit(&["run", "--jit", "main.kgr"], Command::RunSource {source: "main.kgr".into()}, true)]
+    #[case::source_with_jit(&["run", "--jit", "main.kgr"], Command::RunSource {script: Default::default(), source: "main.kgr".into()}, true)]
     #[case::artifact(&["run", "main.kbc", "--dep", "a.kbc", "--dep", "b.kbc"], Command::RunArtifact {artifact: "main.kbc".into(), dependencies: vec!["a.kbc".into(),"b.kbc".into()]}, false)]
     fn parses_source_artifact_and_jit_run_modes(
         #[case] args: &[&str],

@@ -1,0 +1,52 @@
+use core::num as _;
+
+use core::option::{Some, None};
+
+static var BALANCE: i32 = 2147483647;
+
+static var COUNT: i32 = 0;
+
+fn amount() -> i32 {
+    COUNT += 1;
+    1
+}
+
+pub fn deposit() -> i32 {
+    BALANCE += amount();
+    BALANCE
+}
+
+pub fn inspect() -> i32 {
+    if COUNT == 1 {
+        BALANCE
+    } else {
+        0
+    }
+}
+
+pub fn methods(x: i32) -> bool {
+    val missing = match x.checked_add(1) {
+        Some(_) => false,
+        None => true,
+    };
+    val (sum, overflow) = x.overflowing_add(1);
+    missing && overflow && sum == -2147483648 && x.wrapping_add(1) == sum &&
+        x.saturating_add(1) == x
+}
+
+pub fn read(i: i32) -> i32 {
+    val a = [3];
+    a[i + 1]
+}
+
+pub fn advance(counter: u64) -> u64 {
+    val next = counter + 1u64;
+    if next == 0u64 {
+        core::iter::fail_overflow();
+    }
+    next
+}
+
+fn main() -> i32 {
+    deposit()
+}

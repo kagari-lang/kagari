@@ -58,6 +58,7 @@ fn fixture(params: &[BuiltinType], locals: &[BuiltinType], result: BuiltinType) 
         .child(DefinitionKind::Function, "entry", 0)
         .unwrap();
     CompactProgram {
+        overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![CompactModule {
             identity,

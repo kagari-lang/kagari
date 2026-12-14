@@ -2242,7 +2242,7 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
-| [LLVM AOT](llvm-aot-design.md) | LA00–LA09 start with a verified scalar Windows bundle and extend to managed calls, Reloadable deployment and optimization. Static and Reloadable builds retain Runtime and GC. The [integer overflow proposal](llvm-aot-design.md#integer-overflow-policy) requires a separate language change across all engines. |
+| [LLVM AOT](llvm-aot-design.md) | LA00–LA09 start with a verified scalar Windows bundle and extend to managed calls, Reloadable deployment and optimization. Static and Reloadable builds retain Runtime and GC. Consume the [shared integer policy](spec/value-semantics.md#explicit-integer-arithmetic) from the artifact. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work

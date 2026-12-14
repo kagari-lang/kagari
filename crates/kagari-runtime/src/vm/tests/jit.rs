@@ -132,6 +132,7 @@ unsafe impl JitPreparation for ScalarShim {
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
+            overflow: Default::default(),
             slots: vec![ValueType::I32],
             param_count: 1,
             outgoing_scalars: 0,
@@ -922,6 +923,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
         assert_eq!(
             projected,
             Some(&JitBody {
+                overflow: Default::default(),
                 slots: vec![ValueType::I32, ValueType::I32],
                 param_count: 1,
                 outgoing_scalars: 0,

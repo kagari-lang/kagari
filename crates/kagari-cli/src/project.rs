@@ -96,10 +96,10 @@ fn run_from(
             .compile_package(inputs, &cancel)
             .map_err(|error| print_source_error(&session, error))?;
         let ProjectAction::Build(kind) = action else {
-            compact::run_checked(&session, &checked, jit, &cancel)?;
+            compact::run_checked(&session, &checked, args.script, jit, &cancel)?;
             return Ok(Vec::new());
         };
-        let artifact = compact::export_artifact(&session, &checked, &cancel)?;
+        let artifact = compact::export_artifact(&session, &checked, args.script, &cancel)?;
         products.push(output::build(
             &workspace,
             output.as_deref(),

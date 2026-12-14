@@ -3,7 +3,7 @@
 
 use super::operation::ShiftKind;
 use kagari_types::{
-    arithmetic::{self, IntegerBinaryOp},
+    arithmetic::{self, IntegerBinaryOp, OverflowPolicy},
     scalar::{IntegerType, error::ScalarError},
 };
 
@@ -37,6 +37,7 @@ pub(super) fn binary(
     op: IntegerBinaryOp,
     lhs: u64,
     rhs: u64,
+    overflow: OverflowPolicy,
 ) -> Result<u64, ScalarError> {
     macro_rules! run {
         ($ty:ty, $binary:ident) => {{
@@ -45,7 +46,7 @@ pub(super) fn binary(
             if x as u64 != lhs || y as u64 != rhs {
                 return Err(ScalarError::InvalidOperandDomain);
             }
-            Ok(arithmetic::$binary(op, x, y)? as u64)
+            Ok(arithmetic::$binary(op, x, y, overflow)? as u64)
         }};
     }
     match domain {

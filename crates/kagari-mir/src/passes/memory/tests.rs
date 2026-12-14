@@ -139,12 +139,7 @@ fn transform(module: MirModule) -> (MirModule, PassStatistics) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut statistics = PassStatistics::default();
-    let mut work = Work {
-        release: true,
-        used: 0,
-        limit: 10_000,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, true, 10_000);
     apply(&mut module, &mut statistics, &mut work).unwrap();
     (
         verify_mir(module, &cancel).unwrap().into_unverified(),
@@ -732,12 +727,7 @@ fn array_forwarding_restarts_after_an_alias_write_host_field_access_or_call() {
     );
     let spans = block.instruction_spans.clone();
     let cancel = CancellationToken::default();
-    let mut work = Work {
-        release: true,
-        used: 0,
-        limit: 100,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, true, 100);
     forward_loads(
         &mut block,
         &SemanticSlots::default(),
@@ -1159,12 +1149,7 @@ fn a_variant_fact_survives_a_different_payload_but_not_a_different_tag_on_a_back
             block(vec![], Terminator::Return(Some(int(0)))),
         ];
         let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-        let mut work = Work {
-            release: true,
-            used: 0,
-            limit: 10_000,
-            cancel: &cancel,
-        };
+        let mut work = Work::checked(&cancel, true, 10_000);
         constants::simplify(&mut raw, &mut PassStatistics::default(), &mut work).unwrap();
         let module = verify_mir(raw, &cancel).unwrap();
         let blocks = &module.functions[0].blocks;

@@ -418,7 +418,7 @@ def main(argv: list[str] | None = None) -> None:
             "build_seconds": elapsed,
             "profile": "supplied executable and PDB" if args.executable else "profiling (release + debug=2)",
             "source_executable": str(executable), "source_pdb": str(pdb),
-            "suite": "awfy" if args.awfy else "matched",
+            "suite": "awfy" if args.awfy else "matched", "overflow_checks": args.overflow_checks,
             "source_forms": args.source_forms, "micro_ops": args.micro_ops,
             "workloads": args.workloads,
             "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),

@@ -3,11 +3,11 @@
 use crate::diagnostics;
 
 use crate::{
-    Options,
+    Options, artifact,
     comparison::{Case, Comparison, Entry, Report},
     profile, unused_output, verify_artifact,
 };
-use kagari::engine::source::{self, SourceSession};
+use kagari::engine::source::SourceSession;
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
@@ -164,9 +164,15 @@ fn compile_forms(options: &Options) -> (Engine, Vec<u8>) {
             format!("{SOURCE}\nfn main() -> i32 {{ {}() }}\n", export_name(name))
         },
     );
-    compile_native_fixture("source-forms", "source_forms.kgr", &text, |start| {
-        setup("source_to_artifact", MODULE, N, start);
-    })
+    compile_native_fixture(
+        options.overflow_checks,
+        "source-forms",
+        "source_forms.kgr",
+        &text,
+        |start| {
+            setup("source_to_artifact", MODULE, N, start);
+        },
+    )
 }
 
 pub(super) fn emit_native_fixture(enabled: bool) {
@@ -174,6 +180,7 @@ pub(super) fn emit_native_fixture(enabled: bool) {
 }
 
 pub(super) fn compile_native_fixture(
+    overflow_checks: bool,
     root: &str,
     filename: &str,
     text: &str,
@@ -265,10 +272,7 @@ pub(super) fn compile_native_fixture(
     let checked = source
         .compile_snapshot(application, file, &cancel)
         .unwrap_or_else(|error| panic!("{filename} compilation: {error:?}"));
-    let artifact = source::export(&checked, Default::default()).expect("benchmark artifact");
-    let bytes = artifact
-        .to_bytes(&cancel)
-        .expect("benchmark artifact encoding");
+    let bytes = artifact::export(&checked, overflow_checks, &cancel);
     record_compile(start);
     (engine, bytes)
 }

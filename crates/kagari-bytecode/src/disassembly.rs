@@ -160,6 +160,7 @@ impl PreparedDisassembly {
             writeln!(writer, "{line}")?;
         }
         writeln!(writer, "executable_fingerprint: {:016x}", self.fingerprint)?;
+        writeln!(writer, "integer_overflow: {:?}", program.overflow)?;
         writeln!(
             writer,
             "root: {}",

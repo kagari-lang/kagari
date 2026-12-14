@@ -1,7 +1,7 @@
 //! Explicit trusted native bundle commands over the SDK deployment API.
-use crate::CliError;
 #[cfg(feature = "aot")]
 use crate::compact::{check_file, entry, export_artifact, runtime_engine, source_session};
+use crate::{CliError, args::ScriptBuild};
 #[cfg(feature = "aot")]
 use kagari::{
     aot::{AotBundle, AotPolicy},
@@ -12,11 +12,11 @@ use kagari_base::cancellation::CancellationToken;
 use std::path::Path;
 
 #[cfg(feature = "aot")]
-pub(super) fn build(source: &Path, output: &Path) -> Result<(), CliError> {
+pub(super) fn build(source: &Path, output: &Path, script: ScriptBuild) -> Result<(), CliError> {
     let cancel = CancellationToken::default();
     let session = source_session(&cancel)?;
     let checked = check_file(&session, source, &cancel)?;
-    let artifact = export_artifact(&session, &checked, &cancel)?;
+    let artifact = export_artifact(&session, &checked, script, &cancel)?;
     let missing_entry = || CliError::message(1, "no AOT body for the normal artifact entry");
     let build = AotBuild::prepare(artifact, &cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?
@@ -49,7 +49,7 @@ pub(super) fn run(directory: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn build(_: &Path, _: &Path) -> Result<(), CliError> {
+pub(super) fn build(_: &Path, _: &Path, _: ScriptBuild) -> Result<(), CliError> {
     Err(CliError::message(
         2,
         "`kg build --aot` requires the aot Cargo feature",

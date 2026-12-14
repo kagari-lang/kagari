@@ -31,7 +31,7 @@ def select(value: str, allowed) -> list[str]:
     return names
 
 
-def options(action: str, argv: list[str]):
+def options(action: str, argv: list[str], *, pair=False):
     with (ROOT / SUITE / "cases.csv").open(encoding="utf-8", newline="") as stream:
         cases = list(csv.DictReader(stream))
     names = [case["name"] for case in cases]
@@ -46,6 +46,14 @@ def options(action: str, argv: list[str]):
     if action in ("check", "run", "reference"):
         default = {"check": "vm,lua", "run": "vm", "reference": ",".join(snapshots.EXTERNAL)}[action]
         parser.add_argument("--engines", default=default, help=f"default: {default}")
+    if action not in ("list", "reference"):
+        policy = parser.add_mutually_exclusive_group()
+        policy.add_argument("--overflow-checks", choices=("on", "off"), default="on")
+        if pair:
+            policy.add_argument("--compare-overflow", action="store_true",
+                                help="compare checked (A) and wrapping (B) builds from one worker")
+            policy.add_argument("--compare-producers", action="store_true",
+                                help="compare checked end-to-end builds including different emitted code")
     if action == "run":
         parser.add_argument("--baseline", metavar="NAME")
     if action == "freeze":
@@ -63,6 +71,8 @@ def options(action: str, argv: list[str]):
         parser.add_argument("--reduced", action="store_true", help="observe check inputs instead of full inputs")
     args = parser.parse_args(argv)
     args.engines = select(args.engines, snapshots.EXTERNAL if action == "reference" else ENGINES)
+    if getattr(args, "overflow_checks", "on") == "off" and not set(args.engines).intersection(KAGARI):
+        parser.error("--overflow-checks=off requires a Kagari engine")
     if args.baseline and "vm" not in args.engines:
         parser.error("--baseline requires vm")
     if timing:
@@ -87,6 +97,8 @@ def options(action: str, argv: list[str]):
 def rust_worker(exe, mode, cases, args, artifacts, probe=False):
     cmd = [exe, "awfy", mode, args.scale, str(args.warmups), str(args.samples),
            str(args.batch_ms), str(probe).lower()]
+    if mode != "lua" and args.overflow_checks == "off":
+        cmd.append("--overflow-checks=off")
     for case in cases:
         cmd.extend([case["name"], str(case["passes"])])
         if mode != "lua":
@@ -114,7 +126,8 @@ def prepare(exe: Path, meta: dict, args) -> dict:
         sources = [SUITE / "som" / f"{helper}.kgr" for helper in case["helpers"].split()]
         sources.append(SUITE / case["group"] / f"{name}.kgr")
         source = digest_inputs([SUITE / "cases.csv", *sources])
-        key = hashlib.sha256(f"{meta['binary_sha256']}:{source}:{args.scale}:{case['passes']}".encode()).hexdigest()
+        inputs = f"{meta['binary_sha256']}:{source}:{args.scale}:{case['passes']}:{args.overflow_checks}"
+        key = hashlib.sha256(inputs.encode()).hexdigest()
         directory = root / key
         artifacts[name] = directory / f"{name}.kbc"
         cache[name] = {"hit": directory.exists(), "input_sha256": source, "key": key}

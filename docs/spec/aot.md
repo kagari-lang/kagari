@@ -34,6 +34,11 @@ not link a copy of Kagari Runtime.
 
 ## Build, load and publication
 
+The offline producer lowers the verified artifact's
+[integer policy](value-semantics.md#explicit-integer-arithmetic) for every
+canonical body. The digest binds the exact bytecode to the bundle.
+Host optimization flags and loader settings cannot override the policy.
+
 | SDK feature | Capability |
 | --- | --- |
 | `jit` | Prepare eligible bodies in memory with Cranelift at link/update |

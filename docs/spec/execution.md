@@ -17,7 +17,8 @@ its roots, frame suffix and any scoped borrow. See
 [value evaluation](value-semantics.md#evaluation-and-assignment) and
 [failure semantics](failure-semantics.md#modification-guarantees).
 
-Operations preserve exact numeric width, checked overflow and release behavior.
+Operations preserve exact numeric width and the
+[script overflow policy](value-semantics.md#explicit-integer-arithmetic).
 The actor watchdog, heap pressure and call/scratch depth limits have distinct
 failures. Operations do not charge a logical instruction or mutation tariff.
 Cancellation across a callback or resumed continuation releases only the owned

@@ -65,10 +65,15 @@ pub(super) fn run(options: &Options) {
     let text = selected.map_or(Cow::Borrowed(KAGARI), |name| {
         Cow::Owned(format!("{KAGARI}\nfn main() -> i32 {{ {name}() }}\n"))
     });
-    let (engine, artifact) =
-        compile_native_fixture("cost-breakdown", KAGARI_FILE, &text, |start| {
+    let (engine, artifact) = compile_native_fixture(
+        options.overflow_checks,
+        "cost-breakdown",
+        KAGARI_FILE,
+        &text,
+        |start| {
             setup("source_to_artifact", MODULE, SIZE, start);
-        });
+        },
+    );
     let cancel = CancellationToken::default();
     let start = Instant::now();
     let verified = verify_artifact(&artifact, &cancel);

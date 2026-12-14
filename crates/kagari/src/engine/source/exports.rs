@@ -35,9 +35,11 @@ use kagari_runtime::compact::{LinkError, SharedProgram, Update};
 use kagari_source::source_database::SourceSnapshot;
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io::OutputBindings, portable};
+use kagari_types::arithmetic::OverflowPolicy;
 use std::{collections::HashSet, fmt::Display, sync::Arc};
 
 /// Compact export options. Executable anchors are retained even when text is stripped.
+/// The default script profile checks integer overflow independently of optimization.
 pub struct ArtifactOptions {
     pub lowering: MirLoweringOptions,
     pub retain_source: bool,
@@ -52,6 +54,22 @@ impl Default for ArtifactOptions {
             },
             retain_source: false,
         }
+    }
+}
+
+impl ArtifactOptions {
+    /// Build a release script with wrapping integer addition, subtraction,
+    /// multiplication and signed negation. Division and remainder still check
+    /// for zero divisors and signed overflow.
+    pub fn release() -> Self {
+        Self::default().with_overflow_checks(false)
+    }
+
+    /// Override the script profile for ordinary integer arithmetic.
+    #[must_use]
+    pub fn with_overflow_checks(mut self, enabled: bool) -> Self {
+        self.lowering.overflow = OverflowPolicy::from_checks(enabled);
+        self
     }
 }
 

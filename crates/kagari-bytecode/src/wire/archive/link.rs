@@ -210,6 +210,7 @@ fn assemble(
 ) -> Result<CompactProgram, Error> {
     let cancel = input.cancel;
     let Header {
+        overflow,
         root,
         mut bounds,
         exports,
@@ -219,6 +220,7 @@ fn assemble(
         ..
     } = header;
     let mut program = CompactProgram {
+        overflow,
         root,
         modules: Vec::new(),
         functions: Vec::new(),

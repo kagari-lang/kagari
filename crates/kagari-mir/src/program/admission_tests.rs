@@ -94,6 +94,7 @@ fn verify_modules(mut modules: Vec<MirModule>) -> Result<VerifiedMirProgram, Pro
     let update_evidence = evidence(&mut modules).unwrap_or_else(|_| empty());
     verify_program(
         MirProgram {
+            overflow: Default::default(),
             root: modules[0].identity.clone(),
             modules,
             exports: Default::default(),
@@ -637,6 +638,7 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
     let mut modules = host_field_modules().to_vec();
     let update_evidence = evidence(&mut modules).unwrap();
     let mut program = MirProgram {
+        overflow: Default::default(),
         root: modules[0].identity.clone(),
         modules,
         exports: Default::default(),
@@ -670,7 +672,7 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
     );
 
     let module = verify_mir(consumer.clone(), &cancel).unwrap();
-    let optimized = optimize(module, &Default::default(), &cancel).unwrap();
+    let optimized = optimize(module, program.overflow, &Default::default(), &cancel).unwrap();
     let function = &optimized.module.functions[0];
     let instructions = &function.blocks[0].instructions;
     let [

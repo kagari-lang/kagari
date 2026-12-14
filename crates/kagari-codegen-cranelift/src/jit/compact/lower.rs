@@ -29,6 +29,7 @@ use kagari_exec::{
     },
     operations::LoopPredicate,
 };
+use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
 use std::mem::{offset_of, size_of};
 
 pub(crate) fn define(
@@ -87,6 +88,7 @@ pub(super) fn define_linked(
 
     let mut lower = BodyLowering {
         builder,
+        overflow: body.overflow,
         slots: Vec::with_capacity(body.slots.len()),
         blocks: Vec::with_capacity(body.blocks.len()),
         vmctx,
@@ -175,6 +177,7 @@ pub(super) fn define_linked(
 
 struct BodyLowering<'a> {
     builder: FunctionBuilder<'a>,
+    overflow: OverflowPolicy,
     slots: Vec<(ValueType, Variable)>,
     blocks: Vec<ir::Block>,
     vmctx: ir::Value,
@@ -464,8 +467,7 @@ impl BodyLowering<'_> {
             return Err(internal_error("Compact JIT loop index requires I32 or I64"));
         }
         let step = self.builder.ins().iconst(scalar_type(ty)?, i64::from(step));
-        let (next, overflow) = self.builder.ins().sadd_overflow(value, step);
-        self.trap_if(ScalarTrap::Overflow, Exit::Trap(pc), overflow)?;
+        let next = self.arithmetic(Exit::Trap(pc), IntegerBinaryOp::Add, true, value, step)?;
         self.write(index, ty, next)?;
         // The comparison sees the updated index even when the limit aliases it.
         let limit = self.read_as(limit, ty)?;

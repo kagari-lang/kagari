@@ -237,6 +237,17 @@ fn scalar_tail_trap_reports_elided_callers() {
         "{trace}"
     );
     assert!(trace.contains("[self-tail callers elided]"), "{trace}");
+
+    // The explicit override wins even when the profile flag follows it.
+    let checked = cli(&[
+        "run".as_ref(),
+        "--overflow-checks=on".as_ref(),
+        "--release".as_ref(),
+        source.as_os_str(),
+    ])
+    .unwrap_err();
+    assert_eq!(checked, error);
+    cli(&["run".as_ref(), "--release".as_ref(), source.as_os_str()]).unwrap();
 }
 
 #[test]
@@ -318,10 +329,12 @@ fn aot_build_and_run_use_a_compact_bundle_without_source() {
     let dir = Directory::new();
     let source = dir.0.join("scalar.kgr");
     let bundle = dir.0.join("native");
-    fs::write(&source, SCALAR).unwrap();
+    // The overflowing addition depends on the parameter of a separate body.
+    fs::write(&source, include_str!("../../tests/fixtures/tail-trap.kgr")).unwrap();
     cli(&[
         "build".as_ref(),
         "--aot".as_ref(),
+        "--release".as_ref(),
         source.as_os_str(),
         "-o".as_ref(),
         bundle.as_os_str(),
@@ -329,12 +342,9 @@ fn aot_build_and_run_use_a_compact_bundle_without_source() {
     .unwrap();
     let bytes = fs::read(bundle.join("program.kbc")).unwrap();
     assert_eq!(&bytes[..4], b"KBCE");
-    assert!(
-        CompactArtifact::from_bytes(&bytes, &Default::default())
-            .unwrap()
-            .source_package()
-            .is_none()
-    );
+    let artifact = CompactArtifact::from_bytes(&bytes, &Default::default()).unwrap();
+    assert!(artifact.source_package().is_none());
+    assert!(!artifact.program().program().overflow.is_checked());
     fs::remove_file(&source).unwrap();
     cli(&["run".as_ref(), "--aot".as_ref(), bundle.as_os_str()]).unwrap();
 }

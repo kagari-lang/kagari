@@ -94,6 +94,9 @@ impl<T> VecDeque<T> {
     pub fn clear(self) {
         self.guard.check_write();
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         val capacity = self.buffer.capacity();
         // Release a wrapped range in one call: the gap contains only spare slots.
         if self.length > capacity - self.head {
@@ -138,6 +141,9 @@ impl<T> VecDeque<T> {
         self.guard.check_write();
         val length = self.length + 1u64;
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         var buffer = self.buffer;
         var capacity = buffer.capacity();
         var head = self.head;
@@ -170,6 +176,9 @@ impl<T> VecDeque<T> {
         }
         val length = self.length - 1u64;
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         val capacity = self.buffer.capacity();
         val slot = if front {
             self.head

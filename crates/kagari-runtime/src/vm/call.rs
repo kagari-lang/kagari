@@ -6,6 +6,7 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::{Input, MAX_STEPS, Right, Step},
 };
+use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy, i32_binary};
 
 use crate::{
     code::{
@@ -346,13 +347,16 @@ impl CallHandoff {
                     Operand::Param(i) => bits(i) as i32,
                     Operand::Immediate(n) => n,
                 };
-                if subtract {
-                    left.checked_sub(right)? as u64
+                let op = if subtract {
+                    IntegerBinaryOp::Sub
                 } else {
-                    left.checked_add(right)? as u64
-                }
+                    IntegerBinaryOp::Add
+                };
+                i32_binary(op, left, right, body.overflow).ok()? as u64
             }
-            InlineValue::Sequence { ref steps, result } => evaluate(steps, result, bits)?,
+            InlineValue::Sequence { ref steps, result } => {
+                evaluate(steps, result, bits, body.overflow)?
+            }
             InlineValue::Field(ordinal) => {
                 let operation = &body.suffix(body.entry_pc)[usize::from(ordinal)];
                 let slot = operation.a() as usize;
@@ -618,7 +622,12 @@ fn bind_prefix<T: Copy>(bank: &mut [T], base: usize, users: usize, captures: &[T
 
 /// A numeric failure is a miss. The actual callee supplies the diagnostic.
 #[inline(never)]
-fn evaluate(steps: &[Step], result: Input, argument: impl Fn(u16) -> u64) -> Option<u64> {
+fn evaluate(
+    steps: &[Step],
+    result: Input,
+    argument: impl Fn(u16) -> u64,
+    overflow: OverflowPolicy,
+) -> Option<u64> {
     let mut values = [0; MAX_STEPS];
     let read = |input, values: &[u64; MAX_STEPS]| match input {
         Input::Param(i) => argument(i),
@@ -633,7 +642,7 @@ fn evaluate(steps: &[Step], result: Input, argument: impl Fn(u16) -> u64) -> Opt
                     Some(Right::Immediate(n)) => n as u64,
                     None => 0,
                 };
-                op.evaluate(read(lhs, &values), right).ok()?
+                op.evaluate(read(lhs, &values), right, overflow).ok()?
             }
         };
     }

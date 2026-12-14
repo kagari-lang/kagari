@@ -1,10 +1,14 @@
 //! Numeric parsing, conversions, aggregation, fixed-width integer policies and
-//! deterministic floating-point utilities. Ordinary integer arithmetic traps on
-//! overflow; explicit methods select wrapping, checked `Option`, overflowing
+//! deterministic floating-point utilities. Ordinary integer arithmetic follows
+//! the script build policy. Methods select wrapping, checked `Option`, overflowing
 //! tuple or saturating results. Rotations use `u32` counts modulo the receiver's
 //! width. Integer powers take `u32` exponents and return 1 for exponent zero,
 //! including zero raised to zero. Float utilities include classification, rounding, correctly rounded
 //! square root and exact bit reinterpretation. Invalid clamp bounds trap.
+//!
+//! Explicit integer methods are independent of the script overflow setting.
+//! Operands must match the declared types. Receiver and argument are evaluated
+//! once, left to right. Runtime and allocation errors still propagate.
 //!
 //! # Examples
 //!
@@ -69,8 +73,6 @@ pub enum TryFromIntError {
 impl i8 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -80,8 +82,6 @@ impl i8 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -90,8 +90,6 @@ impl i8 {
     pub native fn checked_div(self, rhs: i8) -> Option<i8>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -106,8 +104,6 @@ impl i8 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -116,8 +112,6 @@ impl i8 {
     pub native fn checked_rem(self, rhs: i8) -> Option<i8>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -128,8 +122,6 @@ impl i8 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -138,8 +130,6 @@ impl i8 {
     pub native fn overflowing_add(self, rhs: i8) ->(i8, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -150,8 +140,6 @@ impl i8 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -160,8 +148,6 @@ impl i8 {
     pub native fn overflowing_sub(self, rhs: i8) ->(i8, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -172,8 +158,6 @@ impl i8 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -183,8 +167,6 @@ impl i8 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -193,8 +175,6 @@ impl i8 {
     pub native fn saturating_add(self, rhs: i8) -> i8;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -209,8 +189,6 @@ impl i8 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -220,8 +198,6 @@ impl i8 {
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -230,8 +206,6 @@ impl i8 {
     pub native fn wrapping_add(self, rhs: i8) -> i8;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -246,8 +220,6 @@ impl i8 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -259,8 +231,6 @@ impl i8 {
 impl i16 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -270,8 +240,6 @@ impl i16 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -280,8 +248,6 @@ impl i16 {
     pub native fn checked_div(self, rhs: i16) -> Option<i16>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -296,8 +262,6 @@ impl i16 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -306,8 +270,6 @@ impl i16 {
     pub native fn checked_rem(self, rhs: i16) -> Option<i16>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -318,8 +280,6 @@ impl i16 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -328,8 +288,6 @@ impl i16 {
     pub native fn overflowing_add(self, rhs: i16) ->(i16, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -340,8 +298,6 @@ impl i16 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -350,8 +306,6 @@ impl i16 {
     pub native fn overflowing_sub(self, rhs: i16) ->(i16, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -362,8 +316,6 @@ impl i16 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -373,8 +325,6 @@ impl i16 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -383,8 +333,6 @@ impl i16 {
     pub native fn saturating_add(self, rhs: i16) -> i16;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -399,8 +347,6 @@ impl i16 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -410,8 +356,6 @@ impl i16 {
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -420,8 +364,6 @@ impl i16 {
     pub native fn wrapping_add(self, rhs: i16) -> i16;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -436,8 +378,6 @@ impl i16 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -449,8 +389,6 @@ impl i16 {
 impl i32 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -460,8 +398,6 @@ impl i32 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -470,8 +406,6 @@ impl i32 {
     pub native fn checked_div(self, rhs: i32) -> Option<i32>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -486,8 +420,6 @@ impl i32 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -496,8 +428,6 @@ impl i32 {
     pub native fn checked_rem(self, rhs: i32) -> Option<i32>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -508,8 +438,6 @@ impl i32 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -518,8 +446,6 @@ impl i32 {
     pub native fn overflowing_add(self, rhs: i32) ->(i32, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -530,8 +456,6 @@ impl i32 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -540,8 +464,6 @@ impl i32 {
     pub native fn overflowing_sub(self, rhs: i32) ->(i32, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -552,8 +474,6 @@ impl i32 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -563,8 +483,6 @@ impl i32 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -573,8 +491,6 @@ impl i32 {
     pub native fn saturating_add(self, rhs: i32) -> i32;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -589,8 +505,6 @@ impl i32 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -600,8 +514,6 @@ impl i32 {
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -610,8 +522,6 @@ impl i32 {
     pub native fn wrapping_add(self, rhs: i32) -> i32;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -626,8 +536,6 @@ impl i32 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -639,8 +547,6 @@ impl i32 {
 impl i64 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -650,8 +556,6 @@ impl i64 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -660,8 +564,6 @@ impl i64 {
     pub native fn checked_div(self, rhs: i64) -> Option<i64>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -676,8 +578,6 @@ impl i64 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -686,8 +586,6 @@ impl i64 {
     pub native fn checked_rem(self, rhs: i64) -> Option<i64>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -698,8 +596,6 @@ impl i64 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -708,8 +604,6 @@ impl i64 {
     pub native fn overflowing_add(self, rhs: i64) ->(i64, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -720,8 +614,6 @@ impl i64 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -730,8 +622,6 @@ impl i64 {
     pub native fn overflowing_sub(self, rhs: i64) ->(i64, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -742,8 +632,6 @@ impl i64 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -753,8 +641,6 @@ impl i64 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -763,8 +649,6 @@ impl i64 {
     pub native fn saturating_add(self, rhs: i64) -> i64;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -779,8 +663,6 @@ impl i64 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -790,8 +672,6 @@ impl i64 {
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -800,8 +680,6 @@ impl i64 {
     pub native fn wrapping_add(self, rhs: i64) -> i64;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -816,8 +694,6 @@ impl i64 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -829,8 +705,6 @@ impl i64 {
 impl u8 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -840,8 +714,6 @@ impl u8 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -850,8 +722,6 @@ impl u8 {
     pub native fn checked_div(self, rhs: u8) -> Option<u8>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -866,8 +736,6 @@ impl u8 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -876,8 +744,6 @@ impl u8 {
     pub native fn checked_rem(self, rhs: u8) -> Option<u8>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -888,8 +754,6 @@ impl u8 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -898,8 +762,6 @@ impl u8 {
     pub native fn overflowing_add(self, rhs: u8) ->(u8, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -910,8 +772,6 @@ impl u8 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -920,8 +780,6 @@ impl u8 {
     pub native fn overflowing_sub(self, rhs: u8) ->(u8, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -932,8 +790,6 @@ impl u8 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -943,8 +799,6 @@ impl u8 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -953,8 +807,6 @@ impl u8 {
     pub native fn saturating_add(self, rhs: u8) -> u8;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -969,8 +821,6 @@ impl u8 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -979,8 +829,6 @@ impl u8 {
     pub native fn saturating_sub(self, rhs: u8) -> u8;
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -991,8 +839,6 @@ impl u8 {
 
     /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1001,8 +847,6 @@ impl u8 {
     pub native fn wrapping_add_signed(self, rhs: i8) -> u8;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1017,8 +861,6 @@ impl u8 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1030,8 +872,6 @@ impl u8 {
 impl u16 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1041,8 +881,6 @@ impl u16 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1051,8 +889,6 @@ impl u16 {
     pub native fn checked_div(self, rhs: u16) -> Option<u16>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1067,8 +903,6 @@ impl u16 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1077,8 +911,6 @@ impl u16 {
     pub native fn checked_rem(self, rhs: u16) -> Option<u16>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1089,8 +921,6 @@ impl u16 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1099,8 +929,6 @@ impl u16 {
     pub native fn overflowing_add(self, rhs: u16) ->(u16, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1111,8 +939,6 @@ impl u16 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1121,8 +947,6 @@ impl u16 {
     pub native fn overflowing_sub(self, rhs: u16) ->(u16, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1133,8 +957,6 @@ impl u16 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1144,8 +966,6 @@ impl u16 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1154,8 +974,6 @@ impl u16 {
     pub native fn saturating_add(self, rhs: u16) -> u16;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1170,8 +988,6 @@ impl u16 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1180,8 +996,6 @@ impl u16 {
     pub native fn saturating_sub(self, rhs: u16) -> u16;
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1192,8 +1006,6 @@ impl u16 {
 
     /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1202,8 +1014,6 @@ impl u16 {
     pub native fn wrapping_add_signed(self, rhs: i16) -> u16;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1218,8 +1028,6 @@ impl u16 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1231,8 +1039,6 @@ impl u16 {
 impl u32 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1242,8 +1048,6 @@ impl u32 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1252,8 +1056,6 @@ impl u32 {
     pub native fn checked_div(self, rhs: u32) -> Option<u32>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1268,8 +1070,6 @@ impl u32 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1278,8 +1078,6 @@ impl u32 {
     pub native fn checked_rem(self, rhs: u32) -> Option<u32>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1290,8 +1088,6 @@ impl u32 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1300,8 +1096,6 @@ impl u32 {
     pub native fn overflowing_add(self, rhs: u32) ->(u32, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1312,8 +1106,6 @@ impl u32 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1322,8 +1114,6 @@ impl u32 {
     pub native fn overflowing_sub(self, rhs: u32) ->(u32, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1334,8 +1124,6 @@ impl u32 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1345,8 +1133,6 @@ impl u32 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1355,8 +1141,6 @@ impl u32 {
     pub native fn saturating_add(self, rhs: u32) -> u32;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1371,8 +1155,6 @@ impl u32 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1381,8 +1163,6 @@ impl u32 {
     pub native fn saturating_sub(self, rhs: u32) -> u32;
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1393,8 +1173,6 @@ impl u32 {
 
     /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1403,8 +1181,6 @@ impl u32 {
     pub native fn wrapping_add_signed(self, rhs: i32) -> u32;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1419,8 +1195,6 @@ impl u32 {
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1432,8 +1206,6 @@ impl u32 {
 impl u64 {
     /// Return Some(sum) when the sum fits the receiver's range, or None on arithmetic overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1443,8 +1215,6 @@ impl u64 {
 
     /// Return Some(quotient), truncating toward zero. Return None for a zero divisor or signed MIN / -1 overflow instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1453,8 +1223,6 @@ impl u64 {
     pub native fn checked_div(self, rhs: u64) -> Option<u64>;
 
     /// Return Some(product) when the product fits the receiver's range, or None on arithmetic overflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1469,8 +1237,6 @@ impl u64 {
 
     /// Return Some(remainder) with the receiver's sign when nonzero. Return None for a zero divisor or signed MIN % -1, even though its mathematical remainder is zero, instead of trapping.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1479,8 +1245,6 @@ impl u64 {
     pub native fn checked_rem(self, rhs: u64) -> Option<u64>;
 
     /// Return Some(difference) when the difference fits the receiver's range, or None on arithmetic overflow or unsigned underflow instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1491,8 +1255,6 @@ impl u64 {
 
     /// Return (wrapped_sum, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range; signed overflow is not an unsigned carry flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1501,8 +1263,6 @@ impl u64 {
     pub native fn overflowing_add(self, rhs: u64) ->(u64, bool);
 
     /// Return (wrapped_product, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, not an unsigned carry flag for signed receivers. Overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1513,8 +1273,6 @@ impl u64 {
 
     /// Return (wrapped_difference, overflowed), wrapping modulo 2^width at the receiver's signedness. The flag reports arithmetic overflow in the receiver's range, including unsigned underflow; signed overflow is not an unsigned borrow flag. Overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1523,8 +1281,6 @@ impl u64 {
     pub native fn overflowing_sub(self, rhs: u64) ->(u64, bool);
 
     /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1535,8 +1291,6 @@ impl u64 {
 
     /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1546,8 +1300,6 @@ impl u64 {
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1556,8 +1308,6 @@ impl u64 {
     pub native fn saturating_add(self, rhs: u64) -> u64;
 
     /// Return the product saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1572,8 +1322,6 @@ impl u64 {
 
     /// Return the difference saturated to the receiver's minimum or maximum when its mathematical value is out of range. Unsigned subtraction saturates at zero. Arithmetic overflow does not trap.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1582,8 +1330,6 @@ impl u64 {
     pub native fn saturating_sub(self, rhs: u64) -> u64;
 
     /// Return the sum modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1594,8 +1340,6 @@ impl u64 {
 
     /// Add a signed offset of the corresponding width to an unsigned receiver and return the unsigned result modulo 2^width. Overflow and underflow wrap instead of trapping. Available only on u8/i8, u16/i16, u32/i32 and u64/i64 receiver/offset pairs.
     ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
-    ///
     /// # Examples
     ///
     /// ```kgr
@@ -1604,8 +1348,6 @@ impl u64 {
     pub native fn wrapping_add_signed(self, rhs: i64) -> u64;
 
     /// Return the product modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///
@@ -1619,8 +1361,6 @@ impl u64 {
     pub native fn wrapping_pow(self, exponent: u32) -> u64;
 
     /// Return the difference modulo 2^width, interpreted at the receiver's signedness. Arithmetic overflow or unsigned underflow wraps instead of trapping.
-    ///
-    /// Operands must match the declared types exactly; widths and signedness are not implicitly converted. The receiver and argument are evaluated once, left to right. This method does not change the checked-trap behavior of ordinary arithmetic operators. Runtime and allocation errors still propagate.
     ///
     /// # Examples
     ///

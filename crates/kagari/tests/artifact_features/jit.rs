@@ -87,8 +87,11 @@ fn stripped_product_compiles_a_hot_entry_without_a_frontend() {
         .unwrap()
         .link(product, &cancel)
         .unwrap();
+    assert!(!program.overflow_policy().is_checked());
     let step = program.bind::<(i32, i32), i32>("step").unwrap();
     let mut actor = program.runtime(Default::default());
+    // One stripped release artifact must keep its policy across tiering.
+    assert_eq!(actor.call_with_cancel(step, (i32::MAX, 1), &cancel).unwrap(), i32::MIN);
     assert_eq!(actor.call_with_cancel(step, (5, 6), &cancel).unwrap(), 11);
     assert_eq!(actor.jit_entries(), 0);
     let start = Instant::now();
@@ -105,4 +108,6 @@ fn stripped_product_compiles_a_hot_entry_without_a_frontend() {
     assert_eq!((stats.entries, stats.batches), (1, 1));
     assert!(stats.code_bytes > 0);
     assert_eq!(actor.jit_entries(), 1);
+    assert_eq!(actor.call_with_cancel(step, (i32::MAX, 1), &cancel).unwrap(), i32::MIN);
+    assert_eq!(actor.jit_entries(), 2);
 }

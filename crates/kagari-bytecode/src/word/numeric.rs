@@ -163,11 +163,11 @@ binary_subops! {
 impl NumericBinaryOp {
     pub fn from_integer(op: IntegerOp) -> Option<Self> {
         Some(match op {
-            IntegerOp::CheckedAdd => Self::Add,
-            IntegerOp::CheckedSub => Self::Sub,
-            IntegerOp::CheckedMul => Self::Mul,
-            IntegerOp::CheckedDiv => Self::Div,
-            IntegerOp::CheckedRem => Self::Rem,
+            IntegerOp::Add => Self::Add,
+            IntegerOp::Sub => Self::Sub,
+            IntegerOp::Mul => Self::Mul,
+            IntegerOp::Div => Self::Div,
+            IntegerOp::Rem => Self::Rem,
             IntegerOp::BitAnd => Self::BitAnd,
             IntegerOp::BitOr => Self::BitOr,
             IntegerOp::BitXor => Self::BitXor,
@@ -179,11 +179,11 @@ impl NumericBinaryOp {
 
     fn integer(self) -> Option<IntegerOp> {
         Some(match self {
-            Self::Add => IntegerOp::CheckedAdd,
-            Self::Sub => IntegerOp::CheckedSub,
-            Self::Mul => IntegerOp::CheckedMul,
-            Self::Div => IntegerOp::CheckedDiv,
-            Self::Rem => IntegerOp::CheckedRem,
+            Self::Add => IntegerOp::Add,
+            Self::Sub => IntegerOp::Sub,
+            Self::Mul => IntegerOp::Mul,
+            Self::Div => IntegerOp::Div,
+            Self::Rem => IntegerOp::Rem,
             Self::BitAnd => IntegerOp::BitAnd,
             Self::BitOr => IntegerOp::BitOr,
             Self::BitXor => IntegerOp::BitXor,

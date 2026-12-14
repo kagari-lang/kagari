@@ -5,7 +5,6 @@ use crate::numeric_exec::payload::{
     operation::{FloatType, ScalarOperation, ShiftKind},
 };
 use kagari_types::{
-    arithmetic::IntegerBinaryOp,
     integer::IntegerOp,
     scalar::{BuiltinType, IntegerType},
 };
@@ -43,11 +42,11 @@ impl ScalarOperation {
             BuiltinType::I32 | BuiltinType::I64 | BuiltinType::U64
         ) {
             let op = match op {
-                ScalarBinaryOp::Add => IntegerOp::CheckedAdd,
-                ScalarBinaryOp::Sub => IntegerOp::CheckedSub,
-                ScalarBinaryOp::Mul => IntegerOp::CheckedMul,
-                ScalarBinaryOp::Div => IntegerOp::CheckedDiv,
-                ScalarBinaryOp::Rem => IntegerOp::CheckedRem,
+                ScalarBinaryOp::Add => IntegerOp::Add,
+                ScalarBinaryOp::Sub => IntegerOp::Sub,
+                ScalarBinaryOp::Mul => IntegerOp::Mul,
+                ScalarBinaryOp::Div => IntegerOp::Div,
+                ScalarBinaryOp::Rem => IntegerOp::Rem,
                 _ => return None,
             };
             return Self::integer(op, input, Some(input));
@@ -78,25 +77,9 @@ impl ScalarOperation {
             IntegerOp::BitAnd => Self::BitAnd(domain),
             IntegerOp::BitOr => Self::BitOr(domain),
             IntegerOp::BitXor => Self::BitXor(domain),
-            IntegerOp::CheckedAdd => Self::Integer {
+            _ => Self::Integer {
                 domain,
-                op: IntegerBinaryOp::Add,
-            },
-            IntegerOp::CheckedSub => Self::Integer {
-                domain,
-                op: IntegerBinaryOp::Sub,
-            },
-            IntegerOp::CheckedMul => Self::Integer {
-                domain,
-                op: IntegerBinaryOp::Mul,
-            },
-            IntegerOp::CheckedDiv => Self::Integer {
-                domain,
-                op: IntegerBinaryOp::Div,
-            },
-            IntegerOp::CheckedRem => Self::Integer {
-                domain,
-                op: IntegerBinaryOp::Rem,
+                op: op.arithmetic()?,
             },
         })
     }

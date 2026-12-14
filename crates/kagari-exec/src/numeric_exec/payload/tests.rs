@@ -1,7 +1,10 @@
 use super::ScalarBinaryOp;
 use crate::numeric_exec::payload::operation::ScalarOperation;
 use kagari_types::{
-    arithmetic::ArithmeticError,
+    arithmetic::{
+        ArithmeticError,
+        OverflowPolicy::{Checked, Wrapping},
+    },
     integer::{self, IntegerOp},
     numeric::{self, Number},
     scalar::{BuiltinType, error::ScalarError},
@@ -29,14 +32,14 @@ fn character_operations_preserve_scalar_domain_without_numeric_operations() {
         (ScalarBinaryOp::Ge, 0),
     ] {
         let operation = ScalarOperation::binary(op, BuiltinType::Char).unwrap();
-        assert_eq!(operation.evaluate(0xd7ff, 0xe000), Ok(expected));
+        assert_eq!(operation.evaluate(0xd7ff, 0xe000, Checked), Ok(expected));
         for invalid in [0xd800, 0xdfff, 0x110000, 0x1_0000_0061, u64::MAX] {
             assert_eq!(
-                operation.evaluate(invalid, 0),
+                operation.evaluate(invalid, 0, Checked),
                 Err(ScalarError::InvalidUnicodeScalar)
             );
             assert_eq!(
-                operation.evaluate(0, invalid),
+                operation.evaluate(0, invalid, Checked),
                 Err(ScalarError::InvalidUnicodeScalar)
             );
         }
@@ -58,11 +61,11 @@ fn character_operations_preserve_scalar_domain_without_numeric_operations() {
 #[test]
 fn prepared_integer_operations_keep_domains_and_failures() {
     let ops = [
-        IntegerOp::CheckedAdd,
-        IntegerOp::CheckedSub,
-        IntegerOp::CheckedMul,
-        IntegerOp::CheckedDiv,
-        IntegerOp::CheckedRem,
+        IntegerOp::Add,
+        IntegerOp::Sub,
+        IntegerOp::Mul,
+        IntegerOp::Div,
+        IntegerOp::Rem,
         IntegerOp::BitAnd,
         IntegerOp::BitOr,
         IntegerOp::BitXor,
@@ -73,20 +76,10 @@ fn prepared_integer_operations_keep_domains_and_failures() {
         let (min, max) = ty.integer_bounds().unwrap();
         // Independent reasons catch erasure or misclassification in shared routing.
         for (op, lhs, rhs, reason) in [
+            (IntegerOp::Add, max, 1, ArithmeticError::Overflow.into()),
+            (IntegerOp::Div, 1, 0, ArithmeticError::DivisionByZero.into()),
             (
-                IntegerOp::CheckedAdd,
-                max,
-                1,
-                ArithmeticError::Overflow.into(),
-            ),
-            (
-                IntegerOp::CheckedDiv,
-                1,
-                0,
-                ArithmeticError::DivisionByZero.into(),
-            ),
-            (
-                IntegerOp::CheckedRem,
+                IntegerOp::Rem,
                 1,
                 0,
                 ArithmeticError::RemainderByZero.into(),
@@ -101,8 +94,20 @@ fn prepared_integer_operations_keep_domains_and_failures() {
             assert_eq!(
                 ScalarOperation::integer(op, ty, Some(ty))
                     .unwrap()
-                    .evaluate(lhs as u64, rhs as u64),
+                    .evaluate(lhs as u64, rhs as u64, Checked),
                 Err(reason),
+                "{ty:?}/{op:?}"
+            );
+        }
+        for (op, lhs, rhs, result) in [
+            (IntegerOp::Add, max, 1, min),
+            (IntegerOp::Sub, min, 1, max),
+            (IntegerOp::Mul, max, 2, if signed { -2 } else { max - 1 }),
+        ] {
+            let operation = ScalarOperation::integer(op, ty, Some(ty)).unwrap();
+            assert_eq!(
+                operation.evaluate(lhs as u64, rhs, Wrapping),
+                Ok(result as u64),
                 "{ty:?}/{op:?}"
             );
         }
@@ -122,10 +127,17 @@ fn prepared_integer_operations_keep_domains_and_failures() {
                     let expected =
                         integer::integer_operation(op, lhs, rhs, bits, signed).map(|v| v as u64);
                     assert_eq!(
-                        operation.evaluate(lhs as u64, rhs as u64),
+                        operation.evaluate(lhs as u64, rhs as u64, Checked),
                         expected,
                         "{ty:?}/{op:?}/{lhs}/{rhs}"
                     );
+                    if matches!(op, IntegerOp::Div | IntegerOp::Rem) {
+                        assert_eq!(
+                            operation.evaluate(lhs as u64, rhs as u64, Wrapping),
+                            expected,
+                            "{ty:?}/{op:?}/{lhs}/{rhs}"
+                        );
+                    }
                 }
             }
         }
@@ -137,7 +149,7 @@ fn prepared_integer_operations_keep_domains_and_failures() {
                     let expected =
                         integer::integer_operation(op, max, rhs, bits, signed).map(|v| v as u64);
                     assert_eq!(
-                        operation.evaluate(max as u64, rhs as u64),
+                        operation.evaluate(max as u64, rhs as u64, Checked),
                         expected,
                         "{ty:?}/{rhs_ty:?}/{op:?}/{rhs}"
                     );
@@ -147,55 +159,46 @@ fn prepared_integer_operations_keep_domains_and_failures() {
     }
     let invalid = Err(ScalarError::InvalidOperandDomain);
     assert_eq!(
-        ScalarOperation::integer(
-            IntegerOp::CheckedAdd,
-            BuiltinType::I8,
-            Some(BuiltinType::I8)
-        )
-        .unwrap()
-        .evaluate(128, 0),
+        ScalarOperation::integer(IntegerOp::Add, BuiltinType::I8, Some(BuiltinType::I8))
+            .unwrap()
+            .evaluate(128, 0, Wrapping),
         invalid
     );
     assert_eq!(
         ScalarOperation::integer(IntegerOp::Shr, BuiltinType::I32, Some(BuiltinType::U8))
             .unwrap()
-            .evaluate(1, u64::MAX),
+            .evaluate(1, u64::MAX, Checked),
         invalid
     );
     assert_eq!(
         ScalarOperation::conversion(BuiltinType::I8, BuiltinType::I8)
             .unwrap()
-            .evaluate(128, 0),
+            .evaluate(128, 0, Checked),
         invalid
     );
     // A valid u64 count may still be out of range even if its low word is zero.
     let shift =
         ScalarOperation::integer(IntegerOp::Shr, BuiltinType::I16, Some(BuiltinType::U64)).unwrap();
-    assert_eq!(shift.evaluate((-7_i16) as u64, 1), Ok((-4_i16) as u64));
     assert_eq!(
-        shift.evaluate(1, 1 << 32),
+        shift.evaluate((-7_i16) as u64, 1, Checked),
+        Ok((-4_i16) as u64)
+    );
+    assert_eq!(
+        shift.evaluate(1, 1 << 32, Checked),
         Err(ScalarError::ShiftOutOfRange)
     );
-    assert_eq!(shift.evaluate(0xffff, 1 << 32), invalid);
+    assert_eq!(shift.evaluate(0xffff, 1 << 32, Checked), invalid);
     // Invalid operands are rejected before an otherwise applicable division trap.
     assert_eq!(
-        ScalarOperation::integer(
-            IntegerOp::CheckedDiv,
-            BuiltinType::I8,
-            Some(BuiltinType::I8)
-        )
-        .unwrap()
-        .evaluate(128, 0),
+        ScalarOperation::integer(IntegerOp::Div, BuiltinType::I8, Some(BuiltinType::I8))
+            .unwrap()
+            .evaluate(128, 0, Checked),
         invalid
     );
     assert_eq!(
-        ScalarOperation::integer(
-            IntegerOp::CheckedAdd,
-            BuiltinType::I8,
-            Some(BuiltinType::I8)
-        )
-        .unwrap()
-        .evaluate(127, 1),
+        ScalarOperation::integer(IntegerOp::Add, BuiltinType::I8, Some(BuiltinType::I8))
+            .unwrap()
+            .evaluate(127, 1, Checked),
         Err(ArithmeticError::Overflow.into())
     );
 }
@@ -221,7 +224,7 @@ fn prepared_casts_preserve_full_payload_and_float_edges() {
             let operation = ScalarOperation::conversion(source, target).unwrap();
             for &value in &values {
                 assert_eq!(
-                    operation.evaluate(bits(value), 0).unwrap(),
+                    operation.evaluate(bits(value), 0, Checked).unwrap(),
                     bits(numeric::cast(value, target.number_type().unwrap())),
                     "{source:?}/{target:?}/{value:?}"
                 );
@@ -231,12 +234,12 @@ fn prepared_casts_preserve_full_payload_and_float_edges() {
     // One above a midpoint at a magnitude where f64 would lose the low bit.
     let midpoint = (1_u64 << 63) + (1_u64 << 39);
     let round = ScalarOperation::conversion(BuiltinType::U64, BuiltinType::F32).unwrap();
-    assert_eq!(round.evaluate(midpoint + 1, 0), Ok(0x5f00_0001));
+    assert_eq!(round.evaluate(midpoint + 1, 0, Checked), Ok(0x5f00_0001));
     for payload in [0x8000_0000_0000_0000, 0x7ff0_0000_0000_0001, u64::MAX] {
         assert_eq!(
             ScalarOperation::conversion(BuiltinType::F64, BuiltinType::F64)
                 .unwrap()
-                .evaluate(payload, 0)
+                .evaluate(payload, 0, Checked)
                 .unwrap(),
             payload
         );
@@ -244,7 +247,7 @@ fn prepared_casts_preserve_full_payload_and_float_edges() {
     assert_eq!(
         ScalarOperation::conversion(BuiltinType::Bool, BuiltinType::U64)
             .unwrap()
-            .evaluate(1, 0),
+            .evaluate(1, 0, Checked),
         Ok(1)
     );
 }

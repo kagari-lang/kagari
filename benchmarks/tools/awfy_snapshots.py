@@ -47,6 +47,8 @@ def _cases(meta: dict) -> dict:
             "invalid AWFY sampling configuration")
     engines = meta["engines"]
     require(isinstance(engines, list) and len(set(engines)) == len(engines), "invalid or duplicate AWFY engines")
+    if "vm" in engines:
+        require(meta.get("overflow_checks") in ("on", "off"), "missing AWFY overflow policy")
     require(isinstance(meta.get("machine"), dict) and isinstance(meta.get("environment"), dict),
             "missing AWFY machine or environment")
     identity = ["workload_sha256", "upstream_sha256", "profile"]
@@ -124,6 +126,8 @@ def _load(path: Path, engine: str, current: dict, selected: dict, java_version) 
     keys = CONFIG if engine in java_awfy.FLAGS else CONFIG + BUILD
     if engine == "lua":
         keys += ("lua_version",)
+    if engine == "vm":
+        keys += ("overflow_checks",)
     for key in keys:
         require(meta.get(key) == current.get(key), f"{key} mismatch")
     for name, inputs in selected.items():

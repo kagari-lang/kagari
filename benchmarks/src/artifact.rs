@@ -1,5 +1,5 @@
 //! Shared Kagari setup and checked artifact execution for benchmarks.
-use kagari::engine::source::{self, SourceSession};
+use kagari::engine::source::{self, ArtifactOptions, CheckedModule, SourceSession};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_runtime::compact::{Engine, Runtime};
@@ -18,13 +18,25 @@ pub(crate) fn benchmark_sdk() -> (SourceSession, Engine) {
 pub(crate) fn compile_artifact(
     source: &SourceSession,
     file: SourceFile,
+    overflow_checks: bool,
     cancel: &CancellationToken,
 ) -> Vec<u8> {
     let checked = source.compile_source(file).expect("Kagari compilation");
-    source::export(&checked, Default::default())
-        .expect("Kagari artifact")
-        .to_bytes(cancel)
-        .expect("Kagari artifact encoding")
+    export(&checked, overflow_checks, cancel)
+}
+
+pub(crate) fn export(
+    checked: &CheckedModule,
+    overflow_checks: bool,
+    cancel: &CancellationToken,
+) -> Vec<u8> {
+    source::export(
+        checked,
+        ArtifactOptions::default().with_overflow_checks(overflow_checks),
+    )
+    .expect("Kagari artifact")
+    .to_bytes(cancel)
+    .expect("Kagari artifact encoding")
 }
 
 pub(crate) fn verify_artifact(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {

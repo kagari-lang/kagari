@@ -161,6 +161,7 @@ fn fixture_in(
         callable_requirements: vec![],
     });
     let mut program = CompactProgram {
+        overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![module],
         functions: vec![],

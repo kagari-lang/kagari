@@ -100,6 +100,9 @@ impl<T> Vec<T> {
         }
         if left != right {
             val revision = self.revision + 1u64;
+            if revision == 0u64 {
+                core::iter::fail_overflow();
+            }
             self.buffer.swap(left, right);
             self.revision = revision;
         }
@@ -195,6 +198,9 @@ impl<T> Vec<T> {
         }
         val next = length + 1u64;
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         var buffer = self.buffer;
         if length == buffer.capacity() {
             buffer = self.grown_buffer(sequence_capacity(length));
@@ -228,6 +234,9 @@ impl<T> Vec<T> {
     fn remove_item(self, index: u64) -> Option<T> {
         val length = self.length - 1u64;
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         val item = self.buffer.read(index);
         self.buffer.shift_left(index, length - index);
         self.length = length;
@@ -238,6 +247,9 @@ impl<T> Vec<T> {
     fn clear_items(self) {
         self.guard.check_write();
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         self.buffer.release(0u64, self.length);
         self.length = 0u64;
         self.revision = revision;
@@ -318,6 +330,9 @@ impl<T> Vec<T> {
             self.buffer.copy(left, scratch, target, middle - left);
         }
         val revision = original + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         scratch.copy(first, self.buffer, first, right - first);
         self.revision = revision;
     }
@@ -344,6 +359,9 @@ impl<T> Vec<T> {
             };
             if !keep && self.length == length {
                 revision += 1u64;
+                if revision == 0u64 {
+                    core::iter::fail_overflow();
+                }
             }
             if current != target {
                 val displaced = mapped_slot(originals, target);

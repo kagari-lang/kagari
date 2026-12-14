@@ -72,14 +72,14 @@ leaves that cursor unadvanced. A later adapter callback failure does not
 undo an already completed source pull. See the
 [String traversal contract](builtins.md#explicit-string-traversal).
 
-Integer arithmetic is checked in every backend and build mode. Explicit wrapping
-operations are the only exception. Floating-point optimization must preserve
-specified results.
+All backends use the [integer overflow policy](#explicit-integer-arithmetic)
+of the script build. Floating-point optimization must preserve specified results.
 
 Numeric literals follow the [literal typing rules](syntax.md#literals): suffixes
 select a primitive type, while unsuffixed literals use context and otherwise
 default to i32 or f64. Integers must fit the selected type; a negative literal
-can represent its signed minimum, but negating that minimum again traps.
+can represent its signed minimum. Runtime negation of that value follows the
+selected overflow policy. Required constant evaluation always checks overflow.
 Float literal conversion must produce a finite value at the selected precision;
 runtime floating-point operations retain their IEEE behavior. Invalid literal
 ranges are diagnosed during analysis, including in const initializers and match
@@ -504,7 +504,7 @@ not its move/partial-invalidation ownership model.
 - Structural mutation through an alias commits; the old cursor traps on its next read.
 - A projected compound assignment evaluates root/index/RHS once and reads the
   destination after RHS; direct static compound assignment captures its value
-  before RHS. Neither writes after a failed RHS, invalidated location, or overflow.
+  before RHS. Neither writes after a failed RHS, invalidated location or checked overflow.
 
 Iterator terminals retain source values without blocking structural writes.
 Std cursors check structural revisions before reading again, including a read
@@ -558,9 +558,28 @@ Compound assignment remains restricted to primitive operations.
 
 ## Explicit integer arithmetic
 
-Ordinary arithmetic and compound assignment trap on overflow, including signed
-MIN divided or remaindered by -1. Installed scalar methods explicitly select a
-different policy without changing those operators. The exact signatures and finite
+Resolve the [script build setting](toolchain-tools.md#script-integer-overflow)
+before optimizing. Development and default SDK builds check overflow.
+Release scripts wrap by default. An explicit override wins. The Rust host
+profile, optimizer level, backend and choice to fold a runtime expression
+cannot change the result. One policy applies to the entire executable graph.
+
+| Runtime operation | Checks on | Checks off |
+| --- | --- | --- |
+| Integer `+`, `-`, `*`, signed negation and corresponding compound assignments | Trap on overflow before committing the result | Wrap modulo 2^width in the declared signedness |
+| Integer division and remainder | Trap on a zero divisor and signed MIN with -1 | Same |
+| Shift counts, conversions, array indices, allocation sizes and runtime limits | Keep their specified validation | Same |
+
+For example, if an i32 balance equals 2147483647 and `amount()` returns
+one, `balance += amount()` evaluates the call once. A checked trap preserves
+the old balance and the call's effects. Wrapping commits -2147483648.
+An explicit `checked_add` on the original value returns `None` in both modes.
+Literal diagnostics and required constants stay checked, including constants
+in unused declarations. A lazy static initializer executes under the script
+policy. An index computed by wrapping arithmetic still needs an in-bounds
+result at its full width.
+
+Explicit methods are independent of the profile. The exact signatures and finite
 inventory are in [builtins](builtins.md#numeric-scalar-methods).
 
 - `wrapping_add`, `wrapping_sub` and `wrapping_mul` compute modulo 2^width and
@@ -734,8 +753,8 @@ that version is a reference, not a toolchain requirement:
 
 - Rust core [signed integers](https://raw.githubusercontent.com/rust-lang/rust/1.90.0/library/core/src/num/int_macros.rs)
   and [unsigned integers](https://raw.githubusercontent.com/rust-lang/rust/1.90.0/library/core/src/num/uint_macros.rs):
-  explicit overflow policies and rotations. Kagari reuses its width-aware kernels,
-  not Rust's Option/tuple storage or build-mode overflow policy.
+  explicit overflow policies and rotations. Kagari owns its width-aware kernels,
+  Option/tuple storage and script build settings.
 - Rust core [f32](https://raw.githubusercontent.com/rust-lang/rust/1.90.0/library/core/src/num/f32.rs)
   and [f64](https://raw.githubusercontent.com/rust-lang/rust/1.90.0/library/core/src/num/f64.rs):
   classification, bit reinterpretation and NaN-ignoring bounds operations. Kagari

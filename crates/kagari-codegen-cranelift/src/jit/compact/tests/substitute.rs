@@ -29,6 +29,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![I32; 3],
             param_count: 3,
             outgoing_scalars: 3,

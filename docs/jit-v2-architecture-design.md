@@ -4069,6 +4069,120 @@ overflow, exit, negative operands and non-unit strides retain faults.
 Independent review prompted the edge budget. Structure, fmt, Clippy and
 diff passed. Full and cross-platform suites remain CI work.
 
-Next, bring the [agreed overflow policy](llvm-aot-design.md#integer-overflow-policy)
-forward as JV18 before more backend tuning. Keep checked results as a
-separate control. Then target receiver provenance and frame publication.
+### JV18 Script integer overflow
+
+The user advanced [the queued language change](llvm-aot-design.md#integer-overflow-policy)
+independently of LLVM. Follow [Cargo profile defaults](https://doc.rust-lang.org/cargo/reference/profiles.html#overflow-checks)
+and [Rust operator boundaries](https://doc.rust-lang.org/reference/expressions/operator-expr.html#overflow)
+as reviewed on 2026-12-14. Kagari owns [script traps, shift validation and
+required constants](spec/value-semantics.md#explicit-integer-arithmetic).
+The existing SDK already selects optimized passes by default. Keeping the
+script profile separate preserves its checked semantics at that same pass
+level. Switching host profiles cannot change the script.
+
+```mermaid
+flowchart LR
+    S[Script profile and override] --> P[MIR program policy]
+    C[Required constants] -->|always checked| M[Typed MIR]
+    M --> F[Scalar evaluation and folding]
+    P --> F
+    P --> K[Compact graph]
+    F --> K
+    K --> W[Tagged graph root and fingerprint]
+    W --> V[Verified program]
+    K --> V
+    V --> L{First link or policy matches}
+    L -->|yes| R[Image and prepared functions]
+    L -->|no| X[Reject before publication]
+    V --> J[JIT and offline body projection]
+    R --> I[Interpreter and substitutions]
+    J --> A[Width-exact native code]
+```
+
+The executable graph owns one resolved [policy](../crates/kagari-types/src/arithmetic.rs).
+MIR folding and portable execution use the same admitted scalar evaluator.
+Ordinary operators no longer have names suggesting an explicit checked
+method. AArch64 returns to Rust before committing an overflowing update.
+In the wrapping profile the original PC resumes with exactly one write.
+Native lowering emits a plain operation directly. An unproven wrap resets
+range knowledge. The graph flag is inside the [fingerprinted header](spec/bytecode.md#current-in-memory-shape).
+An archive can share identical record bytes. The whole artifact selects
+semantics. No per-actor configuration, extra instruction tags or alternate
+wire reader. Reject mismatched images before publication, including when
+the static initialization recipe is unchanged. Slot sizes, allocation,
+resource accounting and index bounds stay checked. Independent review
+found counters whose contract explicitly requires exhaustion. Preserve
+these in [iterator methods](../library/core/core/iter.kgr) and
+[structural edits](spec/collection-access.md). An initial non-generic helper
+in Core iteration forced every scalar program to import a failure provider,
+breaking two unbound interpreter fixtures. The compiler seeds such bodies
+even when they have no callers. Instantiated methods can belong to other
+modules, so the typed, diverging Core failure entry needs public visibility.
+It raises a script overflow. A private entry failed independent visibility
+verification. Nothing changes in verification or required provider selection.
+
+Moving the increment to a shared Alloc function let JIT inline it, but
+the VM paid a script call per change. Four JV14 pairs against JV17 raised
+VM Vec push/pop time 14.5% and growing Vec 9.2% (JIT −0.2% and +1.9%).
+Keep the guard at each revision commit. For example, a Vec computes
+the candidate before changing the backing store. A checked overflow
+already traps there. In wrapping mode a zero candidate uniquely identifies
+exhaustion, so only that edge calls Core. No extra script frame or
+per-container counter policy.
+
+With these local guards, repeat the same four pairs against JV17.
+VM increases for push/pop and growing Vec fall to 1.35% and 2.32%.
+JIT changes are +0.87% and +0.77%. Full map +2.45% VM and −0.31% JIT.
+The guard is deliberately local to each commit point until a general
+abstraction can remove the call without changing failure order.
+
+Repeat JV11 on the JV08 machine, locked Release, default features and
+parallelism, sequential warm execution with policy-specific saved KBC.
+Use the same [isolation controls](../benchmarks/README.md#jit-isolation-controls)
+including `--overflow-checks=off` on **both** workers for wrapping.
+The last column compares each JIT median to the fastest corresponding
+CLIF median across all three settings and the JV11 variants. Times in
+µs, checks on / off. The promoted field control is included. Its
+two-slot equivalent takes 31.51 / 31.64. Neither models managed allocation.
+
+| Kernel | JIT | Raw | Ratio |
+| --- | ---: | ---: | ---: |
+| Arithmetic | 32.63 / 31.92 | 31.33 / 31.60 | 1.04 / 1.01 |
+| Branches | 231.71 / 218.13 | 203.77 / 202.45 | 1.14 / 1.08 |
+| Removable calls | 8.13 / 12.75 | 6.29 / 6.37 | 1.29 / 2.00 |
+| Fibonacci | 115.29 / 118.29 | 23.07 / 22.51 | 5.00 / 5.26 |
+| Float | 109.08 / 108.83 | 46.93 / 47.36 | 2.32 / 2.30 |
+| Packed i32 | 156.29 / 122.17 | 31.45 / 31.61 | 4.97 / 3.86 |
+| Flat fields | 190.25 / 166.08 | 31.30 / 31.59 | 6.08 / 5.26 |
+| Direct / generic / field recurrence | 20.38–20.42 / 20.33 | 18.76 / 18.86 | 1.09 / 1.08 |
+| Helper recurrence | 23.79 / 20.33 | 18.76 / 18.86 | 1.27 / 1.08 |
+| Interface recurrence | 25.13 / 22.13 | 18.76 / 18.86 | 1.34 / 1.17 |
+
+All checksums and native probes passed. A deliberate policy mismatch
+on the saved step_call artifact failed before sampling. AArch64 arithmetic
+104 → 72 B drops flag materialization and the cold PC. Fibonacci
+912 → 844 B retains the 320 B stack bound, both child protocols and 60
+SP-relative references. Removing checks changes the shape of the calls
+loop. Its forwarded index widens again at the join, reintroducing two
+signed divides (8.125–8.250 → 12.708–12.875 µs). Fix this before using
+the profile as a basis for further optimization. Compare semantics with
+the [paired protocol](../benchmarks/suites/awfy/README.md#paired-runtime-changes).
+Crossing a policy boundary cannot contribute to an optimization result.
+
+JV08 → JV18, checked end-to-end builds (`--compare-producers`, JV10
+two-pair full settings). Identical input digests, nine changed artifacts
+per build comparison, all 14 oracles and route probes passed. VM
+micro / macro / all 1.003 / 1.004 / 1.003, maximum Storage 1.029
+(1.011–1.047). JIT 1.012 / 0.996 / 1.007. No full-suite speedup here.
+
+Local evidence includes constant diagnostics, MIR folding and deletion,
+malformed wire roots, round trips, AArch64 resumption, portable dispatch,
+actual native arithmetic, cancellation, CLI profile precedence, app and
+package loading, reload rejection and reuse. Exercised the stripped language
+witnesses, standalone tiered JIT with both cancellation configurations and
+the frontend-free Standard consumer. Image regeneration and comparison,
+fixture formatting, Python benchmark and feature tests (two platform
+skips), structure, fmt, workspace Clippy and diff passed. Windows x64
+MSVC AOT execution, other machines and full suites remain CI work.
+The eight-crate inventory is now 120,221 non-test src and 90,511 test
+lines (+683 production since JV08, including the intervening JIT work).

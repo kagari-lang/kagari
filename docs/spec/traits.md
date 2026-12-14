@@ -442,11 +442,12 @@ OrderedNumber have no special meaning: without a declaration they are unknown
 traits, and user declarations with those names are ordinary traits. Operators
 still select validated core language-role identities, not same-spelled traits.
 
-Specialization selects checked operations for these requirements, including
+Specialization selects typed operations for these requirements, including
 primitive Neg/Add/Sub/Mul/Div/Rem adapters. Binding Output and leaving it as a
 projection are both supported; neither permits a mismatched executable result.
-Primitive execution retains [checked numeric and failure semantics](failure-semantics.md),
-including source-width overflow checks and once-only ordered evaluation. A user
+Primitive execution retains [failure semantics](failure-semantics.md),
+the [script overflow policy](value-semantics.md#explicit-integer-arithmetic)
+at the declared width and once-only ordered evaluation. A user
 implementation executes its own checked body. A static bound does not require
 runtime trait lookup or construction of an interface value.
 

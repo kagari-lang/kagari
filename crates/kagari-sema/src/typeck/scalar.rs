@@ -1,8 +1,12 @@
 //! Decoded scalar facts using the shared numeric semantics, separate from source literal spelling.
 
-use kagari_hir::hir::expr::literal::{Literal, LiteralKind};
+use kagari_hir::hir::expr::{
+    literal::{Literal, LiteralKind},
+    ops::BinaryOp,
+};
 use kagari_source::literal::{self, LiteralError};
 use kagari_types::{
+    integer::IntegerOp,
     numeric::{self, Number},
     scalar::{BuiltinType, IntegerType},
     surface::builtin_type,
@@ -11,6 +15,24 @@ use kagari_types::{
 
 #[cfg(test)]
 mod tests;
+
+/// Map an operator on builtin integers for constant evaluation and lowering.
+/// Operand admission and the choice of arithmetic policy belong to the caller.
+pub fn integer_operator(op: BinaryOp) -> Option<IntegerOp> {
+    Some(match op {
+        BinaryOp::Add => IntegerOp::Add,
+        BinaryOp::Sub => IntegerOp::Sub,
+        BinaryOp::Mul => IntegerOp::Mul,
+        BinaryOp::Div => IntegerOp::Div,
+        BinaryOp::Rem => IntegerOp::Rem,
+        BinaryOp::BitAnd => IntegerOp::BitAnd,
+        BinaryOp::BitOr => IntegerOp::BitOr,
+        BinaryOp::BitXor => IntegerOp::BitXor,
+        BinaryOp::Shl => IntegerOp::Shl,
+        BinaryOp::Shr => IntegerOp::Shr,
+        _ => return None,
+    })
+}
 
 /// A checked scalar fact shared by literals, const evaluation and code generation.
 #[derive(Debug, Clone, PartialEq)]

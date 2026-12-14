@@ -29,6 +29,8 @@ def metadata(action="run", engines=("vm",)):
                 machine={"cpu": "test"}, profile="release", environment={}, parallelism="default",
                 runs=2, warmups=1, samples=3, rustc="rustc test", cargo="cargo test", features="vm,lua",
                 lock_sha256="c" * 64, lua_version="5.4", revision="before", binary_sha256="d" * 64)
+    if "vm" in engines:
+        meta["overflow_checks"] = "on"
     if set(engines).intersection(java_awfy.FLAGS):
         meta["java"] = dict(java_version="runtime", javac_version="compiler", flags=deepcopy(java_awfy.FLAGS),
                             environment={})
@@ -132,6 +134,10 @@ class AwfySnapshotTests(unittest.TestCase):
     def test_incompatible_baseline_fails_but_automatic_reference_only_warns(self):
         snapshots.save(report(metadata()), "before")
         snapshots.save(report(metadata("reference", ["lua"])), None)
+        wrapping = metadata() | {"overflow_checks": "off"}
+        with self.assertRaisesRegex(ValueError, "overflow_checks"):
+            snapshots.validate(wrapping, None, "before")
+        self.assertIn("lua", snapshots.validate(wrapping, None, None))
         for key, value in dict(machine={"cpu": "other"}, environment={"CC": "other"}, profile="debug",
                                features="other", rustc="other", cargo="other", workload_sha256="1" * 64,
                                upstream_sha256="2" * 64, runs=1, samples=5, warmups=3, batch_ms=30,

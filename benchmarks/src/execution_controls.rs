@@ -107,6 +107,7 @@ pub(super) fn run(options: &Options) {
     let bytes = compile_artifact(
         &sdk,
         SourceFile::new("execution-controls.kgr", SOURCE),
+        options.overflow_checks,
         &cancel,
     );
     let verified = verify_artifact(&bytes, &cancel);

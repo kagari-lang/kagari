@@ -14,6 +14,7 @@ use kagari_exec::{
     exec_types::named::NamedDeclaration, source::MAX_SOURCE_BYTES, updates::DemandEnvelope,
 };
 use kagari_source::source::SourceFile;
+use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
     path::{self, Path},
@@ -33,8 +34,9 @@ pub(crate) struct Replay {
 
 pub(crate) struct Candidate(CheckedModule, Origin);
 
-fn options(cancel: &CancellationToken) -> ArtifactOptions {
+fn options(overflow: OverflowPolicy, cancel: &CancellationToken) -> ArtifactOptions {
     let mut options = ArtifactOptions::default();
+    options.lowering.overflow = overflow;
     options.lowering.cancel = cancel.clone();
     options
 }
@@ -56,7 +58,7 @@ impl Engine {
     }
 
     fn link_source(&self, candidate: Candidate, cancel: &CancellationToken) -> Result<Program> {
-        let verified = exports::prepare(&candidate.0, &options(cancel).lowering)?;
+        let verified = exports::prepare(&candidate.0, &options(self.0.overflow, cancel).lowering)?;
         let inner = self.0.engine.link(verified, cancel)?;
         Ok(Program {
             inner,
@@ -162,7 +164,7 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         Ok(self
             .document(text, cancel)?
-            .artifact(cancel)?
+            .artifact(self.0.overflow, cancel)?
             .to_bytes(cancel)?)
     }
 
@@ -180,7 +182,7 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         Ok(self
             .document(text, cancel)?
-            .artifact(cancel)?
+            .artifact(self.0.overflow, cancel)?
             .to_application_bytes(cancel)?)
     }
 
@@ -198,7 +200,7 @@ impl Engine {
     ) -> Result<Vec<PackageBytes>> {
         Ok(self
             .project(manifest.as_ref(), cancel)?
-            .artifact(cancel)?
+            .artifact(self.0.overflow, cancel)?
             .to_packages(cancel)?)
     }
 
@@ -215,14 +217,18 @@ impl Engine {
     ) -> Result<Vec<u8>> {
         Ok(self
             .project(manifest.as_ref(), cancel)?
-            .artifact(cancel)?
+            .artifact(self.0.overflow, cancel)?
             .to_application_bytes(cancel)?)
     }
 }
 
 impl Candidate {
-    fn artifact(self, cancel: &CancellationToken) -> Result<CompactArtifact> {
-        Ok(exports::export(&self.0, options(cancel))?)
+    fn artifact(
+        self,
+        overflow: OverflowPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<CompactArtifact> {
+        Ok(exports::export(&self.0, options(overflow, cancel))?)
     }
 
     fn capture(self) -> Replay {
@@ -236,10 +242,15 @@ impl Candidate {
         self,
         demands: &DemandEnvelope,
         headers: &[NamedDeclaration],
+        overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactProgram, Replay)> {
-        let product =
-            exports::prepare_retained(&self.0, &options(cancel).lowering, demands, headers)?;
+        let product = exports::prepare_retained(
+            &self.0,
+            &options(overflow, cancel).lowering,
+            demands,
+            headers,
+        )?;
         Ok((product, self.capture()))
     }
 }

@@ -5,9 +5,8 @@ use kagari_exec::{
     numeric_exec::NumericOperation,
 };
 use kagari_hir::hir::expr::ops::BinaryOp;
-use kagari_types::{
-    integer::IntegerOp, language::constructors::NativeTypeConstructor, scalar::BuiltinType,
-};
+use kagari_sema::typeck::scalar::integer_operator;
+use kagari_types::{language::constructors::NativeTypeConstructor, scalar::BuiltinType};
 
 /// The compiler owns executable representation; HIR carries no storage classification.
 pub(crate) fn native_representation(id: &DefinitionId) -> TypeDefKind {
@@ -23,21 +22,8 @@ pub(crate) fn lower_numeric_operation(
     rhs: BuiltinType,
 ) -> Option<NumericOperation> {
     input.integer_layout()?;
-    let op = match op {
-        BinaryOp::Add => IntegerOp::CheckedAdd,
-        BinaryOp::Sub => IntegerOp::CheckedSub,
-        BinaryOp::Mul => IntegerOp::CheckedMul,
-        BinaryOp::Div => IntegerOp::CheckedDiv,
-        BinaryOp::Rem => IntegerOp::CheckedRem,
-        BinaryOp::BitAnd => IntegerOp::BitAnd,
-        BinaryOp::BitOr => IntegerOp::BitOr,
-        BinaryOp::BitXor => IntegerOp::BitXor,
-        BinaryOp::Shl => IntegerOp::Shl,
-        BinaryOp::Shr => IntegerOp::Shr,
-        _ => return None,
-    };
     Some(NumericOperation {
-        op,
+        op: integer_operator(op)?,
         input,
         rhs: Some(rhs),
     })

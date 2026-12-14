@@ -661,6 +661,7 @@ mod native_return {
         ) -> Result<JitImage, JitPreparationError> {
             let projected = bodies[0].as_ref();
             let expected = JitBody {
+                overflow: Default::default(),
                 slots: vec![ValueType::I32],
                 param_count: 0,
                 outgoing_scalars: 0,

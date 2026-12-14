@@ -57,7 +57,7 @@ manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 
 JIT and AOT handle eligible synchronous bodies with Compact control flow,
 including multiple returns, back edges and switch tables. It preserves
-width-exact checked arithmetic, shifts and conversions. Floating remainder uses
+the executable's width-exact arithmetic policy, shifts and conversions. Floating remainder uses
 an ABI leaf helper. The JIT can substitute [admitted calls](jit.md#runtime-abi-and-safepoints).
 Eligible direct calls and checked generated callbacks can also link to a body in the same immutable
 JIT image, subject to [frame and root publication](../architecture/runtime/calls.md#same-image-machine-calls).

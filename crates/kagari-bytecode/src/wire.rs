@@ -1,7 +1,7 @@
 //! Bounded `.kbc` v2 file codec for unverified compact products.
 //!
 //! The header is `KBC2` followed by the little-endian `u16` ISA version. The
-//! body starts with the root and `u32` module/function counts, then the shared
+//! body starts with the tagged root and `u32` module/function counts, then the shared
 //! portable definition table, exports, executable source manifest, and update
 //! evidence, followed by module and function records in index order. Compact
 //! vectors carry `u32` lengths; shared records use fixed-integer little-endian codecs.
@@ -48,6 +48,7 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
+    decode_limits::MAX_MODULES,
     exec_types::ModuleContract,
     exports::{ProgramExports, wire::ProgramExportsRecord},
     source::{manifest::SourceManifest, wire::SourceManifestRecord},
@@ -57,6 +58,7 @@ use kagari_exec::{
         wire::UpdateEvidenceRecord,
     },
 };
+use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     collections::HashSet,
     io::{Error as IoError, ErrorKind},
@@ -66,6 +68,11 @@ use thiserror::Error;
 pub const MAGIC: [u8; 4] = *b"KBC2";
 pub const ISA_VERSION: u16 = 2;
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+// The checked encoding keeps a clear top bit. Only the wire root carries
+// the tag. Bounds::new checks the actual index on both encode and decode.
+const WRAPPING: u32 = 1 << 31;
+const _: () = assert!(MAX_MODULES <= WRAPPING as usize);
 
 #[derive(Debug, Error)]
 pub enum CompactCodecError {
@@ -170,8 +177,12 @@ fn encode_header(
     let cancel = out.cancel;
     out.bytes(&MAGIC)?;
     out.bytes(&ISA_VERSION.to_le_bytes())?;
+    let flags = match program.overflow {
+        OverflowPolicy::Checked => 0,
+        OverflowPolicy::Wrapping => WRAPPING,
+    };
     out.record(&(
-        program.root,
+        (program.root.index() as u32) | flags,
         program.modules.len() as u32,
         program.functions.len() as u32,
     ))?;
@@ -215,6 +226,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
     };
     let mut input = Input::new(bytes, cancel);
     let Header {
+        overflow,
         root,
         mut bounds,
         table,
@@ -243,6 +255,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
         return Err(Error::TrailingBytes);
     }
     let program = CompactProgram {
+        overflow,
         root,
         modules,
         functions,
@@ -259,6 +272,7 @@ pub fn decode(bytes: &[u8], cancel: &CancellationToken) -> Result<CompactProgram
 }
 
 struct Header {
+    overflow: OverflowPolicy,
     root: ModuleRef,
     bounds: Bounds,
     table: PortableDefinitionTable,
@@ -275,7 +289,9 @@ fn decode_header(input: &mut Input<'_, '_>) -> Result<Header, Error> {
     if version != ISA_VERSION {
         return Err(Error::UnsupportedIsa(version));
     }
-    let (root, modules, functions): (ModuleRef, u32, u32) = input.record()?;
+    let (tagged, modules, functions): (u32, u32, u32) = input.record()?;
+    let overflow = OverflowPolicy::from_checks(tagged & WRAPPING == 0);
+    let root = ModuleRef::new((tagged & !WRAPPING) as usize);
     let bounds = Bounds::new(root, modules as usize, functions as usize)?;
     let table = input.definitions()?;
     let definitions = table.decode()?;
@@ -303,6 +319,7 @@ fn decode_header(input: &mut Input<'_, '_>) -> Result<Header, Error> {
     bounds.evidence(&update_evidence, cancel)?;
     Ok(Header {
         evidence_digest,
+        overflow,
         root,
         bounds,
         table,

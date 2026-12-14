@@ -277,6 +277,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         &mut owner,
         [
             JitBody {
+                overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
                 outgoing_scalars: 0,
@@ -289,6 +290,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
+                overflow: Default::default(),
                 slots: vec![I64],
                 param_count: 1,
                 outgoing_scalars: 0,
@@ -301,6 +303,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
+                overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
                 outgoing_scalars: 0,
@@ -341,6 +344,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         &mut owner,
         [
             JitBody {
+                overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
                 outgoing_scalars: 0,
@@ -362,6 +366,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
+                overflow: Default::default(),
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
                 outgoing_scalars: 0,
@@ -408,6 +413,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
+                overflow: Default::default(),
                 slots: vec![I32, I64],
                 param_count: 1,
                 outgoing_scalars: 0,
@@ -477,6 +483,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
             outgoing_scalars: 0,
@@ -512,6 +519,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         &mut owner,
         [
             JitBody {
+                overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
                 outgoing_scalars: 0,
@@ -538,6 +546,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 ],
             },
             JitBody {
+                overflow: Default::default(),
                 slots: vec![I32],
                 param_count: 1,
                 outgoing_scalars: 0,
@@ -611,6 +620,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![I32, Bool],
             param_count: 2,
             outgoing_scalars: 0,
@@ -702,6 +712,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
             outgoing_scalars: 0,
@@ -775,6 +786,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![I32, F64, Bool],
             param_count: 3,
             outgoing_scalars: 4,
@@ -847,6 +859,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![I32, F32],
             param_count: 2,
             outgoing_scalars: 0,
@@ -913,6 +926,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![F64],
             param_count: 0,
             outgoing_scalars: 1,
@@ -996,6 +1010,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![F64, F64, I32],
             param_count: 3,
             outgoing_scalars: 3,
@@ -1102,6 +1117,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
+        overflow: Default::default(),
         slots: vec![],
         param_count: 0,
         outgoing_scalars: 0,
@@ -1135,6 +1151,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         clear: 0,
     };
     let parent = JitBody {
+        overflow: Default::default(),
         slots: vec![],
         param_count: 0,
         outgoing_scalars: 0,
@@ -1189,6 +1206,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            overflow: Default::default(),
             slots: vec![I32],
             param_count: 0,
             outgoing_scalars: 1,

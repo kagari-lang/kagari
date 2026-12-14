@@ -151,6 +151,42 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
 }
 
 #[test]
+fn project_build_freezes_the_script_overflow_policy() {
+    let project = Project::new();
+    project.write(
+        "Kagari.toml",
+        "[package]\nname = 'app'\nversion = '1.0.0'\n",
+    );
+    project.write("src/lib.kgr", include_str!("fixtures/tail-trap.kgr"));
+    let run = project.run(&["run", "--overflow-checks", "off"]);
+    assert!(run.status.success(), "{run:?}");
+
+    let build = |args: &[&str]| {
+        let output = project.run(args);
+        assert!(output.status.success(), "{output:?}");
+        let report = String::from_utf8(output.stdout).unwrap();
+        report
+            .trim_end()
+            .strip_prefix("built app: ")
+            .unwrap()
+            .to_owned()
+    };
+    let checked = build(&["build"]);
+    let wrapping = build(&["build", "--release"]);
+    assert_ne!(checked, wrapping);
+    fs::remove_file(project.0.join("src/lib.kgr")).unwrap();
+
+    let trap = project.run(&["run", &checked]);
+    assert_eq!(trap.status.code(), Some(1), "{trap:?}");
+    assert!(
+        String::from_utf8_lossy(&trap.stderr).contains("integer overflow"),
+        "{trap:?}"
+    );
+    let run = project.run(&["run", &wrapping]);
+    assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
 fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let project = Project::new();
     project.write("single/output.kgr", include_str!("fixtures/std-io.kgr"));

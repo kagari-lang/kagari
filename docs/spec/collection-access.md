@@ -114,6 +114,9 @@ Replacing `readable[0]` or calling `readable.push(...)` is rejected. Updating it
 referenced Cell is permitted and requires no container writeback. Read-only views
 provide neither deep freezing nor snapshots. Structural edits through any writable alias
 invalidate existing Std cursors, which check revisions on subsequent reads.
+A structural revision must never wrap back to a value held by an old
+cursor. Exhaustion traps before the edit commits in either
+[integer profile](value-semantics.md#explicit-integer-arithmetic).
 
 ## Conversion and dispatch
 

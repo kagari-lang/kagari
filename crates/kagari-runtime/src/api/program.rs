@@ -13,6 +13,7 @@ use kagari_exec::{
     exec_types::named::NamedDeclaration, exports::path::PublicPathError, updates::DemandEnvelope,
 };
 use kagari_types::{
+    arithmetic::OverflowPolicy,
     callable::Signature,
     ty::{Ty, TyKind},
 };
@@ -135,6 +136,11 @@ impl Program {
         Self { linked, pages }
     }
 
+    /// Return the runtime integer overflow policy recorded in this artifact.
+    pub fn overflow_policy(&self) -> OverflowPolicy {
+        self.linked.image.overflow
+    }
+
     /// Create an isolated actor on this exact image with its own heap and limits.
     pub fn runtime(&self, limits: RuntimeLimits) -> Runtime {
         Runtime::dedicated(self.linked.image.clone(), limits, self.pages.clone())
@@ -242,6 +248,11 @@ impl Program {
 }
 
 impl SharedProgram {
+    /// Return the integer overflow policy shared by every epoch of this installation.
+    pub fn overflow_policy(&self) -> OverflowPolicy {
+        self.publication.committed().image.overflow
+    }
+
     /// Inspect the current publication, independent of actor adoption.
     pub fn tiered_stats(&self) -> Option<TieredStats> {
         self.publication.committed().image.code.compiled.stats()

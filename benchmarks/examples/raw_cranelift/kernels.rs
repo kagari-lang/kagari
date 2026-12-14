@@ -1,6 +1,6 @@
-//! Handwritten CLIF for the checked loops in the matched fixtures.
+//! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
-//! arithmetic overflow stops the process. There is no Runtime trap adapter.
+//! checked overflow stops the process. There is no Runtime trap adapter.
 use super::{Method, READERS};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
@@ -11,14 +11,20 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::FunctionBuilder;
 use std::{iter::once, mem::offset_of};
 
-fn add(b: &mut FunctionBuilder, x: Value, y: Value) -> Value {
+fn add<const CHECKED: bool>(b: &mut FunctionBuilder, x: Value, y: Value) -> Value {
+    if !CHECKED {
+        return b.ins().iadd(x, y);
+    }
     let (value, overflow) = b.ins().sadd_overflow(x, y);
     b.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
     value
 }
 
-fn mul(b: &mut FunctionBuilder, x: Value, k: i64) -> Value {
+fn mul<const CHECKED: bool>(b: &mut FunctionBuilder, x: Value, k: i64) -> Value {
     let y = b.ins().iconst(I32, k);
+    if !CHECKED {
+        return b.ins().imul(x, y);
+    }
     let (value, overflow) = b.ins().smul_overflow(x, y);
     b.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
     value
@@ -39,11 +45,11 @@ fn bounded_mul_add(b: &mut FunctionBuilder, x: Value, factor: i64, bias: i64) ->
     b.ins().iadd_imm_s(scaled, bias)
 }
 
-fn step(b: &mut FunctionBuilder, x: Value, small: bool) -> Value {
+fn step<const CHECKED: bool>(b: &mut FunctionBuilder, x: Value, small: bool) -> Value {
     let (factor, bias, divisor) = if small { (3, 7, 251) } else { (17, 13, 65521) };
-    let scaled = mul(b, x, factor);
+    let scaled = mul::<CHECKED>(b, x, factor);
     let bias = b.ins().iconst(I32, bias);
-    let sum = add(b, scaled, bias);
+    let sum = add::<CHECKED>(b, scaled, bias);
     rem(b, sum, divisor)
 }
 
@@ -103,7 +109,12 @@ fn counted<const N: usize>(
 
 // Compare three distinct machine callees at one dynamic site to a version
 // where all methods have been proven to read the same immutable field.
-fn rotate(b: &mut FunctionBuilder, n: Value, methods: Value, specialize: bool) -> Value {
+fn rotate<const CHECKED: bool>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    methods: Value,
+    specialize: bool,
+) -> Value {
     let ptr = b.func.dfg.value_type(methods);
     let receiver = offset_of!(Method, receiver) as i32;
     let mem = MemFlagsData::trusted();
@@ -130,7 +141,7 @@ fn rotate(b: &mut FunctionBuilder, n: Value, methods: Value, specialize: bool) -
                 let object = b.ins().load(ptr, mem, first, receiver);
                 indirect(b, target, object)
             };
-            [add(b, sum, term), second, third, first]
+            [add::<CHECKED>(b, sum, term), second, third, first]
         },
     );
     total
@@ -145,10 +156,10 @@ fn float_loop(b: &mut FunctionBuilder, n: Value) -> Value {
     b.ins().fcvt_to_sint_sat(I32, state)
 }
 
-fn fields(b: &mut FunctionBuilder, n: Value, object: Option<Value>) -> Value {
+fn fields<const CHECKED: bool>(b: &mut FunctionBuilder, n: Value, object: Option<Value>) -> Value {
     let one = b.ins().iconst(I32, 1);
     // Each field increases by one every other iteration. For n <= i32::MAX
-    // neither field can overflow. The final checksum is still checked.
+    // neither field can overflow. The final checksum follows the build policy.
     let [left, right] = if let Some(ptr) = object {
         counted(b, n, [], |b, _, []| {
             let left = field(b, ptr, 8);
@@ -169,11 +180,16 @@ fn fields(b: &mut FunctionBuilder, n: Value, object: Option<Value>) -> Value {
             [right, b.ins().iadd(left, one)]
         })
     };
-    let twice = mul(b, right, 2);
-    add(b, left, twice)
+    let twice = mul::<CHECKED>(b, right, 2);
+    add::<CHECKED>(b, left, twice)
 }
 
-fn fib(b: &mut FunctionBuilder, target: FuncRef, n: Value, levels: u8) -> Value {
+fn fib<const CHECKED: bool>(
+    b: &mut FunctionBuilder,
+    target: FuncRef,
+    n: Value,
+    levels: u8,
+) -> Value {
     if levels == 0 {
         return call(b, target, n);
     }
@@ -185,10 +201,10 @@ fn fib(b: &mut FunctionBuilder, target: FuncRef, n: Value, levels: u8) -> Value 
     b.switch_to_block(recurse);
     // n >= 2 proves both decrements safe.
     let a = b.ins().iadd_imm_s(n, -1);
-    let left = fib(b, target, a, levels - 1);
+    let left = fib::<CHECKED>(b, target, a, levels - 1);
     let a = b.ins().iadd_imm_s(n, -2);
-    let right = fib(b, target, a, levels - 1);
-    let sum = add(b, left, right);
+    let right = fib::<CHECKED>(b, target, a, levels - 1);
+    let sum = add::<CHECKED>(b, left, right);
     b.ins().jump(done, &[sum.into()]);
     b.switch_to_block(done);
     out
@@ -212,7 +228,7 @@ fn branch(b: &mut FunctionBuilder, state: Value, specialized: bool) -> Value {
     out
 }
 
-fn packed(b: &mut FunctionBuilder, ptr: Value, i: Value, one: Value) {
+fn packed<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value, i: Value, one: Value) {
     // The caller supplies 256 aligned i32s. The mask bounds every access.
     let index = b.ins().band_imm_u(i, 255);
     let address_type = b.func.dfg.value_type(ptr);
@@ -221,22 +237,22 @@ fn packed(b: &mut FunctionBuilder, ptr: Value, i: Value, one: Value) {
     let addr = b.ins().iadd(ptr, offset);
     let mem = MemFlagsData::trusted();
     let old = b.ins().load(I32, mem, addr, 0);
-    let value = add(b, old, one);
+    let value = add::<CHECKED>(b, old, one);
     b.ins().store(mem, value, addr, 0);
 }
 
-fn checksum(b: &mut FunctionBuilder, ptr: Value) -> Value {
+fn checksum<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value) -> Value {
     let mem = MemFlagsData::trusted();
     let first = b.ins().load(I32, mem, ptr, 0);
     let mid = b.ins().load(I32, mem, ptr, 127 * 4);
-    let mid = mul(b, mid, 2);
-    let sum = add(b, first, mid);
+    let mid = mul::<CHECKED>(b, mid, 2);
+    let sum = add::<CHECKED>(b, first, mid);
     let last = b.ins().load(I32, mem, ptr, 255 * 4);
-    let last = mul(b, last, 4);
-    add(b, sum, last)
+    let last = mul::<CHECKED>(b, last, 4);
+    add::<CHECKED>(b, sum, last)
 }
 
-pub(super) fn emit(
+pub(super) fn emit<const CHECKED: bool>(
     b: &mut FunctionBuilder,
     name: &str,
     args: &[Value],
@@ -246,24 +262,24 @@ pub(super) fn emit(
     match name {
         _ if READERS.contains(&name) => return field(b, n, 8),
         "interface_poly" | "interface_poly_scalarized" => {
-            return rotate(b, n, args[1], name == "interface_poly_scalarized");
+            return rotate::<CHECKED>(b, n, args[1], name == "interface_poly_scalarized");
         }
         "float_f64_loop" => return float_loop(b, n),
         "struct_field_flat_rw" | "struct_field_scalarized" => {
-            return fields(b, n, args.get(1).copied());
+            return fields::<CHECKED>(b, n, args.get(1).copied());
         }
-        "step" | "mix" => return step(b, n, name == "step"),
-        "fibonacci" => return fib(b, target.unwrap(), n, 1),
-        "fib_inline" => return fib(b, target.unwrap(), n, 2),
+        "step" | "mix" => return step::<CHECKED>(b, n, name == "step"),
+        "fibonacci" => return fib::<CHECKED>(b, target.unwrap(), n, 1),
+        "fib_inline" => return fib::<CHECKED>(b, target.unwrap(), n, 2),
         _ => {}
     }
     if name == "array_i32_rw" {
         let one = b.ins().iconst(I32, 1);
         counted(b, n, [], |b, i, []| {
-            packed(b, args[1], i, one);
+            packed::<CHECKED>(b, args[1], i, one);
             []
         });
-        return checksum(b, args[1]);
+        return checksum::<CHECKED>(b, args[1]);
     }
     let zero = b.ins().iconst(I32, 0);
     let init = b
@@ -274,7 +290,7 @@ pub(super) fn emit(
             "arithmetic" => rem(b, i, 97),
             "arithmetic_unsigned" => nonnegative_rem(b, i, 97),
             "branches" => {
-                state = step(b, state, false);
+                state = step::<CHECKED>(b, state, false);
                 branch(b, state, false)
             }
             "branches_specialized" => {
@@ -286,7 +302,7 @@ pub(super) fn emit(
             "forms_direct" | "forms_helper" => {
                 state = match target {
                     Some(f) => call(b, f, state),
-                    None => step(b, state, true),
+                    None => step::<CHECKED>(b, state, true),
                 };
                 state
             }
@@ -305,7 +321,7 @@ pub(super) fn emit(
                 let x = rem(b, i, 97);
                 match target {
                     Some(f) => call(b, f, x),
-                    None => step(b, x, false),
+                    None => step::<CHECKED>(b, x, false),
                 }
             }
             "calls_specialized" => {
@@ -316,7 +332,7 @@ pub(super) fn emit(
             }
             _ => unreachable!(),
         };
-        [state, add(b, sum, term)]
+        [state, add::<CHECKED>(b, sum, term)]
     });
     total
 }

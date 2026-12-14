@@ -51,6 +51,7 @@ pub(crate) enum Command {
     },
     BuildAot {
         source: PathBuf,
+        script: ScriptBuild,
         output: PathBuf,
     },
     RunAot {
@@ -66,11 +67,13 @@ pub(crate) enum Command {
     },
     BuildSource {
         source: PathBuf,
+        script: ScriptBuild,
         output: PathBuf,
         kind: ArtifactKind,
     },
     RunSource {
         source: PathBuf,
+        script: ScriptBuild,
     },
     RunArtifact {
         artifact: PathBuf,
@@ -112,6 +115,7 @@ pub(crate) struct ProjectArgs {
     pub locked: bool,
     pub offline: bool,
     pub output: Option<PathBuf>,
+    pub script: ScriptBuild,
 }
 
 #[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
@@ -228,6 +232,26 @@ struct Resolution {
     frozen: bool,
 }
 
+#[derive(Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[command(next_help_heading = "Source compilation")]
+pub(crate) struct ScriptBuild {
+    /// Build a release script. Ordinary integer +, -, * and negation wrap by default.
+    #[arg(long)]
+    pub release: bool,
+
+    /// Override integer overflow checks. Defaults to on without --release.
+    #[arg(long, value_name = "on|off", value_parser = overflow_checks)]
+    pub overflow_checks: Option<bool>,
+}
+
+fn overflow_checks(value: &str) -> Result<bool, &'static str> {
+    match value {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("overflow checks must be on or off"),
+    }
+}
+
 #[derive(Args)]
 #[command(
     after_help = "Without a target, run the selected project's main entry. Bytecode runs without source. Use the dependency files reported for this root by the same build, e.g. kg run server.kbc --dep combat.kbc --dep rules.kbc. A .kapp already includes its application packages."
@@ -252,6 +276,9 @@ struct RunArgs {
     /// Force interpreter execution.
     #[arg(long, overrides_with = "jit")]
     no_jit: bool,
+
+    #[command(flatten)]
+    script: ScriptBuild,
 
     #[command(flatten)]
     selection: Selection,
@@ -280,6 +307,9 @@ struct BuildArgs {
     /// Override one root output path. Dependency packages keep their default paths. With --aot, supply a directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
+
+    #[command(flatten)]
+    script: ScriptBuild,
 
     #[command(flatten)]
     selection: Selection,
@@ -427,7 +457,10 @@ impl RunArgs {
             }
         } else if let Some(source) = self.target {
             match source.extension().and_then(OsStr::to_str) {
-                Some("kgr") if self.dependencies.is_empty() => Command::RunSource { source },
+                Some("kgr") if self.dependencies.is_empty() => Command::RunSource {
+                    source,
+                    script: self.script,
+                },
                 Some("kgr") => {
                     return Err(Error::raw(
                         ErrorKind::InvalidValue,
@@ -448,9 +481,22 @@ impl RunArgs {
         } else {
             Command::Project {
                 action: ProjectAction::Run,
-                options: self.selection.project(self.resolution),
+                options: ProjectArgs {
+                    script: self.script,
+                    ..self.selection.project(self.resolution)
+                },
             }
         };
+        if matches!(
+            command,
+            Command::RunAot { .. } | Command::RunArtifact { .. }
+        ) && self.script != ScriptBuild::default()
+        {
+            return Err(Error::raw(
+                ErrorKind::ArgumentConflict,
+                "--release and --overflow-checks require source or a project. Artifacts use their build settings.",
+            ));
+        }
         Ok(Cli {
             command,
             jit: self.jit && !self.no_jit,
@@ -479,6 +525,7 @@ impl BuildArgs {
                 action: ProjectAction::Build(kind),
                 options: ProjectArgs {
                     output: self.output,
+                    script: self.script,
                     ..self.selection.project(self.resolution)
                 },
             });
@@ -486,11 +533,13 @@ impl BuildArgs {
         require_source(&source, "build")?;
         if self.aot {
             Ok(Command::BuildAot {
+                script: self.script,
                 source,
                 output: self.output.expect("--aot requires an output directory"),
             })
         } else {
             Ok(Command::BuildSource {
+                script: self.script,
                 output: self
                     .output
                     .unwrap_or_else(|| source.with_extension(kind.extension())),

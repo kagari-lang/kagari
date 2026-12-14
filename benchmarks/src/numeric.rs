@@ -59,7 +59,12 @@ pub(super) fn run(options: &Options) {
     let (sdk, engine) = benchmark_sdk();
     let cancel = CancellationToken::default();
     let start = Instant::now();
-    let artifact = compile_artifact(&sdk, SourceFile::new("numeric_matrix.kgr", text), &cancel);
+    let artifact = compile_artifact(
+        &sdk,
+        SourceFile::new("numeric_matrix.kgr", text),
+        options.overflow_checks,
+        &cancel,
+    );
     eprintln!(
         "numeric source_to_artifact_ns={}",
         start.elapsed().as_nanos()

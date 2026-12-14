@@ -41,6 +41,7 @@ use kagari_sema::{
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
+    arithmetic::OverflowPolicy,
     language::Protocol,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -73,6 +74,8 @@ mod statics;
 
 #[derive(Debug, Clone)]
 pub struct MirLoweringOptions {
+    /// Runtime integer semantics, resolved independently of optimization.
+    pub overflow: OverflowPolicy,
     /// Bounded optimization of the normalized SSA product.
     pub optimization: PassOptions,
     pub max_generic_instances: usize,
@@ -85,6 +88,7 @@ pub struct MirLoweringOptions {
 impl Default for MirLoweringOptions {
     fn default() -> Self {
         Self {
+            overflow: OverflowPolicy::Checked,
             optimization: PassOptions {
                 level: OptLevel::None,
                 ..PassOptions::default()

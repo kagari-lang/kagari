@@ -1,5 +1,5 @@
 //! Share SDK setup across independent cases, never actors or timed samples.
-use std::{env, fs, hint::black_box, path::Path, time::Instant};
+use std::{fs, hint::black_box, path::Path, time::Instant};
 
 use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
@@ -75,6 +75,7 @@ impl<'a> Input<'a> {
 }
 
 struct Sampling {
+    overflow_checks: bool,
     warmups: usize,
     samples: usize,
     batch_ms: u128,
@@ -145,6 +146,11 @@ impl Sampling {
         mode: &str,
         cancel: &CancellationToken,
     ) {
+        assert_eq!(
+            program.overflow_policy().is_checked(),
+            self.overflow_checks,
+            "AWFY artifact and requested integer policy differ"
+        );
         let backend = match mode {
             "jit" => Backend::Jit,
             "aot" => Backend::Aot,
@@ -206,16 +212,16 @@ impl Sampling {
     }
 }
 
-pub(super) fn run() {
-    let mut args = env::args().skip(2);
+pub(super) fn run(overflow_checks: bool, mut args: impl Iterator<Item = String>) {
     let mode = args.next().expect("AWFY mode");
     let cancel = CancellationToken::default();
     if mode == "profile" {
         let name = args.next().unwrap();
         let input = Input::new(&name, "full", 0);
         let (sdk, engine) = benchmark_sdk();
-        let bytes = compile_artifact(&sdk, input.source(), &cancel);
+        let bytes = compile_artifact(&sdk, input.source(), overflow_checks, &cancel);
         let sampling = Sampling {
+            overflow_checks,
             warmups: 0,
             samples: 0,
             batch_ms: 0,
@@ -225,6 +231,7 @@ pub(super) fn run() {
     }
     let scale = args.next().expect("AWFY scale");
     let sampling = Sampling {
+        overflow_checks,
         warmups: args.next().unwrap().parse().unwrap(),
         samples: args.next().unwrap().parse().unwrap(),
         batch_ms: args.next().unwrap().parse().unwrap(),
@@ -248,7 +255,11 @@ pub(super) fn run() {
         };
         let path = args.next().expect("AWFY artifact");
         if mode == "compile" {
-            fs::write(path, compile_artifact(source, input.source(), &cancel)).unwrap();
+            fs::write(
+                path,
+                compile_artifact(source, input.source(), overflow_checks, &cancel),
+            )
+            .unwrap();
         } else {
             let bytes = fs::read(path).unwrap();
             sampling.linked(engine, &bytes, input.report, &mode, &cancel);

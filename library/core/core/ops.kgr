@@ -54,7 +54,7 @@ pub enum ControlFlow<B, C> {
 ///
 /// Here `Output` is `Position`, so the caller can use the result as a position
 /// without converting it. The implementation constructs a new position. Its
-/// inner `i32` addition uses Kagari's checked arithmetic and traps on overflow.
+/// inner `i32` addition follows the script overflow setting.
 ///
 /// ```kagari
 /// use core::ops::Add;
@@ -101,7 +101,7 @@ pub trait Sub<Rhs> {
 }
 
 /// Defines `left * right`. Multiplying a vector by a scalar need not take two
-/// operands of the same type. Builtin integer multiplication traps on overflow.
+/// operands of the same type. Builtin integer multiplication follows the script overflow setting.
 #[lang = "mul"]
 pub trait Mul<Rhs> {
     /// Type of the product.
@@ -192,7 +192,7 @@ pub trait Shr<Rhs> {
 }
 
 /// Defines unary `-value`, not subtraction of a right operand. Negating the
-/// minimum builtin signed integer traps because its positive value does not fit.
+/// minimum builtin signed integer traps with checks on and wraps to itself otherwise.
 #[lang = "neg"]
 pub trait Neg {
     /// Type of the negated value.

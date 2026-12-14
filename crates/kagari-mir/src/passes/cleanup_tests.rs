@@ -15,7 +15,7 @@ use kagari_exec::{
     abi::representation::ValueType, exec_types::ConcreteFunctionIdentity, operations::BinaryOp,
     slots::SemanticSlots,
 };
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{arithmetic::OverflowPolicy, scalar::BuiltinType, ty::Ty};
 
 fn value(index: usize) -> MirValue {
     MirValue {
@@ -170,7 +170,13 @@ fn divisions(cancel: &CancellationToken) -> VerifiedMirModule {
 #[test]
 fn forwarding_collapses_only_the_agreeing_column_and_retains_the_first_trap() {
     let cancel = CancellationToken::default();
-    let result = optimize(divisions(&cancel), &PassOptions::default(), &cancel).unwrap();
+    let result = optimize(
+        divisions(&cancel),
+        OverflowPolicy::Checked,
+        &PassOptions::default(),
+        &cancel,
+    )
+    .unwrap();
     assert_eq!(result.statistics.copies_removed, 1);
     let [entry, join] = result.module.functions[0].blocks.as_slice() else {
         panic!("expected branch and join")

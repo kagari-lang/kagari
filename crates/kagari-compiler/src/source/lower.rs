@@ -303,9 +303,14 @@ pub(crate) fn optimize_module(
     module: VerifiedMirModule,
     options: &MirLoweringOptions,
 ) -> Result<VerifiedMirModule, MirLoweringError> {
-    optimize(module, &options.optimization, &options.cancel)
-        .map(|result| result.module)
-        .map_err(verification_error)
+    optimize(
+        module,
+        options.overflow,
+        &options.optimization,
+        &options.cancel,
+    )
+    .map(|result| result.module)
+    .map_err(verification_error)
 }
 
 fn verification_error(error: MirVerificationError) -> MirLoweringError {

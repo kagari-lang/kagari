@@ -144,26 +144,17 @@ fn module(blocks: Vec<BasicBlock>, types: &[ValueType], return_type: ValueType) 
 fn run(raw: MirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-    apply(&mut raw, &mut work(&cancel)).unwrap();
+    apply(&mut raw, &mut Work::checked(&cancel, true, 10_000)).unwrap();
     verify_mir(raw, &cancel).unwrap()
 }
 
 fn sweep(checked: VerifiedMirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
-    let mut work = work(&cancel);
+    let mut work = Work::checked(&cancel, true, 10_000);
     let removals = dead::find(&checked, &mut work).unwrap();
     let mut raw = checked.into_unverified();
     compaction::apply(&mut raw, &removals, &mut work).unwrap();
     verify_mir(raw, &cancel).unwrap()
-}
-
-fn work(cancel: &CancellationToken) -> Work<'_> {
-    Work {
-        release: true,
-        used: 0,
-        limit: 10_000,
-        cancel,
-    }
 }
 
 fn debug_local(function: &mut MirFunction) -> LocalId {

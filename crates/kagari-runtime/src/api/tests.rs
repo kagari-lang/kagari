@@ -15,7 +15,9 @@ use kagari_exec::{
     exports::ExportNamespace,
 };
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    arithmetic::OverflowPolicy, scalar::BuiltinType, ty::Ty, visibility::Visibility,
+};
 
 use crate::{
     code::{
@@ -69,6 +71,7 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
     let dynamic = program.function("status").unwrap();
     let read = program.bind::<(), i32>("status").unwrap();
     let mut frozen = program.runtime(RuntimeLimits::default());
+    assert_eq!(program.overflow_policy(), OverflowPolicy::Checked);
     let shared = program.into_shared();
     let mut first = shared.runtime(RuntimeLimits::default());
     let mut sibling = shared.runtime(RuntimeLimits::default());
@@ -100,6 +103,17 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
     ));
     let draft = |value| wire_draft(aliased_entry(value, true));
     let winner = shared.prepare_update(draft(-19), &cancel).unwrap();
+    let mut changed = aliased_entry(-23, true);
+    changed.overflow = OverflowPolicy::Wrapping;
+    assert!(matches!(
+        shared.prepare_update(wire_draft(changed), &cancel),
+        Err(LinkError::IncompatibleOverflowPolicy {
+            installed: OverflowPolicy::Checked,
+            candidate: OverflowPolicy::Wrapping,
+        })
+    ));
+    assert_eq!(shared.overflow_policy(), OverflowPolicy::Checked);
+    assert_eq!(first.call_with_cancel(read, (), &cancel).unwrap(), -7);
     let stale = shared.prepare_update(draft(-21), &cancel).unwrap();
     shared.publish(winner).unwrap();
     assert!(

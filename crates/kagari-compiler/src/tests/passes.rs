@@ -16,10 +16,12 @@ use kagari_exec::operations::BinaryOp;
 use kagari_mir::{
     instruction::{CallTarget, Constant, Instruction, Terminator},
     passes::{OptLevel, PassOptions, PassResult, optimize},
+    program::optimize_program,
     verify::{MirVerificationErrorKind, VerifiedMirModule},
 };
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_sema::program::CheckedProgram;
+use kagari_types::arithmetic::OverflowPolicy;
 
 fn compile(input: &CheckedProgram, level: OptLevel) -> (VerifiedMirModule, VerifiedCompactProgram) {
     let cancel = CancellationToken::default();
@@ -43,7 +45,13 @@ fn checked(source: &str) -> VerifiedMirModule {
 }
 
 fn optimized(module: VerifiedMirModule) -> PassResult {
-    optimize(module, &Default::default(), &Default::default()).unwrap()
+    optimize(
+        module,
+        OverflowPolicy::Checked,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -271,6 +279,7 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
         let limit = insufficient + (sufficient - insufficient) / 2;
         match optimize(
             original.clone(),
+            OverflowPolicy::Checked,
             &PassOptions {
                 max_work: limit,
                 ..Default::default()
@@ -293,6 +302,7 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
     assert_eq!(
         optimize(
             original.clone(),
+            OverflowPolicy::Checked,
             &PassOptions {
                 max_work: sufficient,
                 ..Default::default()
@@ -306,6 +316,7 @@ fn compaction_reseals_multiple_blocks_with_exact_call_provenance() {
     assert!(matches!(
         optimize(
             original,
+            OverflowPolicy::Checked,
             &PassOptions {
                 max_work: insufficient,
                 ..Default::default()
@@ -348,7 +359,7 @@ fn scalar_facts_do_not_flow_through_heap_reads_or_calls() {
 }
 
 #[test]
-fn raw_unsigned_arithmetic_is_trapping_even_without_a_result_use() {
+fn unused_raw_unsigned_addition_retains_only_the_checked_trap() {
     let mut raw = checked("fn main(value: u64) { value + 1u64; }").into_unverified();
     let mut replaced = false;
     for instruction in &mut raw.functions[0].blocks[0].instructions {
@@ -373,7 +384,21 @@ fn raw_unsigned_arithmetic_is_trapping_even_without_a_result_use() {
         }
     }
     assert!(replaced);
-    let result = optimized(common::verify_edited(raw).unwrap());
+    let input = common::verify_edited(raw).unwrap();
+    let wrapping = optimize(
+        input.clone(),
+        OverflowPolicy::Wrapping,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        !wrapping.module.functions[0].blocks[0]
+            .instructions
+            .iter()
+            .any(|op| matches!(op, Instruction::Binary { .. }))
+    );
+    let result = optimized(input);
     assert!(
         result.module.functions[0].blocks[0]
             .instructions
@@ -389,10 +414,53 @@ fn raw_unsigned_arithmetic_is_trapping_even_without_a_result_use() {
 }
 
 #[test]
+fn discarded_runtime_operations_keep_independent_failures_when_wrapping() {
+    for (ty, expression, retained) in [
+        ("i32", "x * 3", false),
+        ("i64", "-x", false),
+        ("u64", "x - 1u64", false),
+        ("i8", "x + 1i8", true),
+        ("i32", "x / x", true),
+        ("i32", "x % x", true),
+        ("u64", "x << x", true),
+    ] {
+        let source = format!("fn main(x: {ty}) {{ {expression}; }}");
+        let result = optimize(
+            checked(&source),
+            OverflowPolicy::Wrapping,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let body = &result.module.functions[0];
+        let sites: Vec<_> = body
+            .blocks
+            .iter()
+            .flat_map(|b| b.instructions.iter().zip(&b.instruction_spans))
+            .filter(|(op, _)| {
+                matches!(
+                    op,
+                    Instruction::Unary { .. }
+                        | Instruction::Binary { .. }
+                        | Instruction::Numeric { .. }
+                )
+            })
+            .map(|(_, span)| &source[span.start..span.end])
+            .collect();
+        assert_eq!(
+            sites,
+            if retained { vec![expression] } else { vec![] },
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
     let original = checked("fn main() -> i32 { 1 + 2 }");
     let error = optimize(
         original.clone(),
+        OverflowPolicy::Checked,
         &PassOptions {
             max_work: 0,
             ..Default::default()
@@ -410,9 +478,14 @@ fn pass_limits_and_cancellation_do_not_publish_partial_modules() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert_eq!(
-        optimize(original, &Default::default(), &cancel)
-            .unwrap_err()
-            .kind,
+        optimize(
+            original,
+            OverflowPolicy::Checked,
+            &Default::default(),
+            &cancel
+        )
+        .unwrap_err()
+        .kind,
         MirVerificationErrorKind::Cancelled
     );
 }
@@ -469,6 +542,74 @@ fn folded_integers_respect_width_signedness_and_shift_rules() {
             "{source}"
         );
         common::compact_with_edited_root(&input, &result.module);
+    }
+}
+
+#[test]
+fn wrapping_folds_static_initializers_at_declared_width_and_keeps_the_recipe() {
+    let options = MirLoweringOptions {
+        overflow: OverflowPolicy::Wrapping,
+        ..Default::default()
+    };
+    for (source, expected) in [
+        (
+            "static val N: i8 = 127i8 + 1i8; fn main() -> i8 { N }",
+            Constant::I32(-128),
+        ),
+        (
+            "static val N: u8 = 0u8 - 1u8; fn main() -> u8 { N }",
+            Constant::I64(255),
+        ),
+        (
+            "static val N: i32 = -(-2147483647 - 1); fn main() -> i32 { N }",
+            Constant::I32(i32::MIN),
+        ),
+        (
+            "static val N: u64 = 18446744073709551615u64 * 2u64; fn main() -> u64 { N }",
+            Constant::U64(u64::MAX - 1),
+        ),
+    ] {
+        let checked = common::program_ok(source);
+        let original =
+            lower_program_with_demands(&common::compilation(&checked), &options, None).unwrap();
+        let recipe = original
+            .update_evidence()
+            .bodies
+            .iter()
+            .find(|body| body.requirement.origin.declaration.name() == Some("N"))
+            .unwrap();
+        let identity = recipe.requirement.origin.clone();
+        let code = recipe.initializer_code.clone().unwrap();
+        let mir = optimize_program(
+            original.into_unverified(),
+            &PassOptions::default(),
+            &options.cancel,
+        )
+        .unwrap();
+        let binding = mir.function(&identity).unwrap();
+        let function = &mir.modules()[binding.module].functions[binding.function.index()];
+        let block = &function.blocks[function.entry.index()];
+        let Some(Terminator::Return(Some(value))) = block.terminator else {
+            panic!("initializer return: {source}")
+        };
+        assert!(
+            block.instructions.iter().any(|instruction| matches!(
+                instruction, Instruction::LoadConst { dst, constant }
+                    if *dst == value && *constant == expected
+            )),
+            "{source}"
+        );
+        // Emit without bytecode optimizations. The folded policy belongs to the program.
+        let compact = common::source_free_compact(&mir, &options.cancel);
+        assert_eq!(compact.program().overflow, OverflowPolicy::Wrapping);
+        let projected = compact
+            .program()
+            .update_evidence
+            .bodies
+            .iter()
+            .find(|body| body.requirement.origin == identity)
+            .unwrap();
+        assert_eq!(projected.initializer_code.as_ref(), Some(&code));
     }
 }
 

@@ -89,7 +89,12 @@ impl Case {
         self.name == "array_ref_rw_host"
     }
 
-    fn compile(&self, sdk: &SourceSession, cancel: &CancellationToken) -> Vec<u8> {
+    fn compile(
+        &self,
+        sdk: &SourceSession,
+        overflow_checks: bool,
+        cancel: &CancellationToken,
+    ) -> Vec<u8> {
         let source = format!(
             "{}\nfn main() -> i32 {{ {}() }}\n",
             self.fixture.kagari.replace("__N__", &self.n.to_string()),
@@ -99,6 +104,7 @@ impl Case {
         let artifact = compile_artifact(
             sdk,
             SourceFile::new(format!("micro_{}.kgr", self.name), source),
+            overflow_checks,
             cancel,
         );
         setup("source_to_artifact", self.name, self.n, start);
@@ -282,14 +288,14 @@ pub(super) fn run(options: &Options) {
                 bytes
             }
             Some(MicroKbc::Emit(directory)) => {
-                let bytes = case.compile(&sdk, &cancel);
+                let bytes = case.compile(&sdk, options.overflow_checks, &cancel);
                 let path = directory.join(format!("{}.kbc", case.name));
                 File::create_new(&path)
                     .and_then(|mut file| file.write_all(&bytes))
                     .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
                 continue;
             }
-            None => case.compile(&sdk, &cancel),
+            None => case.compile(&sdk, options.overflow_checks, &cancel),
         };
         // Configuring JIT consumes the case's engine after all routes use its
         // exact installation. Paired and diagnostic cases keep reusing theirs.
@@ -316,6 +322,11 @@ fn run_case(
     let start = Instant::now();
     let verified = verify_artifact(&artifact, cancel);
     setup("artifact_prepare", name, n, start);
+    assert_eq!(
+        verified.program().overflow.is_checked(),
+        options.overflow_checks,
+        "{name}: artifact and requested integer policy differ"
+    );
     let start = Instant::now();
     let program = engine.link(verified, cancel).expect("micro ops link");
     setup("program_link", name, n, start);

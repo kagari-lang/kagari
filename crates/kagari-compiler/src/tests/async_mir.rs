@@ -100,6 +100,7 @@ fn verified(modules: Vec<MirModule>, root: usize, original: UpdateEvidence) -> V
     .unwrap();
     verify_program(
         MirProgram {
+            overflow: Default::default(),
             root: modules[root].identity.clone(),
             update_evidence,
             modules,

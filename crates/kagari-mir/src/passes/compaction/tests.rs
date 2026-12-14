@@ -113,12 +113,7 @@ fn grouped_compaction_preserves_shapes_and_exact_provenance() {
         })
         .collect();
     let cancel = CancellationToken::default();
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 1000,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 1000);
     compaction::apply_instructions(&mut module, &removals, &mut work).unwrap();
     for (function, original) in module.functions.iter().zip(&original.functions) {
         for (index, (block, before)) in function.blocks.iter().zip(&original.blocks).enumerate() {
@@ -145,12 +140,7 @@ fn grouped_compaction_preserves_shapes_and_exact_provenance() {
 fn no_removals_do_not_visit_blocks_or_allocate_scratch() {
     let mut module = module();
     let cancel = CancellationToken::default();
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 0,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 0);
     compaction::apply_instructions(&mut module, &[], &mut work).unwrap();
     assert_eq!(work.used, 0);
     assert!(module.functions.iter().all(|function| {
@@ -165,12 +155,7 @@ fn no_removals_do_not_visit_blocks_or_allocate_scratch() {
 fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
     let cancel = CancellationToken::default();
     let mut module = module();
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 1,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 1);
     assert!(matches!(
         compaction::apply_instructions(&mut module, &[(0, 0, 1), (0, 0, 0)], &mut work)
             .unwrap_err()
@@ -184,12 +169,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
 
     // A first deletion has been consumed and a retained entry already moved.
     let mut partial = block(8, 0);
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 9,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 9);
     assert!(matches!(
         compaction::compact_block(&mut partial, [0].into_iter(), &mut work)
             .unwrap_err()
@@ -201,12 +181,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
 
     // All keep decisions succeed; the dead tail is charged before destruction.
     let mut partial = block(1024, 0);
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 1024 + 3 * 256,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 1024 + 3 * 256);
     assert!(matches!(
         compaction::compact_block(&mut partial, 0..1024, &mut work)
             .unwrap_err()
@@ -229,12 +204,7 @@ fn cancellation_after_retained_moves_stops_inside_compaction() {
             cancel.cancel();
         }
     });
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: usize::MAX,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, usize::MAX);
     assert_eq!(
         compaction::compact_block(&mut partial, removals, &mut work)
             .unwrap_err()
@@ -251,12 +221,7 @@ fn prefix_compaction_work_and_relocations_scale_linearly() {
     let cancel = CancellationToken::default();
     for size in [16, 256, 4096] {
         let mut partial = block(size, 0);
-        let mut work = Work {
-            release: false,
-            used: 0,
-            limit: usize::MAX,
-            cancel: &cancel,
-        };
+        let mut work = Work::checked(&cancel, false, usize::MAX);
         compaction::compact_block(&mut partial, 0..size / 2, &mut work).unwrap();
         // One decision per entry, six relocations per moved survivor and three
         // removed tail entries per deletion. Group preparation adds size / 2.

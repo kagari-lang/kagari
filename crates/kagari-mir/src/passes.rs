@@ -12,6 +12,7 @@
 #[cfg(debug_assertions)]
 use self::diagnostics::Trace;
 use kagari_base::cancellation::CancellationToken;
+use kagari_types::arithmetic::OverflowPolicy;
 #[cfg(debug_assertions)]
 use std::time::Instant;
 
@@ -75,24 +76,34 @@ pub struct PassResult {
     pub statistics: PassStatistics,
 }
 
+/// Use the enclosing program's arithmetic policy for a standalone module.
 /// Consume the old seal. Intermediate edits cannot be passed to a backend, and
 /// successful results contain fresh verification, liveness, roots and debug facts.
 /// Cancellation or resource exhaustion returns no partially transformed module.
 pub fn optimize(
     module: VerifiedMirModule,
+    overflow: OverflowPolicy,
     options: &PassOptions,
     cancel: &CancellationToken,
 ) -> Result<PassResult, MirVerificationError> {
-    optimize_with_budget(module, options, cancel, &mut VerificationBudget::default())
+    optimize_with_budget(
+        module,
+        overflow,
+        options,
+        cancel,
+        &mut VerificationBudget::default(),
+    )
 }
 
 pub(crate) fn optimize_with_budget(
     module: VerifiedMirModule,
+    overflow: OverflowPolicy,
     options: &PassOptions,
     cancel: &CancellationToken,
     budget: &mut VerificationBudget,
 ) -> Result<PassResult, MirVerificationError> {
     let mut work = Work {
+        overflow,
         used: 0,
         limit: options.max_work,
         release: options.level == OptLevel::Release,
@@ -154,13 +165,25 @@ pub(crate) fn optimize_with_budget(
 }
 
 struct Work<'a> {
+    overflow: OverflowPolicy,
     release: bool,
     used: usize,
     limit: usize,
     cancel: &'a CancellationToken,
 }
 
-impl Work<'_> {
+impl<'a> Work<'a> {
+    #[cfg(test)]
+    fn checked(cancel: &'a CancellationToken, release: bool, limit: usize) -> Self {
+        Self {
+            overflow: OverflowPolicy::Checked,
+            release,
+            limit,
+            used: 0,
+            cancel,
+        }
+    }
+
     fn charge(&mut self, count: usize) -> Result<(), MirVerificationError> {
         let error = |kind| MirVerificationError {
             function: None,

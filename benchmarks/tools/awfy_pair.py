@@ -1,6 +1,7 @@
 """Interleave two saved Kagari workers on identical full-size AWFY inputs."""
 import hashlib
 import json
+from copy import copy
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import geometric_mean, median
@@ -12,7 +13,7 @@ from environment import ROOT, run_metadata
 
 
 def run(before: Path, after: Path, argv: list[str]) -> None:
-    args, cases = awfy.options("run", argv)
+    args, cases = awfy.options("run", argv, pair=True)
     if args.scale != "full" or args.baseline or set(args.engines) - {"vm", "jit"}:
         raise ValueError("use --full with vm, jit or both and two saved workers")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -20,18 +21,32 @@ def run(before: Path, after: Path, argv: list[str]) -> None:
     out.mkdir(parents=True)
     print(f"Output: {out}", flush=True)
     workers = {"A": before.resolve(), "B": after.resolve()}
+    settings = {"A": args, "B": copy(args)}
+    if args.compare_overflow:
+        settings["B"].overflow_checks = "off"
     # Capture the driving checkout separately. Neither worker is built here.
     meta = {"driver": run_metadata(stamp), "settings": vars(args), "cases": cases}
     artifacts = {}
     for label, worker in workers.items():
         info = {"path": str(worker), "binary_sha256": hashlib.sha256(worker.read_bytes()).hexdigest(),
-                "cases": cases}
-        artifacts[label] = awfy.prepare(worker, info, args)
+                "cases": cases, "overflow_checks": settings[label].overflow_checks}
+        if args.compare_overflow and label == "B" and info["binary_sha256"] != meta["A"]["binary_sha256"]:
+            raise ValueError("--compare-overflow requires identical worker binaries")
+        artifacts[label] = awfy.prepare(worker, info, settings[label])
         meta[label] = info
     mismatches = [name for name in artifacts["A"] if
                   meta["A"]["cache"][name]["artifact_sha256"] != meta["B"]["cache"][name]["artifact_sha256"]]
     (out / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    if mismatches:
+    if any(meta["A"]["cache"][n]["input_sha256"] != meta["B"]["cache"][n]["input_sha256"]
+           for n in artifacts["A"]):
+        raise ValueError("different sources between builds")
+    if args.compare_overflow:
+        if len(mismatches) != len(cases):
+            raise ValueError("expected distinct checked and wrapping artifacts for every case")
+        print("Same worker with overflow checks on (A) and off (B)", flush=True)
+    elif args.compare_producers:
+        print(f"Checked producer comparison. Different artifacts for {mismatches}", flush=True)
+    elif mismatches:
         raise ValueError(f"different artifacts for {mismatches}, compare compiler changes separately")
 
     records = {"A": [], "B": []}
@@ -43,7 +58,7 @@ def run(before: Path, after: Path, argv: list[str]) -> None:
                 for label in order:
                     probe = engine == "jit" or process == 0
                     print(f"{process + 1}/{args.runs} {name} {engine} {label}", flush=True)
-                    text, = awfy.rust_worker(workers[label], engine, [case], args, artifacts[label], probe)
+                    text, = awfy.rust_worker(workers[label], engine, [case], settings[label], artifacts[label], probe)
                     (out / f"{name}-{engine}-{process}-{label}.log").write_text(text, encoding="utf-8")
                     row = observation(text, name, engine, case["input"], args.samples, probe=probe)
                     records[label].append(row | {"process": process})
@@ -66,5 +81,6 @@ def run(before: Path, after: Path, argv: list[str]) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        raise SystemExit("awfy_pair.py WORKER_A WORKER_B --full [--engines vm,jit] [--only ...]")
+        raise SystemExit("awfy_pair.py WORKER_A WORKER_B --full [--engines vm,jit] [--only ...] "
+                         "[--compare-overflow | --compare-producers]")
     run(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:])

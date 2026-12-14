@@ -1,4 +1,5 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
+use kagari_types::arithmetic::OverflowPolicy;
 use std::{ffi::c_void, ptr, slice, sync::Arc};
 
 use crate::{
@@ -16,6 +17,8 @@ use crate::{
 /// references owned by Runtime.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
+    /// The policy of the verified program, shared by every body in this image.
+    pub overflow: OverflowPolicy,
     pub slots: Vec<ValueType>,
     /// Number of initialized scalar ingress slots (including closure captures).
     pub param_count: usize,

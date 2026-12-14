@@ -138,6 +138,7 @@ fn fixture() -> MirProgram {
     )
     .unwrap();
     MirProgram {
+        overflow: Default::default(),
         root: identity,
         modules,
         exports: Default::default(),

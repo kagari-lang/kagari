@@ -194,7 +194,7 @@ Lkg_eq_u64:
     kg_compare 64, eq
 
 // A signed C byte is expanded exactly as in the portable arm. Carry
-// denotes unsigned overflow. Rust reports the fault at this record.
+// denotes unsigned overflow. Rust resolves it at this record.
 Lkg_binary_imm:
     ldr w9, [x1]
     cmp w9, #{add_u64}

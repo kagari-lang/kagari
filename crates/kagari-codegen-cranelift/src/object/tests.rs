@@ -27,6 +27,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     let bodies = [
         Some(JitBody {
+            overflow: Default::default(),
             slots: vec![F64, F64],
             param_count: 2,
             outgoing_scalars: 1024,
@@ -60,6 +61,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
         None,
         Some(JitBody {
+            overflow: Default::default(),
             slots: Vec::new(),
             param_count: 0,
             outgoing_scalars: 0,

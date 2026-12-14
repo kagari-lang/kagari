@@ -78,9 +78,9 @@ impl Interval {
         let (a, b) = (i128::from(self.lo), i128::from(self.hi));
         let (x, y) = (i128::from(rhs.lo), i128::from(rhs.hi));
         let (lo, hi) = match op {
-            Opcode::SaddOverflow => (a + x, b + y),
-            Opcode::SsubOverflow => (a - y, b - x),
-            Opcode::SmulOverflow => {
+            Opcode::SaddOverflow | Opcode::Iadd => (a + x, b + y),
+            Opcode::SsubOverflow | Opcode::Isub => (a - y, b - x),
+            Opcode::SmulOverflow | Opcode::Imul => {
                 let ends = [a * x, a * y, b * x, b * y];
                 (*ends.iter().min().unwrap(), *ends.iter().max().unwrap())
             }

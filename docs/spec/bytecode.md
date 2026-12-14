@@ -859,8 +859,17 @@ The logical separation is reflected in the in-memory model so the artifact forma
 
 ## Current in-memory shape
 
-`CompactProgram` carries module/function tables, public exports, executable source
-anchors and update evidence. Each `CompactModule` has its own exact declaration,
+`CompactProgram` carries the resolved [integer overflow policy](value-semantics.md#explicit-integer-arithmetic),
+module/function tables, public exports, executable source anchors and update
+evidence. In both the canonical KBC2 graph and packed delivery manifest,
+bit 31 of the root word selects wrapping. A clear bit selects checked
+arithmetic, preserving existing checked product bytes. Decode removes the
+tag before validating the module index. No in-memory reference carries it.
+The policy contributes to the executable fingerprint. Library pools contain
+only records demanded by exact digest, with no independent execution policy.
+The same record can serve both builds when its bytes agree.
+
+Each `CompactModule` has its own exact declaration,
 layout, constant, static, vtable, Native import and Host field tables. Each
 `CompactFunction` supplies its verified identity and semantic signature, type for
 each slot, outgoing bank sizes, Compact words and origin data. The Runtime prepares

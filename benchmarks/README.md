@@ -34,6 +34,14 @@ is for correctness, not performance. Keep builds, tests, profiling, counting
 and ordinary timing separate. The driver prints the output directory; keep
 raw evidence with the revision, machine, toolchain and build settings.
 
+The Matched and AWFY workers check script integer overflow by default,
+including in release builds of the Rust binaries. Pass `--overflow-checks=off`
+to compare wrapping scripts with wrapping raw CLIF. Keep checked and wrapping
+results separate. The setting participates in cache keys and frozen VM
+comparisons. A loaded artifact must match the requested policy. Use the
+[AWFY driver](suites/awfy/README.md#paired-runtime-changes) for paired
+comparisons between policies.
+
 ## Matched workloads and embedding
 
 ```sh
@@ -133,7 +141,8 @@ java -Dkagari.reusePacked=true -cp target/bench/java-matched MatchedRunner \
 ```
 
 [Handwritten CLIF](examples/raw_cranelift/kernels.rs) uses checked i32
-arithmetic on bounded inputs. An unexpected overflow terminates the process.
+arithmetic on bounded inputs by default. An unexpected checked overflow
+terminates the process. Pass `--overflow-checks=off` for wrapping CLIF.
 There is no managed stack, collector or reload. The runner checks multiple
 inputs against a Rust oracle before measurement. The first seven rows match
 the Java inputs and checksums. Both clear a reused 256-element array with
@@ -144,7 +153,7 @@ Compare `calls_inline` and `fib_inline` with the corresponding non-inlined
 controls. `arithmetic_unsigned` uses the nonnegative induction variable.
 `branches_specialized` bounds the recurrence by the modulus and
 `calls_specialized` proves the second modulus redundant after inlining.
-All three retain checked accumulation. `forms_specialized` uses the recurrence's proven range, shared by
+All three use the selected accumulation policy. `forms_specialized` uses the recurrence's proven range, shared by
 the helper, concrete generic, field and known interface forms.
 `forms_indirect` retains a function pointer call. The floating-point loop
 uses exact subtraction. The field pair compares two canonical eight-byte

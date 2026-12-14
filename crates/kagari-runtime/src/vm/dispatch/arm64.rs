@@ -2,7 +2,9 @@
 //!
 //! The ordinary loop owns the frame, effects, faults, polls and observers.
 //! Each handler either commits a full operation or leaves the current record
-//! for the Rust arm to execute, including any precise fault. No call, stack
+//! for the Rust arm to execute. On integer overflow it leaves both destination
+//! and PC untouched. Rust commits a wrapped result or reports the original
+//! fault according to the linked body's policy. No call, stack
 //! adjustment, heap allocation, point of reentry or pointer retained on exit.
 
 #[cfg(test)]

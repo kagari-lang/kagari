@@ -25,7 +25,7 @@ retain their code while ordinary calls select current implementations.
   created closures/Futures and admitted frames/queues retain exact computation bodies.
   Shared program publication serializes an atomic metadata change. See
   [live installations and publication](#live-installations-and-publication).
-- Left-to-right once-only evaluation, checked arithmetic, trap order, completed
+- Left-to-right once-only evaluation, the script arithmetic policy, trap order, completed
   effects and cleanup are preserved across interpreter and native execution.
 - Installed interfaces determine available APIs. There is no generic permission
   matrix or execution charging.

@@ -25,7 +25,7 @@ def metadata(paired=False, runs=1):
                 environment={}, workload_sha256="a" * 64, lock_sha256="b" * 64,
                 suite="original", workload="calls", samples_per_process=11,
                 warmups_per_route=3, setup_samples_per_workload=1, setup_scope="per workload",
-                interpreter_only=True, check=False, binary_sha256="c" * 64,
+                interpreter_only=True, check=False, overflow_checks="on", binary_sha256="c" * 64,
                 revision="baseline", runs=runs, paired=paired,
                 candidate_executable="C:/bench/candidate.exe", baseline_executable="C:/bench/baseline.exe")
 
@@ -311,6 +311,10 @@ class BenchmarkResultsTests(unittest.TestCase):
         report = fixture()
         del report["baseline"]["metadata"]["machine"]
         with self.assertRaises(EvidenceError):
+            compare(report)
+        report = fixture()
+        report["metadata"]["overflow_checks"] = "off"
+        with self.assertRaisesRegex(EvidenceError, "overflow_checks"):
             compare(report)
 
     def test_focused_workload_uses_the_full_frozen_contract(self):

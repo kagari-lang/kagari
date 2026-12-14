@@ -1,7 +1,7 @@
 //! Emit SDK feature fixtures, or compile `<source.kgr> <output.kbc>` with `stdlib`.
-//! The `source` feature alone supports `--fixture`, `--core-only`,
+//! The `source` feature alone supports `--fixture`, `--core-only`, `--core-release`,
 //! `--native-async` and `--native-enums`.
-use kagari::engine::source::{SourceSession, export};
+use kagari::engine::source::{ArtifactOptions, SourceSession, export};
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
 use std::{
@@ -22,7 +22,7 @@ mod fixture_source;
 mod try_carrier;
 
 enum Providers {
-    Core,
+    Core { release: bool },
     NativeAsync,
     NativeEnums,
     Authored,
@@ -54,9 +54,13 @@ fn main() {
         [flag, source, output] if flag == "--fixture" => {
             emit(source.into(), output.into(), Providers::Fixture)
         }
-        [flag, source, output] if flag == "--core-only" => {
-            emit(source.into(), output.into(), Providers::Core)
-        }
+        [flag, source, output] if flag == "--core-only" || flag == "--core-release" => emit(
+            source.into(),
+            output.into(),
+            Providers::Core {
+                release: flag == "--core-release",
+            },
+        ),
         [flag, source, output] if flag == "--native-async" => {
             emit(source.into(), output.into(), Providers::NativeAsync)
         }
@@ -64,7 +68,7 @@ fn main() {
             emit(source.into(), output.into(), Providers::NativeEnums)
         }
         _ => panic!(
-            "usage: regenerate_feature_artifact [[--fixture | --core-only | --native-async | --native-enums] <source.kgr> <output.kbc>]"
+            "usage: regenerate_feature_artifact [[--fixture | --core-only | --core-release | --native-async | --native-enums] <source.kgr> <output.kbc>]"
         ),
     }
 }
@@ -74,9 +78,14 @@ fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
     let cancel = CancellationToken::default();
     let bytes = match providers {
         Providers::Fixture => fixture_source::emit(&text, &cancel),
-        Providers::Core => {
+        Providers::Core { release } => {
             let session = SourceSession::core(None, &cancel).unwrap();
-            source_bytes(&session, &source_path, text, &cancel)
+            let options = if release {
+                ArtifactOptions::release()
+            } else {
+                ArtifactOptions::default()
+            };
+            source_bytes(&session, &source_path, text, options, &cancel)
         }
         Providers::NativeAsync => async_fixture::emit(&text, &cancel),
         Providers::NativeEnums => native_enum_fixture::emit(&text, &cancel),
@@ -84,7 +93,13 @@ fn emit(source_path: PathBuf, output: PathBuf, providers: Providers) {
             #[cfg(feature = "stdlib")]
             {
                 let session = SourceSession::standard(None, &cancel).unwrap();
-                source_bytes(&session, &source_path, text, &cancel)
+                source_bytes(
+                    &session,
+                    &source_path,
+                    text,
+                    ArtifactOptions::default(),
+                    &cancel,
+                )
             }
             #[cfg(not(feature = "stdlib"))]
             panic!("enable the stdlib feature to compile with standard providers");
@@ -103,6 +118,7 @@ fn source_bytes(
     session: &SourceSession,
     path: &Path,
     text: String,
+    options: ArtifactOptions,
     cancel: &CancellationToken,
 ) -> Vec<u8> {
     let source = SourceFile::new(path.to_string_lossy(), text);
@@ -110,8 +126,5 @@ fn source_bytes(
         .analyze_source(source, cancel)
         .and_then(|analysis| analysis.check(cancel))
         .unwrap();
-    export(&checked, Default::default())
-        .unwrap()
-        .to_bytes(cancel)
-        .unwrap()
+    export(&checked, options).unwrap().to_bytes(cancel).unwrap()
 }

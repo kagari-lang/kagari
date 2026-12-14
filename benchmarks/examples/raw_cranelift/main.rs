@@ -47,7 +47,7 @@ struct Method {
     receiver: *const [i64; 2],
 }
 
-fn compile(opt: &str) -> (JITModule, HashMap<&'static str, FuncId>) {
+fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
     flags.set("opt_level", opt).unwrap();
     flags.set("use_colocated_libcalls", "false").unwrap();
@@ -98,7 +98,12 @@ fn compile(opt: &str) -> (JITModule, HashMap<&'static str, FuncId>) {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let args = b.block_params(entry).to_vec();
-        let out = kernels::emit(&mut b, name, &args, target);
+        let emit = if overflow_checks {
+            kernels::emit::<true>
+        } else {
+            kernels::emit::<false>
+        };
+        let out = emit(&mut b, name, &args, target);
         b.ins().return_(&[out]);
         b.seal_all_blocks();
         b.finalize(module.target_config());
@@ -185,18 +190,21 @@ fn main() {
     let opt = args.next().expect("expected none, speed or speed_and_size");
     assert!(matches!(opt.as_str(), "none" | "speed" | "speed_and_size"));
     let mut check = false;
+    let mut overflow_checks = true;
     let mut cases = CASES;
     for arg in args {
         match arg.as_str() {
             "--check" => check = true,
+            "--overflow-checks=on" => overflow_checks = true,
+            "--overflow-checks=off" => overflow_checks = false,
             "--reverse" => cases.reverse(),
             _ => panic!("unknown option {arg}"),
         }
     }
     let start = Instant::now();
-    let (module, ids) = compile(&opt);
+    let (module, ids) = compile(&opt, overflow_checks);
     eprintln!(
-        "CLIF construction, verification and JIT setup: {:?}",
+        "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
         start.elapsed()
     );
     println!("workload,size,batch,sample,ns,checksum");

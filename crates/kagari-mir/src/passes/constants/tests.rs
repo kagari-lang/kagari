@@ -131,12 +131,7 @@ fn module(functions: Vec<MirFunction>) -> MirModule {
 fn run(module: MirModule) -> (MirModule, PassStatistics) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 1_000,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 1_000);
     let mut statistics = PassStatistics::default();
     simplify(&mut module, &mut statistics, &mut work).unwrap();
     (
@@ -535,12 +530,7 @@ fn work_is_linear_along_a_parameter_chain_and_cancellation_is_checked() {
         .unwrap()
         .into_unverified();
     let mut statistics = PassStatistics::default();
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 16 * BLOCKS,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 16 * BLOCKS);
     simplify(&mut module, &mut statistics, &mut work).unwrap();
     assert_eq!(statistics.constants_folded, 1);
     assert!(matches!(

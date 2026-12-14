@@ -159,7 +159,8 @@ impl SharedProgram {
                     .as_ref()
                     .ok_or(Error::MissingCompilationContext)?,
             )?;
-            let (program, replay) = candidate.prepare(demands, headers, cancel)?;
+            let (program, replay) =
+                candidate.prepare(demands, headers, self.inner.overflow_policy(), cancel)?;
             Ok((
                 program,
                 Baseline {

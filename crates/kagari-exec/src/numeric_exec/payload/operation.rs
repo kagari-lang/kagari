@@ -4,7 +4,7 @@ use crate::numeric_exec::payload::{
     integer,
 };
 use kagari_types::{
-    arithmetic::IntegerBinaryOp,
+    arithmetic::{IntegerBinaryOp, OverflowPolicy},
     numeric::float_to_integer,
     scalar::{BuiltinType, IntegerType, error::ScalarError},
 };
@@ -103,7 +103,12 @@ pub enum ScalarOperation {
 impl ScalarOperation {
     /// Evaluate admitted operands. Domain checks precede arithmetic faults.
     #[inline(always)]
-    pub fn evaluate(self, lhs: u64, rhs: u64) -> Result<u64, ScalarError> {
+    pub fn evaluate(
+        self,
+        lhs: u64,
+        rhs: u64,
+        overflow: OverflowPolicy,
+    ) -> Result<u64, ScalarError> {
         // AND, OR and XOR preserve the sign or zero extension of both inputs.
         macro_rules! bits {
             ($domain:expr, $op:tt) => {{
@@ -121,7 +126,7 @@ impl ScalarOperation {
             };
         }
         match self {
-            Self::Integer { domain, op } => integer::binary(domain, op, lhs, rhs),
+            Self::Integer { domain, op } => integer::binary(domain, op, lhs, rhs, overflow),
             Self::BitAnd(domain) => bits!(domain, &),
             Self::BitOr(domain) => bits!(domain, |),
             Self::BitXor(domain) => bits!(domain, ^),
@@ -165,7 +170,9 @@ impl ScalarOperation {
                 _ => lhs,
             }),
             Self::BoolToInteger { target } => Ok(integer::extend(target, lhs)),
-            Self::IntegerNeg(domain) => integer::binary(domain, IntegerBinaryOp::Sub, 0, lhs),
+            Self::IntegerNeg(domain) => {
+                integer::binary(domain, IntegerBinaryOp::Sub, 0, lhs, overflow)
+            }
             Self::FloatNeg(FloatType::F32) => Ok(lhs ^ (1 << 31)),
             Self::FloatNeg(FloatType::F64) => Ok(lhs ^ (1 << 63)),
             Self::BoolNot => Ok(u64::from(lhs == 0)),

@@ -178,6 +178,14 @@ are not registration hooks.
 
 ## Direct source preparation
 
+The `source` feature enables `Engine::builder().with_overflow_checks(bool)`.
+Source compilation, package builds and exports check integer overflow
+by default. Pass `false` for [wrapping arithmetic](value-semantics.md#explicit-integer-arithmetic).
+Direct exports can use `ArtifactOptions::release()` or override either
+profile with `.with_overflow_checks(bool)`. The optimization level and
+the host's Cargo profile are independent. Loading always honors the
+artifact. Both program types expose `overflow_checks()`.
+
 `engine::source::prepare(&checked, &lowering)` returns a verified executable
 without encoding an artifact. `engine::source::export(&checked, options)` produces
 a portable artifact. The source facade shares checked lowering and verification
@@ -339,7 +347,9 @@ the executable image.
 It pins the current revision before file IO and validates the complete successor
 against that revision. Every binary update must supply all required dependency
 packages and retain the concrete generic bodies needed by earlier publications.
-A graph that works for a fresh installation can fail this check.
+Changing the script integer policy fails with `IncompatibleOverflowPolicy`.
+Source updates use the installed policy. A graph that works for a fresh
+installation can fail this check.
 
 `publish` rechecks the expected current base, then publishes atomically.
 Preserved statics and capabilities remain actor-local. An older

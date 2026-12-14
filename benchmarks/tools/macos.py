@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> None:
         "limitations": "wall-clock stack samples, not CPU counters; optimized inline attribution is incomplete",
         "binary_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
         "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "suite": "awfy" if args.awfy else "matched",
+        "suite": "awfy" if args.awfy else "matched", "overflow_checks": args.overflow_checks,
         "workloads": args.workloads, "source_forms": args.source_forms, "micro_ops": args.micro_ops,
         "environment": {key: os.environ[key] for key in (
             "CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "RUSTFLAGS", "CFLAGS", "CC"

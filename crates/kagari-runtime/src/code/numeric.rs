@@ -44,7 +44,7 @@ pub(super) fn prepare(
 }
 
 // Keep selection and execution in one list. Each direct arm passes a constant
-// operation to the same checked evaluator as the general path.
+// operation to the same evaluator as the general path.
 macro_rules! direct_keys {
     ($($tag:literal => $name:ident = $operation:expr),+ $(,)?) => {
         $(
@@ -78,8 +78,8 @@ macro_rules! direct_keys {
                 rhs: u64,
             ) -> Result<u64, ScalarError> {
                 Ok(match payload {
-                    $(keys::$name => $name.evaluate(lhs, rhs)?,)+
-                    _ => self.numeric_sites[(payload & !INDEXED) as usize].evaluate(lhs, rhs)?,
+                    $(keys::$name => $name.evaluate(lhs, rhs, self.overflow)?,)+
+                    _ => self.numeric_sites[(payload & !INDEXED) as usize].evaluate(lhs, rhs, self.overflow)?,
                 })
             }
         }

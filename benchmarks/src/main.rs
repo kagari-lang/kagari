@@ -13,7 +13,7 @@ mod numeric;
 mod profile;
 mod workloads;
 
-use std::{env, hint::black_box, thread::Builder, time::Instant};
+use std::{hint::black_box, thread::Builder, time::Instant};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::Runtime;
@@ -26,17 +26,22 @@ use comparison::{Case, Comparison, Entry, Report};
 use workloads::{WORKLOADS, Workload};
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("awfy") {
+    let (overflow_checks, args) = cli::arguments();
+    if args.first().is_some_and(|arg| arg == "awfy") {
         // Native Havlak DFS exceeds the default Windows main thread stack.
         Builder::new()
             .stack_size(64 * 1024 * 1024)
-            .spawn(awfy::run)
+            .spawn(move || awfy::run(overflow_checks, args.into_iter().skip(1)))
             .unwrap()
             .join()
             .unwrap();
         return;
     }
-    let options = Options::parse();
+    let options = Options::parse(overflow_checks, args);
+    eprintln!(
+        "BENCH_OVERFLOW_CHECKS,{}",
+        if overflow_checks { "on" } else { "off" }
+    );
     println!("phase,workload,engine,size,batch,sample,ns,checksum");
     match options.suite {
         Suite::Original => run_original(&options),
@@ -173,7 +178,7 @@ fn run(workload: &Workload, options: &Options) {
     let (source, engine) = record.setup("engine_init", "kagari_vm", benchmark_sdk);
     let source_file = SourceFile::new(format!("benchmark_{}.kgr", workload.name), kagari_source);
     let artifact = record.setup("source_to_artifact", "kagari_vm", || {
-        compile_artifact(&source, source_file, &cancel)
+        compile_artifact(&source, source_file, options.overflow_checks, &cancel)
     });
     let verified = record.setup("artifact_prepare", "kagari_vm", || {
         verify_artifact(&artifact, &cancel)

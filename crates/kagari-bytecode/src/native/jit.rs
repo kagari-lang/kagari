@@ -108,7 +108,7 @@ pub fn project_image(
 /// resolves the call at its original PC from the caller's lease.
 ///
 /// Fault and poll PCs are Compact word starts. Returns record their own PC without
-/// polling. For `ForLoop`, it commits the checked step before
+/// polling. For `ForLoop`, it commits the successful step before
 /// testing and polling the taken back edge, whose origin is the offset word.
 ///
 /// Returns an error for cancellation or an invalid function reference.
@@ -182,6 +182,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
+        overflow: program.program().overflow,
         slots,
         param_count,
         outgoing_scalars: usize::from(function.max_out_scalars),

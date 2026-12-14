@@ -21,6 +21,8 @@ use kagari_stdlib::{
     selection::{Selection, StdModule},
 };
 #[cfg(feature = "source")]
+use kagari_types::arithmetic::OverflowPolicy;
+#[cfg(feature = "source")]
 use std::path::Path;
 #[cfg(feature = "std-io")]
 use std::result::Result as RustResult;
@@ -35,6 +37,8 @@ pub(crate) struct Installation {
     pub(crate) limits: Limits,
     #[cfg(feature = "source")]
     pub(super) providers: Arc<SourceProviders>,
+    #[cfg(feature = "source")]
+    pub(super) overflow: OverflowPolicy,
 }
 
 /// Configure one engine. Core and Alloc are always present.
@@ -44,6 +48,8 @@ pub struct EngineBuilder {
     modules: Vec<NativeModule>,
     dtos: Vec<DtoAuthorization>,
     limits: Limits,
+    #[cfg(feature = "source")]
+    overflow: OverflowPolicy,
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
     jit: bool,
     #[cfg(feature = "std-modules")]
@@ -118,6 +124,15 @@ impl EngineBuilder {
     /// Limit each owned value conversion independently of execution quotas.
     pub fn with_conversion_limits(mut self, limits: ConversionLimits) -> Self {
         self.limits.conversion = limits;
+        self
+    }
+
+    /// Select overflow checks for source compilation and export (default on).
+    /// Disabling them wraps ordinary integer addition, subtraction,
+    /// multiplication and signed negation. Loaded artifacts keep their own policy.
+    #[cfg(feature = "source")]
+    pub fn with_overflow_checks(mut self, enabled: bool) -> Self {
+        self.overflow = OverflowPolicy::from_checks(enabled);
         self
     }
 
@@ -217,6 +232,8 @@ impl EngineBuilder {
             limits: self.limits,
             #[cfg(feature = "source")]
             providers,
+            #[cfg(feature = "source")]
+            overflow: self.overflow,
         })))
     }
 }

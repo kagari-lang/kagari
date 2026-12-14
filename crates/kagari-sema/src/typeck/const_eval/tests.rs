@@ -126,7 +126,7 @@ fn checked_constants_share_integer_semantics_at_every_width() {
                 );
             }
             assert_eq!(
-                integer_value(IntegerOp::CheckedSub, 0, min, ty),
+                integer_value(IntegerOp::Sub, 0, min, ty),
                 Err(ConstEvalError::Scalar(ArithmeticError::Overflow.into()))
             );
         }

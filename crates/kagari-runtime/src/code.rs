@@ -39,7 +39,7 @@ use kagari_exec::{
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
 };
-use kagari_types::{callable::Signature, ty::Ty};
+use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, ty::Ty};
 use thiserror::Error;
 
 use self::{
@@ -133,6 +133,12 @@ pub enum LinkError {
 
     #[error("reload root module does not match the base image")]
     DifferentRoot,
+
+    #[error("reload changes integer overflow policy from {installed:?} to {candidate:?}")]
+    IncompatibleOverflowPolicy {
+        installed: OverflowPolicy,
+        candidate: OverflowPolicy,
+    },
 
     #[error("reload removed the implementation for stable function slot {slot:?}")]
     MissingFunction { slot: FunctionRef },
@@ -319,6 +325,7 @@ type StaticBinding = StaticDescriptor<BodyIndex>;
 /// epochs because a heap edge can contain a literal without owning its code.
 #[derive(Debug)]
 pub(super) struct ProgramImage {
+    pub(super) overflow: OverflowPolicy,
     pub(super) code: Arc<CodeLease>,
     literals: StringLiteralPool,
     // A successful link must fill every inherited named slot; only staging has holes.
@@ -579,6 +586,15 @@ impl StagedProgram {
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
         let program = product.program();
+        let overflow = program.overflow;
+        if let Some(base) = previous
+            && base.image.overflow != overflow
+        {
+            return Err(LinkError::IncompatibleOverflowPolicy {
+                installed: base.image.overflow,
+                candidate: overflow,
+            });
+        }
         let root = program.modules[program.root.index()].identity.clone();
         let dto_schemas = match &native_bindings {
             Some(bindings) => bindings.dtos.admit(&program.modules, cancel)?,
@@ -712,6 +728,7 @@ impl StagedProgram {
                     tail_calls: &self_tail_calls[i],
                 },
                 BodyLink {
+                    overflow,
                     symbols: &symbols,
                     slots: &slots,
                     statics: &static_slots,
@@ -742,6 +759,7 @@ impl StagedProgram {
             base_image_id: previous.map(|base| base.image.image_id()),
             static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),
             image: Arc::new(ProgramImage {
+                overflow,
                 code: Arc::new(CodeLease {
                     image_id,
                     lineage_id: previous.map_or(image_id, |base| base.image.code.lineage_id()),
@@ -931,6 +949,7 @@ struct BodyFacts<'a> {
 }
 
 struct BodyLink<'a, 'module> {
+    overflow: OverflowPolicy,
     symbols: &'a Arc<ImageSymbols>,
     slots: &'a SlotPlan,
     statics: &'a StaticSlots,
@@ -996,6 +1015,8 @@ pub(super) struct PreparedFunc {
     pub(super) symbols: MethodSymbols,
     pub(super) entry_pc: ExecPc,
     pub(super) is_async: bool,
+    /// The installation's policy, also available to a retained or inlined body.
+    pub(super) overflow: OverflowPolicy,
     projection: Projection,
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[ScalarOperation]>,
@@ -1242,6 +1263,7 @@ impl PreparedFunc {
             },
             entry_pc: projection.start(entry_pc),
             is_async: body.is_async,
+            overflow: link.overflow,
             projection,
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),

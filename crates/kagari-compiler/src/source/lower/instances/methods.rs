@@ -431,7 +431,7 @@ impl InstancePlanner<'_> {
                         receiver.kind()
                 {
                     MethodOperation::NegateSmallInteger(NumericOperation {
-                        op: IntegerOp::CheckedSub,
+                        op: IntegerOp::Sub,
                         input: *input,
                         rhs: Some(*input),
                     })

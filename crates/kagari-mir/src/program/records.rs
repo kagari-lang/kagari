@@ -10,10 +10,13 @@ use kagari_base::{
     },
 };
 use kagari_exec::{exports::ProgramExports, updates::UpdateEvidence};
+use kagari_types::arithmetic::OverflowPolicy;
 
 /// Whole-program MIR facts without verification evidence.
 #[derive(Debug, Clone)]
 pub struct MirProgram {
+    /// Shared by all executable bodies, including static initializers and helpers.
+    pub overflow: OverflowPolicy,
     pub root: ModuleIdentity,
     pub modules: Vec<MirModule>,
     pub exports: ProgramExports,

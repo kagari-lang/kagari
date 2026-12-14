@@ -168,8 +168,7 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   tiering, allocation and the outstanding platform gates.
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and
-  compiler-free hosts. LA00–LA09 and the shared integer overflow policy
-  change remain queued.
+  compiler-free hosts. LA00–LA09 remain queued. [Script overflow settings](spec/toolchain-tools.md#script-integer-overflow) are shared across backends.
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance

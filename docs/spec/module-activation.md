@@ -21,6 +21,12 @@ A nominal value, root, continuation or external Host capability also requires it
 own actor and generation checks. Equal names and identical executable bytes give
 an independently linked program a separate identity domain.
 
+The installation fixes its [integer overflow policy](value-semantics.md#explicit-integer-arithmetic).
+Source edits inherit it. Preparing an update with another policy fails
+before publication even if the declarations and initializer recipes agree.
+The current image, typed handles, statics and replay inputs remain usable.
+Changing policy requires a new installation.
+
 Ordinary direct, recursive, fixed-slot interface and native-callback calls
 select the current implementation of their already checked declaration/application.
 Typed function handles and named function values

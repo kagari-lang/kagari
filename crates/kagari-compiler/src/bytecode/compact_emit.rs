@@ -67,6 +67,7 @@ pub fn emit(
 }
 
 /// Emit the same subset as [`emit`], without rerunning MIR passes.
+/// Arithmetic semantics always come from the verified program.
 /// `None` uses fresh slots without fusion; `Debug` reuses exact-typed SSA slots.
 /// `Release` also selects typed integer immediates, literal switches, and verified
 /// compare-branch and induction-tail patterns. Named locals retain watch ranges
@@ -107,6 +108,7 @@ pub fn emit_with_level(
         modules.push(links.module(module, tables, cancel)?);
     }
     let mut program = CompactProgram {
+        overflow: mir.overflow(),
         root: links.module_ref(mir.root()),
         modules,
         functions,

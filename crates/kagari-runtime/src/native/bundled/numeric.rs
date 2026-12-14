@@ -6,6 +6,7 @@ use kagari_exec::numeric_exec::{
     method::IntegerMethodContract, payload::operation::ScalarOperation,
 };
 use kagari_types::{
+    arithmetic::OverflowPolicy,
     callable::Signature,
     conversion::checked_conversion_fallible,
     integer::{IntegerMethod, arithmetic_method, bounds},
@@ -114,7 +115,9 @@ impl CompactBinding {
                 return Ok(Err(0));
             }
             Ok(Ok(match conversion {
-                Some(operation) => operation.evaluate(bits, 0).map_err(Fault::Numeric)?,
+                Some(operation) => operation
+                    .evaluate(bits, 0, OverflowPolicy::Checked)
+                    .map_err(Fault::Numeric)?,
                 None => bits,
             }))
         })

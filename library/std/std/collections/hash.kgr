@@ -161,6 +161,9 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
     fn append(self, vacant: u64, row: HashRow<K, V>) {
         val length = self.length + 1u64;
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         var used = self.used;
         if self.positions[vacant] == 0u32 {
             used += 1u64;
@@ -215,6 +218,9 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
     fn erase(self, index: u64) {
         val last = self.length - 1u64;
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         val slot = self.slots[index] as u64;
         val tail = self.slots[last];
         val position = self.positions[slot];
@@ -252,6 +258,9 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
     fn clear(self) {
         self.guard.check_write();
         val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
         self.rows.release(0u64, self.positions.len());
         self.length = 0u64;
         self.revision = revision;

@@ -64,7 +64,7 @@ class FeatureTests(unittest.TestCase):
         }])
         emit.assert_called_once_with(
             self.root / "crates/kagari/tests/fixtures/embedding/jit/scalar-before.kgr",
-            "jit_scalar.kbc", provider_flag="--core-only")
+            "jit_scalar.kbc", provider_flag="--core-release")
         web.assert_called_once_with(output)
         self.assertEqual(tree.call_count, 2)
         self.assertEqual(cargo.call_count, 2)

@@ -16,7 +16,10 @@ use kagari_exec::{
     },
 };
 use kagari_types::{
-    arithmetic::IntegerBinaryOp::{self, Add, Div, Mul, Rem, Sub},
+    arithmetic::{
+        IntegerBinaryOp::{self, Add, Div, Mul, Rem, Sub},
+        OverflowPolicy::{Checked, Wrapping},
+    },
     integer::bounds,
     scalar::IntegerType,
 };
@@ -230,20 +233,36 @@ impl BodyLowering<'_> {
             Div | Rem => self.numeric_div_rem(exit, domain, op == Rem, lhs, rhs)?,
             Add | Sub | Mul => {
                 let rhs = self.unpack_integer(domain, rhs)?;
-                let (value, overflow) = match (op, domain.layout().1) {
-                    (Add, true) => self.builder.ins().sadd_overflow(lhs, rhs),
-                    (Add, false) => self.builder.ins().uadd_overflow(lhs, rhs),
-                    (Sub, true) => self.builder.ins().ssub_overflow(lhs, rhs),
-                    (Sub, false) => self.builder.ins().usub_overflow(lhs, rhs),
-                    (Mul, true) => self.builder.ins().smul_overflow(lhs, rhs),
-                    (Mul, false) => self.builder.ins().umul_overflow(lhs, rhs),
-                    _ => unreachable!(),
-                };
-                self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
-                value
+                self.arithmetic(exit, op, domain.layout().1, lhs, rhs)?
             }
         };
         self.pack_integer(domain, value)
+    }
+
+    /// Operands already have the script width. Resolve the policy while
+    /// emitting code, including an inlined negation or a fused loop step.
+    pub(super) fn arithmetic(
+        &mut self,
+        exit: Exit,
+        op: IntegerBinaryOp,
+        signed: bool,
+        lhs: ir::Value,
+        rhs: ir::Value,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let (value, overflow) = match (op, self.overflow, signed) {
+            (Add, Wrapping, _) => return Ok(self.builder.ins().iadd(lhs, rhs)),
+            (Sub, Wrapping, _) => return Ok(self.builder.ins().isub(lhs, rhs)),
+            (Mul, Wrapping, _) => return Ok(self.builder.ins().imul(lhs, rhs)),
+            (Add, Checked, true) => self.builder.ins().sadd_overflow(lhs, rhs),
+            (Add, Checked, false) => self.builder.ins().uadd_overflow(lhs, rhs),
+            (Sub, Checked, true) => self.builder.ins().ssub_overflow(lhs, rhs),
+            (Sub, Checked, false) => self.builder.ins().usub_overflow(lhs, rhs),
+            (Mul, Checked, true) => self.builder.ins().smul_overflow(lhs, rhs),
+            (Mul, Checked, false) => self.builder.ins().umul_overflow(lhs, rhs),
+            (Div | Rem, _, _) => unreachable!("division and remainder have separate traps"),
+        };
+        self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
+        Ok(value)
     }
 
     fn numeric_bits(

@@ -91,6 +91,7 @@ pub(super) fn build(
     evidence.source_manifest = Some(manifest);
     optimize_program(
         MirProgram {
+            overflow: options.overflow,
             root: root.clone(),
             modules,
             exports: inputs.exports.clone(),

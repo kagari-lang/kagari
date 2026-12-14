@@ -277,7 +277,7 @@ impl Induction {
         match op {
             BinaryOp::Add => {}
             BinaryOp::Numeric(operation)
-                if operation.op == IntegerOp::CheckedAdd
+                if operation.op == IntegerOp::Add
                     && operation.input == scalar
                     && operation.rhs == Some(scalar) => {}
             _ => return None,

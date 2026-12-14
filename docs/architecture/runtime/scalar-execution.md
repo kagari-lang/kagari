@@ -5,6 +5,14 @@ encoded as a `CompactOp(u32)` word, with extension words where the instruction
 requires more space. The independent verifier reconstructs slot types, branch
 landings, outgoing call windows, and required origins from that encoding.
 
+[Script overflow](../../spec/value-semantics.md#explicit-integer-arithmetic)
+belongs to the compiled graph. Resolve it before MIR constant propagation.
+The verifier admits ordinary operators at exact semantic widths. Link
+copies the immutable policy into each prepared body for dispatch and
+scalar substitution. A JIT or AOT producer selects checked or plain
+fixed-width arithmetic while emitting instructions. Retained bodies
+cannot mix policies because an incompatible update fails before publication.
+
 The [linker](../../../crates/kagari-runtime/src/code/control.rs) resolves one
 fixed-width record per verified **instruction**, not per word. Frames, returns,
 parks and branches use body-local `ExecPc` ordinals. For example, instructions
@@ -81,7 +89,7 @@ including edge arguments and loop limits. Liveness and emission share the same
 [physical order](../../../crates/kagari-compiler/src/bytecode/compact_emit/layout.rs),
 independent of MIR IDs. A promoted induction update can become a `ForLoop` only
 when allocation ties the old and new counter, the limit is distinct and the
-taken edge needs no copies. Otherwise the checked update and transfer remain.
+taken edge needs no copies. Otherwise the original update and transfer remain.
 
 `NumericBinaryImm` stores the signed byte in C. Only A and B can be
 widened. The extension carries the usual binary descriptor with both
@@ -90,10 +98,10 @@ operand. A negative byte cannot encode an unsigned shift count. Unary and
 conversion forms require zero in C, so only register binaries read a
 slot for the second operand. An admitted count outside
 the left operand's width still traps on execution. The interpreter and
-compiled projection use the same checked operation as for a register.
+compiled projection use the same operation and policy as for a register.
 For example, `(x * 2u64) / 2u64` can use two immediates without a
-temporary for 2. Multiplication still traps at its own origin if the
-product would overflow, before division can run.
+temporary for 2. Checked multiplication traps at its own origin on
+overflow. Wrapping multiplication supplies the low 64 bits to division.
 
 For a scalar escape, [Bytecode](../../../crates/kagari-bytecode/src/word/numeric.rs)
 checks the operand and result types, including the independent shift-count
@@ -108,22 +116,30 @@ i32, u32 and u8 conversion to u64, u64 narrowing to u8, i32 division
 and xor, and i32 shifts with a u32 count. A high-bit index selects
 other operations from the body's
 immutable dense table. Verified function size bounds the indices. All forms
-use the checked evaluator for general execution. The AArch64 segment
+use the same evaluator for general execution. The AArch64 segment
 below can perform the four primary f64 operations and selected direct keys.
 The keys are private to the linked body. Its table and operation
 selection survive reload with it.
 
 For example, `u64 + u64` is a `NumericBinary`. After any observer returns,
 [dispatch](../../../crates/kagari-runtime/src/vm/dispatch.rs) reads both
-live lanes and executes the selected checked add. On overflow it publishes
-the instruction PC and leaves the destination untouched. The
+live lanes and executes the selected add. Checked overflow publishes
+the instruction PC and leaves the destination untouched. Wrapping commits
+the low 64 bits. The
 [integer evaluator](../../../crates/kagari-exec/src/numeric_exec/payload/integer.rs)
 checks canonical operands before arithmetic, including both domains of a
 shift. It checks the full count before narrowing. Floating arithmetic uses
 the declared precision and keeps multiply and add separate.
 
 [MIR constant propagation](../../../crates/kagari-mir/src/passes/scalar.rs)
-folds integer casts at the declared widths. [Copy simplification](../../../crates/kagari-mir/src/passes/copies.rs)
+folds arithmetic and integer casts at the declared widths. For example,
+the i64 carrier alone cannot distinguish u8 from u32. A failed checked
+operation stays executable with its original origin. The release
+[dead code pass](../../../crates/kagari-mir/src/passes/dead.rs) can discard
+an unused full-width wrapping add, subtract, multiply or negation.
+The proof only permits deletion. Operand effects remain live, and narrow
+carrier checks, shifts, division and remainder can still fail.
+[Copy simplification](../../../crates/kagari-mir/src/passes/copies.rs)
 can forward an identity cast on an already canonical, singly defined numeric
 result with the same semantic type and representation. The ordinary copy
 rules still govern observation points. Equal carrier bits alone do not
@@ -133,7 +149,7 @@ The VM outlines managed allocation and parking. Each opcode reads only the lanes
 typed-local operations can share scalar slots when checked source
 semantics permit the same load/store lifetime. The emitter preserves snapshots and
 commits when an expression can observe a previous value. Counted-loop rotation
-preserves the exact checked increment and branch positions, including the
+preserves the exact increment and branch positions, including the
 optional cancellation check on a taken back-edge. A release branch can
 consume a single-use builtin boolean negation and invert its test.
 For example, `if !(a < b)` with f64 operands keeps the floating comparison
@@ -174,12 +190,13 @@ Linking a new script emits no machine code. Stepping, instruction
 observers, Miri, other platforms and executions with Host access use the
 ordinary arms. Backend entry accounting still runs on each frame.
 
-For example, consider an array store, a checked addition and a call.
+For example, consider an array store, an integer addition and a call.
 A successful store is immediately visible through aliases. If the addition
 overflows, the segment returns the address of that addition **before**
-writing its result. Rust executes that operation with its original PC,
-reports the trap and unwinds. The store remains committed. On success
-the segment returns the call record. Rust selects the current callee,
+writing its result. Rust executes that operation at its original PC. It
+reports the checked trap or commits the wrapped result and continues.
+The earlier store remains committed. On success the segment returns the
+call record. Rust selects the current callee,
 polls as required and manages roots, leases, admission and return as usual.
 A failed projection can also be legal, e.g. a field in a wide object.
 Rust handles it without replaying previous instructions.
@@ -195,9 +212,9 @@ address is serialized, stored in a frame or trusted from a script.
   every possible successor. Link fixes the record targets and scalar
   constant indices. Frame admission provides both initialized extents.
   This permits scaled lane addressing for the duration of the loan.
-- Checked i32 addition and subtraction branch on signed overflow before
+- Both profiles branch on signed i32 addition and subtraction overflow before
   the store. Negative results are sign-extended. ForLoopI32 adds the
-  signed i8 step, commits the checked index and compares it to the
+  signed i8 step, commits a representable index and compares it to the
   distinct limit. With cancellation enabled this entire instruction
   goes to Rust before the write. Rust then owns both the update and
   the poll on a taken edge. Floating instructions
@@ -209,7 +226,7 @@ address is serialized, stored in a frame or trusted from a script.
   the source must already be correctly extended. The whole word then
   passes through unchanged. Converting back to u8 takes the low eight
   bits of the completed value. Thus adding 1 to 255 can produce byte
-  zero but adding 1 to u64::MAX still traps at the add. Every unhandled
+  zero. Adding 1 to u64::MAX returns to Rust for policy selection. Every unhandled
   key, including every body-local table index, returns to Rust.
 - Only a live object pointer can reach a tail. A variant test also
   understands inline tags. Fields require the packed kind, a struct

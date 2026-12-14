@@ -147,6 +147,13 @@ Start with `kg --help`. For a standalone file, `kg build FILE.kgr` writes
 `FILE.kbc` next to the source. Add `--app` to write `FILE.kapp`, or use `-o`
 to choose an output path with the corresponding extension.
 
+Script builds check integer overflow by default. `kg build --release FILE.kgr`
+and `kg run --release FILE.kgr` wrap ordinary integer addition, subtraction,
+multiplication and signed negation. Use `--overflow-checks on` or `off` to
+override either default. The [build setting](docs/spec/toolchain-tools.md#script-integer-overflow)
+travels with the executable. Division, remainder, shifts and array bounds
+keep their checks.
+
 - **Package** builds support libraries without an entry and scripts for custom
   hosts. For projects, `kg build` reports each root and its dependency paths.
   Supply each dependency file from that build once, as in

@@ -98,6 +98,8 @@ def render(report: dict) -> str:
              f"{meta['machine'].get('cpu') or meta['machine']['platform']}", "",
              f"Rounds: {meta['runs']}; warmups: {meta['warmups']}; samples: {meta['samples']}. "
              "Times exclude setup and frame probes. Java JIT means JVM defaults, not proven compilation.", ""]
+    if "overflow_checks" in meta and set(meta["engines"]).intersection(KAGARI):
+        lines.append(f"Kagari integer overflow checks are {meta['overflow_checks']}.\n")
     if meta.get("checkpoint"):
         lines.append(f"**Interim checkpoint: {meta['runs']}/{meta['requested_runs']} complete rounds.**\n")
     if meta["action"] == "check":

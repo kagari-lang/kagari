@@ -298,6 +298,7 @@ pub(super) fn product() -> CompactProgram {
         selections: vec![],
     };
     CompactProgram {
+        overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![module, provider],
         functions: vec![first, second],
@@ -340,6 +341,14 @@ fn roundtrip_preserves_compact_tables_and_executable_source_manifest() {
     );
     let restored = decode(&bytes, &cancel).unwrap();
     assert_eq!(restored.root, original.root);
+    assert_eq!(restored.overflow, OverflowPolicy::Checked);
+    // Identical words and anchors still require distinct native cache keys.
+    let mut wrapping = original.clone();
+    wrapping.overflow = OverflowPolicy::Wrapping;
+    assert_ne!(fingerprint(&wrapping, &cancel).unwrap().0, expected);
+    let wrapped = decode(&encode(&wrapping, &cancel).unwrap(), &cancel).unwrap();
+    assert_eq!(wrapped.overflow, OverflowPolicy::Wrapping);
+    assert_eq!(wrapped.root, original.root);
     assert_eq!(restored.exports, original.exports);
     assert_eq!(restored.source_manifest, original.source_manifest);
     assert_eq!(restored.update_evidence, original.update_evidence);
@@ -387,6 +396,12 @@ fn rejects_incompatible_incomplete_and_noncanonical_files() {
     let program = product();
     let cancel = CancellationToken::default();
     let mut bytes = encode(&program, &cancel).unwrap();
+    let mut invalid = bytes.clone();
+    invalid[6..10].copy_from_slice(&(WRAPPING | program.modules.len() as u32).to_le_bytes());
+    assert!(matches!(
+        decode(&invalid, &cancel),
+        Err(Error::Invalid("root module index"))
+    ));
     assert!(matches!(decode(b"KBC\0", &cancel), Err(Error::BadMagic)));
     bytes[4] = 3;
     assert!(matches!(

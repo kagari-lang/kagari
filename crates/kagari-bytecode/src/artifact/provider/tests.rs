@@ -228,6 +228,7 @@ fn fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
         .extend([field("health"), field("foreign_only")]);
     importer.external_types.push(host);
     let program = CompactProgram {
+        overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![importer, owner, engine],
         functions: vec![],

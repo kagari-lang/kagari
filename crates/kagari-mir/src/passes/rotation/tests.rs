@@ -224,12 +224,7 @@ fn run(blocks: Vec<BasicBlock>) -> MirFunction {
     };
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-    let mut work = Work {
-        used: 0,
-        limit: 20_000,
-        release: true,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, true, 20_000);
     apply(&mut raw, &mut work).unwrap();
     verify_mir(raw, &cancel)
         .unwrap()

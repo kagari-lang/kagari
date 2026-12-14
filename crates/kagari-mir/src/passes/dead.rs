@@ -7,6 +7,8 @@ use crate::{
     verify::MirVerificationError,
 };
 
+use kagari_exec::operations::{BinaryOp, UnaryOp};
+use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::TyKind};
 use std::mem;
 
 #[derive(Default)]
@@ -193,7 +195,7 @@ impl<'a> Marker<'a> {
             work.charge(1)?;
             let span = block.instruction_spans[position];
             let current = (span, block.instruction_scopes[position]);
-            let observable = is_root(instruction, work.release) || instruction.output().is_none();
+            let observable = is_root(instruction, function, work) || instruction.output().is_none();
             let distinct_stop = !work.release
                 && reachable
                 && function.debug.observes_statement(span)
@@ -347,7 +349,7 @@ impl<'a> Marker<'a> {
                 if let Some(dst) = instruction.output()
                     && !self.needed(dst.temp)
                 {
-                    debug_assert!(!is_root(instruction, work.release));
+                    debug_assert!(!is_root(instruction, self.function, work));
                     if self.live[dst.temp.index()] {
                         debug_assert!(matches!(instruction, Instruction::Move { .. }));
                         removals.forwarded_moves += 1;
@@ -369,13 +371,59 @@ impl<'a> Marker<'a> {
     }
 }
 
-fn is_root(instruction: &Instruction, release: bool) -> bool {
+fn is_root(instruction: &Instruction, function: &MirFunction, work: &Work<'_>) -> bool {
     // A verified frame read copies an initialized slot, without dereferencing
     // a cell or invoking the host. Its read effect constrains motion, not DCE.
-    if release && matches!(instruction, Instruction::LoadLocal { .. }) {
+    if work.release
+        && (matches!(instruction, Instruction::LoadLocal { .. })
+            || (!work.overflow.is_checked() && total_when_wrapping(instruction, function)))
+    {
         return false;
     }
     !instruction.legality().delete_if_unused || carries_update_evidence(instruction)
+}
+
+// Verification binds each operand to the exact result domain. A wrapping
+// operation on canonical full-width integers has no remaining trap. Keep
+// instructions with independent domain checks, including narrow carriers.
+// This proof authorizes deletion only. It cannot move an operation or
+// change the conservative effects used for verification and forwarding.
+fn total_when_wrapping(instruction: &Instruction, function: &MirFunction) -> bool {
+    let dst = match *instruction {
+        Instruction::Unary {
+            dst,
+            op: UnaryOp::Neg,
+            ..
+        }
+        | Instruction::Binary {
+            dst,
+            op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+            ..
+        } => dst,
+        Instruction::Numeric { dst, operation, .. }
+        | Instruction::Binary {
+            dst,
+            op: BinaryOp::Numeric(operation),
+            ..
+        } if matches!(
+            operation.op,
+            IntegerOp::Add | IntegerOp::Sub | IntegerOp::Mul
+        ) =>
+        {
+            dst
+        }
+        _ => return false,
+    };
+    matches!(
+        function
+            .semantic
+            .registers
+            .get(&dst.temp.index())
+            .map(|ty| ty.kind()),
+        Some(TyKind::Builtin(
+            BuiltinType::I32 | BuiltinType::I64 | BuiltinType::U64
+        ))
+    )
 }
 
 fn carries_update_evidence(instruction: &Instruction) -> bool {

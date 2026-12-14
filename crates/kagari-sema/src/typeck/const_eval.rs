@@ -3,7 +3,6 @@
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use kagari_types::{
-    arithmetic::IntegerBinaryOp,
     integer::{self, IntegerOp},
     scalar::{IntegerType, error::ScalarError},
     ty::TyKind,
@@ -15,7 +14,7 @@ use crate::{
     resolver::resolved::{ResolvedName, ResolvedNames},
     typeck::{
         diagnostics::expr_diagnostic_span,
-        scalar::{IntegerRangeError, ScalarValue},
+        scalar::{IntegerRangeError, ScalarValue, integer_operator},
         table::TypeTable,
     },
 };
@@ -150,7 +149,7 @@ impl Evaluator<'_> {
                 (PrefixOp::Neg, ScalarValue::F32(value)) => Ok(ScalarValue::F32(-value)),
                 (PrefixOp::Neg, ScalarValue::F64(value)) => Ok(ScalarValue::F64(-value)),
                 (PrefixOp::Neg, ScalarValue::Integer { value, ty }) => {
-                    integer_value(IntegerOp::CheckedSub, 0, value, ty)
+                    integer_value(IntegerOp::Sub, 0, value, ty)
                 }
                 (PrefixOp::Not, ScalarValue::Bool(value)) => Ok(ScalarValue::Bool(!value)),
                 (PrefixOp::Not, ScalarValue::Integer { value, ty }) => {
@@ -198,60 +197,6 @@ fn binary(
     lhs: ScalarValue,
     rhs: ScalarValue,
 ) -> Option<Result<ScalarValue, ConstEvalError>> {
-    let bit = match op {
-        BinaryOp::BitAnd => Some(IntegerOp::BitAnd),
-        BinaryOp::BitOr => Some(IntegerOp::BitOr),
-        BinaryOp::BitXor => Some(IntegerOp::BitXor),
-        BinaryOp::Shl => Some(IntegerOp::Shl),
-        BinaryOp::Shr => Some(IntegerOp::Shr),
-        _ => None,
-    };
-    if let Some(op) = bit {
-        return scalar_bits(op, lhs, rhs);
-    }
-    let arithmetic_op = match op {
-        BinaryOp::Add => Some(IntegerBinaryOp::Add),
-        BinaryOp::Sub => Some(IntegerBinaryOp::Sub),
-        BinaryOp::Mul => Some(IntegerBinaryOp::Mul),
-        BinaryOp::Div => Some(IntegerBinaryOp::Div),
-        BinaryOp::Rem => Some(IntegerBinaryOp::Rem),
-        _ => None,
-    };
-    if let Some(op) = arithmetic_op {
-        return Some(match (lhs, rhs) {
-            (ScalarValue::F32(lhs), ScalarValue::F32(rhs)) => Ok(ScalarValue::F32(match op {
-                IntegerBinaryOp::Add => lhs + rhs,
-                IntegerBinaryOp::Sub => lhs - rhs,
-                IntegerBinaryOp::Mul => lhs * rhs,
-                IntegerBinaryOp::Div => lhs / rhs,
-                IntegerBinaryOp::Rem => lhs % rhs,
-            })),
-            (ScalarValue::F64(lhs), ScalarValue::F64(rhs)) => Ok(ScalarValue::F64(match op {
-                IntegerBinaryOp::Add => lhs + rhs,
-                IntegerBinaryOp::Sub => lhs - rhs,
-                IntegerBinaryOp::Mul => lhs * rhs,
-                IntegerBinaryOp::Div => lhs / rhs,
-                IntegerBinaryOp::Rem => lhs % rhs,
-            })),
-            (
-                ScalarValue::Integer { value: lhs, ty },
-                ScalarValue::Integer {
-                    value: rhs,
-                    ty: right,
-                },
-            ) if ty == right => {
-                let op = match op {
-                    IntegerBinaryOp::Add => IntegerOp::CheckedAdd,
-                    IntegerBinaryOp::Sub => IntegerOp::CheckedSub,
-                    IntegerBinaryOp::Mul => IntegerOp::CheckedMul,
-                    IntegerBinaryOp::Div => IntegerOp::CheckedDiv,
-                    IntegerBinaryOp::Rem => IntegerOp::CheckedRem,
-                };
-                integer_value(op, lhs, rhs, ty)
-            }
-            _ => return None,
-        });
-    }
     macro_rules! compare {
         ($lhs:expr, $rhs:expr) => {
             match op {
@@ -265,21 +210,41 @@ fn binary(
             }
         };
     }
+    macro_rules! float {
+        ($kind:ident, $lhs:ident, $rhs:ident) => {
+            match op {
+                BinaryOp::Add => ScalarValue::$kind($lhs + $rhs),
+                BinaryOp::Sub => ScalarValue::$kind($lhs - $rhs),
+                BinaryOp::Mul => ScalarValue::$kind($lhs * $rhs),
+                BinaryOp::Div => ScalarValue::$kind($lhs / $rhs),
+                BinaryOp::Rem => ScalarValue::$kind($lhs % $rhs),
+                _ => ScalarValue::Bool(compare!($lhs, $rhs)),
+            }
+        };
+    }
     let result = match (lhs, rhs) {
         (ScalarValue::Unit, ScalarValue::Unit) => match op {
             BinaryOp::Eq => true,
             BinaryOp::NotEq => false,
             _ => return None,
         },
-        (ScalarValue::F32(lhs), ScalarValue::F32(rhs)) => compare!(lhs, rhs),
-        (ScalarValue::F64(lhs), ScalarValue::F64(rhs)) => compare!(lhs, rhs),
+        (ScalarValue::F32(lhs), ScalarValue::F32(rhs)) => return Some(Ok(float!(F32, lhs, rhs))),
+        (ScalarValue::F64(lhs), ScalarValue::F64(rhs)) => return Some(Ok(float!(F64, lhs, rhs))),
         (
             ScalarValue::Integer { value: lhs, ty },
             ScalarValue::Integer {
                 value: rhs,
                 ty: right,
             },
-        ) if ty == right => compare!(lhs, rhs),
+        ) => {
+            if ty != right && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                return None;
+            }
+            if let Some(op) = integer_operator(op) {
+                return Some(integer_value(op, lhs, rhs, ty));
+            }
+            compare!(lhs, rhs)
+        }
         (ScalarValue::String(lhs), ScalarValue::String(rhs)) => compare!(lhs, rhs),
         (ScalarValue::Char(lhs), ScalarValue::Char(rhs)) => compare!(lhs, rhs),
         (ScalarValue::Bool(lhs), ScalarValue::Bool(rhs)) => match op {
@@ -292,20 +257,6 @@ fn binary(
         _ => return None,
     };
     Some(Ok(ScalarValue::Bool(result)))
-}
-
-fn scalar_bits(
-    op: IntegerOp,
-    lhs: ScalarValue,
-    rhs: ScalarValue,
-) -> Option<Result<ScalarValue, ConstEvalError>> {
-    let ScalarValue::Integer { value: lhs, ty } = lhs else {
-        return None;
-    };
-    let ScalarValue::Integer { value: rhs, .. } = rhs else {
-        return None;
-    };
-    Some(integer_value(op, lhs, rhs, ty))
 }
 
 fn integer_value(

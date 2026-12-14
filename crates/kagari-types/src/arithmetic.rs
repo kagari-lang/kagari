@@ -1,6 +1,29 @@
 //! Integer arithmetic shared by constant evaluation and runtime operations.
 use crate::integer;
 
+/// Build-time semantics for ordinary runtime add, subtract, multiply and
+/// signed negation. Required constants and explicit methods have their own rules.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverflowPolicy {
+    #[default]
+    Checked,
+    Wrapping,
+}
+
+impl OverflowPolicy {
+    pub const fn from_checks(enabled: bool) -> Self {
+        if enabled {
+            Self::Checked
+        } else {
+            Self::Wrapping
+        }
+    }
+
+    pub const fn is_checked(self) -> bool {
+        matches!(self, Self::Checked)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("{}", self.message())]
 pub enum ArithmeticError {
@@ -33,18 +56,26 @@ macro_rules! binary_ops {
         // Keep the checked result local to the caller across the Types/Exec
         // boundary. The indexed interpreter also passes a dynamic operation.
         #[inline(always)]
-        pub fn $binary(op: IntegerBinaryOp, lhs: $ty, rhs: $ty) -> Result<$ty, ArithmeticError> {
-            match op {
-                IntegerBinaryOp::Add => lhs.checked_add(rhs),
-                IntegerBinaryOp::Sub => lhs.checked_sub(rhs),
-                IntegerBinaryOp::Mul => lhs.checked_mul(rhs),
-                IntegerBinaryOp::Div => {
+        pub fn $binary(
+            op: IntegerBinaryOp,
+            lhs: $ty,
+            rhs: $ty,
+            overflow: OverflowPolicy,
+        ) -> Result<$ty, ArithmeticError> {
+            match (op, overflow) {
+                (IntegerBinaryOp::Add, OverflowPolicy::Wrapping) => Some(lhs.wrapping_add(rhs)),
+                (IntegerBinaryOp::Sub, OverflowPolicy::Wrapping) => Some(lhs.wrapping_sub(rhs)),
+                (IntegerBinaryOp::Mul, OverflowPolicy::Wrapping) => Some(lhs.wrapping_mul(rhs)),
+                (IntegerBinaryOp::Add, OverflowPolicy::Checked) => lhs.checked_add(rhs),
+                (IntegerBinaryOp::Sub, OverflowPolicy::Checked) => lhs.checked_sub(rhs),
+                (IntegerBinaryOp::Mul, OverflowPolicy::Checked) => lhs.checked_mul(rhs),
+                (IntegerBinaryOp::Div, _) => {
                     if rhs == 0 {
                         return Err(ArithmeticError::DivisionByZero);
                     }
                     lhs.checked_div(rhs)
                 }
-                IntegerBinaryOp::Rem => {
+                (IntegerBinaryOp::Rem, _) => {
                     if rhs == 0 {
                         return Err(ArithmeticError::RemainderByZero);
                     }
@@ -56,25 +87,10 @@ macro_rules! binary_ops {
     };
 }
 
-macro_rules! integer_ops {
-    ($binary:ident, $neg:ident, $abs:ident, $ty:ty) => {
-        binary_ops!($binary, $ty);
-
-        pub fn $neg(value: $ty) -> Result<$ty, ArithmeticError> {
-            value.checked_neg().ok_or(ArithmeticError::Overflow)
-        }
-
-        pub fn $abs(value: $ty) -> Result<$ty, ArithmeticError> {
-            value.checked_abs().ok_or(ArithmeticError::Overflow)
-        }
-    };
-}
-
-integer_ops!(i32_binary, i32_neg, i32_abs, i32);
-integer_ops!(i64_binary, i64_neg, i64_abs, i64);
-
-integer_ops!(i8_binary, i8_neg, i8_abs, i8);
-integer_ops!(i16_binary, i16_neg, i16_abs, i16);
+binary_ops!(i8_binary, i8);
+binary_ops!(i16_binary, i16);
+binary_ops!(i32_binary, i32);
+binary_ops!(i64_binary, i64);
 binary_ops!(u8_binary, u8);
 binary_ops!(u16_binary, u16);
 binary_ops!(u32_binary, u32);
@@ -95,7 +111,7 @@ pub fn fixed_binary(
     }
     macro_rules! run {
         ($function:ident, $ty:ty) => {
-            $function(op, lhs as $ty, rhs as $ty).map(i128::from)
+            $function(op, lhs as $ty, rhs as $ty, OverflowPolicy::Checked).map(i128::from)
         };
     }
     match (bits, signed) {

@@ -57,8 +57,12 @@ cancellation-mode neutral. Runtime and native producers use only
 as their effective Cargo policy. The default-off `cancellation` feature is
 forwarded through the SDK/Runtime/codegen stack. When enabled, calls and taken
 Compact back edges check cancellation; the native poll helper never checks GC.
-In a fused `ForLoop`, a checked step commits before the branch test; only a taken
-back edge can check cancellation. Step overflow and back-edge cancellation retain
+The projection carries the verified program's [integer policy](value-semantics.md#explicit-integer-arithmetic)
+into eager and background compilation, substitutions and ordinary calls.
+Cranelift selects fixed-width instructions at emission. A fused `ForLoop`
+commits a successful step, including a wrapped result, before the branch
+test. Only a taken back edge can check cancellation. Checked step overflow
+and back-edge cancellation retain
 distinct source origins at the same logical word PC. Numeric traps retain the
 interpreter's fault kind and word PC.
 

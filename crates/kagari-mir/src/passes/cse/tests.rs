@@ -109,12 +109,7 @@ fn module(blocks: Vec<BasicBlock>, types: &[BuiltinType], result: BuiltinType) -
 fn run(module: MirModule, sweep: bool) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work {
-        release: true,
-        used: 0,
-        limit: 1_000,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, true, 1_000);
     apply(&mut raw, &mut work).unwrap();
     let verified = verify_mir(raw, &cancel).unwrap();
     if !sweep {
@@ -326,12 +321,7 @@ fn retains_trapping_arithmetic_and_mutable_local_reads() {
 fn reports_budget_exhaustion_and_cancellation() {
     let mut raw = module(vec![block(vec![], T::Return(None))], &[], BuiltinType::Unit);
     let cancel = CancellationToken::default();
-    let mut work = Work {
-        release: true,
-        used: 0,
-        limit: 1,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, true, 1);
     assert_eq!(
         apply(&mut raw, &mut work).unwrap_err().kind,
         Error::Limit {

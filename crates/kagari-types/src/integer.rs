@@ -5,6 +5,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Ordinary operators. Required constants always check arithmetic, while
+/// executable instructions use the policy of the compiled program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IntegerOp {
     BitAnd,
@@ -13,11 +15,26 @@ pub enum IntegerOp {
     BitNot,
     Shl,
     Shr,
-    CheckedAdd,
-    CheckedSub,
-    CheckedMul,
-    CheckedDiv,
-    CheckedRem,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+impl IntegerOp {
+    pub const fn arithmetic(self) -> Option<IntegerBinaryOp> {
+        Some(match self {
+            Self::Add => IntegerBinaryOp::Add,
+            Self::Sub => IntegerBinaryOp::Sub,
+            Self::Mul => IntegerBinaryOp::Mul,
+            Self::Div => IntegerBinaryOp::Div,
+            Self::Rem => IntegerBinaryOp::Rem,
+            Self::BitAnd | Self::BitOr | Self::BitXor | Self::BitNot | Self::Shl | Self::Shr => {
+                return None;
+            }
+        })
+    }
 }
 
 /// Preserve the low bits and interpret the result in the destination domain.
@@ -53,27 +70,17 @@ pub fn integer_operation(
         return Err(ScalarError::ShiftOutOfRange);
     }
     let result = match op {
-        IntegerOp::CheckedAdd
-        | IntegerOp::CheckedSub
-        | IntegerOp::CheckedMul
-        | IntegerOp::CheckedDiv
-        | IntegerOp::CheckedRem => {
-            let op = match op {
-                IntegerOp::CheckedAdd => IntegerBinaryOp::Add,
-                IntegerOp::CheckedSub => IntegerBinaryOp::Sub,
-                IntegerOp::CheckedMul => IntegerBinaryOp::Mul,
-                IntegerOp::CheckedDiv => IntegerBinaryOp::Div,
-                IntegerOp::CheckedRem => IntegerBinaryOp::Rem,
-                _ => unreachable!(),
-            };
-            return arithmetic::fixed_binary(op, lhs, rhs, bits, signed).map_err(ScalarError::from);
-        }
         IntegerOp::BitAnd => lhs & rhs,
         IntegerOp::BitOr => lhs | rhs,
         IntegerOp::BitXor => lhs ^ rhs,
         IntegerOp::BitNot => !lhs,
         IntegerOp::Shl => lhs << rhs as u32,
         IntegerOp::Shr => lhs >> rhs as u32,
+        _ => {
+            let arithmetic = op.arithmetic().expect("exhausted bitwise operations");
+            return arithmetic::fixed_binary(arithmetic, lhs, rhs, bits, signed)
+                .map_err(ScalarError::from);
+        }
     };
     Ok(wrap(result, bits, signed))
 }

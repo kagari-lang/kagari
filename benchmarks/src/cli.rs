@@ -16,7 +16,27 @@ pub(crate) enum MicroKbc {
     Load(PathBuf),
 }
 
+/// These checks are independent of --check (a short checksum run).
+pub(crate) fn arguments() -> (bool, Vec<String>) {
+    let mut checks = None;
+    let mut args = Vec::new();
+    for arg in env::args().skip(1) {
+        if let Some(value) = arg.strip_prefix("--overflow-checks=") {
+            assert!(checks.is_none(), "specify --overflow-checks only once");
+            checks = Some(match value {
+                "on" => true,
+                "off" => false,
+                _ => panic!("--overflow-checks expects on or off"),
+            });
+        } else {
+            args.push(arg);
+        }
+    }
+    (checks.unwrap_or(true), args)
+}
+
 pub(crate) struct Options {
+    pub(crate) overflow_checks: bool,
     pub(crate) suite: Suite,
     pub(crate) samples: usize,
     pub(crate) warmups: usize,
@@ -36,6 +56,7 @@ pub(crate) struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            overflow_checks: true,
             suite: Suite::Original,
             samples: 11,
             warmups: 3,
@@ -55,9 +76,12 @@ impl Default for Options {
 }
 
 impl Options {
-    pub(crate) fn parse() -> Self {
-        let mut options = Self::default();
-        for argument in env::args().skip(1) {
+    pub(crate) fn parse(overflow_checks: bool, args: Vec<String>) -> Self {
+        let mut options = Self {
+            overflow_checks,
+            ..Self::default()
+        };
+        for argument in args {
             match argument.as_str() {
                 "--check" => {
                     options.samples = 1;
@@ -108,7 +132,7 @@ impl Options {
                     options.workload = Some(argument["--workload=".len()..].to_owned());
                 }
                 _ => panic!(
-                    "unknown argument: {argument}; supported: --check, --reverse, --interpreter-only, --aot, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --only=CASE[,CASE...], --kagari-only, --emit-kbc=DIR, --load-kbc=DIR, --micro-counts=DIR, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
+                    "unknown argument: {argument}; supported: --overflow-checks=on|off, --check, --reverse, --interpreter-only, --aot, --numeric-matrix, --source-forms, --cost-breakdown, --micro-ops, --only=CASE[,CASE...], --kagari-only, --emit-kbc=DIR, --load-kbc=DIR, --micro-counts=DIR, --fixture-evidence, --execution-controls, --diagnostics, --profile=WORKLOAD, --workload=WORKLOAD"
                 ),
             }
         }

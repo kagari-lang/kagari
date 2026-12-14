@@ -24,9 +24,8 @@ and the size and lifetime of deployed images.
   collector, required library code and metadata into the application.
   Only consider removing the interpreter when every reachable route has a
   supported implementation. No separate unmanaged language subset is planned.
-- Adopt Rust-style profile defaults for ordinary integer overflow through a
-  [separate language change](#integer-overflow-policy) shared by all engines.
-  LLVM can be prototyped under today's checked semantics.
+- Honor the [integer overflow policy](#integer-overflow-policy) carried
+  by the verified graph in every build.
 
 ### Three independent choices
 
@@ -219,59 +218,13 @@ alone is insufficient.
 
 ## Integer overflow policy
 
-**Current behavior.** [Ordinary arithmetic](spec/value-semantics.md#explicit-integer-arithmetic)
-traps on overflow in every build. This remains true for LLVM prototypes
-until a separately authorized language migration changes the shared contract.
-No existing artifact may silently acquire different behavior.
-
-**Agreed direction.** Use Rust-style defaults for runtime integer addition,
-subtraction, multiplication, signed negation and the corresponding compound
-assignments. Permit an explicit project or build override. The following
-configuration is illustrative and is not available today.
-
-```toml
-[profile.dev]
-overflow-checks = true
-
-[profile.release]
-overflow-checks = false
-```
-
-| Operation | Checks enabled | Checks disabled |
-| --- | --- | --- |
-| Ordinary `+`, `-`, `*` and signed negation | Trap on overflow before committing the result | Wrap modulo 2^width and interpret with declared signedness |
-| Ordinary `/` or `%` by zero, signed `MIN / -1` or `MIN % -1` | Trap | Trap |
-| Existing `checked_*` methods | Return `Some` or `None` | Same |
-| Existing `wrapping_*`, `saturating_*` and `overflowing_*` methods | Use the method's explicit policy | Same |
-
-For an `i32` variable at its maximum, `balance += 1` leaves it unchanged
-on a checked trap. With checks disabled it commits `-2147483648`.
-`balance.checked_add(1)` on the original value returns `None` in either
-profile. Use explicit [numeric methods](spec/builtins.md#numeric-scalar-methods)
-where overflow is a business outcome.
-
-[Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html#overflow-checks)
-and [Rust operators](https://doc.rust-lang.org/reference/expressions/operator-expr.html#overflow)
-inform the defaults. Kagari retains script traps, its own fixed-width
-[shift rules](spec/value-semantics.md#fixed-width-bitwise-operations) and
-existing conversion rules. Keep literal and required constant diagnostics
-explicit. Decide any change to required constant evaluation separately.
-Optimization of a runtime expression must preserve its selected policy.
-
-Resolve the setting in the script build before optimization. Preserve
-the effective semantics through MIR, constant folding, fused steps,
-shared summaries, verified KBC, interpretation, JIT and AOT. An offline
-producer compiling KBC must honor that artifact. Changing LLVM optimization
-level or the Rust host profile cannot change a script result. Include the
-policy in cache keys and compatibility checks. Initially reject a live
-update that changes the installation's arithmetic policy. A future migration
-must specify encoding, update the semantic owners and all consumers together,
-invalidate affected products and test both policies through source-free
-execution and reload.
-
-Always check array bounds, allocation sizes, byte offsets, handle generations,
-Host conversions and Runtime resource arithmetic. Even a wrapping script index
-must pass the full-width bounds check before access.
+The shared policy moved forward to [JV18](jit-v2-architecture-design.md#jv18-script-integer-overflow)
+independently of LLVM. Follow the [language rules](spec/value-semantics.md#explicit-integer-arithmetic)
+and [script profiles](spec/toolchain-tools.md#script-integer-overflow). An
+offline producer uses the policy in the verified graph. Include that
+graph in product identities and reject a policy change on live update.
+Keep bounds, offsets, allocation sizes, generations, Host conversions
+and resource arithmetic checked in either profile.
 
 ### LLVM lowering obligations
 
@@ -373,14 +326,13 @@ stay interpreted initially. Native synchronous frames never suspend.
 ## Implementation and evidence
 
 All phases are pending. LA00–LA02 establish a deployable scalar slice.
-They do not depend on completing the JIT redesign or changing overflow
-defaults. Keep source-free verification, the interpreter and existing
+They can proceed independently of the JIT redesign. Keep source-free verification, the interpreter and existing
 deployment operational throughout.
 
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
 | LA00 | Pin external tools and target. Prototype the existing projection, IR verification and machine reports. | Inspect optimized IR, object and linked code. Establish stack bounds and valid dependencies. Measure compilation separately from execution. |
-| LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential results, exact intermediate failure PC, actual Return PC, cancellation and untaken branches. Exercise each arithmetic policy when it becomes available. |
+| LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential results, exact intermediate failure PC, actual Return PC, cancellation and untaken branches. Exercise both arithmetic policies. |
 | LA02 | Ship a Static Windows bundle with explicit coverage and update rejection. | Load in an independent compiler-free Rust host. Prove real DLL entry and mixed fallback. Reject incorrect target, digest, slot, ownership, policy, missing symbol and failed publication. |
 | LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove actual cross-body native calls, logical depth, stack limits, retained diagnostics and recursion handling. |
 | LA04 | Add rooted managed operations, fields and arrays. | Force collection at argument and result handoff, bank growth and nested reentry. Check bounds, aliases, readonly access, completed writes and actor reuse. |

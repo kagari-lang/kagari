@@ -95,7 +95,12 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     let masked = c.ins().band_imm_u(input, 31);
     let identity = c.ins().srem_imm_s(masked, 32);
     let small = c.ins().srem_imm_s(identity, 8);
-    let result = c.ins().srem(small, input);
+    // Nonnegative inputs no longer prove a nonnegative remainder after a
+    // potentially wrapping addition, even with a known positive divisor.
+    let wrapped = c.ins().iadd_imm_s(small, i64::from(i32::MAX));
+    let signed = c.ins().srem_imm_s(wrapped, 5);
+    let unknown = c.ins().srem(small, input);
+    let result = c.ins().iadd(signed, unknown);
     c.ins().return_(&[result]);
 
     simplify(&mut func, &CancellationToken::default()).unwrap();
@@ -103,5 +108,6 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     assert_eq!(func.dfg.resolve_aliases(identity), masked);
     let op = |v| func.dfg.insts[func.dfg.value_def(v).unwrap_inst()].opcode();
     assert_eq!(op(small), Opcode::Band);
-    assert_eq!(op(result), Opcode::Srem);
+    assert_eq!(op(signed), Opcode::Srem);
+    assert_eq!(op(unknown), Opcode::Srem);
 }

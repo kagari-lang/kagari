@@ -129,12 +129,12 @@ fn generic_associated_family_is_normalized_in_both_concrete_mir_bodies() {
 #[test]
 fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
     for (protocol, operator, operation) in [
-        (Protocol::Neg, "-", IntegerOp::CheckedSub),
-        (Protocol::Add, "+", IntegerOp::CheckedAdd),
-        (Protocol::Sub, "-", IntegerOp::CheckedSub),
-        (Protocol::Mul, "*", IntegerOp::CheckedMul),
-        (Protocol::Div, "/", IntegerOp::CheckedDiv),
-        (Protocol::Rem, "%", IntegerOp::CheckedRem),
+        (Protocol::Neg, "-", IntegerOp::Sub),
+        (Protocol::Add, "+", IntegerOp::Add),
+        (Protocol::Sub, "-", IntegerOp::Sub),
+        (Protocol::Mul, "*", IntegerOp::Mul),
+        (Protocol::Div, "/", IntegerOp::Div),
+        (Protocol::Rem, "%", IntegerOp::Rem),
     ] {
         let (bound, parameters, expression, arguments) = if protocol == Protocol::Neg {
             ("Neg<Output = T>".into(), "a: T", "-a".into(), "6i8")
@@ -302,11 +302,11 @@ fn narrow_arithmetic_retains_source_width_without_assert_expansion() {
         ("u32", BuiltinType::U32),
     ] {
         for (operator, expected) in [
-            ("+", IntegerOp::CheckedAdd),
-            ("-", IntegerOp::CheckedSub),
-            ("*", IntegerOp::CheckedMul),
-            ("/", IntegerOp::CheckedDiv),
-            ("%", IntegerOp::CheckedRem),
+            ("+", IntegerOp::Add),
+            ("-", IntegerOp::Sub),
+            ("*", IntegerOp::Mul),
+            ("/", IntegerOp::Div),
+            ("%", IntegerOp::Rem),
         ] {
             let source = format!(
                 "fn calc(a: {name}, b: {name}) -> {name} {{ a {operator} b }}
@@ -388,7 +388,7 @@ fn narrow_negation_uses_the_checked_source_domain() {
                 Operands::Numeric {
                     op: NumericOp::Binary { op, input: lhs, rhs },
                     ..
-                } if Some(op) == NumericBinaryOp::from_integer(IntegerOp::CheckedSub)
+                } if Some(op) == NumericBinaryOp::from_integer(IntegerOp::Sub)
                     && lhs == input && rhs == input
             )
         }));

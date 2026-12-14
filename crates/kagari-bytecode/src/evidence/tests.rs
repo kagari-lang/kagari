@@ -55,6 +55,7 @@ use kagari_types::{
 
 fn program() -> CompactProgram {
     CompactProgram {
+        overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![module("main")],
         functions: Vec::new(),

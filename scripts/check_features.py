@@ -561,7 +561,7 @@ def run(mode: str) -> None:
     elif mode == "jit":
         test_env["KAGARI_JIT_ARTIFACT"] = str(emit_fixture(
             ROOT / "crates/kagari/tests/fixtures/embedding/jit/scalar-before.kgr",
-            "jit_scalar.kbc", provider_flag="--core-only"))
+            "jit_scalar.kbc", provider_flag="--core-release"))
     if mode in {"mixed", "matrix"}:
         emit_mixed_fixture()
     if mode in {"conversions", "matrix"}:

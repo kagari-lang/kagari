@@ -36,16 +36,17 @@ def process_fixture_hashes(stderr: Path) -> dict[str, str]:
     return observed
 
 
-def count_cost_workloads(executable: Path, output: Path, expected_fixtures: dict) -> dict:
+def count_cost_workloads(executable: Path, output: Path, metadata: dict) -> dict:
     reports = {}
     for case in COST_CASES:
         name = f"cost_{case}"
         stdout_path = output / f"counts-{name}.log"
         stderr_path = output / f"counts-{name}.stderr.log"
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-            subprocess.run([str(executable), "--cost-breakdown", f"--profile={name}", "--fixture-evidence"],
+            subprocess.run([str(executable), "--cost-breakdown", f"--profile={name}", "--fixture-evidence",
+                            f"--overflow-checks={metadata['overflow_checks']}"],
                            cwd=environment.ROOT, stdout=stdout, stderr=stderr, check=True)
-        if process_fixture_hashes(stderr_path) != expected_fixtures:
+        if process_fixture_hashes(stderr_path) != metadata["fixture_sha256"]:
             raise EvidenceError(f"fixture bytes differ in opcode observation for {name}")
         reports[name] = dict(parse_cost_counts(name, stdout_path.read_text(encoding="utf-8")),
                              units=COST_ITERATIONS)
@@ -72,14 +73,15 @@ def parse_cost_counts(name: str, output: str) -> dict:
     return {"kagari_opcodes": opcodes, "kagari_total": kagari, "lua_hook_events": lua}
 
 
-def count_micro_workloads(executable: Path, kg: Path, output: Path, expected_fixtures: dict) -> dict:
+def count_micro_workloads(executable: Path, kg: Path, output: Path, metadata: dict) -> dict:
     evidence = output / "micro-evidence"
     evidence.mkdir()
     stdout_path, stderr_path = evidence / "observer.log", evidence / "observer.stderr.log"
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        subprocess.run([str(executable), "--micro-ops", f"--micro-counts={evidence}", "--fixture-evidence"],
+        subprocess.run([str(executable), "--micro-ops", f"--micro-counts={evidence}", "--fixture-evidence",
+                        f"--overflow-checks={metadata['overflow_checks']}"],
                        cwd=environment.ROOT, stdout=stdout, stderr=stderr, check=True)
-    if process_fixture_hashes(stderr_path) != expected_fixtures:
+    if process_fixture_hashes(stderr_path) != metadata["fixture_sha256"]:
         raise EvidenceError("fixture bytes differ in micro opcode observation")
     reports = {}
     for section in stdout_path.read_text(encoding="utf-8").split("PROFILE_WORKLOAD,")[1:]:
@@ -219,6 +221,7 @@ def render_native_comparison(metadata: dict, workloads: Sequence[dict], images: 
 
 def profile_args(parser, argv, root: Path, *, defaults=()):
     """Select validated worker names before either platform creates output or builds."""
+    parser.add_argument("--overflow-checks", choices=("on", "off"), default="on")
     parser.add_argument("workloads", nargs="*", help="Matched workloads, or awfy --only NAME")
     parser.add_argument("--only", help="Select one workload")
     matrices = parser.add_mutually_exclusive_group()
@@ -256,9 +259,10 @@ def profile_args(parser, argv, root: Path, *, defaults=()):
 
 
 def profile_worker(args, name: str) -> list[str]:
+    policy = ["--overflow-checks=off"] if args.overflow_checks == "off" else []
     if args.awfy:
-        return ["awfy", "profile", name]
-    worker = ["--interpreter-only", f"--profile={name}"]
+        return ["awfy", "profile", name, *policy]
+    worker = ["--interpreter-only", f"--profile={name}", *policy]
     if args.source_forms:
         worker.append("--source-forms")
     if args.micro_ops:
@@ -268,7 +272,8 @@ def profile_worker(args, name: str) -> list[str]:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--check", action="store_true", help="One checked sample per route, without warmup")
+    parser.add_argument("--overflow-checks", choices=("on", "off"), default="on")
+    parser.add_argument("--check", action="store_true", help="One checksum sample per route, without warmup")
     parser.add_argument("--runs", type=int,
                         help="Fixed process count per suite; default: 7 paired, 1 freeze, otherwise 2")
     parser.add_argument("--interpreter-only", action="store_true",
@@ -359,7 +364,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "samples_per_process": 1 if args.check else 11,
         "warmups_per_route": 0 if args.check else 3,
         "setup_samples_per_workload": 1,
-        "runs": args.runs, "check": args.check,
+        "runs": args.runs, "check": args.check, "overflow_checks": args.overflow_checks,
         "paired": bool(args.baseline_executable),
         "suite": suite,
         "workload": args.workload,
@@ -457,7 +462,9 @@ def precompile_micro(executable, output, metadata, selection):
 def run_suite(parser, args, output: Path, metadata: dict, executable: Path) -> dict:
     suite = metadata["suite"]
     names = fixture_names(suite)
-    selection = ["--only=" + ",".join(args.micro_cases)] if args.only or args.group else []
+    selection = [f"--overflow-checks={args.overflow_checks}"]
+    if args.only or args.group:
+        selection.append("--only=" + ",".join(args.micro_cases))
     artifacts = {}
     if args.baseline_executable:
         args.baseline_executable = args.baseline_executable.resolve()
@@ -507,12 +514,12 @@ def run_suite(parser, args, output: Path, metadata: dict, executable: Path) -> d
     counts = None
     if args.cost_counts:
         print("Collecting candidate instruction counts outside the timing runs", flush=True)
-        counts = count_cost_workloads(executable, output, metadata["fixture_sha256"])
+        counts = count_cost_workloads(executable, output, metadata)
     if args.micro_counts:
         print("Observing all micro instructions and running kg inspect outside the timing runs", flush=True)
         kg = executable.with_name("kg" + executable.suffix)
         # The separate observer has no --only mode. Validate its complete evidence before selection.
-        observed = count_micro_workloads(executable, kg, output, metadata["fixture_sha256"])
+        observed = count_micro_workloads(executable, kg, output, metadata)
         counts = {name: observed[name] for name in args.micro_cases}
     for variant, directory in artifacts.items():
         key = "baseline_kbc_sha256" if variant == "baseline" else "kbc_sha256"
@@ -636,6 +643,7 @@ def write_comparison(output: Path, report: dict) -> str:
                 if is_vm_timing(row):
                     lines.append(f"| `{row['workload']}` | {row['phase']} | {row['median_ns']/1000:.3f} |")
             markdown += "\n".join(lines) + "\n"
+    markdown += f"\nKagari integer overflow checks are {meta['overflow_checks']}.\n"
     if "vm_comparison" in report:
         markdown += render_paired_comparison(report["vm_comparison"])
     (output / "report.md").write_text(markdown, encoding="utf-8")

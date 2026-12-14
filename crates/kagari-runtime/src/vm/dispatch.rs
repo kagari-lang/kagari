@@ -22,7 +22,10 @@ use kagari_exec::{
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
 };
-use kagari_types::scalar::{BuiltinType, error::ScalarError};
+use kagari_types::{
+    arithmetic::{ArithmeticError, IntegerBinaryOp, i32_binary, i64_binary},
+    scalar::{BuiltinType, error::ScalarError},
+};
 
 use super::{
     Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
@@ -30,7 +33,6 @@ use super::{
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
-    numeric::{i32_remainder, scalar_fault},
 };
 use crate::code::ExecPc;
 
@@ -179,25 +181,24 @@ impl Execution<'_> {
                         registers.scalars[$slot as usize]
                     };
                 }
-                macro_rules! checked {
-                    ($value:expr) => {
-                        match $value {
-                            Some(value) => scalars!(instruction.a()) = value as u64,
-                            None => return Err(self.scalar_overflow(pc)),
+                // Register, immediate and fused forms commit to A only on success.
+                macro_rules! integer {
+                    ($binary:ident, $op:ident, $lhs:expr, $rhs:expr) => {
+                        match $binary(IntegerBinaryOp::$op, $lhs, $rhs, body.overflow) {
+                            Ok(value) => scalars!(instruction.a()) = value as u64,
+                            Err(error) => return Err(self.numeric_fault(error.into(), pc)),
                         }
                     };
-                }
-                macro_rules! i32_binary {
-                    ($operator:ident, immediate) => {
-                        checked!(
-                            (scalars!(instruction.b()) as i32).$operator(instruction.signed_c())
+                    ($binary:ident, $op:ident, $width:ty) => {
+                        integer!(
+                            $binary,
+                            $op,
+                            scalars!(instruction.b()) as $width,
+                            scalars!(instruction.c()) as $width
                         )
                     };
-                    ($operator:ident, register) => {
-                        checked!(
-                            (scalars!(instruction.b()) as i32)
-                                .$operator(scalars!(instruction.c()) as i32)
-                        )
+                    ($op:ident, $rhs:expr) => {
+                        integer!(i32_binary, $op, scalars!(instruction.b()) as i32, $rhs)
                     };
                 }
                 // A poll at a transfer or a back edge. `Fault` owns `Box<Fault>`
@@ -214,7 +215,11 @@ impl Execution<'_> {
                 macro_rules! float64 {
                     ($operation:ident) => {
                         scalars!(instruction.a()) = ScalarOperation::$operation(FloatType::F64)
-                            .evaluate(scalars!(instruction.b()), scalars!(instruction.c()))
+                            .evaluate(
+                                scalars!(instruction.b()),
+                                scalars!(instruction.c()),
+                                body.overflow,
+                            )
                             .expect("infallible f64 arithmetic")
                     };
                 }
@@ -242,20 +247,14 @@ impl Execution<'_> {
                         registers.refs[instruction.a() as usize] =
                             registers.refs[instruction.b() as usize];
                     }
-                    Word(AddI32) => i32_binary!(checked_add, register),
-                    Word(AddI32Imm) => i32_binary!(checked_add, immediate),
-                    Word(SubI32) => i32_binary!(checked_sub, register),
-                    Word(SubI32Imm) => i32_binary!(checked_sub, immediate),
-                    Word(MulI32) => i32_binary!(checked_mul, register),
-                    Word(MulI32Imm) => i32_binary!(checked_mul, immediate),
-                    Word(AddI64) => checked!(
-                        (scalars!(instruction.b()) as i64)
-                            .checked_add(scalars!(instruction.c()) as i64)
-                    ),
-                    Word(SubI64) => checked!(
-                        (scalars!(instruction.b()) as i64)
-                            .checked_sub(scalars!(instruction.c()) as i64)
-                    ),
+                    Word(AddI32) => integer!(i32_binary, Add, i32),
+                    Word(AddI32Imm) => integer!(Add, instruction.signed_c()),
+                    Word(SubI32) => integer!(i32_binary, Sub, i32),
+                    Word(SubI32Imm) => integer!(Sub, instruction.signed_c()),
+                    Word(MulI32) => integer!(i32_binary, Mul, i32),
+                    Word(MulI32Imm) => integer!(Mul, instruction.signed_c()),
+                    Word(AddI64) => integer!(i64_binary, Add, i64),
+                    Word(SubI64) => integer!(i64_binary, Sub, i64),
                     Word(EqI32) => {
                         scalars!(instruction.a()) = u64::from(
                             (scalars!(instruction.b()) as i32)
@@ -272,13 +271,7 @@ impl Execution<'_> {
                             (scalars!(instruction.b()) as i64) < (scalars!(instruction.c()) as i64),
                         );
                     }
-                    Word(Opcode::RemI32Imm) => {
-                        let lhs = scalars!(instruction.b()) as i32;
-                        match i32_remainder(lhs, instruction.imm()) {
-                            Ok(remainder) => scalars!(instruction.a()) = remainder,
-                            Err(error) => return Err(self.numeric_fault(error, pc)),
-                        }
-                    }
+                    Word(Opcode::RemI32Imm) => integer!(Rem, instruction.imm()),
                     Word(
                         Opcode::NumericUnary
                         | Opcode::NumericConvert
@@ -342,24 +335,17 @@ impl Execution<'_> {
                         | Opcode::ForLoopNeI64,
                     ) => {
                         let (width, predicate) = op.loop_control().expect("counted loop");
-                        // The checked update commits before the edge is tested.
-                        let index = instruction.a() as usize;
+                        // A wrapping step can change the edge. Read the limit
+                        // after committing the update, even for aliased lanes.
+                        let index = scalars!(instruction.a());
                         let step = instruction.signed_c();
-                        let bank = &mut *registers.scalars;
-                        let next = if width == BuiltinType::I32 {
-                            (bank[index] as i32)
-                                .checked_add(step)
-                                .map(|value| value as u64)
+                        if width == BuiltinType::I32 {
+                            integer!(i32_binary, Add, index as i32, step);
                         } else {
-                            (bank[index] as i64)
-                                .checked_add(i64::from(step))
-                                .map(|value| value as u64)
-                        };
-                        let Some(next) = next else {
-                            return Err(self.scalar_overflow(pc));
-                        };
-                        bank[index] = next;
-                        let limit = bank[instruction.b() as usize];
+                            integer!(i64_binary, Add, index as i64, i64::from(step));
+                        }
+                        let next = scalars!(instruction.a());
+                        let limit = scalars!(instruction.b());
                         let again = match predicate {
                             LoopPredicate::Less => (next as i64) < (limit as i64),
                             LoopPredicate::NotEqual => next != limit,
@@ -629,15 +615,12 @@ impl Execution<'_> {
     }
 
     #[cold]
-    fn scalar_overflow(&mut self, pc: ExecPc) -> Fault {
-        self.publish_pc(pc);
-        Fault::Overflow
-    }
-
-    #[cold]
     fn numeric_fault(&mut self, error: ScalarError, pc: ExecPc) -> Fault {
         self.publish_pc(pc);
-        scalar_fault(error)
+        match error {
+            ScalarError::Arithmetic(ArithmeticError::Overflow) => Fault::Overflow,
+            error => Fault::Numeric(error),
+        }
     }
 }
 

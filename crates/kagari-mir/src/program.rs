@@ -50,7 +50,10 @@ use kagari_exec::{
         limits::{MAX_APPLICATIONS, UpdateError},
     },
 };
-use kagari_types::ty::{Ty, TyKind, inheritance, substitution::TypeTransformError};
+use kagari_types::{
+    arithmetic::OverflowPolicy,
+    ty::{Ty, TyKind, inheritance, substitution::TypeTransformError},
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +84,7 @@ pub struct ProgramError {
 
 #[derive(Debug, Clone)]
 pub struct VerifiedMirProgram {
+    overflow: OverflowPolicy,
     root: ModuleIdentity,
     modules: Vec<VerifiedMirModule>,
     bindings: HashMap<ConcreteFunctionIdentity, ProgramFunctionRef>,
@@ -90,6 +94,11 @@ pub struct VerifiedMirProgram {
 }
 
 impl VerifiedMirProgram {
+    /// Runtime arithmetic policy used to optimize every module in this program.
+    pub fn overflow(&self) -> OverflowPolicy {
+        self.overflow
+    }
+
     pub fn root(&self) -> &ModuleIdentity {
         &self.root
     }
@@ -125,6 +134,7 @@ impl VerifiedMirProgram {
     /// Transfer editable records while discarding program and module verification seals.
     pub fn into_unverified(self) -> MirProgram {
         MirProgram {
+            overflow: self.overflow,
             root: self.root,
             exports: self.exports,
             update_evidence: self.update_evidence,
@@ -166,6 +176,7 @@ fn link_program(
     cancel: &CancellationToken,
 ) -> Result<VerifiedMirProgram, ProgramError> {
     let MirProgram {
+        overflow,
         root,
         modules: inputs,
         exports,
@@ -214,7 +225,7 @@ fn link_program(
         let module = if let Some(options) = optimization {
             let input =
                 verify_local_with_budget(module, cancel, &mut input_budget).map_err(invalid)?;
-            optimize_with_budget(input, options, cancel, &mut final_budget)
+            optimize_with_budget(input, overflow, options, cancel, &mut final_budget)
                 .map_err(invalid)?
                 .module
         } else {
@@ -893,6 +904,7 @@ fn link_program(
     })?;
     drop(export_catalog);
     Ok(VerifiedMirProgram {
+        overflow,
         root,
         modules,
         bindings,

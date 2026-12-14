@@ -147,12 +147,7 @@ fn module(functions: Vec<MirFunction>) -> MirModule {
 
 fn eliminate(module: MirModule) -> (VerifiedMirModule, usize) {
     let cancel = CancellationToken::default();
-    let mut work = Work {
-        release: false,
-        used: 0,
-        limit: 1000,
-        cancel: &cancel,
-    };
+    let mut work = Work::checked(&cancel, false, 1000);
     let checked = verify_mir(module, &cancel).unwrap();
     let removals = find(&checked, &mut work).unwrap();
     assert!(!removals.is_empty());
@@ -546,6 +541,7 @@ fn disconnected_sites_keep_lexical_captures_and_required_native_imports() {
     );
     verify_program(
         MirProgram {
+            overflow: Default::default(),
             root: identity,
             modules,
             exports: Default::default(),

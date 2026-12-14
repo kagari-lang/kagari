@@ -48,6 +48,7 @@ use std::{ptr, sync::Arc};
 
 pub(crate) fn empty_product(name: &str) -> CompactProgram {
     CompactProgram {
+        overflow: Default::default(),
         root: ModuleRef::new(0),
         modules: vec![CompactModule {
             identity: ModuleIdentity::single_file(name),

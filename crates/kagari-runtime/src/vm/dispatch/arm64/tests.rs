@@ -4,6 +4,7 @@ use kagari_bytecode::{
     word::{Opcode, Operands},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_types::arithmetic::OverflowPolicy;
 
 use super::advance;
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
         tests::{calling_product, emit, i32_constant, verify},
     },
     heap::GcHeap,
-    vm::scratch::Registers,
+    vm::{RuntimeLimits, Value, Vm, scratch::Registers},
 };
 
 #[test]
@@ -98,9 +99,10 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
         pc: (helper.words.len() - 1) as u32,
         origin: Origin::Synthetic,
     });
-    emit(helper, Opcode::ReturnScalar, Operands::A { a: 2 });
+    emit(helper, Opcode::ReturnScalar, Operands::A { a: 0 });
 
-    let image = StagedProgram::link(verify(program), &CancellationToken::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let image = StagedProgram::link(verify(program.clone()), &cancel).unwrap();
     let body = image.image.function(FunctionRef::new(1)).unwrap();
     let mut heap = GcHeap::new();
     let mut registers = Registers {
@@ -118,4 +120,14 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
         i32::MIN + 1
     } as u64;
     assert_eq!(registers.scalars, &[expected, 0, expected]);
+
+    // The same uncommitted record must be retried exactly once in Rust.
+    // The second step wraps to MAX and falls through instead of looping.
+    program.overflow = OverflowPolicy::Wrapping;
+    let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    assert!(matches!(
+        vm.run(FunctionRef::new(1), &[], &cancel),
+        Ok(Value::Scalar(bits)) if bits == i32::MAX as u64
+    ));
 }

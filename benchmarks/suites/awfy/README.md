@@ -107,19 +107,30 @@ uv run python benchmarks/tools/awfy_pair.py target/before target/after --full --
 The [paired driver](../../tools/awfy_pair.py) uses the same input selection,
 cache validator, frame checks and oracles as the official run. The driving
 checkout records the environment. It cannot infer how a saved worker was
-built. Both workers prepare their own products before timing. A byte
-difference stops the comparison. Use independent full runs for changes
-to emitted bytecode. Within each case and engine, alternate AB and BA by
+built. Both workers prepare their own products before timing. By default
+any byte difference stops the comparison. Within each case and engine, alternate AB and BA by
 case and round. Each letter is a new process. A mixed route invalidates
 the native comparison. The summary prints A and B in ms, then median
 paired B/A and the minimum and maximum paired ratios. A value below one
 means the candidate ran faster. Only a complete suite gets an aggregate.
 
+For a change to the compiler or bundled library, use `--compare-producers`.
+This compares checked builds of matching inputs, reports every artifact
+difference and includes changes to generated code in the result. Use
+`--compare-overflow` with the **same** binary twice for checked (A) and
+wrapping (B). Each pair must have identical source digests and distinct
+artifacts. Workers verify the requested policy at load.
+
+```sh
+W=target/release/kagari-bench
+uv run python benchmarks/tools/awfy_pair.py "$W" "$W" --full --engines vm,jit --runs 4 --compare-overflow
+```
+
 ## Execution and evidence
 
 [The scheduler](../../tools/awfy.py) builds once and groups cold KBC misses into
 at most four compiler processes, all joined before timing. The key covers the
-worker binary, manifest, component bytes, scale and Havlak passes. Java classes
+worker binary, manifest, component bytes, scale, script overflow checks and Havlak passes. Java classes
 use a separate key covering JDK versions, flags, environment and Java sources.
 Delete `target/bench/cache/` to rebuild disposable inputs. Keep other builds,
 profiling and competing workloads out of measurements.

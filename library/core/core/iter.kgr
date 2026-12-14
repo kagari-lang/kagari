@@ -2,6 +2,9 @@
 
 use core::option::{Option, Some, None};
 
+/// Report exhaustion of a traversal count, cursor index or structural revision.
+pub native fn fail_overflow() -> !;
+
 /// A cursor that callers can advance one item at a time. Copies share progress:
 /// an item pulled through one copy is no longer available through another.
 /// Set `Item` and implement `next` to use adapters like `map` and consumers like `find`.
@@ -76,6 +79,9 @@ pub trait Iterator {
     fn count(self) -> u64 {
         var n = 0u64;
         while val Some(_) = self.next() {
+            if n == 18446744073709551615u64 {
+                fail_overflow();
+            }
             n += 1u64;
         }
         n
@@ -444,7 +450,10 @@ impl<T> Iterator for EnumerateIterator<T> {
     fn next(self) -> Option<(u64, T)> {
         val item = self.source.next()?;
         val index = self.index;
-        self.index += 1u64;
+        if index == 18446744073709551615u64 {
+            fail_overflow();
+        }
+        self.index = index + 1u64;
         Some((index, item))
     }
 }

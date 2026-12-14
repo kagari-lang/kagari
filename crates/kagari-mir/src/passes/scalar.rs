@@ -1,14 +1,12 @@
 use crate::instruction::Constant;
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
-    numeric_exec::{NumericConversion, NumericOperation},
+    numeric_exec::{NumericConversion, NumericOperation, payload::operation::ScalarOperation},
     operations::{BinaryOp, UnaryOp},
 };
 use kagari_types::{
-    arithmetic::{self, IntegerBinaryOp},
-    integer::{self, IntegerOp},
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    arithmetic::{IntegerBinaryOp, OverflowPolicy},
+    scalar::{BuiltinType, IntegerType},
 };
 use std::cmp::Ordering;
 
@@ -48,37 +46,50 @@ impl Scalar {
         }
     }
 
-    fn integer(self) -> Option<i128> {
-        match self {
-            Self::I32(value) => Some(value.into()),
-            Self::I64(value) => Some(value.into()),
-            Self::U64(value) => Some(value.into()),
-            _ => None,
-        }
-    }
-
-    pub(super) fn fits(self, ty: Option<&Ty>) -> bool {
-        match ((ty).map(Ty::kind), self.integer()) {
-            (Some(TyKind::Builtin(kind)), Some(value)) => kind
-                .integer_bounds()
-                .is_none_or(|(min, max)| min <= value && value <= max),
-            _ => true,
-        }
-    }
-
-    pub(super) fn unary(self, op: UnaryOp) -> Option<Self> {
+    pub(super) fn unary(
+        self,
+        op: UnaryOp,
+        output: BuiltinType,
+        overflow: OverflowPolicy,
+    ) -> Option<Self> {
         match (op, self) {
             (UnaryOp::Not, Self::Bool(value)) => Some(Self::Bool(!value)),
-            (UnaryOp::Neg, Self::I32(value)) => arithmetic::i32_neg(value).ok().map(Self::I32),
-            (UnaryOp::Neg, Self::I64(value)) => arithmetic::i64_neg(value).ok().map(Self::I64),
+            (UnaryOp::Neg, _) => {
+                let op = ScalarOperation::negation(output)?;
+                let result = op.evaluate(self.payload(output)?, 0, overflow).ok()?;
+                Self::from_payload(result, output)
+            }
             _ => None,
         }
     }
 
-    pub(super) fn binary(self, op: BinaryOp, rhs: Self) -> Option<Self> {
-        if let BinaryOp::Numeric(operation) = op {
-            return self.numeric(operation, Some(rhs));
-        }
+    pub(super) fn binary(
+        self,
+        op: BinaryOp,
+        rhs: Self,
+        output: BuiltinType,
+        overflow: OverflowPolicy,
+    ) -> Option<Self> {
+        let op = match op {
+            BinaryOp::Numeric(operation) => return self.numeric(operation, Some(rhs), overflow),
+            BinaryOp::Add => IntegerBinaryOp::Add,
+            BinaryOp::Sub => IntegerBinaryOp::Sub,
+            BinaryOp::Mul => IntegerBinaryOp::Mul,
+            BinaryOp::Div => IntegerBinaryOp::Div,
+            BinaryOp::Rem => IntegerBinaryOp::Rem,
+            _ => return self.compare(op, rhs),
+        };
+        let operation = ScalarOperation::Integer {
+            domain: IntegerType::from_builtin(output)?,
+            op,
+        };
+        let result = operation
+            .evaluate(self.payload(output)?, rhs.payload(output)?, overflow)
+            .ok()?;
+        Self::from_payload(result, output)
+    }
+
+    fn compare(self, op: BinaryOp, rhs: Self) -> Option<Self> {
         let comparison = match (self, rhs) {
             (Self::Unit, Self::Unit) => Some(Ordering::Equal),
             (Self::Bool(a), Self::Bool(b)) => Some(a.cmp(&b)),
@@ -88,108 +99,79 @@ impl Scalar {
             (Self::Char(a), Self::Char(b)) => Some(a.cmp(&b)),
             _ => None,
         }?;
-        let condition = match op {
-            BinaryOp::Eq => Some(comparison == Ordering::Equal),
-            BinaryOp::NotEq => Some(comparison != Ordering::Equal),
-            BinaryOp::Lt => Some(comparison == Ordering::Less),
-            BinaryOp::Gt => Some(comparison == Ordering::Greater),
-            BinaryOp::Le => Some(comparison != Ordering::Greater),
-            BinaryOp::Ge => Some(comparison != Ordering::Less),
-            _ => None,
-        };
-        if let Some(condition) = condition {
-            return Some(Self::Bool(condition));
-        }
-        let arithmetic = match op {
-            BinaryOp::Add => IntegerBinaryOp::Add,
-            BinaryOp::Sub => IntegerBinaryOp::Sub,
-            BinaryOp::Mul => IntegerBinaryOp::Mul,
-            BinaryOp::Div => IntegerBinaryOp::Div,
-            BinaryOp::Rem => IntegerBinaryOp::Rem,
+        Some(Self::Bool(match op {
+            BinaryOp::Eq => comparison == Ordering::Equal,
+            BinaryOp::NotEq => comparison != Ordering::Equal,
+            BinaryOp::Lt => comparison == Ordering::Less,
+            BinaryOp::Gt => comparison == Ordering::Greater,
+            BinaryOp::Le => comparison != Ordering::Greater,
+            BinaryOp::Ge => comparison != Ordering::Less,
             _ => return None,
-        };
-        match (self, rhs) {
-            (Self::I32(a), Self::I32(b)) => {
-                arithmetic::i32_binary(arithmetic, a, b).ok().map(Self::I32)
-            }
-            (Self::I64(a), Self::I64(b)) => {
-                arithmetic::i64_binary(arithmetic, a, b).ok().map(Self::I64)
-            }
-            // Use the same fixed-width primitive as typed unsigned operations.
-            (Self::U64(_), Self::U64(_)) => {
-                let op = match arithmetic {
-                    IntegerBinaryOp::Add => IntegerOp::CheckedAdd,
-                    IntegerBinaryOp::Sub => IntegerOp::CheckedSub,
-                    IntegerBinaryOp::Mul => IntegerOp::CheckedMul,
-                    IntegerBinaryOp::Div => IntegerOp::CheckedDiv,
-                    IntegerBinaryOp::Rem => IntegerOp::CheckedRem,
-                };
-                self.numeric(
-                    NumericOperation {
-                        op,
-                        input: BuiltinType::U64,
-                        rhs: Some(BuiltinType::U64),
-                    },
-                    Some(rhs),
-                )
-            }
-            _ => None,
-        }
+        }))
     }
 
-    pub(super) fn numeric(self, operation: NumericOperation, rhs: Option<Self>) -> Option<Self> {
+    pub(super) fn numeric(
+        self,
+        operation: NumericOperation,
+        rhs: Option<Self>,
+        overflow: OverflowPolicy,
+    ) -> Option<Self> {
         operation.contract()?;
-        let lhs = self.read_integer(operation.input)?;
+        let lhs = self.payload(operation.input)?;
         let rhs = match (operation.rhs, rhs) {
-            (Some(kind), Some(rhs)) => rhs.read_integer(kind)?,
+            (Some(kind), Some(rhs)) => rhs.payload(kind)?,
             (None, None) => 0,
             _ => return None,
         };
-        let (bits, signed) = operation.input.integer_layout()?;
-        let result = integer::integer_operation(operation.op, lhs, rhs, bits, signed).ok()?;
-        Self::from_integer(result, operation.input)
+        let op = ScalarOperation::integer(operation.op, operation.input, operation.rhs)?;
+        Self::from_payload(op.evaluate(lhs, rhs, overflow).ok()?, operation.input)
     }
 
-    pub(super) fn convert(self, conversion: NumericConversion) -> Option<Self> {
-        let value = self.read_integer(conversion.source)?;
-        let (bits, signed) = conversion.target.integer_layout()?;
-        Self::from_integer(integer::wrap(value, bits, signed), conversion.target)
+    pub(super) fn convert(
+        self,
+        conversion: NumericConversion,
+        overflow: OverflowPolicy,
+    ) -> Option<Self> {
+        conversion.target.integer_layout()?;
+        let op = ScalarOperation::conversion(conversion.source, conversion.target)?;
+        let result = op
+            .evaluate(self.payload(conversion.source)?, 0, overflow)
+            .ok()?;
+        Self::from_payload(result, conversion.target)
     }
 
-    fn from_integer(result: i128, kind: BuiltinType) -> Option<Self> {
-        Some(match builtin_representation(kind) {
-            ValueType::I32 => Self::I32(result.try_into().ok()?),
-            ValueType::I64 => Self::I64(result.try_into().ok()?),
-            ValueType::U64 => Self::U64(result.try_into().ok()?),
-            _ => return None,
-        })
-    }
-
-    fn read_integer(self, kind: BuiltinType) -> Option<i128> {
-        let representation = match self {
-            Self::I32(_) => ValueType::I32,
-            Self::I64(_) => ValueType::I64,
-            Self::U64(_) => ValueType::U64,
-            _ => return None,
-        };
-        if representation != builtin_representation(kind) {
-            return None;
+    // Exec checks the full sign/zero-extended operands and returns a canonical
+    // payload. Only the mapping to MIR's three integer carriers belongs here.
+    fn payload(self, kind: BuiltinType) -> Option<u64> {
+        match (self, builtin_representation(kind)) {
+            (Self::I32(value), ValueType::I32) => Some(value as u64),
+            (Self::I64(value), ValueType::I64) => Some(value as u64),
+            (Self::U64(value), ValueType::U64) => Some(value),
+            _ => None,
         }
-        let value = self.integer()?;
-        let (min, max) = kind.integer_bounds()?;
-        (min <= value && value <= max).then_some(value)
+    }
+
+    fn from_payload(result: u64, kind: BuiltinType) -> Option<Self> {
+        match builtin_representation(kind) {
+            ValueType::I32 => Some(Self::I32(result as i32)),
+            ValueType::I64 => Some(Self::I64(result as i64)),
+            ValueType::U64 => Some(Self::U64(result)),
+            _ => None,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kagari_types::integer::IntegerOp;
 
     #[test]
     fn char_folds_preserve_scalar_order_without_admitting_numeric_operations() {
         let a = Scalar::from_constant(&Constant::Char('\u{d7ff}')).unwrap();
         let b = Scalar::from_constant(&Constant::Char('\u{e000}')).unwrap();
         assert_eq!(a.constant(), Constant::Char('\u{d7ff}'));
+        let overflow = OverflowPolicy::Checked;
         for (op, expected) in [
             (BinaryOp::Eq, false),
             (BinaryOp::NotEq, true),
@@ -199,7 +181,9 @@ mod tests {
             (BinaryOp::Ge, false),
         ] {
             assert_eq!(
-                a.binary(op, b).unwrap().constant(),
+                a.binary(op, b, BuiltinType::Bool, overflow)
+                    .unwrap()
+                    .constant(),
                 Constant::Bool(expected)
             );
         }
@@ -210,21 +194,26 @@ mod tests {
             BinaryOp::Div,
             BinaryOp::Rem,
         ] {
-            assert!(a.binary(op, b).is_none());
+            assert!(a.binary(op, b, BuiltinType::Char, overflow).is_none());
         }
-        assert!(a.binary(BinaryOp::Eq, Scalar::I32(0xd7ff)).is_none());
-        assert!(a.binary(BinaryOp::Eq, Scalar::I64(0xd7ff)).is_none());
-        assert!(a.unary(UnaryOp::Neg).is_none());
-        assert!(a.unary(UnaryOp::Not).is_none());
+        for other in [Scalar::I32(0xd7ff), Scalar::I64(0xd7ff)] {
+            assert!(
+                a.binary(BinaryOp::Eq, other, BuiltinType::Bool, overflow)
+                    .is_none()
+            );
+        }
+        assert!(a.unary(UnaryOp::Neg, BuiltinType::Char, overflow).is_none());
+        assert!(a.unary(UnaryOp::Not, BuiltinType::Char, overflow).is_none());
         for input in [BuiltinType::Char, BuiltinType::U32] {
             assert!(
                 a.numeric(
                     NumericOperation {
-                        op: IntegerOp::CheckedAdd,
+                        op: IntegerOp::Add,
                         input,
                         rhs: Some(input),
                     },
-                    Some(b)
+                    Some(b),
+                    overflow,
                 )
                 .is_none()
             );
