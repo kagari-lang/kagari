@@ -3,7 +3,7 @@
 This design reference records the starting tradeoffs and primary-source research
 for the Compact migration. The [Runtime architecture](architecture/runtime.md)
 describes implemented ownership. [Remaining implementation work](implementation-roadmap.md#compact-runtime-follow-ups)
-and the [modular bytecode plan](modular-bytecode-plan.md) have separate scope. Historical
+and [modular delivery](architecture.md#modular-delivery) have separate scope. Historical
 benchmarks and implementation checkpoints are recorded in Git and the
 [performance baseline](performance-baseline.md).
 
@@ -2085,8 +2085,9 @@ the [roadmap](implementation-roadmap.md#compact-runtime-follow-ups).
 
 ## 11. Modular delivery and reload
 
-The [modular bytecode plan](modular-bytecode-plan.md) supersedes the original
-single-archive proposal. Linkable `.kbc` packages and runnable `.kapp` applications
-share internal module records. The plan owns dependency verification, provider
-installation and reuse across reloads. The [artifact specification](spec/artifacts.md)
-describes current whole-program KBC.
+[Linkable packages and runnable applications](spec/artifacts.md) share one
+linker and verifier. A `.kbc` root takes its companion packages explicitly.
+A `.kapp` contains all business packages. Both can import platform records.
+[Installation](architecture.md#modular-delivery) checks providers before
+[publication](spec/module-activation.md). A binary update supplies the
+complete successor and retains the same call selection rules as source reload.

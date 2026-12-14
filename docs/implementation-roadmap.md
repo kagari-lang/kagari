@@ -2217,16 +2217,35 @@ the [architecture](architecture.md) defines publication ownership. The
 [SDK measurements](performance-baseline.md#rust-sdk-call-and-installation-costs)
 separate call overhead from startup and artifact sizes.
 
-The [modular bytecode plan](modular-bytecode-plan.md#evidence-and-precedent)
-owns repeated prerequisite data in the six Std products. Preserve selective
-installation, independent verification and exact provider ownership.
-
 ## Modular bytecode and applications
 
-[MB00–MB06](modular-bytecode-plan.md) are active. Establish the baseline,
-implement relocatable package records and coordinate the provider and consumer
-switch before application delivery and reload acceptance. Keep compiler-free
-execution and exact provider ownership throughout.
+The [artifact specification](spec/artifacts.md) defines linkable `.kbc` packages,
+runnable `.kapp` applications and platform requirements. [Architecture](architecture.md#modular-delivery)
+owns record reuse and installation. See [CLI usage](spec/toolchain-tools.md#kbc-disassembly),
+[SDK usage](spec/embedding-api.md) and the
+[measurements](performance-baseline.md#modular-bytecode-measurements).
+
+- Track the cost of the source-free Core-only host separately from embedded
+  bytes. Its instrumented Windows executable grew by 456,704 bytes even as
+  the Math-only and full executables shrank. Attribute code size to linking,
+  compression and verification before changing any dependency boundary.
+- In the paired Windows dev-profile sample, first load of the full Std
+  probe rose from 145 to 173 ms. Isolated decoding and reconstruction rose
+  from 21 to 42 ms. The linker reads local definition tables, checks local
+  encodings and resolves imports before full graph verification. Profile
+  these costs separately before changing the representation. The measured
+  stages have independent timers and their medians are not additive.
+- A one-module edit to the diamond left 36 of 37 local records unchanged.
+  Staging still built and checked the complete successor, taking 193 ms
+  versus 158 ms before the change. Evaluate reuse of immutable decoded
+  records first. Reusing verification results would require exact imported
+  assumptions, verifier policy, provider contracts and retained demands.
+  Recheck relocation, whole-graph invariants and publication against the
+  current installation.
+- Companion packages come from one closed build. Independently compiled
+  generic libraries, new specializations at load time and patch files are
+  outside this contract. The full workspace, native execution, browser and
+  cross-platform feature matrices remain CI coverage.
 
 ## Other queued designs
 
