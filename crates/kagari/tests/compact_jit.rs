@@ -5,6 +5,8 @@
 mod effect_calls;
 #[path = "compact_jit/fields.rs"]
 mod fields;
+#[path = "compact_jit/pending.rs"]
+mod pending;
 #[path = "compact_jit/reference_calls.rs"]
 mod reference_calls;
 #[path = "compact_jit/scalar_calls.rs"]
@@ -39,6 +41,8 @@ use kagari_runtime::{
 };
 use kagari_source::source::SourceFile;
 
+const MIXED_URI: &str = "memory:///reference-mixed.kgr";
+const MIXED: &str = include_str!("fixtures/embedding/jit/reference-mixed.kgr");
 const URI: &str = "memory:///jit-scalar.kgr";
 const BEFORE: &str = include_str!("fixtures/embedding/jit/scalar-before.kgr");
 const AFTER: &str = include_str!("fixtures/embedding/jit/scalar-after.kgr");

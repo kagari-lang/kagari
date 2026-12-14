@@ -158,25 +158,35 @@ flowchart LR
     E --> W[Current caller windows and credit]
     W --> A{Depth, machine stack and both bank ends fit}
     A -->|No| B[Original call and PC]
-    A -->|Yes| F[Child windows overlap outgoing arguments]
+    A -->|Yes| F[Initialize child roots and pass scalar arguments]
     F --> P[Append parent PC to spare frame storage]
     P --> C[Private entry with remaining credit]
     C -->|Unpublished success| R[Validate returned PC and transfer result]
     C -->|Stateful transition or failure| M[Publish frames oldest first]
     B --> M
-    M --> S[Commit lengths and clear skipped roots]
+    M --> S[Commit windows, copy youngest scalars and clear skipped roots]
     S --> G[Runtime, collection or reentry]
     G -->|Success| V[Refresh windows and complete published returns]
 ```
 
-Runtime transfers use a reusable stack result word and, for calls that
-need it, a scalar argument snapshot. The child uses the same Scratch
-suffix as ordinary admission. Banked arguments already occupy
-their slots. A deferred source always names a parent local. Read captures
-before writing the prefix and zero every unused child word. Empty user
-windows start at the parent's outgoing base even if the closure captures
-values. The complete initialized child storage can extend past the
-current vector lengths, never past the admitted capacities.
+The reference bank overlaps the caller's outgoing suffix. Read captures
+before filling the prefix and clear all remaining child roots. The
+initialized roots may extend beyond the vector length into admitted spare
+capacity. Empty user windows start at the parent's outgoing base even
+with captures.
+
+Scalar locals are SSA values. A machine entry takes up to two words in
+registers or reads its full parameter prefix from the supplied snapshot
+or bank before it can write any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)
+owns one 32-word scalar stage, the maximum direct frame extent. While
+any child is pending only the youngest can stage operands. Each
+[consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
+retires the whole outgoing window, including arguments outside the call's
+actual range. A non-consuming effect can intervene. For example, a
+caller may stage its second argument, allocate an array, then stage
+the first argument. Publication must restore the second argument too.
+Scalar slots still count against the original limits. Private staging
+cannot increase logical call depth or replace a GC root.
 
 The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
@@ -186,9 +196,11 @@ increments the pending count. Publication consumes PCs in order and
 writes full frames from the low end. Each remaining frame has room for
 at least one word, so this cannot overwrite an unread PC.
 Each step clears skipped parent roots and records the exact logical
-frame. Commit all three lengths only after the final child, since its
-banks can be wider than an intermediate frame. No frame contents move.
-No operation can collect before publication finishes.
+frame. Only after the final child, initialize any new parent scalar
+storage and copy the youngest frame's complete stage into Scratch.
+The youngest can be wider than an intermediate frame. Older scalar
+locals resume from SSA. Commit the root and frame lengths before any
+operation can collect.
 An effect, interpreter or Host call can now use the existing precise
 scanner, type environments, guard ownership and error handling.
 Publication resets the pending count. Subsequent execution uses the renewed
@@ -198,7 +210,7 @@ If the pending count is nonzero at successful return, no collecting
 or reentrant operation intervened. Match the actual Return PC against
 the projected terminal set, copy a reference directly to the caller's
 protected destination, clear outgoing roots and restore the parent
-banks. A numerical trap instead publishes pending frames and advances
+root base and depth. A numerical trap instead publishes pending frames and advances
 to the failing instruction. Earlier writes are final. Each invocation
 contains failures inside Rust callbacks. A stopped chain unwinds with
 status alone and its first failure wins.

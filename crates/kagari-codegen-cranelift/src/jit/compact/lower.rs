@@ -179,7 +179,9 @@ fn optimize_managed(
             }
         }
     }
-    if guards < 2 {
+    // A loop can also repeat an expanded call's capacity test
+    // without any unsigned bounds checks.
+    if guards < 2 && !(expanded && abi::has_loop(body)) {
         return Ok(());
     }
     // Follow Cranelift 0.137's e-graph preconditions. JITModule still

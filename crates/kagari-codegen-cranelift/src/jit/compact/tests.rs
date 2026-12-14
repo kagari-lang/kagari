@@ -883,10 +883,10 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
         let mut new = [UNWRITTEN; 2];
         let mut trace = EffectTrace {
             banks: JitBanks {
-                pending: 0,
                 sites: ptr::null_mut(),
                 roots: ptr::null_mut(),
                 scalars: old.as_mut_ptr(),
+                ..JitBanks::default()
             },
             next: new.as_mut_ptr(),
             visits: Vec::new(),
@@ -956,16 +956,16 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let mut grown = [0, 0];
         let mut trace = BankTrace {
             banks: JitBanks {
-                pending: 0,
                 sites: ptr::null_mut(),
                 roots: roots.as_mut_ptr(),
                 scalars: scalars.as_mut_ptr(),
+                ..JitBanks::default()
             },
             next: JitBanks {
-                pending: 0,
                 sites: ptr::null_mut(),
                 roots: moved.as_mut_ptr(),
                 scalars: grown.as_mut_ptr(),
+                ..JitBanks::default()
             },
             trace: CallTrace {
                 polls: PollTrace {

@@ -53,9 +53,9 @@ impl DirectCalls {
     }
 }
 
-/// The bank addresses are usable on return only if the child is still pending.
+/// The root addresses are usable on return only if the child is still pending.
 struct Child {
-    parent: [ir::Value; 2],
+    roots: ir::Value,
     top: ir::Value,
     inputs: Vec<ir::Value>,
 }
@@ -195,11 +195,7 @@ impl BodyLowering<'_> {
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
         let frame = self.enter_child(site, credit, target.words)?;
         let (bits, terminal) = self.invoke_child(function, &frame);
-        let Child {
-            parent: [roots, scalars],
-            top,
-            ..
-        } = frame;
+        let Child { roots, top, .. } = frame;
         let pending = self.builder.ins().load(
             self.pointer,
             flags,
@@ -227,9 +223,9 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(completed, &[]);
 
         self.builder.switch_to_block(ordinary);
-        // Only this edge guarantees that both caller bases are still live.
+        // Only this edge guarantees the caller root base is still live.
         let previous = self.builder.ins().iadd_imm_s(pending, -1);
-        self.set_banks(previous, roots, scalars);
+        self.set_banks(site, previous, roots);
         if let (Some(offset), Some(dst)) = (returned, site.root_result) {
             let address = self.builder.ins().iadd(top, offset);
             let value = self.builder.ins().load(self.pointer, flags, address, 0);
@@ -254,17 +250,29 @@ impl BodyLowering<'_> {
     ) -> Result<Child, BackendCompileError> {
         let flags = MemFlagsData::trusted();
         let roots = self.roots();
-        let scalars = self.scalar_bank();
         // Both complete ends were admitted. Each empty user window
         // starts at its caller's outgoing base, even with captures.
         let top = self
             .builder
             .ins()
             .iadd_imm_s(roots, i64::from(site.bases[0]) * 8);
-        let local = self
-            .builder
-            .ins()
-            .iadd_imm_s(scalars, i64::from(site.bases[1]) * 8);
+        // Non-adjacent arguments already have an exact snapshot. Borrow
+        // its prefix for ingress only, even when it aliases the next stage.
+        let args = if site.params[1] != 0 && site.sources.is_empty() {
+            if let Some(first) = site.snapshot {
+                let stack = self.calls.stack(&mut self.builder);
+                let offset = i32::try_from(u64::from(first) * 8)
+                    .map_err(|_| internal_error("direct snapshot offset"))?;
+                self.builder.ins().stack_addr(self.pointer, stack, offset)
+            } else {
+                let bank = self.scalar_bank();
+                self.builder
+                    .ins()
+                    .iadd_imm_s(bank, i64::from(site.bases[1]) * 8)
+            }
+        } else {
+            self.scalar_stage()
+        };
         let (captured_refs, captured_scalars) = match site.captures {
             Some(inputs) => self.captures(roots, inputs)?,
             None => (Vec::new(), Vec::new()),
@@ -274,7 +282,7 @@ impl BodyLowering<'_> {
             credit,
             words,
             roots,
-            [top, local],
+            [top, args],
             [&captured_refs, &captured_scalars],
         )?;
         let previous = self.builder.ins().load(
@@ -296,12 +304,8 @@ impl BodyLowering<'_> {
         let pc = self.builder.ins().iconst(types::I32, site.pc as i64);
         self.builder.ins().store(flags, pc, address, 0);
         let pending = self.builder.ins().iadd_imm_u(previous, 1);
-        self.set_banks(pending, top, local);
-        Ok(Child {
-            parent: [roots, scalars],
-            top,
-            inputs,
-        })
+        self.set_banks(site, pending, top);
+        Ok(Child { roots, top, inputs })
     }
 
     fn invoke_child(&mut self, function: ir::FuncRef, frame: &Child) -> (ir::Value, ir::Value) {
@@ -376,15 +380,6 @@ impl BodyLowering<'_> {
             inputs.push(banks[1]);
         }
         let zero = self.builder.ins().iconst(types::I64, 0);
-        let snapshot = if site.params[1] != 0
-            && site.sources.is_empty()
-            && let Some(offset) = site.snapshot
-        {
-            let args = self.calls.stack(&mut self.builder);
-            Some((self.builder.ins().stack_addr(self.pointer, args, 0), offset))
-        } else {
-            None
-        };
         let mut sources = site.sources.iter();
         for bank in 0..2 {
             let count = site.params[bank];
@@ -395,24 +390,20 @@ impl BodyLowering<'_> {
             {
                 return Err(internal_error("invalid direct argument window"));
             }
-            for i in 0..end {
-                let value = if let Some(&capture) = prefix.get(usize::from(i)) {
+            let limit = if bank == 0 { usize::from(end) } else { arity };
+            for i in 0..limit {
+                let value = if let Some(&capture) = prefix.get(i) {
                     capture
-                } else if usize::from(i) >= usize::from(count) + prefix.len() {
+                } else if i >= usize::from(count) + prefix.len() {
                     zero
                 } else if site.sources.is_empty() {
-                    // Existing banked arguments already occupy their final
-                    // slots. A capture prefix requires fully deferred users.
                     if !prefix.is_empty() {
                         return Err(internal_error("unstaged closure argument"));
                     }
-                    let Some((args, first)) = snapshot else {
-                        if bank == 1 && words.is_some() {
-                            inputs.push(self.bank_word(banks[1], u32::from(i))?);
-                        }
-                        continue;
-                    };
-                    self.bank_word(args, first + u32::from(i))?
+                    if bank == 1 && words.is_some() {
+                        inputs.push(self.bank_word(banks[1], i as u32)?);
+                    }
+                    continue;
                 } else {
                     let src = *sources
                         .next()
@@ -423,24 +414,31 @@ impl BodyLowering<'_> {
                         self.read_bits(src)?
                     }
                 };
-                if bank == 1 && words.is_some() && usize::from(i) < arity {
+                if bank == 1 && words.is_some() {
                     inputs.push(value);
+                } else {
+                    self.store_root(banks[bank], i as u32, value)?;
                 }
-                self.store_root(banks[bank], u32::from(i), value)?;
             }
         }
         Ok(inputs)
     }
 
-    fn set_banks(&mut self, pending: ir::Value, roots: ir::Value, scalars: ir::Value) {
-        for (value, offset) in [
-            (pending, offset_of!(JitBanks, pending)),
-            (roots, offset_of!(JitBanks, roots)),
-            (scalars, offset_of!(JitBanks, scalars)),
-        ] {
-            self.builder
-                .ins()
-                .store(MemFlagsData::trusted(), value, self.runtime, offset as i32);
+    fn set_banks(&mut self, site: &DirectCall, pending: ir::Value, roots: ir::Value) {
+        let flags = MemFlagsData::trusted();
+        self.builder.ins().store(
+            flags,
+            pending,
+            self.runtime,
+            offset_of!(JitBanks, pending) as i32,
+        );
+        if site.bases[0] != 0 {
+            self.builder.ins().store(
+                flags,
+                roots,
+                self.runtime,
+                offset_of!(JitBanks, roots) as i32,
+            );
         }
     }
 

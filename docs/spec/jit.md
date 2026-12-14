@@ -136,8 +136,11 @@ call owns the entire sequence, including effects before a trap.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
-area with the child's initialized Scratch windows after checking logical
-and machine resources. It must retain the precise
+area with the child's roots after checking logical and machine resources.
+Both complete bank extents still count against the limits. A pending
+child can use a private scalar stage because calls consume the whole
+outgoing window. Preserve partially staged arguments across any
+non-consuming operation. It must retain the precise
 parent PC and all live bank contents. Before any collection, reentry or
 error inspection, publish every pending frame in order. On success the
 verified terminal determines the result slot. An internal return must
@@ -163,16 +166,18 @@ Neither proof permits assuming an ordinary field or an enum tag is fixed.
 
 For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or
-outgoing reference windows, generated code stages both banks directly in Runtime's rooted
-frame storage. Runtime resolves the target and checks the shared logical call windows
+outgoing reference windows, generated code stages the roots and
+scalar operands before Runtime consumes the call. Runtime resolves the target and checks the shared logical call windows
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.
 
 References never travel through the scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. The Runtime invocation begins with
-`JitBanks`. Its bases identify the current initialized windows until
-the next stateful callback or direct frame change. A stateful callback that succeeds restores the frame
+`JitBanks`. Its reference base follows each active child. The
+scalar base identifies the last published frame. Pending machine
+children share a bounded scalar stage and consume ingress values before
+reusing it. A successful stateful callback publishes all pending frames
 and renews both bases. All live references are visible to the ordinary
 collector on every such transfer. No interior address survives a transfer.
 

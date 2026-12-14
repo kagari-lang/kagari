@@ -26,7 +26,7 @@ const REPEAT: usize = 1;
 const OUTER: usize = 2;
 const COUNT: u64 = 3;
 
-fn fixture() -> (CompactProgram, [u32; 2]) {
+fn fixture() -> (CompactProgram, [u32; 2], usize) {
     let mut program = empty_product("jit-root-window");
     program.modules[0].constants.push(TypedConstant {
         ty: BuiltinType::String,
@@ -93,13 +93,18 @@ fn fixture() -> (CompactProgram, [u32; 2]) {
 
     let repeat = &mut program.functions[repeat];
     repeat.scalars.push(SlotType::Value(count_ty));
+    // ArrayRepeatRef consumes no outgoing slots. A partially assembled
+    // argument at a nonzero offset must survive a collecting effect.
+    repeat.max_out_scalars = 2;
+    emit(repeat, Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
+    let effect_pc = repeat.words.len();
     emit(
         repeat,
         Opcode::ArrayRepeatRef,
         Operands::Abc { a: 1, b: 0, c: 0 },
     );
     emit(repeat, Opcode::ReturnRef, Operands::A { a: 1 });
-    (program, sites)
+    (program, sites, effect_pc)
 }
 
 fn make_collection_due(heap: &mut GcHeap) {
@@ -113,7 +118,7 @@ fn make_collection_due(heap: &mut GcHeap) {
 #[test]
 fn jit_root_windows_survive_effect_and_internal_reference_return() {
     let cancel = CancellationToken::default();
-    let (program, sites @ [outer_pc, call_pc]) = fixture();
+    let (program, sites @ [outer_pc, call_pc], effect_pc) = fixture();
     assert_ne!(outer_pc, call_pc);
     let verified = verify(program);
     let [outer_ref, caller_ref, repeat_ref] = [OUTER, CALLER, REPEAT].map(FunctionRef::new);
@@ -139,21 +144,17 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let replacement = execution.image.function(outer_ref).unwrap().literal_slot(0);
         let scratch = &mut execution.scratch;
         scratch
-            .reserve_chain([8, 5], 3, 0, execution.limits)
+            .reserve_chain([8, 7], 3, 0, execution.limits)
             .unwrap();
         // Simulate two admitted native children. Only the innermost
-        // argument still roots the string. Publishing the intermediate
-        // window separately would discard the staged scalar suffix.
+        // argument still roots the string. The scalar operand is staged
+        // outside Scratch until publication of the deepest window.
         assert_eq!([scratch.refs.len(), scratch.scalars.len()], [8, 2]);
         scratch.refs[0] = replacement;
         scratch.refs[2] = replacement;
         scratch.refs[4] = replacement;
         scratch.refs[5] = input_slot;
         scratch.scalars[1] = COUNT;
-        let spare = scratch.scalars.spare_capacity_mut();
-        spare[0].write(0);
-        spare[1].write(COUNT);
-        spare[2].write(0);
 
         // Open a scope in the pending middle frame. Its nested child
         // cannot release it, even though neither frame is published yet.
@@ -165,9 +166,11 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         assert!(execution.try_guard_leaf(owner, Leave, 2).is_none());
         make_collection_due(execution.heap);
         let before = execution.heap.live_bytes();
-        // SAFETY: both verified call windows and their gaps are initialized.
-        // Repeat starts at word zero with two roots and two scalars.
-        let status = unsafe { invoke_effect_for_test(execution, 0, Some((&sites, [5, 3]))) };
+        let staged = [COUNT, 0, 0, COUNT];
+        // SAFETY: the two root windows, count and high outgoing argument
+        // match the verified code just before the collecting operation.
+        let status =
+            unsafe { invoke_effect_for_test(execution, effect_pc, Some((&sites, 5, &staged))) };
         assert_eq!(status, JIT_STATUS_OK);
         assert!(execution.heap.live_bytes() < before);
         let [outer, caller, repeat] = execution.scratch.frames.as_slice() else {
@@ -191,7 +194,10 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
                 array
             ]
         );
-        assert_eq!(execution.scratch.scalars, [COUNT, COUNT, 0, COUNT, 0]);
+        assert_eq!(
+            execution.scratch.scalars,
+            [COUNT, COUNT, 0, COUNT, 0, 0, COUNT]
+        );
         // SAFETY: the materialized child roots the allocated array.
         assert_eq!(
             unsafe { execution.heap.refs(array) }.unwrap(),
@@ -256,7 +262,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         };
         let (caller, callee) = (*caller, *callee);
         let callee_body = execution.body(callee);
-        let callee_word = callee_body.word_pc(callee.pc);
+        let callee_word = effect_pc;
         let callee_return = callee_body.instruction(callee_word).next_pc(callee_word);
         let caller_body = execution.body(caller);
         let return_pc = call.next_pc(call_pc as usize);
@@ -266,7 +272,8 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             execution.scratch.refs,
             [replacement, null, null, input_slot, null]
         );
-        assert_eq!(execution.scratch.scalars.len(), 4);
+        assert_eq!(execution.scratch.scalars.len(), 6);
+        execution.scratch.scalars[5] = COUNT;
         assert_eq!(execution.scratch.scalars[2], COUNT);
 
         // Native staging has published the count at the callee base. The
@@ -277,6 +284,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         // the callee holds its canonical u64 count in scalar local zero.
         let status = unsafe { invoke_effect_for_test(execution, callee_word, None) };
         assert_eq!(status, JIT_STATUS_OK);
+        assert_eq!(execution.scratch.scalars[5], COUNT);
         let retained_bytes = execution.heap.live_bytes();
         assert!(
             retained_bytes < before_effect,

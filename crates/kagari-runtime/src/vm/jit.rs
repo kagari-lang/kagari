@@ -158,6 +158,9 @@ impl Execution<'_> {
         }
     }
 
+    // The native invocation owns a fixed operand stage. Keep it off
+    // the interpreter stack until the driver actually tries native code.
+    #[inline(never)]
     pub(super) fn try_run_native(
         &mut self,
         fault_origin: &mut FaultOrigin,
@@ -405,32 +408,33 @@ pub(super) fn check_native_call_stack(frame: usize) -> Result<(), Fault> {
 
 impl Execution<'_> {
     fn jit_banks(&mut self) -> JitBanks {
+        let mut banks = JitBanks::default();
+        self.refresh_jit_banks(&mut banks);
+        banks
+    }
+
+    fn refresh_jit_banks(&mut self, banks: &mut JitBanks) {
+        debug_assert_eq!(banks.pending, 0);
         let scratch = &mut *self.scratch;
         let frame = *scratch.frames.last().expect("admitted native frame");
         // Keep one PC per spare frame at the high end of the allocation.
         // Only Runtime needs to know the size or layout of CallFrame.
         let spare = scratch.frames.capacity() - scratch.frames.len();
-        let sites = scratch
+        banks.sites = scratch
             .frames
             .as_mut_ptr()
             .wrapping_add(scratch.frames.capacity())
             .cast::<u32>()
             .wrapping_sub(spare);
-        // Project directly from each Vec allocation. Admitted direct
-        // children can occupy spare slots beyond the initialized prefix.
-        JitBanks {
-            pending: 0,
-            sites,
-            roots: scratch
-                .refs
-                .as_mut_ptr()
-                .wrapping_add(frame.ref_base as usize)
-                .cast(),
-            scalars: scratch
-                .scalars
-                .as_mut_ptr()
-                .wrapping_add(frame.scalar_base as usize),
-        }
+        banks.roots = scratch
+            .refs
+            .as_mut_ptr()
+            .wrapping_add(frame.ref_base as usize)
+            .cast();
+        banks.scalars = scratch
+            .scalars
+            .as_mut_ptr()
+            .wrapping_add(frame.scalar_base as usize);
     }
 }
 
@@ -462,15 +466,20 @@ impl Invocation<'_, '_> {
                 if self.banks.pending != 0 {
                     let count = mem::take(&mut self.banks.pending);
                     // SAFETY: the executing chain initialized the pending
-                    // PC prefix and both banks at the admitted placement.
+                    // PCs, complete root windows and live scalar operands.
                     unsafe {
-                        direct::publish(self.banks.sites, count, self.execution)?;
+                        direct::publish(
+                            self.banks.sites,
+                            count,
+                            &self.banks.staged,
+                            self.execution,
+                        )?;
                     }
                 }
                 let status = run(self.execution, &mut origin)?;
                 // Successful self-tail restarts also reborrow the scalar
                 // window, even if its address did not change.
-                self.banks = self.execution.jit_banks();
+                self.execution.refresh_jit_banks(&mut self.banks);
                 Ok(status)
             })) {
                 Ok(Ok(status)) => return status,
@@ -505,7 +514,12 @@ unsafe extern "C" fn native_leaf(
     // SAFETY: as for reserve. The pinned image owns this installed slot.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     leaf(state, |e, banks| {
-        let args = banks.scalars.wrapping_add(scalar_base as usize);
+        let scalars = if banks.pending == 0 {
+            banks.scalars.cast_const()
+        } else {
+            banks.staged.as_ptr()
+        };
+        let args = scalars.wrapping_add(scalar_base as usize);
         let linked = e.image.native_call(slot);
         match &linked.invoker {
             NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
@@ -636,19 +650,19 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
 /// # Safety
 /// The active test frame, word PC, and both banks must satisfy the verified JIT
 /// effect contract, including the live reference bank and scalar carriers.
-/// A pending chain requires initialized storage for both complete windows.
+/// A pending chain requires initialized root windows and current scalar inputs.
 #[cfg(test)]
 pub(super) unsafe fn invoke_effect_for_test(
     execution: &mut Execution<'_>,
     pc: usize,
-    pending: Option<(&[u32], [usize; 2])>,
+    pending: Option<(&[u32], usize, &[u64])>,
 ) -> i32 {
     let mut banks = execution.jit_banks();
-    if let Some((sites, [refs, scalars])) = pending {
+    if let Some((sites, refs, scalars)) = pending {
         let frames = &execution.scratch.frames;
         assert!(sites.len() <= frames.capacity() - frames.len());
         // SAFETY: each spare frame holds one PC and the input slice is
-        // disjoint from frame storage. The offsets name the deepest child.
+        // disjoint from frame storage. Inputs name the deepest child.
         unsafe {
             banks
                 .sites
@@ -656,7 +670,7 @@ pub(super) unsafe fn invoke_effect_for_test(
         };
         banks.pending = sites.len();
         banks.roots = banks.roots.wrapping_add(refs);
-        banks.scalars = banks.scalars.wrapping_add(scalars);
+        banks.staged[..scalars.len()].copy_from_slice(scalars);
     }
     let mut state = Invocation {
         banks,

@@ -148,10 +148,10 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     let mut scalars = [0u64; 2];
     let mut sites = [u32::MAX];
     let mut banks = JitBanks {
-        pending: 0,
         sites: sites.as_mut_ptr(),
         roots: roots.as_mut_ptr(),
         scalars: scalars.as_mut_ptr(),
+        ..JitBanks::default()
     };
     let table = [1_u64, 0];
     // Runtime reaches this same child through its C adapter. Neither
@@ -240,10 +240,10 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         let mut roots = [ptr, ptr];
         let mut scalars = [0, index];
         let mut banks = JitBanks {
-            pending: 0,
             sites: ptr::null_mut(),
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
+            ..JitBanks::default()
         };
         let mut context = JitVmCtx::new(
             ptr::from_mut(&mut banks).cast(),

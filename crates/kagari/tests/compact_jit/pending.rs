@@ -1,0 +1,183 @@
+//! Physical handoff and cleanup when an unobserved caller has pending children.
+use super::{MIXED, MIXED_URI, compile, function_ref, instructions, link_jit, opcode_pc};
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{evidence::project_evidence, verify::VerifiedCompactProgram, word::Opcode};
+use kagari_runtime::{
+    compact::{ArrayRoot, RuntimeLimits},
+    error::RuntimeErrorKind,
+};
+
+#[test]
+fn pending_callers_preserve_temporaries_and_publish_before_collection() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
+    let array_pc = opcode_pc(&product, "consume", Opcode::MakeArrayRef);
+    let program = link_jit(product, &cancel);
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let handoff = program
+        .bind::<(ArrayRoot<i32>, i32), ArrayRoot<i32>>("handoff")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        frames: 3,
+        max_heap_bytes: 32 * 1024,
+        ..RuntimeLimits::default()
+    });
+    let spare = actor.call_with_cancel(make, (10,), &cancel).unwrap();
+    actor.start_backend_observation();
+    let first = actor
+        .call_with_cancel(handoff, (&spare, 5), &cancel)
+        .unwrap();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 5, 0));
+    assert_eq!(
+        actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
+        20
+    );
+    assert_eq!(
+        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+        19
+    );
+    let before = actor.jit_entries();
+    let Err(error) = actor.call_with_cancel(handoff, (&spare, 0), &cancel) else {
+        panic!("expected checked division failure")
+    };
+    assert_eq!(actor.jit_entries() - before, 5);
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let site = error.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("consume"));
+    assert_eq!(site.word_pc(), pc);
+    assert_eq!(
+        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+        22
+    );
+    let next = actor
+        .call_with_cancel(handoff, (&spare, 3), &cancel)
+        .unwrap();
+    assert_eq!(
+        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+        35
+    );
+    assert_eq!(actor.call_with_cancel(read, (&next,), &cancel).unwrap(), 20);
+    assert_eq!(
+        actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
+        20
+    );
+
+    // Three packed arrays and the mixed Saved tail fit exactly.
+    // Its reference array must fail before any change to spare.
+    let mut tight = program.runtime(RuntimeLimits {
+        max_heap_bytes: 80,
+        ..RuntimeLimits::default()
+    });
+    let held = tight.call_with_cancel(make, (9,), &cancel).unwrap();
+    for _ in 0..2 {
+        let Err(error) = tight.call_with_cancel(handoff, (&held, 1), &cancel) else {
+            panic!("expected quota failure at the reference array")
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(error.location().unwrap().word_pc(), array_pc);
+        assert_eq!(tight.call_with_cancel(read, (&held,), &cancel).unwrap(), 9);
+    }
+}
+
+#[test]
+fn pending_scalar_argument_survives_a_collecting_effect() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    // Compact permits interleaving argument moves with non-consuming
+    // effects. The source producer usually writes the argument list together.
+    let name = "repeat_then_call";
+    let child = function_ref(&product, name);
+    let effect = opcode_pc(&product, name, Opcode::ArrayRepeatScalar);
+    let arg = instructions(&product, name)
+        .iter()
+        .rfind(|x| x.opcode == Opcode::MoveToOutScalar)
+        .unwrap();
+    assert_eq!(arg.start_pc + 1, arg.next_pc);
+    let last = arg.start_pc;
+    let mut draft = product.into_parts().program;
+    let body = &mut draft.functions[child.index()];
+    body.words[effect..=last].rotate_right(1);
+    for origin in &mut body.debug.origins {
+        if (effect..last).contains(&(origin.pc as usize)) {
+            origin.pc += 1;
+        } else if origin.pc as usize == last {
+            origin.pc = effect as u32;
+        }
+    }
+    body.debug.origins.sort_unstable_by_key(|o| o.pc);
+    project_evidence(&mut draft, &cancel).unwrap();
+    let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+    let program = link_jit(product, &cancel);
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let call = program
+        .bind::<(ArrayRoot<i32>, i32, u64), ArrayRoot<i32>>("staged_repeat")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 16 * 1024,
+        frames: 3,
+        ..RuntimeLimits::default()
+    });
+    let spare = actor.call_with_cancel(make, (2,), &cancel).unwrap();
+    for (i, bump) in [3, -51, 29, 107].into_iter().enumerate() {
+        let before = actor.jit_entries();
+        let result = actor
+            .call_with_cancel(call, (&spare, bump, 2048), &cancel)
+            .unwrap();
+        assert_eq!(actor.jit_entries() - before, 3);
+        assert_eq!(
+            actor.call_with_cancel(read, (&result,), &cancel).unwrap(),
+            bump
+        );
+        assert_eq!(
+            actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
+            2 + 20 * (i as i32 + 1)
+        );
+    }
+}
+
+#[test]
+fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let divide = opcode_pc(&product, "guarded_child", Opcode::NumericBinary);
+    let leave = instructions(&product, "guarded_child")
+        .iter()
+        .rfind(|op| op.opcode == Opcode::CallNative)
+        .unwrap()
+        .start_pc;
+    let program = link_jit(product, &cancel);
+    let call = program.bind::<(i32,), i32>("guard_call").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    // First reserve two scopes. Only one is explicitly closed. A pending
+    // child must restore the other on return before the caller checks it.
+    actor.start_backend_observation();
+    assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!(seen.interpreted, 0);
+    assert!(seen.jit >= 2);
+    assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
+    // A balanced entry scope may stay pending across the branch.
+    assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
+    for (mode, kind, pc) in [
+        (0, RuntimeErrorKind::ScriptTrap, divide),
+        (-1, RuntimeErrorKind::HostCallFailure, leave),
+    ] {
+        let error = actor.call_with_cancel(call, (mode,), &cancel).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("guarded_child"));
+        assert_eq!(at.word_pc(), pc);
+        if mode == -1 {
+            assert_eq!(
+                error.to_string(),
+                "native call failed: collection access conflict"
+            );
+        }
+        // The same two static owners must already be writable on entry.
+        assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
+    }
+}

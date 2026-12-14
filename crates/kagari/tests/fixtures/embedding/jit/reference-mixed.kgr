@@ -18,6 +18,14 @@ fn leaf(values: [i32], spare: [i32], divisor: i32, bump: i32) -> [i32] {
     values
 }
 
+fn repeat_then_call(spare: [i32], divisor: i32, bump: i32, count: u64) -> [i32] {
+    leaf([0; count], spare, divisor, bump)
+}
+
+pub fn staged_repeat(spare: [i32], bump: i32, count: u64) -> [i32] {
+    repeat_then_call(spare, 5, bump, count)
+}
+
 fn middle(values: [i32], spare: [i32], divisor: i32) -> [i32] {
     val shift = if "{divisor}" == "" {
         0

@@ -537,15 +537,18 @@ pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u
 pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
 /// Prefix of the Runtime invocation for entries that use managed operations.
-/// Both bases address the current frame's initialized, admitted windows.
-/// Direct calls overlap the outgoing suffix with child storage, including
-/// prepaid capacity beyond the current vector lengths. Initialize every
-/// child slot before entry. Only publication changes those lengths.
+/// Roots follow the current frame, including admitted child windows in spare
+/// Scratch capacity. Every child root must be initialized before entry.
+/// The scalar base stays at the last published frame. Pending children share
+/// one staging window. Locals are SSA values, and every call consumes the
+/// caller's entire outgoing window. A child must read its full argument
+/// prefix before writing the next stage. Only publication changes lengths.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
 /// Stateful callbacks renew both bases before resuming native code, including
 /// self-tail handoffs. A successful cancellation poll leaves them unchanged.
 #[repr(C)]
+#[derive(Default)]
 pub struct JitBanks {
     /// Outstanding direct children since the last stateful transfer.
     pub pending: usize,
@@ -554,6 +557,8 @@ pub struct JitBanks {
     /// One caller word PC per spare logical frame, oldest first.
     /// Only the pending prefix has been initialized.
     pub sites: *mut u32,
+    /// Canonical scalar operands of the innermost pending call only.
+    pub staged: [u64; DirectCall::BANK_LIMIT],
 }
 
 /// Independent headroom for logical frames, machine frames and both
@@ -718,8 +723,8 @@ impl JitEntry {
     /// The function must implement the JIT ABI for its exact projected body,
     /// report its word PCs and bound its own machine frame by `stack_bytes`.
     /// Direct calls must consume machine and logical capacity before entry,
-    /// keep the exact target alive in this image, initialize every linked
-    /// window and restore the parent only on success. No pending frame
+    /// keep the exact target alive in this image, initialize all roots,
+    /// stage scalar operands and restore the parent only on success. No pending frame
     /// or raw address may escape the invocation.
     /// `code_bytes` reports the emitted machine text for this body.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
@@ -756,7 +761,8 @@ impl JitEntry {
     /// must hold one u32 per spare logical frame. Its initialized prefix
     /// stays private to this invocation until the next publication.
     /// All observable callbacks must publish pending calls oldest first
-    /// into admitted Scratch storage before touching execution state.
+    /// into admitted Scratch storage, including the live scalar stage,
+    /// before touching execution state.
     pub unsafe fn invoke(&self, ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
         // SAFETY: the caller supplies the admitted invocation for this entry.
         unsafe { (self.function)(ctx, args, out) }

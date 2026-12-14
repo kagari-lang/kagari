@@ -106,7 +106,8 @@ impl BodyLowering<'_> {
         let status = self.builder.inst_results(call)[0];
         self.check_status(status);
         if let Some(dst) = output {
-            let base = self.scalar_bank();
+            // A successful stateful helper has published every pending frame.
+            let base = self.physical_scalars();
             let bits =
                 self.builder
                     .ins()
@@ -116,13 +117,36 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    pub(super) fn scalar_bank(&mut self) -> ir::Value {
+    pub(super) fn scalar_stage(&mut self) -> ir::Value {
+        self.builder
+            .ins()
+            .iadd_imm_s(self.runtime, offset_of!(JitBanks, staged) as i64)
+    }
+
+    fn physical_scalars(&mut self) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
             self.runtime,
             offset_of!(JitBanks, scalars) as i32,
         )
+    }
+
+    pub(super) fn scalar_bank(&mut self) -> ir::Value {
+        let physical = self.physical_scalars();
+        if self.out.is_some() {
+            return physical;
+        }
+        // A private body may have entered from its external C adapter,
+        // or published its chain during an earlier stateful transfer.
+        let pending = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.runtime,
+            offset_of!(JitBanks, pending) as i32,
+        );
+        let staged = self.scalar_stage();
+        self.builder.ins().select(pending, staged, physical)
     }
 
     pub(super) fn roots(&mut self) -> ir::Value {

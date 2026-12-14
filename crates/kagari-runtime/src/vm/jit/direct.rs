@@ -1,5 +1,5 @@
 //! Materialize a pending same-image chain before its first Runtime
-//! operation. The already initialized child banks stay in place.
+//! operation. Roots stay in place. Only the innermost scalar stage is live.
 use super::{Invocation, Stopped, scalar_trap};
 use crate::{
     heap::GcSlot,
@@ -43,11 +43,13 @@ const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 ///
 /// # Safety
 /// The admitted PCs occupy the high end of spare frame storage, one per
-/// call in entry order. Every corresponding child has initialized its
-/// complete windows. No bank or frame allocation may move until commit.
+/// call in entry order. Every child initialized its complete root window.
+/// The current effect or call has staged its scalar operands. No bank
+/// or frame allocation may move until commit.
 pub(super) unsafe fn publish(
     sites: *const u32,
     count: usize,
+    staged: &[u64; DirectCall::BANK_LIMIT],
     e: &mut Execution<'_>,
 ) -> Result<(), Fault> {
     let scratch = &mut *e.scratch;
@@ -117,14 +119,18 @@ pub(super) unsafe fn publish(
         caller = frame;
         ends = next;
     }
-    // SAFETY: each child starts within its parent's initialized extent.
-    // Every extension is fully initialized. Commit only the deepest ends:
-    // a narrow intermediate must not truncate a wider descendant.
+    // The parents resume from SSA. A call consumes their entire outgoing
+    // windows, including any slots outside the selected argument range.
+    // Preserve the deepest full stage across non-consuming effects.
+    let base = caller.scalar_base as usize;
+    scratch.set_scalar_end(base);
+    scratch.scalars.extend_from_slice(&staged[..ends[1] - base]);
+    // SAFETY: each root window starts within the previous initialized
+    // extent. No intermediate shrink may discard a wider descendant.
     unsafe {
         slots.add(count).write(caller);
         scratch.frames.set_len(depth + count);
         scratch.refs.set_len(ends[0]);
-        scratch.scalars.set_len(ends[1]);
     }
     e.publish_guards(depth);
     Ok(())

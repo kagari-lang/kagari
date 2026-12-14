@@ -5520,3 +5520,76 @@ four cancellation tests passed, including source-free wrapping, exact
 faults, late images, reentry and recursion limits. Production +46
 effective lines. Local gates passed. Other platforms and broad suites
 remain with CI. Next reduce pending scalar traffic.
+
+### JV42 Reuse a pending scalar stage
+
+[Wasmtime at c307ec81](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/compiler.rs#L1099-L1121)
+shares an array across a host transition with a known signature.
+Kagari's [different lifetime](architecture/runtime/calls.md#same-image-machine-calls)
+comes from complete outgoing-window consumption and SSA scalar locals.
+Each outer invocation owns 32 initialized words, enough for the youngest
+pending direct frame. Never put a reference here. Aliasing the next
+stage for ingress is valid only because all parameters are read first.
+Keep depth, stack, Scratch admission and physical root placement exact.
+Publish even a partially prepared scalar window before effects. Initialize
+only the preceding gap, then extend to the checked end from the stage.
+On successful callback the physical bank is current. Non-collecting
+Native leaves can still see a pending stage.
+
+[One SDK test](../crates/kagari/tests/compact_jit/pending.rs) places
+the second scalar argument before an array allocation by moving the
+one-word handoff, adjusting origins and rebuilding evidence. The new
+product must verify. Repeated arrays cannot coexist at this quota.
+A diagnostic mutation dropping the last scalar on publication returned
+zero instead of −51 on the second call. Restored before timing. The
+Runtime test independently forces collection with a wide parent and
+checks both frame PCs, the staged suffix, skipped roots and guard.
+
+Warm Fibonacci keeps 21891 direct entries and zero publications.
+The private core shrank from 876 to 724 B. The first stage version
+cut Towers 135.44 → 117.66 ms but raised a captured cell 47.85 →
+53.73 µs. Two extra out-of-loop selects changed allocation of the
+credit register. VCode and AArch64 moved x23 to x22 and back through
+an extra jump. Reuse JV35's e-graph when both a loop and an expanded
+call are present, even without two bounds comparisons. Keep all
+other gates. Capacity arithmetic now precedes the loop in CLIF and
+the branch goes straight back. Four pairs vs the streamlined stage
+53.60 → 35.35, enum 130.92 → 118.06, captured forms +2.9%.
+Before the e-graph change, JV38 full standard map 345 → 333 µs,
+growing Vec 35.83 → 34.56 vs JV41, with VM also about 2% faster.
+
+With the stage inlined, the release driver stack rose from 832 to
+1088 B. Separate native entry. AArch64 now reserves 544 B in the
+driver plus 768 B only on an attempted entry. This increases the
+combined native path to 1312 B before the existing remaining-stack
+check. No per-machine-child stage. Four pairs vs the inlined version,
+outer entry 105.44 → 108.15 ns, remaining original JIT within 1%.
+
+JV38 four pairs vs JV41 on twelve checked micro cases including
+scalar calls, tail recursion, the three closures, Vec, enum,
+interface, field getter and step. Captured cell 46.96 → 35.31 µs,
+enum 131.15 → 118.33, Vec iteration 407.50 → 416.60 (+2.2%).
+Preparation 183.14 → 185.61 ms, text 397484 → 393240 B. In the
+embedding pairs the registered updated direct loop rose 3.83 → 4.31
+µs (ratios 1.102–1.135), plain 3.80 → 3.80. Before publication
+plain and registered 2.50 / 2.30 → 2.24 / 2.24. All other ratios
+within 1.5%. Dump each image from the same load sequence separately.
+Plain and registered at each revision have identical CLIF, VCode and
+bytes at entry offset zero mod 256. No pending frame or host call
+in the loop. Cause of the timing split unresolved. The update
+changes the addend to two and requires a second overflow test.
+Measure better lowering of this residual check next.
+
+JV30 two paired full rounds. All 14 native. VM ratio 0.995,
+JIT 0.974. Towers 137.13 → 118.08 ms, Permute 75.36 → 71.32,
+CD 253.35 → 237.75, DeltaBlue 117.61 → 111.48, Havlak 350.29 →
+341.77. Largest JIT increase Mandelbrot +1.5%. Ratios to the
+JV08 warmed Java set 4.70 / 7.23 / 5.48, still above target.
+
+Independent review of pending publication and loop selection.
+Three verifier, six Runtime, six codegen, sixteen SDK and five
+cancellation cases passed. Split the pending tests when the
+reference call file exceeded the structure limit, then repeated
+four SDK and three cancellation cases. Checked fixture format
+and all local gates. Eight crates +35 effective production lines
+to 119294. CI owns broad suites and other targets.

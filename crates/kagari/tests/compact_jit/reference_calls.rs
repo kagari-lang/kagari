@@ -1,5 +1,6 @@
 use super::{
-    compile, function_ref, instructions, link_jit, opcode_pc, release_lowering, warm_inline_call,
+    MIXED, MIXED_URI, compile, function_ref, instructions, link_jit, opcode_pc, release_lowering,
+    warm_inline_call,
 };
 use kagari::engine::{
     core_engine,
@@ -36,8 +37,6 @@ use kagari_source::{
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{slice, sync::Arc};
 
-const MIXED_URI: &str = "memory:///reference-mixed.kgr";
-const MIXED: &str = include_str!("../fixtures/embedding/jit/reference-mixed.kgr");
 const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/reference-host-provider.kgr");
 const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host-client.kgr");
 const RESULT_ORIGIN: &str = include_str!("../fixtures/embedding/jit/reference-result-origin.kgr");
@@ -592,81 +591,6 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
 }
 
 #[test]
-fn pending_callers_preserve_temporaries_and_publish_before_collection() {
-    let cancel = CancellationToken::default();
-    let product = compile(MIXED_URI, MIXED, &cancel);
-    let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
-    let array_pc = opcode_pc(&product, "consume", Opcode::MakeArrayRef);
-    let program = link_jit(product, &cancel);
-    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
-    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
-    let handoff = program
-        .bind::<(ArrayRoot<i32>, i32), ArrayRoot<i32>>("handoff")
-        .unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        max_heap_bytes: 32 * 1024,
-        ..RuntimeLimits::default()
-    });
-    let spare = actor.call_with_cancel(make, (10,), &cancel).unwrap();
-    actor.start_backend_observation();
-    let first = actor
-        .call_with_cancel(handoff, (&spare, 5), &cancel)
-        .unwrap();
-    let counts = actor.take_backend_observation().unwrap();
-    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 5, 0));
-    assert_eq!(
-        actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
-        20
-    );
-    assert_eq!(
-        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
-        19
-    );
-    let before = actor.jit_entries();
-    let Err(error) = actor.call_with_cancel(handoff, (&spare, 0), &cancel) else {
-        panic!("expected checked division failure")
-    };
-    assert_eq!(actor.jit_entries() - before, 5);
-    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
-    let site = error.location().unwrap();
-    assert_eq!(site.function().declaration.name(), Some("consume"));
-    assert_eq!(site.word_pc(), pc);
-    assert_eq!(
-        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
-        22
-    );
-    let next = actor
-        .call_with_cancel(handoff, (&spare, 3), &cancel)
-        .unwrap();
-    assert_eq!(
-        actor.call_with_cancel(read, (&spare,), &cancel).unwrap(),
-        35
-    );
-    assert_eq!(actor.call_with_cancel(read, (&next,), &cancel).unwrap(), 20);
-    assert_eq!(
-        actor.call_with_cancel(read, (&first,), &cancel).unwrap(),
-        20
-    );
-
-    // Three packed arrays and the mixed Saved tail fit exactly.
-    // Its reference array must fail before any change to spare.
-    let mut tight = program.runtime(RuntimeLimits {
-        max_heap_bytes: 80,
-        ..RuntimeLimits::default()
-    });
-    let held = tight.call_with_cancel(make, (9,), &cancel).unwrap();
-    for _ in 0..2 {
-        let Err(error) = tight.call_with_cancel(handoff, (&held, 1), &cancel) else {
-            panic!("expected quota failure at the reference array")
-        };
-        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-        assert_eq!(error.location().unwrap().word_pc(), array_pc);
-        assert_eq!(tight.call_with_cancel(read, (&held,), &cancel).unwrap(), 9);
-    }
-}
-
-#[test]
 fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
@@ -802,49 +726,6 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
         actor.call_with_cancel(read, (&items,), &cancel).unwrap(),
         16
     );
-}
-
-#[test]
-fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
-    let cancel = CancellationToken::default();
-    let product = compile(MIXED_URI, MIXED, &cancel);
-    let divide = opcode_pc(&product, "guarded_child", Opcode::NumericBinary);
-    let leave = instructions(&product, "guarded_child")
-        .iter()
-        .rfind(|op| op.opcode == Opcode::CallNative)
-        .unwrap()
-        .start_pc;
-    let program = link_jit(product, &cancel);
-    let call = program.bind::<(i32,), i32>("guard_call").unwrap();
-    let mut actor = program.runtime(RuntimeLimits::default());
-    // First reserve two scopes. Only one is explicitly closed. A pending
-    // child must restore the other on return before the caller checks it.
-    actor.start_backend_observation();
-    assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
-    let seen = actor.take_backend_observation().unwrap();
-    assert_eq!(seen.interpreted, 0);
-    assert!(seen.jit >= 2);
-    assert_eq!(actor.call_with_cancel(call, (2,), &cancel).unwrap(), 17);
-    // A balanced entry scope may stay pending across the branch.
-    assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
-    for (mode, kind, pc) in [
-        (0, RuntimeErrorKind::ScriptTrap, divide),
-        (-1, RuntimeErrorKind::HostCallFailure, leave),
-    ] {
-        let error = actor.call_with_cancel(call, (mode,), &cancel).unwrap_err();
-        assert_eq!(error.kind(), kind);
-        let at = error.location().unwrap();
-        assert_eq!(at.function().declaration.name(), Some("guarded_child"));
-        assert_eq!(at.word_pc(), pc);
-        if mode == -1 {
-            assert_eq!(
-                error.to_string(),
-                "native call failed: collection access conflict"
-            );
-        }
-        // The same two static owners must already be writable on entry.
-        assert_eq!(actor.call_with_cancel(call, (3,), &cancel).unwrap(), 14);
-    }
 }
 
 #[test]
