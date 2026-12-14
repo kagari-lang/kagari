@@ -3,7 +3,7 @@
 mod enumeration;
 mod substitute;
 
-use std::mem::offset_of;
+use std::{mem::offset_of, ops::Range};
 
 use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
@@ -13,8 +13,8 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx, ScalarOperand,
-        ScalarPrimitive, Transfer,
+        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitBody, JitVmCtx,
+        ScalarOperand, ScalarPrimitive, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
@@ -26,6 +26,23 @@ fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
     slot.checked_mul(width)
         .and_then(|n| i32::try_from(n).ok())
         .ok_or_else(|| internal_error("Compact bank offset exceeds CLIF range"))
+}
+
+// The window belongs to the active body. Its start can be beyond the
+// prefix cached in SSA. Check the complete extent before narrowing slots.
+pub(super) fn root_window(
+    body: &JitBody,
+    pointer: ir::Type,
+) -> Result<Range<u32>, BackendCompileError> {
+    let end = body
+        .local_refs
+        .checked_add(body.outgoing_refs)
+        .and_then(|end| u32::try_from(end).ok())
+        .ok_or_else(|| internal_error("invalid Compact JIT root window"))?;
+    if let Some(last) = end.checked_sub(1) {
+        offset(last, pointer.bytes())?;
+    }
+    Ok(body.local_refs as u32..end)
 }
 
 impl BodyLowering<'_> {
@@ -191,16 +208,18 @@ impl BodyLowering<'_> {
         ))
     }
 
-    pub(super) fn clear_outgoing(
-        &mut self,
-        first: u32,
-        count: u8,
-    ) -> Result<(), BackendCompileError> {
-        if count != 0 {
-            let null = self.builder.ins().iconst(self.pointer, 0);
-            for i in 0..u32::from(count) {
-                self.store_root(first + i, null)?;
-            }
+    pub(super) fn clear_outgoing(&mut self) -> Result<(), BackendCompileError> {
+        let window = self.outgoing_refs.clone();
+        if window.is_empty() {
+            return Ok(());
+        }
+        // Wider windows remain legal for bodies using Runtime handoff.
+        if window.len() > JitBody::CLEAR_LIMIT {
+            return Err(internal_error("oversized Compact JIT root clear"));
+        }
+        let null = self.builder.ins().iconst(self.pointer, 0);
+        for slot in window {
+            self.store_root(slot, null)?;
         }
         Ok(())
     }
@@ -568,8 +587,6 @@ impl BodyLowering<'_> {
         pc: usize,
         kind: InstalledOp,
         [receiver, index]: [u32; 2],
-        first_out: u32,
-        clear: u8,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
         let active = self.builder.ins().load(
@@ -696,7 +713,7 @@ impl BodyLowering<'_> {
                 }
             }
         };
-        self.clear_outgoing(first_out, clear)?;
+        self.clear_outgoing()?;
         self.recover(miss, |this| this.call_with_banks(pc, scalar))
     }
 

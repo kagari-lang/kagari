@@ -4692,3 +4692,31 @@ timing. These counts locate work, not its cycle cost.
 | CD | 8312972 | 289393 | 1566708 LoadStaticRef callbacks publish 222588 frames |
 | DeltaBlue | 5641408 | 90005 | 108023 LoadStaticRef callbacks publish 71624 frames |
 | JSON | 6435201 | 662435 | 449200 Native string comparisons publish 391000 frames, 240800 slice misses publish 173900 |
+
+### JV51 Put the root window on its body
+
+`JitBody` owns local and outgoing root counts. The backend checks
+the slot and byte range once per body, restoring the parent range
+on expansion exit. This removes repeated start / count pairs from
+direct calls, inline arguments, installed primitives, allocations
+and enum construction. Keep the [window contract](architecture/runtime/calls.md).
+For example, with 33 locals and three outgoing slots, staging
+33 and 35 then reading through 33 retires both on success. Local 32
+survives and a miss retains both arguments. The strengthened backend
+witness checks all three outcomes, including a high-bit index.
+
+JV38 three pairs of the JV50 checked set vs JV50. Identical 517048 B
+of text, preparation 283.39 → 283.36 ms, direct fields +1.3% and the
+other eleven within 0.5%. Production −16 effective lines. Seven
+backend, seven bytecode, 20 SDK and five cancellation checks and
+local gates passed. Windows execution remains with CI.
+
+**Retain adjacent scalar field forwarding.** A separate deletion of
+53 source lines (four JV38 pairs each policy, eight cases) increased
+getter and setter/getter times from 31.94 / 39.85 to 88.19 / 89.31 µs
+checked and 21.58 / 23.98 to 89.27 / 88.63 wrapping. Both remained
+fully native. Root SSA identifies the receiver but does not break the
+loop-carried data dependency. Each final ARM64 loop gained a load from
+the just-stored address. Revisit when a more general proof can span
+the same admitted call and its recovery join. Next use admitted storage
+types at array accesses and separate remaining publication costs.

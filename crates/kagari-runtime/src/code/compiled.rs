@@ -189,8 +189,7 @@ impl NativeDispatch {
         }
         for (body, prepared) in projected.iter_mut().zip(bodies) {
             let Some(body) = body else { continue };
-            let clear = prepared.bank_extents[0] - prepared.local_refs;
-            if clear > 16 {
+            if body.outgoing_refs > JitBody::CLEAR_LIMIT {
                 continue;
             }
             // A pending child can return without visiting Runtime. Match
@@ -223,7 +222,7 @@ impl NativeDispatch {
                             inputs: [None, None],
                             output: None,
                         } => {
-                            if let Some(plan) = allocation(bodies, prepared, pc, clear as u8) {
+                            if let Some(plan) = allocation(bodies, prepared, pc) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
@@ -236,8 +235,6 @@ impl NativeDispatch {
                                     kind,
                                     receiver: wire.a(),
                                     scalar_base: wire.b(),
-                                    first_out: prepared.local_refs as u32,
-                                    clear: clear as u8,
                                 };
                             }
                         }
@@ -328,12 +325,7 @@ impl NativeDispatch {
     }
 }
 
-fn allocation(
-    bodies: &[PreparedFunc],
-    body: &PreparedFunc,
-    pc: usize,
-    clear: u8,
-) -> Option<Allocation> {
+fn allocation(bodies: &[PreparedFunc], body: &PreparedFunc, pc: usize) -> Option<Allocation> {
     let op = body.instruction(pc);
     let (counts, bases, dst, tail) = match op.opcode() {
         Opcode::MakeStruct | Opcode::MakeEnum => {
@@ -384,7 +376,5 @@ fn allocation(
         counts: counts.map(|n| n as u8),
         bases,
         dst,
-        first_out: body.local_refs as u32,
-        clear,
     })
 }

@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
             }
         }
         self.store_root(plan.dst, slot)?;
-        self.clear_outgoing(plan.first_out, plan.clear)?;
+        self.clear_outgoing()?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
         self.effect(plan.pc, [None, None], None)?;

@@ -39,6 +39,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             slots: vec![I32; 3],
             param_count: 3,
             local_refs: 0,
+            outgoing_refs: 0,
             outgoing_scalars: 3,
             blocks: vec![JitBlock {
                 instructions: vec![
@@ -110,6 +111,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         slots: vec![Bool],
         param_count: 1,
         local_refs: 1,
+        outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![
             JitBlock {
@@ -149,15 +151,12 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         ends: [1, 1],
         consumed: [1, 1],
         extents: [1, 1],
-        first_out: 0,
-        clear: 0,
     };
     let parent = |banked| {
         let mut site = site.clone();
         if banked {
             site.snapshot = None;
             site.bases[0] = 2;
-            site.first_out = 2;
         }
         let mut instructions = vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))];
         if banked {
@@ -170,6 +169,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             slots: vec![Bool],
             param_count: 0,
             local_refs: if banked { 2 } else { 0 },
+            outgoing_refs: 0,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 instructions,
@@ -261,17 +261,22 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 0,
-            local_refs: 1,
+            local_refs: 33,
+            outgoing_refs: 3,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
-                instructions: vec![Primitive {
-                    pc: 3,
-                    kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 0),
-                    receiver: 1,
-                    scalar_base: 1,
-                    first_out: 1,
-                    clear: 1,
-                }],
+                instructions: vec![
+                    // The final local is beyond the SSA prefix. Also stage a
+                    // root outside the actual argument to test full retirement.
+                    CopyRoot { src: 32, dst: 35 },
+                    CopyRoot { src: 32, dst: 33 },
+                    Primitive {
+                        pc: 3,
+                        kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 0),
+                        receiver: 33,
+                        scalar_base: 1,
+                    },
+                ],
                 terminator: Return {
                     pc: 5,
                     value: JitSlot::Scalar(0),
@@ -287,7 +292,8 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         (1, (1u64 << 32) + 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
         (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
     ] {
-        let mut roots = [ptr, ptr];
+        let mut roots = [ptr::null_mut(); 36];
+        roots[32] = ptr;
         let mut scalars = [0, index];
         let mut banks = JitBanks {
             sites: ptr::null_mut(),
@@ -303,7 +309,11 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         );
         context.installed_primitives = installed_primitives;
         assert_eq!(invoke_native(entry, &[], context), expected);
-        assert_eq!(roots[0], ptr);
-        assert_eq!(roots[1].is_null(), expected.0 == JIT_STATUS_OK);
+        let staged = if expected.0 == JIT_STATUS_OK {
+            ptr::null_mut()
+        } else {
+            ptr
+        };
+        assert_eq!(roots[32..], [ptr, staged, ptr::null_mut(), staged]);
     }
 }

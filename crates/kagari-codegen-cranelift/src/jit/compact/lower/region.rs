@@ -1,7 +1,7 @@
 //! Substitute bounded control flow before emitting any call protocol.
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
-use super::{BodyLowering, call::capacity, scalar_type};
+use super::{BodyLowering, call::capacity, managed::root_window, scalar_type};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
@@ -96,6 +96,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
         let [refs, scalars] = site.extents.map(usize::from);
+        let outgoing = root_window(body, self.pointer)?;
         let mut root_vars = Vec::with_capacity(refs);
         let mut region = Region {
             staged: Vec::with_capacity(scalars),
@@ -139,11 +140,13 @@ impl BodyLowering<'_> {
             .collect();
         let parent = self.region.replace(region);
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
+        let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
         let bits = self.region_body(body, miss, cancel)?;
         self.region = parent;
         self.root_vars = root_vars;
+        self.outgoing_refs = outgoing;
         self.slots = slots;
         self.blocks = blocks;
         if let JitSlot::Scalar(dst) = site.result {
@@ -151,7 +154,7 @@ impl BodyLowering<'_> {
         } else if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
         }
-        self.retire_inline(site.first_out, site.clear)
+        self.retire_inline()
     }
 
     fn region_body(

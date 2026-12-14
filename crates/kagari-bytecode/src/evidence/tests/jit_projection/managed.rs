@@ -90,6 +90,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         .unwrap()
         .unwrap();
     assert_eq!(body.param_count, 2);
+    assert_eq!((body.local_refs, body.outgoing_refs), (5, 2));
     assert_eq!(body.outgoing_scalars, 2);
     let [entry, base, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, base case, and recursive block");

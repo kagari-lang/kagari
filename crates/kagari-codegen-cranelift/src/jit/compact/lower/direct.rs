@@ -63,15 +63,11 @@ impl BodyLowering<'_> {
     // A fresh frame has an empty outgoing window. Only a surviving
     // CopyRoot can leave arguments staged across instructions. Real
     // children and slow calls clear their own window on completion.
-    pub(super) fn retire_inline(
-        &mut self,
-        first: u32,
-        count: u8,
-    ) -> Result<(), BackendCompileError> {
+    pub(super) fn retire_inline(&mut self) -> Result<(), BackendCompileError> {
         if self.region.is_some() || self.direct_calls.plan.deferred_roots {
             return Ok(());
         }
-        self.clear_outgoing(first, count)
+        self.clear_outgoing()
     }
 
     pub(super) fn fallback_call(
@@ -251,7 +247,7 @@ impl BodyLowering<'_> {
         if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
         }
-        self.clear_outgoing(site.first_out, site.clear)?;
+        self.clear_outgoing()?;
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
         if let JitSlot::Scalar(dst) = site.result {

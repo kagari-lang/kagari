@@ -12,7 +12,7 @@ use kagari_exec::{
     inline::ScalarExpr,
     jit::{
         BankArgs, ClosureInputs, DirectCall, FieldShape, InlineArgs, InlineBody, InlineCall,
-        JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
+        JitBody, JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -123,7 +123,7 @@ impl Projection<'_> {
         let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
         if callee.is_async
             || code.len() > 128
-            || caller.max_out_refs > 16
+            || usize::from(caller.max_out_refs) > JitBody::CLEAR_LIMIT
             || ref_count > DirectCall::BANK_LIMIT
             || scalar_count > DirectCall::BANK_LIMIT
         {
@@ -174,8 +174,6 @@ impl Projection<'_> {
                 send - u32::from(callee.max_out_scalars),
             ],
             extents: [ref_count as u8, scalar_count as u8],
-            first_out,
-            clear: caller.max_out_refs as u8,
         })
     }
 
@@ -533,8 +531,6 @@ impl Projection<'_> {
             sources,
             prefix,
             types,
-            first_out,
-            clear: caller.max_out_refs as u8,
             refs: ref_end.try_into().ok()?,
             scalar_base,
             ref_base,

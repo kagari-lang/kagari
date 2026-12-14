@@ -171,7 +171,7 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid Compact JIT scalar call window"));
         }
-        if self_tail && (arg_count != self.calls.param_count || !self.root_vars.is_empty()) {
+        if self_tail && (arg_count != self.calls.param_count || self.outgoing_refs.end != 0) {
             return Err(internal_error("invalid Compact JIT self-tail frame"));
         }
         let out = self.result_address();

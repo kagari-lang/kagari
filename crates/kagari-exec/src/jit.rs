@@ -25,9 +25,18 @@ pub struct JitBody {
     /// Complete local root prefix, excluding the overlapping outgoing window.
     /// Even unused words are initialized. Verification establishes live reads.
     pub local_refs: usize,
+    /// Full outgoing root window immediately after the locals. Every
+    /// consuming operation retires this suffix, including unused arguments.
+    pub outgoing_refs: usize,
     pub outgoing_scalars: usize,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
+}
+
+impl JitBody {
+    /// Maximum outgoing root suffix retired inline by generated code.
+    /// Larger windows remain valid through Runtime.
+    pub const CLEAR_LIMIT: usize = 16;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,8 +155,6 @@ pub enum JitInstruction {
         kind: InstalledOp,
         receiver: u32,
         scalar_base: u32,
-        first_out: u32,
-        clear: u8,
     },
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
@@ -171,8 +178,6 @@ pub struct Allocation {
     pub counts: [u8; 2],
     pub bases: [u32; 2],
     pub dst: u32,
-    pub first_out: u32,
-    pub clear: u8,
 }
 
 /// Sealed adapter and exact result bank from the linked call site.
@@ -234,8 +239,6 @@ pub struct DirectCall {
     pub ends: [u32; 2],
     pub consumed: [u32; 2],
     pub extents: [u8; 2],
-    pub first_out: u32,
-    pub clear: u8,
 }
 
 impl DirectCall {
@@ -271,8 +274,6 @@ pub enum EnumOp {
         tag: u16,
         /// A root payload denotes a directly represented reference.
         payload: JitSlot,
-        first_out: u32,
-        clear: u8,
     },
     Tag {
         receiver: u32,
@@ -337,8 +338,6 @@ pub struct BankArgs {
     pub scalar_base: u32,
     pub ref_base: u32,
     pub types: Box<[ValueType]>,
-    pub first_out: u32,
-    pub clear: u8,
     pub refs: u16,
 }
 

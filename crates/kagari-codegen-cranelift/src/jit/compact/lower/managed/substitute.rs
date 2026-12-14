@@ -20,7 +20,9 @@ impl BodyLowering<'_> {
             site.body
         {
             if let InlineBody::Fresh { root, .. } = site.body {
-                self.clear_outgoing(root, 1)?;
+                // Elision kills one local, independent of outgoing staging.
+                let null = self.builder.ins().iconst(self.pointer, 0);
+                self.store_root(root, null)?;
             }
             let (ty, value) = self.read(src)?;
             self.write(result, ty, value)?;
@@ -93,7 +95,7 @@ impl BodyLowering<'_> {
                 .ok_or_else(|| internal_error("missing banked result"))?;
             self.write(result, ty, value)?;
         }
-        self.retire_inline(args.first_out, args.clear)
+        self.retire_inline()
     }
 
     fn bank_parameter(

@@ -36,6 +36,7 @@ use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
 use std::{
     collections::BTreeMap,
     mem::{offset_of, size_of},
+    ops::Range,
 };
 
 pub(crate) fn define(
@@ -108,6 +109,7 @@ pub(super) fn define_linked(
     let mut lower = BodyLowering {
         root_base,
         root_vars: Vec::new(),
+        outgoing_refs: managed::root_window(body, pointer)?,
         builder,
         overflow: body.overflow,
         slots: Vec::with_capacity(body.slots.len()),
@@ -212,6 +214,7 @@ struct BodyLowering<'a> {
     slots: Vec<(ValueType, Variable)>,
     root_base: Variable,
     root_vars: Vec<Variable>,
+    outgoing_refs: Range<u32>,
     blocks: Vec<ir::Block>,
     vmctx: ir::Value,
     pointer: ir::Type,
@@ -396,11 +399,7 @@ impl BodyLowering<'_> {
                 kind,
                 receiver,
                 scalar_base,
-                first_out,
-                clear,
-            } => {
-                self.primitive(pc, kind, [receiver, scalar_base], first_out, clear)?;
-            }
+            } => self.primitive(pc, kind, [receiver, scalar_base])?,
             JitInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;
             }

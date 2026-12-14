@@ -15,13 +15,7 @@ impl BodyLowering<'_> {
         dst: u32,
         op: EnumOp,
     ) -> Result<(), BackendCompileError> {
-        if let EnumOp::Construct {
-            tag,
-            payload,
-            first_out,
-            clear,
-        } = op
-        {
+        if let EnumOp::Construct { tag, payload } = op {
             // Staged values are canonical and the verifier limits immediate
             // domains to i32::MIN..=u32::MAX. No operation here can collect.
             let prefix = heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT);
@@ -41,7 +35,7 @@ impl BodyLowering<'_> {
                 }
             };
             self.store_root(dst, word)?;
-            self.clear_outgoing(first_out, clear)?;
+            self.clear_outgoing()?;
             return Ok(());
         }
         let miss = self.miss_block();

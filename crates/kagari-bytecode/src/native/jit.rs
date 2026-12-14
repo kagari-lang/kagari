@@ -186,6 +186,7 @@ fn project_with(
         slots,
         param_count,
         local_refs: function.refs.len(),
+        outgoing_refs: usize::from(function.max_out_refs),
         outgoing_scalars: usize::from(function.max_out_scalars),
         blocks,
     }))
