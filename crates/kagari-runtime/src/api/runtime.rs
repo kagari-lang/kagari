@@ -301,10 +301,7 @@ impl Runtime {
         limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<T, ExecutionError> {
-        let root = TypedRoot {
-            ty: value.root.ty().clone(),
-            root: value.root.root().clone(),
-        };
+        let root = value.root.clone();
         self.with_execution_cancel(cancel, |vm, cancel| vm.decode_dto(root, limits, cancel))
             .map_err(Into::into)
     }
@@ -481,6 +478,6 @@ pub struct Outcome<R> {
 impl<R: ValueType> Outcome<R> {
     /// Read the typed result or borrow the original execution failure.
     pub fn result(&self) -> Result<R, &ExecutionError> {
-        self.outcome.as_ref().as_ref().map(R::read)
+        self.outcome.as_ref().as_ref().cloned().map(R::read)
     }
 }

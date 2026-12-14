@@ -31,7 +31,7 @@ impl Runtime {
         let value = self.with_execution_cancel(cancel, |vm, cancel| {
             vm.run_native_member(method.entry, &arguments, cancel)
         })?;
-        Ok(R::read(&value))
+        Ok(R::read(value))
     }
 
     /// Call an exact retained associated Native member.
@@ -45,7 +45,7 @@ impl Runtime {
         let value = self.with_execution_cancel(cancel, |vm, cancel| {
             vm.run_native_member(function.entry, arguments.as_ref(), cancel)
         })?;
-        Ok(R::read(&value))
+        Ok(R::read(value))
     }
 
     /// Allocate and root a Rust payload under its exact installed declaration.

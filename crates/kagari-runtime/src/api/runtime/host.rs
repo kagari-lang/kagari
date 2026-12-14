@@ -23,7 +23,7 @@ impl HostCtx<'_, '_, '_> {
     ) -> Result<R, NativeFault> {
         let inputs = A::encode(inputs);
         let value = self.reenter_entry(&function.entry, inputs.as_ref())?;
-        Ok(R::read(&value))
+        Ok(R::read(value))
     }
 }
 

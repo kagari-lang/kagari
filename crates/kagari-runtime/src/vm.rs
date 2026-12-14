@@ -333,6 +333,7 @@ impl From<Fault> for ExecutionError {
 
 /// A reference may cross the entry boundary only through a root minted by
 /// this VM after validating the object's semantic type.
+#[derive(Clone)]
 pub(super) struct TypedRoot {
     pub(super) ty: Ty,
     pub(super) root: Root,
@@ -355,6 +356,7 @@ pub(super) enum Argument<'a> {
     Ref(&'a TypedRoot),
 }
 
+#[derive(Clone)]
 pub(super) enum Value {
     Unit,
     Scalar(u64),

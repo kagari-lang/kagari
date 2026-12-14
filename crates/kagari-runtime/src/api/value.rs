@@ -1,9 +1,10 @@
 use std::marker::PhantomData;
 
+use kagari_bytecode::program::SlotBank;
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 
 use super::runtime::conversion::{CallArgument, CallParameters, CallResult};
@@ -48,17 +49,23 @@ impl<T: ValueType> sealed::Parameter for ArrayRoot<T> {
 
 impl<T: ValueType> ValueType for ArrayRoot<T> {}
 
+// The bound signature or checked field selected the exact application.
+// Move that type and its actor lease together. A provider queried again
+// here can already be describing a different type.
+fn bound_root(value: Value) -> TypedRoot {
+    let Value::Ref(root) = value else {
+        unreachable!("verified reference result of the bound signature");
+    };
+    debug_assert_eq!(SlotBank::for_value(root.ty()), SlotBank::Ref);
+    root
+}
+
 impl<T: ValueType> sealed::ValueType for ArrayRoot<T> {
-    fn read(value: &Value) -> Self {
-        let Value::Ref(root) = value else {
-            unreachable!("verified Array result of the bound signature");
-        };
-        debug_assert_eq!(root.ty(), &Self::ty());
+    fn read(value: Value) -> Self {
+        let root = bound_root(value);
+        debug_assert!(matches!(root.ty().kind(), TyKind::Array(_)));
         Self {
-            root: TypedRoot {
-                ty: root.ty().clone(),
-                root: root.root().clone(),
-            },
+            root,
             element: PhantomData,
         }
     }
@@ -131,16 +138,8 @@ impl<T> NativeRoot<T> {
 }
 
 /// Rooted permission to submit into a particular scope, not its owner.
+#[derive(Clone)]
 pub struct TaskScopeRoot(pub(super) TypedRoot);
-
-impl Clone for TaskScopeRoot {
-    fn clone(&self) -> Self {
-        Self(TypedRoot {
-            ty: self.0.ty().clone(),
-            root: self.0.root().clone(),
-        })
-    }
-}
 
 /// An evaluated Future rooted in its owning actor, not an async factory or
 /// a queued task. A detached Rust producer cannot access this root.
@@ -199,8 +198,8 @@ impl<T: Scalar> sealed::Parameter for T {
 impl<T: Scalar> ValueType for T {}
 
 impl<T: Scalar> sealed::ValueType for T {
-    fn read(value: &Value) -> T {
-        match *value {
+    fn read(value: Value) -> T {
+        match value {
             Value::Unit if T::TYPE == BuiltinType::Unit => T::decode(0),
             Value::Scalar(bits) if T::TYPE != BuiltinType::Unit => T::decode(bits),
             _ => None,
@@ -228,15 +227,10 @@ impl sealed::Parameter for StringRoot {
 impl ValueType for StringRoot {}
 
 impl sealed::ValueType for StringRoot {
-    fn read(value: &Value) -> Self {
-        let Value::Ref(root) = value else {
-            unreachable!("verified String result of the bound signature");
-        };
+    fn read(value: Value) -> Self {
+        let root = bound_root(value);
         debug_assert_eq!(root.ty(), &Self::ty());
-        Self(TypedRoot {
-            ty: root.ty().clone(),
-            root: root.root().clone(),
-        })
+        Self(root)
     }
 }
 
@@ -259,15 +253,8 @@ impl<T: DtoReference> sealed::Parameter for DtoRoot<T> {
 impl<T: DtoReference> ValueType for DtoRoot<T> {}
 
 impl<T: DtoReference> sealed::ValueType for DtoRoot<T> {
-    fn read(value: &Value) -> Self {
-        let Value::Ref(root) = value else {
-            unreachable!("verified DTO result of the bound signature");
-        };
-        debug_assert_eq!(root.ty(), &Self::ty());
-        Self::new(TypedRoot {
-            ty: root.ty().clone(),
-            root: root.root().clone(),
-        })
+    fn read(value: Value) -> Self {
+        Self::new(bound_root(value))
     }
 }
 
@@ -290,15 +277,10 @@ impl<T: HostDeclaration> sealed::Parameter for HostRoot<T> {
 impl<T: HostDeclaration> ValueType for HostRoot<T> {}
 
 impl<T: HostDeclaration> sealed::ValueType for HostRoot<T> {
-    fn read(value: &Value) -> Self {
-        let Value::Ref(root) = value else {
-            unreachable!("verified Host result of the bound signature");
-        };
-        debug_assert_eq!(root.ty(), &Self::ty());
-        Self::new(TypedRoot {
-            ty: root.ty().clone(),
-            root: root.root().clone(),
-        })
+    fn read(value: Value) -> Self {
+        let root = bound_root(value);
+        debug_assert!(matches!(root.ty().kind(), TyKind::Host(_)));
+        Self::new(root)
     }
 }
 
@@ -321,15 +303,12 @@ impl<T: ManagedType> sealed::Parameter for NativeRoot<T> {
 impl<T: ManagedType> ValueType for NativeRoot<T> {}
 
 impl<T: ManagedType> sealed::ValueType for NativeRoot<T> {
-    fn read(value: &Value) -> Self {
-        let Value::Ref(root) = value else {
-            unreachable!("verified Native result of the bound signature");
-        };
-        debug_assert_eq!(root.ty(), &Self::ty());
-        Self::new(TypedRoot {
-            ty: root.ty().clone(),
-            root: root.root().clone(),
-        })
+    fn read(value: Value) -> Self {
+        let root = bound_root(value);
+        debug_assert!(
+            matches!(root.ty().kind(), TyKind::NativeObject(ty) if ty.declaration == T::TARGET.declaration())
+        );
+        Self::new(root)
     }
 }
 
@@ -372,15 +351,12 @@ impl<T: ValueType> sealed::Parameter for FutureRoot<T> {
 impl<T: ValueType> ValueType for FutureRoot<T> {}
 
 impl<T: ValueType> sealed::ValueType for FutureRoot<T> {
-    fn read(value: &Value) -> Self {
-        let Value::Ref(root) = value else {
-            unreachable!("verified Future result of the bound signature");
-        };
-        debug_assert_eq!(root.ty(), &Self::ty());
-        Self::new(TypedRoot {
-            ty: root.ty().clone(),
-            root: root.root().clone(),
-        })
+    fn read(value: Value) -> Self {
+        let root = bound_root(value);
+        debug_assert!(
+            matches!(root.ty().kind(), TyKind::NativeObject(ty) if ty.declaration == future_declaration())
+        );
+        Self::new(root)
     }
 }
 
@@ -457,7 +433,7 @@ pub(super) mod sealed {
     }
 
     pub(in crate::api) trait ValueType {
-        fn read(value: &Value) -> Self;
+        fn read(value: Value) -> Self;
     }
 
     pub(in crate::api) trait Parameters {

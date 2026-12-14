@@ -136,7 +136,7 @@ impl EntryValue {
 
     /// Keep a returned `String` live independently of this entry value.
     pub fn string_root(&self) -> Option<StringRoot> {
-        (self.ty == StringRoot::ty()).then(|| StringRoot::read(&self.value))
+        (self.ty == StringRoot::ty()).then(|| StringRoot::read(self.value.clone()))
     }
 }
 
@@ -189,14 +189,7 @@ pub struct EntryOutcome {
 impl EntryOutcome {
     /// Obtain the returned value with its own lease, or inspect the execution failure.
     pub fn result(&self) -> Result<EntryValue, &ExecutionError> {
-        let value = match self.outcome.as_ref().as_ref()? {
-            Value::Unit => Value::Unit,
-            Value::Scalar(bits) => Value::Scalar(*bits),
-            Value::Ref(root) => Value::Ref(TypedRoot {
-                ty: root.ty().clone(),
-                root: root.root().clone(),
-            }),
-        };
+        let value = self.outcome.as_ref().as_ref()?.clone();
         Ok(EntryValue {
             ty: self.ty.clone(),
             value,

@@ -176,12 +176,7 @@ impl<T: ValueType> From<ArrayRoot<T>> for IndexedRoot {
 
 impl IndexedRoot {
     pub(super) fn from_root(root: &TypedRoot) -> Option<Self> {
-        matches!(root.ty().kind(), TyKind::Array(_) | TyKind::Tuple(_)).then(|| {
-            Self(TypedRoot {
-                ty: root.ty().clone(),
-                root: root.root().clone(),
-            })
-        })
+        matches!(root.ty().kind(), TyKind::Array(_) | TyKind::Tuple(_)).then(|| Self(root.clone()))
     }
 }
 
@@ -300,7 +295,7 @@ impl Runtime {
         let value = self.with_execution_cancel(cancel, |vm, cancel| {
             vm.run_reflected_interface(&method.binding, &receiver.root, arguments.as_ref(), cancel)
         })?;
-        Ok(R::read(&value))
+        Ok(R::read(value))
     }
 
     /// Evaluate the current interface method body once to obtain its exact Future.
@@ -358,7 +353,7 @@ impl Runtime {
         let value = self
             .vm
             .reflect_get_index(&receiver.0, index, &T::ty(), cancel)?;
-        Ok(T::read(&value))
+        Ok(T::read(value))
     }
 
     /// Replace an exact-typed element. Arrays return a lease on the mutated
@@ -390,7 +385,7 @@ impl Runtime {
             &T::ty(),
             cancel,
         )?;
-        Ok(T::read(&value))
+        Ok(T::read(value))
     }
 
     /// Replace an exact public `var` field without invoking script. A rejected
@@ -426,7 +421,7 @@ impl Runtime {
             &T::ty(),
             cancel,
         )?;
-        Ok(T::read(&value))
+        Ok(T::read(value))
     }
 
     /// Replace a bound public var only on its matching actor and generation.

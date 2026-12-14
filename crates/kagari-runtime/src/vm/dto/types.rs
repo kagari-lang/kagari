@@ -3,7 +3,11 @@
 use std::{marker::PhantomData, slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_types::{language::binding, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    language::binding,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use crate::{
     api::value::NativeRoot,
@@ -576,7 +580,7 @@ impl<T: Codec, E: Codec> Codec for Result<T, E> {
 impl<T: Encode, E: Encode> Encode for Result<T, E> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
-        let layout = result_layout::<T, E>(scope, u16::from(self.is_err()))?;
+        let layout = result_layout(scope, Self::ty(), u16::from(self.is_err()))?;
         let payload = match self {
             Ok(value) => value.encode(scope, depth + 1)?,
             Err(error) => error.encode(scope, depth + 1)?,
@@ -592,8 +596,9 @@ impl<T: Decode, E: Decode> Decode for Result<T, E> {
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
-        let tag = scope.enum_tag(value.root()?, &Self::ty())?;
-        let layout = result_layout::<T, E>(scope, tag)?;
+        let ty = Self::ty();
+        let tag = scope.enum_tag(value.root()?, &ty)?;
+        let layout = result_layout(scope, ty, tag)?;
         let mut members = scope.snapshot(&layout, value)?;
         let value = members.pop().ok_or(Fault::InvalidAggregateLayout)?;
         match tag {
@@ -604,24 +609,23 @@ impl<T: Decode, E: Decode> Decode for Result<T, E> {
     }
 }
 
-fn result_layout<T: Codec, E: Codec>(
-    scope: &Conversion<'_, '_>,
-    tag: u16,
-) -> Result<DtoLayout, Fault> {
-    let ty = <Result<T, E> as Codec>::ty();
+fn result_layout(scope: &Conversion<'_, '_>, ty: Ty, tag: u16) -> Result<DtoLayout, Fault> {
+    let TyKind::Enum(app) = ty.kind() else {
+        return Err(Fault::InvalidAggregateLayout);
+    };
     let variants = scope
         .lease
         .aggregates
         .variants(&ty)
         .map_err(|_| Fault::InvalidAggregateLayout)?;
-    let [ok, err] = variants else {
+    let ([ok, err], [ok_ty, err_ty]) = (variants, app.arguments.as_slice()) else {
         return Err(Fault::InvalidAggregateLayout);
     };
     if ok.declaration.name() != Some("Ok")
-        || ok.payload.as_slice() != slice::from_ref(&T::ty())
+        || ok.payload.as_slice() != slice::from_ref(ok_ty)
         || ok.shape.labels().is_some()
         || err.declaration.name() != Some("Err")
-        || err.payload.as_slice() != slice::from_ref(&E::ty())
+        || err.payload.as_slice() != slice::from_ref(err_ty)
         || err.shape.labels().is_some()
     {
         return Err(Fault::InvalidAggregateLayout);

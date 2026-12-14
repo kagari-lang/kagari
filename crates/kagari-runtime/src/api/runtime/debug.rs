@@ -81,7 +81,7 @@ impl WatchValue {
     /// Keep a watched string independently; only the owning actor can read it.
     pub fn string_root(&self) -> Option<StringRoot> {
         let (ty, value) = self.observed()?;
-        (ty == &StringRoot::ty()).then(|| StringRoot::read(value))
+        (ty == &StringRoot::ty()).then(|| StringRoot::read(value.clone()))
     }
 
     /// Reuse the actor's checked indexed reflection for a watched array or tuple.

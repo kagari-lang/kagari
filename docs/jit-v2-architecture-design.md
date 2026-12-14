@@ -4545,3 +4545,23 @@ including Host reentry and scoped loan rejection. Positive and negative
 rustdoc examples passed. The latter also produced E0277 on the intended
 result bound in a separate compile. Local gates and fixture format
 passed, +23 effective production lines. No JIT lowering change.
+
+### JV48 Move the bound root with its type
+
+A host can bind an export returning Choice and subsequently have its
+provider select Leaf. Reproduced a debug assertion during return on
+JV47 despite the unchanged bound signature. Keep exact admission in
+[typed binding](../crates/kagari-runtime/src/api/program.rs) and checked
+field selection. [Carrier extraction](../crates/kagari-runtime/src/api/value.rs)
+moves the returned root with the type minted from that signature. Assert
+the reference bank and static carrier facts without calling a mutable
+provider again. A reader of a shared task outcome or watched value still
+needs an independent lease. Result conversion checks the two payloads
+against a single concrete application, as for tuples. No new registry.
+
+Three DTO tests including the independent decode, five Runtime tests,
+one standalone facade test and five SDK tests passed across reflection,
+Host reentry, native returns, aliases, task ownership and rejection by
+another actor. Local gates passed. Core production −43 effective lines.
+The separate compiler-free JIT consumer belongs to the following field
+check. No timing claim for root transfer.

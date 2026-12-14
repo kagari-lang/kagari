@@ -201,13 +201,13 @@ fn tree() -> TreeValue {
     })
 }
 
-struct SelectedLeaf;
+struct SelectedSchema;
 
 thread_local! {
     static SELECT: Cell<fn() -> DefinitionId> = const { Cell::new(LeafSchema::declaration) };
 }
 
-impl DtoSchema for SelectedLeaf {
+impl DtoSchema for SelectedSchema {
     fn declaration() -> DefinitionId {
         SELECT.get()()
     }
@@ -231,7 +231,7 @@ fn source_free_registration_reconciles_recursive_fields_and_exact_mutability() {
 
     // A provider may choose another declaration on its next query.
     // Keep the admitted Leaf identity with its fields for this conversion.
-    let leaf = || NamedDto::<SelectedLeaf, Leaf>::new(Leaf { value: 17 });
+    let leaf = || NamedDto::<SelectedSchema, Leaf>::new(Leaf { value: 17 });
     SELECT.set(|| {
         SELECT.set(OtherLeafSchema::declaration);
         LeafSchema::declaration()
@@ -336,6 +336,18 @@ fn owned_recursive_values_and_enum_payloads_survive_script_mutation_and_collecti
     assert_eq!(copy.0.leaf.0.value, 99);
 
     let mut actor = choices.runtime(Default::default());
+    SELECT.set(ChoiceSchema::declaration);
+    let empty = choices
+        .bind::<(), DtoRoot<NamedDto<SelectedSchema, Choice>>>("empty_choice")
+        .unwrap();
+    // The verified return type belongs to the bound function.
+    SELECT.set(OtherLeafSchema::declaration);
+    let saved = actor.call_with_cancel(empty, (), &cancel).unwrap();
+    SELECT.set(ChoiceSchema::declaration);
+    let copy = actor
+        .decode_dto(&saved, Default::default(), &cancel)
+        .unwrap();
+    assert_eq!(copy.0, Choice::Empty);
     for input in [
         Choice::Empty,
         Choice::Leaf(NamedDto::new(Leaf { value: 23 })),

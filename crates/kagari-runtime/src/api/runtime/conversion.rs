@@ -188,7 +188,7 @@ macro_rules! direct {
 
             #[inline]
             fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
-                Ok(<Self as sealed::ValueType>::read(&value))
+                Ok(<Self as sealed::ValueType>::read(value))
             }
         }
     )+};
@@ -412,14 +412,7 @@ impl Runtime {
         self.with_execution_cancel(cancel, |vm, cancel| {
             vm.admit(cancel)?;
             check_root(vm, value)?;
-            Ok(decode(
-                vm,
-                TypedRoot {
-                    ty: value.value.ty().clone(),
-                    root: value.value.root().clone(),
-                },
-                cancel,
-            )?)
+            Ok(decode(vm, value.value.clone(), cancel)?)
         })
     }
 }
