@@ -4999,3 +4999,71 @@ prior write survives exactly once on both failures, with original
 callee PCs. Three Bytecode, nine SDK and four cancellation cases,
 fixture format and four local checks passed. Effective Rust totals
 unchanged. Other targets and full suites remain CI scope.
+
+### JV32 Commit returning stores in order
+
+In [the test](../crates/kagari/tests/fixtures/embedding/jit/managed-inline.kgr),
+`exchange` increments a field by one then two, writes another object's field into
+`slots[index]`, then sets the first field to 50. Starting at 50, aliased
+inputs must store 53. A distinct input stores 9. Index 2³² must trap in
+the callee with the first field at 53. Writing early and retrying would
+produce 56. Ignoring the prefix or committing the suffix would give 50.
+
+[LLVM 20.1 MemorySSA](https://releases.llvm.org/20.1.0/docs/MemorySSA.html#the-walker)
+separates program-order dependencies from the question of which writes
+may modify the location read. Kagari needs only one bounded return
+block, with no join, call into managed code or safepoint after staging
+starts. Keep an ordered compiler-local list of CLIF address, displacement
+and value triples. No runtime allocation or change to the GC map.
+Use a read's original access checks and fold over pending field writes
+to the same word, selecting by actual object identity. Different local
+numbers do not prove disjointness. The last match wins. All fields have
+positive, aligned eight-byte displacements. JV30 elements have zero
+displacement and cannot overlap a field object. Do not admit subsequent
+array reads or calls. The candidate budget bounds the local scan.
+
+```mermaid
+flowchart LR
+    Q[Qualify whole region] -->|Terminal path| V[Check and stage each store]
+    V --> F[Forward matching fields in order]
+    F --> R[Compute return value]
+    R --> C[Emit all stores in order]
+    C --> E[Join caller]
+    V -->|Miss| M[Original call with untouched inputs]
+    F -->|Miss| M
+    M -->|Success| E
+    M -->|Failure| T[Original prefix and callee PC]
+```
+
+The first candidate kept adjacent scalar forwarding and retried on
+other possible field aliases. Same JV31 three-pair screen. Queens
+66.29 → 58.98 and Towers 203.32 → 155.22 ms. Replacing both rules with
+the single field read reduced code and preserved substitution through
+aliases. Against that first candidate, paired ratios 0.998 and 1.009,
+List 0.997. Four JV14 pairs gave 1.000 on field methods, 1.001 on
+captured Cell and 1.016 on Option. No speed gain attributed to this
+simplification.
+
+Three final JV31 pairs per full case, one warmup and two samples
+per process. Same counters and text capture as JV31, separate from timing.
+
+| Case | JIT ms | Direct before → after | Published both | Image text B |
+| --- | ---: | ---: | ---: | ---: |
+| Queens | 66.33 → 59.18 | 3321001 → 1141001 | 11001 | 8176 → 8880 |
+| Towers | 202.01 → 156.45 | 19668001 → 9830401 | 138 | 10308 → 11540 |
+
+CLIF, VCode and finalized AArch64 direct sites 3 → 1 in
+`place_queen`, 2 → 0 in `move_top_disk`, 1 → 0 in `build_tower_at`.
+Other paired JIT ratios List 1.000, Storage 1.004, DeltaBlue 1.001,
+Havlak 1.009. All native. No interpreter change.
+
+The first test used a root-only lookup for a nested function. Select
+its actual verified store PC instead. Before the change a warm success
+still required two entries. The new rule needs one including on alias.
+Independent review led to two successive increments to distinguish
+the last matching write and a debug assertion on non-returning edges.
+Group four managed-field cases under the same integration target,
+keeping the common fixture. Fourteen SDK cases, four with cancellation,
+two codegen cases, fixture format and four local checks passed.
+Production −3 and tests +59 effective lines. Other platforms and
+exhaustive suites remain CI scope.

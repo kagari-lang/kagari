@@ -3,6 +3,8 @@
 #[cfg(feature = "stdlib")]
 #[path = "compact_jit/effect_calls.rs"]
 mod effect_calls;
+#[path = "compact_jit/fields.rs"]
+mod fields;
 #[path = "compact_jit/reference_calls.rs"]
 mod reference_calls;
 #[path = "compact_jit/scalar_calls.rs"]

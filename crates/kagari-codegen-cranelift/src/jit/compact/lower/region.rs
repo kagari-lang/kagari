@@ -7,7 +7,7 @@ use super::{
     scalar_type,
 };
 use crate::internal_error;
-use cranelift_codegen::ir::{self, InstBuilder, types};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -24,6 +24,9 @@ pub(super) struct Region {
     pub(super) roots: Vec<Variable>,
     pub(super) staged: Vec<Variable>,
     pub(super) miss: ir::Block,
+    // Compile-time only. Values and guards are emitted in program order.
+    // Writes from one returning block are committed in order at its exit.
+    writes: Vec<(ir::Value, i32, ir::Value)>,
 }
 
 const MAX_LEVELS: usize = 3;
@@ -54,61 +57,65 @@ fn qualify(
         *budget = budget.checked_sub(1)?;
         // IDs track discovery order. A forward diamond can jump to an
         // earlier ID. Only JumpBack carries a poll among these jumps.
-        match block.terminator {
-            ScalarTerminator::Branch { .. } => {}
-            ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {}
-            ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => returns = true,
+        let returning = match block.terminator {
+            ScalarTerminator::Branch { .. } => false,
+            ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {
+                false
+            }
+            ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => {
+                returns = true;
+                true
+            }
             // No predecessor can commit. Leave the entire failing block,
             // including any effects before the trap, to the original call.
             ScalarTerminator::Trap { .. } => continue,
             _ => return None,
-        }
+        };
         *budget = budget.checked_sub(block.instructions.len())?;
         // Float remainder and scalar hashing use pure leaves with no Runtime access.
-        for (at, op) in block.instructions.iter().enumerate() {
+        let mut writing = false;
+        for op in &block.instructions {
             let nested = match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
                 | JitInstruction::Numeric { .. }
-                | JitInstruction::Hash { .. }
                 | JitInstruction::StageBank { .. }
-                | JitInstruction::Primitive {
-                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
-                    ..
-                }
                 | JitInstruction::Enum {
-                    operation:
-                        EnumOp::Construct { .. }
-                        | EnumOp::Direct { .. }
-                        | EnumOp::Scalar { .. }
-                        | EnumOp::Tag { .. },
-                    ..
-                }
-                | JitInstruction::Array {
-                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    operation: EnumOp::Construct { .. },
                     ..
                 }
                 | JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
                 } => continue,
-                // Only the outermost callee may commit. No instruction
-                // remaining after this point can miss, trap or collect.
                 JitInstruction::Field {
-                    transfer: Transfer::WriteScalar(_),
+                    transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
                     ..
-                } if levels == MAX_LEVELS
-                    && matches!(
-                        block.terminator,
-                        ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. }
-                    )
-                    && (at + 1 == block.instructions.len()
-                        || at + 2 == block.instructions.len()
-                            && forwarded(op, &block.instructions[at + 1]).is_some()) =>
-                {
+                }
+                | JitInstruction::Array {
+                    transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                    ..
+                } if levels == MAX_LEVELS && returning => {
+                    writing = true;
                     continue;
                 }
+                // Only a field read can resolve aliases with staged writes.
+                // Refuse other heap reads and managed calls after a write.
+                _ if writing => return None,
+                JitInstruction::Hash { .. }
+                | JitInstruction::Primitive {
+                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
+                    ..
+                }
+                | JitInstruction::Enum {
+                    operation: EnumOp::Direct { .. } | EnumOp::Scalar { .. } | EnumOp::Tag { .. },
+                    ..
+                }
+                | JitInstruction::Array {
+                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    ..
+                } => continue,
                 JitInstruction::Direct(child) => qualify(bodies, child, levels - 1, budget)?,
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
@@ -141,31 +148,36 @@ fn qualify(
     returns.then_some(demand)
 }
 
-/// An adjacent reload of exactly the same field observes the committed bits.
-/// No identity, layout or operand can change between these instructions.
-fn forwarded(store: &JitInstruction, load: &JitInstruction) -> Option<(u32, u32)> {
-    if let JitInstruction::Field {
-        receiver,
-        layout,
-        transfer: Transfer::WriteScalar(src),
-        ..
-    } = *store
-        && let JitInstruction::Field {
-            receiver: other,
-            layout: read,
-            transfer: Transfer::ReadScalar(dst),
-            ..
-        } = *load
-        && receiver == other
-        && layout == read
-    {
-        Some((src, dst))
-    } else {
-        None
-    }
-}
-
 impl BodyLowering<'_> {
+    pub(super) fn payload_store(&mut self, base: ir::Value, offset: i32, value: ir::Value) {
+        if let Some(region) = &mut self.region {
+            region.writes.push((base, offset, value));
+        } else {
+            self.builder
+                .ins()
+                .store(MemFlagsData::trusted(), value, base, offset);
+        }
+    }
+
+    // Every field is an aligned word at a positive displacement. Array
+    // stores use the full element address and zero displacement. Later
+    // writes win even when two SSA parameters name the same object.
+    pub(super) fn field_word(&mut self, base: ir::Value, offset: i32) -> ir::Value {
+        let mut value = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), base, offset);
+        if let Some(region) = &self.region {
+            for &(previous, at, bits) in &region.writes {
+                if at == offset {
+                    let same = self.builder.ins().icmp(IntCC::Equal, previous, base);
+                    value = self.builder.ins().select(same, bits, value);
+                }
+            }
+        }
+        value
+    }
+
     /// A region's private SSA state has no physical call frame. All nested
     /// guards recover at the outer site with its untouched inputs and PC.
     pub(super) fn miss_block(&mut self) -> ir::Block {
@@ -232,6 +244,7 @@ impl BodyLowering<'_> {
         let mut region = Region {
             roots: Vec::with_capacity(refs),
             staged: Vec::with_capacity(scalars),
+            writes: Vec::new(),
             miss,
         };
         let (root_args, scalar_args) = site.sources.split_at(usize::from(site.params[0]));
@@ -300,15 +313,8 @@ impl BodyLowering<'_> {
                 self.builder.ins().jump(miss, &[]);
                 continue;
             }
-            let mut previous = None;
             for op in &block.instructions {
-                if let Some((src, dst)) = previous.and_then(|last| forwarded(last, op)) {
-                    let bits = self.read_bits(src)?;
-                    self.write_bits(dst, bits)?;
-                } else {
-                    self.instruction(op, cancel)?;
-                }
-                previous = Some(op);
+                self.instruction(op, cancel)?;
             }
             let value = match block.terminator {
                 ScalarTerminator::Return {
@@ -328,10 +334,17 @@ impl BodyLowering<'_> {
                     self.load_root(roots, src)?
                 }
                 _ => {
+                    debug_assert!(self.region.as_ref().unwrap().writes.is_empty());
                     self.terminator(&block.terminator, cancel)?;
                     continue;
                 }
             };
+            let region = self.region.as_mut().expect("active region");
+            for (base, offset, bits) in region.writes.drain(..) {
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), bits, base, offset);
+            }
             self.builder.ins().jump(join, &[value.into()]);
         }
         self.builder.switch_to_block(join);

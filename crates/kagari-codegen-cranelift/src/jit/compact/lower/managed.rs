@@ -316,9 +316,7 @@ impl BodyLowering<'_> {
         let child = self.load_root(roots, src)?;
         let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
         self.require(present, miss);
-        self.builder
-            .ins()
-            .store(MemFlagsData::trusted(), child, object, offset);
+        self.payload_store(object, offset, child);
         Ok(())
     }
 
@@ -349,24 +347,16 @@ impl BodyLowering<'_> {
         match transfer {
             Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
             Transfer::ReadRoot(dst) => {
-                let value =
-                    self.builder
-                        .ins()
-                        .load(self.pointer, MemFlagsData::trusted(), ptr, offset);
+                let value = self.field_word(ptr, offset);
                 self.store_root(roots, dst, value)?;
             }
             Transfer::ReadScalar(dst) => {
-                let bits =
-                    self.builder
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), ptr, offset);
+                let bits = self.field_word(ptr, offset);
                 self.write_bits(dst, bits)?;
             }
             Transfer::WriteScalar(src) => {
                 let bits = self.read_bits(src)?;
-                self.builder
-                    .ins()
-                    .store(MemFlagsData::trusted(), bits, ptr, offset);
+                self.payload_store(ptr, offset, bits);
             }
         }
         if exact.is_some() && !matches!(transfer, Transfer::WriteRoot(_)) {
@@ -771,9 +761,7 @@ impl BodyLowering<'_> {
                 raw
             }
         };
-        self.builder
-            .ins()
-            .store(MemFlagsData::trusted(), raw, base, 0);
+        self.payload_store(base, 0, raw);
         Ok(())
     }
 }

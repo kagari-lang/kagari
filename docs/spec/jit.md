@@ -112,7 +112,7 @@ verified reads from the installed provider. Nested operations keep private
 temporaries and share the outer call's miss edge. A block ending in a
 trap can leave the region only before its first instruction, so any
 preceding effects in that block still run exactly once in the callee.
-An outer write remains terminal and cannot precede such a transfer.
+Only a returning path can commit. It cannot precede such a transfer.
 
 Small branches may substitute a whole chain under this guard. A
 verified loop can participate when its repeated part cannot commit,
@@ -122,10 +122,15 @@ and both bank ends over all candidate paths.
 Read-only intermediate roots can live in registers only until the end of
 the non-collecting region. A miss must resume the original outer call
 with the exact already evaluated inputs. A successful substitution
-counts no physical callee entry. Only the outermost substituted body
-may commit a scalar field or Cell write, after all checks. A terminal
-reload of the same receiver and field can use the committed bits.
-No fallback may follow that commit.
+counts no physical callee entry. A return block of the outermost
+substituted body can stage ordinary field, scalar Cell and array writes
+using the same access checks as the original operations. Preserve the
+value and address at each store. Subsequent field reads observe the
+latest matching write, including through another alias. No read of a
+potentially modified array, managed call, poll or collection can intervene.
+After the last possible failure, commit in program order. No fallback
+may follow the first visible store. On any earlier miss the original
+call owns the entire sequence, including effects before a trap.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing

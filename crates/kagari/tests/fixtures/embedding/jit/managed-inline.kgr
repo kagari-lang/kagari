@@ -3,16 +3,35 @@ mod records {
         var value: i32,
     }
     pub static val SAVED: Counter = Counter { value: 17 };
+    pub static val SPARE: Counter = Counter { value: 9 };
     pub fn read(counter: Counter) -> i32 {
         counter.value
     }
     pub fn write(other: [i32], skip: i32, counter: Counter, value: i32) {
         counter.value = value;
     }
+    pub fn exchange(first: Counter, other: Counter, slots: [i32], index: u64) {
+        first.value += 1;
+        first.value += 2;
+        slots[index] = other.value;
+        first.value = 50;
+    }
 }
 
 pub fn inspect() -> i32 {
     records::read(records::SAVED)
+}
+
+pub fn replace(alias: bool, index: u64) -> i32 {
+    val first = records::SAVED;
+    val other = if alias {
+        first
+    } else {
+        records::SPARE
+    };
+    val slots = [0];
+    records::exchange(first, other, slots, index);
+    slots[0]
 }
 
 pub fn write_read(value: i32, divisor: i32) -> i32 {
