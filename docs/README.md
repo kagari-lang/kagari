@@ -155,6 +155,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   and BO02/BO03 implementation are complete; BO04 remains blocked by four lifecycle
   timing gates after its bounded diagnosis/repair. Its acceptance does not
   require the older IP12 lifecycle gate to pass first.
+- [Bytecode size and loading performance](bytecode-size-and-loading-plan.md)
+  covers package and platform metadata, first and repeated loads, and binary
+  reload costs. BL00–BL06 are active.
 - [Cranelift synchronous execution](cranelift-expansion-plan.md) owns the
   existing opt-in JIT (J01–J05), Windows AOT (J06), synchronous JIT entries
   in scheduled execution (J07) and their native coverage requirements.

@@ -2225,27 +2225,12 @@ owns record reuse and installation. See [CLI usage](spec/toolchain-tools.md#kbc-
 [SDK usage](spec/embedding-api.md) and the
 [measurements](performance-baseline.md#modular-bytecode-measurements).
 
-- Track the cost of the source-free Core-only host separately from embedded
-  bytes. Its instrumented Windows executable grew by 456,704 bytes even as
-  the Math-only and full executables shrank. Attribute code size to linking,
-  compression and verification before changing any dependency boundary.
-- In the paired Windows dev-profile sample, first load of the full Std
-  probe rose from 145 to 173 ms. Isolated decoding and reconstruction rose
-  from 21 to 42 ms. The linker reads local definition tables, checks local
-  encodings and resolves imports before full graph verification. Profile
-  these costs separately before changing the representation. The measured
-  stages have independent timers and their medians are not additive.
-- A one-module edit to the diamond left 36 of 37 local records unchanged.
-  Staging still built and checked the complete successor, taking 193 ms
-  versus 158 ms before the change. Evaluate reuse of immutable decoded
-  records first. Reusing verification results would require exact imported
-  assumptions, verifier policy, provider contracts and retained demands.
-  Recheck relocation, whole-graph invariants and publication against the
-  current installation.
-- Companion packages come from one closed build. Independently compiled
-  generic libraries, new specializations at load time and patch files are
-  outside this contract. The full workspace, native execution, browser and
-  cross-platform feature matrices remain CI coverage.
+The active [bytecode size and loading plan](bytecode-size-and-loading-plan.md)
+owns BL00–BL06. Separate platform declarations from consumer specializations
+and eliminate redundant evidence and encoding. The
+[loading measurements](bytecode-size-and-loading-plan.md#where-warm-loading-spends-time)
+prioritize module contracts over per-function caching. Track installation,
+load and update time alongside package, host, WASM and heap sizes.
 
 ## Other queued designs
 
