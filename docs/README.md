@@ -159,6 +159,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   the call-stack decision are deferred until the interpreter is stable; expand
   native ABI, control flow, calls, GC values and
   host/library integration while keeping explicit native coverage requirements.
+- [JIT v2 optimizing architecture design](jit-v2-architecture-design.md):
+  proposed Tier 0/Tier 1 optimizing Cranelift architecture (`JV01`–`JV04`)
+  eliminating `native_effect`/`native_call` round-trips via a shared
+  `HeapLayoutContract`, `Fast` ABI JIT-to-JIT calls, non-moving GC shadow
+  ref-frames, bounded inlining and zero-OSR reload invalidation; not activated.
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance
