@@ -14,7 +14,8 @@ use kagari_exec::{
     },
     heap::{self, ArrayKind},
     jit::{
-        DirectCall, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
+        DirectCall, InstalledOp, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity,
+        JitEntryFn,
         JitInstruction::{
             Call, CallWithBanks, Constant, Copy, CopyRoot, Direct, Effect, Numeric, Primitive,
             Stage, StageBank,
@@ -1177,10 +1178,9 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             blocks: vec![JitBlock {
                 instructions: vec![Primitive {
                     pc: 3,
-                    kind: ScalarPrimitive::Read(ArrayKind::I16),
+                    kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 0),
                     receiver: 1,
                     scalar_base: 1,
-                    dst: 0,
                     first_out: 1,
                     clear: 1,
                 }],
@@ -1194,7 +1194,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let header = (2u64 << 32) | ((ArrayKind::I16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
     let mut object = [header, 0xff80_0001u64];
     let ptr = object.as_mut_ptr().cast();
-    for (installed_reads, index, expected) in [
+    for (installed_primitives, index, expected) in [
         (0, 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
         (1, (1u64 << 32) + 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
         (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
@@ -1212,7 +1212,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             unexpected_call,
             unexpected_effect,
         );
-        context.installed_reads = installed_reads;
+        context.installed_primitives = installed_primitives;
         assert_eq!(invoke_native(entry, &[], context), expected);
         assert_eq!(roots[0], ptr);
         assert_eq!(roots[1].is_null(), expected.0 == JIT_STATUS_OK);

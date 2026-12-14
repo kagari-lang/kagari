@@ -2308,3 +2308,62 @@ multiple uses. Verified result, fault kind, exact constructor and call
 PCs, pending collection and retained closure dispatch. Four regular SDK,
 two cancellation SDK and eleven bytecode tests passed.
 Structure, formatting, workspace Clippy, fixture checks and diff passed.
+
+### JV07 Installed Buffer and square root operations
+
+**Attribution.** Count by relocated Native slot, direct target and
+closure caller in a diagnostic worker. NBody's remaining 2,500,010
+Native calls were square roots. Havlak and DeltaBlue used reference
+Buffers. JSON included 2,848,100 slices. Richards called closures
+from the scheduler 6,579,000 times. Changing active frame lease clones
+to conditional borrowing and sharing native selection alone gave
+245.78 to 245.81 ms NBody, 1,373.62 to 1,371.54 Richards, 2,230.17 to
+2,196.50 Havlak and 998.70 to 998.28 JSON. Native recurrence was
+49.65 to 49.61 ns. Removed that experiment.
+
+For a genuine Host control, reuse the SDK JIT Host fixture's Driver,
+unique loan and reentrant-capable adapter. In a separate non-reentering
+mode increment attempts through HostCtx and return the matched i32
+recurrence. Run 50,003 calls per loop, fourteen invocations per worker
+with varying initial state, observe the first, discard the first three,
+check every answer against Rust and check entry counts. Median across
+four processes each, VM 112.96 ns and JIT 125.85 ns. The lease trial
+gave 113.86 and 125.31 respectively. This is separate from the two
+source form labels using the same ordinary Native adapter.
+
+**Adopted.** Preserve the JV05 installed-identity rule. Add exact
+reference reads and unit-returning writes of supported elements. Match
+the result bank in the linked body. A vacant element takes the original
+call, a live edge becomes a local root before cleanup. Check shape,
+unsigned index, encoding and non-null operands before committing a
+store. No Host access is permitted, so neither storage rejection nor
+parking checks have observable work. No destructive bulk operation is
+split. In the same full ABBA protocol the isolated change gave
+637.01 to 476.21 ms DeltaBlue, 2,206.50 to 1,192.70 Havlak, 992.75 to
+938.54 JSON and 730.69 to 672.99 CD. Vec push/pop was 446.46 to
+404.68 ns vs VM 312.99. Packed Buffer read varied from 2.13 to 2.22.
+Warm Native calls fell from 14,741,123 to 2,276,326 for Havlak and
+2,580,961 to 108,443 for DeltaBlue. Corresponding publications fell
+from 13,861,838 to 5,377,217 and 1,873,161 to 829,191.
+
+The bundled exact sqrt adapter supplies a width. Preserve ordinary
+typed input decoding, return adaptation and cancellation in Runtime.
+Only a linked banked call with scalar destination can execute CLIF
+`sqrt` using the matching float width. There is no reference receiver.
+Cranelift 0.137.1 has [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/lower.isle#L566-L569)
+and [x64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/lower.isle#L2765-L2768)
+rules. The isolated prototype moved NBody from 245.29 to 97.02 ms
+[96.90,97.15] and CD from 673.65 to 665.34. Independent review led
+to retaining scalar decoding instead of truncating invalid f32 inputs.
+Keep the ordinary output codec for adapted results. Final diagnostic
+text contains `fsqrt d0,d22` at +0xb04 and `fsqrt d23,d16` at +0x7f4.
+One outer entry, 250,016 direct entries, zero Native calls and no
+materializations in warm NBody.
+
+Five SDK, two backend, eight Runtime and three cancellation SDK cases
+passed. After separating physical bank loads from region operands,
+reran both backend and three SDK tests in both SDK cancellation modes.
+A callee returns an array read out of a Buffer. Only the result window
+retains that edge across collection. Check high-bit write failure,
+vacancy, committed caller state, recovery, signed zero, rounded bits
+and negative domain. Structure, fmt, Clippy, fixture and diff passed.

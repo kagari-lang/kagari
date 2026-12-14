@@ -10,8 +10,10 @@ use cranelift_codegen::ir::{
 };
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::representation::ValueType,
     heap::{self, ArrayKind},
-    jit::{ClosureInputs, FieldLayout, JitBanks, JitVmCtx, ScalarPrimitive, Transfer},
+    jit::{ClosureInputs, FieldLayout, InstalledOp, JitBanks, JitVmCtx, ScalarPrimitive, Transfer},
+    numeric_exec::payload::operation::FloatType,
 };
 
 use super::BodyLowering;
@@ -92,10 +94,20 @@ impl BodyLowering<'_> {
         if let Some(region) = &self.region {
             return Ok(self.builder.use_var(region.roots[src as usize]));
         }
+        self.bank_word(roots, src)
+    }
+
+    // Physical storage only. Region arguments are SSA values and
+    // cannot enter linked operations or collecting constructors.
+    pub(super) fn bank_word(
+        &mut self,
+        bank: ir::Value,
+        src: u32,
+    ) -> Result<ir::Value, BackendCompileError> {
         Ok(self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
-            roots,
+            bank,
             offset(src, self.pointer.bytes())?,
         ))
     }
@@ -502,9 +514,8 @@ impl BodyLowering<'_> {
     pub(super) fn primitive(
         &mut self,
         pc: usize,
-        kind: ScalarPrimitive,
+        kind: InstalledOp,
         [receiver, index]: [u32; 2],
-        dst: u32,
         first_out: u32,
         clear: u8,
     ) -> Result<(), BackendCompileError> {
@@ -513,13 +524,28 @@ impl BodyLowering<'_> {
             types::I8,
             MemFlagsData::trusted(),
             self.vmctx,
-            offset_of!(JitVmCtx, installed_reads) as i32,
+            offset_of!(JitVmCtx, installed_primitives) as i32,
         );
         self.require(active, miss);
         let roots = self.roots();
-        let ptr = self.object(roots, receiver, miss)?;
-        let bits = match kind {
-            ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength => {
+        let scalar = match kind {
+            InstalledOp::Sqrt(width, dst) => {
+                let ty = match width {
+                    FloatType::F32 => ValueType::F32,
+                    FloatType::F64 => ValueType::F64,
+                };
+                let bank = self.scalar_bank();
+                let bits = self.bank_word(bank, index)?;
+                let value = self.unpack_scalar(ty, bits)?;
+                let result = self.builder.ins().sqrt(value);
+                self.write(dst, ty, result)?;
+                Some(dst)
+            }
+            InstalledOp::Scalar(
+                kind @ (ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength),
+                dst,
+            ) => {
+                let ptr = self.object(roots, receiver, miss)?;
                 let expected = if kind == ScalarPrimitive::StringLength {
                     heap::STRING
                 } else {
@@ -542,29 +568,64 @@ impl BodyLowering<'_> {
                     ptr,
                     heap::AUX as i32,
                 );
-                self.builder.ins().uextend(types::I64, length)
+                let value = self.builder.ins().uextend(types::I64, length);
+                self.write_bits(dst, value)?;
+                Some(dst)
             }
-            ScalarPrimitive::Read(ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never) => {
-                return Err(internal_error("invalid scalar element read"));
-            }
-            ScalarPrimitive::Read(element) => {
-                let scalars = self.scalar_bank();
-                let position = self.builder.ins().load(
-                    types::I64,
-                    MemFlagsData::trusted(),
-                    scalars,
-                    offset(index, 8)?,
-                );
-                let base = self.element(ptr, position, element, miss);
-                self.load_element(base, element)?
+            kind => {
+                let ptr = self.object(roots, receiver, miss)?;
+                let bank = self.scalar_bank();
+                let position = self.bank_word(bank, index)?;
+                match kind {
+                    InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
+                        if !matches!(
+                            element,
+                            ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never
+                        ) =>
+                    {
+                        let base = self.element(ptr, position, element, miss);
+                        let bits = self.load_element(base, element)?;
+                        self.write_bits(dst, bits)?;
+                        Some(dst)
+                    }
+                    InstalledOp::ReadRoot(dst) => {
+                        let base = self.element(ptr, position, ArrayKind::Ref, miss);
+                        let edge = self.load_element(base, ArrayKind::Ref)?;
+                        // A vacant Buffer slot is a canonical provider error.
+                        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
+                        self.require(valid, miss);
+                        self.store_root(roots, dst, edge)?;
+                        None
+                    }
+                    InstalledOp::Write(element) => {
+                        let base = self.element(ptr, position, element, miss);
+                        if element == ArrayKind::Ref {
+                            // The installation guard excludes Host access. In that
+                            // case storage and parking checks are both vacuous.
+                            let edge = self.load_root(roots, receiver + 1)?;
+                            let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
+                            self.require(valid, miss);
+                            self.builder.ins().store(
+                                MemFlagsData::trusted(),
+                                edge,
+                                base,
+                                heap::HEADER,
+                            );
+                        } else {
+                            let bits = self.bank_word(bank, index + 1)?;
+                            self.store_element(element, base, bits, miss)?;
+                        }
+                        None
+                    }
+                    _ => return Err(internal_error("invalid installed element operation")),
+                }
             }
         };
-        self.write_bits(dst, bits)?;
         self.clear_outgoing(roots, first_out, clear)?;
         let join = self.builder.create_block();
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
-        self.call_with_banks(pc, Some(dst))?;
+        self.call_with_banks(pc, scalar)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
         Ok(())

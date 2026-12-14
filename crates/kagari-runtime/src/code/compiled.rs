@@ -2,14 +2,14 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project},
     verify::VerifiedCompactProgram,
-    word::Opcode,
+    word::{Opcode, ResultSlot},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     declarations::native::BufferMethod,
     heap::ArrayKind,
     ids::FunctionRef,
-    jit::{Allocation, JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive},
+    jit::{Allocation, InstalledOp, JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive},
 };
 
 use crate::{
@@ -201,11 +201,7 @@ impl NativeDispatch {
                     *op = JitInstruction::Allocate(Box::new(plan));
                     continue;
                 }
-                let JitInstruction::CallWithBanks {
-                    pc,
-                    scalar_result: Some(dst),
-                } = *op
-                else {
+                let JitInstruction::CallWithBanks { pc, .. } = *op else {
                     continue;
                 };
                 let wire = prepared.instruction(pc);
@@ -213,20 +209,33 @@ impl NativeDispatch {
                     continue;
                 }
                 let linked = self.get(wire.extension().function_target());
-                let kind = match &linked.invoker {
-                    NativeInvoker::Scalar(kind) => *kind,
-                    NativeInvoker::Buffer(buffer) => match buffer.operation {
-                        BufferMethod::Capacity => ScalarPrimitive::ArrayLength,
-                        BufferMethod::Read
-                            if !matches!(
-                                buffer.kind,
-                                ArrayKind::Unit | ArrayKind::Never | ArrayKind::Ref
-                            ) =>
-                        {
-                            ScalarPrimitive::Read(buffer.kind)
+                let kind = match (&linked.invoker, wire.direct_result()) {
+                    (NativeInvoker::Sqrt(width), Some(ResultSlot::Scalar(dst))) => {
+                        InstalledOp::Sqrt(*width, dst)
+                    }
+                    (NativeInvoker::Scalar(kind), Some(ResultSlot::Scalar(dst))) => {
+                        InstalledOp::Scalar(*kind, dst)
+                    }
+                    (NativeInvoker::Buffer(buffer), Some(result)) => {
+                        match (buffer.operation, buffer.kind, result) {
+                            (BufferMethod::Capacity, _, ResultSlot::Scalar(dst)) => {
+                                InstalledOp::Scalar(ScalarPrimitive::ArrayLength, dst)
+                            }
+                            (BufferMethod::Read, ArrayKind::Ref, ResultSlot::Ref(dst)) => {
+                                InstalledOp::ReadRoot(dst)
+                            }
+                            (_, ArrayKind::Unit | ArrayKind::Never, _) => continue,
+                            (BufferMethod::Read, element, ResultSlot::Scalar(dst))
+                                if element != ArrayKind::Ref =>
+                            {
+                                InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
+                            }
+                            (BufferMethod::Write, element, ResultSlot::Unit) => {
+                                InstalledOp::Write(element)
+                            }
+                            _ => continue,
                         }
-                        _ => continue,
-                    },
+                    }
                     _ => continue,
                 };
                 *op = JitInstruction::Primitive {
@@ -234,7 +243,6 @@ impl NativeDispatch {
                     kind,
                     receiver: wire.a(),
                     scalar_base: wire.b(),
-                    dst,
                     first_out: prepared.local_refs as u32,
                     clear: clear as u8,
                 };

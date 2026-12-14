@@ -17,7 +17,7 @@ use kagari_bytecode::{
     program::SlotBank,
     word::{ResultSlot, read::PreparedInstruction},
 };
-use kagari_exec::jit::ScalarPrimitive;
+use kagari_exec::{jit::ScalarPrimitive, numeric_exec::payload::operation::FloatType};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 #[cfg(test)]
@@ -542,6 +542,15 @@ impl Execution<'_> {
                 };
                 self.finish_native(handoff)?;
                 return publish(self, Returned::Scalar(result?));
+            }
+            NativeInvoker::Sqrt(width) => {
+                let bits = cx.scalar_at(bases[1]);
+                match width {
+                    FloatType::F32 => f32::decode(bits).map(|value| value.sqrt().encode()),
+                    FloatType::F64 => f64::decode(bits).map(|value| value.sqrt().encode()),
+                }
+                .map(|value| NativeOutput::Value(NativeValue::Scalar(value)))
+                .ok_or(NativeFault::InvalidScalar)
             }
             NativeInvoker::Plain(invoke) => invoke(cx, bases),
             NativeInvoker::Bound(invoke) => invoke(cx, bases),

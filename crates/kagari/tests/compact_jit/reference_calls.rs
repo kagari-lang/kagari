@@ -831,3 +831,95 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     );
     assert_eq!(actor.call(from_buffer, (1,), &cancel).unwrap(), -128);
 }
+
+#[test]
+fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_return() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let calls: Vec<_> = instructions(&product, "detach")
+        .iter()
+        .filter(|op| op.opcode == Opcode::CallNative)
+        .map(|op| op.start_pc)
+        .collect();
+    let [_, write_pc, read_pc] = calls[..] else {
+        panic!("expected new, write, read")
+    };
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let exchange = program
+        .bind::<(ArrayRoot<i32>, u64, u64), ArrayRoot<i32>>("retained_element")
+        .unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 2,
+        max_heap_bytes: 8192,
+        ..Limits::default()
+    });
+    let item = actor.call(make, (0,), &cancel).unwrap();
+    for (write, pick, kind, pc, committed) in [
+        (
+            1u64 << 32,
+            0,
+            RuntimeErrorKind::IndexOutOfBounds,
+            write_pc,
+            1,
+        ),
+        (1, 0, RuntimeErrorKind::ScriptTrap, read_pc, 2),
+    ] {
+        let Err(error) = actor.call(exchange, (&item, write, pick), &cancel) else {
+            panic!("expected buffer error")
+        };
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+        assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), committed);
+    }
+    // After detach returns, only the caller result keeps the stored array live.
+    let result = actor.call(exchange, (&item, 1, 1), &cancel).unwrap();
+    assert_eq!(actor.call(read, (&result,), &cancel).unwrap(), 13);
+    assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), 3);
+}
+
+#[test]
+fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let small = program
+        .bind::<(ArrayRoot<i32>, f32), f32>("small_root")
+        .unwrap();
+    let wide = program
+        .bind::<(ArrayRoot<i32>, f64), f64>("wide_root")
+        .unwrap();
+    let mut actor = program.runtime(Limits::default());
+    let item = actor.call(make, (0,), &cancel).unwrap();
+    for observed in [true, false] {
+        if observed {
+            actor.start_backend_observation();
+        }
+        assert_eq!(
+            actor.call(small, (&item, -0.0), &cancel).unwrap().to_bits(),
+            (-0.0f32).to_bits()
+        );
+        assert_eq!(
+            actor.call(small, (&item, 2.0), &cancel).unwrap().to_bits(),
+            0x3fb504f3
+        );
+        assert_eq!(
+            actor.call(wide, (&item, 2.0), &cancel).unwrap().to_bits(),
+            0x3ff6a09e667f3bcd
+        );
+        assert!(actor.call(wide, (&item, -1.0), &cancel).unwrap().is_nan());
+        if observed {
+            assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
+        }
+    }
+    assert_eq!(actor.call(read, (&item,), &cancel).unwrap(), 8);
+}

@@ -20,6 +20,7 @@ use kagari_exec::{
     heap::ArrayKind,
     jit::ScalarPrimitive,
     native_import::NativeImport,
+    numeric_exec::payload::operation::FloatType,
 };
 use kagari_types::{
     callable::Signature,
@@ -263,6 +264,20 @@ impl IntoOperation<()> for ArrayOperation {
 }
 
 impl Operation {
+    pub(super) fn sqrt(width: FloatType) -> Self {
+        let signature = match width {
+            FloatType::F32 => signature::<(f32,), f32>(),
+            FloatType::F64 => signature::<(f64,), f64>(),
+        };
+        Self(Adapter::Exact {
+            signature,
+            receiver_access: None,
+            invoker: NativeInvoker::Sqrt(width),
+            encoding: ResultEncoding::Direct,
+            storage: Box::default(),
+        })
+    }
+
     pub(super) fn string_length() -> Self {
         Self(Adapter::Exact {
             signature: signature::<(&str,), u64>(),
@@ -300,6 +315,7 @@ pub(crate) enum NativeInvoker {
     Buffer(PreparedBuffer),
     Guard(GuardOperation),
     Scalar(ScalarPrimitive),
+    Sqrt(FloatType),
     Task(PreparedTaskOperation),
 }
 
@@ -314,6 +330,7 @@ impl fmt::Debug for NativeInvoker {
             Self::Buffer(_) => "Buffer",
             Self::Guard(_) => "Guard",
             Self::Scalar(_) => "Scalar",
+            Self::Sqrt(_) => "Sqrt",
             Self::Task(_) => "Task",
         })
     }

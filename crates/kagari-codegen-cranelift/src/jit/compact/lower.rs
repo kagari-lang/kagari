@@ -328,11 +328,10 @@ impl BodyLowering<'_> {
                 kind,
                 receiver,
                 scalar_base,
-                dst,
                 first_out,
                 clear,
             } => {
-                self.primitive(pc, kind, [receiver, scalar_base], dst, first_out, clear)?;
+                self.primitive(pc, kind, [receiver, scalar_base], first_out, clear)?;
             }
             JitInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;

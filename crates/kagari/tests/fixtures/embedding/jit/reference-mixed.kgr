@@ -155,3 +155,31 @@ pub fn from_buffer(index: u64) -> i32 {
     buffer.write(1u64, -128i16);
     buffer.read(index) as i32
 }
+
+fn detach(item: [i32], write: u64, read: u64) -> [i32] {
+    val buffer: Buffer<[i32]> = Buffer::new(2u64);
+    item[0] += 1;
+    buffer.write(write, [item[0]]);
+    buffer.read(read)
+}
+
+pub fn retained_element(item: [i32], write: u64, read: u64) -> [i32] {
+    val selected = detach(item, write, read);
+    var i = 0;
+    while i < 2048 {
+        val garbage = [i];
+        i = garbage[0] + 1;
+    }
+    selected[0] += 10;
+    selected
+}
+
+pub fn small_root(items: [i32], value: f32) -> f32 {
+    items[0] += 1;
+    value.sqrt()
+}
+
+pub fn wide_root(items: [i32], value: f64) -> f64 {
+    items[0] += 1;
+    value.sqrt()
+}

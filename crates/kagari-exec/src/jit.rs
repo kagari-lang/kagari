@@ -6,7 +6,7 @@ use crate::{
     decode_limits::MAX_INSTRUCTIONS,
     heap::ArrayKind,
     inline::ScalarExpr,
-    numeric_exec::payload::operation::ScalarOperation,
+    numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
 };
 
@@ -118,10 +118,9 @@ pub enum JitInstruction {
     /// An installed, non-reentrant operation on a rooted outgoing window.
     Primitive {
         pc: usize,
-        kind: ScalarPrimitive,
+        kind: InstalledOp,
         receiver: u32,
         scalar_base: u32,
-        dst: u32,
         first_out: u32,
         clear: u8,
     },
@@ -148,6 +147,15 @@ pub struct Allocation {
     pub dst: u32,
     pub first_out: u32,
     pub clear: u8,
+}
+
+/// Sealed adapter and exact result bank from the linked call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledOp {
+    Sqrt(FloatType, u32),
+    Scalar(ScalarPrimitive, u32),
+    ReadRoot(u32),
+    Write(ArrayKind),
 }
 
 /// Scalar operations selected by the installed adapter, never by name.
@@ -575,9 +583,9 @@ pub struct JitVmCtx {
     /// Noncollecting leaf for equal-length string tails within one poll batch.
     /// Both pointers must address at least the supplied byte count.
     pub equal_bytes: unsafe extern "C" fn(*const u8, *const u8, usize) -> i32,
-    /// The exact installation is active and its sealed Native reads
+    /// The exact installation is active and its sealed Native operations
     /// can skip the callback even with no spare Script frames.
-    pub installed_reads: u8,
+    pub installed_primitives: u8,
     /// Reserve an existing page slot without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
@@ -599,7 +607,7 @@ impl JitVmCtx {
             rem_f64,
             return_pc: usize::MAX,
             capacity: JitCapacity::available(0, 0, [0, 0]),
-            installed_reads: 0,
+            installed_primitives: 0,
             reserve: None,
             direct_entries: 0,
             finish: None,

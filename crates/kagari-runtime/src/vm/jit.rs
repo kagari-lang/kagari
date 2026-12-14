@@ -241,7 +241,7 @@ impl Execution<'_> {
             effect::native_effect,
         );
         context.constants = constants;
-        context.installed_reads = u8::from(active);
+        context.installed_primitives = u8::from(active);
         if active && lease.epoch() == 0 {
             context.reserve = Some(reserve);
         }

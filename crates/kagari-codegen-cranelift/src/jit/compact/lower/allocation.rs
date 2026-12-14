@@ -56,7 +56,7 @@ impl BodyLowering<'_> {
             }
             let base = if bank == 0 { roots } else { self.scalar_bank() };
             for index in 0..count {
-                let word = self.load_root(base, plan.bases[bank] + u32::from(index))?;
+                let word = self.bank_word(base, plan.bases[bank] + u32::from(index))?;
                 self.builder.ins().store(flags, word, slot, offset);
                 offset += 8;
             }

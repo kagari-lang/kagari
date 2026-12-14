@@ -1,15 +1,16 @@
 //! Width-matched float utilities use ordinary exact scalar native bindings.
 use crate::native::{
-    binding::NativeFault,
+    binding::{NativeFault, Operation},
     bundled::{Binding, NativeModule},
 };
+use kagari_exec::numeric_exec::payload::operation::FloatType;
 
 macro_rules! float_operations {
-    ($bindings:ident, $float:ident) => {{
+    ($bindings:ident, $float:ident,$width:ident) => {{
         let header = concat!("impl ", stringify!($float));
         $bindings.extend([
             Binding::method(header, "abs", $float::abs),
-            Binding::method(header, "sqrt", $float::sqrt),
+            Binding::method(header, "sqrt", Operation::sqrt(FloatType::$width)),
             Binding::method(header, "floor", $float::floor),
             Binding::method(header, "ceil", $float::ceil),
             Binding::method(header, "round", $float::round),
@@ -40,6 +41,6 @@ macro_rules! float_operations {
 }
 
 pub(super) fn register(bindings: &mut NativeModule) {
-    float_operations!(bindings, f32);
-    float_operations!(bindings, f64);
+    float_operations!(bindings, f32, F32);
+    float_operations!(bindings, f64, F64);
 }

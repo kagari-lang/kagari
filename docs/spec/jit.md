@@ -223,3 +223,10 @@ its identity. Preserve checked argument evaluation, the exact declaring
 field, logical frame limits and current call selection. A guard miss
 must restore construction before the call, including its original fault
 location. Heap quotas charge actual storage only.
+
+A linked Buffer operation must preserve vacant-slot faults, full-width
+bounds, storage and parking checks. Publish a loaded reference before
+retiring inputs. No miss may follow a committed write. A linked scalar
+square root uses the [specified width](value-semantics.md#utilities-bounds-and-exact-bits)
+and the ordinary adapter on any installation miss. A method name alone
+never establishes either optimization.
