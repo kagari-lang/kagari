@@ -114,8 +114,11 @@ trap can leave the region only before its first instruction, so any
 preceding effects in that block still run exactly once in the callee.
 An outer write remains terminal and cannot precede such a transfer.
 
-Small forward branches may substitute a whole chain under this guard.
-Compute maximum depth and both bank ends over all candidate paths.
+Small branches may substitute a whole chain under this guard. A
+verified loop can participate when its repeated part cannot commit,
+collect or require a cancellation poll. Identify a back edge from the
+verified transfer, independent of block numbering. Compute maximum depth
+and both bank ends over all candidate paths.
 Read-only intermediate roots can live in registers only until the end of
 the non-collecting region. A miss must resume the original outer call
 with the exact already evaluated inputs. A successful substitution

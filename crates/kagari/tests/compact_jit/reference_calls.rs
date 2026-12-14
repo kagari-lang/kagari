@@ -846,9 +846,11 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     );
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
+    // Two back edges produce zero. The untaken indexed arm must not
+    // inspect MAX. The next invocation reaches it after two iterations.
     assert_eq!(
         actor
-            .call_with_cancel(attempt, (&items, u64::MAX, 0, true), &cancel)
+            .call_with_cancel(attempt, (&items, u64::MAX, -4, true), &cancel)
             .unwrap(),
         3
     );
@@ -857,7 +859,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
     let bounds = actor
-        .call_with_cancel(attempt, (&items, 1 << 32, 1, true), &cancel)
+        .call_with_cancel(attempt, (&items, 1 << 32, -3, true), &cancel)
         .unwrap_err();
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     let at = bounds.location().unwrap();

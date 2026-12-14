@@ -50,11 +50,13 @@ fn qualify(
         banks: site.ends,
     };
     let mut returns = false;
-    for (i, block) in body.blocks.iter().enumerate() {
+    for block in &body.blocks {
         *budget = budget.checked_sub(1)?;
+        // IDs track discovery order. A forward diamond can jump to an
+        // earlier ID. Only JumpBack carries a poll among these jumps.
         match block.terminator {
-            ScalarTerminator::Branch { yes, no, .. } if yes > i && no > i => {}
-            ScalarTerminator::Jump { target, poll: None } if target > i => {}
+            ScalarTerminator::Branch { .. } => {}
+            ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {}
             ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => returns = true,
             // No predecessor can commit. Leave the entire failing block,
             // including any effects before the trap, to the original call.

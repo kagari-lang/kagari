@@ -4958,3 +4958,44 @@ reads, null Buffer elements, old aliases, pending calls and precise
 PCs. The four local checks passed, production −6 effective lines.
 Other ISAs, AOT and the full test suites remain CI work. Keep the
 [ban on carrying interior pointers](spec/jit.md) across a transfer.
+
+### JV31 Use verified transfers to qualify small call regions
+
+In [Queens](../benchmarks/suites/awfy/micro/queens.kgr) a short-circuit
+test branches from words 3 and 8 to word 15. Discovery reaches the
+target before the second branch, so the second forward edge is from
+block 2 to block 1. Ordering by ID rejected this method. The
+[verifier](../crates/kagari-bytecode/src/verify/structure/ops.rs) checks
+direction. [Projection](../crates/kagari-bytecode/src/native/jit.rs)
+marks the actual JumpBack with its poll PC. Use those facts directly.
+[Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L398-L415)
+seals all incoming values after emission. A repeated part of the
+[region](spec/jit.md) can only read or compute in private SSA. A miss
+can restart the outer call with the original arguments. No committed
+store, allocation, collection or required poll is repeated or skipped.
+Keep cancellable back edges and counted-loop terminators outside.
+
+Three alternating full JIT pairs per step, one warmup, three samples,
+same release protocol as JV30. First allow forward diamonds, then
+poll-free repetition. Separate JV26 counters on the second full
+invocation after preflight. Direct entries exclude the outer C entry.
+
+| Step | Median ms | Paired range | Direct before → after | Published both | Image text B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Queens, diamond | 101.07 → 67.36 | .664–.666 | 12081001 → 3321001 | 11001 | 7868 → 8176 |
+| List, loop | 218.08 → 190.08 | .868–.873 | 8509501 → 4296001 | 6001 | 12800 → 13024 |
+| Towers, loop control | 201.99 → 201.89 | .999–1.001 | 19668001 → 19668001 | 138 | 10308 → 10308 |
+
+All native. List on step one 1.006 and Queens on step two 1.001.
+Only `place_queen` and `tak` changed CLIF in these images. Each lost
+one static direct call in CLIF, VCode and finalized text. More work
+remains on the terminal writers, especially Towers.
+
+The [existing guarded-call witness](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+now takes two loop edges before a successful short circuit or a failing
+index. JV30 gave two actual entries on the warm success, JV31 one.
+Under cancellation the same chain still enters all three bodies. The
+prior write survives exactly once on both failures, with original
+callee PCs. Three Bytecode, nine SDK and four cancellation cases,
+fixture format and four local checks passed. Effective Rust totals
+unchanged. Other targets and full suites remain CI scope.
