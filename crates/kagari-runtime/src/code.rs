@@ -16,10 +16,9 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    program::ConstantOperand,
     program::{
-        CompactFunction, CompactModule, CompactProgram, DebugLocal, SlotBank, SlotType,
-        TypedConstant,
+        CompactFunction, CompactModule, CompactProgram, ConstantOperand, DebugLocal, SlotBank,
+        SlotType,
     },
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
@@ -40,7 +39,7 @@ use kagari_exec::{
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
 };
-use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
+use kagari_types::{callable::Signature, ty::Ty};
 use thiserror::Error;
 
 use self::{
@@ -51,6 +50,7 @@ use self::{
     demand::{PublicationDemands, RetainedDemands},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
+    inline::ScalarAction,
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
     },
@@ -78,6 +78,7 @@ mod control;
 mod demand;
 pub(super) mod hashing;
 mod host;
+pub(super) mod inline;
 pub(super) mod interfaces;
 mod native;
 pub(super) mod numeric;
@@ -634,7 +635,7 @@ impl StagedProgram {
             closures,
             park_liveness,
             self_tail_calls,
-            inline_targets,
+            mut inline_targets,
             ..
         } = product.into_parts();
         let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
@@ -713,7 +714,7 @@ impl StagedProgram {
                 body,
                 BodyFacts {
                     wire: FunctionRef::new(i),
-                    inline_target: inline_targets[i],
+                    inline_target: inline_targets[i].take(),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
                     parks,
@@ -971,9 +972,9 @@ pub(super) struct ClosureSite {
 
 /// A whole scalar reduction or one verified normal exit. The field
 /// operation for either unit exit is the original entry instruction.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(super) enum InlineAction {
-    Scalar(InlineTarget),
+    Scalar(ScalarAction),
     Store,
     Conditional {
         constant: u32,
@@ -1019,12 +1020,12 @@ pub(super) struct PreparedFunc {
 impl PreparedFunc {
     fn link(
         mut body: CompactFunction,
-        facts: BodyFacts<'_>,
+        mut facts: BodyFacts<'_>,
         link: BodyLink<'_, '_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
-        let inline_target = facts.inline_target;
+        let inline_target = facts.inline_target.take();
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
@@ -1211,13 +1212,16 @@ impl PreparedFunc {
         }
 
         Ok(Self {
-            inline_action: inline_target.map(InlineAction::Scalar).or_else(|| {
-                if body.is_async || closure.is_some() {
-                    None
-                } else {
-                    projection.unit_exit()
-                }
-            }),
+            inline_action: inline_target
+                .and_then(ScalarAction::new)
+                .map(InlineAction::Scalar)
+                .or_else(|| {
+                    if body.is_async || closure.is_some() {
+                        None
+                    } else {
+                        projection.unit_exit()
+                    }
+                }),
             local_refs: body.refs.len(),
             local_scalars: body.scalars.len(),
             bank_extents: [
@@ -1352,7 +1356,7 @@ fn link_modules<'a>(
             poll(cancel)?;
             let constant = match &value.value {
                 ConstantOperand::Str(text) => LinkedConstant::String(literals.intern(text)?),
-                _ => LinkedConstant::Scalar(scalar_bits(value).expect("verified scalar constant")),
+                _ => LinkedConstant::Scalar(value.scalar_bits().expect("verified scalar constant")),
             };
             constants.push(constant);
         }
@@ -1363,15 +1367,6 @@ fn link_modules<'a>(
         });
     }
     Ok(modules)
-}
-
-fn scalar_bits(constant: &TypedConstant) -> Option<u64> {
-    match (&constant.value, constant.ty) {
-        (ConstantOperand::Unit, BuiltinType::Unit) => Some(0),
-        (ConstantOperand::Bool(value), BuiltinType::Bool) => Some(u64::from(*value)),
-        (ConstantOperand::Char(value), BuiltinType::Char) => Some(u64::from(u32::from(*value))),
-        _ => constant.value.numeric_payload(constant.ty),
-    }
 }
 
 fn poll(cancel: &CancellationToken) -> Result<(), LinkError> {

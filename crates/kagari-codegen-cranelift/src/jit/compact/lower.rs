@@ -3,7 +3,7 @@ mod call;
 mod effect;
 mod numeric;
 
-use self::{call::CallLowering, effect::EffectLowering};
+use self::{call::CallLowering, effect::EffectLowering, numeric::Exit};
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
@@ -228,7 +228,12 @@ impl BodyLowering<'_> {
                 dst,
                 lhs,
                 rhs,
-            } => self.numeric(pc, op, dst, lhs, rhs)?,
+            } => {
+                let lhs = self.operand(lhs)?;
+                let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;
+                let (ty, value) = self.numeric(Exit::Trap(pc), op, lhs, rhs)?;
+                self.write(dst, ty, value)?;
+            }
             ScalarInstruction::Stage { outgoing, src } => self.stage(outgoing, src)?,
             ScalarInstruction::Call {
                 pc,
@@ -237,7 +242,7 @@ impl BodyLowering<'_> {
                 result,
                 self_tail,
             } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
-            ScalarInstruction::Inline(site) => self.inline_call(site, cancel)?,
+            ScalarInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             ScalarInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;
             }
@@ -360,7 +365,7 @@ impl BodyLowering<'_> {
         }
         let step = self.builder.ins().iconst(scalar_type(ty)?, i64::from(step));
         let (next, overflow) = self.builder.ins().sadd_overflow(value, step);
-        self.trap_if(ScalarTrap::Overflow, pc, overflow)?;
+        self.trap_if(ScalarTrap::Overflow, Exit::Trap(pc), overflow)?;
         self.write(index, ty, next)?;
         // The comparison sees the updated index even when the limit aliases it.
         let limit = self.read_as(limit, ty)?;
@@ -395,11 +400,20 @@ impl BodyLowering<'_> {
     fn trap_if(
         &mut self,
         trap: ScalarTrap,
-        pc: usize,
+        exit: Exit,
         condition: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        let status = self.trap_status(trap, pc)?;
-        self.stop_if(condition, status);
+        match exit {
+            Exit::Trap(pc) => {
+                let status = self.trap_status(trap, pc)?;
+                self.stop_if(condition, status);
+            }
+            Exit::Miss(miss) => {
+                let next = self.builder.create_block();
+                self.builder.ins().brif(condition, miss, &[], next, &[]);
+                self.builder.switch_to_block(next);
+            }
+        }
         Ok(())
     }
 

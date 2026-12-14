@@ -1,6 +1,9 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
-use super::BodyLowering;
+use super::{
+    BodyLowering,
+    numeric::{Exit, Operand},
+};
 use crate::{internal_error, jit::compact::check_cancel};
 use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC,
@@ -13,7 +16,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    inline::{Arithmetic, Input, ScalarExpr},
+    inline::{Input, MAX_STEPS, Right, Step},
     jit::{InlineCall, JIT_STATUS_TAIL, JitVmCtx, ScalarBody},
 };
 use std::mem::{offset_of, size_of};
@@ -137,7 +140,7 @@ impl BodyLowering<'_> {
     /// The caller has not published a result, even on arithmetic overflow.
     pub(super) fn inline_call(
         &mut self,
-        site: InlineCall,
+        site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let args = site
@@ -168,46 +171,14 @@ impl BodyLowering<'_> {
             offset_of!(JitVmCtx, inline_slots),
             site.slots.into(),
         );
-        let mut admitted = self.builder.ins().band(depth, slots);
-        let param = |index: u16| {
-            args.get(usize::from(index))
-                .copied()
-                .map(u32::from)
-                .ok_or_else(|| internal_error("unknown inline parameter"))
-        };
-        let (ty, value) = match site.value {
-            ScalarExpr::Field { .. } => {
-                return Err(internal_error(
-                    "managed inline operation in scalar projection",
-                ));
-            }
-            ScalarExpr::Param(src) => self.read(param(src)?)?,
-            ScalarExpr::Immediate(n) => {
-                let (ty, _) = self.slot(site.result)?;
-                let bits = self.builder.ins().iconst(types::I64, i64::from(n));
-                (ty, self.unpack_scalar(ty, bits)?)
-            }
-            ScalarExpr::Binary { op, lhs, rhs } => {
-                let lhs = self.read_as(param(lhs)?, ValueType::I32)?;
-                let rhs = match rhs {
-                    Input::Param(src) => self.read_as(param(src)?, ValueType::I32)?,
-                    Input::Immediate(n) => self.builder.ins().iconst(types::I32, i64::from(n)),
-                };
-                let (value, overflow) = match op {
-                    Arithmetic::AddI32 => self.builder.ins().sadd_overflow(lhs, rhs),
-                    Arithmetic::SubI32 => self.builder.ins().ssub_overflow(lhs, rhs),
-                };
-                let success = self.builder.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
-                admitted = self.builder.ins().band(admitted, success);
-                (ValueType::I32, value)
-            }
-        };
+        let admitted = self.builder.ins().band(depth, slots);
         let fast = self.builder.create_block();
         let miss = self.builder.create_block();
         self.builder.set_cold_block(miss);
         let join = self.builder.create_block();
         self.builder.ins().brif(admitted, fast, &[], miss, &[]);
         self.builder.switch_to_block(fast);
+        let (ty, value) = self.inline_value(site, args, miss)?;
         self.write(site.result, ty, value)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
@@ -227,6 +198,56 @@ impl BodyLowering<'_> {
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
         Ok(())
+    }
+
+    fn inline_value(
+        &mut self,
+        site: &InlineCall,
+        args: &[u16],
+        miss: ir::Block,
+    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        let param = |this: &mut Self, index: u16| {
+            let slot = args
+                .get(usize::from(index))
+                .ok_or_else(|| internal_error("unknown inline parameter"))?;
+            this.read(u32::from(*slot))
+        };
+        let (steps, result) = site
+            .value
+            .computation()
+            .ok_or_else(|| internal_error("managed inline operation in scalar projection"))?;
+        let mut values = [None; MAX_STEPS];
+        if steps.len() > MAX_STEPS {
+            return Err(internal_error("too many inline operations"));
+        }
+        let resolve =
+            |this: &mut Self, values: &[Option<(ValueType, ir::Value)>], input| match input {
+                Input::Param(index) => param(this, index),
+                Input::Step(i) => values
+                    .get(usize::from(i))
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| internal_error("invalid inline use before definition")),
+            };
+        for (i, &step) in steps.iter().enumerate() {
+            let value = match step {
+                Step::Constant { ty, bits } => {
+                    let bits = self.builder.ins().iconst(types::I64, bits as i64);
+                    (ty, self.unpack_scalar(ty, bits)?)
+                }
+                Step::Numeric { op, lhs, rhs } => {
+                    let lhs = Operand::Value(resolve(self, &values, lhs)?);
+                    let rhs = match rhs {
+                        Some(Right::Input(v)) => Some(Operand::Value(resolve(self, &values, v)?)),
+                        Some(Right::Immediate(n)) => Some(Operand::Immediate(n)),
+                        None => None,
+                    };
+                    self.numeric(Exit::Miss(miss), op, lhs, rhs)?
+                }
+            };
+            values[i] = Some(value);
+        }
+        resolve(self, &values, result)
     }
 
     pub(super) fn call_with_banks(

@@ -270,7 +270,7 @@ impl VerifiedCompactProgram {
         }
         evidence::verify_evidence(product.graph(), &proofs, &decoded, &closures, cancel)?;
 
-        let inline_targets = inline::derive(&program.functions, &decoded, &closures, cancel)?;
+        let inline_targets = inline::derive(&program, &owners, &decoded, &closures, cancel)?;
         budget.check()?;
         Ok(Self {
             inline_targets,

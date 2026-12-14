@@ -65,8 +65,10 @@ attached to a call or back edge.
 
 After independent product admission the [verifier](../../crates/kagari-bytecode/src/verify/inline.rs)
 can reduce moves, scalar parameters and nested direct calls to a single
-[expression](../../crates/kagari-exec/src/inline.rs). Each proof requires
-every fallible operation to reach the result. Its logical depth and relative
+[expression](../../crates/kagari-exec/src/inline.rs). Each step names parameters and earlier
+results. Even discarded checked operations stay in source order. The
+[VM action](../../crates/kagari-runtime/src/code/inline.rs) selects common
+single operations at link time. The proof’s logical depth and relative
 bank ends include the original calls. No proof is serialized. A getter
 uses the original declaring body's relocated field instruction and access.
 The [linker](../../crates/kagari-runtime/src/code/control.rs) marks eligible

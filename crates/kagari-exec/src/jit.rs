@@ -28,7 +28,7 @@ pub struct ScalarBlock {
     pub terminator: ScalarTerminator,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScalarInstruction {
     Constant {
         dst: u32,
@@ -77,7 +77,7 @@ pub enum ScalarInstruction {
 
 /// A direct scalar call with bounded adjacent snapshots. Source indices
 /// name caller locals. Depth and scalar extent include nested logical calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineCall {
     pub pc: u32,
     pub result: u32,

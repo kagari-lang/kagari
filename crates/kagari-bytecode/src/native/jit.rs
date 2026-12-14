@@ -5,11 +5,11 @@ mod tests;
 
 use super::scalar::ProjectionError;
 use crate::{
-    program::{ConstantOperand, SlotBank, SlotType, SwitchTable, TypedConstant},
+    program::{SlotBank, SlotType, SwitchTable, TypedConstant},
     verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
-        numeric::{NumericBinaryOp, NumericOp},
+        numeric::{RightOperand, scalar_operation},
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -19,6 +19,7 @@ use kagari_exec::{
         representation::{ValueType, builtin_representation},
     },
     ids::FunctionRef,
+    inline::ScalarExpr,
     jit::{
         InlineCall, ScalarBlock, ScalarBody, ScalarCondition, ScalarInstruction, ScalarOperand,
         ScalarTerminator,
@@ -224,6 +225,8 @@ impl Projection<'_> {
         // IDs are assigned when a reachable edge first names a block. Building
         // in that order gives dense indices without emitting any dead blocks.
         let mut blocks = Vec::new();
+        // Charge each expansion, including repeated sites of the same callee.
+        let mut budget = 128usize;
         while let Some(&start) = starts.pending.get(blocks.len()) {
             let mut instructions = Vec::new();
             let mut index = start;
@@ -236,7 +239,9 @@ impl Projection<'_> {
                 let Some(projected) = self.instruction(instruction)? else {
                     return Ok(None);
                 };
-                if let Some(site) = self.inline_call(instruction, projected, &instructions) {
+                if let Some(site) =
+                    self.inline_call(instruction, &projected, &instructions, &mut budget)
+                {
                     instructions.truncate(instructions.len() - usize::from(site.count));
                     instructions.push(ScalarInstruction::Inline(site));
                 } else {
@@ -357,8 +362,10 @@ impl Projection<'_> {
                 let mut cases = Vec::with_capacity(switch.cases.len());
                 for case in &switch.cases {
                     check(self.cancel)?;
-                    let key =
-                        constant_bits(&case.choice).ok_or(ProjectionError::Function(self.id))?;
+                    let key = case
+                        .choice
+                        .scalar_bits()
+                        .ok_or(ProjectionError::Function(self.id))?;
                     cases.push((key, starts.include(target(i64::from(case.offset))?)));
                 }
                 ScalarTerminator::Switch {
@@ -391,7 +398,7 @@ impl Projection<'_> {
                 let bits = self
                     .constants
                     .get(index as usize)
-                    .and_then(constant_bits)
+                    .and_then(TypedConstant::scalar_bits)
                     .ok_or(ProjectionError::Function(self.id))?;
                 ScalarInstruction::Constant { dst: reg, bits }
             }
@@ -450,7 +457,7 @@ impl Projection<'_> {
                 if let Some(effect) = project_effect(instruction) {
                     effect
                 } else {
-                    return project_numeric(instruction, self.id);
+                    return Ok(project_numeric(instruction));
                 }
             }
         }))
@@ -461,8 +468,9 @@ impl Projection<'_> {
     fn inline_call(
         &self,
         op: DecodedInstruction,
-        projected: ScalarInstruction,
+        projected: &ScalarInstruction,
         block: &[ScalarInstruction],
+        budget: &mut usize,
     ) -> Option<InlineCall> {
         if self.calls == CallPolicy::Canonical
             || EXECUTION_CANCELLATION
@@ -479,7 +487,7 @@ impl Projection<'_> {
             arg_count,
             result: Some(result),
             self_tail: false,
-        } = projected
+        } = *projected
         else {
             return None;
         };
@@ -500,14 +508,21 @@ impl Projection<'_> {
             }
             args[index] = u16::try_from(src).ok()?;
         }
+        let cost = match &summary.value {
+            ScalarExpr::Compute { steps, .. } => steps.len(),
+            ScalarExpr::Field { .. } => return None,
+            _ => 1,
+        };
+        let slots = u16::try_from(arg_base.checked_add(summary.ends[1])?).ok()?;
+        *budget = budget.checked_sub(cost)?;
         Some(InlineCall {
             pc: u32::try_from(pc).ok()?,
             result,
             args,
             count: arg_count as u8,
             depth: u8::try_from(summary.depth).ok()?,
-            slots: u16::try_from(arg_base.checked_add(summary.ends[1])?).ok()?,
-            value: summary.value,
+            slots,
+            value: summary.value.clone(),
         })
     }
 
@@ -572,15 +587,6 @@ fn scalar_type(ty: &Ty) -> Option<ValueType> {
         TyKind::Builtin(BuiltinType::Never | BuiltinType::String) => None,
         TyKind::Builtin(ty) => Some(builtin_representation(*ty)),
         _ => None,
-    }
-}
-
-fn constant_bits(constant: &TypedConstant) -> Option<u64> {
-    match (&constant.value, constant.ty) {
-        (ConstantOperand::Unit, BuiltinType::Unit) => Some(0),
-        (ConstantOperand::Bool(value), BuiltinType::Bool) => Some(u64::from(*value)),
-        (ConstantOperand::Char(value), BuiltinType::Char) => Some(u64::from(u32::from(*value))),
-        _ => constant.value.numeric_payload(constant.ty),
     }
 }
 
@@ -669,80 +675,16 @@ fn project_effect(instruction: DecodedInstruction) -> Option<ScalarInstruction> 
     })
 }
 
-fn project_numeric(
-    instruction: DecodedInstruction,
-    id: FunctionRef,
-) -> Result<Option<ScalarInstruction>, ProjectionError> {
-    let (op, dst, lhs, rhs) = match (instruction.opcode, instruction.operands) {
-        (Opcode::NumericBinaryImm, Operands::NumericImm { dst, lhs, imm, op }) => {
-            (op, dst, lhs, Some(ScalarOperand::Immediate(i32::from(imm))))
-        }
-        (
-            Opcode::NumericBinary | Opcode::NumericUnary | Opcode::NumericConvert,
-            Operands::Numeric { dst, lhs, rhs, op },
-        ) => (op, dst, lhs, rhs.map(ScalarOperand::Slot)),
-        (
-            opcode,
-            Operands::Abc {
-                a: dst,
-                b: lhs,
-                c: rhs,
-            },
-        ) => {
-            let (op, ty) = match opcode {
-                Opcode::AddI32 => (NumericBinaryOp::Add, BuiltinType::I32),
-                Opcode::SubI32 => (NumericBinaryOp::Sub, BuiltinType::I32),
-                Opcode::MulI32 => (NumericBinaryOp::Mul, BuiltinType::I32),
-                Opcode::EqI32 => (NumericBinaryOp::Eq, BuiltinType::I32),
-                Opcode::LtI32 => (NumericBinaryOp::Lt, BuiltinType::I32),
-                Opcode::AddI64 => (NumericBinaryOp::Add, BuiltinType::I64),
-                Opcode::SubI64 => (NumericBinaryOp::Sub, BuiltinType::I64),
-                Opcode::LtI64 => (NumericBinaryOp::Lt, BuiltinType::I64),
-                _ => return Ok(None),
-            };
-            (
-                NumericOp::Binary {
-                    op,
-                    input: ty,
-                    rhs: ty,
-                },
-                dst,
-                lhs,
-                Some(ScalarOperand::Slot(rhs)),
-            )
-        }
-        (opcode, Operands::AluImm { dst, lhs, imm }) => {
-            let op = match opcode {
-                Opcode::AddI32Imm => NumericBinaryOp::Add,
-                Opcode::SubI32Imm => NumericBinaryOp::Sub,
-                Opcode::MulI32Imm => NumericBinaryOp::Mul,
-                Opcode::RemI32Imm => NumericBinaryOp::Rem,
-                _ => return Ok(None),
-            };
-            let ty = BuiltinType::I32;
-            (
-                NumericOp::Binary {
-                    op,
-                    input: ty,
-                    rhs: ty,
-                },
-                dst,
-                lhs,
-                Some(ScalarOperand::Immediate(imm)),
-            )
-        }
-        _ => return Ok(None),
-    };
-    let op = op
-        .contract()
-        .ok_or(ProjectionError::Function(id))?
-        .evaluation;
-    let lhs = ScalarOperand::Slot(lhs);
-    Ok(Some(ScalarInstruction::Numeric {
+fn project_numeric(instruction: DecodedInstruction) -> Option<ScalarInstruction> {
+    let numeric = scalar_operation(instruction)?;
+    Some(ScalarInstruction::Numeric {
         pc: instruction.start_pc,
-        op,
-        dst,
-        lhs,
-        rhs,
-    }))
+        op: numeric.op,
+        dst: numeric.dst,
+        lhs: ScalarOperand::Slot(numeric.lhs),
+        rhs: numeric.rhs.map(|r| match r {
+            RightOperand::Slot(i) => ScalarOperand::Slot(i),
+            RightOperand::Immediate(n) => ScalarOperand::Immediate(n),
+        }),
+    })
 }

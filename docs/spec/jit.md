@@ -47,7 +47,14 @@ cancellation or GC checkpoint. All context fields, including the poll hook and
 See [native ingress and return validation](../../crates/kagari-runtime/src/vm/jit.rs)
 and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
 
-At scalar-only call sites a native caller passes the call-site word PC and a
+A verified pure scalar call can use a bounded sequence of typed operations
+when the full logical chain fits and current dispatch is guaranteed. A
+failed check discards only private intermediates. The original call receives
+the already evaluated arguments and reports any fault in the original body,
+including faults from discarded computations. Observation and enabled
+cancellation retain individual calls.
+
+For an ordinary scalar-only call the native caller passes the call-site word PC and a
 native-stack scalar snapshot. For calls in bodies with reference slots or
 outgoing reference windows, Runtime stages both banks in its rooted frame
 storage. Runtime resolves the target and checks the shared logical call windows

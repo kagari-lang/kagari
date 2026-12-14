@@ -1,7 +1,7 @@
 //! Compact scalar escape descriptors. The extension bytes are subop, input,
 //! RHS/target, and reserved zero; exact register types are verified separately.
 
-use super::{DecodeError, Opcode};
+use super::{DecodeError, DecodedInstruction, Opcode, Operands};
 use kagari_exec::{
     numeric_exec::{
         NumericConversion, NumericOperation,
@@ -30,6 +30,90 @@ pub struct NumericContract {
     pub output: BuiltinType,
     pub evaluation: ScalarOperation,
     pub can_trap: bool,
+}
+
+pub(crate) enum RightOperand {
+    Slot(u32),
+    Immediate(i32),
+}
+
+pub(crate) struct ScalarOperands {
+    pub(crate) op: ScalarOperation,
+    pub(crate) dst: u32,
+    pub(crate) lhs: u32,
+    pub(crate) rhs: Option<RightOperand>,
+}
+
+/// Map both short and extended instructions to the same admitted operation.
+/// The right immediate of RemI32Imm occupies an entire extension word.
+pub(crate) fn scalar_operation(instruction: DecodedInstruction) -> Option<ScalarOperands> {
+    let (op, dst, lhs, rhs) = match (instruction.opcode, instruction.operands) {
+        (Opcode::NumericBinaryImm, Operands::NumericImm { dst, lhs, imm, op }) => {
+            (op, dst, lhs, Some(RightOperand::Immediate(i32::from(imm))))
+        }
+        (
+            Opcode::NumericBinary | Opcode::NumericUnary | Opcode::NumericConvert,
+            Operands::Numeric { dst, lhs, rhs, op },
+        ) => (op, dst, lhs, rhs.map(RightOperand::Slot)),
+        (
+            opcode,
+            Operands::Abc {
+                a: dst,
+                b: lhs,
+                c: rhs,
+            },
+        ) => {
+            let (op, ty) = match opcode {
+                Opcode::AddI32 => (NumericBinaryOp::Add, BuiltinType::I32),
+                Opcode::SubI32 => (NumericBinaryOp::Sub, BuiltinType::I32),
+                Opcode::MulI32 => (NumericBinaryOp::Mul, BuiltinType::I32),
+                Opcode::EqI32 => (NumericBinaryOp::Eq, BuiltinType::I32),
+                Opcode::LtI32 => (NumericBinaryOp::Lt, BuiltinType::I32),
+                Opcode::AddI64 => (NumericBinaryOp::Add, BuiltinType::I64),
+                Opcode::SubI64 => (NumericBinaryOp::Sub, BuiltinType::I64),
+                Opcode::LtI64 => (NumericBinaryOp::Lt, BuiltinType::I64),
+                _ => return None,
+            };
+            (
+                NumericOp::Binary {
+                    op,
+                    input: ty,
+                    rhs: ty,
+                },
+                dst,
+                lhs,
+                Some(RightOperand::Slot(rhs)),
+            )
+        }
+        (opcode, Operands::AluImm { dst, lhs, imm }) => {
+            let op = match opcode {
+                Opcode::AddI32Imm => NumericBinaryOp::Add,
+                Opcode::SubI32Imm => NumericBinaryOp::Sub,
+                Opcode::MulI32Imm => NumericBinaryOp::Mul,
+                Opcode::RemI32Imm => NumericBinaryOp::Rem,
+                _ => return None,
+            };
+            let ty = BuiltinType::I32;
+            (
+                NumericOp::Binary {
+                    op,
+                    input: ty,
+                    rhs: ty,
+                },
+                dst,
+                lhs,
+                Some(RightOperand::Immediate(imm)),
+            )
+        }
+        _ => return None,
+    };
+
+    Some(ScalarOperands {
+        op: op.contract()?.evaluation,
+        dst,
+        lhs,
+        rhs,
+    })
 }
 
 macro_rules! binary_subops {

@@ -13,7 +13,7 @@ use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
 use super::{
     ActiveSlot, BodyFacts, ClosureTarget, ExecPc, InlineAction, LinkError, PreparedFunc,
-    interfaces::InterfaceTables, numeric, poll, scalar_bits,
+    interfaces::InterfaceTables, numeric, poll,
 };
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
@@ -325,7 +325,10 @@ impl PreparedSwitch {
         let mut cases = Vec::with_capacity(table.cases.len());
         for case in &table.cases {
             poll(cancel)?;
-            let bits = scalar_bits(&case.choice).expect("verified scalar switch choice");
+            let bits = case
+                .choice
+                .scalar_bits()
+                .expect("verified scalar switch choice");
             cases.push((bits, starts.target(base, i64::from(case.offset))));
         }
         cases.sort_unstable_by_key(|&(bits, _)| bits);

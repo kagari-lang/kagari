@@ -4,6 +4,23 @@ fn leaf(dividend: i64, divisor: i64) -> i64 {
     dividend / divisor
 }
 
+fn checked(x: i32, divisor: i32) -> i32 {
+    x * 3;
+    (x + 7) % divisor
+}
+
+pub fn outer(x: i32, divisor: i32) -> i32 {
+    checked(x, divisor)
+}
+
+pub fn twice(x: i32, divisor: i32) -> i32 {
+    checked(checked(x, divisor), divisor)
+}
+
+pub fn thrice(x: i32, divisor: i32) -> i32 {
+    checked(twice(x, divisor), divisor)
+}
+
 pub fn middle(first: i64, second: i64, index: u64, divisor: i64) -> i64 {
     val values = [first, second];
     val selected = match (index..).start_bound() {

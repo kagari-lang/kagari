@@ -45,6 +45,16 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
 
         assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
         assert_eq!(actor.jit_entries(), entries, "{name}");
+        if name == "calls" {
+            let before = actor.jit_entries();
+            let result = actor.run_entry(&cancel).unwrap();
+            assert_eq!(result.scalar::<i32>(), Some(expected));
+            assert_eq!(
+                actor.jit_entries() - before,
+                if EXECUTION_CANCELLATION { entries } else { 2 },
+                "only main and run remain after warming the mix call window"
+            );
+        }
     }
 
     // These suites expose public named functions rather than main. Keep their
@@ -94,8 +104,11 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
         for (name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
             // The observer records each actual frame and warms both banks.
-            // Unobserved calls can discard both generic and unused arguments.
-            let physical = if matches!(name, "concrete_generic" | "call_multi_arg_scalar") {
+            // Unobserved calls can reduce the recurrence and discard unused arguments.
+            let physical = if matches!(
+                name,
+                "helper" | "concrete_generic" | "call_multi_arg_scalar"
+            ) {
                 actor.start_backend_observation();
                 assert_eq!(actor.call(function, (), &cancel).unwrap(), expected);
                 let counts = actor.take_backend_observation().unwrap();

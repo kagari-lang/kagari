@@ -657,7 +657,7 @@ never pay back.
 
 ## 6. Implementation order and acceptance
 
-JV00 is in progress. The Windows measurements are historical controls.
+JV00 and JV01 have local evidence below. JV02 is active. The Windows measurements are historical controls.
 Treat OC01–OC10 as the starting implementation. Preserve the [existing
 native tests](../crates/kagari/tests/compact_jit.rs) and use the
 [paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
@@ -1195,3 +1195,78 @@ Increasing branch count fourfold cost 6.7× as much native preparation.
 Treat large CFG and cold functions as distinct compilation policy risks.
 The initial scale instrumentation incorrectly accessed a slot set as
 a field. The corrected driver uses its public accessor.
+
+## JV01 Ordered scalar substitution
+
+For `step(x) = (x * 3 + 7) % 251` the original proof lost the
+intermediate product. Typed Compact already proved the domains and
+operation order. Use the same [numeric decoder](../crates/kagari-bytecode/src/word/numeric.rs)
+for projection and [summary derivation](../crates/kagari-bytecode/src/verify/inline.rs).
+Keep a tiny ordered DAG in instruction order. Each step's index names
+one output, so two uses of a product share it and zero uses still execute
+it. A result tree would have to add both sharing and explicit sequencing.
+The verifier remaps nested parameters once and retains the final input
+separately. The VM can evaluate canonical bits. Native lowering binds
+parameters to CLIF values and uses the ordinary numeric lowering for
+widths, comparison, conversion, bit operations, shifts, floats and division.
+For example, a discarded multiply followed by remainder still checks
+the product first. Following the C2 comparison above, every guard before
+commit can enter the cold original call. It has the original evaluated
+arguments and reconstructs the exact callee PC and logical stack itself.
+
+Bound proof discovery to four sweeps, 16 original instructions and
+16 scalar lanes per eligible function. Stop at eight flattened steps.
+Charge each use at least one step, 128 per native caller, and permit
+up to eight consecutive stages. Keep branchy bodies and fields separate.
+These caps bound speculative work even when cancellation and observation
+force the ordinary route. They are conservative engineering limits.
+On arm64 a step occupies 16 B, the expression 24 B and the whole proof
+40 B. Multiple steps share an immutable slice. A projected inline site
+and instruction each occupy 56 B. There is no per-invocation heap allocation.
+
+Use the JV00 release protocol with identical frozen micro artifacts and
+source forms. Interleave original, candidate and candidate with canonical
+projection in ABCCBA order. These are selection runs, two fresh processes
+per configuration. Time unobserved execution separately from diagnostic
+builds. Values in ns per iteration follow.
+
+| Case | Original JIT | Candidate | Canonical | VM before / after |
+|---|---:|---:|---:|---:|
+| Direct | 4.600 | 4.600 | 4.600 | 11.95 / 11.93 |
+| Helper | 109.088 | 4.713 | 108.775 | 32.86 / 27.48 |
+| Concrete generic | 4.621 | 4.617 | 106.883 | 21.74 / 22.37 |
+| Calls | 110.717 | 3.490 | 111.260 | 33.14 / 29.56 |
+| One add | 1.412 | 1.323 | 107.262 | 13.26 / 13.76 |
+
+Reject always interpreting a sequence for the VM one-add case
+(13.58 to 18.63 ns). Embedding one step alone still took 16.05 ns.
+Select the frequent i32 add/subtract action at link time, and keep
+the general evaluator for longer expressions. Recheck small VM drift
+in the final pairing. Keep the JIT change. The helper range was
+4.708–4.717 ns, within 2.5% of direct. A diagnostic first invocation
+missed 5,000 times on the initial capacity snapshot. The second hit
+5,000 times with one native entry and zero snapshots. Calls went to
+two entries including the driver and 10,000 hits. On ARM64 the hot
+loop now has depth and slot guards followed by `smull; cmp; b.ne`,
+`adds` with overflow check and `sdiv; msub`. At level none, guards
+for zero and −1 remain even with constant 251. The sole `blr` is cold.
+The frame stayed 80 B with 17 SP references including the fallback.
+Helper text rose from 260 to 396 B, forms text 57,788 to 57,920 B.
+One instrumented helper preparation changed from 9.25 + 90.17 µs
+to 15.25 + 147.33 µs (CLIF and codegen), whole forms preparation
+22.37 to 22.98 ms. Second scale pass peak RSS was 62.18 against
+62.65 MB. Worst summary construction in that pass took 22.71 µs
+against 20.63. Wide 256 produced 51,464 B and tree 16 grew from
+3,844 to 4,372 B. Larger bodies do not all benefit from more inlining.
+
+Independent review identified a test gap where a later guard could
+mask a dropped product. Added a discarded-only overflow case and
+checked VM and actual native fault kind, leaf and PC, actor recovery,
+and five observed versus one warm entry across nested calls. Updated
+physical counts where elimination is intended. Retained distinct
+observation and cancellation checks. Focused SDK scalar calls, CFG,
+workloads, aliases, retained closure, VM mutation, projection and
+compiler forwarding checks passed, including the enabled-cancellation
+call/workload subset. Fixture formatting, structure, workspace formatting,
+workspace Clippy and diff checks passed after formatting the new test.
+No additional unsafe or wire fields. Full matrices remain in CI.

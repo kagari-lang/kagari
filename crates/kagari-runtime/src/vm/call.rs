@@ -4,11 +4,15 @@ use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
-    inline::{Arithmetic, Input, ScalarExpr},
+    inline::{Input, MAX_STEPS, Right, Step},
 };
 
 use crate::{
-    code::{BodyIndex, CodeLease, ExecPc, InlineAction, PreparedFunc, aggregate::field_operand},
+    code::{
+        BodyIndex, CodeLease, ExecPc, InlineAction, PreparedFunc,
+        aggregate::field_operand,
+        inline::{Operand, Value as InlineValue},
+    },
     heap::{GcHeap, GcSlot, InterfaceReceiver},
 };
 
@@ -270,7 +274,7 @@ impl CallHandoff {
             return None;
         }
         let first = body.record(body.entry_pc);
-        match body.inline_action? {
+        match *body.inline_action.as_ref()? {
             InlineAction::Store => {
                 let mut registers = Registers {
                     refs: &mut scratch.refs[refs..],
@@ -311,7 +315,7 @@ impl CallHandoff {
         prefix: &CallPrefix<'_>,
         limits: Limits,
     ) -> Option<u64> {
-        let InlineAction::Scalar(target) = body.inline_action? else {
+        let InlineAction::Scalar(target) = body.inline_action.as_ref()? else {
             return None;
         };
         if EXECUTION_CANCELLATION && target.depth > 1 {
@@ -334,20 +338,22 @@ impl CallHandoff {
                 .unwrap_or_else(|| scratch.scalars[scalars + (slot - values.len())])
         };
         let value = match target.value {
-            ScalarExpr::Param(i) => bits(i),
-            ScalarExpr::Immediate(n) => n as i64 as u64,
-            ScalarExpr::Binary { op, lhs, rhs } => {
+            InlineValue::Param(i) => bits(i),
+            InlineValue::Constant(value) => value,
+            InlineValue::Add { lhs, rhs, subtract } => {
                 let left = bits(lhs) as i32;
                 let right = match rhs {
-                    Input::Param(i) => bits(i) as i32,
-                    Input::Immediate(n) => n,
+                    Operand::Param(i) => bits(i) as i32,
+                    Operand::Immediate(n) => n,
                 };
-                match op {
-                    Arithmetic::AddI32 => left.checked_add(right)? as u64,
-                    Arithmetic::SubI32 => left.checked_sub(right)? as u64,
+                if subtract {
+                    left.checked_sub(right)? as u64
+                } else {
+                    left.checked_add(right)? as u64
                 }
             }
-            ScalarExpr::Field { ordinal } => {
+            InlineValue::Sequence { ref steps, result } => evaluate(steps, result, bits)?,
+            InlineValue::Field(ordinal) => {
                 let operation = &body.suffix(body.entry_pc)[usize::from(ordinal)];
                 let slot = operation.a() as usize;
                 let object = edges
@@ -607,4 +613,28 @@ fn bind_prefix<T: Copy>(bank: &mut [T], base: usize, users: usize, captures: &[T
         bank.copy_within(base..base + users, end);
         bank[base..end].copy_from_slice(captures);
     }
+}
+
+/// A numeric failure is a miss. The actual callee supplies the diagnostic.
+#[inline(never)]
+fn evaluate(steps: &[Step], result: Input, argument: impl Fn(u16) -> u64) -> Option<u64> {
+    let mut values = [0; MAX_STEPS];
+    let read = |input, values: &[u64; MAX_STEPS]| match input {
+        Input::Param(i) => argument(i),
+        Input::Step(i) => values[usize::from(i)],
+    };
+    for (i, &step) in steps.iter().enumerate() {
+        values[i] = match step {
+            Step::Constant { bits, .. } => bits,
+            Step::Numeric { op, lhs, rhs } => {
+                let right = match rhs {
+                    Some(Right::Input(input)) => read(input, &values),
+                    Some(Right::Immediate(n)) => n as u64,
+                    None => 0,
+                };
+                op.evaluate(read(lhs, &values), right).ok()?
+            }
+        };
+    }
+    Some(read(result, &values))
 }

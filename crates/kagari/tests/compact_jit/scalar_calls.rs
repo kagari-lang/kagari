@@ -5,7 +5,7 @@ use kagari::engine::{
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{DriveStatus, Limits},
@@ -75,7 +75,11 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         );
         assert_eq!(
             actor.jit_entries() - before,
-            4,
+            if through_middle || EXECUTION_CANCELLATION {
+                4
+            } else {
+                3
+            },
             "through_middle={through_middle}"
         );
     }
@@ -122,8 +126,9 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     );
 
     // Every position matters: the outgoing values are (7, 2, 8, 9), not (9, 2, 9, 9).
+    let entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
     assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7298);
-    assert_eq!(actor.jit_entries(), 5);
+    assert_eq!(actor.jit_entries(), 3 + entries);
 
     // The same overflowing arguments must fail at admission or at the
     // callee's operation, in that order. A real nested entry warms Scratch.
@@ -150,7 +155,6 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(at.function(), &combine);
     assert_eq!(at.word_pc(), overflow_pc);
     assert_eq!(scalar.jit_entries(), 2);
-    let entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
     assert_eq!(scalar.call(wrapper, (7, 2), &cancel).unwrap(), 9);
     assert_eq!(scalar.jit_entries(), 2 + entries);
 
@@ -177,7 +181,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         .unwrap();
     program.publish(update).unwrap();
     assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
-    assert_eq!(actor.jit_entries(), 7);
+    assert_eq!(actor.jit_entries(), 3 + 2 * entries);
     // Only the callee changed. The same actor and wrapper must now subtract.
     assert_eq!(scalar.call(wrapper, (7, 2), &cancel).unwrap(), 5);
     assert_eq!(scalar.jit_entries(), 2 + 2 * entries);
@@ -193,7 +197,83 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         RuntimeErrorKind::StaleHandle
     );
     assert_eq!(actor.call(caller, (7, 2), &cancel).unwrap(), 7280);
-    assert_eq!(actor.jit_entries(), 9);
+    assert_eq!(actor.jit_entries(), 3 + 3 * entries);
+}
+
+#[test]
+fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///jit-mixed-calls.kgr", MIXED, &cancel);
+    let index = function_ref(&product, "checked");
+    let leaf = product.function(index).unwrap().identity.clone();
+    // Six checked operations fit. The ninth exceeds the flattened budget
+    // even though both wrappers and their call chains are short.
+    let twice = product
+        .inline_target(function_ref(&product, "twice"))
+        .unwrap();
+    assert_eq!(twice.depth, 2);
+    assert!(
+        product
+            .inline_target(function_ref(&product, "thrice"))
+            .is_none()
+    );
+    let multiply = opcode_pc(&product, "checked", Opcode::MulI32Imm);
+    let remainder = opcode_pc(&product, "checked", Opcode::NumericBinary);
+    let engine = core_engine(&cancel).unwrap();
+    let reference = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
+    let interpreted = engine.link(reference, &cancel).unwrap();
+    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 2,
+        ..Limits::default()
+    });
+    actor.start_backend_observation();
+    assert_eq!(actor.call(outer, (5, 7), &cancel).unwrap(), 5);
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
+
+    let mut vm = interpreted.runtime(Default::default());
+    let baseline = interpreted.bind::<(i32, i32), i32>("outer").unwrap();
+    assert_eq!(vm.call(baseline, (5, 7), &cancel).unwrap(), 5);
+    for (args, reason, pc) in [
+        // Only the discarded product fails. No later miss can mask its deletion.
+        ((715_827_883, 7), "integer overflow", multiply),
+        ((i32::MAX, 0), "integer overflow", multiply),
+        ((1, 0), "integer remainder by zero", remainder),
+    ] {
+        let before = actor.jit_entries();
+        for error in [
+            actor.call(outer, args, &cancel).unwrap_err(),
+            vm.call(baseline, args, &cancel).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+            assert_eq!(error.to_string(), reason);
+            let at = error.location().unwrap();
+            assert_eq!(at.function(), &leaf);
+            assert_eq!(at.word_pc(), pc);
+        }
+        assert_eq!(actor.jit_entries() - before, 2);
+        assert_eq!(actor.call(outer, (-12, 3), &cancel).unwrap(), -2);
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 4 } else { 3 }
+        );
+    }
+
+    let thrice = program.bind::<(i32, i32), i32>("thrice").unwrap();
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        ..Limits::default()
+    });
+    actor.start_backend_observation();
+    assert_eq!(actor.call(thrice, (5, 11), &cancel).unwrap(), 4);
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 5);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(thrice, (5, 11), &cancel).unwrap(), 4);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 5 } else { 1 }
+    );
 }
 
 #[test]

@@ -255,6 +255,16 @@ pub struct TypedConstant {
 }
 
 impl TypedConstant {
+    /// Return the canonical scalar carrier, excluding strings and invalid pairs.
+    pub fn scalar_bits(&self) -> Option<u64> {
+        match (&self.value, self.ty) {
+            (ConstantOperand::Unit, BuiltinType::Unit) => Some(0),
+            (ConstantOperand::Bool(value), BuiltinType::Bool) => Some(u64::from(*value)),
+            (ConstantOperand::Char(value), BuiltinType::Char) => Some(u64::from(u32::from(*value))),
+            _ => self.value.numeric_payload(self.ty),
+        }
+    }
+
     pub(super) fn string(&self) -> Option<&str> {
         match (&self.value, self.ty) {
             (ConstantOperand::Str(text), BuiltinType::String) => Some(text),
@@ -263,13 +273,7 @@ impl TypedConstant {
     }
 
     pub fn is_canonical(&self) -> bool {
-        matches!(
-            (&self.value, self.ty),
-            (ConstantOperand::Unit, BuiltinType::Unit)
-                | (ConstantOperand::Bool(_), BuiltinType::Bool)
-                | (ConstantOperand::Char(_), BuiltinType::Char)
-                | (ConstantOperand::Str(_), BuiltinType::String)
-        ) || self.value.numeric_payload(self.ty).is_some()
+        self.string().is_some() || self.scalar_bits().is_some()
     }
 }
 

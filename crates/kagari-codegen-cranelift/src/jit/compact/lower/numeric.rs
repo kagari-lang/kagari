@@ -22,16 +22,39 @@ use kagari_types::{
 };
 use std::{cmp::Ordering, mem::offset_of};
 
+#[derive(Clone, Copy)]
+pub(super) enum Operand {
+    Value((ValueType, ir::Value)),
+    Immediate(i32),
+}
+
+/// Numeric guards either report this frame's PC or take the original call
+/// before publishing any part of a speculative scalar computation.
+#[derive(Clone, Copy)]
+pub(super) enum Exit {
+    Trap(usize),
+    Miss(ir::Block),
+}
+
 impl BodyLowering<'_> {
+    pub(super) fn operand(
+        &mut self,
+        source: ScalarOperand,
+    ) -> Result<Operand, BackendCompileError> {
+        Ok(match source {
+            ScalarOperand::Slot(index) => Operand::Value(self.read(index)?),
+            ScalarOperand::Immediate(value) => Operand::Immediate(value),
+        })
+    }
+
     pub(super) fn numeric(
         &mut self,
-        pc: usize,
+        exit: Exit,
         op: ScalarOperation,
-        dst: u32,
-        lhs: ScalarOperand,
-        rhs: Option<ScalarOperand>,
-    ) -> Result<(), BackendCompileError> {
-        let (ty, value) = match op {
+        lhs: Operand,
+        rhs: Option<Operand>,
+    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        Ok(match op {
             ScalarOperation::BitNot(domain) => self.numeric_bit_not(domain, lhs)?,
             ScalarOperation::BitAnd(domain) => {
                 self.numeric_bits(domain, lhs, binary_rhs(rhs)?, |this, x, y| {
@@ -49,7 +72,7 @@ impl BodyLowering<'_> {
                 })?
             }
             ScalarOperation::Integer { domain, op } => {
-                self.numeric_integer(pc, domain, op, lhs, rhs)?
+                self.numeric_integer(exit, domain, op, lhs, rhs)?
             }
             ScalarOperation::FloatAdd(domain) => {
                 self.numeric_float(domain, lhs, rhs, |this, x, y| this.builder.ins().fadd(x, y))?
@@ -69,7 +92,7 @@ impl BodyLowering<'_> {
                 })?
             }
             ScalarOperation::Shift { kind, count_domain } => {
-                self.numeric_shift(pc, kind, count_domain, lhs, binary_rhs(rhs)?)?
+                self.numeric_shift(exit, kind, count_domain, lhs, binary_rhs(rhs)?)?
             }
             ScalarOperation::Compare { domain, condition } => (
                 ValueType::Bool,
@@ -116,7 +139,7 @@ impl BodyLowering<'_> {
                 self.pack_integer(target, value)?
             }
             ScalarOperation::IntegerNeg(domain) => {
-                self.numeric_integer(pc, domain, Sub, ScalarOperand::Immediate(0), Some(lhs))?
+                self.numeric_integer(exit, domain, Sub, Operand::Immediate(0), Some(lhs))?
             }
             ScalarOperation::FloatNeg(domain) => {
                 let ty = float_representation(domain);
@@ -130,33 +153,31 @@ impl BodyLowering<'_> {
                     self.builder.ins().icmp_imm_u(IntCC::Equal, value, 0),
                 )
             }
-        };
-        self.write(dst, ty, value)
+        })
     }
 
     fn numeric_operand(
         &mut self,
-        operand: ScalarOperand,
+        operand: Operand,
         expected: ValueType,
     ) -> Result<ir::Value, BackendCompileError> {
         match operand {
-            ScalarOperand::Slot(index) => {
-                let (actual, value) = self.read(index)?;
+            Operand::Value((actual, value)) => {
                 if actual == expected {
                     return Ok(value);
                 }
             }
-            ScalarOperand::Immediate(value) if expected == ValueType::I32 => {
+            Operand::Immediate(value) if expected == ValueType::I32 => {
                 return Ok(self.builder.ins().iconst(types::I32, i64::from(value)));
             }
-            ScalarOperand::Immediate(value)
+            Operand::Immediate(value)
                 if i8::try_from(value).is_ok()
                     && (expected == ValueType::I64 || expected == ValueType::U64 && value >= 0) =>
             {
                 // The verified operation determines the carrier, including unsigned shifts.
                 return Ok(self.builder.ins().iconst(types::I64, i64::from(value)));
             }
-            ScalarOperand::Immediate(_) => {}
+            Operand::Immediate(_) => {}
         }
         Err(internal_error(
             "mismatched Compact JIT numeric operand type",
@@ -176,7 +197,7 @@ impl BodyLowering<'_> {
     fn unpack_integer(
         &mut self,
         domain: IntegerType,
-        operand: ScalarOperand,
+        operand: Operand,
     ) -> Result<ir::Value, BackendCompileError> {
         let value = self.numeric_operand(operand, integer_representation(domain))?;
         // Sealed operands are in domain but may use wider Compact carriers.
@@ -197,16 +218,16 @@ impl BodyLowering<'_> {
 
     fn numeric_integer(
         &mut self,
-        pc: usize,
+        exit: Exit,
         domain: IntegerType,
         op: IntegerBinaryOp,
-        lhs: ScalarOperand,
-        rhs: Option<ScalarOperand>,
+        lhs: Operand,
+        rhs: Option<Operand>,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let lhs = self.unpack_integer(domain, lhs)?;
         let rhs = self.unpack_integer(domain, binary_rhs(rhs)?)?;
         let value = match op {
-            Div | Rem => self.numeric_div_rem(pc, domain, op == Rem, lhs, rhs)?,
+            Div | Rem => self.numeric_div_rem(exit, domain, op == Rem, lhs, rhs)?,
             Add | Sub | Mul => {
                 let (value, overflow) = match (op, domain.layout().1) {
                     (Add, true) => self.builder.ins().sadd_overflow(lhs, rhs),
@@ -217,7 +238,7 @@ impl BodyLowering<'_> {
                     (Mul, false) => self.builder.ins().umul_overflow(lhs, rhs),
                     _ => unreachable!(),
                 };
-                self.trap_if(ScalarTrap::Overflow, pc, overflow)?;
+                self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
                 value
             }
         };
@@ -227,8 +248,8 @@ impl BodyLowering<'_> {
     fn numeric_bits(
         &mut self,
         domain: IntegerType,
-        lhs: ScalarOperand,
-        rhs: ScalarOperand,
+        lhs: Operand,
+        rhs: Operand,
         emit: impl FnOnce(&mut Self, ir::Value, ir::Value) -> ir::Value,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let lhs = self.unpack_integer(domain, lhs)?;
@@ -240,7 +261,7 @@ impl BodyLowering<'_> {
     fn numeric_bit_not(
         &mut self,
         domain: IntegerType,
-        operand: ScalarOperand,
+        operand: Operand,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let value = self.unpack_integer(domain, operand)?;
         let result = self.builder.ins().bnot(value);
@@ -249,7 +270,7 @@ impl BodyLowering<'_> {
 
     fn numeric_div_rem(
         &mut self,
-        pc: usize,
+        exit: Exit,
         domain: IntegerType,
         remainder: bool,
         lhs: ir::Value,
@@ -261,7 +282,7 @@ impl BodyLowering<'_> {
         } else {
             ScalarTrap::DivideByZero
         };
-        self.trap_if(trap, pc, zero)?;
+        self.trap_if(trap, exit, zero)?;
 
         let (bits, signed) = domain.layout();
         if signed {
@@ -270,7 +291,7 @@ impl BodyLowering<'_> {
             let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, lhs, min as i64);
             let is_neg_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
             let overflow = self.builder.ins().band(is_min, is_neg_one);
-            self.trap_if(ScalarTrap::Overflow, pc, overflow)?;
+            self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
         }
         Ok(match (signed, remainder) {
             (true, false) => self.builder.ins().sdiv(lhs, rhs),
@@ -282,11 +303,11 @@ impl BodyLowering<'_> {
 
     fn numeric_shift(
         &mut self,
-        pc: usize,
+        exit: Exit,
         kind: ShiftKind,
         count_domain: IntegerType,
-        lhs: ScalarOperand,
-        rhs: ScalarOperand,
+        lhs: Operand,
+        rhs: Operand,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let domain = kind.domain();
         let lhs = self.unpack_integer(domain, lhs)?;
@@ -299,7 +320,7 @@ impl BodyLowering<'_> {
             count,
             i64::from(bits),
         );
-        self.trap_if(ScalarTrap::ShiftOutOfRange, pc, invalid)?;
+        self.trap_if(ScalarTrap::ShiftOutOfRange, exit, invalid)?;
         let count = self.resize_integer(count, types::I32, false);
         let value = match kind {
             ShiftKind::Left(_) => self.builder.ins().ishl(lhs, count),
@@ -312,8 +333,8 @@ impl BodyLowering<'_> {
     fn numeric_float(
         &mut self,
         domain: FloatType,
-        lhs: ScalarOperand,
-        rhs: Option<ScalarOperand>,
+        lhs: Operand,
+        rhs: Option<Operand>,
         emit: impl FnOnce(&mut Self, ir::Value, ir::Value) -> ir::Value,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let ty = float_representation(domain);
@@ -355,7 +376,7 @@ impl BodyLowering<'_> {
         &mut self,
         source: FloatType,
         target: IntegerType,
-        operand: ScalarOperand,
+        operand: Operand,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let value = self.numeric_operand(operand, float_representation(source))?;
         let (bits, signed) = target.layout();
@@ -385,12 +406,12 @@ impl BodyLowering<'_> {
         &mut self,
         domain: ComparisonDomain,
         condition: Comparison,
-        lhs: ScalarOperand,
-        rhs: ScalarOperand,
+        lhs: Operand,
+        rhs: Operand,
     ) -> Result<ir::Value, BackendCompileError> {
         let (ty, lhs) = match lhs {
-            ScalarOperand::Slot(index) => self.read(index)?,
-            immediate @ ScalarOperand::Immediate(_) => (
+            Operand::Value(value) => value,
+            immediate @ Operand::Immediate(_) => (
                 ValueType::I32,
                 self.numeric_operand(immediate, ValueType::I32)?,
             ),
@@ -422,7 +443,7 @@ impl BodyLowering<'_> {
     }
 }
 
-fn binary_rhs(rhs: Option<ScalarOperand>) -> Result<ScalarOperand, BackendCompileError> {
+fn binary_rhs(rhs: Option<Operand>) -> Result<Operand, BackendCompileError> {
     rhs.ok_or_else(|| internal_error("missing Compact JIT numeric right operand"))
 }
 

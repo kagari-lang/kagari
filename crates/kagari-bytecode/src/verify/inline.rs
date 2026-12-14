@@ -5,14 +5,18 @@
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::representation::semantic_representation,
     ids::FunctionRef,
-    inline::{Arithmetic, Input, ScalarExpr},
+    inline::{Input, MAX_STEPS, Right, ScalarExpr, Step},
 };
 
 use super::{ClosureEntry, VerifiedCompactProgram, VerifyError};
 use crate::{
-    program::CompactFunction,
-    word::{DecodedInstruction, Opcode, Operands, ResultSlot},
+    program::{CompactFunction, CompactProgram, ModuleRef, TypedConstant},
+    word::{
+        DecodedInstruction, Opcode, Operands, ResultSlot,
+        numeric::{RightOperand, scalar_operation},
+    },
 };
 
 // Bound analysis per body independently of recursion or the number of paths
@@ -23,7 +27,7 @@ const LANES: usize = 16;
 
 /// Logical stack demand includes the selected callee and all nested calls.
 /// Bank end offsets are relative to each of the two callee bases.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineTarget {
     pub value: ScalarExpr,
     pub depth: u32,
@@ -32,19 +36,21 @@ pub struct InlineTarget {
 
 impl VerifiedCompactProgram {
     /// Return the product-local expression proved for this wire function.
-    pub fn inline_target(&self, function: FunctionRef) -> Option<InlineTarget> {
-        self.inline_targets.get(function.index()).copied().flatten()
+    pub fn inline_target(&self, function: FunctionRef) -> Option<&InlineTarget> {
+        self.inline_targets.get(function.index())?.as_ref()
     }
 }
 
 pub(super) fn derive(
-    functions: &[CompactFunction],
+    program: &CompactProgram,
+    owners: &[ModuleRef],
     decoded: &[Vec<DecodedInstruction>],
     closures: &[Option<ClosureEntry>],
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<InlineTarget>>, VerifyError> {
     // Each sweep visits at most the verified product size. Recursive
     // cycles without a complete expression never seed themselves.
+    let functions = &program.functions;
     let mut known = vec![None; functions.len()];
     for depth in 1..=MAX_DEPTH {
         let mut changed = false;
@@ -57,8 +63,14 @@ pub(super) fn derive(
             {
                 continue;
             }
-            if let Some(summary) = summarize(f, &decoded[id], closures[id].as_ref(), &known, depth)
-            {
+            if let Some(summary) = summarize(
+                f,
+                &decoded[id],
+                closures[id].as_ref(),
+                &known,
+                depth,
+                &program.modules[owners[id].index()].constants,
+            ) {
                 known[id] = Some(summary);
                 changed = true;
             }
@@ -76,6 +88,7 @@ fn summarize(
     closure: Option<&ClosureEntry>,
     known: &[Option<InlineTarget>],
     limit: u32,
+    constants: &[TypedConstant],
 ) -> Option<InlineTarget> {
     // Capture declarations are a parameter prefix, never operations.
     let entry = closure.map_or(0, ClosureEntry::entry_pc);
@@ -95,60 +108,35 @@ fn summarize(
     let refs = user_refs + hidden_refs;
     let scalars = user_scalars + hidden_scalars;
     for (i, slot) in slots[..scalars].iter_mut().enumerate() {
-        *slot = Some(ScalarExpr::Param(i as u16));
+        *slot = Some(Value::Scalar(Input::Param(i as u16)));
     }
     let mut ends = [
         (f.refs.len() + usize::from(f.max_out_refs)) as u32,
         extent as u32,
     ];
     let mut depth = 1;
-    let mut checks = 0;
-    for (ordinal, step) in steps.iter().enumerate() {
+    let mut sequence = Vec::new();
+    let mut field = None;
+    for (ordinal, &step) in steps.iter().enumerate() {
         let (dst, value) = match (step.opcode, step.operands) {
             (Opcode::MoveScalar | Opcode::MoveToOutScalar, Operands::Ab { a, b }) => {
                 (a, slots[b as usize]?)
             }
-            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => (dst, ScalarExpr::Immediate(imm)),
-            (op @ (Opcode::AddI32 | Opcode::SubI32), Operands::Abc { a, b, c }) => {
-                checks += 1;
-                (
-                    a,
-                    ScalarExpr::Binary {
-                        op: if op == Opcode::AddI32 {
-                            Arithmetic::AddI32
-                        } else {
-                            Arithmetic::SubI32
-                        },
-                        lhs: slots[b as usize]?.parameter()?,
-                        rhs: slots[c as usize]?.input()?,
-                    },
-                )
+            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => {
+                let ty = semantic_representation(f.scalars[dst as usize].semantic_type());
+                let bits = i64::from(imm) as u64;
+                (dst, append(&mut sequence, Step::Constant { ty, bits })?)
             }
-            (op @ (Opcode::AddI32Imm | Opcode::SubI32Imm), Operands::AluImm { dst, lhs, imm }) => {
-                checks += 1;
-                (
-                    dst,
-                    ScalarExpr::Binary {
-                        op: if op == Opcode::AddI32Imm {
-                            Arithmetic::AddI32
-                        } else {
-                            Arithmetic::SubI32
-                        },
-                        lhs: slots[lhs as usize]?.parameter()?,
-                        rhs: Input::Immediate(imm),
-                    },
-                )
+            (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
+                let bits = constants.get(index as usize)?.scalar_bits()?;
+                let ty = semantic_representation(f.scalars[reg as usize].semantic_type());
+                (reg, append(&mut sequence, Step::Constant { ty, bits })?)
             }
             (Opcode::GetStructFieldScalar, Operands::AggregateRead { receiver, dst, .. })
-                if (receiver as usize) < refs =>
+                if (receiver as usize) < refs && field.is_none() && sequence.is_empty() =>
             {
-                checks += 1;
-                (
-                    dst,
-                    ScalarExpr::Field {
-                        ordinal: ordinal as u16,
-                    },
-                )
+                field = Some(ordinal as u16);
+                (dst, Value::Field)
             }
             (
                 Opcode::CallDirect,
@@ -159,7 +147,7 @@ fn summarize(
                     ..
                 },
             ) => {
-                let child = known[target as usize]?;
+                let child = known[target as usize].as_ref()?;
                 if child.depth >= limit || child.ends[0] != 0 {
                     return None;
                 }
@@ -167,16 +155,95 @@ fn summarize(
                 // Empty windows use zero on the wire and start after locals at entry.
                 let base = scalar_base.max(locals as u32);
                 ends[1] = ends[1].max(base.checked_add(child.ends[1])?);
-                checks += usize::from(child.value.fallible());
-                let v = child.value.substitute(slots.get(base as usize..)?)?;
+                let args = slots.get(base as usize..)?;
+                let value = substitute(&mut sequence, &child.value, args)?;
                 slots[locals..].fill(None);
-                (dst, v)
+                (dst, value)
             }
-            _ => return None,
+            _ => {
+                let numeric = scalar_operation(step)?;
+                let lhs = slots[numeric.lhs as usize]?.input()?;
+                let rhs = match numeric.rhs {
+                    Some(RightOperand::Slot(i)) => Some(Right::Input(slots[i as usize]?.input()?)),
+                    Some(RightOperand::Immediate(n)) => Some(Right::Immediate(n)),
+                    None => None,
+                };
+                let step = Step::Numeric {
+                    op: numeric.op,
+                    lhs,
+                    rhs,
+                };
+                (numeric.dst, append(&mut sequence, step)?)
+            }
         };
         slots[dst as usize] = Some(value);
     }
-    let value = slots[result as usize]?;
-    // An overwritten checked computation or an unused inner trap cannot vanish.
-    (checks == usize::from(value.fallible())).then_some(InlineTarget { value, depth, ends })
+
+    let value = match (slots[result as usize]?, field, sequence.as_slice()) {
+        (Value::Field, Some(ordinal), []) => ScalarExpr::Field { ordinal },
+        (Value::Scalar(Input::Param(i)), None, []) => ScalarExpr::Param(i),
+        (Value::Scalar(Input::Step(0)), None, [step]) => ScalarExpr::Single(*step),
+        (Value::Scalar(result), None, _) => ScalarExpr::Compute {
+            steps: sequence.into(),
+            result,
+        },
+        _ => return None,
+    };
+    Some(InlineTarget { value, depth, ends })
+}
+
+#[derive(Clone, Copy)]
+enum Value {
+    Scalar(Input),
+    Field,
+}
+
+impl Value {
+    fn input(self) -> Option<Input> {
+        match self {
+            Self::Scalar(input) => Some(input),
+            Self::Field => None,
+        }
+    }
+}
+
+fn append(steps: &mut Vec<Step>, step: Step) -> Option<Value> {
+    if steps.len() == MAX_STEPS {
+        return None;
+    }
+    let output = Input::Step(steps.len() as u8);
+    steps.push(step);
+    Some(Value::Scalar(output))
+}
+
+/// Append every child step once in source order. Repeated references share
+/// its result and overwritten results still participate in fault order.
+fn substitute(steps: &mut Vec<Step>, child: &ScalarExpr, args: &[Option<Value>]) -> Option<Value> {
+    let arg = |n: u16| args.get(usize::from(n)).copied().flatten();
+    if let ScalarExpr::Param(i) = child {
+        return arg(*i);
+    }
+    let (operations, result) = child.computation()?;
+    let base = steps.len();
+    if base + operations.len() > MAX_STEPS {
+        return None;
+    }
+    let resolve = |input| match input {
+        Input::Param(i) => arg(i)?.input(),
+        Input::Step(i) => Some(Input::Step(base as u8 + i)),
+    };
+    for &step in operations.iter() {
+        steps.push(match step {
+            Step::Constant { .. } => step,
+            Step::Numeric { op, lhs, rhs } => Step::Numeric {
+                op,
+                lhs: resolve(lhs)?,
+                rhs: match rhs {
+                    Some(Right::Input(i)) => Some(Right::Input(resolve(i)?)),
+                    immediate => immediate,
+                },
+            },
+        });
+    }
+    Some(Value::Scalar(resolve(result)?))
 }
