@@ -1056,3 +1056,142 @@ lower-cost implementation of the same multiply and remainder alone cannot
 explain or recover a gap of over 500 µs in the helper form. The separate
 packed array control took 25.120 µs (25.097–25.153) versus 2,742.792 µs
 in the baseline JIT. Prioritize managed access independently of inlining.
+
+### JV00 Attribution and failure controls
+
+A second Release experiment changed only the lease source in callbacks.
+The native invocation already pins an `Arc<CodeLease>` for its entire
+lifetime. Borrow that owner for effects (E), calls (C), or both (D).
+A retains the original clone. Sequence AECD DCEA in fresh processes,
+same three warmups, eleven samples and verified micro inputs. The
+generated calling convention, checks and packets are unchanged.
+
+| ns per operation | A | E | C | D |
+|---|---:|---:|---:|---:|
+| Helper | 110.300 | 110.408 | 109.779 | 110.508 |
+| Field | 58.192 | 55.987 | 57.067 | 55.196 |
+| Getter | 162.669 | 158.588 | 163.688 | 159.249 |
+| Array update | 55.528 | 53.843 | 58.279 | 54.175 |
+| Option | 353.783 | 348.655 | 358.465 | 351.408 |
+| Stateless closure | 150.577 | 152.687 | 148.758 | 148.044 |
+
+E improves the field path by 3.8% and packed update by 3.0%. Helper
+ranges A 109.750–110.850 and C 109.517–110.042 overlap. D does not
+add the individual effects. Reject a separate lifetime mechanism for
+this gain. Reuse the already pinned metadata when removing whole
+callbacks. No experimental hooks ship in the worker or Runtime.
+
+For an independent limit on possible loop simplification, port the
+recurrences and micro kernels to Rust with checked operations, in-process
+private values, black-box runtime length and result, and the same Rust
+oracle. Use a non-inlined wrapper per kernel, double the batch to 5 ms,
+then use three warmups and eleven samples in each of three fresh Release
+processes. Exclude the actor, quotas, reentry and precise fault recovery.
+The scalar and local counter forms shared one machine body (4.396 and
+4.384 ns per update). Its eleven-instruction loop used a shifted add,
+`smull`, shifts and `msub`, and retained the checked sum. The getter and
+stateless callback both collapsed to `bic`, `mov`, `ret`. There is no
+per-iteration timing for these eliminated loops. Option took 0.621 ns
+per item and the fixed 256-element packed update 0.311 ns. These are
+isolated controls, never a forecast of managed execution.
+
+For recovery, link the same stripped artifact into ordinary and eager
+engines. Call typed `(i32) -> i32` exports with 2, and 4 for the failing
+four-element array or the indicated overflow input. Use three fresh
+processes, reverse engine order in the second, three warmups and eleven
+samples. Retain each result in preallocated storage for checking outside
+the clock. Batch 4,096 successes or 256 faults. Verify function identity,
+word PC, fault class and message across engines, then retry successfully
+on the same actor. Times are ns per invocation. First is a single call
+per fresh actor after linking, with coarse timer resolution. The failing
+path can finish earlier than a successful invocation.
+
+| Operation | First JIT | Warm VM / JIT | Fault VM / JIT | Observed fault site |
+|---|---:|---:|---:|---|
+| Read `Counter(x).get()`, add one | 833 | 109.90 / 290.76 | 134.77 / 316.89 | MAX, getter caller word 6 |
+| Even input produces `Some(x+2)`, add one | 584 | 125.47 / 299.03 | 118.32 / 204.59 | MAX−1, producer word 5 |
+| Invoke stateless increment | 708 | 133.81 / 308.01 | 165.20 / 288.57 | MAX, generated body word 0 |
+| Call `step(x)` | 458 | 93.47 / 209.88 | 100.91 / 189.45 | MAX, step word 0 |
+| Update local field with recurrence | 458 | 102.38 / 200.89 | 118.65 / 199.38 | MAX, field word 5 |
+| Increment index x of [11,22,33,44] | 584 | 104.32 / 278.90 | 135.25 / 240.89 | 4, bounds fault word 10 |
+| Destructure `(x,x+1)`, sum | 250 | 69.12 / 93.50 | 88.05 / 95.22 | MAX, tuple word 0 |
+| Discard `x*3` before `(x+7)%251` | 417 | 93.13 / 209.81 | 100.75 / 188.64 | MAX, discarded product word 0 |
+
+### JV00 Whole-program execution evidence
+
+The following counts come from second unobserved invocations of the
+full frozen artifacts, outside timing. Moves count outgoing reference
+and scalar stages. Reads and writes here count struct fields only.
+
+| Case | JIT / VM | Moves ref / scalar | Reads ref / scalar | Writes ref / scalar |
+|---|---:|---:|---:|---:|
+| NBody | 250017 / 0 | 7000030 / 2750085 | 11750036 / 42500120 | 0 / 18750003 |
+| List | 8511002 / 0 | 29671500 / 99001 | 57339000 / 4230000 | 0 / 4215000 |
+| Richards | 24074702 / 0 | 62869600 / 1008000 | 33104500 / 55662200 | 14182500 / 21483700 |
+| DeltaBlue | 7694196 / 56 | 14091734 / 4190585 | 10333912 / 7225340 | 372436 / 2364178 |
+| CD | 26428624 / 0 | 40914098 / 26038079 | 17112485 / 32182576 | 1361830 / 1485041 |
+| Havlak | 28797038 / 0 | 70313258 / 34617749 | 27376965 / 33529333 | 440934 / 3160633 |
+
+Match interpreted body indices to the verified KBC disassembly.
+DeltaBlue entered four i32 range bound methods 18, 18, 2 and 2 times.
+The other 16 entries were `incremental_remove` (5), `change` (4),
+`sort_by_strength` (5), `chain_test` and `projection_test` (one each).
+All five use `MakeRange`. The four methods use `RangeBound`. These
+are real projection gaps. Cover both under JV02, keeping independent
+tests for mixed execution. Shared field access and outgoing staging
+affect many more operations than these 56 entries.
+
+Use `uv run python scripts/bench.py run stdlib --group collections`
+in three processes, the middle with `-- --reverse`. Median µs per
+1,000-item invocation, VM and requested JIT respectively, were
+352.125 / 2192.667 for reserved Vec, 2247.791 / 6984.000 for full
+HashMap and 459.375 / 1490.583 for lookup. Both map cases were mixed.
+Two additional controls insert 1,000 distinct keys `17*i+1` into a
+HashSet then sum `i%97` for hits, or append `i%97` to a VecDeque then
+sum popped front values. Both verify 46,995. HashSet took 1274.166 /
+3919.958 µs (12,072 JIT and 2,000 VM entries). Deque took 364.875 /
+2219.500 µs (8,028 JIT and no VM entries). Java HashSet and ArrayDeque
+using boxed integers and the matched timing protocol took 10.580 and
+4.332 µs in separate runs.
+
+### JV00 Preparation and replacement
+
+Use a release SDK driver, one actor and one synchronous publisher.
+Build a 16-way caller fan-out with 64 unused bodies, edit a hot leaf,
+a cold function and a generic five times each, keeping the original
+closure and Future. Measure preparation, publication and adoption
+separately. Check old callable selection and current inner calls.
+On leaf edits the median VM link took 8.686 ms, eager link 28.564 ms
+including 19.757 ms native preparation. Cold and generic edits still
+spent 19.750 and 19.771 ms preparing code. Of 198 bodies, 196 had
+native entries with 61,404 text bytes. Publication took about 224 µs,
+the adopting ping 27 µs and the steady ping 167 ns. The 4,096-step
+run took 6 µs against 56.125 µs interpreted. At that difference it
+takes about 395 runs to amortize native preparation alone. A separate
+36-edit allocator run in interpreter mode ended at 15,086,651 live
+bytes against 15,085,947 initially. This excludes executable mappings.
+Measure last-owner code retirement separately in JV06.
+
+Repeat generated scale cases twice in fresh release processes with a
+counting allocator and per-phase clocks. The second diagnostic pass
+on the original engine gave these times in ms, including instrumentation.
+Linear repeats checked arithmetic, branch repeats conditional updates,
+chain varies call depth, wide varies sibling calls. Keep the order fixed
+as the first tiny input also initializes the frontend.
+
+| Family | Front | Admission | MIR | Emit | Verify | Link | Native | Text B |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Linear 128 | 13.04 | .017 | 2.71 | .16 | .11 | .05 | 1.35 | 3764 |
+| Linear 512 | 13.90 | .040 | 7.88 | .46 | .23 | .06 | 7.25 | 14508 |
+| Branch 128 | 14.20 | .036 | 7.23 | .64 | .27 | .07 | 3.84 | 8896 |
+| Branch 512 | 21.86 | .117 | 26.19 | 2.10 | .76 | .14 | 25.69 | 35008 |
+| Chain 256 | 24.95 | .138 | 23.07 | 3.20 | 2.71 | .78 | 11.20 | 33264 |
+| Wide 256 | 16.95 | .135 | 22.92 | 3.17 | 2.67 | .77 | 16.08 | 52492 |
+| Generic 48 | 21.21 | .074 | 9.94 | 1.36 | 1.15 | .41 | 6.81 | 19904 |
+
+Branch 512 (2,312 words) took 25,270 native preparation allocations,
+25.74 MB cumulative with 24.91 MB process live peak in that phase.
+Increasing branch count fourfold cost 6.7× as much native preparation.
+Treat large CFG and cold functions as distinct compilation policy risks.
+The initial scale instrumentation incorrectly accessed a slot set as
+a field. The corrected driver uses its public accessor.
