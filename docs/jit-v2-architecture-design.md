@@ -2520,3 +2520,23 @@ The backend checks a table mismatch and a parent trap after a matching
 call. The SDK checks distinct outer and inner strings through the
 literal-free wrapper. Structure, fixture formatting, fmt, workspace
 Clippy, links and diff passed.
+
+### JV07 Final independent review and tier limits
+
+Independent reviews of direct calls, tier publication, retained frames
+and source-free boundaries found no outstanding correctness blocker.
+One resource issue remained. After installing the sixteenth batch
+the worker could keep accepting other roots, recounting the text in
+each sparse image and retaining projections it could never compile.
+Cache immutable entry and text counts once per installed batch. This
+costs two machine words per reserved batch in tiered mode only. Job
+selection and stats now scan at most sixteen summaries. On permanent
+batch, text or table exhaustion the worker drops unused inputs and
+disables just their counters. In-flight jobs see no input. A single
+oversized batch leaves smaller future requests possible.
+
+A deterministic consumer fills the last batch with a waiting root,
+then tries a cold root. Neither can compile. Earlier and last entries
+remain selectable. Three Runtime and two SDK tier tests passed.
+After replacing a long module path, structure, fmt, workspace Clippy
+and diff checks passed. This does not change eager JIT or VM policy.

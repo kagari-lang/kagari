@@ -110,3 +110,39 @@ fn variable_sized_switch_and_scalar_slots_consume_the_same_budget() {
     assert_eq!(charge(&body, 4), Some(0));
     assert_eq!(charge(&body, 3), None);
 }
+
+#[test]
+fn last_batch_retires_waiting_inputs_and_preserves_published_entries() {
+    let (sender, receiver) = mpsc::sync_channel(2);
+    let published = Arc::new(AtomicU64::new(0));
+    let queue = Queue {
+        sender,
+        published: published.clone(),
+    };
+    let bodies = (0..BATCHES + 2).map(|_| Some(empty())).collect();
+    let tier = Tiered::new(queue, bodies);
+    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    let request = |index| {
+        for _ in 0..COLD {
+            tier.sample(index);
+        }
+    };
+    for index in 0..BATCHES {
+        request(index);
+        if index + 1 == BATCHES {
+            request(BATCHES);
+        }
+        receiver.try_recv().unwrap().run(&backend, &published);
+    }
+    receiver.try_recv().unwrap().run(&backend, &published);
+    request(BATCHES + 1);
+    assert!(receiver.try_recv().is_err());
+    assert!(tier.state.inputs.lock().unwrap().remaining.is_empty());
+    let stats = tier.stats();
+    assert_eq!((stats.batches, stats.entries), (BATCHES, BATCHES));
+    assert_eq!(stats.code_bytes, 4 * BATCHES);
+    assert!(stats.first_error.unwrap().contains("budget"));
+    assert!(tier.image(0, tier.snapshot()).is_some());
+    assert!(tier.image(BATCHES - 1, tier.snapshot()).is_some());
+    assert!(tier.image(BATCHES, tier.snapshot()).is_none());
+}

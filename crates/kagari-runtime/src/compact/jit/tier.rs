@@ -1,7 +1,7 @@
 //! One worker per opted-in engine. Each lease owns its counters and
 //! immutable batches. Neither a queued nor a compiling job owns the lease.
 use std::{
-    fmt,
+    fmt, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, OnceLock, Weak,
@@ -86,6 +86,8 @@ struct Inputs {
 
 struct Installed {
     generation: u64,
+    text: usize,
+    entries: usize,
     image: JitImage,
 }
 
@@ -201,18 +203,17 @@ impl Tiered {
         (installed.generation <= epoch).then_some(&installed.image)
     }
 
-    fn published(&self) -> impl Iterator<Item = &JitImage> {
+    fn published(&self) -> impl Iterator<Item = &Installed> {
         let epoch = self.queue.published.load(Ordering::Acquire);
         self.state
             .images
             .iter()
             .filter_map(OnceLock::get)
             .filter(move |batch| batch.generation <= epoch)
-            .map(|batch| &batch.image)
     }
 
     pub(crate) fn code_bytes(&self) -> usize {
-        self.published().map(JitImage::code_bytes).sum()
+        self.published().map(|batch| batch.text).sum()
     }
 
     pub(crate) fn stats(&self) -> TieredStats {
@@ -220,10 +221,10 @@ impl Tiered {
             first_error: self.state.error.get().cloned(),
             ..TieredStats::default()
         };
-        for image in self.published() {
+        for batch in self.published() {
             stats.batches += 1;
-            stats.entries += image.entry_count();
-            stats.code_bytes += image.code_bytes();
+            stats.entries += batch.entries;
+            stats.code_bytes += batch.text;
         }
         stats
     }
@@ -235,23 +236,41 @@ impl State {
             .get_or_init(|| message.chars().take(256).collect());
     }
 
+    // Only the worker retires inputs. Requests already in flight will
+    // find no projection. Published slots have already left this vector.
+    fn retire(&self, inputs: &mut Inputs) {
+        let mut skipped = false;
+        for (slot, body) in self.slots.iter().zip(mem::take(&mut inputs.remaining)) {
+            if body.is_some() {
+                slot.store(SKIP, Ordering::Relaxed);
+                skipped = true;
+            }
+        }
+        if skipped {
+            self.fail("tiered image budget reached");
+        }
+    }
+
+    fn exhausted(&self, count: usize, text_left: usize) -> bool {
+        let table = self
+            .slots
+            .len()
+            .saturating_mul(size_of::<Option<JitEntry>>());
+        count >= BATCHES || text_left == 0 || table.saturating_mul(count + 1) > TABLE_LIMIT
+    }
+
     fn select(&self, root: usize) -> Option<Batch> {
         let mut inputs = self.inputs.lock().expect("private compilation inputs");
         let input = &mut inputs.remaining;
-        input[root].as_ref()?;
-        let mut text = 0;
+        input.get(root)?.as_ref()?;
+        let mut text_left = TEXT_LIMIT;
         let mut index = 0;
-        for image in self.images.iter().filter_map(OnceLock::get) {
-            text += image.image.code_bytes();
+        for batch in self.images.iter().filter_map(OnceLock::get) {
+            text_left -= batch.text;
             index += 1;
         }
-        let table_bytes = input.len().saturating_mul(size_of::<Option<JitEntry>>());
-        if index >= BATCHES
-            || text >= TEXT_LIMIT
-            || table_bytes.saturating_mul(index + 1) > TABLE_LIMIT
-        {
-            self.slots[root].store(SKIP, Ordering::Relaxed);
-            self.fail("tiered image budget reached");
+        if self.exhausted(index, text_left) {
+            self.retire(&mut inputs);
             return None;
         }
         // Preserve the wire indices used by direct imports. Missing edges
@@ -296,7 +315,7 @@ impl State {
             bodies,
             selected,
             index,
-            text_left: TEXT_LIMIT - text,
+            text_left,
             cancel,
         })
     }
@@ -357,28 +376,36 @@ impl Job {
             Ok(Ok(image)) if !super::valid_entries(&image, &batch.bodies) => {
                 "invalid tiered native table".to_owned()
             }
-            Ok(Ok(image)) if image.code_bytes() > batch.text_left => {
-                "tiered text budget reached".to_owned()
-            }
             Ok(Ok(image)) if image.entry(self.root).is_none() => {
                 "no native entry for selected body".to_owned()
             }
             Ok(Ok(image)) => {
-                let generation = generation.expect("checked publication counter");
-                let installed =
-                    state.images[batch.index].get_or_init(|| Installed { generation, image });
-                for i in batch.selected {
-                    let value = if installed.image.entry(i).is_some() {
-                        READY + batch.index as u8
-                    } else {
-                        SKIP
-                    };
-                    state.slots[i].store(value, Ordering::Release);
+                let text = image.code_bytes();
+                if let Some(left) = batch.text_left.checked_sub(text) {
+                    let generation = generation.expect("checked publication counter");
+                    let installed = state.images[batch.index].get_or_init(|| Installed {
+                        generation,
+                        text,
+                        entries: image.entry_count(),
+                        image,
+                    });
+                    for i in batch.selected {
+                        let value = if installed.image.entry(i).is_some() {
+                            READY + batch.index as u8
+                        } else {
+                            SKIP
+                        };
+                        state.slots[i].store(value, Ordering::Release);
+                    }
+                    // Commit all choices before a new activation sees this batch.
+                    clock.store(generation, Ordering::Release);
+                    if state.exhausted(batch.index + 1, left) {
+                        state.retire(&mut state.inputs.lock().expect("private compilation inputs"));
+                    }
+                    return;
                 }
-                // The queue's sole consumer commits all slot choices before
-                // any new activation can observe this batch.
-                clock.store(generation, Ordering::Release);
-                return;
+                // A smaller batch may still fit.
+                "tiered text budget reached".to_owned()
             }
             Ok(Err(error)) => error.to_string(),
             Err(_) => "tiered compiler panicked".to_owned(),
