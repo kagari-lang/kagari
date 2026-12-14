@@ -30,13 +30,17 @@ impl BodyLowering<'_> {
                 EnumInput::Empty => self.builder.ins().iconst(self.pointer, prefix as i64),
                 EnumInput::Direct(slot) => self.load_root(roots, slot)?,
                 EnumInput::Scalar(slot) => {
-                    let bank = self.scalar_bank();
-                    let bits = self.builder.ins().load(
-                        types::I64,
-                        MemFlagsData::trusted(),
-                        bank,
-                        offset(slot, 8)?,
-                    );
+                    let bits = if let Some(region) = &self.region {
+                        self.builder.use_var(region.staged[slot as usize])
+                    } else {
+                        let bank = self.scalar_bank();
+                        self.builder.ins().load(
+                            types::I64,
+                            MemFlagsData::trusted(),
+                            bank,
+                            offset(slot, 8)?,
+                        )
+                    };
                     let high = self
                         .builder
                         .ins()
@@ -50,8 +54,7 @@ impl BodyLowering<'_> {
             self.clear_outgoing(roots, first_out, clear)?;
             return Ok(());
         }
-        let miss = self.builder.create_block();
-        self.builder.set_cold_block(miss);
+        let miss = self.effect_miss();
         let output = match op {
             EnumOp::Construct { .. } => unreachable!(),
             EnumOp::Direct { receiver } => {

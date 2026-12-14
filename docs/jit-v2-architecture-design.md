@@ -1784,3 +1784,137 @@ the signature and memory module at their owners. Structure, fixture
 format, workspace fmt, workspace Clippy and diff checks passed.
 Windows DLL, Linux and exhaustive CI remain pending. No claim of
 external ABI support for private experiments.
+
+### JV05 Substituting read-only branches
+
+The producer in `option_chain` reads a value, selects one of two
+immediate representations and returns it. The caller tests the variant
+and projects the payload. The direct ABI still allocates a shadow, tests
+admission and checks a terminal PC for each of two physical calls.
+
+**Where to substitute.** Cranelift 0.137.1's
+[inline interface](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inline.rs#L37-L96)
+delegates callee lookup and policy to its client. A temporary pass called
+[Context::inline](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L203)
+with exact module IDs and signatures, legalized earlier definitions up
+to 900 B, 400 CLIF instructions per caller and no recursive revisit.
+It eliminated the direct CLIF call but retained capacity, shadow and
+counter traffic. In ABCDDCBA order (JV00 protocol) Option went from
+11.708 to 11.063 ns at none and 11.171 to 10.388 at speed. At none
+preparation rose from 66.2 to 78.0 ms and text from 177,228 to
+197,688 B. The chain grew from 812 B with a 224 B frame to 1,472/304.
+Speed plus inlining cost 98.5 ms and 196,436 B with a 1,460/352 chain.
+The experiment still counted substituted sites in the direct counter.
+Discard that diagnostic as a physical-entry oracle and remove the pass.
+
+**Selection before the ABI.** Use the same verified projection and
+[lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+for caller and callees. Require a complete set of deferred sources,
+a forward-only region with at most three substituted levels, 24 blocks
+plus operations per candidate and 128 per caller. Inspect at most 24
+units at each rejected site. The allowlist includes pure scalar operations,
+root copies, immediate construction, tag and payload operations, field
+and array reads. Require no collecting operation, committed store,
+dynamic dispatch or poll. The same image and observation conditions
+as JV04 apply. Even when a callee has no machine frame, subtract its
+logical cost. Compute the maximum cumulative bank ends along the
+nested edges. A conservative failure goes through the original call
+and only a taken edge can exhaust a limit.
+
+```text
+attempt commits items[0] += 1
+  enabled -> capacity for wrapper and select_value
+               -> SSA parameters, roots and staged payloads
+               -> branch, checked read, checked addition
+               -> merge result and retire outgoing roots
+  any failed guard -> call wrapper at its original PC with original inputs
+                       -> exact current body and complete logical trace
+```
+
+All intermediate results including roots stay in the caller's CLIF
+graph. The backend constructs SSA merges and recomputes liveness and
+register allocation once. A miss abandons only read-only work. The
+outer write in this example precedes both routes. After independent
+review, enumerate the pure enum cases explicitly and direct their
+guards straight to the shared miss. The floating remainder leaf cannot
+call Runtime. No arbitrary resume maps or inverse dependency graph.
+
+With the same frozen controls in ABBA order, Option fell from 11.530
+to 2.499 ns (2.491–2.507), Result from 11.662 to 3.058 and enum match
+from 5.973 to 2.940. Option preparation was 65.51 vs 65.73 ms, text
+177,228 vs 175,556 B. Finalized Option chain is 596 B with an 80 B
+frame and three cold indirect calls. At +0x58 load the capacity, at
++0x78 branch on insufficiency, then select an immediate and extract
+its tag. The speed setting gives 532/80. A separate diagnostic after
+simplifying the miss edges counted 50,003 successful substituted outer
+sites in each of Option and Result, no misses and two physical entries
+(one through Runtime) per warm run. The previous total was 100,008.
+No additional enum allocation disappeared here. Both versions used
+immediates. Vec indexing stayed near 110 ns and iteration near 157.
+
+Full-size screening against the last JV04 timing candidate (ms,
+one warmup and two samples in each of four ABBA workers) gave Queens
+103.53 to 106.34, List 233.85 to 232.19, Towers 207.60 to 207.94,
+Storage 1,945.06 to 1,950.23 and Richards 1,563.29 to 1,554.64.
+Queens candidate process medians spanned 103.76–108.92. None shows
+a convincing broad gain. List substitutes only 1,500 sites. The two
+largest residual call counts in Storage and Richards are unchanged.
+
+**Constant guards after substitution.** With `% 251`, none emitted a
+zero branch and a signed MIN/-1 check, then loaded 251 again. Inspect
+only verified immediates after truncation to the integer width. Keep the
+zero and overflow exits whenever possible, including signed remainder.
+At +0x4c the direct loop now has `mov w0, #251`, `sdiv w4, w3, w0` and
+`msub w6, w4, w0, w3`. Its text shrank from 240 to 180 B, helper from
+400 to 356, whole forms from 54,960 to 54,392 with no extra spills.
+ABCDDCBA gave 4.62 to 4.53 ns direct, 4.58 to 4.76 helper, 4.58 to
+4.41 concrete generic and 6.78 to 6.69 field. Preparation 23.21 to
+23.34 ms. Speed already removed both redundant checks (54,656 B before
+and after), but direct remained 5.27 ns. Retain the smaller code at
+none. The divide dependency and loop-carried checks remain. This
+change has no general throughput claim.
+
+**Reload and live owners.** Extended the JV00 reload probe with an
+interface method, a generic choice and a closure combining both with
+a version-specific offset. The function behind 16 callers and a loop
+changes, then one of 64 cold functions, then a concrete generic choice.
+A separate bootstrap changes the interface implementation and callback.
+An old saved lambda using `10 + leaf(0)` returns 11 then 12, a new one
+102. The old callback retains 10 while observing both new interface
+dispatch and subsequent generic edits. A fixed actor keeps the first
+behavior. A suspended and a queued Future each yielded 42 and a fresh
+one 100. An untouched static initialized on first use after adoption
+stayed at 2. Instrument only a weak reference to the actual executable
+owner per image. With a lagging subscriber, the initial, preceding and
+current owners remained. Removing it released the preceding owner.
+Dropping the actor and then the program removed each remaining owner,
+which invokes Cranelift's module free. No reuse by index or signature.
+
+On the JV00 host, release SDK with source and jit, one process, four
+cycles after bootstrap, all edits rebuilt 205 bodies, 203 with code,
+60,488 B. A leaf change took 48.84 ms checking, 1.50 ms admission,
+45.53 ms MIR, 4.65 ms emission, 16.41 ms verification, 9.15 ms other
+link and 21.57 ms native preparation. Entire staging medians in ms
+were 148.00/147.43/147.43 for leaf/cold/generic. Public publish took
+234/238/238 µs including old state disposal outside the lock. Adoption
+over plain ping cost 24.5/25.6/24.4 µs. The 4,096-step loop took
+4.60/4.50/4.44 µs on first call vs 4.13/4.10/4.13 warm. A final
+observed invocation had 8,193 native entries and zero interpreted.
+Reducing JIT work alone cannot fix full frontend preparation on updates.
+
+A separate six-cycle counting allocator run released a median 355,632
+Rust heap bytes per lagging subscriber retirement after subtracting
+the actor, range 355,616–355,648. Live allocations including compiler
+and instrumentation reached 15,360,269 B after the nineteenth update.
+Executable mappings are separate. The three simultaneous owners
+account for 181,464 B of function text, excluding page rounding.
+
+Initial entry assertions failed on functions now substituted. Preserve
+canonical counts under observation, independently assert reduced warm
+counts and use an alternate explicit trap in the backend child to keep
+the real-machine terminal check. The new failure case checks frames
+one and two, wrapper and leaf PCs, high unsigned bounds, an untaken read,
+overflow and exactly one prior write. Local generated/Runtime/SDK and
+cancellation subsets passed (4/5/25/3), as did fixture formatting,
+structure, workspace fmt, Clippy, links and diff checks. No new unsafe,
+serialized representation or public policy. Cross-target CI is pending.

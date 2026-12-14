@@ -347,7 +347,7 @@ fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
 
 #[test]
 fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
-    // Each iteration enters step and source, regardless of the propagation branch.
+    // Under observation each iteration enters step and source on either branch.
     const CHAIN_ENTRIES: u64 = 1 + 2 * MICRO_N;
     type Case = (&'static str, i32, u64);
     let suites: [(&str, &str, &[Case]); 3] = [
@@ -390,7 +390,10 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
         });
         for &(name, expected, entries) in cases {
             let function = program.bind::<(), i32>(name).unwrap();
-            let entries = if name == "call_multi_arg_ref" {
+            let entries = if matches!(
+                name,
+                "call_multi_arg_ref" | "enum_match" | "option_chain" | "result_chain"
+            ) {
                 warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
             } else {
                 entries
@@ -590,4 +593,82 @@ fn pending_callers_preserve_temporaries_and_publish_before_the_first_allocation(
     assert_eq!(actor.call(read, (&spare,), &cancel).unwrap(), 35);
     assert_eq!(actor.call(read, (&next,), &cancel).unwrap(), 20);
     assert_eq!(actor.call(read, (&first,), &cancel).unwrap(), 20);
+}
+
+#[test]
+fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let pc = opcode_pc(&product, "attempt", Opcode::CallDirect);
+    let nested = opcode_pc(&product, "select_wrapper", Opcode::CallDirect);
+    let add = opcode_pc(&product, "select_value", Opcode::AddI32);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let attempt = program
+        .bind::<(ArrayRoot<i32>, u64, i32, bool), i32>("attempt")
+        .unwrap();
+    for (frames, caller, call_pc) in [(1, "attempt", pc), (2, "select_wrapper", nested)] {
+        let mut actor = program.runtime(Limits {
+            frames,
+            ..Default::default()
+        });
+        let items = actor.call(make, (9,), &cancel).unwrap();
+        assert_eq!(
+            actor.call(attempt, (&items, 1, 1, false), &cancel).unwrap(),
+            10
+        );
+        let denied = actor
+            .call(attempt, (&items, 1, 1, true), &cancel)
+            .unwrap_err();
+        assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
+        let at = denied.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some(caller));
+        assert_eq!(at.word_pc(), call_pc);
+        assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 11);
+    }
+
+    let mut actor = program.runtime(Limits {
+        frames: 3,
+        ..Default::default()
+    });
+    let items = actor.call(make, (1,), &cancel).unwrap();
+    actor.start_backend_observation();
+    assert_eq!(
+        actor.call(attempt, (&items, 0, 1, true), &cancel).unwrap(),
+        3
+    );
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor
+            .call(attempt, (&items, u64::MAX, 0, true), &cancel)
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+    let bounds = actor
+        .call(attempt, (&items, 1 << 32, 1, true), &cancel)
+        .unwrap_err();
+    assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let at = bounds.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("select_value"));
+    assert_eq!(
+        source_expression(at.source().unwrap(), "reference-mixed.kgr", MIXED),
+        "items[index]"
+    );
+    let overflow = actor
+        .call(attempt, (&items, 0, i32::MAX, true), &cancel)
+        .unwrap_err();
+    assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = overflow.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("select_value"));
+    assert_eq!(at.word_pc(), add);
+    assert_eq!(actor.call(read, (&items,), &cancel).unwrap(), 5);
 }

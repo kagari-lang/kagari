@@ -64,6 +64,13 @@ undo it. Only a complete run of argument copies from live locals into
 distinct outgoing slots can be moved to the miss path. Obtain capacity
 without reserving frames or raising errors for calls that never execute.
 
+Small forward branches may substitute a whole chain under this guard.
+Compute maximum depth and both bank ends over all candidate paths.
+Read-only intermediate roots can live in registers only until the end of
+the non-collecting region. A miss must resume the original outer call
+with the exact already evaluated inputs. A successful substitution
+counts no physical callee entry.
+
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and use a native-stack shadow after
 checking logical and machine resources. It must retain the precise

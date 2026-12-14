@@ -1074,17 +1074,33 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         JIT_STATUS_ENGINE_FAULT
     }
 
+    // The alternate explicit trap keeps the child out of read-only
+    // substitution. Exercise a real call even after CFG inlining.
     let leaf = JitBody {
-        slots: vec![],
+        slots: vec![Bool],
         param_count: 0,
         outgoing_scalars: 0,
-        blocks: vec![JitBlock {
-            instructions: vec![],
-            terminator: Return {
-                pc: 19,
-                value: None,
+        blocks: vec![
+            JitBlock {
+                instructions: vec![Constant { dst: 0, bits: 1 }],
+                terminator: Branch {
+                    condition: Truthy(0),
+                    yes: 1,
+                    no: 2,
+                },
             },
-        }],
+            JitBlock {
+                instructions: vec![],
+                terminator: Return {
+                    pc: 19,
+                    value: None,
+                },
+            },
+            JitBlock {
+                instructions: vec![],
+                terminator: Trap { pc: 20 },
+            },
+        ],
     };
     let site = DirectCall {
         pc: 3,
@@ -1096,9 +1112,9 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         terminals: Box::new([(19, None)]),
         bases: [0, 0],
         params: [0, 0],
-        ends: [0, 0],
-        consumed: [0, 0],
-        extents: [0, 0],
+        ends: [0, 1],
+        consumed: [0, 1],
+        extents: [0, 1],
         first_out: 0,
         clear: 0,
     };
@@ -1132,7 +1148,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             unexpected_call,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(1, available, [0, 0]);
+        ctx.capacity = JitCapacity::available(1, available, [0, 1]);
         ctx.finish = Some(unexpected_finish);
         let mut out = UNWRITTEN;
         // SAFETY: the image is live. Neither body has any arguments or

@@ -60,7 +60,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 entries[i] = Some(lower::define_linked(
-                    module, None, body, cancel, targets[i], &targets,
+                    module, None, body, cancel, targets[i], &targets, bodies,
                 )?);
             }
         }

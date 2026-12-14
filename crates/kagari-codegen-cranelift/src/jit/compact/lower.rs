@@ -3,8 +3,9 @@ mod call;
 mod direct;
 mod managed;
 mod numeric;
+mod region;
 
-use self::{call::CallLowering, direct::DirectCalls, numeric::Exit};
+use self::{call::CallLowering, direct::DirectCalls, numeric::Exit, region::Region};
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
@@ -34,7 +35,7 @@ pub(crate) fn define(
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    define_linked(module, symbol, body, cancel, None, &[])
+    define_linked(module, symbol, body, cancel, None, &[], &[])
 }
 
 pub(super) fn signature(module: &impl Module) -> Signature {
@@ -53,6 +54,7 @@ pub(super) fn define_linked(
     cancel: &CancellationToken,
     declared: Option<FuncId>,
     targets: &[Option<FuncId>],
+    bodies: &[Option<JitBody>],
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
@@ -91,6 +93,9 @@ pub(super) fn define_linked(
         calls,
         effects: None,
         direct_calls,
+        region: None,
+        bodies,
+        region_budget: 128,
         out,
         error,
     };
@@ -175,6 +180,9 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls,
+    region: Option<Region>,
+    bodies: &'a [Option<JitBody>],
+    region_budget: usize,
     out: ir::Value,
     error: ir::Block,
 }
@@ -268,7 +276,14 @@ impl BodyLowering<'_> {
             } => {
                 let lhs = self.operand(lhs)?;
                 let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;
-                let (ty, value) = self.numeric(Exit::Trap(pc), op, lhs, rhs)?;
+                let (ty, value) = self.numeric(
+                    self.region
+                        .as_ref()
+                        .map_or(Exit::Trap(pc), |r| Exit::Miss(r.miss)),
+                    op,
+                    lhs,
+                    rhs,
+                )?;
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Array {

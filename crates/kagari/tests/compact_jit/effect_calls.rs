@@ -777,7 +777,7 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         ("string_calls", 325_000, 5001),
     ] {
         let function = program.bind::<(), i32>(name).unwrap();
-        let entries = if name == "interface" {
+        let entries = if matches!(name, "interface" | "string_calls") {
             warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
         } else {
             entries

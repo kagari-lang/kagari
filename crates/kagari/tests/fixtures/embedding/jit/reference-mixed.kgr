@@ -110,3 +110,24 @@ fn retain(only_here: [i32], temporary: [i32], spare: [i32], divisor: i32) -> [i3
 pub fn handoff(spare: [i32], divisor: i32) -> [i32] {
     retain(make(17), make(3), spare, divisor)
 }
+
+fn select_value(items: [i32], index: u64, delta: i32) -> i32 {
+    if delta == 0 {
+        items[0]
+    } else {
+        items[index] + delta
+    }
+}
+
+fn select_wrapper(items: [i32], index: u64, delta: i32) -> i32 {
+    select_value(items, index, delta)
+}
+
+pub fn attempt(items: [i32], index: u64, delta: i32, enabled: bool) -> i32 {
+    items[0] += 1;
+    if enabled {
+        select_wrapper(items, index, delta)
+    } else {
+        items[0]
+    }
+}

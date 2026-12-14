@@ -32,6 +32,7 @@ impl BodyLowering<'_> {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     ) -> Result<(), BackendCompileError> {
+        debug_assert!(self.region.is_none());
         for slot in inputs.into_iter().flatten() {
             self.stage_bank(slot, slot)?;
         }
@@ -88,6 +89,9 @@ impl BodyLowering<'_> {
         roots: ir::Value,
         src: u32,
     ) -> Result<ir::Value, BackendCompileError> {
+        if let Some(region) = &self.region {
+            return Ok(self.builder.use_var(region.roots[src as usize]));
+        }
         Ok(self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
@@ -117,6 +121,10 @@ impl BodyLowering<'_> {
         dst: u32,
         value: ir::Value,
     ) -> Result<(), BackendCompileError> {
+        if let Some(region) = &self.region {
+            self.builder.def_var(region.roots[dst as usize], value);
+            return Ok(());
+        }
         self.builder.ins().store(
             MemFlagsData::trusted(),
             value,
@@ -152,6 +160,10 @@ impl BodyLowering<'_> {
     pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let (ty, value) = self.read(src)?;
         let bits = self.pack_scalar(ty, value);
+        if let Some(region) = &self.region {
+            self.builder.def_var(region.staged[dst as usize], bits);
+            return Ok(());
+        }
         let base = self.scalar_bank();
         self.builder
             .ins()
@@ -205,6 +217,15 @@ impl BodyLowering<'_> {
         self.missed_effect(miss, pc, inputs, output)
     }
 
+    fn effect_miss(&mut self) -> ir::Block {
+        if let Some(region) = &self.region {
+            return region.miss;
+        }
+        let miss = self.builder.create_block();
+        self.builder.set_cold_block(miss);
+        miss
+    }
+
     fn missed_effect(
         &mut self,
         miss: ir::Block,
@@ -212,6 +233,9 @@ impl BodyLowering<'_> {
         inputs: [Option<u32>; 2],
         output: Option<u32>,
     ) -> Result<(), BackendCompileError> {
+        if self.region.is_some() {
+            return Ok(());
+        }
         let join = self.builder.create_block();
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
@@ -221,7 +245,11 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn write_bits(&mut self, dst: u32, bits: ir::Value) -> Result<(), BackendCompileError> {
+    pub(super) fn write_bits(
+        &mut self,
+        dst: u32,
+        bits: ir::Value,
+    ) -> Result<(), BackendCompileError> {
         let (ty, _) = self.slot(dst)?;
         let value = self.unpack_scalar(ty, bits)?;
         self.write(dst, ty, value)
@@ -256,8 +284,7 @@ impl BodyLowering<'_> {
         layout: FieldLayout,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
-        let miss = self.builder.create_block();
-        self.builder.set_cold_block(miss);
+        let miss = self.effect_miss();
         let roots = self.roots();
         let ptr = self.object(roots, receiver, miss)?;
         let offset = self.field_offset(ptr, layout, transfer, miss)?;
@@ -349,8 +376,7 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid managed array transfer"));
         }
-        let miss = self.builder.create_block();
-        self.builder.set_cold_block(miss);
+        let miss = self.effect_miss();
         let roots = self.roots();
         let ptr = self.object(roots, receiver, miss)?;
         let header = self
@@ -500,8 +526,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let roots = self.roots();
         let (same, miss) = if text {
-            let miss = self.builder.create_block();
-            self.builder.set_cold_block(miss);
+            let miss = self.effect_miss();
             let a = self.object(roots, left, miss)?;
             let b = self.object(roots, right, miss)?;
             (self.text_equal(a, b, miss), Some(miss))

@@ -225,10 +225,11 @@ impl BodyLowering<'_> {
         rhs: Option<Operand>,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         let lhs = self.unpack_integer(domain, lhs)?;
-        let rhs = self.unpack_integer(domain, binary_rhs(rhs)?)?;
+        let rhs = binary_rhs(rhs)?;
         let value = match op {
             Div | Rem => self.numeric_div_rem(exit, domain, op == Rem, lhs, rhs)?,
             Add | Sub | Mul => {
+                let rhs = self.unpack_integer(domain, rhs)?;
                 let (value, overflow) = match (op, domain.layout().1) {
                     (Add, true) => self.builder.ins().sadd_overflow(lhs, rhs),
                     (Add, false) => self.builder.ins().uadd_overflow(lhs, rhs),
@@ -274,18 +275,27 @@ impl BodyLowering<'_> {
         domain: IntegerType,
         remainder: bool,
         lhs: ir::Value,
-        rhs: ir::Value,
+        operand: Operand,
     ) -> Result<ir::Value, BackendCompileError> {
-        let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, rhs, 0);
-        let trap = if remainder {
-            ScalarTrap::RemainderByZero
-        } else {
-            ScalarTrap::DivideByZero
-        };
-        self.trap_if(trap, exit, zero)?;
-
+        let rhs = self.unpack_integer(domain, operand)?;
         let (bits, signed) = domain.layout();
-        if signed {
+        // Match the divisor after narrowing to the operation's exact domain.
+        let mask = u64::MAX >> (64 - bits);
+        let known = match operand {
+            Operand::Immediate(n) => Some(n as u64 & mask),
+            Operand::Value(_) => None,
+        };
+        if known.is_none_or(|n| n == 0) {
+            let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, rhs, 0);
+            let trap = if remainder {
+                ScalarTrap::RemainderByZero
+            } else {
+                ScalarTrap::DivideByZero
+            };
+            self.trap_if(trap, exit, zero)?;
+        }
+
+        if signed && known.is_none_or(|n| n == mask) {
             // Kagari traps on MIN % -1 too, even where CLIF srem would yield zero.
             let (min, _) = bounds(bits, signed);
             let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, lhs, min as i64);

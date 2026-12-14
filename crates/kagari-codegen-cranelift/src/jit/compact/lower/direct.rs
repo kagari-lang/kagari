@@ -63,7 +63,7 @@ struct Shadow {
 }
 
 impl BodyLowering<'_> {
-    fn fallback_call(
+    pub(super) fn fallback_call(
         &mut self,
         site: &DirectCall,
         cancel: &CancellationToken,
@@ -88,6 +88,9 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        if self.try_region(site, cancel)? {
+            return Ok(());
+        }
         let Some(&function) = self.direct_calls.entries.get(&site.target) else {
             return self.fallback_call(site, cancel);
         };
