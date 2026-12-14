@@ -433,6 +433,7 @@ impl Execution<'_> {
 
     fn refresh_jit_banks(&mut self, banks: &mut JitBanks) {
         debug_assert_eq!(banks.pending, 0);
+        banks.static_roots = self.heap.static_root_bank().cast();
         let scratch = &mut *self.scratch;
         let frame = *scratch.frames.last().expect("admitted native frame");
         // Keep one PC per spare frame at the high end of the allocation.

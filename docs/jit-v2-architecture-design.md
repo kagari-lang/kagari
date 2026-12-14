@@ -4846,3 +4846,38 @@ bytecode, three tier, twelve SDK and three cancellation tests, fixture
 format, dump Clippy and local gates passed. Production +18 effective
 lines. Windows and broad matrices remain with CI. Next target
 publication on already initialized statics.
+
+### JV55 Read ready static references from their owner
+
+Keep [initialization and sticky failure](architecture.md#persistent-module-state)
+with Runtime as in the original Rust 1.90 LazyLock and Java SE 25
+study. Actor exclusivity lets a single live root establish readiness.
+Installation appends null cells and admits the whole prefix before
+execution. Only successful initialization and checked stores can
+write a non-null word. Both reject Host storage and null before
+commit, with no intervening reentry. Ready never becomes cold.
+
+The linked JIT receives the existing GC root base in JitBanks (+8 B
+on 64-bit). Read the current word, with the original effect on null.
+For instance, a callback can replace a static array, so [reload the
+base and value](spec/jit.md) even when the next read names the same
+slot. Reuse the access proof on retained bodies with the same prefix.
+No candidate code executes during staging. A future staging execution
+mode would need to exclude this read. AOT keeps the ordinary effect.
+
+JV30 five macro cases, two pairs, all native. CD 178.49 → 120.99 ms
+(0.671–0.685), DeltaBlue 74.03 → 66.58 (0.890–0.908), JSON +1.2%,
+Richards −0.3%, Havlak +2.4% (0.966–1.082). Separate CD effect
+callbacks 1573440 → 6732, published children 263299 → 63899.
+DeltaBlue 171790 → 63768 and 90007 → 31867. Both kept their direct
+entry counts. Text +1088 / +492 B. The earlier JV49 counts describe
+where publication began. Some children now publish at later effects.
+
+The bank-switching test now also changes a static immediate and its
+base before argument staging, matching the verified clean window.
+Independent review covered retained access, store rejection, cold
+admission and failure. Three backend, nine Runtime and nine SDK tests
+including cancellation, Host rejection, poison, reentry, skipped
+versions and publication failure passed. Local gates passed, production
++43 effective lines. Windows remains with CI. Next isolate arithmetic
+recursion from admission cost and measure deferred construction.

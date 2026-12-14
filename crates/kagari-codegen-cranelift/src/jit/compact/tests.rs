@@ -17,6 +17,7 @@ use kagari_exec::{
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{
             Call, CallWithBanks, Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StageBank,
+            StaticRoot,
         },
         JitSlot, JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
@@ -963,19 +964,31 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             overflow: Default::default(),
             slots: vec![F64],
             param_count: 0,
-            local_refs: 1,
-            outgoing_refs: 1,
+            local_refs: 2,
+            outgoing_refs: 2,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 instructions: vec![
-                    CopyRoot { src: 0, dst: 1 },
+                    StaticRoot {
+                        pc: 9,
+                        slot: 1,
+                        dst: 1,
+                    },
+                    CopyRoot { src: 0, dst: 2 },
+                    CopyRoot { src: 1, dst: 3 },
                     Constant { dst: 0, bits: 31 },
                     StageBank { src: 0, dst: 1 },
                     CallWithBanks {
                         pc: 12,
                         scalar_result: Some(0),
                     },
-                    CopyRoot { src: 0, dst: 1 },
+                    StaticRoot {
+                        pc: 13,
+                        slot: 1,
+                        dst: 1,
+                    },
+                    CopyRoot { src: 0, dst: 2 },
+                    CopyRoot { src: 1, dst: 3 },
                     StageBank { src: 0, dst: 1 },
                 ],
                 terminator: Return {
@@ -987,22 +1000,28 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     );
     let result = (-0.0f64).to_bits();
     let run = |reply, success| {
-        // Opaque inline words. Deliberately change both bases at the call.
+        // Read an inline static before staging. The callback changes
+        // the local, outgoing and static bases at the same time.
         let a = ptr::without_provenance_mut(1);
         let b = ptr::without_provenance_mut(5);
-        let mut roots = [a, ptr::null_mut()];
+        let none = ptr::null_mut();
+        let old_static = [none, b];
+        let new_static = [none, a];
+        let mut roots = [a, none, none, none];
         let mut scalars = [0, 0];
-        let mut moved = [b, ptr::null_mut()];
+        let mut moved = [b, none, none, none];
         let mut grown = [0, 0];
         let mut trace = BankTrace {
             banks: JitBanks {
                 sites: ptr::null_mut(),
+                static_roots: old_static.as_ptr(),
                 roots: roots.as_mut_ptr(),
                 scalars: scalars.as_mut_ptr(),
                 ..JitBanks::default()
             },
             next: JitBanks {
                 sites: ptr::null_mut(),
+                static_roots: new_static.as_ptr(),
                 roots: moved.as_mut_ptr(),
                 scalars: grown.as_mut_ptr(),
                 ..JitBanks::default()
@@ -1023,9 +1042,16 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             unexpected_effect,
         );
         let outcome = invoke_native(entry, &[], context);
-        assert_eq!(roots, [a, a]);
+        assert_eq!(roots, [a, b, a, b]);
         assert_eq!(scalars, [0, 31]);
-        assert_eq!(moved, [b, if success { b } else { ptr::null_mut() }]);
+        assert_eq!(
+            moved,
+            if success {
+                [b, a, b, a]
+            } else {
+                [b, none, none, none]
+            }
+        );
         assert_eq!(grown, [0, if success { result } else { 0 }]);
         (outcome, trace.trace.polls.sites)
     };

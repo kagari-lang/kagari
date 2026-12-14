@@ -258,6 +258,28 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    pub(super) fn static_root(
+        &mut self,
+        pc: usize,
+        slot: u32,
+        dst: u32,
+    ) -> Result<(), BackendCompileError> {
+        let miss = self.miss_block();
+        let base = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.runtime,
+            offset_of!(JitBanks, static_roots) as i32,
+        );
+        let value = self.bank_word(base, slot)?;
+        // A ready value may be an immediate enum. Cold, initializing and
+        // failed cells all retain null and need the original effect.
+        let ready = self.builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
+        self.require(ready, miss);
+        self.store_root(dst, value)?;
+        self.recover(miss, |this| this.effect(pc, [None, None], None))
+    }
+
     pub(super) fn literal(&mut self, dst: u32, index: u32) -> Result<(), BackendCompileError> {
         let base = self.builder.ins().load(
             self.pointer,

@@ -615,6 +615,13 @@ impl GcHeap {
         self.static_roots.resize(count, GcSlot::NULL);
     }
 
+    /// The actor admits the complete static prefix before running any body.
+    /// Only a successful reference initialization or store writes a non-null
+    /// slot. Read it again from a fresh base after every stateful transfer.
+    pub(super) fn static_root_bank(&self) -> *const GcSlot {
+        self.static_roots.as_ptr()
+    }
+
     pub(super) fn static_root(&self, slot: u32) -> GcSlot {
         self.static_roots[slot as usize]
     }

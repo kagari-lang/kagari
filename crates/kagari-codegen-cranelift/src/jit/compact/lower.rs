@@ -370,6 +370,7 @@ impl BodyLowering<'_> {
                 invert,
             } => self.equal(pc, dst, [left, right], text, invert)?,
             JitInstruction::Literal { dst, index, .. } => self.literal(dst, index)?,
+            JitInstruction::StaticRoot { pc, slot, dst } => self.static_root(pc, slot, dst)?,
             JitInstruction::Enum { pc, dst, operation } => self.enumeration(pc, dst, operation)?,
             JitInstruction::Field {
                 pc,

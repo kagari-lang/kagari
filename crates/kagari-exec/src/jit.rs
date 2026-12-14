@@ -89,6 +89,13 @@ pub enum JitInstruction {
         dst: u32,
         index: u32,
     },
+    /// Read an actor root by its linked static slot. A null word requires
+    /// the original effect at this PC, including first-use initialization.
+    StaticRoot {
+        pc: usize,
+        slot: u32,
+        dst: u32,
+    },
     /// A single-writer fixed array has its verified element layout.
     /// Snapshot its immutable count on each execution of the constructor.
     /// The current root always supplies the live base.
@@ -548,7 +555,7 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 /// prefix before writing the next stage. Only publication changes lengths.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
-/// Stateful callbacks renew both bases before resuming native code, including
+/// Stateful callbacks renew all bases before resuming native code, including
 /// self-tail handoffs. A successful cancellation poll leaves them unchanged.
 #[repr(C)]
 #[derive(Default)]
@@ -562,6 +569,10 @@ pub struct JitBanks {
     pub sites: *mut u32,
     /// Canonical scalar operands of the innermost pending call only.
     pub staged: [u64; DirectCall::BANK_LIMIT],
+    /// Read-only between helpers. Every linked StaticRoot slot in this
+    /// invocation must be in bounds, including those in retained bodies.
+    /// Only a committed reference cell has a non-null word.
+    pub static_roots: *const *mut c_void,
 }
 
 /// Independent headroom for logical frames, machine frames and both
@@ -754,7 +765,7 @@ impl JitEntry {
     /// and match the admitted layouts. The caller must supply the checked
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
-    /// Reacquire local roots from the renewed bank before further use.
+    /// Reacquire local and static roots from the renewed banks before further use.
     /// Positive direct-call capacity requires a matching current image,
     /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.

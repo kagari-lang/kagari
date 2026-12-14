@@ -1454,12 +1454,14 @@ caller-selected operation.
 [Runtime storage](spec/runtime.md#persistent-static-cells)
 and [collection semantics](spec/collection-access.md) own those distinctions.
 
-Access resolves one generation's indexed binding and one cell-table lookup, then
-checks that declaration's contract/recipe; it does not scan historical generations
-or all cells. Type/value admission and publication/collection retain their own
-semantic and graph costs. This structural property is not a measured speed claim.
-Native backends still reject unsupported accesses before entry, selecting existing
-interpreter fallback rather than restarting execution after effects.
+Linking resolves a generation's binding to one stable actor slot.
+Runtime owns the cell, its current value and the initializer recipe.
+A [linked JIT read](spec/jit.md) can recognize a ready reference
+directly in the same root table the collector scans. No access scans
+historical generations or all cells. Type and value admission, publication
+and collection retain their own semantic and graph costs. Unsupported
+native accesses select interpreter fallback before entry. No failure
+restarts a computation after effects.
 
 The design draws on [Rust 1.90 LazyLock](https://doc.rust-lang.org/1.90.0/std/sync/struct.LazyLock.html)
 for distinct construction/first-access ownership and [Java SE 25 initialization states](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html#jls-12.4.2)

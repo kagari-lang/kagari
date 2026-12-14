@@ -189,9 +189,7 @@ impl NativeDispatch {
         }
         for (body, prepared) in projected.iter_mut().zip(bodies) {
             let Some(body) = body else { continue };
-            if body.outgoing_refs > JitBody::CLEAR_LIMIT {
-                continue;
-            }
+            let can_clear = body.outgoing_refs <= JitBody::CLEAR_LIMIT;
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed
@@ -222,12 +220,25 @@ impl NativeDispatch {
                             inputs: [None, None],
                             output: None,
                         } => {
-                            if let Some(plan) = allocation(bodies, prepared, pc) {
+                            let wire = prepared.instruction(pc);
+                            if wire.opcode() == Opcode::LoadStaticRef {
+                                // The supplier's stable actor slot replaces the module-local
+                                // index at link time. Static access requires a clean window.
+                                *op = JitInstruction::StaticRoot {
+                                    pc,
+                                    slot: wire.index(),
+                                    dst: wire.a(),
+                                };
+                            } else if can_clear
+                                && let Some(plan) = allocation(bodies, prepared, pc, wire)
+                            {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
                         // Native calls keep their own cancellation polls.
-                        JitInstruction::CallWithBanks { pc, .. } if !EXECUTION_CANCELLATION => {
+                        JitInstruction::CallWithBanks { pc, .. }
+                            if can_clear && !EXECUTION_CANCELLATION =>
+                        {
                             let wire = prepared.instruction(pc);
                             if let Some(kind) = self.primitive(wire, &mut leaves) {
                                 *op = JitInstruction::Primitive {
@@ -325,8 +336,12 @@ impl NativeDispatch {
     }
 }
 
-fn allocation(bodies: &[PreparedFunc], body: &PreparedFunc, pc: usize) -> Option<Allocation> {
-    let op = body.instruction(pc);
+fn allocation(
+    bodies: &[PreparedFunc],
+    body: &PreparedFunc,
+    pc: usize,
+    op: PreparedInstruction,
+) -> Option<Allocation> {
     let (counts, bases, dst, tail) = match op.opcode() {
         Opcode::MakeStruct | Opcode::MakeEnum => {
             let (tag, counts) = match body.aggregate_site(op.extension().bits()) {

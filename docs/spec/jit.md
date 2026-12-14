@@ -261,6 +261,15 @@ return value. A Rust provider panic resumes unwinding only after control is
 back in Rust. Cold static access uses the exact initializer recipe, then
 retries the parked access without replaying prior effects.
 
+The linker can project a verified reference read to its stable actor
+slot. The actor admits the complete [static prefix](runtime.md#persistent-static-cells)
+before entering the body. A non-null word, including an immediate enum,
+is a committed reference. Copy it into the local root. For a null word
+run the original effect at the access PC to handle initialization, a
+cycle or a previous failure. Read the current slot on every execution
+and renew its base after stateful callbacks. Stores and scalar accesses
+remain with Runtime.
+
 In a JIT-enabled installation, unobserved `drive_ready()` can enter eligible
 synchronous JIT bodies, including calls made by interpreted async resumes and
 synchronous Host/Native reentry. Entry admission still occurs once; resuming an
