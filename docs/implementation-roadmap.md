@@ -2228,12 +2228,11 @@ owns record reuse and installation. See [CLI usage](spec/toolchain-tools.md#kbc-
 [SDK usage](spec/embedding-api.md) and the
 [measurements](performance-baseline.md#modular-bytecode-measurements).
 
-The active [bytecode size and loading plan](bytecode-size-and-loading-plan.md)
-owns BL00–BL06. Separate platform declarations from consumer specializations
-and eliminate redundant evidence and encoding. The
-[loading measurements](bytecode-size-and-loading-plan.md#where-warm-loading-spends-time)
-prioritize module contracts over per-function caching. Track installation,
-load and update time alongside package, host, WASM and heap sizes.
+The [bytecode size and loading evaluation](bytecode-size-and-loading-plan.md)
+met every size ceiling. Full, Diamond and copied applications met their
+load and staging targets. The [remaining small-input work](bytecode-size-and-loading-plan.md#open-result-for-small-inputs)
+is to locate the SDK and Runtime contribution to the Core and Host
+latency differences before changing caching or delivery policy.
 
 ## Other queued designs
 

@@ -261,6 +261,369 @@ Installed record seals avoid some re-encoding, but verification and linking stil
 to one module gets no proportional staging benefit. Full's steady sample spans 19.7–25.3 µs versus 19.8–20.4
 previously. It cannot isolate an interpreter change.
 
+## Bytecode size and loading
+
+The [modular bytecode workloads](#modular-bytecode-measurements) above compare MB00
+(`4de7dc9ed`) with the initial modular reader. BL00 reproduces that reader at
+`80354d108`. BL06 uses the same inputs against the revised compiler and reader from
+the 2026-12-14 19:35 UTC+8 working tree. The measured candidate uses the final
+layout. Later changes to unordered text map handling and rejection of out-of-order
+export names are outside this snapshot.
+The Diamond workspace path is fixed within this comparison. Path-dependent source
+identities make its BL00 package 39 bytes larger than the earlier run.
+
+### Deployment and reuse
+
+Report decimal file bytes. Compile one loose document as `memory:///main.kgr`
+with SDK `source,stdlib`, default release lowering, stripped source, once with Core
+and once with `with_stdlib()`. Load both outputs and call `add(19, 23)` for 42.
+One exports `pub fn add(a: i32, b: i32) -> i32 { a + b }`. The Use control adds an unused
+`use core::cmp::PartialOrd;`. Small and Many add `step1` through `step9` or
+`step99`, returning the argument plus the suffix. Ten imports `PartialOrd` and
+exercises arithmetic, comparisons, a loop and recursive Fibonacci.
+
+| Stripped files | BL00 bytes | BL06 bytes | Ceiling |
+| --- | ---: | ---: | ---: |
+| One, Core / Full | 1,466 / 677,890 | 486 / 486 | 500 |
+| Use, Core / Full | 72,492 / 677,890 | 487 / 487 | Control |
+| Small, Core / Full | 7,994 / 685,512 | 1,273 / 1,273 | Control |
+| Ten, Core / Full | 81,546 / 687,381 | 1,643 / 1,643 | Control |
+| Many, Core / Full | 72,147 / 748,380 | 8,347 / 8,347 | 15,000 |
+| Core | 2,055 | 633 | Control |
+| Math | 187,932 | 3,341 | 5,000 |
+| JR | 568,963 | 44,932 | 50,000 |
+| Full | 685,595 | 47,618 | 50,000 |
+| Diamond | 502,098 | 44,989 | 50,000 |
+| Diamond application | 501,515 | 44,007 | 50,000 |
+| Host | 3,396 | 893 | Control |
+
+One Full returned 42 on a Core engine and on a separate source-free
+Core host built with `--no-default-features`. One, Use, Small, Ten
+and Many each produced byte-identical files across both selections. All listed
+size ceilings were met. Full fell 93.1% as a standalone file. Counting the
+complete instrumented host once plus one Full file gives 10,370,075 → 7,357,954
+bytes, a 29.0% reduction in that deployment.
+The host probe checks each selected KBC and map as a contiguous byte string in
+the instrumented MSVC PE file. The PE already includes those products. Report
+selected images separately to show costs in hosts sharing an installation.
+Diamond selects JSON and Collections on a JR host. Host uses the Core binary.
+
+| Selection, BL00 → BL06 | Image bytes | Maps | Stored manifests in images | Host PE bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 553,162 → 77,221 | 19,139 | 68,785 → 26,949 | 7,981,568 → 6,729,728 |
+| Math | 673,691 → 112,303 | 22,594 | 148,652 → 57,560 | 8,292,352 → 6,936,064 |
+| JR | 1,632,842 → 241,661 | 20,125 | 386,576 → 142,098 | 9,260,032 → 7,073,792 |
+| Full | 1,911,791 → 333,274 | 23,912 | 605,659 → 227,992 | 9,684,480 → 7,310,336 |
+| Diamond | 1,348,358 → 202,111 | 19,966 | 290,488 → 105,009 | 9,260,032 → 7,073,792 |
+
+The seven-image Full selection meets the 500,000-byte ceiling. Of the 333,274
+bytes, 227,992 are stored manifests. Sum each image once. Provider maps add
+23,912 bytes. Check Core, Math, JR and Full feature sets in separate binaries.
+
+The Core host increase from 7,524,864 bytes to 7,981,568 bytes at BL00 has two
+main causes. MB00's instrumented host contains two copies of the 702,643-byte
+Core image. BL00 contains three copies of the smaller 553,162-byte image.
+These copies alone explain 254,200 extra bytes. `.text` grew by 160,256 bytes.
+The rest is 36,616 bytes of other sections and alignment. The probe itself
+accesses the image directly, so copy counts describe these exact builds.
+
+| Core host | KBC copies × bytes | .rdata B | .text B | Archive B | Compression B | Codec B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MB00 | 2 × 702,643 | 2,753,024 | 4,534,784 | 0 | 0 | 377,839 |
+| BL00 | 3 × 553,162 | 3,043,840 | 4,695,040 | 54,723 | 2,574 | 379,079 |
+| BL06 | 1 × 77,221 | 1,526,784 | 4,947,968 | 53,655 | 0 | 589,349 |
+
+Use PE raw section lengths. Enumerate function ranges in the matching PDB with
+DbgHelp, count each covered byte in `.text` once in ascending address order,
+and group symbol names by first matching substring. Archive includes
+`kagari_bytecode::wire::archive` with linking and relocation. Compression
+matches `lz4_flex`. Codec matches remaining `kagari_bytecode::wire`, `bincode`
+or `serde`. Optimizer inlining and shared generic instances limit attribution.
+Zero means no separately named range. BL06's instrumented hosts contain each
+selected image and map exactly once. The Core image's single static address
+and reduced payload more than offset a further 252,928 bytes of `.text`.
+Within the symbol-based estimate, the codec group grew by 210,270 bytes.
+
+Independently enumerate each verified graph's logical records after local
+relocation and canonical encoding. Intersect their exact bytes with all
+physical records in the selected images, without calling supplier selection.
+A required record is borrowed if absent from the union of all local files.
+Match counts and bytes each use distinct, uncompressed records. BL06 counts
+module contracts and realizations separately. Unused counts selected records
+absent from the graph. New counts generic instances whose concrete identity
+is absent. Missing counts the other absent identities. Changed counts known
+identities with different record bytes.
+
+| Records / bytes | Borrowed | Equivalent | Unused | New | Missing | Changed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Math BL00 | 120/475,669 | 120/475,669 | 7/44,218 | 0/0 | 17/55,304 | 3/45,889 |
+| JR BL00 | 199/564,849 | 199/564,849 | 120/668,504 | 2/2,497 | 17/131,145 | 63/289,513 |
+| Full BL00 | 193/543,561 | 193/543,561 | 141/748,951 | 2/2,497 | 17/134,174 | 78/392,620 |
+| Diamond BL00 | 243/619,980 | 243/619,980 | 41/426,415 | 0/0 | 17/124,974 | 10/212,334 |
+| One Full BL00 | 193/543,561 | 193/543,561 | 141/748,951 | 0/0 | 17/134,174 | 78/392,449 |
+| Math BL06 | 2/9,294 | 2/9,294 | 147/133,777 | 0/0 | 0/0 | 0/0 |
+| JR BL06 | 233/195,382 | 233/195,382 | 80/44,842 | 2/876 | 0/0 | 18/9,336 |
+| Full BL06 | 235/204,676 | 235/204,676 | 101/49,182 | 2/876 | 0/0 | 18/9,336 |
+| Diamond BL06 | 224/192,195 | 224/192,195 | 76/43,966 | 0/0 | 0/0 | 17/8,057 |
+
+Core and Host have no equivalent supplier records in either version. All Core
+image records go unused in these packages. One Full in BL06 likewise requires
+no platform record despite having 336 records (253,858 logical bytes) available.
+The application uses exactly Diamond's records. BL00's missing identities are
+the prelude and 16 common Std re-exports. BL06 no longer requires them here.
+Full's remaining changed rows are two module realizations (Vec and Random)
+and 16 generic Vec bodies. The two new specializations are one each from
+Vec and Random. Equivalent-record reuse alone would hide these costs.
+
+### Installation, loading and retirement
+
+Use the same Windows host, Rust/Cargo 1.100.1, workspace dev O1, default jobs,
+features and allocator as [MB06](#modular-bytecode-measurements). Run one
+interpreter actor with default limits. Warm file caches, rotate workloads and
+alternate builds in five fresh-process rounds, starting each group below
+38% sampled CPU. Installation is the first engine construction in a process.
+Repeat construction uses the same profile after a successful call batch.
+Repeat load reuses the original engine. Stage the changed generation from
+memory and publish before calling the same handle again. Assert 42 initially
+and 44 after update for Diamond, 43 elsewhere. The application row uses
+Diamond as a single KAPP. Exclude build and process launch. Report medians
+and min–max for the four acceptance operations. A concurrent build started
+during the first Full group despite the CPU admission threshold.
+
+| Workload | First install ms | First load ms | Repeat load ms | Stage ms |
+| --- | ---: | ---: | ---: | ---: |
+| Core MB00 | 63.3 (62.3–66.3) | 0.419 (0.394–0.420) | 0.247 (0.226–0.299) | 0.273 (0.255–0.283) |
+| Core BL00 | 71.4 (70.3–79.8) | 0.497 (0.480–0.582) | 0.399 (0.274–0.442) | 0.359 (0.307–0.601) |
+| Core BL06 | 55.7 (52.9–64.6) | 0.443 (0.436–0.463) | 0.234 (0.215–0.334) | 0.268 (0.255–0.289) |
+| Math MB00 | 140 (124–165) | 76.4 (68.3–85.7) | 75.8 (67.8–92.4) | 85.4 (83.2–96.3) |
+| Math BL00 | 181 (141–199) | 87.5 (79.1–108) | 88.1 (81.0–97.7) | 99.8 (90.0–163) |
+| Math BL06 | 113 (106–151) | 3.83 (3.69–6.33) | 3.30 (3.12–5.96) | 3.79 (3.60–6.46) |
+| JR MB00 | 382 (352–573) | 148 (124–234) | 156 (126–236) | 168 (144–269) |
+| JR BL00 | 397 (367–548) | 163 (154–179) | 174 (153–176) | 181 (170–210) |
+| JR BL06 | 310 (277–545) | 99.2 (94.4–161) | 100 (89.9–160) | 118 (109–168) |
+| Full MB00 | 559 (545–580) | 146 (136–150) | 142 (131–146) | 160 (157–171) |
+| Full BL00 | 657 (550–778) | 182 (161–265) | 183 (162–290) | 196 (180–342) |
+| Full BL06 | 454 (405–591) | 104 (95.7–308) | 97.7 (95.1–226) | 120 (107–328) |
+| Diamond MB00 | 329 (268–524) | 151 (127–207) | 152 (124–214) | 159 (146–210) |
+| Diamond BL00 | 316 (282–511) | 159 (152–287) | 160 (149–253) | 182 (169–259) |
+| Diamond BL06 | 224 (214–340) | 106 (87.3–173) | 101 (86.7–169) | 129 (104–202) |
+| Host MB00 | 67.9 (62.8–328) | 0.552 (0.530–1.08) | 0.591 (0.316–0.952) | 0.678 (0.376–1.27) |
+| Host BL00 | 77.0 (70.5–205) | 0.781 (0.681–1.41) | 0.586 (0.480–1.08) | 0.581 (0.495–1.21) |
+| Host BL06 | 58.4 (53.1–159) | 0.583 (0.543–1.26) | 0.426 (0.364–1.00) | 0.409 (0.389–0.937) |
+| Application BL00 | 284 (284–285) | 154 (151–156) | 149 (145–156) | 171 (168–179) |
+| Application BL06 | 211 (209–214) | 89.3 (87.6–93.5) | 91.0 (86.6–94.3) | 102 (99.5–120) |
+
+Each ratio is the median of five within-round BL06/reference pairs. Values at
+or below 1.00 before rounding meet the median target. Use MB00 for packages
+and BL00 for the application.
+
+| Workload | Install | First load | Repeat load | Stage |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 0.849 | 1.089 | 1.019 | 1.002 |
+| Math | 0.853 | 0.054 | 0.044 | 0.044 |
+| JR | 0.811 | 0.689 | 0.679 | 0.703 |
+| Full | 0.806 | 0.705 | 0.724 | 0.759 |
+| Diamond | 0.803 | 0.686 | 0.677 | 0.723 |
+| Host | 0.833 | 1.056 | 1.052 | 0.887 |
+| Application | 0.742 | 0.586 | 0.591 | 0.598 |
+
+The early Full and Diamond rounds overlapped background work. Repeat those
+cases and the sub-millisecond Core and Host cases in five additional alternating
+pairs against MB00. Keep this second sample separate.
+
+| Repeat | Install ms | First load ms | Repeat load ms | Stage ms |
+| --- | ---: | ---: | ---: | ---: |
+| Core MB00 | 62.6 (62.5–79.5) | 0.402 (0.393–1.008) | 0.217 (0.206–0.319) | 0.251 (0.247–0.444) |
+| Core BL06 | 54.5 (52.9–59.1) | 0.423 (0.399–0.460) | 0.303 (0.264–0.331) | 0.274 (0.261–0.289) |
+| Host MB00 | 64.6 (62.0–68.6) | 0.554 (0.522–0.597) | 0.404 (0.328–0.576) | 0.387 (0.379–0.515) |
+| Host BL06 | 53.7 (52.9–54.3) | 0.564 (0.532–0.639) | 0.377 (0.334–0.379) | 0.386 (0.381–0.399) |
+| Full MB00 | 526.8 (520.3–559.2) | 133.1 (132.3–135.2) | 133.2 (132.2–140.4) | 157.8 (151.2–184.0) |
+| Full BL06 | 415.9 (406.3–440.1) | 92.9 (91.2–93.2) | 91.6 (89.3–98.8) | 108.6 (105.8–110.3) |
+| Diamond MB00 | 262.2 (260.8–292.5) | 128.3 (126.8–129.8) | 126.1 (123.8–127.7) | 143.0 (141.9–144.0) |
+| Diamond BL06 | 208.9 (205.6–219.7) | 86.5 (85.9–88.5) | 88.4 (85.4–88.9) | 103.7 (102.6–106.1) |
+
+| Paired BL06/MB00 | Install | First load | Repeat load | Stage |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 0.854 | 1.016 | 1.269 | 1.078 |
+| Host | 0.834 | 1.079 | 0.933 | 0.984 |
+| Full | 0.773 | 0.698 | 0.687 | 0.688 |
+| Diamond | 0.791 | 0.679 | 0.701 | 0.726 |
+
+Full and Diamond meet each of the four median targets in both samples.
+The Diamond application also improves in all four operations against BL00.
+Math and JR pass in the main sample. Core remains over MB00 on first and
+repeat loads and on staging in the repeat sample. Host first load also
+misses. Host repeat load changes direction between samples.
+
+The tiny packages have no borrowed records to amortize directory parsing,
+pool decoding, supplier handling or relocation. In the second sample, median
+isolated decode rises from 44 to 59 µs on Core and 71 to 86 µs on Host.
+Verification changes by at most 2 µs. The complete artifact reader including
+fingerprinting takes 183 → 179 µs on Core and 238 → 237 µs on Host. The
+reader alone cannot explain the SDK repeat-load difference. Isolate engine
+admission, linking and allocation lifetimes on repeated tiny inputs before
+deciding whether to specialize that route. The observed deltas are tens of
+microseconds and several ranges overlap. Keep these misses open.
+
+Supporting timings compare BL00 → BL06 medians. Sum installation, first load
+and first call within each sample, excluding I/O, binding and actor creation.
+Calls average 10,000 iterations on Core, Math and Host, 100 elsewhere.
+Measure decoding including relocation, verification and Runtime linking
+separately after the update. Packaging starts with a verified program.
+The single-file application timer uses the already exported Diamond graph
+and measures only conversion to KAPP. The artifact reader includes verification so
+these diagnostics overlap. Custom Host linking requires the SDK.
+
+| Workload | Check ms | Lower + verify ms | Pack ms | Write µs | Read µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core | 52.1 → 51.1 | 1.14 → 1.12 | 0.130 → 0.132 | 331 → 323 | 138 → 161 |
+| Math | 175 → 178 | 147 → 19.2 | 25.9 → 1.61 | 385 → 348 | 204 → 148 |
+| JR | 350 → 344 | 317 → 234 | 52.1 → 32.6 | 641 → 389 | 364 → 146 |
+| Full | 392 → 382 | 314 → 241 | 54.2 → 34.2 | 656 → 367 | 331 → 180 |
+| Diamond | 341 → 338 | 297 → 230 | 52.0 → 32.2 | 1203 → 1044 | 539 → 454 |
+| Host | 58.0 → 57.8 | 1.44 → 1.39 | 0.189 → 0.184 | 335 → 330 | 148 → 151 |
+| Application | — | — | 29.0 → 18.7 | — | 306 → 143 |
+
+| Workload | Install + load + first call ms | Repeat install ms | First call µs | Steady µs | Publish µs | Adopt µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Core | 71.9 → 56.2 | 1.93 → 1.81 | 20.1 → 22.3 | 0.208 → 0.206 | 4.20 → 2.80 | 12.5 → 7.40 |
+| Math | 269 → 117 | 3.18 → 2.90 | 28.9 → 24.5 | 0.283 → 0.280 | 912 → 52.3 | 305 → 20.7 |
+| JR | 562 → 411 | 4.86 → 4.99 | 116 → 122 | 19.5 → 19.7 | 1328 → 1291 | 503 → 529 |
+| Full | 849 → 571 | 6.98 → 7.21 | 131 → 119 | 20.2 → 21.2 | 1652 → 1412 | 521 → 570 |
+| Diamond | 475 → 320 | 3.88 → 4.04 | 86.8 → 92.5 | 5.35 → 5.26 | 1557 → 1272 | 550 → 540 |
+| Host | 77.7 → 59.0 | 2.25 → 1.86 | 27.6 → 30.2 | 0.257 → 0.252 | 4.30 → 4.50 | 12.5 → 10.4 |
+| Application | 438 → 302 | 3.74 → 3.68 | 80.7 → 79.3 | 5.30 → 5.26 | 1276 → 1161 | 455 → 400 |
+
+| Workload | Decode ms | Verify ms | Link ms | Read and verify ms |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 0.108 → 0.0593 | 0.0795 → 0.0779 | 0.0683 → 0.0401 | 0.323 → 0.179 |
+| Math | 16.0 → 0.656 | 42.0 → 1.28 | 12.4 → 0.736 | 68.6 → 2.53 |
+| JR | 36.7 → 14.6 | 77.6 → 62.3 | 20.7 → 16.4 | 138 → 76.1 |
+| Full | 39.6 → 12.6 | 85.6 → 52.7 | 21.8 → 18.4 | 147 → 76.6 |
+| Diamond | 36.5 → 12.1 | 81.9 → 54.1 | 22.0 → 16.1 | 139 → 78.6 |
+| Host | 0.174 → 0.0891 | 0.132 → 0.120 | — | 0.366 → 0.260 |
+| Application | 33.3 → 11.3 | 74.6 → 48.7 | 19.8 → 14.6 | 131 → 74.4 |
+
+The system allocator probe counts requested live bytes and peak increase from
+entry to each operation. The last two columns give net live changes from just
+before staging, after publication and after the actor's next call retires its
+old snapshot. The caller holds both input buffers throughout these intervals.
+
+| Workload | Install retained/peak KiB | Load retained/peak KiB | Stage retained/peak KiB | After publish B | After adopt B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Core MB00 | 4,526/7,207 | 5/27 | 5/27 | 2,077 | 345 |
+| Core BL00 | 3,834/5,545 | 6/29 | 6/29 | 2,630 | 345 |
+| Core BL06 | 3,041/4,003 | 6/24 | 6/24 | 2,630 | 345 |
+| Math MB00 | 8,969/11,648 | 1,635/5,518 | 1,635/7,717 | 236,476 | 12,069 |
+| Math BL00 | 7,609/9,303 | 1,702/5,903 | 1,701/8,022 | 283,048 | 18,897 |
+| Math BL06 | 6,298/7,258 | 135/402 | 122/483 | 10,481 | 772 |
+| JR MB00 | 26,183/30,027 | 2,438/12,094 | 2,438/12,537 | 531,265 | 26,631 |
+| JR BL00 | 21,151/23,993 | 2,633/13,489 | 2,611/13,469 | 663,415 | 44,958 |
+| JR BL06 | 16,140/17,117 | 2,371/5,874 | 2,290/9,171 | 601,883 | 43,217 |
+| Full MB00 | 39,245/41,947 | 2,597/12,387 | 2,596/13,136 | 543,439 | 27,216 |
+| Full BL00 | 32,153/33,869 | 2,796/13,851 | 2,772/13,837 | 677,067 | 45,687 |
+| Full BL06 | 24,744/25,727 | 2,524/6,206 | 2,430/9,651 | 609,742 | 43,616 |
+| Diamond MB00 | 19,987/27,263 | 2,417/11,562 | 2,416/12,244 | 516,694 | 27,107 |
+| Diamond BL00 | 16,041/20,498 | 2,603/12,454 | 2,585/12,875 | 646,100 | 45,434 |
+| Diamond BL06 | 12,240/13,216 | 2,339/5,767 | 2,264/9,053 | 584,568 | 43,693 |
+| Host MB00 | 4,526/7,208 | 8/39 | 8/39 | 2,603 | 599 |
+| Host BL00 | 3,834/5,547 | 9/43 | 9/43 | 3,300 | 743 |
+| Host BL06 | 3,041/4,005 | 9/32 | 9/34 | 3,300 | 743 |
+| Application BL00 | 16,041/20,498 | 2,603/12,451 | 2,585/12,875 | 646,100 | 45,434 |
+| Application BL06 | 12,240/13,216 | 2,339/5,766 | 2,264/9,051 | 584,568 | 43,693 |
+
+Every installation retained less heap than BL00. The new load and staging
+peaks are below MB00 for all six packages. The post-adoption delta remains
+larger than MB00 on JR, Full, Diamond and Host. For example, Full retained
+43,616 additional bytes, versus 27,216 at MB00 and 45,687 at BL00. This
+measures a live-heap change across one update and call. Attribution to old
+snapshots or unbounded growth would require a longer ownership trace.
+
+### Warm artifact reader and forced fresh checks
+
+Run a separate, single-threaded reader diagnostic built with `rustc -Copt-level=1`
+and the workspace dev dependencies for all six groups. Pre-read the files.
+Start one process per case, warm its installed directories with the original
+generation, then verify eight artifacts in sequence. Exclude SDK construction,
+Runtime linking and execution. Report median ms. Catalog includes module work.
+Evidence includes inventory validation and, on the BL06 delivery path,
+its commitment. These subintervals overlap.
+
+| Root | Decode | Catalog | Module | Function loop | Evidence | Inventory | Stream | Dense | Hash |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full BL00 | 38.48 | 52.51 | 35.96 | 1.97 | 18.33 | 7.73 | — | 20.59 | 1.14 |
+| Full BL06 | 12.34 | 30.50 | 22.43 | 1.67 | 14.19 | 5.14 | 13.67 | 13.89 | 0.91 |
+| Diamond BL00 | 34.56 | 54.99 | 38.28 | 1.98 | 19.02 | 7.21 | — | 21.97 | 1.06 |
+| Diamond BL06 | 11.46 | 29.82 | 21.88 | 1.61 | 13.64 | 4.86 | 12.72 | 12.94 | 0.85 |
+
+BL06 streams canonical bytes into the executable fingerprint. After the
+timed load, separately encode a dense buffer and hash it with the same
+domain and seed. Require exact fingerprint equality. BL00 uses its original
+two-step encoding path. These diagnostics separate hash cost from encoding.
+The module interval covers declaration verification inside catalog admission,
+with BL06 intrinsic checks timed separately below.
+
+| Case | Modules/functions | Intrinsic checks reuse/fresh | Reader reuse ms | Reader fresh ms | Decode ms | Intrinsic ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full unchanged | 23/213 | 1/23 | 73.50 (71.22–74.93) | 80.65 (78.96–83.10) | 12.34 / 15.92 | 0.008 / 3.89 |
+| Full body edit | 23/213 | 1/23 | 74.02 (71.80–88.40) | 79.70 (78.58–84.25) | 12.52 / 16.03 | 0.008 / 3.93 |
+| Diamond unchanged | 24/207 | 4/24 | 70.10 (68.13–70.81) | 84.16 (74.79–131.60) | 11.46 / 15.06 | 0.021 / 3.81 |
+| Diamond body edit | 24/207 | 4/24 | 69.74 (68.15–74.74) | 77.70 (75.58–84.51) | 11.52 / 14.92 | 0.021 / 3.66 |
+| Diamond drop JSON | 4/6 | 4/4 | 0.46 (0.45–0.62) | 0.48 (0.46–0.64) | 0.15 / 0.15 | 0.012 / 0.012 |
+
+For the fresh control, force intrinsic validation on every module and canonical
+validation on every local or borrowed record, keeping the same decoder and
+directory cache. Both modes verify every function and reconstruct the complete
+graph. Check each executable fingerprint against its counterpart. Use the
+usual successor edits for body changes. For a dependency change replace
+Rules' JSON parse with the literal 21 and remove its import. The last two
+columns show reuse / forced fresh medians. Reader intervals show min–max.
+
+On Full, the warm reader still spends 30.50 ms in catalog admission, versus
+1.67 ms in the function loop. Even eliminating the whole loop would recover
+less than the observed difference between reuse and fresh controls. A body
+cache would leave the dominant costs in graph checks and reconstruction.
+
+### Browser products
+
+Build both [browser products](../crates/kagari-web/README.md#reproducible-products-and-focused-validation)
+with `cargo build --locked --offline -p kagari-web --target wasm32-unknown-unknown --release`,
+adding `--no-default-features` for artifact only. Run `wasm-bindgen` 0.2.129
+with `--target web`. Compress each final file separately using Node 24.15.0
+zlib gzip level 9 and Brotli quality 9. Report raw / gzip / Brotli bytes.
+
+| Product | File | Raw B | gzip B | Brotli B |
+| --- | ---: | ---: | ---: | ---: |
+| Artifact BL00 | WASM | 8,575,606 | 1,962,487 | 1,241,377 |
+| Artifact BL00 | JS | 9,627 | 2,590 | 2,446 |
+| Source BL00 | WASM | 18,006,617 | 4,149,748 | 2,692,925 |
+| Source BL00 | JS | 11,698 | 3,018 | 2,878 |
+| Artifact BL06 | WASM | 6,763,793 | 1,688,654 | 1,167,215 |
+| Artifact BL06 | JS | 9,627 | 2,590 | 2,446 |
+| Source BL06 | WASM | 16,309,226 | 3,906,935 | 2,634,332 |
+| Source BL06 | JS | 11,698 | 3,018 | 2,878 |
+
+Brotli size fell by 74,162 bytes for artifact and 58,593 bytes for source.
+Both generated JavaScript files retained their original sizes.
+
+Run five alternating fresh headless Edge 159.0.4402.55 processes per product
+and build, with JS, WASM and the Full package fetched into memory first.
+Time module import plus WASM compilation and initialization, then
+`BrowserSession` construction, `load_artifact`, and `start` plus `drive`.
+Check the completed main result equals 1. Total excludes network and browser
+startup. Values are medians in ms with observed ranges.
+
+| Product | Init | Session | Load | Start and drive | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Artifact BL00 | 11.3 (10.4–12.0) | 637.3 (586.9–661.3) | 169.5 (161.6–181.0) | 6.5 (6.2–6.6) | 815.8 (773.3–850.6) |
+| Artifact BL06 | 9.0 (8.6–10.1) | 487.7 (478.9–500.5) | 101.7 (96.8–110.3) | 6.5 (6.2–6.8) | 604.9 (590.5–626.7) |
+| Source BL00 | 42.7 (17.4–51.0) | 608.1 (593.6–676.2) | 165.0 (160.6–208.1) | 6.3 (6.2–6.5) | 830.5 (779.4–879.1) |
+| Source BL06 | 53.4 (19.3–57.5) | 514.3 (498.0–558.8) | 99.8 (98.9–104.1) | 6.4 (6.3–6.6) | 673.3 (622.5–726.8) |
+
+Both products reach a first result sooner. Source module initialization alone
+has a higher sample median and overlapping ranges. The repeatable separation
+is in session construction and package loading.
+
 ## OC10 integrated comparison
 
 Initial A at `7e0acd701`, final B at `c313ad10e`, clean main.
