@@ -287,12 +287,21 @@ one 8-byte header. `FieldCounts` packs the reference count low and
 the scalar count high in `aux`. References precede the aligned scalar
 tail. For example, one child and two integers occupy 32 bytes on a
 64-bit host. The marker follows just the child. The interpreter borrows
-both slices after checking the live kind and tag. It bounds each access
+both slices after checking the live kind and field shape. It bounds each access
 in its own bank. Scalar writes still use the checked heap setter and
 reference writes retain Host storage checks. Wider objects and Futures
 use two full u32 lengths and the general projection. A Future can clear
 its captures without changing its allocation. Heap limits count the
 resulting page stride or individual allocation size.
+
+The struct flag distinguishes a struct from a boxed enum, a tuple and
+an internal tail. The 16-bit tag on a struct records the allocating body's
+epoch. The [heap](../../crates/kagari-runtime/src/heap/structure_origins.rs)
+reserves 65,535 for an exact u64 entry in a weak table pruned before
+storage reuse. A reader from another epoch checks the marker and layout
+without equating the allocation epoch to its own. A bound reflection
+field still requires the object's actual generation. A boxed variant
+retains its exact ordinal, including zero.
 
 On 64-bit targets [linking](../../crates/kagari-runtime/src/code/aggregate.rs)
 always permits an immediate for a verified empty variant. A scalar payload

@@ -56,10 +56,7 @@ impl Execution<'_> {
             _ => {
                 // Projected effects complete in this frame. Calls and the
                 // retryable static access use their own continuation paths.
-                if !matches!(
-                    self.dispatch_effect(frame, lease.epoch(), body)?,
-                    FrameEffect::Continue
-                ) {
+                if !matches!(self.dispatch_effect(frame, body)?, FrameEffect::Continue) {
                     return Err(Fault::InvalidEntry);
                 }
             }

@@ -42,6 +42,15 @@ impl ArrayLayout {
         })
     }
 
+    pub(super) fn header(&self, large: bool) -> ObjHeader {
+        ObjHeader {
+            gc_color: if large { GC_LARGE } else { 0 },
+            kind: ObjKind::Array,
+            layout_tag: self.kind as u16,
+            aux: self.count,
+        }
+    }
+
     // The caller owns this exact reservation, with matching, validated inputs.
     pub(in crate::heap) unsafe fn initialize(
         self,
@@ -54,12 +63,7 @@ impl ArrayLayout {
         // SAFETY: the header is disjoint from the aligned, exclusively owned
         // tail. Nothing observes it until every slot has been initialized.
         unsafe {
-            ptr.0.as_ptr().write(ObjHeader {
-                gc_color: if large { GC_LARGE } else { 0 },
-                kind: ObjKind::Array,
-                layout_tag: self.kind as u16,
-                aux: self.count,
-            });
+            ptr.0.as_ptr().write(self.header(large));
             match init {
                 None if self.kind == ArrayKind::Ref => fill(data, len, GcSlot::NULL),
                 None => data.write_bytes(0, len * self.kind.width()),

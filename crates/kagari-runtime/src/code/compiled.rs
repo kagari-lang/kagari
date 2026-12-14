@@ -14,7 +14,7 @@ use kagari_exec::{
 
 use crate::{
     compact::jit::{JitPreparationConfig, JitPreparationError, TieredStats, tier::Tiered},
-    heap::GcHeap,
+    heap::{GcHeap, storage::NativeTail},
     native::binding::NativeInvoker,
 };
 
@@ -252,27 +252,32 @@ impl NativeDispatch {
 
 fn allocation(body: &PreparedFunc, pc: usize, clear: u8) -> Option<Allocation> {
     let op = body.instruction(pc);
-    let (counts, bases, dst, tag) = match op.opcode() {
+    let (counts, bases, dst, tail) = match op.opcode() {
         Opcode::MakeStruct | Opcode::MakeEnum => {
             let (tag, counts) = match body.aggregate_site(op.extension().bits()) {
                 AggregateSite::Construct { tag, counts } => (tag, counts),
                 AggregateSite::BoxEdge { tag } => (tag, [1, 0]),
                 _ => return None,
             };
-            (counts, [op.a(), op.b()], op.c(), Some(tag))
+            let tail = if op.opcode() == Opcode::MakeStruct {
+                NativeTail::Struct(body.epoch())
+            } else {
+                NativeTail::Variant(tag)
+            };
+            (counts, [op.a(), op.b()], op.c(), tail)
         }
         Opcode::MakeArrayRef => (
             [op.extension().bits() as usize, 0],
             [op.b(), 0],
             op.a(),
-            None,
+            NativeTail::RefArray,
         ),
         _ => return None,
     };
     if counts[0] + counts[1] > 12 {
         return None;
     }
-    let (class, header) = GcHeap::native_layout(tag, counts)?;
+    let (class, header) = GcHeap::native_layout(tail, counts)?;
     Some(Allocation {
         pc,
         header,

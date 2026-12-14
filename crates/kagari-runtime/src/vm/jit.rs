@@ -254,7 +254,7 @@ impl Execution<'_> {
         if active {
             context.closure_target = Some(direct::resolve);
         }
-        if unrestricted_storage && lease.epoch() == 0 {
+        if unrestricted_storage {
             context.reserve = Some(reserve);
         }
         context.finish = Some(direct::finish);

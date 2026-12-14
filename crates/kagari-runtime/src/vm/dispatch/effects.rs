@@ -17,10 +17,9 @@ impl Execution<'_> {
     pub(in crate::vm) fn dispatch_effect(
         &mut self,
         frame: CallFrame,
-        epoch: u64,
         body: &PreparedFunc,
     ) -> Result<FrameEffect, Fault> {
-        self.execute_effect(frame, epoch, body, body.record(frame.pc))
+        self.execute_effect(frame, body, body.record(frame.pc))
     }
 
     /// The caller publishes the executing site before handing off the record.
@@ -28,7 +27,6 @@ impl Execution<'_> {
     pub(super) fn execute_effect(
         &mut self,
         frame: CallFrame,
-        epoch: u64,
         body: &PreparedFunc,
         instruction: &PreparedInstruction,
     ) -> Result<FrameEffect, Fault> {
@@ -221,7 +219,7 @@ impl Execution<'_> {
                     AggregateSite::Construct { tag, counts } => {
                         let bases = [instruction.a(), instruction.b()];
                         let allocation = match op {
-                            Opcode::MakeStruct => TailAllocation::Struct(epoch),
+                            Opcode::MakeStruct => TailAllocation::Struct(body.epoch()),
                             Opcode::MakeTuple => TailAllocation::Tuple,
                             _ => TailAllocation::Ordinary(tag),
                         };

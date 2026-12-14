@@ -73,7 +73,8 @@ impl Vm {
         root: &TypedRoot,
     ) -> Result<u64, Fault> {
         let slot = self.struct_slot(layout, root)?;
-        Ok(self.heap.structure_generation(slot))
+        // SAFETY: struct_slot checked the exact type and live actor root.
+        Ok(unsafe { self.heap.structure_generation(slot) }?)
     }
 
     fn struct_slot(&self, layout: &ReflectedStruct, root: &TypedRoot) -> Result<GcSlot, Fault> {
@@ -531,10 +532,9 @@ pub(super) unsafe fn check_field_tag(
     if let FieldTag::Enum(expected) = tag {
         return unsafe { check_variant(heap, receiver, expected, None) };
     }
-    match unsafe { heap.layout_tag(receiver) }? {
-        0 => Ok(()),
-        _ => Err(Fault::InvalidAggregateLayout),
-    }
+    unsafe { heap.struct_tag(receiver) }
+        .map(|_| ())
+        .ok_or(Fault::InvalidAggregateLayout)
 }
 
 impl Registers<'_> {
@@ -557,8 +557,9 @@ impl Registers<'_> {
             self.refs[slot] = parent;
             return true;
         }
+        let variant = (instruction.opcode() == Opcode::GetEnumPayloadRef).then_some(expected);
         // SAFETY: the active bank roots this exact verified receiver.
-        let Some((refs, scalars)) = (unsafe { heap.fields(parent, expected) }) else {
+        let Some((refs, scalars)) = (unsafe { heap.fields(parent, variant) }) else {
             return false;
         };
         match instruction.opcode() {

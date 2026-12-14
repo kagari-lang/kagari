@@ -14,7 +14,9 @@ use crate::{
 use kagari_exec::heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT};
 
 use self::arrays::ArrayLayout;
-use super::{GcError, GcHeap, GcSlot, InterfaceReceiver, page::Classes};
+use super::{
+    GcError, GcHeap, GcSlot, InterfaceReceiver, page::Classes, structure_origins::inline_epoch,
+};
 
 pub(super) mod arrays;
 pub(crate) mod native;
@@ -145,49 +147,78 @@ impl FieldCounts {
     }
 }
 
+pub(crate) enum NativeTail {
+    Struct(u64),
+    Variant(u16),
+    RefArray,
+}
+
 impl GcHeap {
     /// Derive both the slot class and the complete header from the
     /// ordinary allocator layout. Only the native 64-bit little-endian
     /// contract can write the two dense tails as consecutive words.
     pub(crate) fn native_layout(
-        tag: Option<u16>,
+        tail: NativeTail,
         [refs, scalars]: [usize; 2],
     ) -> Option<(u8, u64)> {
-        let (layout, kind, tag, aux) = if let Some(tag) = tag {
-            let shape = ObjectLayout::new(refs, scalars).ok()?;
-            if !matches!(shape.kind, ObjKind::Fields) {
-                return None;
+        let fields = |shape: ObjectLayout, tag| {
+            matches!(shape.kind, ObjKind::Fields)
+                .then(|| (shape.complete, shape.header(tag, false)))
+        };
+        let (layout, header) = match tail {
+            NativeTail::Struct(epoch) => fields(
+                ObjectLayout::structure(refs, scalars).ok()?,
+                inline_epoch(epoch)?,
+            )?,
+            NativeTail::Variant(tag) => fields(ObjectLayout::new(refs, scalars).ok()?, tag)?,
+            NativeTail::RefArray => {
+                let len = refs.try_into().ok()?;
+                let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
+                (shape.complete, shape.header(false))
             }
-            (
-                shape.complete,
-                shape.kind,
-                tag,
-                FieldCounts::pack(shape.ref_count, shape.scalar_count).0,
-            )
-        } else {
-            let len = refs.try_into().ok()?;
-            let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
-            (shape.complete, ObjKind::Array, ArrayKind::Ref as u16, len)
         };
         if layout.size() != HEADER_SIZE + (refs + scalars) * 8 {
             return None;
         }
-        let header = (u64::from(kind as u8) << 8) | (u64::from(tag) << 16) | (u64::from(aux) << 32);
-        Some((Classes::class_for(layout)?.try_into().ok()?, header))
+        let bits = u64::from(header.gc_color)
+            | (u64::from(header.kind as u8) << 8)
+            | (u64::from(header.layout_tag) << 16)
+            | (u64::from(header.aux) << 32);
+        Some((Classes::class_for(layout)?.try_into().ok()?, bits))
     }
 
-    /// Borrow the checked tails of a compact aggregate. A wider
+    /// Read the supplying epoch tag of a live struct, including wide tails.
+    ///
+    /// # Safety
+    /// The caller keeps the object live for this read.
+    pub(crate) unsafe fn struct_tag(&self, slot: GcSlot) -> Option<u16> {
+        let ptr = slot.ptr()?;
+        // SAFETY: the rooted object has a readable header.
+        let header = unsafe { &*ptr.0.as_ptr() };
+        (header.gc_color & heap::STRUCT != 0).then_some(header.layout_tag)
+    }
+
+    /// Borrow a compact struct or the requested boxed variant. A wider
     /// allocation or failed tag check takes the general effect path.
     ///
     /// # Safety
     /// The caller must keep the object live in this heap or lease its
     /// immutable storage throughout the loan.
     #[inline]
-    pub(crate) unsafe fn fields(&self, parent: GcSlot, tag: u16) -> Option<(&[GcSlot], &[u64])> {
+    pub(crate) unsafe fn fields(
+        &self,
+        parent: GcSlot,
+        variant: Option<u16>,
+    ) -> Option<(&[GcSlot], &[u64])> {
         let ptr = parent.ptr()?;
         // SAFETY: the rooted object has a readable header.
         let header = unsafe { &*ptr.0.as_ptr() };
-        if !matches!(header.kind, ObjKind::Fields) || header.layout_tag != tag {
+        let shape = header.gc_color & (heap::STRUCT | TUPLE_VALUE);
+        let valid = match variant {
+            Some(tag) => shape == 0 && header.layout_tag == tag,
+            None => shape == heap::STRUCT,
+        };
+        if !matches!(header.kind, ObjKind::Fields) || !valid {
             return None;
         }
         let counts = FieldCounts(header.aux);
@@ -359,28 +390,10 @@ impl GcPtr {
     ) {
         debug_assert_eq!(layout.ref_count as usize, refs.len());
         debug_assert_eq!(layout.scalar_count as usize, scalars.len());
-        let gc_color = if large { GC_LARGE } else { 0 };
-        let aux = match layout.kind {
-            ObjKind::Fields => FieldCounts::pack(layout.ref_count, layout.scalar_count).0,
-            ObjKind::WithTailHeader | ObjKind::Future => layout.ref_count,
-            ObjKind::Array
-            | ObjKind::String
-            | ObjKind::Interface
-            | ObjKind::HostHandle
-            | ObjKind::Native
-            | ObjKind::RetiredNative => {
-                unreachable!("specialized object initializer")
-            }
-        };
         // SAFETY: the caller owns a block sufficient for this exact layout.
         // Offsets come from Layout, and the initializer slices don't alias it.
         unsafe {
-            self.0.as_ptr().write(ObjHeader {
-                gc_color,
-                kind: layout.kind,
-                layout_tag: tag,
-                aux,
-            });
+            self.0.as_ptr().write(layout.header(tag, large));
             if matches!(layout.kind, ObjKind::WithTailHeader | ObjKind::Future) {
                 self.at::<TailHeader>(TAIL_HEADER).write(TailHeader {
                     scalar_count: layout.scalar_count,
@@ -529,11 +542,6 @@ impl GcPtr {
             (*self.0.as_ptr()).aux = 0;
             (*self.at::<TailHeader>(TAIL_HEADER)).scalar_count = 0;
         }
-    }
-
-    pub(super) unsafe fn seal_tuple(self) {
-        // SAFETY: only the owner of a freshly initialized tail may seal it.
-        unsafe { (*self.0.as_ptr()).gc_color |= TUPLE_VALUE };
     }
 
     pub(super) unsafe fn is_tuple(self) -> bool {
@@ -856,6 +864,7 @@ impl StringWriter {
 pub(super) struct ObjectLayout {
     complete: Layout,
     kind: ObjKind,
+    flags: u8,
     refs_offset: usize,
     scalars_offset: usize,
     ref_count: u32,
@@ -863,8 +872,36 @@ pub(super) struct ObjectLayout {
 }
 
 impl ObjectLayout {
+    fn header(self, tag: u16, large: bool) -> ObjHeader {
+        let aux = match self.kind {
+            ObjKind::Fields => FieldCounts::pack(self.ref_count, self.scalar_count).0,
+            ObjKind::WithTailHeader | ObjKind::Future => self.ref_count,
+            _ => unreachable!("specialized object initializer"),
+        };
+        ObjHeader {
+            gc_color: self.flags | if large { GC_LARGE } else { 0 },
+            kind: self.kind,
+            layout_tag: tag,
+            aux,
+        }
+    }
+
     pub(super) fn new(refs: usize, scalars: usize) -> Result<Self, GcError> {
         Self::with_tails(refs, scalars, false)
+    }
+
+    pub(super) fn tuple(refs: usize, scalars: usize) -> Result<Self, GcError> {
+        Ok(Self {
+            flags: TUPLE_VALUE,
+            ..Self::new(refs, scalars)?
+        })
+    }
+
+    pub(super) fn structure(refs: usize, scalars: usize) -> Result<Self, GcError> {
+        Ok(Self {
+            flags: heap::STRUCT,
+            ..Self::new(refs, scalars)?
+        })
     }
 
     pub(super) fn future(refs: usize, scalars: usize) -> Result<Self, GcError> {
@@ -909,6 +946,7 @@ impl ObjectLayout {
         Ok(Self {
             complete: layout.pad_to_align(),
             kind,
+            flags: 0,
             refs_offset,
             scalars_offset,
             ref_count,

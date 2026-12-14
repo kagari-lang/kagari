@@ -568,8 +568,7 @@ impl Execution<'_> {
                         }
                     }
 
-                    // The current image selects the adapter. Only aggregate
-                    // construction needs the executing lease's epoch.
+                    // The current image selects the adapter.
                     Word(Opcode::CallNative) => {
                         let caller = self.publish_pc(pc);
                         self.call_native(caller, body, instruction)?;
@@ -595,8 +594,7 @@ impl Execution<'_> {
                         if registers.try_enum_tag(instruction, self.heap) => {}
                     Word(_) => {
                         let current = self.publish_pc(pc);
-                        let epoch = self.frame_lease(current).epoch();
-                        match self.execute_effect(current, epoch, body, instruction)? {
+                        match self.execute_effect(current, body, instruction)? {
                             FrameEffect::Continue => {
                                 registers = self.scratch.registers(frame);
                             }

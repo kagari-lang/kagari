@@ -247,10 +247,10 @@ impl Execution<'_> {
 // and its corresponding live, rooted receiver. No safepoint on this path.
 #[inline]
 fn scalar_field(heap: &GcHeap, receiver: GcSlot, op: &PreparedInstruction) -> Option<u64> {
-    let (tag, offset) = field_operand(op);
+    let (_, offset) = field_operand(op);
     // SAFETY: the checked receiver is rooted in the outgoing bank or
     // dynamic prefix for the complete duration of this shared borrow.
-    let (_, fields) = unsafe { heap.fields(receiver, tag) }?;
+    let (_, fields) = unsafe { heap.fields(receiver, None) }?;
     fields.get(offset).copied()
 }
 

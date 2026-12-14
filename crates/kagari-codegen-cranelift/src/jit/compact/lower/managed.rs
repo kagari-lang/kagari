@@ -12,7 +12,10 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
-    jit::{ClosureInputs, FieldLayout, InstalledOp, JitBanks, JitVmCtx, ScalarPrimitive, Transfer},
+    jit::{
+        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx, ScalarPrimitive,
+        Transfer,
+    },
     numeric_exec::payload::operation::FloatType,
 };
 
@@ -344,8 +347,7 @@ impl BodyLowering<'_> {
             refs,
             scalars,
             ordinal: 0,
-            tag: 0,
-            tuple: false,
+            shape: FieldShape::Tagged(0),
         };
         let first = if refs != 0 {
             Transfer::ReadRoot(0)
@@ -375,26 +377,26 @@ impl BodyLowering<'_> {
         miss: ir::Block,
     ) -> Result<i32, BackendCompileError> {
         // Read a fully initialized header. Large allocations can still
-        // have compact tails. Only mutability and tuple bits matter here.
+        // have compact tails. A struct's origin is independent of its shape.
         let header = self
             .builder
             .ins()
             .load(types::I64, MemFlagsData::new(), ptr, 0);
-        let flags = if matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_)) {
-            heap::IMMORTAL | heap::TUPLE
-        } else {
-            heap::TUPLE
+        let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
+        let flags = heap::STRUCT | heap::TUPLE | if write { heap::IMMORTAL } else { 0 };
+        let mut mask = !0xff_i64 | i64::from(flags);
+        let shape = match layout.shape {
+            FieldShape::Struct => {
+                mask &= !(0xffff << 16);
+                i64::from(heap::STRUCT)
+            }
+            FieldShape::Tuple => i64::from(heap::TUPLE),
+            FieldShape::Tagged(tag) => i64::from(tag) << 16,
         };
-        let mask = !0xff_i64 | i64::from(flags);
         let expected = (i64::from(layout.refs) << 32)
             | (i64::from(layout.scalars) << 48)
-            | (i64::from(layout.tag) << 16)
             | (i64::from(heap::FIELDS) << 8)
-            | if layout.tuple {
-                i64::from(heap::TUPLE)
-            } else {
-                0
-            };
+            | shape;
         let shape = self.builder.ins().band_imm_s(header, mask);
         let valid = self.builder.ins().icmp_imm_s(IntCC::Equal, shape, expected);
         self.require(valid, miss);
@@ -404,10 +406,7 @@ impl BodyLowering<'_> {
         } else {
             (layout.refs, layout.scalars)
         };
-        if layout.ordinal >= count
-            || (layout.tuple
-                && matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_)))
-        {
+        if layout.ordinal >= count || (layout.shape == FieldShape::Tuple && write) {
             return Err(internal_error("invalid managed field transfer"));
         }
         Ok(heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal)))

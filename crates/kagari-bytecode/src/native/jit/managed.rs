@@ -4,7 +4,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     heap::ArrayKind,
-    jit::{EnumInput, EnumOp, FieldLayout, JitInstruction, TagStorage, Transfer},
+    jit::{EnumInput, EnumOp, FieldLayout, FieldShape, JitInstruction, TagStorage, Transfer},
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use std::collections::{HashMap, hash_map::Entry};
@@ -94,8 +94,7 @@ impl<'a> Layouts<'a> {
                     refs: u16::from(reference),
                     scalars: u16::from(!reference),
                     ordinal: 0,
-                    tuple: false,
-                    tag: 0,
+                    shape: FieldShape::Tagged(0),
                 };
                 let transfer = match opcode {
                     Opcode::WriteCellScalar => Transfer::WriteScalar(slot),
@@ -183,7 +182,7 @@ impl<'a> Layouts<'a> {
                                     &plan.variants[variant as usize],
                                     field,
                                     dst,
-                                    tag,
+                                    FieldShape::Tagged(tag),
                                 ));
                             }
                         }
@@ -257,7 +256,7 @@ impl<'a> Layouts<'a> {
                 &self.module.structures[layout as usize],
                 field,
                 dst,
-                0,
+                FieldShape::Struct,
             ),
             (
                 Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef,
@@ -273,7 +272,7 @@ impl<'a> Layouts<'a> {
                 &self.module.structures[layout as usize],
                 field,
                 src,
-                0,
+                FieldShape::Struct,
             ),
             (
                 Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef,
@@ -297,7 +296,7 @@ impl<'a> Layouts<'a> {
                         )
                     }
                 };
-                access(op, receiver, tail, field, dst, 0)
+                access(op, receiver, tail, field, dst, FieldShape::Tuple)
             }
             _ => None,
         })
@@ -310,13 +309,9 @@ fn access(
     tail: &TailPlan,
     field: u32,
     local: u32,
-    tag: u16,
+    shape: FieldShape,
 ) -> Option<JitInstruction> {
     let pc = op.start_pc;
-    let tuple = matches!(
-        op.opcode,
-        Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef
-    );
     let write = matches!(
         op.opcode,
         Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef
@@ -332,8 +327,7 @@ fn access(
         refs: tail.counts[0].try_into().ok()?,
         scalars: tail.counts[1].try_into().ok()?,
         ordinal: ordinal.try_into().ok()?,
-        tuple,
-        tag,
+        shape,
     };
     Some(JitInstruction::Field {
         pc,

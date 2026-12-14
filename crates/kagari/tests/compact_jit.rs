@@ -29,7 +29,10 @@ use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
-    compact::{LinkError, Runtime, TypedFunc, jit::JitPreparationError},
+    compact::{
+        LinkError, ReflectionAccessError, Runtime, RuntimeLimits, TypedFunc,
+        jit::JitPreparationError,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -193,6 +196,78 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
         .unwrap();
     assert_eq!(float.to_bits(), (-0.0f64).to_bits());
     assert_eq!(actor.jit_entries(), entries + 8);
+}
+
+#[test]
+fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
+    const SOURCE: &str =
+        include_str!("../../kagari-runtime/tests/fixtures/compact-kernel-value-reflection.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///jit-struct.kgr", SOURCE, &cancel);
+    opcode_pc(&product, "fresh", Opcode::MakeStruct);
+    let draft = product.program().clone();
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let ty = "PublicCounter";
+    let saved = program.bind_struct::<()>("saved", ty, &[]).unwrap();
+    let fresh = program.bind_struct::<()>("fresh", ty, &[]).unwrap();
+    let count = || program.bind_struct_field::<i32>(ty, &[], "count").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 4096,
+        ..RuntimeLimits::default()
+    });
+    let field0 = count();
+
+    // Republish identical code. Only the allocation generation changes.
+    let publish = |actor: &mut Runtime| {
+        let next = program.prepare_update(draft.clone(), &cancel).unwrap();
+        program.publish(next).unwrap();
+        // Warm the page before the unobserved constructor can reserve a slot.
+        drop(actor.call_struct(&fresh, (), &cancel).unwrap());
+        let before = actor.jit_entries();
+        let object = actor.call_struct(&fresh, (), &cancel).unwrap();
+        assert_eq!(actor.jit_entries() - before, 1);
+        (object, count())
+    };
+    let (first, field1) = publish(&mut actor);
+    // The cold static still runs its initial recipe under a retained lease.
+    let original = actor.call_struct(&saved, (), &cancel).unwrap();
+    actor
+        .set_struct_field(&first, &field1, 41, &cancel)
+        .unwrap();
+    let (second, field2) = publish(&mut actor);
+
+    // The second string can only fit after sweeping the first.
+    let pressure = "x".repeat(3072);
+    drop(actor.root_string(&pressure, &cancel).unwrap());
+    drop(actor.root_string(&pressure, &cancel).unwrap());
+    let alias = actor.call_struct(&saved, (), &cancel).unwrap();
+    assert!(matches!(
+        actor.get_struct_field(&alias, &field2, &cancel),
+        Err(ReflectionAccessError::Generation)
+    ));
+    actor
+        .set_struct_field(&alias, &field0, 12, &cancel)
+        .unwrap();
+    assert_eq!(
+        actor.get_struct_field(&original, &field0, &cancel).unwrap(),
+        12
+    );
+    assert_eq!(
+        actor.get_struct_field(&first, &field1, &cancel).unwrap(),
+        41
+    );
+    assert!(matches!(
+        actor.set_struct_field(&second, &field1, 0, &cancel),
+        Err(ReflectionAccessError::Generation)
+    ));
+    assert_eq!(
+        actor.get_struct_field(&second, &field2, &cancel).unwrap(),
+        9
+    );
 }
 
 #[test]

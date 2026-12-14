@@ -44,7 +44,7 @@ The index cannot exceed the wire field ordinal. The opcode identifies the
 bank and distinguishes a struct, tuple or variant zero. No heap address or
 object lifetime is cached. For example, a struct's second scalar is at index
 1 even if reference fields precede it. The [inline transfer](../../../crates/kagari-runtime/src/vm/aggregate.rs)
-still checks the live receiver tag and tail bounds. A failed attempt leaves
+still checks the live struct marker or variant tag and the tail bounds. A failed attempt leaves
 state untouched before the [effect path](../../../crates/kagari-runtime/src/vm/dispatch/effects.rs)
 reports the precise fault. That path also handles reference writes, tuple
 checks, scalar enum payloads and projected native effects. Constructors retain a body-local site.
@@ -212,8 +212,9 @@ address is serialized, stored in a frame or trusted from a script.
   zero but adding 1 to u64::MAX still traps at the add. Every unhandled
   key, including every body-local table index, returns to Rust.
 - Only a live object pointer can reach a tail. A variant test also
-  understands inline tags. Fields require the packed kind, exact tag
-  and bank bound. Writes reject tuples and immutable headers. Arrays
+  understands inline tags. Fields require the packed kind, a struct
+  marker or the exact boxed variant tag, and the bank bound. Writes
+  reject tuples and immutable headers. Arrays
   check the entire unsigned index against the u32 length, physical
   kind and stored carrier. A vacant reference cannot complete a read.
   With no Host registry, ordinary verified reference writes have no

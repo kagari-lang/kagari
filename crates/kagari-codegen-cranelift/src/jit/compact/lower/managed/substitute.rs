@@ -6,7 +6,7 @@ use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, t
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap,
-    jit::{BankArgs, FieldLayout, InlineBody, InlineCall, Prefix, Transfer},
+    jit::{BankArgs, FieldLayout, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
 };
 
 impl BodyLowering<'_> {
@@ -116,8 +116,7 @@ impl BodyLowering<'_> {
                         refs: 0,
                         scalars: u16::from(scalars),
                         ordinal: index,
-                        tag: 0,
-                        tuple: false,
+                        shape: FieldShape::Tagged(0),
                     };
                     let offset = self.field_offset(ptr, layout, Transfer::ReadScalar(0), miss)?;
                     return Ok(self.builder.ins().load(

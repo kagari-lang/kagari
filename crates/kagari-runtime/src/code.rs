@@ -1259,6 +1259,11 @@ impl PreparedFunc {
         })
     }
 
+    /// Allocation provenance belongs to the executing body, even after reload.
+    pub(super) fn epoch(&self) -> u64 {
+        self.symbols.version.image.epoch
+    }
+
     /// Metadata for non-field aggregate operations.
     pub(super) fn aggregate_site(&self, index: u32) -> AggregateSite {
         self.aggregate_sites[index as usize]

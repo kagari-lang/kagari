@@ -3758,3 +3758,54 @@ The issuance test covers revocation of the last handle. Independent
 review also checked registered outputs, ownership on reentry and
 scheduled actors. Structure, formatting, Clippy and diff checks passed.
 Cross-platform, exhaustive and full workspace checks remain in CI.
+
+### JV10 Struct provenance and post-publication reservation
+
+```mermaid
+flowchart LR
+    E[Allocating PreparedFunc and retained image] --> L[Heap layout and header]
+    L -->|inline epoch or other tail| P[Page reservation or ordinary allocator]
+    L -->|struct epoch at least 65535| O[Ordinary allocation and weak origin]
+    P --> S[Typed struct field check]
+    O --> S
+    S --> R[Reflection resolves original image]
+    G[GC sweep] -->|erase before reuse| O
+```
+
+Previously a later image disabled all reservations. Even unchanged structs
+needed a weak map insertion for every nonzero generation. CoreCLR 9
+[reads inline metadata or follows a header index](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/object.cpp#L70-L105)
+and [keeps external entries weak](https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/syncblk.h#L17-L48).
+Here the origin is immutable, the heap is actor-exclusive and no lock or
+header transition is required. The [heap](../crates/kagari-runtime/src/heap/structure_origins.rs)
+puts epochs 0 through 65534 in the unused struct tag. A dedicated flag
+distinguishes these tails from tuples and tagged payloads. Only overflow
+requires the full u64 table. Even then arrays and variants remain eligible.
+An old lazy initializer first called after publication still stamps its
+own image. The lease, GC roots and fallback before allocation are unchanged.
+The shared header constructors preserve stride, physical quota and mutable
+color bits. Discard native products built with the old layout. KBC is unchanged.
+
+On the JV08 machine and build, four pairs as in JV09, first against JV09
+(plain post-publication struct 315.70 → 32.52 µs, array 209.52 → 51.27).
+After unifying header construction, against JV08, plain before/after
+publication 31.19/288.14 → 31.72/31.23 for structs and 49.67/203.49 →
+49.19/49.20 for arrays. Registered helper 539.54 → 6.90. The initial
+[paired AWFY screen](../benchmarks/suites/awfy/README.md#paired-runtime-changes)
+against JV08 (full, both engines, two pairs, one warmup, two samples)
+gave VM +0.19% and JIT +0.92% geometric means. Largest VM change +3.41%
+on Permute. The final header build's five-case screen showed a wide
+Storage JIT range (+0.39% to +13.35%).
+
+Fresh repeats with two warmups, three samples and four pairs gave
+VM/JIT median paired increases of 0.35/1.83% on Queens, 2.21/1.77%
+on Permute and 0.45/0.22% on Storage (JIT −1.82 to +0.52%). All oracles
+and frame probes passed. Keep the provenance change. Investigate the
+remaining field masks and call overhead with disassembly. Do not infer
+a final suite result from these subsets.
+
+Local checks passed for ten heap, reflection, aggregate and ARM64 cases,
+nine SDK JIT cases including two updates, retained initialization, quotas,
+Host and collection, plus structure, formatting, Clippy and diff. Independent
+review covered flag preservation, old recipes, full-width sentinel and
+slot reuse. Full suites, other targets and AOT remain CI scope.

@@ -214,8 +214,16 @@ pub struct FieldLayout {
     pub refs: u16,
     pub scalars: u16,
     pub ordinal: u16,
-    pub tuple: bool,
-    pub tag: u16,
+    pub shape: FieldShape,
+}
+
+/// Only tagged tails (boxed variants, cells and captures) compare a
+/// fixed tag. A struct's allocation epoch can differ from its reader's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldShape {
+    Struct,
+    Tuple,
+    Tagged(u16),
 }
 
 /// Construction reads the staged payload and retires the complete

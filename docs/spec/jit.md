@@ -228,6 +228,9 @@ publish the result and retire outgoing roots before any possible transfer
 or failure. This requires the active installation, no observation, proof
 that the stored edges need no Host check, and an allocation with no
 additional generation or registration work.
+The linker can encode a struct's [inline allocation epoch](../architecture/runtime.md#values-and-roots)
+in the initialized header. Overflowing epochs use the ordinary struct
+allocator. Reference arrays and boxed variants never require this record.
 
 An unobserved admitted getter may consume the scalar value of a fresh
 object without allocating it if no other use can observe the object or

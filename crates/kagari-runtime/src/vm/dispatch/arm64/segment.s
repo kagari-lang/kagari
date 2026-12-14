@@ -275,19 +275,23 @@ Lkg_branch_eq:
     kg_branch eq, 0
 
 // Recover the live receiver in x12. Never project a tagged immediate
-// as a pointer. w13 kind, w14 tag, w15 auxiliary word.
-.macro kg_header
+// as a pointer. w13 kind, w14 tag or flags, w15 auxiliary word.
+.macro kg_header tagged
     kg_ab
     ldr x12, [x3, x9, lsl #3]
     cbz x12, Lkg_stop
     tbnz x12, #0, Lkg_stop
     ldrb w13, [x12, #1]
+.if \tagged
     ldrh w14, [x12, #2]
+.else
+    ldrb w14, [x12]
+.endif
     ldr w15, [x12, #4]
 .endm
 
 .macro kg_array
-    kg_header
+    kg_header 1
     cmp w13, #{array}
     b.ne Lkg_stop
     ldr x10, [x2, x10, lsl #3]
@@ -345,18 +349,23 @@ Lkg_array_set_ref:
 
 // Only packed fields. Wide tails and other shapes always return.
 // A and B are receiver and source/destination. The linked extension
-// contains an expected tag and a bank-local index.
-.macro kg_field scalar, write
-    kg_header
-    ldrh w16, [x1, #2]
+// contains a bank-local index and, for a boxed variant, its exact tag.
+// Structs carry the allocation epoch instead. Check their semantic flag.
+.macro kg_field scalar, write, variant
+    kg_header \variant
     ldrh w17, [x1]
+.if \variant
+    ldrh w16, [x1, #2]
     cmp w16, w14
     b.ne Lkg_stop
+.else
+    tst w14, #{structure}
+    b.eq Lkg_stop
+.endif
     cmp w13, #{fields}
     b.ne Lkg_stop
 .if \write
-    ldrb w13, [x12]
-    tst w13, #{readonly}
+    tst w14, #{readonly}
     b.ne Lkg_stop
 .endif
 .if \scalar
@@ -376,7 +385,7 @@ Lkg_array_set_ref:
 // A null or empty immediate must fault in Rust before publishing a value.
 Lkg_enum_ref:
     ldrb w11, [x1, #8]
-    cbz w11, Lkg_ref_field
+    cbz w11, Lkg_boxed_field
     kg_ab
     ldr x12, [x3, x9, lsl #3]
     cbz x12, Lkg_stop
@@ -384,26 +393,31 @@ Lkg_enum_ref:
     str x12, [x3, x10, lsl #3]
     kg_next
 
+Lkg_boxed_field:
+    kg_field 0, 0, 1
+    b Lkg_read_ref
+
 Lkg_ref_field:
-    kg_field 0, 0
+    kg_field 0, 0, 0
+Lkg_read_ref:
     ldr x13, [x12, x17, lsl #3]
     str x13, [x3, x10, lsl #3]
     kg_next
 
 Lkg_scalar_field:
-    kg_field 1, 0
+    kg_field 1, 0, 0
     ldr x13, [x12, x17, lsl #3]
     str x13, [x2, x10, lsl #3]
     kg_next
 
 Lkg_set_scalar:
-    kg_field 1, 1
+    kg_field 1, 1, 0
     ldr x13, [x2, x10, lsl #3]
     str x13, [x12, x17, lsl #3]
     kg_next
 
 Lkg_set_ref:
-    kg_field 0, 1
+    kg_field 0, 1, 0
     ldr x13, [x3, x10, lsl #3]
     str x13, [x12, x17, lsl #3]
     kg_next

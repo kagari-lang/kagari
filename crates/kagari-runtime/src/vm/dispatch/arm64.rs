@@ -14,7 +14,10 @@ use kagari_bytecode::word::{
     Opcode,
     read::{Dispatch, PreparedInstruction},
 };
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, heap::ArrayKind};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    heap::{self, ArrayKind},
+};
 
 use crate::{
     code::{PreparedFunc, numeric::keys},
@@ -91,6 +94,7 @@ macro_rules! segment {
             u64_u8 = const keys::U64_U8,
             array = const layout::ARRAY,
             fields = const layout::FIELDS,
+            structure = const heap::STRUCT,
             readonly = const layout::READONLY,
             tag_shift = const layout::TAG_SHIFT,
             ref_kind = const ArrayKind::Ref as u16,

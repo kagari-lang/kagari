@@ -11,8 +11,8 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, ClosureInputs, DirectCall, InlineArgs, InlineBody, InlineCall, JitCapacity,
-        JitInstruction, Prefix, Transfer,
+        BankArgs, ClosureInputs, DirectCall, FieldShape, InlineArgs, InlineBody, InlineCall,
+        JitCapacity, JitInstruction, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -275,7 +275,10 @@ impl Projection<'_> {
         let [root] = *args.sources else {
             return None;
         };
-        if layout.tuple || layout.refs != 0 || self.code[index].opcode != Opcode::CallDirect {
+        if layout.shape != FieldShape::Struct
+            || layout.refs != 0
+            || self.code[index].opcode != Opcode::CallDirect
+        {
             return None;
         }
         let [

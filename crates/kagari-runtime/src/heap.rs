@@ -225,11 +225,9 @@ impl GcHeap {
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
-        // SAFETY: caller establishes the edge contract. Nothing can observe
-        // the fresh object before the semantic flag is set.
-        let slot = unsafe { self.alloc(0, refs, scalars) }?;
-        unsafe { slot.ptr().expect("allocated tuple").seal_tuple() };
-        Ok(slot)
+        let layout = ObjectLayout::tuple(refs.len(), scalars.len())?;
+        // SAFETY: the layout matches the caller's verified live edges.
+        unsafe { self.allocate_tails(layout, 0, refs, scalars) }
     }
 
     /// Inspect tuple membership only, not the edges of other managed objects.

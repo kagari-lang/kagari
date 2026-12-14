@@ -93,6 +93,28 @@ with JDK 17). Both use `-Xss16m`; only `java-int` uses `-Xint`. `java-jit`
 means JVM defaults, not verified C2 compilation or convergence. No system Lua,
 external benchmark checkout or JDK is needed for VM and vendored Lua runs.
 
+### Paired runtime changes
+
+For a VM or JIT change, save the two Release workers before timing. Build
+each with the same harness, features and Cargo settings. Keep each revision
+and its build details with the worker hash. For example, after saving the
+before build in `target/before` and the candidate in `target/after`:
+
+```sh
+uv run python benchmarks/tools/awfy_pair.py target/before target/after --full --engines vm,jit
+```
+
+The [paired driver](../../tools/awfy_pair.py) uses the same input selection,
+cache validator, frame checks and oracles as the official run. The driving
+checkout records the environment. It cannot infer how a saved worker was
+built. Both workers prepare their own products before timing. A byte
+difference stops the comparison. Use independent full runs for changes
+to emitted bytecode. Within each case and engine, alternate AB and BA by
+case and round. Each letter is a new process. A mixed route invalidates
+the native comparison. The summary prints A and B in ms, then median
+paired B/A and the minimum and maximum paired ratios. A value below one
+means the candidate ran faster. Only a complete suite gets an aggregate.
+
 ## Execution and evidence
 
 [The scheduler](../../tools/awfy.py) builds once and groups cold KBC misses into
