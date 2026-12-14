@@ -231,7 +231,10 @@ impl NativeDispatch {
                         }
                     ) =>
                     {
-                        InstalledOp::RefLeaf { slot, dst }
+                        InstalledOp::NativeLeaf {
+                            slot,
+                            dst: Some(dst),
+                        }
                     }
                     (NativeInvoker::Sqrt(width), Some(ResultSlot::Scalar(dst))) => {
                         InstalledOp::Sqrt(*width, dst)
@@ -241,6 +244,16 @@ impl NativeDispatch {
                     }
                     (NativeInvoker::Buffer(buffer), Some(result)) => {
                         match (buffer.operation, buffer.kind, result) {
+                            (
+                                BufferMethod::Copy
+                                | BufferMethod::Release
+                                | BufferMethod::Swap
+                                | BufferMethod::ShiftLeft,
+                                _,
+                                ResultSlot::Unit,
+                            ) if matches!(linked.result, PreparedNativeResult::Unit) => {
+                                InstalledOp::NativeLeaf { slot, dst: None }
+                            }
                             (BufferMethod::Capacity, _, ResultSlot::Scalar(dst)) => {
                                 InstalledOp::Scalar(ScalarPrimitive::ArrayLength, dst)
                             }

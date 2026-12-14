@@ -183,10 +183,10 @@ status alone and its first failure wins.
 
 ## Native call, prepared slots and mutable services
 
-An [installed reference leaf](../../../crates/kagari-runtime/src/code/compiled.rs)
-can return a root without publishing its pending callers. The linker
-requires a sealed adapter and a direct result without an interface
-conversion. It stores the installed slot in the JIT projection. No
+An [installed Native leaf](../../../crates/kagari-runtime/src/code/compiled.rs)
+can return a root or commit a Unit operation without publishing pending
+callers. The linker requires a sealed adapter and a direct result without
+an interface conversion. It stores the installed slot in the JIT projection. No
 function name or provider address is a proof. Like other installed
 primitives this requires the current image, no execution cancellation
 or observations, and unrestricted storage.
@@ -196,8 +196,9 @@ flowchart LR
     L[Linked invoker and direct result] --> J[Image-local leaf slot]
     J --> A{Active invocation and eligible storage}
     A -->|Yes| R[Read current staged inputs]
-    R --> B{Initialized object available without GC}
-    B -->|Yes| S[Root result then retire outgoing roots]
+    R --> B{All checks passed without GC}
+    B -->|Yes| S[Root a result or commit a Unit operation]
+    S --> T[Retire outgoing roots once]
     A -->|No| C[Original Native call and PC]
     B -->|No| C
     C --> P[Publish pending frames before any safepoint]
@@ -209,7 +210,17 @@ For `Buffer<i16>::new(2)` the [heap](../../../crates/kagari-runtime/src/heap/arr
 can charge an existing 16-byte slot and initialize two zeros. For
 `"aé".slice(0, 1)` the same callback can obtain the existing
 [static String](../runtime.md#values-and-roots) on an unlimited heap.
-Neither operation may change bank addresses or collect. A miss leaves
+For `buffer.copy(0, buffer, 1, 2)` the same two roots may name a
+single Buffer. The [shared edit](../../../crates/kagari-runtime/src/vm/native/buffer.rs)
+uses the linked argument counts and the normal heap operations. Copy,
+release, swap and left shift only move or retire previously admitted
+slots. Check full-width indices, both spans and the non-null success
+word before mutation. Copy preserves holes and overlap. The receiver
+signals Unit success and never becomes a result root. A committed edit
+cannot be replayed. Writes that introduce elements still require their
+own storage and retention checks.
+
+No leaf may change bank addresses or collect. A miss leaves
 both arguments and heap ownership intact. Only the ordinary Native
 call can grow the heap, collect, or report a range or quota fault.
 

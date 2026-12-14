@@ -179,10 +179,11 @@ pub enum InstalledOp {
     Scalar(ScalarPrimitive, u32),
     ReadRoot(u32),
     Write(ArrayKind),
-    /// Installed Native slot returning an object without a safepoint on a hit.
-    RefLeaf {
+    /// Installed Native slot completing without a safepoint on a hit.
+    /// A Unit operation has no destination and commits exactly once.
+    NativeLeaf {
         slot: u32,
-        dst: u32,
+        dst: Option<u32>,
     },
 }
 
@@ -635,9 +636,11 @@ pub struct JitVmCtx {
     /// Pure builtin hash. Takes no execution state and cannot observe roots.
     pub hash_scalar: extern "C" fn(ScalarHash, u64) -> u64,
     /// Try an installed Native slot with two frame-relative argument bases.
-    /// A null result leaves the call untouched. Root a non-null result before
-    /// any transfer. This leaf cannot collect, reenter or change the banks.
-    pub ref_leaf: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut u8>,
+    /// Null leaves the call untouched. On success, root a reference result
+    /// before any transfer. Unit uses its non-null receiver only
+    /// to signal a committed edit. The leaf cannot collect, reenter or
+    /// change the banks, and must never report a miss after a commit.
+    pub native_leaf: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut u8>,
 }
 
 impl JitVmCtx {
@@ -661,7 +664,7 @@ impl JitVmCtx {
             constant_owner: u32::MAX,
             closure_target: None,
             reserve: None,
-            ref_leaf: None,
+            native_leaf: None,
             direct_entries: 0,
             finish: None,
             constants: ptr::null(),

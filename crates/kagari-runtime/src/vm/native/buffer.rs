@@ -4,7 +4,7 @@
 use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 
 use crate::{
-    heap::{GcError, arrays::ArrayValue},
+    heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
     native::array::PreparedBuffer,
     vm::{
         Execution, Fault, Returned,
@@ -87,30 +87,52 @@ impl Execution<'_> {
                 // whole span and the incoming encoding before moving any slot.
                 unsafe { self.heap.array_shift_right(receiver(), start, count, value) }
             }
-            BufferOperation::Copy => {
-                let dest = self.scratch.refs[refs + 1];
-                // SAFETY: both rooted Buffers have the same verified T. Existing
-                // slots were admitted on ingress; copying may also transfer holes.
-                unsafe {
-                    self.heap
-                        .array_copy(receiver(), index(0)?, dest, index(1)?, index(2)?)
+            BufferOperation::Copy
+            | BufferOperation::Release
+            | BufferOperation::Swap
+            | BufferOperation::ShiftLeft => {
+                // SAFETY: the linked argument window roots the Buffers of T.
+                return unsafe {
+                    prepared.move_slots(
+                        self.heap,
+                        &self.scratch.refs[refs..],
+                        &self.scratch.scalars[scalars..],
+                    )
                 }
-            }
-            BufferOperation::Release => {
-                // SAFETY: only the linked writable Buffer can lose these edges.
-                unsafe { self.heap.array_release(receiver(), index(0)?, index(1)?) }
-            }
-            BufferOperation::Swap => {
-                // SAFETY: the same rooted Buffer owns both physical slots.
-                unsafe { self.heap.array_swap(receiver(), index(0)?, index(1)?) }
-            }
-            BufferOperation::ShiftLeft => {
-                // SAFETY: the live receiver owns the shift and retirement range.
-                unsafe { self.heap.array_shift_left(receiver(), index(0)?, index(1)?) }
+                .map(|()| Returned::Unit);
             }
         }
         .map_err(buffer_fault)?;
         Ok(Returned::Unit)
+    }
+}
+
+impl PreparedBuffer {
+    /// # Safety
+    /// The verified windows supply live, writable Buffers of the same T.
+    /// Only existing slots (including holes) move. The heap checks every
+    /// span before committing, with no poll or failure after mutation.
+    pub(in crate::vm) unsafe fn move_slots(
+        self,
+        heap: &mut GcHeap,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<(), Fault> {
+        let receiver = refs[0];
+        let (first, second) = (tail_index(scalars[0])?, tail_index(scalars[1])?);
+        // SAFETY: the receiver and any copy destination satisfy the contract above.
+        unsafe {
+            match self.operation {
+                BufferOperation::Copy => {
+                    heap.array_copy(receiver, first, refs[1], second, tail_index(scalars[2])?)
+                }
+                BufferOperation::Release => heap.array_release(receiver, first, second),
+                BufferOperation::Swap => heap.array_swap(receiver, first, second),
+                BufferOperation::ShiftLeft => heap.array_shift_left(receiver, first, second),
+                _ => return Err(Fault::InvalidEntry),
+            }
+        }
+        .map_err(buffer_fault)
     }
 }
 

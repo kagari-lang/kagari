@@ -9,7 +9,8 @@ use std::{
     ffi::c_void,
     mem,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    ptr,
+    ptr::{self, NonNull},
+    slice,
     sync::Arc,
 };
 
@@ -254,7 +255,7 @@ impl Execution<'_> {
         context.constant_owner = constant_owner;
         if unrestricted_storage {
             context.reserve = Some(reserve);
-            context.ref_leaf = Some(ref_leaf);
+            context.native_leaf = Some(native_leaf);
         }
         context.finish = Some(direct::finish);
         // An explicitly polled scalar leaf needs logical space only.
@@ -493,9 +494,9 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     })
 }
 
-/// A same-image call with a direct object result. Read the current window,
-/// which can be above the last published frame. No operation can collect.
-unsafe extern "C" fn ref_leaf(
+/// A sealed same-image operation. Read the current window, which can
+/// be above the last published frame. No operation can collect.
+unsafe extern "C" fn native_leaf(
     runtime: *mut c_void,
     slot: u32,
     ref_base: u32,
@@ -505,10 +506,29 @@ unsafe extern "C" fn ref_leaf(
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     leaf(state, |e, banks| {
         let args = banks.scalars.wrapping_add(scalar_base as usize);
-        match &e.image.native_call(slot).invoker {
+        let linked = e.image.native_call(slot);
+        match &linked.invoker {
             NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
                 // SAFETY: the constructor takes a single staged u64.
                 e.heap.try_new_buffer(buffer.kind, unsafe { args.read() })
+            }
+            NativeInvoker::Buffer(buffer) => {
+                let [refs, scalars] = linked.argument_counts;
+                let roots = banks.roots.wrapping_add(ref_base as usize);
+                // SAFETY: the linked edit has a rooted receiver and both
+                // windows are initialized even in a pending child. The heap
+                // is disjoint from these windows. Capture success up front.
+                unsafe {
+                    let committed = NonNull::new(roots.read())?;
+                    buffer
+                        .move_slots(
+                            e.heap,
+                            slice::from_raw_parts(roots.cast(), refs),
+                            slice::from_raw_parts(args, scalars),
+                        )
+                        .ok()?;
+                    Some(committed.as_ptr().cast())
+                }
             }
             NativeInvoker::StringSlice(_) => {
                 // SAFETY: the checked receiver and both offsets remain in

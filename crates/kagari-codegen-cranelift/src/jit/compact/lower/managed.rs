@@ -580,7 +580,7 @@ impl BodyLowering<'_> {
         self.require(active, miss);
         let roots = self.roots();
         let scalar = match kind {
-            InstalledOp::RefLeaf { slot, dst } => {
+            InstalledOp::NativeLeaf { slot, dst } => {
                 // Inputs already occupy the ordinary call windows. A miss
                 // retains both, including the receiver and full-width offsets.
                 debug_assert!(self.region.is_none());
@@ -588,7 +588,7 @@ impl BodyLowering<'_> {
                     self.pointer,
                     MemFlagsData::trusted(),
                     self.vmctx,
-                    offset_of!(JitVmCtx, ref_leaf) as i32,
+                    offset_of!(JitVmCtx, native_leaf) as i32,
                 );
                 let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
                 self.require(enabled, miss);
@@ -607,7 +607,9 @@ impl BodyLowering<'_> {
                 let slot = self.builder.inst_results(call)[0];
                 let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
                 self.require(valid, miss);
-                self.store_root(roots, dst, slot)?;
+                if let Some(dst) = dst {
+                    self.store_root(roots, dst, slot)?;
+                }
                 None
             }
             InstalledOp::Sqrt(width, dst) => {

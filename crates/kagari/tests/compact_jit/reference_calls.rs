@@ -1020,8 +1020,8 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
         .filter(|op| op.opcode == Opcode::CallNative)
         .map(|op| op.start_pc)
         .collect();
-    let [_, write_pc, read_pc] = calls[..] else {
-        panic!("expected new, write, read")
+    let [_, write_pc, copy_pc, _, read_pc] = calls[..] else {
+        panic!("expected new, write, copy, shift, read")
     };
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
@@ -1043,7 +1043,17 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
             write_pc,
             1,
         ),
-        (1, 0, RuntimeErrorKind::ScriptTrap, read_pc, 2),
+        // The shift uses the same count. Truncating it in copy would
+        // move the fault to a later instruction.
+        (
+            1,
+            (1u64 << 32) + 2,
+            RuntimeErrorKind::IndexOutOfBounds,
+            copy_pc,
+            2,
+        ),
+        // A single copied hole must overwrite the previously occupied slot.
+        (1, 1, RuntimeErrorKind::ScriptTrap, read_pc, 3),
     ] {
         let Err(error) = actor.call_with_cancel(exchange, (&item, write, pick), &cancel) else {
             panic!("expected buffer error")
@@ -1055,15 +1065,17 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
             committed
         );
     }
+    // Copy moves [hole, value, hole] to [hole, hole, value], then a
+    // left shift restores it. Replaying either edit loses the sole edge.
     // After detach returns, only the caller result keeps the stored array live.
     let result = actor
-        .call_with_cancel(exchange, (&item, 1, 1), &cancel)
+        .call_with_cancel(exchange, (&item, 1, 2), &cancel)
         .unwrap();
     assert_eq!(
         actor.call_with_cancel(read, (&result,), &cancel).unwrap(),
-        13
+        14
     );
-    assert_eq!(actor.call_with_cancel(read, (&item,), &cancel).unwrap(), 3);
+    assert_eq!(actor.call_with_cancel(read, (&item,), &cancel).unwrap(), 4);
 }
 
 #[test]

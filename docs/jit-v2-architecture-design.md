@@ -5231,3 +5231,73 @@ and a loop whose condition changes. Nine codegen, 13 SDK and four
 cancellation cases passed along with structure, format, workspace
 Clippy and diff. Eight crates +46 production, +71 test. Exhaustive
 and cross-platform tests remain with CI.
+
+### JV36 Keep physical Buffer edits and storage identities native
+
+When a vector grows it creates a Buffer, copies a span, then stores
+the new identity. After JV35 the first step could still be followed by
+two full Runtime transitions. Each could publish the outstanding call
+chain. The same identity write occurs on every standard Vec append
+even without growth. Keep the API and execution order unchanged.
+
+* Extend [the JV29 proof](../crates/kagari-exec/src/abi/representation.rs)
+  to the outer carrier of a verified NativeObject. Traced payloads,
+  array-backed Buffers, tasks and Futures never use a Host proxy or a
+  transparent tuple as the carrier. Ordinary storage only checks these
+  two cases. No graph can be parked, inspected or mutated on that proof.
+  The MIR and Compact consumers keep all other checks.
+* [OpenJDK 17.0.7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/library_call.cpp#L4222-L4293)
+  guards array types before specializing and
+  [tests for overlap](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/arraycopynode.cpp#L329-L350)
+  where necessary. Kagari has exact installed element equality, no
+  covariant store and nullable physical holes. Reuse the existing
+  overlap-safe move and checked range operations through the
+  [JV26 leaf](architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services).
+  The only new result form is Unit. One callback, no new context word
+  or speculative call region. Image gates, host admission, root windows,
+  failure PC and cancellation remain the responsibility of the same owners.
+
+Two opposite-order JV30 pairs per independent change vs JV35 on the
+same verified products. Two JV12 / JV14 pairs on each build. Ratios
+for elapsed time. Optimizing only one of the two transitions leaves
+another trigger immediately adjacent.
+
+| Variant | Havlak | CD | Richards | Standard Vec grow | Vec push/pop |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Identity only | 0.979 | 0.980 | 1.005 | 0.223 | 0.612 |
+| Copy only | 0.963 | 0.995 | 0.991 | 0.986 | 1.014 |
+| Both | 0.803 | 0.902 | 0.992 | 0.214 | 0.629 |
+
+Apply the same rule to left shift, release and swap. For the last
+element a shift by zero still checks the index and clears its edge.
+Four pairs against identity + copy reduce 50,000 Vec push/pop pairs
+from 10.95 to 2.41 ms. Full map, growing Vec and iterator timings
+within 1.1%. Final four pairs vs JV35, same seven checked micro
+products. Push/pop VM 15.87 → 16.02 ms, JIT 17.18 → 2.38 (2.36–2.44).
+Total native preparation 215.11 → 217.96 ms, text 476908 → 478948 B.
+JV12 growing Vec VM 370.63 → 366.21 µs, JIT 162.98 → 35.21.
+Map full 1042.96 → 1052.75 µs. Collection link 97.12 → 97.27 ms,
+text 153784 → 154304 B.
+
+Separate JV26 counter runs on the same KBC. Vec direct calls unchanged
+at 250005. Published frames 250003 → 2, ordinary Native calls 50002 → 1,
+effects 50001 → 0. Copy in `grown_buffer` and shift in `remove_item`
+keep the fallback. Each gains one indirect site in CLIF,
+VCode and AArch64 (584 → 644 and 1340 → 1432 B). Havlak still makes
+12869321 direct calls but publishes 1654370 → 275595 children. CD
+publishes 693390 → 289393. Ordinary Native entries fall by exactly
+266846 and 106952. CD still has 1566708 static reference callbacks.
+The map still publishes 10010 children. Check scopes and static roots
+independently.
+
+Final JV30 pairs vs JV35 with VM and JIT, identical artifact hashes.
+Havlak 437.41 → 351.33 ms JIT (0.799–0.808), VM 1.015. CD 278.13 →
+251.72 ms JIT (0.899–0.911), VM 1.000. Richards 0.998 / 1.001.
+Havlak text +1352 B, CD +900 B. Full native checks passed. The
+[SDK case](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+moves the sole remaining edge twice. Replaying either successful edit
+loses it. A high count must report the original copy PC. Nine Runtime,
+three MIR, two codegen, twelve SDK and four cancellation cases passed.
+Fixture format, structure, Rust format, workspace Clippy and diff passed
+after shortening a pointer import. Eight crates +53 production and +7
+test lines. Windows AOT execution and broad validation remain CI work.
