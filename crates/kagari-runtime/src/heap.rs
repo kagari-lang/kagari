@@ -299,9 +299,10 @@ impl GcHeap {
                 self.alloc_leaf(NAMED_CALLABLE_TAG, &[function.index() as u64])
             }
             Callable::Generated { lease, body } => {
+                let tag = lease.body(body).ok_or(GcError::InvalidSlot)?.closure_tag;
                 self.callables.reserve()?;
                 // SAFETY: the caller establishes capture liveness and ownership.
-                let slot = unsafe { self.alloc(0, refs, scalars) }?;
+                let slot = unsafe { self.alloc(tag, refs, scalars) }?;
                 self.callables.insert_new(slot, lease, body);
                 Ok(slot)
             }

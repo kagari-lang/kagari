@@ -210,13 +210,16 @@ pub enum ScalarPrimitive {
     Read(ArrayKind),
 }
 
-/// Immutable capture layout at an exact generated closure construction.
+/// Immutable capture layout of one exact generated body.
 /// Capture contents always come from the current receiver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClosureInputs {
     pub receiver: u32,
     pub refs: u8,
     pub scalars: u8,
+    /// Zero requires ordinary dynamic lookup. A nonzero tag identifies
+    /// this body in its exact lease. Named functions reserve u16::MAX.
+    pub dispatch_tag: u16,
 }
 
 /// Zero or one word in a projected frame, indexed within its bank.
@@ -648,9 +651,6 @@ pub struct JitVmCtx {
     /// Wire module of the outer invocation's immutable constants.
     /// A direct child requiring literals must check this actual owner.
     pub constant_owner: u32,
-    /// Inspect one rooted callable without collection, reentry or
-    /// changing either bank. Return usize::MAX for ordinary dispatch.
-    pub closure_target: Option<unsafe extern "C" fn(*mut c_void, usize) -> usize>,
     /// Pass the exact reservation request without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
@@ -683,7 +683,6 @@ impl JitVmCtx {
             capacity: JitCapacity::available(0, 0, [0, 0]),
             installed_primitives: 0,
             constant_owner: u32::MAX,
-            closure_target: None,
             reserve: None,
             native_leaf: None,
             direct_entries: 0,
@@ -763,7 +762,10 @@ impl JitEntry {
     /// local roots or managed operations require the JitBanks contract. No Rust
     /// borrow may access those slots while generated code uses them. Live
     /// receivers must belong to this actor or its immutable literal leases
-    /// and match the admitted layouts. The caller must supply the checked
+    /// and match the admitted layouts. A dynamic callable is a live object
+    /// even with zero capacity. Its header can be read before admission.
+    /// A dispatch tag must remain unique to the exact lease and body
+    /// throughout their lifetime. The caller must supply the checked
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.

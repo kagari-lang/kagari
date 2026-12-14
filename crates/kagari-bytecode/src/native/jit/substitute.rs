@@ -110,6 +110,7 @@ impl Projection<'_> {
                     receiver,
                     refs: refs.try_into().ok()?,
                     scalars: scalars.try_into().ok()?,
+                    dispatch_tag: 0,
                 };
                 (target, ref_base, scalar_base, result, Some(captures))
             }

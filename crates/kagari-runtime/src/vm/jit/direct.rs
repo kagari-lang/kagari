@@ -1,6 +1,6 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::{Invocation, Stopped, scalar_trap};
+use super::{Invocation, scalar_trap};
 use crate::{
     heap::GcSlot,
     vm::{CallFrame, Execution, Fault, call::CallHandoff},
@@ -11,31 +11,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{DirectCall, ScalarTrap},
 };
-use std::{
-    ffi::c_void,
-    panic::{AssertUnwindSafe, catch_unwind},
-};
-
-/// Resolve a current generated closure only. This leaf neither
-/// publishes nor reenters and never exposes the weak table to code.
-pub(super) unsafe extern "C" fn resolve(runtime: *mut c_void, receiver: usize) -> usize {
-    // SAFETY: the running body owns this invocation, and the verified
-    // operand names a live local in its current Scratch window.
-    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    let slot = unsafe { state.banks.roots.cast::<GcSlot>().add(receiver).read() };
-    let found = catch_unwind(AssertUnwindSafe(|| {
-        let e = &state.execution;
-        e.heap.generated_target(slot, e.image.image_id())
-    }));
-    match found {
-        Ok(Some(target)) => target.index() as usize,
-        Ok(None) => usize::MAX,
-        Err(panic) => {
-            state.stopped = Some(Stopped::Panic(panic));
-            usize::MAX
-        }
-    }
-}
+use std::ffi::c_void;
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 

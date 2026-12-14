@@ -77,14 +77,23 @@ storage and hidden capabilities reachable through a closure.
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes
 generated bodies by signature once, then drops the index. Up to eight
-alternatives across a caller can use its existing call budget. A
-non-collecting [lookup](../../../crates/kagari-runtime/src/heap/callables.rs)
-checks the rooted callable's current image and exact body. Named and
-older values use ordinary selection. A match can substitute an eligible
-region or enter the ordinary direct protocol. The chosen body controls
-both capture prefixes. On publication the suspended caller still roots
-the same receiver, so Runtime can recover the target without an extra
-field per direct call. No table address or cached target escapes.
+alternatives across a caller can use its existing call budget. Runtime
+[assigns a short identity](../../../crates/kagari-runtime/src/code/closure_tags.rs)
+to each projected target of a dynamic call before specialization.
+The interpreter and native constructor put the same value in the
+callable header. A match selects a region or private target and fixes
+both capture prefixes. Each route still checks logical capacity.
+Retained and observed callers have zero credit. A named value, an
+untagged target or a closure from another lease takes the original call.
+
+The dispatch identity names a body in one exact lease. Successors
+and sibling drafts share a pool. Zero keeps ordinary selection and
+65535 identifies named functions. Each lease returns its batch only
+at final drop. The [weak entry](../../../crates/kagari-runtime/src/heap/callables.rs)
+holds that lease until sweep. A caller passing an old closure through
+the same slot after reload cannot hit a new body with the same wire
+index. On publication Runtime still uses the suspended caller's rooted
+receiver and the weak table to recover the exact body.
 
 For a generated closure capturing `x`, each execution must create a
 distinct object, even if its first consumer never calls it. The linker

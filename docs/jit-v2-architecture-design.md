@@ -4996,3 +4996,57 @@ checked pairs, all 14 full native, B/A **0.823**. Geometric means
 9.66×, Storage 6.69×, List 6.43× and DeltaBlue 5.74×. Bounce +3.9%
 (1.030–1.048) needs an isolated recheck. Address repeated closure
 lookups, allocation and child staging next.
+
+### JV58 Dispatch through a lease identity
+
+A callback in a loop can retain its code across reloads while reading
+different captures on each visit. JV54 called a C resolver, contained a
+panic and searched the weak table on every visit. Use a short identity
+in the existing header. Keep the weak lookup at publication and for
+ordinary calls. See [the lifetime and fallback contract](architecture/runtime/calls.md#same-image-machine-calls)
+and [the allocator](../crates/kagari-runtime/src/code/closure_tags.rs).
+
+[V8 13.8.258.6](https://github.com/v8/v8/blob/13.8.258.6/src/objects/js-function.tq#L27-L35)
+separates a dispatch handle from the capture context and
+[recycles unused entries](https://github.com/v8/v8/blob/13.8.258.6/src/sandbox/js-dispatch-table.h#L39-L61).
+Kagari compares against a closed group. An identity cannot index code.
+Link marks the projected dynamic targets once in private prepared
+bodies, then replaces all marks before specialization. No second
+signature index. A tier can use only arms in its actual batch. One
+retained closure may keep a whole batch live. No tag retrofits after
+exhaustion. The pool locks once per grant and once at final release.
+Capacity covers all minted identities, so drop cannot need growth.
+Rebuild native products after removing the resolver from the C context.
+
+Independent review found that even a substituted arm needs one logical
+frame. Remove a second active-image flag. Four full pairs with and
+without the flag gave 0.998 Richards and 1.005 DeltaBlue. Separate
+diagnostics before the final switch from a temporary target set to
+marks showed Richards schedule losing one indirect call, 1860 → 1864 B.
+13,241,301 direct entries and 425 published frames either way. Unchanged
+direct and publication counts on the other four macros. No Host storage
+permission was widened.
+
+JV57 → final, four checked full pairs with two warmups and three samples
+per process, all native. Richards 141.57 → 124.59 ms, B/A 0.877
+(0.853–0.882), DeltaBlue 65.17 → 61.21, 0.939 (0.936–0.956). Initial
+JV30 pairs showed no clear change on Havlak or CD. Six JV38 pairs of
+ten closure, interface, call and Vec controls. Vec each 343.08 → 244.29
+µs, 0.720 (0.691–0.742). Others within 1% including interface poly
+after an earlier 6.8% increase. Sum of image medians 127.23 → 128.23 ms
+native preparation and 234868 → 234760 B of code.
+
+JV57 Bounce recheck against JV50, six pairs with two warmups and three
+samples. 45.74 → 46.96 ms, 1.019 (1.007–1.059). Only the outer loop
+changed text. Both did 7,651,501 direct calls and 1893 publications.
+Recheck after outgoing window changes.
+
+The pool test exhausts the identity space and distinguishes a discarded
+draft from two retained leases. A temporary partial grant in the
+mixed-capture SDK case alternatively assigned only reference-bearing
+or only scalar closures. The scalar branch took three or two entries
+respectively. Both retained the same mutation, trap source and result.
+Removed the probe. Thirty focused cases including sibling reload, GC,
+tiering, AOT and cancellation passed. Standalone compiler-free execution
+in both modes, diagnostic Clippy and local gates passed. Production +76
+effective lines. Cross-platform execution remains CI work.

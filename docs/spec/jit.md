@@ -168,6 +168,9 @@ or arithmetic PC.
 For generated closures a bounded group of code targets can share the
 call site. Resolve the rooted callable against the active image on
 each dynamic execution. A matching signature alone conveys no authority.
+A short identity may select only a verified target in the exact owning
+lease. Reuse requires retirement of that lease. Exhaustion keeps ordinary
+selection for every unassigned target, including in a partially assigned group.
 Read the live capture prefix before entering the selected body. A miss,
 including a retained closure or a missing compiled target, keeps ordinary
 selection. A child using literals must match the module that actually

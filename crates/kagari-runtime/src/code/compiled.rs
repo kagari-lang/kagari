@@ -235,6 +235,13 @@ impl NativeDispatch {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
+                        JitInstruction::Dispatch(ref mut group) => {
+                            for site in group {
+                                if let Some(inputs) = &mut site.captures {
+                                    inputs.dispatch_tag = bodies[site.target].closure_tag;
+                                }
+                            }
+                        }
                         // Native calls keep their own cancellation polls.
                         JitInstruction::CallWithBanks { pc, .. }
                             if can_clear && !EXECUTION_CANCELLATION =>
@@ -364,12 +371,12 @@ fn allocation(
             else {
                 return None;
             };
-            let counts = bodies.get(target.index() as usize)?.closure_captures?;
+            let target_body = bodies.get(target.index() as usize)?;
             (
-                counts,
+                target_body.closure_captures?,
                 [op.a(), op.b()],
                 op.c(),
-                NativeTail::Closure(target),
+                NativeTail::Closure(target, target_body.closure_tag),
             )
         }
         Opcode::MakeArrayRef => (

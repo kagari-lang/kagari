@@ -155,7 +155,7 @@ impl FieldCounts {
 pub(crate) enum NativeTail {
     Struct(u64),
     Variant(u16),
-    Closure(BodyIndex),
+    Closure(BodyIndex, u16),
     RefArray,
 }
 
@@ -201,9 +201,9 @@ impl GcHeap {
                 inline_epoch(epoch)?,
             )?,
             NativeTail::Variant(tag) => fields(ObjectLayout::new(refs, scalars).ok()?, tag)?,
-            NativeTail::Closure(target) => {
+            NativeTail::Closure(target, tag) => {
                 closure = Some(target);
-                fields(ObjectLayout::new(refs, scalars).ok()?, 0)?
+                fields(ObjectLayout::new(refs, scalars).ok()?, tag)?
             }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;

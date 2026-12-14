@@ -294,7 +294,8 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     // The synthetic body is a lease witness. No code is called in this test.
     let (lease, body) = leased_body();
     let code = Arc::downgrade(&lease);
-    let (request, header) = GcHeap::native_layout(NativeTail::Closure(body), [0, 0]).unwrap();
+    let tail = NativeTail::Closure(body, 0);
+    let (request, header) = GcHeap::native_layout(tail, [0, 0]).unwrap();
     let mut heap = GcHeap::new();
     let anchor = heap.alloc_leaf(0, &[]).unwrap();
     let reserve = |heap: &mut GcHeap| {

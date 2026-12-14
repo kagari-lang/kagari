@@ -270,7 +270,6 @@ impl Execution<'_> {
         // All other calls retain Runtime's cancellation boundaries.
         let stack_credit = if active && !EXECUTION_CANCELLATION {
             context.installed_primitives = u8::from(unrestricted_storage);
-            context.closure_target = Some(direct::resolve);
             let largest = lease
                 .compiled
                 .image(frame.body, publication)

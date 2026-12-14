@@ -80,16 +80,21 @@ pub(super) fn prepare(
         let mut remaining = REGION_BUDGET;
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check_cancel(cancel)?;
-            let sites = match op {
+            let (sites, dynamic) = match op {
                 JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
                     plans[i].deferred_roots = false;
                     continue;
                 }
-                JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
-                JitInstruction::Dispatch(group) => group,
+                JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
+                JitInstruction::Dispatch(group) => (group.as_ref(), true),
                 _ => continue,
             };
             for site in sites {
+                // Untagged arms use the original call. A proven Direct
+                // constructor needs no tag, even when it has captures.
+                if dynamic && site.captures.is_none_or(|c| c.dispatch_tag == 0) {
+                    continue;
+                }
                 let Some(Some(child)) = bodies.get(site.target) else {
                     continue;
                 };

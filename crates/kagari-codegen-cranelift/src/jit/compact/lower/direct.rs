@@ -14,7 +14,10 @@ use cranelift_codegen::ir::{
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx};
+use kagari_exec::{
+    heap,
+    jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
+};
 use std::{collections::BTreeMap, mem::offset_of};
 
 pub(super) struct DirectCalls {
@@ -114,27 +117,16 @@ impl BodyLowering<'_> {
         let miss = self.builder.create_block();
         let done = self.builder.create_block();
         self.builder.set_cold_block(miss);
-        let target = self.builder.ins().load(
-            self.pointer,
+        // A verified callable is a live object. Its weak entry pins
+        // the lease. Even a hit needs one logical frame in route(),
+        // which retained and observed callers never receive.
+        let receiver = self.load_root(inputs.receiver)?;
+        let actual = self.builder.ins().load(
+            types::I16,
             MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, closure_target) as i32,
+            receiver,
+            heap::TAG as i32,
         );
-        let active = self.builder.ins().icmp_imm_u(IntCC::NotEqual, target, 0);
-        self.require(active, miss);
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
-        sig.params.extend([AbiParam::new(self.pointer); 2]);
-        sig.returns.push(AbiParam::new(self.pointer));
-        let signature = self.builder.import_signature(sig);
-        let slot = self
-            .builder
-            .ins()
-            .iconst(self.pointer, i64::from(inputs.receiver));
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, target, &[self.runtime, slot]);
-        let actual = self.builder.inst_results(call)[0];
         let mut returned = None;
         for site in group {
             let Some(route) = self.direct_calls.plan.route(site) else {
@@ -142,10 +134,11 @@ impl BodyLowering<'_> {
             };
             let matched = self.builder.create_block();
             let next = self.builder.create_block();
+            let expected = site.captures.expect("planned dispatch arm").dispatch_tag;
             let hit = self
                 .builder
                 .ins()
-                .icmp_imm_u(IntCC::Equal, actual, site.target as i64);
+                .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.builder.switch_to_block(matched);
             if let Some(words) = self.route(site, route, miss, cancel)? {

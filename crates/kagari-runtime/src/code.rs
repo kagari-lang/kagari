@@ -45,6 +45,7 @@ use thiserror::Error;
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     aot::AotAdmissionError,
+    closure_tags::ClosureTags,
     compiled::{CodePreparation, CompiledCode},
     constants::Constants,
     control::Projection,
@@ -70,6 +71,7 @@ use super::{
 
 pub(super) mod aggregate;
 pub(crate) mod aot;
+mod closure_tags;
 pub(crate) mod compiled;
 mod constants;
 mod control;
@@ -285,6 +287,7 @@ pub(super) struct CodeLease {
     pub(super) aggregates: AggregateContracts,
     pub(super) dto_schemas: DtoSchemas,
     pub(super) compiled: CompiledCode,
+    closure_tags: Option<ClosureTags>,
 }
 
 impl CodeLease {
@@ -740,6 +743,7 @@ impl StagedProgram {
                 cancel,
             )?);
         }
+        let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
         natives
             .dispatch
             .specialize(&mut projected, &bodies, cancel)?;
@@ -768,6 +772,7 @@ impl StagedProgram {
                     aggregates,
                     dto_schemas,
                     compiled,
+                    closure_tags,
                 }),
                 literals,
                 active_funcs,
@@ -1011,6 +1016,8 @@ pub(super) struct PreparedFunc {
     /// Hidden ref/scalar prefixes, separate from the user signature. `Some`
     /// also distinguishes zero-capture generated bodies from named values.
     pub(super) closure_captures: Option<[usize; 2]>,
+    /// Dispatch identity held by this lease, or zero for ordinary lookup.
+    pub(super) closure_tag: u16,
     pub(super) signature: Signature,
     pub(super) symbols: MethodSymbols,
     pub(super) entry_pc: ExecPc,
@@ -1249,6 +1256,7 @@ impl PreparedFunc {
             ],
             ref_param_count,
             scalar_param_count,
+            closure_tag: 0,
             closure_captures: closure.map(|entry| {
                 let (refs, scalars) = entry.capture_counts();
                 [refs, scalars]
