@@ -424,7 +424,7 @@ def suite_metadata(args, suite: str) -> dict:
 
 
 
-def run_csv(argv, output, stem, fixtures):
+def run_csv(argv, output, stem, fixtures, *, numeric=("size", "batch", "sample", "ns", "checksum")):
     start = time.perf_counter()
     stderr_path = output / f"{stem}.stderr.log"
     csv_path = output / f"{stem}.csv"
@@ -437,7 +437,7 @@ def run_csv(argv, output, stem, fixtures):
     with csv_path.open(encoding="utf-8", newline="") as raw:
         rows = list(csv.DictReader(raw))
     for row in rows:
-        row.update({key: int(row[key]) for key in ("size", "batch", "sample", "ns", "checksum")})
+        row.update({key: int(row[key]) for key in numeric})
     return rows, wall, observed
 
 

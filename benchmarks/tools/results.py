@@ -108,7 +108,9 @@ def _timing_rows(metadata: dict, *, native: bool = False) -> dict[tuple[str, str
     require(type(samples) is int and samples > 0, "invalid execution sample count")
     require(type(setup) is int and setup == 1, "one preparation per workload is required")
     if any(k in metadata for k in ("micro_cases", "kagari_only", "precompiled")):
-        require(metadata["suite"] == "micro" and not native, "micro options require interpreter-only micro runs")
+        require(metadata["suite"] == "micro", "micro options require a micro suite")
+        require(not native or not (metadata.get("kagari_only") or metadata.get("aot")),
+                "focused native micro requires VM, JIT and Lua")
         require(all(type(metadata.get(k, False)) is bool for k in ("kagari_only", "precompiled")),
                 "invalid micro mode")
     result = {}

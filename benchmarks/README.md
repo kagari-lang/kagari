@@ -122,6 +122,47 @@ Keep these per-case controls separate from the AWFY score.
 
 ### JIT isolation controls
 
+For a paired JIT comparison use the [saved-worker driver](tools/jit_pair.py).
+Build each revision with the same harness and release settings. Keep
+the selected binaries outside Cargo's output paths before rebuilding.
+Record each revision, toolchain, features and build command alongside
+its binary hash. The driver records its **own** checkout separately.
+
+```sh
+cargo build --locked --release -p kagari-bench --bin kagari-bench \
+    --example script_collections --example embedding_jit --example raw_cranelift
+# Repeat at each revision, replacing A by B for the second build.
+mkdir -p target/bench/A
+cp target/release/kagari-bench target/release/examples/script_collections \
+   target/release/examples/embedding_jit target/release/examples/raw_cranelift target/bench/A/
+a=target/bench/A
+b=target/bench/B
+uv run python benchmarks/tools/jit_pair.py original "$a/kagari-bench" "$b/kagari-bench" --only fibonacci
+uv run python benchmarks/tools/jit_pair.py forms "$a/kagari-bench" "$b/kagari-bench"
+uv run python benchmarks/tools/jit_pair.py micro "$a/kagari-bench" "$b/kagari-bench" --only vec_iter,vec_each
+uv run python benchmarks/tools/jit_pair.py collections "$a/script_collections" "$b/script_collections"
+uv run python benchmarks/tools/jit_pair.py embedding "$a/embedding_jit" "$b/embedding_jit"
+uv run python benchmarks/tools/jit_pair.py raw "$a/raw_cranelift" "$b/raw_cranelift" --level speed
+```
+
+Four sequential pairs by default. Alternate process order and reverse
+both workers' cases in pairs two and three of each four. Each worker
+owns calibration, warmups and oracle checks. Compare medians inside
+each process, then report the median and range of paired B/A ratios.
+Collections already emits one median of eleven per process. Embedding
+uses a separate `--check` invocation per binary. Keep setup and code
+size separate from execution. The run directory holds original CSVs
+and stderr, worker digests and arguments, process medians and ratios.
+The raw and collection setup messages stay in stderr. Those examples
+have no fixture digest protocol. Use the same benchmark source on both
+sides. Run all three raw levels separately before choosing a control.
+
+Each micro worker emits its own KBC from verified identical fixture bytes.
+Different products require `--compare-producers`. For original, forms, micro or raw use
+`--overflow-checks off` on both sides or `--compare-overflow` with the
+same binary twice for checked A and wrapping B. Keep these comparisons
+separate from the interpreter gates and [AWFY](tools/awfy_pair.py).
+
 Run from the repository root. Keep builds and diagnostics outside timing.
 The [audit](../docs/jit-v2-architecture-design.md#compiler-and-jit-audit)
 specifies the case order, aggregation, machine and limits of comparison.

@@ -5359,3 +5359,29 @@ seven SDK and two cancellation cases passed. Five library cases
 cover failed equality callbacks, nested guards, source-free loading
 and reload. Fixture format and all four local gates passed. Production
 +88, test +51 effective lines. Platform and exhaustive checks remain CI.
+
+### JV38 Preserve paired evidence across builds
+
+Use the [paired JIT driver](../benchmarks/README.md#jit-isolation-controls)
+for saved original, forms, micro, collection, embedding and raw workers.
+It reuses the suite oracles, fixture checks, native route validation and
+pair estimator. Keep calibration outside samples and compare normalized
+integer results across adaptive batches. Do not mix JIT diagnostics
+with the interpreter gates. Retain the separate full AWFY driver.
+
+The matched and results tests passed (27), including changed outputs,
+a mixed route and unequal batches. Two real JV36 / JV37 pairs passed
+on original, forms, selected micro, collections and embedding. The
+original map fell from 1044 to 338 µs. The remaining six original JIT
+cases were within 2.5%. Raw collection pairs on JV37 at speed and four
+pairs on the same JV37 worker with checks on / off passed their oracles.
+The nine micro cases select both step helpers, flat fields, direct and
+getter fields, f64, packed i32, interface polymorphism and tail recursion.
+Disabling checks lowers packed i32 25.79 → 24.23 µs but increases the
+two step times 20.94 → 31.52 and 22.23 → 31.25. Investigate the placement
+of the cold callback continuation in both policies. These policy
+comparisons never count as speedups between revisions.
+
+Structure, formatting, workspace Clippy, diff and doc links checked
+locally. No changes to worker algorithms or interpreter acceptance.
+Windows and broad tests remain with CI.

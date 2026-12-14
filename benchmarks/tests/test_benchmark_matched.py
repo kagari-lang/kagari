@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import gates
+import jit_pair
 import matched
 from matched import parse_args
 from results import FORMS, MICRO_CASES, ORIGINAL, EvidenceError, fixture_names, native_report
@@ -227,6 +228,68 @@ class MatchedHarnessTests(unittest.TestCase):
                     row[field] = value
                 with self.assertRaisesRegex(EvidenceError, error):
                     native_report(broken)
+
+    def test_saved_jit_workers_must_agree_on_inputs_and_show_native_execution(self):
+        case = "array_i32_rw"
+        fixtures = {name: "c" * 64 for name in fixture_names("micro")}
+        info = dict(argv=["worker"], micro_cases=[case], fixture_sha256=fixtures)
+        rows = []
+        for entry in runner_rows("micro", aot=False):
+            row = dict(zip(FIELDS, entry, strict=True))
+            if row["workload"] == case:
+                if row["phase"] == "source_to_artifact":
+                    row["phase"] = "artifact_read"
+                rows.extend(dict(row, sample=i) for i in range(11 if row["phase"] == "execute" else 1))
+
+        contracts = {}
+
+        def read():
+            with patch("matched.run_csv", return_value=(copy.deepcopy(rows), 0, fixtures)):
+                return jit_pair.process("micro", info, Path("."), "run", [], contracts)
+
+        processes, sizes = read()
+        self.assertEqual(sizes, {case: 733})
+        self.assertEqual([r["samples"] for r in processes if r["phase"] == "execute"], [11] * 3)
+        frame = next(r for r in rows if r["phase"] == "execution_frames_interpreted" and r["engine"] == "kagari_jit")
+        frame["checksum"] = 1
+        with self.assertRaisesRegex(EvidenceError, "not full native"):
+            read()
+        frame["checksum"] = 0
+        # Consistency within one worker would still allow a different result across revisions.
+        for row in rows:
+            if row["phase"] == "execute":
+                row["checksum"] += 1
+        with self.assertRaisesRegex(EvidenceError, "changed input or result"):
+            read()
+
+    def test_saved_raw_batches_compare_exact_results_and_pair_process_medians(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            first, second = root / "A", root / "B"
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            args = jit_pair.options(["raw", str(first), str(second)])
+            seen = []
+
+            def capture(argv, output, stem, fixtures, *, numeric):
+                batch = 3 if Path(argv[0]) == first else 8
+                seen.append((Path(argv[0]).name, "--reverse" in argv))
+                ns = (100, 200, 300, 400) if batch == 3 else (200, 600, 300, 1600)
+                elapsed = ns[int(stem[-1])] * batch
+                rows = [dict(workload="case", size=9, sample=i, ns=elapsed if i < 10 else 1,
+                             batch=batch, checksum=batch * -42) for i in range(11)]
+                return rows, 0, None
+
+            with patch("jit_pair.ROOT", root), patch("jit_pair.run_metadata", return_value={}), \
+                    patch("matched.run_csv", side_effect=capture), redirect_stdout(io.StringIO()):
+                jit_pair.run(args)
+            self.assertEqual(seen, list(zip("ABBAABBA", [False] * 2 + [True] * 4 + [False] * 2, strict=True)))
+            out, = (root / "target/bench/runs").iterdir()
+            result = json.loads((out / "results.json").read_text(encoding="utf-8"))
+            row, = result["comparison"]
+            self.assertEqual(row["pair_ratios"], [2, 3, 1, 4])
+            self.assertEqual(row["ratio"], 2.5)
+            self.assertNotEqual(row["candidate_ns"] / row["baseline_ns"], row["ratio"])
 
     def test_focused_micro_modes_are_explicit_and_interpreter_only(self):
         _, args, _ = parse_args(["--micro-ops", "--group", "enum", "--kagari-only", "--precompile"])
