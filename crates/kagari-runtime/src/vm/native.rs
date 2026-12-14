@@ -30,7 +30,10 @@ use crate::{
         runtime::{ScalarCompletion, StringCompletion},
         value::{NativeRoot, StringRoot},
     },
-    code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
+    code::{
+        CodeLease, NativeMemberEntry, PreparedFunc,
+        aggregate::{EnumStorage, NativeOptionLayout},
+    },
     heap::{
         GcError, GcSlot,
         roots::Root,
@@ -745,7 +748,7 @@ impl Execution<'_> {
         } else {
             layout.none
         };
-        self.enum_leaf(tag, payload, layout.inline_some)
+        self.enum_leaf(tag, payload, layout.storage == EnumStorage::Scalar)
     }
 
     fn native_option_ref(
@@ -753,7 +756,7 @@ impl Execution<'_> {
         layout: NativeOptionLayout,
         materialize: impl FnOnce(&mut Self) -> Result<GcSlot, Fault>,
     ) -> Result<GcSlot, Fault> {
-        if layout.inline_some {
+        if layout.storage == EnumStorage::Scalar {
             return Err(Fault::InvalidAggregateLayout);
         }
         self.with_temp_roots(|execution| {
@@ -763,6 +766,9 @@ impl Execution<'_> {
             // this registration. The scope spans the allocating Some wrapper.
             unsafe { execution.heap.scoped_set(root, payload) };
             execution.reject_host_storage(&[payload])?;
+            if layout.storage.struct_tag() == Some(layout.some) {
+                return Ok(payload);
+            }
             execution.poll_tail([1, 0])?;
             // SAFETY: the payload is still rooted. Publication cannot collect.
             Ok(unsafe { execution.heap.alloc(layout.some, &[payload], &[]) }?)

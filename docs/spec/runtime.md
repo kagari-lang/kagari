@@ -60,6 +60,15 @@ runs once. The collector cleans up remaining queued dead objects when a finalize
 panics. An actor releases its scratch storage, task resources and owned roots when
 it drops.
 
+The [managed heap](../architecture/runtime.md) charges actual storage.
+Physical layout, target width and optimization can change consumption,
+collection points and the minimum heap quota required by a program.
+For example, if `Some(node)` reuses an existing struct reference,
+no wrapper is allocated or charged. Every remaining allocation and
+backing growth must still pass admission. This gives no permission to
+move storage outside resource limits, skip logical call or conversion
+limits, change shared identity or replay completed effects.
+
 ## Module store
 
 The verified image owns executable words and immutable identity/layout metadata.

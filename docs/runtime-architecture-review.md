@@ -2,7 +2,7 @@
 
 > **IE23.** [Calls and abstraction costs](#15-calls-and-abstraction-costs)
 > updates §14 with the retained leaf, array and numeric changes and
-> the unresolved heap-limit decision.
+> the heap-limit decision subsequently resolved in OC02.
 
 > **M1 Max follow-up.** The [closing review](#14-interpreter-convergence-on-apple-arm64)
 > supersedes earlier descriptions of the execution loop, managed layout
@@ -3185,8 +3185,8 @@ OSR, reverse graph or full deoptimizer. The isolated native experiment
 makes a stronger case for removing packets and runtime crossings than
 for replacing indirect branches alone.
 
-Keep the present heap charging behavior until the owner decides whether
-a transparent carrier may alter success at a fixed heap limit. See
+The owner subsequently chose [physical heap accounting](spec/runtime.md#collection-pressure-and-failure)
+in OC02, allowing representation changes to move the success threshold. See
 [the threshold witness](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination).
 There is no measured reason here to freeze ordinary calls, waive depth
 checks, expose null to scripts, disable backtraces or change arithmetic.

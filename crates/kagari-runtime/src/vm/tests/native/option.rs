@@ -14,7 +14,7 @@ use crate::{
     code::{Bindings, LinkError, StagedProgram},
     native::binding::{
         Managed, ManagedOutput, NativeEnum, NativeFault, NativeFn, NativeLinkFault,
-        NativeNominalSchema, NativeRef, ReferenceType, typed,
+        NativeNominalSchema, NativeRef, NativeStruct, ReferenceType, typed,
     },
     vm::{
         Argument, Fault, Limits, Value, Vm,
@@ -133,7 +133,55 @@ impl NativeFn for ProjectText {
     }
 }
 
-fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 4] {
+struct Metadata;
+
+impl NativeNominalSchema for Metadata {
+    const PACKAGE: &'static str = Batch::PACKAGE;
+    const MODULE: &'static [&'static str] = Batch::MODULE;
+    const NAME: &'static str = "Metadata";
+}
+
+type Record = NativeStruct<Metadata>;
+type OptionalRecord = NativeEnum<OptionSchema, (Managed<Record>,)>;
+
+struct WrapMetadata;
+
+impl NativeFn for WrapMetadata {
+    type Args = (Managed<Record>,);
+    type Output = Option<ManagedOutput<Record>>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (record,): (NativeRef<'call, Managed<Record>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        cx.return_reference(&record).map(Some)
+    }
+}
+
+struct ProjectMetadata;
+
+impl NativeFn for ProjectMetadata {
+    type Args = (Managed<OptionalRecord>, Managed<OptionalRecord>);
+    type Output = ManagedOutput<OptionalRecord>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (record, absent): (
+            NativeRef<'call, Managed<OptionalRecord>>,
+            NativeRef<'call, Managed<OptionalRecord>>,
+        ),
+    ) -> Result<Self::Output, NativeFault> {
+        let some = NativeEnumVariant::new::<OptionSchema>("Some");
+        assert!(cx.enum_is_variant(&record, &some)?);
+        assert!(!cx.enum_is_variant(&absent, &some)?);
+        assert!(matches!(cx.enum_field(&absent, &some, 1),
+            Err(NativeFault::Execution(error)) if matches!(error.fault, Fault::WrongEnumVariant { expected: 0, actual: 1 })));
+        let value = cx.enum_field(&record, &some, 0)?;
+        cx.construct_enum(&some, [value])
+    }
+}
+
+fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 6] {
     let maybe = |name: &str, parameter: &str, input: BuiltinType, payload: Ty| {
         let input = Ty::builtin(input);
         declaration(
@@ -146,6 +194,8 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 4] {
     let optional_number = binding::option(number.clone());
     let optional_text = binding::option(text.clone());
     let batch = NativeEnum::<Batch>::ty();
+    let record = Record::ty();
+    let optional_record = OptionalRecord::ty();
     [
         maybe("maybe_number", "mode", BuiltinType::I32, number),
         maybe("maybe_text", "present", BuiltinType::Bool, text),
@@ -165,6 +215,27 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 4] {
                 param("value", optional_text),
                 param("number", optional_number),
                 param("batch", batch),
+            ],
+        ),
+        declaration(
+            native_import(
+                owner,
+                "wrap_metadata",
+                vec![record.clone()],
+                optional_record.clone(),
+            ),
+            vec![param("value", record)],
+        ),
+        declaration(
+            native_import(
+                owner,
+                "project_metadata",
+                vec![optional_record.clone(); 2],
+                optional_record.clone(),
+            ),
+            vec![
+                param("value", optional_record.clone()),
+                param("absent", optional_record),
             ],
         ),
     ]
@@ -187,7 +258,7 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     let file = SourceFile::new_in_module(URI, SOURCE, owner).unwrap();
     let draft = compile_file(file, provider, &cancel);
     let root = &draft.modules[draft.root.index()];
-    let [number, text, pair, project] = declarations(&root.identity);
+    let [number, text, pair, project, wrap, project_record] = declarations(&root.identity);
     let pair_declaration = pair.declaration.clone();
     let native = {
         let mut native = core_native(&cancel);
@@ -198,6 +269,12 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
         native.bind_operation(pair, typed::<MaybePair>()).unwrap();
         native
             .bind_operation(project, typed::<ProjectText>())
+            .unwrap();
+        native
+            .bind_operation(wrap, typed::<WrapMetadata>())
+            .unwrap();
+        native
+            .bind_operation(project_record, typed::<ProjectMetadata>())
             .unwrap();
         Arc::new(native)
     };
@@ -253,11 +330,11 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     ));
 
     let verified = verify(&draft, &cancel);
-    let [number, text, projected] =
-        ["number", "text", "projected"].map(|name| function(&verified, name).1);
+    let [number, text, projected, roundtrip] =
+        ["number", "text", "projected", "roundtrip"].map(|name| function(&verified, name).1);
     let linked = StagedProgram::link_with_bindings(verified, bindings(), &cancel).unwrap();
-    let [number, text, projected] =
-        [number, text, projected].map(|identity| linked.bind_named(&identity).unwrap());
+    let [number, text, projected, roundtrip] =
+        [number, text, projected, roundtrip].map(|identity| linked.bind_named(&identity).unwrap());
     let mut vm = Vm::dedicated(linked.image, Limits::default());
     let cancelled = CancellationToken::default();
     let result = vm.run_named(&number, &[Argument::Scalar(2)], &cancelled);
@@ -281,6 +358,12 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
             "neither scalar variant needs a box"
         );
     }
+
+    vm.heap.set_min_gc_threshold(1);
+    assert!(matches!(
+        vm.run_named(&roundtrip, &[], &cancel).unwrap(),
+        Value::Scalar(17)
+    ));
 
     for (entry, args, present) in [
         (&text, &[Argument::Scalar(1)][..], true),

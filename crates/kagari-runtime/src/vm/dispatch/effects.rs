@@ -217,6 +217,11 @@ impl Execution<'_> {
             }
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
                 let slot = match body.aggregate_site(ext.bits()) {
+                    AggregateSite::DirectStruct => {
+                        let edge = self.scratch.refs[r(instruction.a())];
+                        self.reject_host_storage(&[edge])?;
+                        edge
+                    }
                     AggregateSite::BoxEdge { tag } => {
                         self.poll_tail([1, 0])?;
                         let edge = self.scratch.refs[r(instruction.a())];
@@ -250,15 +255,9 @@ impl Execution<'_> {
             | Opcode::GetEnumPayloadRef
             | Opcode::EnumTag
             | Opcode::TestEnumVariant => {
-                let site = match op {
-                    Opcode::EnumTag | Opcode::TestEnumVariant => AggregateSite::tag(instruction),
-                    _ => AggregateSite::field(instruction),
-                };
                 self.read_aggregate(
                     [frame.ref_base as usize, frame.scalar_base as usize],
-                    instruction.a(),
-                    instruction.b(),
-                    site,
+                    instruction,
                 )?;
             }
             Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef => {

@@ -238,10 +238,21 @@ field up to 32 bits. For example, neither `Some(-1_i32)` nor `None` needs a
 wrapper, allocation poll or GC charge. In `Option<String>` only `Some` needs
 a box with a traced edge. In `Some(None)` the outer box holds the inner
 immediate in its reference tail. Null never means `None`.
-The linker selects a one-edge allocation for an enum with a single
-reference and no scalars. This uses the ordinary object representation.
-The VM polls before reading the staged edge, checks storage eligibility
-and publishes before clearing the outgoing window.
+
+If exactly one variant has a payload, that payload is one script
+struct and its ordinal is below 255, the same 64-bit slot can carry
+the struct directly. For example, `Missing | Found(Node) | Expired`
+uses two distinct immediates and the original Node pointer. The
+[linked layout](../../crates/kagari-runtime/src/code/aggregate.rs)
+selects this per concrete application and checks it across publication.
+The linked read's C byte holds the payload ordinal plus one, or zero
+for ordinary projection. The original field position is already
+resolved into a bank offset. A struct header need never identify a
+variant. A wrong empty case fails before publishing a payload.
+Unwrapping preserves the same object and all its aliases. GC reaches
+the child directly. Host retention checks still traverse it. Other
+one-edge variants use a traced allocation, including the outer Some
+in `Some(Some(node))`. On smaller targets variants remain boxed.
 
 In an immediate, a presence bit distinguishes no field
 from zero, a 16-bit ordinal selects the variant, and a signed 33-bit field
@@ -249,11 +260,14 @@ preserves both negative i32 and high u32 values. No pointer is integerized for
 transport. Inline values have no object identity, including for Native identity
 queries. Typed field reads still check the active ordinal before projection.
 
-Both forms use the same verified Ref locals, calls, returns and parked slots.
-Cranelift effects use the same Runtime construction and projection as interpreted
-code. Reads accept either form, including a host DTO without executable layout
-evidence (boxed) or a `try_join` forwarding an already encoded Err under a new
-success type. This is not a scalar-bank ABI or a layout guarantee to hosts.
+All forms use the same verified Ref locals, calls, returns and parked
+slots. Cranelift effects use the same leased Runtime operations. A
+closed DTO schema without a linked layout uses the same classifier.
+A transparent enum counts toward DTO limits and forwards the ancestor
+chain to its child without inserting a duplicate physical node. A
+core Result has two payload variants, so `try_join` can still forward
+an Err across success types using ordinary boxed or immediate reads.
+See [heap accounting](../spec/runtime.md#collection-pressure-and-failure).
 
 [Outgoing argument windows](../spec/bytecode.md#outgoing-argument-windows)
 hold staged inputs until the receiving operation commits. Constructors publish

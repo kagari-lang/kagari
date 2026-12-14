@@ -107,6 +107,163 @@ commit. Preserve the original edge and check the deepest logical call
 and both bank ends. Compare this policy to [broader models](#ie16ie17-validity-and-frame-controls)
 before adding a second durable execution format.
 
+### OC02 Single-struct enum storage
+
+**Sources.** [Swift 6.1 IRGen](https://github.com/swiftlang/swift/blob/swift-6.1-RELEASE/lib/IRGen/GenEnum.cpp#L43-L76)
+classifies payload cases, [maps extra inhabitants to empty cases](https://github.com/swiftlang/swift/blob/swift-6.1-RELEASE/lib/IRGen/GenEnum.cpp#L2497-L2536)
+and [discounts consumed states](https://github.com/swiftlang/swift/blob/swift-6.1-RELEASE/lib/IRGen/GenEnum.cpp#L3470-L3482)
+when computing the next enclosing layout. Rust 1.90 [reserves niches and
+checks physical fit](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L640-L747)
+before keeping a payload's representation, with [specific Option guarantees](https://github.com/rust-lang/rust/blob/1.90.0/library/core/src/option.rs#L119-L156).
+Neither null optimization nor assumptions about unused virtual addresses
+are necessary here. Kagari owns a disjoint, already admitted encoding of
+empty variants on 64-bit targets. A struct payload is always an actual
+rooted non-null object. Its reference preserves pointer provenance.
+Null remains exclusively empty storage. No new header bits or GC masks.
+
+**Scope and ownership.** For a user enum with Missing, Found(Node) and
+Expired, selecting Found reuses the Node slot. Its authored ordinal is
+one even though an ordinary struct header stores zero. Empty variants
+keep their distinct immediate ordinals. The precise application in
+[AggregateContracts](../crates/kagari-runtime/src/code/aggregate.rs)
+selects storage once, linear in its variant count. A lease owns that
+classification, includes it in normalized reload equality, and copies
+only the required decisions to the existing temporary plans, Native
+adapter and instruction operands. Canonical KBC, original observer opcode,
+record width and stack layout are unchanged. The independent [layout
+checker](../crates/kagari-bytecode/src/catalog/storage.rs) reconciles
+applications. [Aggregate verification](../crates/kagari-bytecode/src/verify/structure/aggregates.rs)
+checks exact declaration, substituted arguments, tag, payload type,
+register bank, initialized inputs and declared access. A raw Ref or
+a header tag cannot prove eligibility. Multiple payload variants,
+mixed scalar/struct variants, strings, tuple, array, interface, closure,
+Host, Native and Future payloads retain the existing rules. Nested
+Option values and Result with two payloads cannot take this route.
+The outer Some of Some(None) stays an actual box, so the inner empty
+immediate cannot collide with outer None. The same holds for
+Some(Some(node)) where the outer box traces node. Even on a 64-bit
+target, ordinal 255 or higher keeps boxed construction to leave the
+execution operand unambiguous. On non-64-bit targets all carriers stay
+boxed. This is an internal storage choice, not an enum syntax limit.
+
+**Read proof.** [AggregateRead](../crates/kagari-bytecode/src/word/form.rs)
+has a required extension, A and B registers and C as a data byte.
+Wire decoding rejects dirty high data lanes. An optional Wide precedes
+the primary. [Admission](../crates/kagari-bytecode/src/verify/structure/control.rs)
+accepts a branch only to an exact decoded start. [Linking](../crates/kagari-runtime/src/code.rs)
+computes the expected ordinal and bank-relative field offset from
+the decoded member or the tag test's expected ordinal and upper bound
+before rewriting C of the primary (next word PC minus two). Every enum
+read resets C, even if the original position was greater than zero.
+Zero means ordinary projection. A nonzero byte gives struct ordinal + 1.
+There is no second entry at that primary when a Wide precedes it.
+Rust and ARM never load a header through a direct payload for a tag
+or projection. Empty projections cannot publish an edge. The ARM path
+stops before that operation and Rust reports WrongEnumVariant there.
+[Native effect dispatch](../crates/kagari-runtime/src/vm/jit/effect.rs)
+uses the same record and leased frame after resolving the canonical PC.
+Independent Rust matching, the ARM jump table and current codegen
+require no new opcode. Any future direct native lowering would have to
+consume the same authenticated decision.
+
+**Other readers.** The remaining raw layout_tag consumers in
+[entry_failure](../crates/kagari-runtime/src/api/runtime/entry.rs)
+and [try_join](../crates/kagari-runtime/src/vm/driver/join/fallible.rs)
+read only verified Core Result. Both Result payloads remain present,
+even when one type is Never, so this carrier is excluded. A Result
+may still transport a direct inner slot unchanged. The ordinary struct
+reader keeps its exact type and generation checks. Native Option
+materialization protects the input and retains the Host storage check.
+The checked enum API validates the variant before a bad field number.
+[Named DTOs](../crates/kagari-runtime/src/vm/dto.rs) lacking a linked
+application use the same classifier on the admitted closed schema.
+A direct wrapper adds no ancestor to a DTO walk. Pass the outer chain
+on to its single child, keeping logical depth and node limits. Real cycles
+are still rejected. Reflection checks the exact declared field type
+before accepting a rooted receiver. The wrapper has no public identity
+under [object_identity_type](../crates/kagari-exec/src/operations.rs).
+Host reservations still traverse the entire reachable graph. Physical
+heap usage and allocation-triggered collection can change. Real admission,
+cancellation and outgoing root retirement remain required.
+
+**Controls.** The new Lookup fixture tests an ordinal other than zero,
+two empty ordinals, an explicit EnumTag and verified unguarded payload
+trap, precise source PC, finite physical limits including one byte below
+the struct and collection after returning the value. The existing Packet
+fixture has a nonzero authored field position, guarding ordinary C reset.
+Use the existing source-free Native Option fixture for a real registered
+provider returning Some, consuming it as an exact enum, projecting a
+field, rejecting an invalid ordinal before an invalid index, reconstructing
+it and preserving alias mutation through a nested option array. The
+additional DTO graph has two shared children and an optional real back
+edge. The Host fixture reaches a reserved player only via the wrapped
+closure's capture cell. The parked and cold Future fixture retains a
+conditional arithmetic decision across await and two publications.
+
+**Measurement.** Same OC01 environment. Build the changed worker with
+`cargo build --release --locked -p kagari-bench`. Freeze each worker's
+own KBC and use [per-case ABBA](performance-baseline.md#paired-interpreter-effect)
+for full inputs after a grouped 14-case ABBA screen (45 ms samples).
+Development elapsed GM −2.05%, including +2.69% Havlak and +2.35%
+Storage. Full ms and successful managed object reservations, both on
+one complete input. Counts use a distinct diagnostic executable with a
+link-time policy switch and the same KBC, one invocation, no observer,
+no ARM segment. Record successful reserve_object_storage and finish_string
+charges and completed collect_with_weak sweeps independently of time.
+
+| Input | Boxed ms | Direct ms | Objects before → after | Object bytes before → after | Sweeps | Peak charged at reserve B |
+|---|---:|---:|---:|---:|---:|---:|
+| List | 691.04 | 567.25 | 93,001 → 46,501 | 2,232,016 → 1,488,016 | 8 → 5 | 262,144 → 262,160 |
+| Towers | 1,019.40 | 934.45 | 9,846,602 → 9,002 | 157,689,648 → 288,048 | 603 → 1 | 262,144 → 262,160 |
+| Richards | 1,755.24 | 1,630.67 | 12,396,200 → 3,600 | 198,457,600 → 176,000 | 762 → 0 | 262,144 → 176,000 |
+
+These are object charges, excluding separate backing buffers. Maximum
+VM root slice lengths observed at sweeps 38 → 29, 29 → 12 and 36 → no
+sweep. A paced heap can approach the same threshold even after millions
+of objects disappear. Every removed object corresponds to a separately
+counted successful direct constructor, respectively 46,500, 9,837,600,
+12,392,600. In the [ARM projection](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
+the direct tag path subtracts one from the marker, and payload uses
+the source word with a null and immediate check instead of chasing
+the wrapper. No exemption from store or Host checks.
+
+For an independent user enum, build a 2,000-element Node list with
+Link.End at ordinal 0 and Link.More(Node) at 1. Insert items 0 to
+1,999 at the head then sum it twenty times via while-val, expecting
+39,980,000. Include construction in each invocation. Two processes,
+three warmups and eleven samples as for micro. Cost per visited node
+10.99 → 9.33 ns, 4,000 → 2,000 reservations, 96,000 → 64,000 B, zero
+collections either way. A diagnostic attempt using the AWFY adapter
+correctly rejected the chain's different oracle. Discard it and use the
+independent collection worker with the actual expected sum for both
+counter runs. Correct two temporary instrumentation errors by measuring
+frame depth on transfer and exposing the test byte counter locally.
+
+**Review.** A first finite-limit test used the unlimited heap sizing
+shortcut and received zero. Measure the stride on a finite heap and
+verify both the one-object cap and a failing smaller cap. Independent
+review exposed a DTO ordering issue. A direct Some pointing at an
+ancestor raised DtoCycle on the wrapper before the child budget check.
+Reproduced with the shared-child test, then defer the comparison to
+the actual child and assert where the fault occurs. No extra unsafe
+pointer interpretation. New unsafe calls take already rooted live slots
+within the exact checked layout and complete before any safepoint.
+A schema-only DTO may scan its variants again. No evidence justifies
+another cache for that exceptional path.
+
+**Acceptance.** Retain the single classifier and operand relocation.
+Local Runtime aggregate, Native, failure order, DTO, Host, reflection,
+async and AOT fallback controls pass, including cancellation-enabled
+samples. SDK compact_composition with stdlib and serde passes both
+stripped map-entry reflection and enum quota checks. The retained
+closure JIT witness now captures Option<Key> and projects it under
+current and retained code, checking hash effects and the new callee
+trap. Rust structure, fixture formatting, workspace format, all-target
+Clippy, internal links and diff checks pass. No new re-export or
+exception. Real Windows AOT, 32-bit and full feature suites remain CI
+scope. Address measured point-analysis growth next, independently of
+the call experiment, so later passes share the same compiler baseline.
+
 ## IE14–IE23 Inlining, reload and abstraction costs
 
 Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.

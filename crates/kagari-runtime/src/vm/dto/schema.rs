@@ -115,7 +115,6 @@ impl DtoSchemas {
             .then_some(&contract.definition)
     }
 
-    #[cfg(feature = "serde")]
     pub(crate) fn for_declaration(&self, id: &DefinitionId) -> Option<&TypeDef> {
         self.0.get(id).map(|record| &record.definition)
     }

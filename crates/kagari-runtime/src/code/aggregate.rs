@@ -46,6 +46,7 @@ pub(crate) enum AggregateSite {
         tag: u16,
         payload: bool,
     },
+    DirectStruct,
     BoxEdge {
         tag: u16,
     },
@@ -145,7 +146,7 @@ pub(crate) struct NativeOptionLayout {
     pub(crate) some: u16,
     pub(crate) none: u16,
     pub(crate) payload_bank: SlotBank,
-    pub(crate) inline_some: bool,
+    pub(crate) storage: EnumStorage,
 }
 
 /// The empty variant always fits the 64-bit managed immediate. Payloads
@@ -154,28 +155,60 @@ pub(crate) fn inline_variant(counts: [usize; 2], inline_payloads: bool) -> bool 
     cfg!(target_pointer_width = "64") && (counts == [0, 0] || inline_payloads)
 }
 
-/// Check the declared payload domains once, independently of the live bits.
-pub(crate) fn inline_payloads(variants: &[EnumVariantLayout]) -> bool {
-    cfg!(target_pointer_width = "64")
-        && variants
-            .iter()
-            .all(|variant| match variant.payload.as_slice() {
-                [] => true,
-                [ty] => matches!(
-                    ty.kind(),
-                    TyKind::Builtin(
-                        BuiltinType::Unit
-                            | BuiltinType::Bool
-                            | BuiltinType::I8
-                            | BuiltinType::I16
-                            | BuiltinType::I32
-                            | BuiltinType::U8
-                            | BuiltinType::U16
-                            | BuiltinType::U32
-                    )
-                ),
-                _ => false,
-            })
+/// Storage for nonempty variants of one exact nominal application. Empty
+/// variants always use the existing immediate on 64-bit targets. The sole
+/// struct variant can then carry the actual non-null struct slot unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnumStorage {
+    Boxed,
+    Scalar,
+    Struct(u8),
+}
+
+impl EnumStorage {
+    pub(crate) fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> Self {
+        if !cfg!(target_pointer_width = "64") {
+            return Self::Boxed;
+        }
+        let mut storage = None;
+        for (index, payload) in variants.enumerate() {
+            match payload {
+                [] => {}
+                [ty] if storage.is_none()
+                    && matches!(ty.kind(), TyKind::Struct(_))
+                    && index < usize::from(u8::MAX) =>
+                {
+                    storage = Some(Self::Struct(index as u8))
+                }
+                [ty] if !matches!(storage, Some(Self::Struct(_)))
+                    && matches!(
+                        ty.kind(),
+                        TyKind::Builtin(
+                            BuiltinType::Unit
+                                | BuiltinType::Bool
+                                | BuiltinType::I8
+                                | BuiltinType::I16
+                                | BuiltinType::I32
+                                | BuiltinType::U8
+                                | BuiltinType::U16
+                                | BuiltinType::U32
+                        )
+                    ) =>
+                {
+                    storage = Some(Self::Scalar)
+                }
+                _ => return Self::Boxed,
+            }
+        }
+        storage.unwrap_or(Self::Scalar)
+    }
+
+    pub(crate) fn struct_tag(self) -> Option<u16> {
+        match self {
+            Self::Struct(tag) => Some(u16::from(tag)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -187,7 +220,13 @@ struct LayoutKey {
 #[derive(Debug, PartialEq, Eq)]
 enum LayoutContract {
     Struct(Vec<StructFieldLayout>),
-    Enum(Vec<EnumVariantLayout>),
+    Enum(EnumContract),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EnumContract {
+    pub(crate) variants: Vec<EnumVariantLayout>,
+    pub(crate) storage: EnumStorage,
 }
 
 /// Retained contracts keyed by nominal application, independent of module-local
@@ -209,7 +248,9 @@ impl DefinitionReferences for AggregateContracts {
             key.arguments.visit_definition_ids(visit, cancel)?;
             match layout {
                 LayoutContract::Struct(fields) => fields.visit_definition_ids(visit, cancel)?,
-                LayoutContract::Enum(variants) => variants.visit_definition_ids(visit, cancel)?,
+                LayoutContract::Enum(layout) => {
+                    layout.variants.visit_definition_ids(visit, cancel)?
+                }
             }
         }
         Ok(())
@@ -235,7 +276,10 @@ impl NormalizeDefinitions for LayoutContract {
     ) -> Result<Self, DefinitionReferenceError> {
         Ok(match self {
             Self::Struct(fields) => Self::Struct(fields.normalize_definitions(mapper)?),
-            Self::Enum(variants) => Self::Enum(variants.normalize_definitions(mapper)?),
+            Self::Enum(layout) => Self::Enum(EnumContract {
+                variants: layout.variants.normalize_definitions(mapper)?,
+                storage: layout.storage,
+            }),
         })
     }
 }
@@ -250,11 +294,9 @@ impl AggregateContracts {
         let mut enums = Vec::with_capacity(module.enumerations.len());
         for layout in &module.structures {
             poll(cancel)?;
-            self.insert(
-                &layout.declaration,
-                &layout.arguments,
-                LayoutContract::Struct(layout.fields.clone()),
-            );
+            self.insert(&layout.declaration, &layout.arguments, || {
+                LayoutContract::Struct(layout.fields.clone())
+            });
             structures.push(TailPlan::new(
                 layout.fields.iter().map(|field| &field.ty),
                 cancel,
@@ -262,11 +304,18 @@ impl AggregateContracts {
         }
         for layout in &module.enumerations {
             poll(cancel)?;
-            self.insert(
-                &layout.declaration,
-                &layout.arguments,
-                LayoutContract::Enum(layout.variants.clone()),
-            );
+            let LayoutContract::Enum(contract) =
+                self.insert(&layout.declaration, &layout.arguments, || {
+                    LayoutContract::Enum(EnumContract {
+                        variants: layout.variants.clone(),
+                        storage: EnumStorage::classify(
+                            layout.variants.iter().map(|v| v.payload.as_slice()),
+                        ),
+                    })
+                })
+            else {
+                unreachable!("verified enum application")
+            };
             let mut variants = Vec::with_capacity(layout.variants.len());
             for variant in &layout.variants {
                 poll(cancel)?;
@@ -274,19 +323,24 @@ impl AggregateContracts {
             }
             enums.push(EnumPlan {
                 variants,
-                inline_payloads: inline_payloads(&layout.variants),
+                storage: contract.storage,
             });
         }
         Ok(ModuleAggregates { structures, enums })
     }
 
-    fn insert(&mut self, declaration: &DefinitionId, arguments: &[Ty], contract: LayoutContract) {
+    fn insert(
+        &mut self,
+        declaration: &DefinitionId,
+        arguments: &[Ty],
+        contract: impl FnOnce() -> LayoutContract,
+    ) -> &LayoutContract {
         let key = LayoutKey {
             declaration: declaration.clone(),
             arguments: arguments.to_vec(),
         };
         // Independent compact verification already reconciles repeated layouts.
-        self.0.entry(key).or_insert(contract);
+        self.0.entry(key).or_insert_with(contract)
     }
 
     pub(crate) fn struct_fields(&self, application: &NominalTy) -> Option<&[StructFieldLayout]> {
@@ -313,7 +367,8 @@ impl AggregateContracts {
         if nominal.declaration != option || !nominal.associated_types.is_empty() {
             return Err(NativeLinkFault::Mismatch);
         }
-        let variants = self.variants(ty)?;
+        let contract = self.enumeration(ty)?;
+        let variants = contract.variants.as_slice();
         let [first, second] = variants else {
             return Err(NativeLinkFault::Mismatch);
         };
@@ -337,7 +392,7 @@ impl AggregateContracts {
             some: some_tag,
             none: none_tag,
             payload_bank: SlotBank::for_value(payload),
-            inline_some: inline_payloads(variants),
+            storage: contract.storage,
         })
     }
 
@@ -427,6 +482,10 @@ impl AggregateContracts {
     }
 
     pub(crate) fn variants(&self, ty: &Ty) -> Result<&[EnumVariantLayout], NativeLinkFault> {
+        Ok(&self.enumeration(ty)?.variants)
+    }
+
+    pub(crate) fn enumeration(&self, ty: &Ty) -> Result<&EnumContract, NativeLinkFault> {
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(NativeLinkFault::Mismatch);
         };
@@ -486,14 +545,34 @@ pub(super) struct ModuleAggregates {
 
 struct EnumPlan {
     variants: Vec<TailPlan>,
-    inline_payloads: bool,
+    storage: EnumStorage,
 }
 
 impl ModuleAggregates {
+    /// After relocation the extension already holds the field's bank offset.
+    /// Reuse the primary C data byte for enum reads only. Zero selects ordinary
+    /// projection, including fields with an originally nonzero payload position.
+    /// A direct ordinal above 254 retains the boxed representation everywhere.
+    pub(super) fn relocate_read(&self, words: &mut [CompactOp], operands: Operands) {
+        if let Operands::AggregateRead { layout, member, .. } = operands
+            && !matches!(member, AggregateMember::Field(_))
+        {
+            // All aggregate reads end in primary + extension, even with Wide.
+            let index = words.len() - 2;
+            let primary = &mut words[index];
+            let [op, a, b, _] = primary.to_le_bytes();
+            let marker = match self.enums[layout as usize].storage {
+                EnumStorage::Struct(ordinal) => ordinal + 1,
+                _ => 0,
+            };
+            *primary = CompactOp::from_le_bytes([op, a, b, marker]);
+        }
+    }
+
     pub(super) fn range_bound(&self, kind: RangeKind, layout: u32) -> AggregateSite {
         AggregateSite::RangeBound {
             kind,
-            inline: self.enums[layout as usize].inline_payloads,
+            inline: self.enums[layout as usize].storage == EnumStorage::Scalar,
         }
     }
 
@@ -512,7 +591,9 @@ impl ModuleAggregates {
                         let plan = &self.enums[index];
                         let tag = variant as u16;
                         let counts = plan.variants[variant as usize].counts;
-                        if inline_variant(counts, plan.inline_payloads) {
+                        if plan.storage.struct_tag() == Some(tag) {
+                            AggregateSite::DirectStruct
+                        } else if inline_variant(counts, plan.storage == EnumStorage::Scalar) {
                             AggregateSite::InlineEnum {
                                 tag,
                                 payload: counts[1] != 0,

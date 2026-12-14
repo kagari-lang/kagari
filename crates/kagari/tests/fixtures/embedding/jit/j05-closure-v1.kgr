@@ -32,10 +32,14 @@ static var TRACE: Result<i32, i32> = Ok(0);
 static var SAVED: Option<fn(i32) -> String> = None;
 
 pub fn save(salt: i32) {
+    val key = Some(Key { value: salt });
     SAVED = Some(
         |divisor: i32| {
+            val Some(value) = key else {
+                return "missing";
+            };
             val text = "retained-v1";
-            (Key { value: salt }, true).hash();
+            (value, true).hash();
             current(divisor);
             text
         }

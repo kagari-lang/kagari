@@ -1,17 +1,23 @@
 use super::{DtoLayout, DtoValue, FieldTag, types::Conversion};
 use crate::{
+    api::compact_fixture::{compile_fixture, stripped_product},
     code::{
         StagedProgram,
         tests::{empty_product, verify},
     },
     heap::{GcError, storage::StringBuilder},
-    vm::{Fault, Limits, TypedRoot, Vm},
+    vm::{
+        Argument, Fault, Limits, TypedRoot, Value, Vm,
+        tests::{function, link_core_fixture},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_source::source::SourceFile;
 use kagari_types::{
+    language::binding,
     scalar::BuiltinType,
     ty::{NominalTy, Ty},
 };
@@ -129,45 +135,51 @@ fn aggregate_ingress_rejects_equal_bits_of_the_wrong_type_and_foreign_roots() {
 #[test]
 fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let cancel = CancellationToken::default();
-    let (mut vm, mixed) = fixture(&cancel);
-    let ty = mixed.ty;
-    let pair = DtoLayout::new(
+    let file = SourceFile::new(
+        "compact-kernel-dto-graph.kgr",
+        include_str!("../../../tests/fixtures/compact-kernel-dto-graph.kgr"),
+    );
+    let product = stripped_product(compile_fixture(file, None, &[], &cancel), &cancel);
+    let (make, _) = function(&product, "graph");
+    let ty = product.function(make).unwrap().signature.result.clone();
+    let image = link_core_fixture(product, &cancel).image;
+    let mut vm = Vm::dedicated(image, Limits::default());
+    let option = binding::option(ty.clone());
+    let node = DtoLayout::new(
         ty.clone(),
         FieldTag::Struct,
-        [ty.clone(), ty.clone()].into_iter(),
+        [option.clone(), option.clone()].into_iter(),
         &cancel,
     )
     .unwrap();
-    let leaf = DtoLayout::new(ty.clone(), FieldTag::Struct, [].into_iter(), &cancel).unwrap();
-    let child = vm.dto_construct(&leaf, &[], &cancel).unwrap();
-    let child_slot = vm.heap.root_slot(child.root()).unwrap();
-    // SAFETY: both references denote the same live child rooted above.
-    let parent = unsafe { vm.heap.alloc(0, &[child_slot, child_slot], &[]) }.unwrap();
-    // SAFETY: the parent is fresh and all entries are live in this heap.
-    let root = unsafe { vm.heap.root(parent) }.unwrap();
-    let parent_value = || {
-        DtoValue::from_root(TypedRoot {
-            ty: ty.clone(),
-            root: root.clone(),
+    let some =
+        DtoLayout::new(option.clone(), FieldTag::Enum(0), [ty].into_iter(), &cancel).unwrap();
+    let none = DtoLayout::new(option, FieldTag::Enum(1), [].into_iter(), &cancel).unwrap();
+    for back_edge in [false, true] {
+        let Value::Ref(root) = vm
+            .run(make, &[Argument::Scalar(u64::from(back_edge))], &cancel)
+            .unwrap()
+        else {
+            panic!("expected rooted Node")
+        };
+        vm.with_execution([0, 0], &cancel, |execution| {
+            let mut scope = Conversion::new(execution, Default::default());
+            for edge in scope.snapshot(&node, DtoValue::from_root(root))? {
+                // The two siblings share one child. A direct Some and that child
+                // also occupy the same slot, yet neither pair is a back edge.
+                let child = scope.snapshot(&some, edge)?.remove(0);
+                let link = scope.snapshot(&node, child)?.remove(0);
+                if back_edge {
+                    // Logical DTO depth and node limits apply to the enum
+                    // before checking for a cycle on its struct payload.
+                    let child = scope.snapshot(&some, link)?.remove(0);
+                    assert!(matches!(scope.snapshot(&node, child), Err(Fault::DtoCycle)));
+                } else {
+                    assert!(scope.snapshot(&none, link)?.is_empty());
+                }
+            }
+            Ok::<_, Fault>(())
         })
-    };
-    vm.with_execution([0, 0], &cancel, |execution| {
-        let mut scope = Conversion::new(execution, Default::default());
-        let values = scope.snapshot(&pair, parent_value())?;
-        for value in values {
-            assert!(scope.snapshot(&leaf, value)?.is_empty());
-        }
-        Ok::<_, Fault>(())
-    })
-    .unwrap();
-
-    // SAFETY: the parent is still rooted and its mutable ref tail has two fields.
-    unsafe { vm.heap.set_ref(parent, 0, parent) }.unwrap();
-    vm.with_execution([0, 0], &cancel, |execution| {
-        let mut scope = Conversion::new(execution, Default::default());
-        let value = scope.snapshot(&pair, parent_value())?.remove(0);
-        assert!(matches!(scope.snapshot(&pair, value), Err(Fault::DtoCycle)));
-        Ok::<_, Fault>(())
-    })
-    .unwrap();
+        .unwrap();
+    }
 }

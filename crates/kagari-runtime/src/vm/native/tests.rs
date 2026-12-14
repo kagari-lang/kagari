@@ -8,7 +8,7 @@ use kagari_bytecode::program::SlotBank;
 use crate::{
     code::{
         StagedProgram,
-        aggregate::NativeOptionLayout,
+        aggregate::{EnumStorage, NativeOptionLayout},
         tests::{empty_product, verify},
     },
     heap::{GcError, GcHeap, storage::StringBuilder},
@@ -38,7 +38,7 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
                 some: 1,
                 none: 0,
                 payload_bank: SlotBank::Scalar,
-                inline_some: true,
+                storage: EnumStorage::Scalar,
             };
             let bits = i32::MIN as u64;
             for (payload, tag) in [(Some(bits), layout.some), (None, layout.none)] {
@@ -92,7 +92,7 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
             some: 0,
             none: 1,
             payload_bank: SlotBank::Ref,
-            inline_some: false,
+            storage: EnumStorage::Boxed,
         };
         let value = NativeValue::String(text.clone());
         let option = execution.native_option(layout, Some(value)).unwrap();

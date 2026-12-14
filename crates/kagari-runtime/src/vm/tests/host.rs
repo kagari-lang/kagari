@@ -718,7 +718,7 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
     let player = vm.host_root(handle, schema.ty()).unwrap();
     let swap = run_ref(&mut vm, &make, &[Argument::Ref(&player)], &cancel);
     drop(player);
-    let closure = vm.heap.root_slot(swap.root()).unwrap();
+    let wrapper = vm.heap.root_slot(swap.root()).unwrap();
 
     {
         let during_store = CancellationToken::default();
@@ -736,7 +736,8 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             host: Some(vm.host.as_mut().unwrap().access()),
             before_instruction: None,
         };
-        // The only candidate root is the authored closure, not the Host proxy.
+        // The sole root is Option<Swap>. Its struct owns a closure whose
+        // capture cell is the last remaining path to the Host proxy.
         // The scalar adapters cannot reenter, so exercise the retention check
         // under a real reservation at their common VM boundary.
         execution
@@ -745,20 +746,20 @@ fn active_host_operation_blocks_retention_through_a_closure_and_its_capture_cell
             .unwrap()
             .with_reservation(handle, HostBorrow::Shared, |_| {
                 assert!(matches!(
-                    execution.check_parkable(&[closure], false),
+                    execution.check_parkable(&[wrapper], false),
                     Err(Fault::Host(HostFault::BorrowConflict))
                 ));
                 Ok(())
             })
             .unwrap();
         assert!(matches!(
-            execution.check_parkable(&[closure], false),
+            execution.check_parkable(&[wrapper], false),
             Ok(true)
         ));
         // Opaque field publication must not split a completed storage edit
         // from the following length and revision updates, even with Host active.
         during_store.cancel();
-        execution.reject_host_storage(&[closure]).unwrap();
+        execution.reject_host_storage(&[wrapper]).unwrap();
         assert_eq!(execution.check_cancel().is_err(), EXECUTION_CANCELLATION);
     }
 

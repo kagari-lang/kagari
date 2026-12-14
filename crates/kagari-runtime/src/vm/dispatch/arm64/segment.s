@@ -372,6 +372,18 @@ Lkg_array_set_ref:
     add x12, x12, #8
 .endm
 
+// Only a verified single struct variant can have a nonzero C marker.
+// A null or empty immediate must fault in Rust before publishing a value.
+Lkg_enum_ref:
+    ldrb w11, [x1, #8]
+    cbz w11, Lkg_ref_field
+    kg_ab
+    ldr x12, [x3, x9, lsl #3]
+    cbz x12, Lkg_stop
+    tbnz x12, #0, Lkg_stop
+    str x12, [x3, x10, lsl #3]
+    kg_next
+
 Lkg_ref_field:
     kg_field 0, 0
     ldr x13, [x12, x17, lsl #3]
@@ -400,10 +412,17 @@ Lkg_test:
     kg_ab
     ldr x12, [x3, x9, lsl #3]
     cbz x12, Lkg_stop
+    ldrb w16, [x1, #8]
     tbnz x12, #0, 2f
-    ldrh w13, [x12, #2]
+    cbz w16, 1f
+    sub w13, w16, #1
+    b 3f
+1:  ldrh w13, [x12, #2]
     b 3f
 2:  ubfx x13, x12, #{tag_shift}, #16
+    add w17, w13, #1
+    cmp w17, w16
+    b.eq Lkg_stop
 3:  ldrh w14, [x1, #2]
     ldrh w15, [x1]
     cmp w13, w14

@@ -301,29 +301,41 @@ impl Execution<'_> {
     pub(super) fn read_aggregate(
         &mut self,
         [ref_base, scalar_base]: [usize; 2],
-        receiver: u32,
-        dst: u32,
-        site: AggregateSite,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
-        let scalar_dst = scalar_base + dst as usize;
-        let receiver = self.scratch.refs[ref_base + receiver as usize];
+        let dst = instruction.b() as usize;
+        let receiver = self.scratch.refs[ref_base + instruction.a() as usize];
+        let site = match instruction.opcode() {
+            Opcode::EnumTag | Opcode::TestEnumVariant => AggregateSite::tag(instruction),
+            _ => AggregateSite::field(instruction),
+        };
+        let direct = struct_ordinal(instruction);
+        if let Some(expected) = direct
+            && instruction.opcode() == Opcode::GetEnumPayloadRef
+        {
+            // SAFETY: the verified payload read consumes its exact rooted enum.
+            unsafe { check_variant(self.heap, receiver, expected, direct) }?;
+            self.scratch.refs[ref_base + dst] = receiver;
+            return Ok(());
+        }
         // SAFETY: the verifier checks a live exact-type receiver bank slot;
         // checked ingress, moves, construction and tracing preserve ownership.
         // No safepoint separates the tag check, tail load, and result write.
         match site {
             AggregateSite::Field { tag, bank, offset } => {
                 match unsafe { read_field(self.heap, receiver, tag, bank, offset) }? {
-                    Returned::Ref(value) => self.scratch.refs[ref_base + dst as usize] = value,
-                    Returned::Scalar(value) => self.scratch.scalars[scalar_dst] = value,
+                    Returned::Ref(value) => self.scratch.refs[ref_base + dst] = value,
+                    Returned::Scalar(value) => self.scratch.scalars[scalar_base + dst] = value,
                     Returned::Unit => unreachable!("fields always have a bank slot"),
                 }
             }
             AggregateSite::EnumTag { .. } | AggregateSite::TestVariant { .. } => {
-                self.scratch.scalars[scalar_dst] =
-                    unsafe { enum_tag_bits(self.heap, receiver, site) }?;
+                self.scratch.scalars[scalar_base + dst] =
+                    unsafe { enum_tag_bits(self.heap, receiver, site, direct) }?;
             }
             AggregateSite::Construct { .. }
             | AggregateSite::InlineEnum { .. }
+            | AggregateSite::DirectStruct
             | AggregateSite::BoxEdge { .. }
             | AggregateSite::RangeBound { .. } => {
                 unreachable!("linked aggregate read site")
@@ -399,19 +411,63 @@ impl Execution<'_> {
     }
 }
 
+/// The linker has replaced the original enum payload position by a marker.
+#[inline]
+fn struct_ordinal(instruction: &PreparedInstruction) -> Option<u16> {
+    instruction.flags_c().checked_sub(1).map(u16::from)
+}
+
+/// # Safety
+/// The slot is live in this heap with the exact linked enum representation.
+/// Only an empty variant can be immediate for a direct struct application.
+#[inline]
+pub(super) unsafe fn enum_tag(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    direct: Option<u16>,
+) -> Result<u16, Fault> {
+    if let Some(tag) = direct
+        && !receiver.is_inline()
+        && !receiver.is_null()
+    {
+        return Ok(tag);
+    }
+    let tag = unsafe { heap.layout_tag(receiver) }?;
+    if Some(tag) == direct {
+        return Err(Fault::InvalidAggregateLayout);
+    }
+    Ok(tag)
+}
+
+/// # Safety
+/// Same exact live receiver and selected representation as `enum_tag`.
+pub(super) unsafe fn check_variant(
+    heap: &GcHeap,
+    receiver: GcSlot,
+    expected: u16,
+    direct: Option<u16>,
+) -> Result<(), Fault> {
+    let actual = unsafe { enum_tag(heap, receiver, direct) }?;
+    if actual != expected {
+        return Err(Fault::WrongEnumVariant { expected, actual });
+    }
+    Ok(())
+}
+
 // The receiver is a live slot of the exact linked enum layout.
 #[inline]
 unsafe fn enum_tag_bits(
     heap: &GcHeap,
     receiver: GcSlot,
     site: AggregateSite,
+    direct: Option<u16>,
 ) -> Result<u64, Fault> {
     let (variants, expected) = match site {
         AggregateSite::EnumTag { variants } => (variants, None),
         AggregateSite::TestVariant { variants, expected } => (variants, Some(expected)),
         _ => unreachable!("linked enum tag site"),
     };
-    let tag = unsafe { heap.layout_tag(receiver) }?;
+    let tag = unsafe { enum_tag(heap, receiver, direct) }?;
     if usize::from(tag) >= variants {
         return Err(Fault::InvalidAggregateLayout);
     }
@@ -471,13 +527,12 @@ pub(super) unsafe fn check_field_tag(
             .map(|_| ())
             .ok_or(Fault::InvalidAggregateLayout);
     }
-    let actual = unsafe { heap.layout_tag(receiver) }?;
-    match tag {
-        FieldTag::Enum(expected) if actual != expected => {
-            Err(Fault::WrongEnumVariant { expected, actual })
-        }
-        FieldTag::Struct if actual != 0 => Err(Fault::InvalidAggregateLayout),
-        _ => Ok(()),
+    if let FieldTag::Enum(expected) = tag {
+        return unsafe { check_variant(heap, receiver, expected, None) };
+    }
+    match unsafe { heap.layout_tag(receiver) }? {
+        0 => Ok(()),
+        _ => Err(Fault::InvalidAggregateLayout),
     }
 }
 
@@ -494,6 +549,13 @@ impl Registers<'_> {
         let (expected, offset) = field_operand(instruction);
         let parent = self.refs[instruction.a() as usize];
         let slot = instruction.b() as usize;
+        if instruction.opcode() == Opcode::GetEnumPayloadRef && instruction.flags_c() != 0 {
+            if parent.is_null() || parent.is_inline() {
+                return false;
+            }
+            self.refs[slot] = parent;
+            return true;
+        }
         // SAFETY: the active bank roots this exact verified receiver.
         let Some((refs, scalars)) = (unsafe { heap.fields(parent, expected) }) else {
             return false;
@@ -530,7 +592,9 @@ impl Registers<'_> {
         let site = AggregateSite::tag(instruction);
         let receiver = self.refs[instruction.a() as usize];
         // SAFETY: the live verified local keeps the exact enum receiver here.
-        let Ok(value) = (unsafe { enum_tag_bits(heap, receiver, site) }) else {
+        let Ok(value) =
+            (unsafe { enum_tag_bits(heap, receiver, site, struct_ordinal(instruction)) })
+        else {
             return false;
         };
         self.scalars[instruction.b() as usize] = value;

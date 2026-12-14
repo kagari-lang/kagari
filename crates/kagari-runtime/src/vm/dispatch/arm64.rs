@@ -142,7 +142,7 @@ unsafe extern "C" fn run(
         SubI32Imm => sub_imm,
         GetStructFieldScalar => scalar_field,
         GetStructFieldRef => ref_field,
-        GetEnumPayloadRef => ref_field,
+        GetEnumPayloadRef => enum_ref,
         TestEnumVariant => test,
         ArrayGetScalar => array_scalar,
         ArrayGetRef => array_ref,

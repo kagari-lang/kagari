@@ -9,6 +9,14 @@ pub struct MapEntry {
     pub var value: String
 }
 
+pub struct Slot {
+    pub var current: Option<MapEntry>
+}
+
+pub fn empty_slot() -> Slot {
+    Slot { current: None }
+}
+
 static val ENTRIES: HashMap<i32, String> = HashMap::new();
 
 pub fn write_entry(entry: MapEntry) {

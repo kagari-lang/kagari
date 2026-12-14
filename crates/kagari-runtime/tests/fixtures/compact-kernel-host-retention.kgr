@@ -1,5 +1,7 @@
 use core::future::Future;
 
+use core::option::{None, Option, Some};
+
 pub host struct Player {
     pub var hp: i32
 }
@@ -20,15 +22,26 @@ pub async fn watch_program_live(player: Player, marker: i32, pending: Future<i32
     player.hp
 }
 
-pub fn make_swap(player: Player) -> fn(Player) -> i32 {
+pub struct Swap {
+    val invoke: fn(Player) -> i32
+}
+
+pub fn make_swap(player: Player) -> Option<Swap> {
     var held = player;
-    |next: Player| {
+    val apply = |next: Player| {
         val previous = held.hp;
         held = next;
         previous
-    }
+    };
+    Some(Swap { invoke: apply })
 }
 
-pub fn invoke_swap(swap: fn(Player) -> i32, next: Player) -> i32 {
-    swap(next)
+pub fn invoke_swap(swap: Option<Swap>, next: Player) -> i32 {
+    match swap {
+        Some(held) => {
+            val apply = held.invoke;
+            apply(next)
+        },
+        None => -1,
+    }
 }

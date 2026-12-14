@@ -10,8 +10,12 @@ use kagari_types::{
 };
 
 use crate::{
-    code::aggregate::{FieldTag, field_position, inline_payloads, inline_variant},
+    code::{
+        CodeLease,
+        aggregate::{EnumStorage, FieldTag, field_position, inline_variant},
+    },
     heap::GcSlot,
+    native::binding::NativeLinkFault,
     scalar::Scalar,
 };
 
@@ -20,7 +24,7 @@ use super::Vm;
 
 use super::{
     Execution, Fault, Returned, TypedRoot,
-    aggregate::{check_field_tag, read_tail_element},
+    aggregate::{check_field_tag, check_variant, read_tail_element},
     check_execution_cancel, valid_scalar,
 };
 
@@ -126,7 +130,39 @@ struct DtoField {
     offset: usize,
 }
 
+/// Named DTOs may have an admitted closed schema without a linked application.
+/// Derive the same representation there so a later image cannot misread an
+/// existing root if it introduces a first projection of this declaration.
+fn enum_storage(lease: &CodeLease, ty: &Ty) -> Result<EnumStorage, Fault> {
+    match lease.aggregates.enumeration(ty) {
+        Ok(layout) => Ok(layout.storage),
+        Err(NativeLinkFault::Missing) => {
+            let TyKind::Enum(nominal) = ty.kind() else {
+                return Err(Fault::InvalidAggregateLayout);
+            };
+            if !nominal.arguments.is_empty() || !nominal.associated_types.is_empty() {
+                return Err(Fault::InvalidAggregateLayout);
+            }
+            let schema = lease
+                .dto_schemas
+                .for_declaration(&nominal.declaration)
+                .ok_or(Fault::InvalidAggregateLayout)?;
+            Ok(EnumStorage::classify(
+                schema.variants.iter().map(|v| v.payload.as_slice()),
+            ))
+        }
+        Err(_) => Err(Fault::InvalidAggregateLayout),
+    }
+}
+
 impl DtoLayout {
+    fn storage(&self, lease: &CodeLease) -> Result<EnumStorage, Fault> {
+        if matches!(self.tag, FieldTag::Enum(_)) {
+            return enum_storage(lease, &self.ty);
+        }
+        Ok(EnumStorage::Boxed)
+    }
+
     pub(crate) fn new(
         ty: Ty,
         tag: FieldTag,
@@ -161,7 +197,7 @@ impl Vm {
         cancel: &CancellationToken,
     ) -> Result<Vec<DtoValue>, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
-            execution.dto_snapshot(layout, receiver)
+            execution.dto_snapshot(layout, receiver, layout.storage(execution.native_lease())?)
         })
     }
 
@@ -185,6 +221,7 @@ impl Execution<'_> {
         &mut self,
         layout: &DtoLayout,
         receiver: &TypedRoot,
+        storage: EnumStorage,
     ) -> Result<Vec<DtoValue>, Fault> {
         self.check_cancel()?;
         if receiver.ty() != &layout.ty {
@@ -195,7 +232,25 @@ impl Execution<'_> {
         // SAFETY: the receiver owns an actor root. These lengths are read
         // without keeping any borrow across a root operation or a visitor.
         let actual = unsafe {
-            check_field_tag(self.heap, slot, layout.tag)?;
+            if let FieldTag::Enum(expected) = layout.tag {
+                check_variant(self.heap, slot, expected, storage.struct_tag())?;
+                if storage.struct_tag() == Some(expected) {
+                    let [field] = layout.fields.as_ref() else {
+                        return Err(Fault::InvalidAggregateLayout);
+                    };
+                    let mut child = Vec::new();
+                    child
+                        .try_reserve_exact(1)
+                        .map_err(|_| Fault::AllocationFailure)?;
+                    child.push(DtoValue::from_root(TypedRoot {
+                        ty: field.ty.clone(),
+                        root: receiver.root().clone(),
+                    }));
+                    return Ok(child);
+                }
+            } else {
+                check_field_tag(self.heap, slot, layout.tag)?;
+            }
             [
                 self.heap.refs(slot)?.len(),
                 self.heap.value_scalars(slot, &mut 0)?.len(),
@@ -266,18 +321,12 @@ impl Execution<'_> {
                 DtoValue::Scalar { bits, .. } => scalars.push(*bits),
             }
         }
-        // Registered DTOs can exist without a linked application. Unproven
-        // layouts use the boxed representation, which all readers accept.
-        let inline = matches!(layout.tag, FieldTag::Enum(_))
-            && self
-                .native_lease()
-                .aggregates
-                .variants(&layout.ty)
-                .is_ok_and(|variants| inline_variant(layout.counts, inline_payloads(variants)));
-        let slot = self.allocate_aggregate(layout.tag, inline, &refs, &scalars)?;
+        let storage = layout.storage(self.native_lease())?;
+        let slot = self.allocate_aggregate(layout.tag, storage, &refs, &scalars)?;
         Ok(TypedRoot {
             ty: layout.ty.clone(),
-            // SAFETY: the value is inline or freshly allocated without an intervening collection.
+            // SAFETY: an existing edge is still protected by its input root.
+            // No collection intervenes for a fresh or immediate value.
             root: unsafe { self.heap.root(slot) }?,
         })
     }
@@ -287,7 +336,7 @@ impl Execution<'_> {
     pub(super) fn allocate_aggregate(
         &mut self,
         tag: FieldTag,
-        inline: bool,
+        storage: EnumStorage,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, Fault> {
@@ -295,15 +344,21 @@ impl Execution<'_> {
         if !matches!(tag, FieldTag::Tuple) {
             self.reject_host_storage(refs)?;
         }
-        if let FieldTag::Enum(tag) = tag
-            && inline
-        {
-            let payload = match (refs, scalars) {
-                ([], []) => None,
-                ([], [bits]) => Some(*bits),
-                _ => return Err(Fault::InvalidAggregateLayout),
-            };
-            return GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout);
+        if let FieldTag::Enum(tag) = tag {
+            if storage.struct_tag() == Some(tag) {
+                return match (refs, scalars) {
+                    ([edge], []) => Ok(*edge),
+                    _ => Err(Fault::InvalidAggregateLayout),
+                };
+            }
+            if inline_variant([refs.len(), scalars.len()], storage == EnumStorage::Scalar) {
+                let payload = match (refs, scalars) {
+                    ([], []) => None,
+                    ([], [bits]) => Some(*bits),
+                    _ => return Err(Fault::InvalidAggregateLayout),
+                };
+                return GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout);
+            }
         }
         self.poll_tail([refs.len(), scalars.len()])?;
         // SAFETY: the verified layout fixes the tag and bank order. The

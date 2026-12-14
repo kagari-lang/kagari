@@ -8,7 +8,10 @@ use kagari_bytecode::artifact::CompactArtifact;
 use kagari_derive::KagariSchema;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{DtoRoot, DtoSchema, ExecutionError, HostPackage, Program, Runtime, SerdeDto},
+    compact::{
+        DtoRoot, DtoSchema, ExecutionError, HostPackage, Program, ReflectionAccessError, Runtime,
+        SerdeDto,
+    },
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -24,6 +27,8 @@ struct MapEntry {
 }
 
 struct EntrySchema;
+
+type OptionalEntry = DtoRoot<Option<SerdeDto<EntrySchema, MapEntry>>>;
 
 impl DtoSchema for EntrySchema {
     fn declaration() -> DefinitionId {
@@ -96,9 +101,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
     })
     .unwrap();
     let program = engine.link(product, &cancel).unwrap();
-    let read = program
-        .bind::<(i32,), DtoRoot<Option<SerdeDto<EntrySchema, MapEntry>>>>("read_entry")
-        .unwrap();
+    let read = program.bind::<(i32,), OptionalEntry>("read_entry").unwrap();
     let count = program.bind::<(), u64>("entry_count").unwrap();
     let mut actor = program.runtime(Default::default());
 
@@ -118,6 +121,32 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
 
     write_entry(&program, &mut actor, expected(), &cancel).unwrap();
     assert_contents(&mut actor);
+
+    // A direct carrier may share the payload pointer. Reflection must still
+    // require the declared enum and keep the payload rooted through the field.
+    let make = program
+        .bind_struct::<()>("empty_slot", "Slot", &[])
+        .unwrap();
+    let slot = actor.call_struct(&make, (), &cancel).unwrap();
+    let entry = actor.call(read, (KEY,), &cancel).unwrap();
+    actor
+        .reflect_set_field::<OptionalEntry>(&slot, "current", &entry, &cancel)
+        .unwrap();
+    drop(entry);
+    assert!(matches!(
+        actor.reflect_get_field::<DtoRoot<SerdeDto<EntrySchema, MapEntry>>>(
+            &slot, "current", &cancel
+        ),
+        Err(ReflectionAccessError::Type)
+    ));
+    let value = actor
+        .reflect_get_field::<OptionalEntry>(&slot, "current", &cancel)
+        .unwrap();
+    drop(slot);
+    let decoded = actor
+        .decode_dto(&value, Default::default(), &cancel)
+        .unwrap();
+    assert_eq!(decoded.map(|entry| entry.0), Some(expected()));
 
     let error = write_entry(
         &program,

@@ -7,15 +7,15 @@ use kagari_exec::layout::EnumVariantLayout;
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    code::aggregate::{FieldTag, field_position},
+    code::aggregate::{EnumContract, FieldTag, field_position},
     native::binding::{
         Managed, ManagedOutput, NativeEnum, NativeFault, NativeNominalSchema, NativeRef,
         ReferenceType, nominal_declaration,
     },
     scalar::Scalar,
     vm::{
-        Fault, TypedRoot,
-        aggregate::{check_field_tag, read_field},
+        Fault, Returned, TypedRoot,
+        aggregate::{check_variant, enum_tag, read_tail_element},
         dto::{DtoLayout, DtoValue},
     },
 };
@@ -91,8 +91,8 @@ impl<'call> NativeCtx<'call, '_> {
         NativeEnum<S, A>: ReferenceType,
     {
         let ty = NativeEnum::<S, A>::ty();
-        let (ordinal, _, variant) = self.enum_variant(&ty, variant)?;
-        let layout = self.enum_layout(ty, ordinal, variant)?;
+        let (ordinal, contract) = self.enum_variant(&ty, variant)?;
+        let layout = self.enum_layout(ty, ordinal, &contract.variants[usize::from(ordinal)])?;
         let fields = fields.map(|field| field.value);
         let root = self.execution.dto_construct(&layout, &fields)?;
         Ok(ManagedOutput::new(root).expect("the exact Native enum type"))
@@ -107,12 +107,12 @@ impl<'call> NativeCtx<'call, '_> {
     where
         NativeEnum<S, A>: ReferenceType,
     {
-        let (expected, variants, _) = self.enum_variant(self.argument_type(value)?, variant)?;
+        let (expected, contract) = self.enum_variant(self.argument_type(value)?, variant)?;
         let slot = self.execution.scratch.refs[value.index()];
         self.execution.check_parkable(&[slot], false)?;
         // SAFETY: the exact receiver is rooted by the live argument window.
-        let tag = unsafe { self.execution.heap.layout_tag(slot) }?;
-        if usize::from(tag) >= variants {
+        let tag = unsafe { enum_tag(self.execution.heap, slot, contract.storage.struct_tag()) }?;
+        if usize::from(tag) >= contract.variants.len() {
             return Err(Fault::InvalidAggregateLayout.into());
         }
         Ok(tag == expected)
@@ -146,8 +146,9 @@ impl<'call> NativeCtx<'call, '_> {
     where
         NativeEnum<S, A>: ReferenceType,
     {
-        let (expected, _, variant) = self.enum_variant(self.argument_type(value)?, variant)?;
-        let tag = FieldTag::Enum(expected);
+        let (expected, contract) = self.enum_variant(self.argument_type(value)?, variant)?;
+        let variant = &contract.variants[usize::from(expected)];
+        let direct = contract.storage.struct_tag();
         let mut counts = [0; 2];
         let mut coordinate = None;
         for (index, ty) in variant.payload.iter().enumerate() {
@@ -165,21 +166,25 @@ impl<'call> NativeCtx<'call, '_> {
         // No user code or collection can intervene before rooting that child.
         let value = unsafe {
             let heap = &self.execution.heap;
+            // A wrong variant takes precedence over a bad field number.
+            check_variant(heap, slot, expected, direct)?;
             let Some((ty, bank, offset)) = coordinate else {
-                // A wrong variant takes precedence over a bad field number.
-                check_field_tag(heap, slot, tag)?;
                 return Err(NativeFault::Failed(
                     "Native enum field index is out of range",
                 ));
             };
-            let child = read_field(heap, slot, tag, bank, offset)?;
-            if [
-                heap.refs(slot)?.len(),
-                heap.value_scalars(slot, &mut 0)?.len(),
-            ] != counts
-            {
-                return Err(Fault::InvalidAggregateLayout.into());
-            }
+            let child = if direct == Some(expected) {
+                Returned::Ref(slot)
+            } else {
+                if [
+                    heap.refs(slot)?.len(),
+                    heap.value_scalars(slot, &mut 0)?.len(),
+                ] != counts
+                {
+                    return Err(Fault::InvalidAggregateLayout.into());
+                }
+                read_tail_element(heap, slot, bank, offset)?.ok_or(Fault::InvalidAggregateLayout)?
+            };
             self.execution.dto_child(&ty, child)?
         };
         Ok(NativeEnumField {
@@ -192,7 +197,7 @@ impl<'call> NativeCtx<'call, '_> {
         &self,
         ty: &Ty,
         variant: &NativeEnumVariant,
-    ) -> Result<(u16, usize, &EnumVariantLayout), NativeFault> {
+    ) -> Result<(u16, &EnumContract), NativeFault> {
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(Fault::InvalidAggregateLayout.into());
         };
@@ -201,17 +206,17 @@ impl<'call> NativeCtx<'call, '_> {
                 "Native enum variant belongs to a different declaration",
             ));
         }
-        let variants = self
+        let contract = self
             .execution
             .native_lease()
             .aggregates
-            .variants(ty)
+            .enumeration(ty)
             .map_err(|_| Fault::InvalidAggregateLayout)?;
-        for (index, candidate) in variants.iter().enumerate() {
+        for (index, candidate) in contract.variants.iter().enumerate() {
             self.execution.check_cancel()?;
             if candidate.declaration.name() == Some(variant.name) {
                 let ordinal = u16::try_from(index).map_err(|_| Fault::InvalidAggregateLayout)?;
-                return Ok((ordinal, variants.len(), candidate));
+                return Ok((ordinal, contract));
             }
         }
         Err(NativeFault::Failed("Native enum variant is not declared"))

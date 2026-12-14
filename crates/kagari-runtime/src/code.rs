@@ -1151,6 +1151,10 @@ impl PreparedFunc {
                     };
                     if let Some(site) = site {
                         *last = site.prepare(&mut aggregate_sites);
+                        link.linked.aggregates.relocate_read(
+                            &mut body.words[instruction.start_pc..instruction.next_pc],
+                            operands,
+                        );
                     }
                 }
             }

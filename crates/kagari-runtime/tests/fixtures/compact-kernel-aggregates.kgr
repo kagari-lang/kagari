@@ -38,6 +38,28 @@ fn read(packet: Packet) -> i32 {
     }
 }
 
+enum Lookup {
+    Missing,
+    Found(Leaf<i32>),
+    Expired
+}
+
+pub fn lookup(found: bool) -> Lookup {
+    if found {
+        Lookup::Found(Leaf { value: 17 })
+    } else {
+        Lookup::Expired
+    }
+}
+
+pub fn unwrap_lookup(value: Lookup) -> i32 {
+    match value {
+        Lookup::Missing => -1,
+        Lookup::Found(leaf) => leaf.value,
+        Lookup::Expired => -2,
+    }
+}
+
 fn main() -> i32 {
     read(make(0))
 }

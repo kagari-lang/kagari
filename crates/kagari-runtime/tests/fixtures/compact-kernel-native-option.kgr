@@ -3,7 +3,7 @@ use alloc::string::String;
 use core::option::{None, Option, Some};
 
 pub struct Metadata {
-    val secret: i32
+    var secret: i32
 }
 
 pub enum Batch {
@@ -31,6 +31,40 @@ pub fn text(present: bool) -> Option<String> {
 
 pub fn pair(present: bool) -> Option<(String, bool)> {
     maybe_pair(present)
+}
+
+native fn wrap_metadata(value: Metadata) -> Option<Metadata>;
+
+native fn project_metadata(value: Option<Metadata>, absent: Option<Metadata>) -> Option<Metadata>;
+
+pub fn roundtrip() -> i32 {
+    val original = Metadata { secret: 5 };
+    val wrapped = project_metadata(wrap_metadata(original), None);
+    val values: [Option<Option<Metadata>>] = [Some(wrapped), Some(None), None];
+    val child: Option<Metadata> = match values[0] {
+        Some(inner) => inner,
+        None => None,
+    };
+    val alias = match child {
+        Some(node) => node,
+        None => Metadata { secret: 0 },
+    };
+    alias.secret = 17;
+    val absent = match values[1] {
+        Some(inner) => match inner {
+            Some(_) => false,
+            None => true,
+        },
+        None => false,
+    };
+    match values[2] {
+        Some(_) => -4,
+        None => if absent {
+            original.secret
+        } else {
+            -5
+        },
+    }
 }
 
 pub fn projected() -> Option<String> {

@@ -8,8 +8,8 @@ use crate::code::{LinkError, aggregate::AggregateSite};
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
-    FunctionRef, GcHeap, Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram, Ty,
-    TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as,
+    FunctionRef, GcError, GcHeap, Limits, Opcode, Operands, Scratch, SharedProgram, StagedProgram,
+    Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_as,
     compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
 };
 use kagari_mir::passes::OptLevel;
@@ -403,6 +403,131 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
         .unwrap(),
         Value::Scalar(2)
     ));
+}
+
+#[test]
+fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
+    let cancel = CancellationToken::default();
+    let product = compile(AGGREGATES);
+    let make = wire_body(&product, "lookup");
+    let read = wire_body(&product, "unwrap_lookup");
+    let mut edited = product.program().clone();
+    let ty = edited.functions[make.index()].signature.result.clone();
+    let site = product
+        .instructions(read)
+        .unwrap()
+        .iter()
+        .find(|site| site.opcode == Opcode::GetEnumPayloadRef)
+        .unwrap();
+    let Operands::AggregateRead { layout, dst, .. } = site.operands else {
+        unreachable!()
+    };
+    let leaf = edited.functions[read.index()].refs[dst as usize].clone();
+    // A checked unguarded projection must fail at the payload instruction,
+    // even when the expected payload is represented by the receiver itself.
+    edited.source_manifest = None;
+    edited.update_evidence.source_manifest = None;
+    for body in &mut edited.functions {
+        for entry in &mut body.debug.origins {
+            entry.origin = Origin::Synthetic;
+        }
+    }
+    let ordinal = add_body(&mut edited, "lookup_ordinal", Ty::builtin(BuiltinType::U32));
+    parameter(&mut edited, ordinal, "item", &ty);
+    let probe = &mut edited.functions[ordinal];
+    probe
+        .scalars
+        .push(SlotType::Value(Ty::builtin(BuiltinType::U32)));
+    probe.refs.push(leaf);
+    emit(
+        probe,
+        Opcode::EnumTag,
+        Operands::AggregateRead {
+            receiver: 0,
+            dst: 0,
+            layout,
+            member: AggregateMember::Tag,
+        },
+    );
+    let pc = probe.words.len();
+    emit(
+        probe,
+        Opcode::GetEnumPayloadRef,
+        Operands::AggregateRead {
+            receiver: 0,
+            dst: 1,
+            layout,
+            member: AggregateMember::Payload {
+                variant: 1,
+                field: 0,
+            },
+        },
+    );
+    emit(probe, Opcode::ReturnScalar, Operands::A { a: 0 });
+
+    let image = StagedProgram::link(verify(edited), &cancel).unwrap().image;
+    let ordinal = FunctionRef::new(ordinal);
+    let mut vm = Vm::dedicated(image.clone(), Limits::default());
+    let Value::Ref(empty) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
+        panic!()
+    };
+    assert!(
+        matches!(vm.run(read, &[Argument::Ref(&empty)], &cancel), Ok(Value::Scalar(bits)) if bits == (-2_i64) as u64)
+    );
+    let Err(error) = vm.run(ordinal, &[Argument::Ref(&empty)], &cancel) else {
+        panic!("expected the wrong variant")
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::WrongEnumVariant {
+            expected: 1,
+            actual: 2
+        }
+    ));
+    assert_eq!(error.location.unwrap().pc, pc);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+
+    // Unlimited heaps skip the pressure estimate. Use a finite quota for sizing.
+    let sizing = GcHeap::with_limit(1024);
+    let bytes = sizing.upcoming_tail_bytes(0, 1).unwrap();
+    let cap = if cfg!(target_pointer_width = "64") {
+        bytes
+    } else {
+        bytes + sizing.upcoming_tail_bytes(1, 0).unwrap()
+    };
+    let mut vm = Vm::dedicated(
+        image.clone(),
+        Limits {
+            max_heap_bytes: cap,
+            ..Limits::default()
+        },
+    );
+    let Value::Ref(found) = vm.run(make, &[Argument::Scalar(1)], &cancel).unwrap() else {
+        panic!()
+    };
+    assert_eq!(vm.heap.live_bytes(), cap);
+    // SAFETY: only the registered result keeps the child reachable.
+    unsafe { vm.heap.collect(&[]) }.unwrap();
+    assert!(matches!(
+        vm.run(ordinal, &[Argument::Ref(&found)], &cancel),
+        Ok(Value::Scalar(1))
+    ));
+    assert!(matches!(
+        vm.run(read, &[Argument::Ref(&found)], &cancel),
+        Ok(Value::Scalar(17))
+    ));
+
+    let mut vm = Vm::dedicated(
+        image,
+        Limits {
+            max_heap_bytes: bytes - 1,
+            ..Limits::default()
+        },
+    );
+    assert!(
+        matches!(vm.run(make, &[Argument::Scalar(1)], &cancel), Err(error) if matches!(error.fault, Fault::Heap(GcError::LimitExceeded)))
+    );
+    assert_idle(vm.dedicated.as_deref().unwrap());
 }
 
 #[test]

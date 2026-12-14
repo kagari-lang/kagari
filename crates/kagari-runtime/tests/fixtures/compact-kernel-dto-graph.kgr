@@ -1,0 +1,15 @@
+use core::option::{None, Option, Some};
+
+pub struct Node {
+    var left: Option<Node>,
+    val right: Option<Node>
+}
+
+pub fn graph(back_edge: bool) -> Node {
+    val child = Node { left: None, right: None };
+    val root = Node { left: Some(child), right: Some(child) };
+    if back_edge {
+        child.left = Some(root);
+    }
+    root
+}
