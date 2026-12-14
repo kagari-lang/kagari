@@ -8,10 +8,11 @@ mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
-    Budget, ClosureEntry, KnownReceiver, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
+    Budget, ClosureEntry, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
     origins::{Origins, Watches},
     product::Product,
-    receiver, require, tail,
+    receiver::{self, Receivers},
+    require, tail,
 };
 use crate::{
     catalog::interfaces as interface_catalog,
@@ -30,8 +31,7 @@ use std::collections::{HashMap, hash_map::Entry};
 pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
     pub owner: usize,
-    pub known_receivers: Vec<KnownReceiver>,
-    pub single_use: Vec<u32>,
+    pub receivers: Receivers,
     pub park_liveness: Box<[ParkLiveness]>,
     pub self_tail_calls: Box<[SelfTailCall]>,
 }
@@ -93,27 +93,19 @@ pub(super) fn verify_function<'a>(
     let mut steps = Vec::with_capacity(decoded.len());
     let mut used_calls = vec![false; function.interface_calls.len()];
     let mut parks = Vec::new();
-    let mut dynamic = false;
-    let mut candidates = Vec::new();
+    let mut inspect_receivers = false;
     let mut watch = 0;
     for (index, instruction) in decoded.iter().enumerate() {
         budget.work(1)?;
         let next = decoded.get(index + 1).map(|op| op.opcode);
         let (mut step, origin_required) = checker.instruction(instruction, next, budget)?;
-        if instruction.opcode == Opcode::MakeStruct
-            && next == Some(Opcode::MoveToOutRef)
-            && let Operands::Construct { dst, .. } = instruction.operands
-            && let Operands::Ab { b, .. } = decoded[index + 1].operands
-            && dst == b
-        {
-            candidates.push((instruction.start_pc as u32, dst));
-        }
+        inspect_receivers |= receiver::constructor(instruction.opcode);
         match instruction.operands {
             Operands::CallInterface { contract, .. } => {
                 used_calls[contract as usize] = true;
-                dynamic = true;
+                inspect_receivers = true;
             }
-            Operands::CallClosure { .. } => dynamic = true,
+            Operands::CallClosure { .. } => inspect_receivers = true,
             Operands::Await { .. } => parks.push(liveness::await_site(
                 instruction.start_pc as u32,
                 function.refs.len(),
@@ -153,40 +145,14 @@ pub(super) fn verify_function<'a>(
         &mut parks, ref_count, &decoded, &steps, &flow, &watches, budget,
     )?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
-    let known_receivers = if dynamic {
+    let receivers = if inspect_receivers {
         receiver::collect(index, ref_count, params[0], &decoded, &steps, &flow, budget)?
     } else {
-        Vec::new()
+        Receivers::default()
     };
-    // Reuse checked effects. A second read (including on another
-    // path) rules out elision. Decline local array ranges wholesale
-    // to avoid expanding them or charging the verifier twice.
-    let mut single_use = Vec::new();
-    if !candidates.is_empty() {
-        let mut reads = vec![0u8; ref_count];
-        for step in &steps {
-            budget.check()?;
-            if matches!(step.effect.window, flow::Window::LocalRefs(_)) {
-                candidates.clear();
-                break;
-            }
-            for slot in step.effect.reads.into_iter().flatten() {
-                if let Some(n) = reads.get_mut(slot as usize) {
-                    *n = n.saturating_add(1);
-                }
-            }
-        }
-        for (pc, dst) in candidates {
-            budget.check()?;
-            if reads[dst as usize] == 1 {
-                single_use.push(pc);
-            }
-        }
-    }
     Ok(VerifiedBody {
-        single_use,
         decoded,
-        known_receivers,
+        receivers,
         owner,
         park_liveness: parks.into_boxed_slice(),
         self_tail_calls,

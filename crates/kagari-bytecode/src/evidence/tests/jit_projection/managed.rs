@@ -176,4 +176,21 @@ fn jit_projection_marshals_only_scalar_locals_and_returns_refs_by_pc() {
     );
     assert_eq!(recursive.terminator, ScalarTerminator::ReturnRef { pc: 19 });
     assert_eq!(base.terminator, ScalarTerminator::ReturnRef { pc: 20 });
+
+    // Only r3 has one constructor. Snapshot its dynamic count immediately
+    // after successful allocation. The later second writer rules out r2.
+    let inline = project(&program, FunctionRef::new(0), Inline, &cancel)
+        .unwrap()
+        .unwrap();
+    let mut expected = entry.instructions.clone();
+    if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
+        expected.insert(
+            8,
+            JitInstruction::BindAllocation {
+                root: 3,
+                length: Some(ScalarOperand::Slot(1)),
+            },
+        );
+    }
+    assert_eq!(inline.blocks[0].instructions, expected);
 }

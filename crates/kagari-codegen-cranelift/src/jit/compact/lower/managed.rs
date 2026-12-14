@@ -1,5 +1,5 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
-//! Never retain a base or interior pointer across a callback.
+//! Never retain a bank base or interior pointer across a callback.
 mod enumeration;
 mod substitute;
 
@@ -13,14 +13,23 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx, ScalarPrimitive,
-        Transfer,
+        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx, ScalarOperand,
+        ScalarPrimitive, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
 
 use super::BodyLowering;
 use crate::internal_error;
+
+/// The live bank owns the allocation across callbacks. Only its nonmoving
+/// base and immutable extent are SSA values. Never carry a bank or an
+/// interior pointer through a call.
+#[derive(Clone, Copy)]
+pub(super) enum AllocationValue {
+    Struct(ir::Value),
+    Array { ptr: ir::Value, length: ir::Value },
+}
 
 fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
     slot.checked_mul(width)
@@ -29,6 +38,42 @@ fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
 }
 
 impl BodyLowering<'_> {
+    pub(super) fn bind_allocation(
+        &mut self,
+        root: u32,
+        length: Option<ScalarOperand>,
+    ) -> Result<(), BackendCompileError> {
+        // Definite initialization and a sole writer make this instruction
+        // dominate every direct use. A new loop iteration executes this
+        // load again, even when the previous object escaped through an alias.
+        let roots = self.roots();
+        let ptr = self.bank_word(roots, root)?;
+        let value = match length {
+            None => AllocationValue::Struct(ptr),
+            Some(count) => {
+                let length = match count {
+                    ScalarOperand::Slot(slot) => self.read_bits(slot)?,
+                    ScalarOperand::Immediate(n) => {
+                        self.builder.ins().iconst(types::I64, i64::from(n))
+                    }
+                };
+                AllocationValue::Array { ptr, length }
+            }
+        };
+        if self.region.is_some() || self.allocations.insert(root, value).is_some() {
+            return Err(internal_error("invalid Compact allocation binding"));
+        }
+        Ok(())
+    }
+
+    fn allocation_value(&self, root: u32) -> Option<AllocationValue> {
+        // Substitutions have a different local numbering space.
+        if self.region.is_some() {
+            return None;
+        }
+        self.allocations.get(&root).copied()
+    }
+
     /// A helper borrows the existing live frame. Synchronize only the
     /// scalar slots consumed or defined by this exact verified operation.
     pub(super) fn effect(
@@ -285,9 +330,18 @@ impl BodyLowering<'_> {
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
+        let binding = self.allocation_value(receiver);
         let roots = self.roots();
-        let ptr = self.object(roots, receiver, miss)?;
-        let offset = self.field_offset(ptr, layout, transfer, miss)?;
+        let (ptr, offset) = match binding {
+            Some(AllocationValue::Struct(ptr)) if layout.shape == FieldShape::Struct => {
+                (ptr, displacement(layout, transfer)?)
+            }
+            None => {
+                let ptr = self.object(roots, receiver, miss)?;
+                (ptr, self.field_offset(ptr, layout, transfer, miss)?)
+            }
+            _ => return Err(internal_error("invalid bound field receiver")),
+        };
         match transfer {
             Transfer::WriteRoot(src) => self.store_edge(roots, src, ptr, offset, miss)?,
             Transfer::ReadRoot(dst) => {
@@ -310,6 +364,9 @@ impl BodyLowering<'_> {
                     .ins()
                     .store(MemFlagsData::trusted(), bits, ptr, offset);
             }
+        }
+        if binding.is_some() && !matches!(transfer, Transfer::WriteRoot(_)) {
+            return Ok(());
         }
         self.fallback(miss, pc, None, transfer)
     }
@@ -385,17 +442,22 @@ impl BodyLowering<'_> {
         let shape = self.builder.ins().band_imm_s(header, mask);
         let valid = self.builder.ins().icmp_imm_s(IntCC::Equal, shape, expected);
         self.require(valid, miss);
-        let reference = matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_));
-        let (start, count) = if reference {
-            (0, layout.refs)
-        } else {
-            (layout.refs, layout.scalars)
-        };
-        if layout.ordinal >= count || (layout.shape == FieldShape::Tuple && write) {
-            return Err(internal_error("invalid managed field transfer"));
-        }
-        Ok(heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal)))
+        displacement(layout, transfer)
     }
+}
+
+fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
+    let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
+    let reference = matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_));
+    let (start, count) = if reference {
+        (0, layout.refs)
+    } else {
+        (layout.refs, layout.scalars)
+    };
+    if layout.ordinal >= count || (layout.shape == FieldShape::Tuple && write) {
+        return Err(internal_error("invalid managed field transfer"));
+    }
+    Ok(heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal)))
 }
 
 impl BodyLowering<'_> {
@@ -415,9 +477,22 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         let roots = self.roots();
-        let ptr = self.object(roots, receiver, miss)?;
         let position = self.read_bits(index)?;
-        let base = self.element(ptr, position, kind, miss);
+        let base = match self.allocation_value(receiver) {
+            Some(AllocationValue::Array { ptr, length }) => {
+                let valid = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThan, position, length);
+                self.require(valid, miss);
+                self.element_address(ptr, position, kind)
+            }
+            None => {
+                let ptr = self.object(roots, receiver, miss)?;
+                self.element(ptr, position, kind, miss)
+            }
+            _ => return Err(internal_error("invalid bound array receiver")),
+        };
         match transfer {
             Transfer::WriteRoot(src) => self.store_edge(roots, src, base, heap::HEADER, miss)?,
             Transfer::ReadRoot(dst) => {
@@ -465,6 +540,15 @@ impl BodyLowering<'_> {
             .icmp(IntCC::UnsignedLessThan, position, length);
         let valid = self.builder.ins().band(valid, in_range);
         self.require(valid, miss);
+        self.element_address(ptr, position, kind)
+    }
+
+    fn element_address(
+        &mut self,
+        ptr: ir::Value,
+        position: ir::Value,
+        kind: ArrayKind,
+    ) -> ir::Value {
         let width = kind.width();
         if width == 0 {
             ptr

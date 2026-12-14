@@ -7,7 +7,10 @@ mod numeric;
 mod ranges;
 mod region;
 
-use self::{call::CallLowering, direct::DirectCalls, numeric::Exit, region::Region};
+use self::{
+    call::CallLowering, direct::DirectCalls, managed::AllocationValue, numeric::Exit,
+    region::Region,
+};
 use super::{Target, check_cancel};
 use crate::internal_error;
 use cranelift_codegen::{
@@ -30,7 +33,10 @@ use kagari_exec::{
     operations::LoopPredicate,
 };
 use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
-use std::mem::{offset_of, size_of};
+use std::{
+    collections::BTreeMap,
+    mem::{offset_of, size_of},
+};
 
 pub(crate) fn define(
     module: &mut impl Module,
@@ -98,6 +104,7 @@ pub(super) fn define_linked(
         effects: None,
         direct_calls,
         region: None,
+        allocations: BTreeMap::new(),
         bodies,
         region_budget: 128,
         out,
@@ -187,6 +194,7 @@ struct BodyLowering<'a> {
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls,
     region: Option<Region>,
+    allocations: BTreeMap<u32, AllocationValue>,
     bodies: &'a [Option<JitBody>],
     region_budget: usize,
     out: ir::Value,
@@ -336,6 +344,9 @@ impl BodyLowering<'_> {
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
+            JitInstruction::BindAllocation { root, length } => {
+                self.bind_allocation(root, length)?
+            }
             JitInstruction::Primitive {
                 pc,
                 kind,

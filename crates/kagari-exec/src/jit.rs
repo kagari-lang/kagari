@@ -77,6 +77,14 @@ pub enum JitInstruction {
         dst: u32,
         index: u32,
     },
+    /// Bind a successfully constructed, single-writer local. The root bank
+    /// still owns the live object. Each execution captures a new identity
+    /// and, for a fixed array, the current u64 count or the literal length.
+    /// No property of the mutable payload follows from this binding.
+    BindAllocation {
+        root: u32,
+        length: Option<ScalarOperand>,
+    },
     /// Fixed array access. The exact verified element type fixes the stride.
     Array {
         pc: usize,
@@ -724,8 +732,11 @@ impl JitEntry {
     /// borrow may access those slots while generated code uses them. Live
     /// receivers must belong to this actor or its immutable literal leases
     /// and match the admitted layouts. The caller must supply the checked
-    /// projection for that exact image. All heap and bank addresses expire
-    /// on any transition that can collect, relocate storage or reenter.
+    /// projection for that exact image. On any transition that can collect,
+    /// relocate storage or reenter, all bank and heap addresses expire except
+    /// the nonmoving base of a `BindAllocation` object continuously retained
+    /// in its original local root. This exception never covers interior
+    /// pointers, other root slots or the contents of a mutable field.
     /// Positive direct-call capacity requires a matching current image,
     /// initialized JitBanks with no pending links, a valid finish callback
     /// and enough space for the stated number of largest machine frames.

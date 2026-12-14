@@ -1,5 +1,5 @@
-//! Resolve the sealed declaring body's operands. Only a live object can
-//! supply the final address and only until the next Runtime transition.
+//! Resolve the sealed declaring body's operands. A live object supplies
+//! the base. Never project or retain a payload address across a transition.
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{

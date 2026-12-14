@@ -13,7 +13,10 @@ use kagari_exec::jit::{JitBody, JitImage};
 /// live through the image owner. Managed reads and writes may use only the
 /// projected fields and admitted bank windows. Release interior pointers and
 /// publish roots before each potentially collecting callback, then reload
-/// bases before further use. The reservation leaf never touches either
+/// bank bases before further use. Only a projected `BindAllocation` can
+/// retain an object base while its unchanged local root continuously owns
+/// the nonmoving object. Its payload may change through aliases.
+/// The reservation leaf never touches either
 /// bank or pending frames. Pass only the linked allocation class. On a
 /// non-null result, initialize its complete header and tails and publish
 /// the rooted result before any transfer, safepoint or fallible operation.

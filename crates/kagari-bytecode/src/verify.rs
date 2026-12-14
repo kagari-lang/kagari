@@ -191,6 +191,17 @@ pub struct KnownReceiver {
     pub constructor: u32,
 }
 
+/// Private projection facts. Neither permits skipping a managed operation
+/// in an observed activation or assuming that a stored field is immutable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConstructorUse {
+    /// The only read is an adjacent outgoing move. Elision also needs
+    /// a single unsplit block and an admitted getter.
+    Outgoing,
+    /// A sole definition of a non-parameter root with direct member uses.
+    Local,
+}
+
 /// An immutable compact product with independently verified tables and code.
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
@@ -198,7 +209,7 @@ pub struct VerifiedCompactProgram {
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
-    single_use: Vec<(u32, u32)>,
+    constructors: Vec<(u32, u32, ConstructorUse)>,
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
@@ -285,15 +296,21 @@ impl VerifiedCompactProgram {
         let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
-        let mut single_use = Vec::new();
+        let mut constructors = Vec::new();
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
         for index in 0..program.functions.len() {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
-            known_receivers.extend(verified.known_receivers);
-            single_use.extend(verified.single_use.into_iter().map(|pc| (index as u32, pc)));
+            known_receivers.extend(verified.receivers.calls);
+            constructors.extend(
+                verified
+                    .receivers
+                    .constructors
+                    .into_iter()
+                    .map(|(pc, usage)| (index as u32, pc, usage)),
+            );
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
             park_liveness.push(verified.park_liveness);
@@ -325,7 +342,7 @@ impl VerifiedCompactProgram {
             program,
             decoded,
             known_receivers,
-            single_use,
+            constructors,
             owners,
             vtable_abis,
             closures,
@@ -334,13 +351,14 @@ impl VerifiedCompactProgram {
         })
     }
 
-    /// Only the adjacent outgoing move reads this local in the code.
-    /// This static count excludes debugger watches. Elision also requires
-    /// one unsplit block, an unobserved activation and an admitted getter.
-    pub(crate) fn single_use_constructor(&self, id: FunctionRef, pc: u32) -> bool {
-        self.single_use
-            .binary_search(&(id.index() as u32, pc))
-            .is_ok()
+    pub(crate) fn constructor_use(&self, id: FunctionRef, pc: u32) -> Option<ConstructorUse> {
+        let i = self
+            .constructors
+            .binary_search_by_key(&(id.index() as u32, pc), |&(function, word, _)| {
+                (function, word)
+            })
+            .ok()?;
+        Some(self.constructors[i].2)
     }
 
     pub(crate) fn layout(&self, module: ModuleRef) -> &ModuleLayout {

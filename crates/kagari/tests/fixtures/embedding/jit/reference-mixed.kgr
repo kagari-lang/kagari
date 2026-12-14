@@ -56,6 +56,22 @@ pub fn packed(signed: i8, unsigned: u16, index: u64) -> i64 {
     (bytes[0] as i64) + (bytes[1] as i64) + (words[0] as i64) + (words[1] as i64)
 }
 
+pub fn snapshots(limit: u64, index: u64) -> i32 {
+    var previous = [0];
+    var count = 1u64;
+    while count <= limit {
+        val current = [count as i32; count];
+        count += 1u64;
+        previous[0] += 10;
+        current[0] += previous[0];
+        if count > limit {
+            return current[0] + current[index];
+        }
+        previous = current;
+    }
+    0
+}
+
 enum Choice {
     First,
     Items([i32]),

@@ -168,6 +168,20 @@ Runtime with the activation and word PC and reloads a scalar output from
 the renewed bank only after success. A certified self-tail restart renews
 the bases as well.
 
+For a direct use of a freshly constructed struct or fixed array, the
+verifier can establish the representation once. A non-parameter root
+must have exactly one reachable writer, including hidden writes. Its
+constructor must dominate the use. The successful constructor establishes
+the base and, for an array, snapshots its length at that execution.
+The bank retains the object across every collecting call. The
+[nonmoving collector](runtime.md#managed-graph-and-access) keeps
+that base valid only while the same root continuously holds the object.
+This guarantee covers neither a bank address nor an interior pointer.
+Re-executing the constructor refreshes both values. A copied alias can
+still refer to an older allocation. Mutation through any alias remains
+visible, and reference stores retain their carrier and Host restrictions.
+An array index still needs a full-width unsigned bounds proof.
+
 Enum values retain their exact application-specific encoding. A direct
 constructor publishes its result before clearing the entire outgoing root
 window. Wrong tags take the original fault path. A literal indexes the

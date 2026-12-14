@@ -34,6 +34,7 @@ use kagari_source::{
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 use std::{slice, sync::Arc};
 
+const MIXED_URI: &str = "memory:///reference-mixed.kgr";
 const MIXED: &str = include_str!("../fixtures/embedding/jit/reference-mixed.kgr");
 const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/reference-host-provider.kgr");
 const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host-client.kgr");
@@ -45,8 +46,12 @@ const DATA: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops
 const VALUES: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/values.kgr");
 const MICRO_N: u64 = 259; // Wrap the 256-slot array and exercise both propagation branches.
 
+fn mixed_expression(site: &ErrorSource) -> &'static str {
+    source_expression(site, MIXED_URI, MIXED)
+}
+
 fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a str {
-    assert!(site.uri().ends_with(file), "wrong source: {}", site.uri());
+    assert_eq!(site.uri(), file);
     let span = site.span();
     &text[span.start as usize..span.end as usize]
 }
@@ -54,7 +59,7 @@ fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a s
 #[test]
 fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
     let leaf = product
@@ -91,7 +96,7 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         assert_eq!(location.function(), &leaf);
         assert_eq!(location.word_pc(), divide_pc);
         assert_eq!(
-            source_expression(location.source().unwrap(), "reference-mixed.kgr", MIXED),
+            mixed_expression(location.source().unwrap()),
             "100 / divisor"
         );
         assert_eq!(
@@ -349,7 +354,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         assert_eq!(
             source_expression(
                 location.source().unwrap(),
-                "reference-host-client.kgr",
+                "memory:///reference-host-client.kgr",
                 HOST_CLIENT,
             ),
             expression
@@ -467,7 +472,7 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
 #[test]
 fn packed_access_checks_full_indices_and_recovers_signed_elements() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let write_pc = opcode_pc(&product, "put", Opcode::ArraySetScalar);
     let unit_pc = opcode_pc(&product, "unit_at", Opcode::ArrayGetScalar);
     let program = with_jit(core_engine(&cancel).unwrap())
@@ -479,7 +484,11 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
     let put = program.bind::<(ArrayRoot<i32>, i64), ()>("put").unwrap();
     let unit = program.bind::<(u64, ()), ()>("unit_at").unwrap();
     let packed = program.bind::<(i8, u16, u64), i64>("packed").unwrap();
-    let mut actor = program.runtime(RuntimeLimits::default());
+    let snapshots = program.bind::<(u64, u64), i32>("snapshots").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 32 * 1024,
+        ..RuntimeLimits::default()
+    });
     let array = actor.call_with_cancel(make, (7,), &cancel).unwrap();
     for (error, pc) in [
         (
@@ -512,13 +521,30 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
             .unwrap(),
         65409
     );
-    assert_eq!(actor.jit_entries(), 7);
+    // The count slot has advanced to four. The last array still has three
+    // elements. A copy of the preceding array must retain its old identity.
+    let error = actor
+        .call_with_cancel(snapshots, (3, 3), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    assert_eq!(
+        mixed_expression(error.location().unwrap().source().unwrap()),
+        "current[index]"
+    );
+    // The retained first slot grows by 10 plus the current array length.
+    assert_eq!(
+        actor
+            .call_with_cancel(snapshots, (512, 511), &cancel)
+            .unwrap(),
+        512 * 513 / 2 + 10 * 512 + 512
+    );
+    assert_eq!(actor.jit_entries(), 9);
 }
 
 #[test]
 fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "update", Opcode::GetEnumPayloadRef);
     opcode_pc(&product, "widen", Opcode::GetEnumPayloadScalar);
     let program = with_jit(core_engine(&cancel).unwrap())
@@ -691,7 +717,7 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
 #[test]
 fn pending_callers_preserve_temporaries_and_publish_before_collection() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
     let array_pc = opcode_pc(&product, "consume", Opcode::MakeArrayRef);
     let program = with_jit(core_engine(&cancel).unwrap())
@@ -769,7 +795,7 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
 #[test]
 fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let pc = opcode_pc(&product, "attempt", Opcode::CallDirect);
     let nested = opcode_pc(&product, "select_wrapper", Opcode::CallDirect);
     let add = opcode_pc(&product, "select_value", Opcode::AddI32);
@@ -837,10 +863,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     let at = bounds.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("select_value"));
-    assert_eq!(
-        source_expression(at.source().unwrap(), "reference-mixed.kgr", MIXED),
-        "items[index]"
-    );
+    assert_eq!(mixed_expression(at.source().unwrap()), "items[index]");
     let overflow = actor
         .call_with_cancel(attempt, (&items, 0, i32::MAX, true), &cancel)
         .unwrap_err();
@@ -854,7 +877,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
 #[test]
 fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
         .link(product, &cancel)
@@ -902,11 +925,7 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
         .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(
-        source_expression(
-            error.location().unwrap().source().unwrap(),
-            "reference-mixed.kgr",
-            MIXED
-        ),
+        mixed_expression(error.location().unwrap().source().unwrap()),
         "total + items[0] + bias + input"
     );
     assert_eq!(
@@ -918,7 +937,7 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
 #[test]
 fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let read_pc = instructions(&product, "from_buffer")
         .iter()
         .rfind(|op| op.opcode == Opcode::CallNative)
@@ -945,11 +964,7 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     assert_eq!(bounds.location().unwrap().word_pc(), read_pc);
     assert_eq!(
-        source_expression(
-            bounds.location().unwrap().source().unwrap(),
-            "reference-mixed.kgr",
-            MIXED
-        ),
+        mixed_expression(bounds.location().unwrap().source().unwrap()),
         "buffer.read(index)"
     );
     assert_eq!(
@@ -961,7 +976,7 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
 #[test]
 fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let limit_pc = opcode_pc(&product, "selected", Opcode::CallDirect);
     let add_pc = opcode_pc(&product, "increment", Opcode::AddI32Imm);
     let program = with_jit(core_engine(&cancel).unwrap())
@@ -1020,11 +1035,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
             .unwrap_err();
         assert_eq!(error.kind(), kind);
         assert_eq!(
-            source_expression(
-                error.location().unwrap().source().unwrap(),
-                "reference-mixed.kgr",
-                MIXED
-            ),
+            mixed_expression(error.location().unwrap().source().unwrap()),
             expression
         );
         assert_eq!(
@@ -1068,7 +1079,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
 #[test]
 fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_return() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let calls: Vec<_> = instructions(&product, "detach")
         .iter()
         .filter(|op| op.opcode == Opcode::CallNative)
@@ -1126,7 +1137,7 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
 #[test]
 fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
         .link(product, &cancel)
@@ -1182,7 +1193,7 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
 #[test]
 fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     let cancel = CancellationToken::default();
-    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "through", Opcode::CallClosure);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -1224,11 +1235,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
         .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(
-        source_expression(
-            error.location().unwrap().source().unwrap(),
-            "reference-mixed.kgr",
-            MIXED
-        ),
+        mixed_expression(error.location().unwrap().source().unwrap()),
         "held[0] / divisor"
     );
     assert_eq!(

@@ -10,7 +10,7 @@ use self::managed::Layouts;
 use super::scalar::ProjectionError;
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
-    verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
+    verify::{ClosureEntry, ConstructorUse, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
         hashing::HashInput,
@@ -292,6 +292,26 @@ impl Projection<'_> {
         Ok(blocks)
     }
 
+    fn binding(&self, op: DecodedInstruction) -> Option<JitInstruction> {
+        if self.calls != CallPolicy::Inline
+            || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
+        {
+            return None;
+        }
+        let (root, length) = match (op.opcode, op.operands) {
+            (Opcode::MakeStruct, Operands::Construct { dst, .. }) => (dst, None),
+            (_, Operands::MakeArray { dst, count, .. }) => {
+                (dst, Some(ScalarOperand::Immediate(count as i32)))
+            }
+            (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, Operands::Abc { a, c, .. }) => {
+                (a, Some(ScalarOperand::Slot(c)))
+            }
+            _ => return None,
+        };
+        (self.program.constructor_use(self.id, op.start_pc as u32) == Some(ConstructorUse::Local))
+            .then_some(JitInstruction::BindAllocation { root, length })
+    }
+
     fn blocks(&mut self, entry_pc: usize) -> Result<Option<Vec<JitBlock>>, ProjectionError> {
         let mut starts = self.block_starts(self.index(entry_pc)?)?;
         // IDs are assigned when a reachable edge first names a block. Building
@@ -343,6 +363,9 @@ impl Projection<'_> {
                     instructions.push(JitInstruction::Dispatch(group));
                 } else {
                     instructions.push(projected);
+                    if let Some(binding) = self.binding(instruction) {
+                        instructions.push(binding);
+                    }
                 }
                 // Verification requires a next start for every fallthrough.
                 index += 1;

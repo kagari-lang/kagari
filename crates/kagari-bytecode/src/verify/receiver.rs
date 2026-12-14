@@ -3,19 +3,88 @@
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    Budget, KnownReceiver, VerifyError,
-    flow::{Cfg, Step},
+    Budget, ConstructorUse, KnownReceiver, VerifyError,
+    flow::{Cfg, Step, Window},
 };
 use crate::word::{DecodedInstruction, Opcode, Operands};
 
 // A long chain or a cycle only loses an optimization. No path expansion.
 const MAX_COPIES: usize = 8;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum Definition {
+    #[default]
     Vacant,
     Single(u32),
     Unknown,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Local {
+    writer: Definition,
+    reads: u8,
+    accessed: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Receivers {
+    pub(super) calls: Vec<KnownReceiver>,
+    pub(super) constructors: Vec<(u32, ConstructorUse)>,
+}
+
+pub(super) fn constructor(op: Opcode) -> bool {
+    matches!(
+        op,
+        Opcode::MakeStruct
+            | Opcode::MakeArrayScalar
+            | Opcode::MakeArrayRef
+            | Opcode::ArrayRepeatScalar
+            | Opcode::ArrayRepeatRef
+    )
+}
+
+fn direct_receiver(op: DecodedInstruction) -> Option<u32> {
+    match op.operands {
+        Operands::AggregateRead { receiver, .. } | Operands::StructFieldWrite { receiver, .. } => {
+            Some(receiver)
+        }
+        Operands::Abc { a, .. }
+            if matches!(
+                op.opcode,
+                Opcode::ArrayGetRef
+                    | Opcode::ArrayGetScalar
+                    | Opcode::ArraySetRef
+                    | Opcode::ArraySetScalar
+            ) =>
+        {
+            Some(a)
+        }
+        _ => None,
+    }
+}
+
+impl Local {
+    fn constructor_use(
+        self,
+        code: &[DecodedInstruction],
+        ordinal: usize,
+        local_ranges: bool,
+    ) -> Option<ConstructorUse> {
+        if let (Opcode::MakeStruct, Operands::Construct { dst, .. }) =
+            (code[ordinal].opcode, code[ordinal].operands)
+            && !local_ranges
+            && self.reads == 1
+            && let Some(next) = code.get(ordinal + 1)
+            && next.opcode == Opcode::MoveToOutRef
+            && matches!(next.operands, Operands::Ab {b, ..} if b == dst)
+        {
+            return Some(ConstructorUse::Outgoing);
+        }
+        // A copy made on a previous iteration can still name an older
+        // object. Bind only the destination itself, never such a copy.
+        (self.accessed && matches!(self.writer, Definition::Single(i) if i as usize == ordinal))
+            .then_some(ConstructorUse::Local)
+    }
 }
 
 /// Definite initialization proves every reachable read has an incoming value.
@@ -30,24 +99,41 @@ pub(super) fn collect(
     steps: &[Step],
     flow: &Cfg,
     budget: &Budget<'_>,
-) -> Result<Vec<KnownReceiver>, VerifyError> {
+) -> Result<Receivers, VerifyError> {
     // One scratch entry per verified reference local. Two linear sweeps
     // bounded by the product word limit, plus a fixed walk per dynamic call.
-    let mut definitions = vec![Definition::Vacant; refs];
-    definitions[..incoming].fill(Definition::Unknown);
-    for (_, range) in flow.reachable() {
+    let mut locals = vec![Local::default(); refs];
+    for local in &mut locals[..incoming] {
+        local.writer = Definition::Unknown;
+    }
+    let mut local_ranges = false;
+    for (_, range, reachable) in flow.blocks() {
         for ordinal in range {
             budget.check()?;
             let effect = &steps[ordinal].effect;
+            // For elision, count even dead reads and decline range inputs
+            // wholesale rather than expanding them a second time.
+            local_ranges |= matches!(effect.window, Window::LocalRefs(_));
+            for slot in effect.reads.into_iter().flatten() {
+                if let Some(local) = locals.get_mut(slot as usize) {
+                    local.reads = local.reads.saturating_add(1);
+                }
+            }
+            if !reachable {
+                continue;
+            }
+            if let Some(root) = direct_receiver(code[ordinal]) {
+                locals[root as usize].accessed = true;
+            }
             if let Some(slot) = effect.temporary_write
-                && let Some(entry) = definitions.get_mut(slot as usize)
+                && let Some(local) = locals.get_mut(slot as usize)
             {
-                *entry = Definition::Unknown;
+                local.writer = Definition::Unknown;
             }
             if let Some(slot) = effect.write
-                && let Some(entry) = definitions.get_mut(slot as usize)
+                && let Some(local) = locals.get_mut(slot as usize)
             {
-                *entry = match *entry {
+                local.writer = match local.writer {
                     Definition::Vacant => Definition::Single(ordinal as u32),
                     _ => Definition::Unknown,
                 };
@@ -55,17 +141,26 @@ pub(super) fn collect(
         }
     }
 
-    let mut known = Vec::new();
+    let mut known = Receivers::default();
     for (_, range) in flow.reachable() {
         for ordinal in range {
             budget.check()?;
-            let (receiver, expected) = match code[ordinal].operands {
+            let op = code[ordinal];
+            if constructor(op.opcode)
+                && let Some(dst) = steps[ordinal].effect.write
+                && let Some(usage) =
+                    locals[dst as usize].constructor_use(code, ordinal, local_ranges)
+            {
+                known.constructors.push((op.start_pc as u32, usage));
+                continue;
+            }
+            let (receiver, expected) = match op.operands {
                 Operands::CallClosure { receiver, .. } => (receiver, Opcode::MakeClosure),
                 Operands::CallInterface { receiver, .. } => (receiver, Opcode::MakeInterface),
                 _ => continue,
             };
-            if let Some(constructor) = origin(receiver, expected, &definitions, code) {
-                known.push(KnownReceiver {
+            if let Some(constructor) = origin(receiver, expected, &locals, code) {
+                known.calls.push(KnownReceiver {
                     function: FunctionRef::new(index),
                     call: ordinal as u32,
                     constructor,
@@ -79,11 +174,11 @@ pub(super) fn collect(
 fn origin(
     mut slot: u32,
     expected: Opcode,
-    definitions: &[Definition],
+    locals: &[Local],
     code: &[DecodedInstruction],
 ) -> Option<u32> {
     for _ in 0..=MAX_COPIES {
-        let Definition::Single(writer) = definitions[slot as usize] else {
+        let Definition::Single(writer) = locals[slot as usize].writer else {
             return None;
         };
         let op = &code[writer as usize];

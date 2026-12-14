@@ -4219,3 +4219,77 @@ with and without cancellation, checksums, route probes, structure, fmt,
 workspace Clippy and diff passed. Coverage includes conflicting phi
 inputs, multiple uses, signed zero, subnormal, infinity and signaling
 NaN. Full suites and other platforms remain CI work.
+
+**Overflow control after the fix.** Same JV19 binary twice with
+`--full --engines vm,jit --runs 4 --warmups 2 --samples 3 --compare-overflow`.
+Both sets of 14 artifacts prepared before timing. All oracles and probes
+passed. Geometric means of per-case paired time ratios (off/on), VM
+micro / macro / all 1.0000 / 1.0008 / 1.0003, JIT 0.9553 / 1.0020 /
+0.9717. Sieve JIT 106.19 → 78.03 ms (0.731–0.736). Havlak 0.961–1.034.
+Checking explains little of the macro gap. Retain checks in the main
+comparison. These results supersede the preliminary provider build.
+
+### JV20 Reuse verified constructor facts
+
+For `a[i] += 1` on a fresh fixed array the JV19 code checks the same
+root and header before both read and write. Two pointer loads per access
+recover an object the allocator just put in a live local. The index,
+element contents and pending overflow can change independently.
+Follow [HotSpot 17.0.7 allocation length forwarding](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/memnode.cpp#L2405-L2428)
+and [LLVM 20.1 non-relocating GC](https://releases.llvm.org/20.1.0/docs/Statepoints.html#simplifications-for-non-relocating-gcs).
+Kagari keeps its own visible roots and needs no relocation records.
+
+```mermaid
+flowchart LR
+    F[Verified CFG and slot effects] --> U[Reference definitions and uses]
+    U --> C[Closure and interface origins]
+    U --> O[One outgoing read]
+    O --> G[Existing guarded getter]
+    U --> D[Sole writer with direct uses]
+    D --> P[BindAllocation in JIT projection]
+    A[Reservation or Runtime allocation] -->|success| R[Continuously live local root]
+    R -->|publish before collection| GC[Actor GC]
+    R --> P
+    P --> S[SSA object base and fixed extent]
+    S --> T[Direct field or indexed transfer]
+    T -->|guard miss before write| H[Original effect and PC]
+```
+
+The [receiver analysis](../crates/kagari-bytecode/src/verify/receiver.rs)
+reuses the two existing sweeps and replaces the separate read-count scan.
+One sparse constructor table belongs to the sealed product and ends at
+link. Single ownership of a **definition** never implies an unaliased
+object. Definite initialization and the absence of any competing writer
+prove dominance, even with back edges. The [lowerer](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+keeps only the exact caller's SSA values during compilation. Independent
+review identified the [nonmoving base exception](spec/jit.md) needed by
+the callback contract. Leave roots intact, reborrow the banks after
+collection, and never promise immutable contents or a stable interior
+address. Offline projection keeps the canonical accesses.
+
+Four JV14 pairs on identical JV18 KBC against JV19. Checked JIT µs,
+packed i32 154.88 → 62.71 (62.42–68.54), reference array 143.19 →
+58.42, flat fields 186.15 → 46.73 (46.71–46.75), nested fields 224.98 →
+192.00, getter 68.10 → 33.21. Wrapping packed 119.92 → 47.04, flat
+163.00 → 31.25. JV12 reserved expanded Vec 15.25 → 8.48, growing
+20.63 → 12.90. Standard Vec growth and full map within 1%. AArch64
+packed / flat 1116 / 1056 → 736 / 388 B. No header loads in the hot
+loops. Two bounds checks and a checked counter still remain on the
+packed path. Only the outer object is proven in the nested case.
+
+Option chain 116.48 → 124.27, repeated over six pairs (+6.6%). Identical
+projection, CLIF, VCode and 572 B of finalized text. In a diagnostic
+build vary Cranelift `log2_min_function_alignment` over 0, 4, 5, 6, 7.
+Rotate the first setting for four rounds and reverse alternate rounds.
+With identical Option bytes, respective medians 124.27, 116.42, 116.46,
+124.21, 116.42. All packed and flat medians within 0.2%. Layout
+sensitivity warrants reducing the executed work, not prescribing a
+global padding policy from one case.
+
+Four projection cases, 14 SDK native cases, four with cancellation,
+fixture formatting, checksums, native probes, structure, fmt, workspace
+Clippy and diff passed. Witnesses include temporary writes, incoming
+roots, late competing writers, a repeated dynamic extent with a live
+old alias, the first invalid element after advancing the count slot,
+GC, pending calls and Host reentry. Full suites and other targets remain
+CI work.

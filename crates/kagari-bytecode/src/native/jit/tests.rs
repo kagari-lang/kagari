@@ -20,14 +20,14 @@ use kagari_exec::{
         named::{NamedContract, NamedDeclaration},
     },
     ids::FunctionRef,
-    jit::{JitInstruction, ScalarTerminator},
+    jit::{JitInstruction, ScalarOperand, ScalarTerminator},
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
-    scalar::BuiltinType::{I32, I64, String},
+    scalar::BuiltinType::{Bool, I32, I64, String},
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
@@ -234,6 +234,87 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             value: Some(1)
         }
     );
+}
+
+#[test]
+fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
+    let text = Ty::builtin(String);
+    let array = Ty::array(Box::new(text.clone()));
+    let mut fixture = Fixture::new();
+    let mut body = fixture.script(
+        1,
+        "read",
+        vec![
+            array.clone(),
+            text.clone(),
+            Ty::builtin(I32),
+            Ty::builtin(Bool),
+        ],
+        text.clone(),
+    );
+    body.refs = vec![SlotType::Value(array); 7];
+    body.refs[1] = SlotType::Value(text);
+    body.scalars = [I32, Bool]
+        .map(|ty| SlotType::Value(Ty::builtin(ty)))
+        .into();
+    // r0 is also an incoming parameter. r4 feeds a copy, not a direct access.
+    for dst in [0, 2, 3, 4, 6] {
+        body.emit(
+            Opcode::MakeArrayRef,
+            Operands::MakeArray {
+                dst,
+                base: 1,
+                count: 1,
+            },
+        );
+    }
+    body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 4 });
+    // The fused operation overwrites r6 before it produces the string.
+    body.emit(
+        Opcode::StrConcatN,
+        Operands::StrConcatN {
+            dst: 1,
+            base: 1,
+            array: 6,
+            count: 1,
+        },
+    );
+    for a in [0, 2, 5, 6, 3] {
+        body.emit(Opcode::ArrayGetRef, Operands::Abc { a, b: 0, c: 1 });
+    }
+    body.emit(
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 1,
+            offset: 3,
+        },
+    );
+    body.emit(Opcode::MoveRef, Operands::Ab { a: 3, b: 2 });
+    body.emit(Opcode::JumpBack, Operands::Jump { offset: -3 });
+    body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
+    // A dead write must not disqualify r2.
+    body.emit(Opcode::MoveRef, Operands::Ab { a: 2, b: 4 });
+    body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
+    fixture.body(body, vec![]);
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
+        .unwrap()
+        .unwrap();
+    let bindings = body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::BindAllocation { root, length } => Some((*root, *length)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
+        assert_eq!(bindings, [(2, Some(ScalarOperand::Immediate(1)))]);
+    } else {
+        assert!(bindings.is_empty());
+    }
 }
 
 #[test]
