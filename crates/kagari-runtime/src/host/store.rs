@@ -213,6 +213,13 @@ impl HostStore {
 }
 
 impl HostAccess<'_> {
+    /// A new store has no reachable proxies. Slots are never removed, even
+    /// after revocation, and only outer actor ingress can issue a first
+    /// handle. Native calls and reentry can only use previously issued ones.
+    pub(crate) fn has_issued_handles(&self) -> bool {
+        !self.store.slots.is_empty()
+    }
+
     /// Check the actor-local, live capability against the exact declared Host Ty.
     /// This does not require write permission: readonly aliases are valid inputs.
     pub(crate) fn validate_ingress(
@@ -520,8 +527,10 @@ mod tests {
         let (decl, _) = declaration("Counter", BuiltinType::I32, false);
         let schema = bindings.install_type::<i32>(decl).unwrap();
         let mut store = HostStore::new(&bindings);
+        assert!(!store.access().has_issued_handles());
         let first = store.insert_host(&schema, 1).unwrap();
         store.access().remove_host(first).unwrap();
+        assert!(store.access().has_issued_handles());
         store.slots[first.slot as usize].generation = u32::MAX;
         let last = store.insert_host(&schema, 2).unwrap();
         assert_eq!(first.slot, last.slot);

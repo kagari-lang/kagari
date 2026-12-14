@@ -305,6 +305,33 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     );
     assert_eq!(actor.jit_entries() - before, 3);
 
+    // Preserve the actual Host read, then allow a pure scalar call in its
+    // scope. The one-element array also warms the small-object page before
+    // the reference constructor probes below.
+    let computed = program
+        .bind_scoped::<i32, (), i32>("computed", &schema)
+        .unwrap();
+    actor.start_backend_observation();
+    assert_eq!(
+        actor
+            .scope_host_with_cancel(&computed, &mut hp, (), &cancel)
+            .unwrap(),
+        18
+    );
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted, counts.aot), (2, 0, 0));
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor
+            .scope_host_with_cancel(&computed, &mut next, (), &cancel)
+            .unwrap(),
+        54
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
+
     // Each probe would return a scalar if the allocation succeeded: rejecting
     // a scoped result at the Rust boundary cannot mask a missed storage check.
     for (name, pc, expression) in stores {

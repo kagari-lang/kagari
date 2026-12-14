@@ -574,7 +574,7 @@ pub struct JitVmCtx {
     /// References stay in Runtime's root bank; this field does not publish them.
     pub return_pc: usize,
     /// Zero logical depth forces the original call, including for
-    /// retained code, observation, exclusions, Host and cancellation.
+    /// retained code, observation, exclusions and cancellation.
     pub capacity: JitCapacity,
     /// Native child entries started within this invocation.
     pub direct_entries: u64,

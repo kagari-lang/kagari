@@ -54,7 +54,9 @@ positions. The [image compiler](../../../crates/kagari-codegen-cranelift/src/jit
 declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
 module. A different image, exclusion, observer, enabled cancellation or
-Host scope withholds capacity. A target requiring its own literal table
+sticky reentry failure withholds capacity. A Host scope does not by itself
+change script call admission. Host operations still publish pending
+callers and use the original field or Native adapter. A target requiring its own literal table
 or outside this compilation uses Runtime selection.
 
 For example, a call from module A to a literal-free B wrapper and
@@ -62,6 +64,14 @@ then to B's `label()` still carries A's table. The leaf checks the
 invocation's module index and takes the ordinary bridge to install B's
 table. With B as the outer caller the leaf can run directly. The
 index is meaningful only within the pinned image.
+
+Host schema registration creates an empty [store](../../../crates/kagari-runtime/src/host/store.rs).
+Only outer ingress issues new handles. Revocation leaves a slot behind,
+so an empty slot vector rules out even stale proxies throughout a drive.
+This permits reservations and linked Buffer operations before first use.
+Once a handle has been issued, those operations take Runtime's checked
+route. In particular a Buffer reference write must check both transparent
+storage and hidden capabilities reachable through a closure.
 
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes

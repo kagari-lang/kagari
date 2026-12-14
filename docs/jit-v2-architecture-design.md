@@ -1,5 +1,8 @@
 # Kagari JIT v2 architecture design
 
+**Active work.** [Optimizing compiler and managed JIT](#optimizing-compiler-and-managed-jit)
+owns the current performance gates, decisions and next experiments.
+
 **After BL06.** The [compiler and JIT audit](#compiler-and-jit-audit)
 maps the running implementation, compares matched workloads and isolates
 the costs of Host registration, cancellation, reload and hashing.
@@ -3621,3 +3624,137 @@ examples. Imported the names and repeated the checks. Structure, Rust
 and fixture formatting, workspace all-target Clippy with warnings denied
 and diff checks passed. Cross-platform performance, full workspace tests
 and exhaustive feature combinations remain outside this local audit.
+
+## Optimizing compiler and managed JIT
+
+**JV08 onward, active.** Continue from the [audit](#compiler-and-jit-audit).
+The [execution diagram](#execution-ownership) describes the actual pipeline.
+Keep one authoritative proof per fact and retain independent verification
+at artifact ingress. Prefer deleting an existing mechanism to layering an
+exception on it. Keep the portable and Apple ARM64 interpreters, source-free
+JIT, tiered preparation, Windows x64 MSVC AOT and the BL06 delivery model.
+Only ordinary calls follow the current implementation. A captured, parked
+or admitted body retains its original code and must still select current
+ordinary callees. No inlining across that boundary without an admission
+proof and an exact recovery path.
+
+### Acceptance and working order
+
+All ratios below are elapsed time divided by the named reference.
+Compare each equivalent kernel to the fastest reproducibly measured
+high-quality handwritten CLIF on the same machine, input, layout and
+numeric semantics. Retain both unmanaged and matching managed controls
+where boundaries differ. No changed workload, special name or precomputed
+answer can establish a result.
+
+| Work | Required | Stretch |
+| --- | ---: | ---: |
+| Integer, float, branch, numeric loop, removable call, generic and known receiver, each | 1.10 | 1.00 |
+| Proven array and field accesses, each | 1.15 | 1.05 |
+| Recursion and irreducible ordinary calls, each | 1.30 | 1.10 |
+| Equivalent kernels, geometric mean | 1.10 | — |
+| Full AWFY micro / macro / all vs warmed HotSpot | 2.00 / 3.00 / 2.50 | 1.50 / 2.00 / 1.50 |
+
+Aim for 1.10 on unaffected code with unused Host registration and after
+reload. Measure actual Host use, staging, cancellation and retained
+computations separately. Keep repeatable VM increases within 3% overall
+and diagnose and address individual increases above 5%. Track compile,
+verification, link, native preparation, publication, memory, GC and text
+costs separately. Use [the source inventory](#code-footprint-and-removal-candidates)
+for the size comparison. No production code budget is a substitute for a
+clearer owner or an actual speedup.
+
+1. Isolate script call admission, provenance on allocation and scalar hashing.
+2. Attribute residual work to executed calls, checks, copies and publication.
+   Unify composition before enlarging substitution budgets. Reuse verified
+   SSA facts and distinguish permanent proofs from active-image decisions.
+3. Reduce remaining bank and frame traffic. Inspect CLIF, optimized IR,
+   VCode and final text. Keep complete recoverable state on slow transfers.
+   Revisit collection and polymorphic dispatch with matched controls.
+4. Remeasure against all gates after each integrated design. Independently
+   review the invariants and delete superseded paths. Repeat on residual
+   misses. Full workspace tests and exhaustive matrices remain CI work.
+
+### JV08 starting controls
+
+Clean `93d38390b` (production `bd3476406`). Same M1 Max, features, toolchain,
+cache policy and sequential execution as [the audit](#matched-execution-and-preparation).
+Run `uv run python scripts/bench.py run awfy --full --engines vm,jit`
+(two fresh processes per case per engine with 2 warmups and 3 samples,
+rotated order, 14 cold KBC misses, 4 compiler workers joined before timing).
+Then `uv run python scripts/bench.py run awfy --full --engines java-jit --runs 3 --warmups 30 --samples 11`
+with fresh JVMs, `-Xss16m`, otherwise default JVM settings. One-minute
+load averages 3.53 → 4.70 → 4.79. All oracles passed. All native frame
+probes ran only JIT script frames. The Java reference uses longer warmup,
+not simultaneous pairs or a guarantee of C2 compilation. Medians of process
+medians in ms, then geometric means across cases.
+
+| Full input | VM | JIT | Java | JIT/Java | VM/JIT |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sieve | 320.147 | 105.785 | 31.742 | 3.333 | 3.026 |
+| mandelbrot | 190.263 | 39.692 | 38.676 | 1.026 | 4.794 |
+| nbody | 374.277 | 101.156 | 15.336 | 6.596 | 3.700 |
+| queens | 532.257 | 107.128 | 11.552 | 9.273 | 4.968 |
+| permute | 652.599 | 149.822 | 17.723 | 8.453 | 4.356 |
+| list | 582.678 | 231.414 | 17.840 | 12.972 | 2.518 |
+| towers | 952.608 | 210.553 | 17.914 | 11.754 | 4.524 |
+| bounce | 549.823 | 135.076 | 11.216 | 12.043 | 4.070 |
+| storage | 1011.009 | 280.107 | 34.917 | 8.022 | 3.609 |
+| json | 652.093 | 638.554 | 55.501 | 11.505 | 1.021 |
+| richards | 1745.713 | 494.917 | 74.558 | 6.638 | 3.527 |
+| deltablue | 498.056 | 255.092 | 11.961 | 21.327 | 1.952 |
+| cd | 1275.234 | 418.466 | 26.374 | 15.867 | 3.047 |
+| havlak | 2016.496 | 1083.186 | 29.117 | 37.201 | 1.862 |
+| Micro | 512.597 | 132.476 | 19.868 | 6.668 | 3.869 |
+| Macro | 1078.325 | 515.891 | 32.808 | 15.725 | 2.090 |
+| All | 668.535 | 215.279 | 23.766 | 9.058 | 3.105 |
+
+### JV09 Host registration and call admission
+
+```mermaid
+flowchart LR
+    A[Actor entry and exact lease] --> S[Current unobserved JIT invocation]
+    S --> C[Logical and machine headroom]
+    C --> P[Substitution or direct child]
+    P -->|effects or faults| H[Publish pending frames in Scratch]
+    H --> R[Runtime checks, Host loans, GC and reentry]
+    S -->|no handles ever issued| B[Linked operations and reservations]
+    B -->|miss before commit| H
+```
+
+[Wasmtime at the locked revision](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/func_environ.rs#L1828-L1887)
+passes the shared context directly between local bodies and resolves import
+context separately. Kagari can separate these decisions only while the
+adopted image is stable. [Native entry](../crates/kagari-runtime/src/vm/jit.rs)
+still checks image, observer, exclusions, reentry failure, cancellation and
+capacity. The [store](../crates/kagari-runtime/src/host/store.rs) has never
+issued a handle exactly when it has no slots. Slots survive revocation.
+Only outer actor ingress can issue the first one. A callback returning
+a registered handle still checks the actor and live generation. Keep
+HostAccess even for an empty store. Storage and parking require independent
+proof because transparent tuples can carry proxies and an opaque closure
+can hide a loan. Narrow the remaining conservative storage gate for read-only
+operations and scalar constructors if real-Host controls show a gap.
+
+Use the [embedding worker](../benchmarks/README.md#jit-isolation-controls)
+built before and after the change, default features. Four paired runs in
+AB, BA, AB, BA order, reversing installation order in pairs two and three.
+Medians in µs per 5,000 iterations. Unused Host helper 552.40 → 7.05
+(546.25–553.51 → 6.96–7.18), 5,001 → 1 unobserved entries. Plain
+7.10 → 7.04. After publication registered 550.47 → 6.96. Registered
+struct/array before publication 211.58/239.57 → 31.90/51.48, but
+324.04/239.00 after. Actual scoped read 215.78 → 214.18 with overlapping
+ranges. Load and prepare on the registered program 1.94/1.96 → 2.05/2.08 ms
+with overlapping ranges. No change in generated plans. High load averages
+after builds limit conclusions about small changes.
+
+Strengthened the [scoped test](../crates/kagari/tests/compact_jit/reference_calls.rs)
+to read real Host data, allocate a small array and call a scalar helper.
+The original warmed call entered two bodies instead of one. Both modes
+now pass that case and six related Host reentry, pending GC, retained
+closure, Buffer, reload and call tests. The observed route still sees both
+frames. A proxy in a struct or array still fails at the constructor.
+The issuance test covers revocation of the last handle. Independent
+review also checked registered outputs, ownership on reentry and
+scheduled actors. Structure, formatting, Clippy and diff checks passed.
+Cross-platform, exhaustive and full workspace checks remain in CI.

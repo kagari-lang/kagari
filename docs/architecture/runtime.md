@@ -118,8 +118,8 @@ allocations. A [successful reservation](../spec/jit.md#non-collecting-reservatio
 must be initialized and rooted before control can transfer. Retained
 code keeps the call and selects through the actor's current installation. No provider pointer is embedded in generated code.
 
-Only unobserved active JIT entries without Host, exclusions or enabled
-cancellation have usable inline headroom. Entry tests the maximum required
+Only unobserved active JIT entries without exclusions, sticky failure or
+enabled cancellation have usable inline headroom. Entry tests the maximum required
 additional depth and both bank ends against conservative available capacity.
 A shortfall chooses ordinary calls throughout this invocation. It cannot
 raise an error on an untaken path. Success clears the outgoing roots.

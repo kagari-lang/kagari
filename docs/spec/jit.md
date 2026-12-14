@@ -20,9 +20,11 @@ See the [backend contract](codegen-backend.md).
 Runtime projects verified bodies before consuming the seal. Once imports
 are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
-Only the exact active unobserved installation
-without Host, exclusions, sticky failure or execution cancellation may
-take that route. It requires no spare Script frame. On a failed guard,
+Only the exact active unobserved installation without exclusions, sticky
+failure or execution cancellation may take that route. It requires no
+spare Script frame. Where a store bypasses the Host retention checks,
+Runtime must exclude reachable Host proxies. Registering a schema alone
+creates none. On a failed guard,
 call the original operation at the same word PC and preserve its outgoing
 arguments. Keep other providers and result adapters behind Runtime.
 
@@ -223,8 +225,9 @@ original PC. The ordinary path owns collection, resource faults and
 storage checks. A successful reservation charges the physical stride.
 Generated code must initialize the complete header and both typed tails,
 publish the result and retire outgoing roots before any possible transfer
-or failure. This requires the active installation, no Host or observation,
-and an allocation with no additional generation or registration work.
+or failure. This requires the active installation, no observation, proof
+that the stored edges need no Host check, and an allocation with no
+additional generation or registration work.
 
 An unobserved admitted getter may consume the scalar value of a fresh
 object without allocating it if no other use can observe the object or

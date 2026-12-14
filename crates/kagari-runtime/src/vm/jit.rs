@@ -206,9 +206,16 @@ impl Execution<'_> {
             && frame.image == 0
             && matches!(tier, NativeTier::Jit)
             && state.exclusions.is_empty()
-            && self.host.is_none()
             && self.scratch.reentry_failure.is_none()
             && self.observation.is_none();
+        // Script calls do not authorize Host operations. Constructors and
+        // Buffer stores can retain references without a Runtime check only
+        // when no Host capability could have reached this actor's heap.
+        let unrestricted_storage = active
+            && self
+                .host
+                .as_ref()
+                .is_none_or(|host| !host.has_issued_handles());
         let (depth, slots, refs) = if active
             && self.scratch.admits(
                 [self.scratch.refs.len(), self.scratch.scalars.len()],
@@ -243,11 +250,11 @@ impl Execution<'_> {
         );
         context.constants = constants;
         context.constant_owner = constant_owner;
-        context.installed_primitives = u8::from(active);
+        context.installed_primitives = u8::from(unrestricted_storage);
         if active {
             context.closure_target = Some(direct::resolve);
         }
-        if active && lease.epoch() == 0 {
+        if unrestricted_storage && lease.epoch() == 0 {
             context.reserve = Some(reserve);
         }
         context.finish = Some(direct::finish);

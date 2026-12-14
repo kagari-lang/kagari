@@ -600,8 +600,8 @@ impl BodyLowering<'_> {
                     InstalledOp::Write(element) => {
                         let base = self.element(ptr, position, element, miss);
                         if element == ArrayKind::Ref {
-                            // The installation guard excludes Host access. In that
-                            // case storage and parking checks are both vacuous.
+                            // Admission excludes any reachable Host proxy.
+                            // Storage and parking checks are both vacuous.
                             let edge = self.load_root(roots, receiver + 1)?;
                             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
                             self.require(valid, miss);

@@ -19,6 +19,15 @@ fn observe(player: Player) -> i32 {
     player.hp
 }
 
+fn increment(hp: i32) -> i32 {
+    hp + 1
+}
+
+pub fn computed(player: Player) -> i32 {
+    val values = [player.hp];
+    increment(values[0])
+}
+
 pub fn scoped(player: Player) -> i32 {
     val returned = middle(player);
     observe(returned)
