@@ -529,7 +529,8 @@ pub struct JitLink {
 /// Both bases address the current frame's initialized, admitted windows.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
-/// Renew both bases before resuming native code, including self-tail restarts.
+/// Stateful callbacks renew both bases before resuming native code, including
+/// self-tail handoffs. A successful cancellation poll leaves them unchanged.
 #[repr(C)]
 pub struct JitBanks {
     /// Unpublished calls, newest first. Null when Scratch is current.
@@ -579,7 +580,8 @@ pub struct JitVmCtx {
     /// Unique callback state. Entries accessing managed slots require
     /// a valid JitBanks prefix for the exact projected body.
     pub runtime: *mut c_void,
-    /// Checks cancellation only at an encoded loop `PollSite`; never collects.
+    /// Checks cancellation at a call or taken back edge without collecting.
+    /// Success leaves the activation, pending links and both banks untouched.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
     pub call: JitCallFn,
     pub effect: JitEffectFn,
@@ -589,7 +591,7 @@ pub struct JitVmCtx {
     /// References stay in Runtime's root bank; this field does not publish them.
     pub return_pc: usize,
     /// Zero logical depth forces the original call, including for
-    /// retained code, observation, exclusions and cancellation.
+    /// retained code, observation and exclusions.
     pub capacity: JitCapacity,
     /// Native child entries started within this invocation.
     pub direct_entries: u64,

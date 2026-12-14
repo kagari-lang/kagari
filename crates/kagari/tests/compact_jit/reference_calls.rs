@@ -327,10 +327,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
             .unwrap(),
         54
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
 
     // Each probe would return a scalar if the allocation succeeded: rejecting
     // a scoped result at the Rust boundary cannot mask a missed storage check.

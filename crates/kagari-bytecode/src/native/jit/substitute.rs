@@ -202,7 +202,7 @@ impl Projection<'_> {
         block: &[JitInstruction],
         budget: &mut usize,
     ) -> Option<InlineCall> {
-        if self.calls == CallPolicy::Canonical || EXECUTION_CANCELLATION || *budget == 0 {
+        if self.calls == CallPolicy::Canonical || *budget == 0 {
             return None;
         }
         let (pc, result) = match *instruction {
@@ -217,6 +217,15 @@ impl Projection<'_> {
         };
         let target = self.target_at(index)?;
         let (body, depth, ends) = self.body_at(target, result)?;
+        // A direct scalar leaf has exactly one call poll and no visible
+        // effects before its result. Flattened calls lose their inner PCs.
+        if EXECUTION_CANCELLATION
+            && (depth != 1
+                || target.prefix != Prefix::None
+                || !matches!(body, InlineBody::Scalar { .. }))
+        {
+            return None;
+        }
         let cost = match &body {
             InlineBody::Scalar {
                 value: ScalarExpr::Compute { steps, .. },

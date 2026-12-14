@@ -3900,3 +3900,43 @@ Compared the previous and current atom implementations with 65,536
 deterministic inputs per carrier including character failures, plus four
 tuple folds containing empty, ASCII and multibyte text. All matched.
 Full tests, cross-target and AOT execution remain CI scope.
+
+### JV13 Cooperative cancellation
+
+```mermaid
+flowchart LR
+    A[Current call with logical headroom] --> S[Single direct scalar summary]
+    S -->|miss or overflow| C[Original call owns its poll]
+    S -->|private result| P[Poll original call PC once]
+    L[Taken loop edge] --> P
+    P -->|cancelled| F[Publish exact frame and origin]
+    P -->|continue| R[Commit result or take edge]
+```
+
+The [token](../crates/kagari-base/src/cancellation.rs) only reads a
+[Rust 1.100 OnceLock](https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sync/once_lock.rs#L172-L186)
+and an atomic flag. A missing state can become initialized at any time.
+Never sample once per invocation. A successful poll needs no PC lookup,
+frame publication or bank change. A failing poll keeps the sticky failure
+and original error path. A pure scalar leaf may perform private work before
+its one poll, as a checked failure discards everything and delegates to
+the original call. Keep nested calls, receiver prefixes, stores, hash
+effects and Native boundaries. A fixed constructor has no implicit
+cancellation edge. Independent guards still control reservation.
+
+Four pairs of the [embedding worker](../benchmarks/README.md#jit-isolation-controls)
+against JV08, cancellation enabled on both builds. Same order and units
+as JV09. Direct 27.61 → 14.27, helper 554.56 → 23.22 (552.54–567.08 →
+23.10–23.55), 5,001 → 1 physical entries. The extra 5,000 call polls
+cost about 9 µs together with admission and code layout. Registered helper
+23.04 before / 23.14 after update. Plain struct 228.36 → 41.02 before,
+335.70 → 41.03 after. Reference array 228.61 → 54.30 before, 228.37 →
+54.19 after. Scoped read 254.81 → 234.93 before. Plain prepare increased
+1.82 → 2.18 ms with more code generated. Recheck in integrated runs.
+
+Both modes passed the leaf PC, overflow snapshot, staged-call and
+back-edge probes and eight SDK checks. Cancellation additionally passed
+five dynamic/Host/retained-body and four Runtime checks including successful
+poll with GC due. Independent review checked the single-poll argument
+and stage recovery. Local implementation gates passed. Other platforms,
+full workspace tests and exhaustive combinations remain CI work.

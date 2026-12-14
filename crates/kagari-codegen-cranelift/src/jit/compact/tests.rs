@@ -1,3 +1,5 @@
+mod substitute;
+
 use super::{compact_isa, lower};
 use crate::{CraneliftBackend, jit::CodeMemory};
 use cranelift_codegen::settings::ProbestackStrategy;
@@ -172,12 +174,13 @@ fn invoke_call(
         calls: Vec::new(),
         reply,
     };
-    let context = JitVmCtx::new(
+    let mut context = JitVmCtx::new(
         ptr::from_mut(&mut trace).cast(),
         trace_call_poll,
         trace_call,
         unexpected_effect,
     );
+    context.capacity = JitCapacity::available(1, 0, [0, 3]);
     (invoke_native(entry, args, context), trace)
 }
 

@@ -5,6 +5,7 @@ use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{BankArgs, FieldLayout, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
 };
@@ -16,7 +17,7 @@ impl BodyLowering<'_> {
         args: &BankArgs,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
-        let roots = self.roots();
+        let mut roots = self.roots();
         if let InlineBody::Forward { src, result } | InlineBody::Fresh { src, result, .. } =
             site.body
         {
@@ -97,6 +98,10 @@ impl BodyLowering<'_> {
                 .result()
                 .ok_or_else(|| internal_error("missing banked result"))?;
             self.write(result, ty, value)?;
+            if EXECUTION_CANCELLATION && args.clear != 0 {
+                // Do not retain a bank base across the call poll.
+                roots = self.roots();
+            }
         }
         self.clear_outgoing(roots, args.first_out, args.clear)
     }

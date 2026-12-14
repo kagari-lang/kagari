@@ -82,8 +82,13 @@ A verified pure scalar call can use a bounded sequence of typed operations
 when the full logical chain fits and current dispatch is guaranteed. A
 failed check discards only private intermediates. The original call receives
 the already evaluated arguments and reports any fault in the original body,
-including faults from discarded computations. Observation and enabled
-cancellation retain individual calls.
+including faults from discarded computations. Observation retains
+individual calls. With execution cancellation enabled, only a single
+direct, pure scalar leaf is eligible. After private computation succeeds,
+poll once at its call PC before committing the result or clearing roots.
+On a miss the original call owns the poll. A successful poll does not
+publish a frame or touch either bank. A failed poll reports the original
+PC and origin, including the distinct counted-loop back edge.
 
 The same admission applies to verified getters and terminal scalar
 setters, to known generated closures with live captures and to exact
@@ -134,7 +139,7 @@ References never travel through the scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. The Runtime invocation begins with
 `JitBanks`. Its bases identify the current initialized windows until
-the next callback or direct frame change. A callback that returns success restores the frame
+the next stateful callback or direct frame change. A stateful callback that succeeds restores the frame
 and renews both bases. All live references are visible to the ordinary
 collector on every such transfer. No interior address survives a transfer.
 

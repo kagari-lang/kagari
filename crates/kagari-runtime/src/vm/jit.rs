@@ -202,8 +202,7 @@ impl Execution<'_> {
         // An entered invocation cannot change its adopted image. Its caller
         // base and physical depth are restored after each successful helper.
         // Scratch may grow, so this snapshot is a conservative lower bound.
-        let active = !EXECUTION_CANCELLATION
-            && frame.image == 0
+        let active = frame.image == 0
             && matches!(tier, NativeTier::Jit)
             && state.exclusions.is_empty()
             && self.scratch.reentry_failure.is_none()
@@ -250,26 +249,30 @@ impl Execution<'_> {
         );
         context.constants = constants;
         context.constant_owner = constant_owner;
-        context.installed_primitives = u8::from(unrestricted_storage);
-        if active {
-            context.closure_target = Some(direct::resolve);
-        }
         if unrestricted_storage {
             context.reserve = Some(reserve);
         }
         context.finish = Some(direct::finish);
-        let largest = lease
-            .compiled
-            .image(frame.body, publication)
-            .expect("native image")
-            .largest_frame();
-        let stack_credit = remaining
-            .unwrap_or_default()
-            .saturating_sub(native.stack_bytes())
-            .saturating_sub(2 * POLL_STACK_MARGIN)
-            .checked_div(largest)
-            .unwrap_or(0)
-            .min(u32::MAX as usize) as u32;
+        // An explicitly polled scalar leaf needs logical space only.
+        // All other calls retain Runtime's cancellation boundaries.
+        let stack_credit = if active && !EXECUTION_CANCELLATION {
+            context.installed_primitives = u8::from(unrestricted_storage);
+            context.closure_target = Some(direct::resolve);
+            let largest = lease
+                .compiled
+                .image(frame.body, publication)
+                .expect("native image")
+                .largest_frame();
+            remaining
+                .unwrap_or_default()
+                .saturating_sub(native.stack_bytes())
+                .saturating_sub(2 * POLL_STACK_MARGIN)
+                .checked_div(largest)
+                .unwrap_or(0)
+                .min(u32::MAX as usize) as u32
+        } else {
+            0
+        };
         context.capacity = JitCapacity::available(depth, stack_credit, [refs, slots]);
         let mut result = 0;
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
@@ -487,17 +490,22 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     // SAFETY: the trusted entry passes its own invocation pointer and calls
     // one helper at a time. Nested entries have their own invocation state.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    if state.stopped.is_some() {
+        return JIT_STATUS_ENGINE_FAULT;
+    }
+    // The token check cannot collect, reenter or change any frame. Only
+    // cancellation needs a published stack and a diagnostic word PC.
+    let Err(fault) = state.execution.check_cancel() else {
+        return JIT_STATUS_OK;
+    };
     state.helper(|execution, origin| {
         let (pc, poll_origin) = match site {
             PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
             PollSite::ForLoopBackEdge(pc) => (pc, FaultOrigin::ForLoopBackEdge),
         };
         execution.advance(pc);
-        if let Err(fault) = execution.check_cancel() {
-            *origin = poll_origin;
-            return Err(fault);
-        }
-        Ok(JIT_STATUS_OK)
+        *origin = poll_origin;
+        Err(fault)
     })
 }
 

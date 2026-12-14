@@ -15,11 +15,11 @@ use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::representation::ValueType,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
         InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitInstruction,
-        JitVmCtx,
+        JitVmCtx, PollSite,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -336,7 +336,14 @@ impl BodyLowering<'_> {
             };
             values[i] = Some(value);
         }
-        resolve(self, &values, result)
+        let value = resolve(self, &values, result)?;
+        // Every guard and checked operation above can still miss to the
+        // original call, which polls for itself. Only the successful leaf
+        // polls here, before publishing its result or retiring any roots.
+        if EXECUTION_CANCELLATION {
+            self.poll(PollSite::Instruction(site.pc as usize));
+        }
+        Ok(value)
     }
 
     pub(super) fn call_with_banks(

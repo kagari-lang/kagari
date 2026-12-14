@@ -4,7 +4,6 @@ use kagari::engine::{
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 
@@ -51,7 +50,7 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             assert_eq!(result.scalar::<i32>(), Some(expected));
             assert_eq!(
                 actor.jit_entries() - before,
-                if EXECUTION_CANCELLATION { entries } else { 2 },
+                2,
                 "only main and run remain after warming the mix call window"
             );
         }
@@ -109,7 +108,9 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
                 name,
                 "helper" | "concrete_generic" | "call_multi_arg_scalar"
             ) {
-                warm_inline_call(&mut actor, function, &cancel, name, expected, entries)
+                warm_inline_call(&mut actor, function, &cancel, name, expected, entries);
+                // Each direct scalar leaf retains its own call poll.
+                1
             } else {
                 entries
             };

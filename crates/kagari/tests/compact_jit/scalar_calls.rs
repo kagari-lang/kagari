@@ -77,11 +77,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         );
         assert_eq!(
             actor.jit_entries() - before,
-            if through_middle || EXECUTION_CANCELLATION {
-                4
-            } else {
-                3
-            },
+            if through_middle { 4 } else { 3 },
             "through_middle={through_middle}"
         );
     }
@@ -128,12 +124,11 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     );
 
     // Every position matters: the outgoing values are (7, 2, 8, 9), not (9, 2, 9, 9).
-    let entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
     assert_eq!(
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7298
     );
-    assert_eq!(actor.jit_entries(), 3 + entries);
+    assert_eq!(actor.jit_entries(), 4);
 
     // The same overflowing arguments must fail at admission or at the
     // callee's operation, in that order. A real nested entry warms Scratch.
@@ -166,7 +161,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
         9
     );
-    assert_eq!(scalar.jit_entries(), 2 + entries);
+    assert_eq!(scalar.jit_entries(), 3);
 
     // A scalar closure can substitute both through and combine while its
     // image is current. Warm the static and the complete chain first.
@@ -179,7 +174,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 9);
     assert_eq!(
         pinned.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 4 } else { 2 }
+        if EXECUTION_CANCELLATION { 3 } else { 2 }
     );
 
     let stale = program.prepare_update(draft, &cancel).unwrap();
@@ -194,19 +189,19 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7280
     );
-    assert_eq!(actor.jit_entries(), 3 + 2 * entries);
+    assert_eq!(actor.jit_entries(), 5);
     // Only the callee changed. The same actor and wrapper must now subtract.
     assert_eq!(
         scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
         5
     );
-    assert_eq!(scalar.jit_entries(), 2 + 2 * entries);
+    assert_eq!(scalar.jit_entries(), 4);
 
     // The retained closure must call the new through, which may inline
     // its own current combine. Using the retained proof would return 9.
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
-    assert_eq!(pinned.jit_entries() - before, 2 + entries);
+    assert_eq!(pinned.jit_entries() - before, 3);
 
     assert_eq!(
         program.publish(stale).unwrap_err().kind(),
@@ -216,7 +211,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7280
     );
-    assert_eq!(actor.jit_entries(), 3 + 3 * entries);
+    assert_eq!(actor.jit_entries(), 6);
 }
 
 #[test]
@@ -276,10 +271,7 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
             actor.call_with_cancel(outer, (-12, 3), &cancel).unwrap(),
             -2
         );
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 4 } else { 3 }
-        );
+        assert_eq!(actor.jit_entries() - before, 3);
     }
 
     let thrice = program.bind::<(i32, i32), i32>("thrice").unwrap();
@@ -290,11 +282,13 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 5);
+    // With cancellation, twice must keep its nested call sites. Each of
+    // the three checked leaves still has a single precise poll.
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 5 } else { 1 }
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
     );
 }
 

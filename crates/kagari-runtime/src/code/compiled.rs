@@ -176,9 +176,7 @@ impl NativeDispatch {
         bodies: &[PreparedFunc],
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
-        if EXECUTION_CANCELLATION
-            || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
-        {
+        if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
             return Ok(());
         }
         for (body, prepared) in projected.iter_mut().zip(bodies) {
@@ -197,6 +195,11 @@ impl NativeDispatch {
                     && let Some(plan) = allocation(prepared, pc, clear as u8)
                 {
                     *op = JitInstruction::Allocate(Box::new(plan));
+                    continue;
+                }
+                // Fixed constructors observe heap pressure, but are not
+                // cancellation points. Native calls keep their own polls.
+                if EXECUTION_CANCELLATION {
                     continue;
                 }
                 let JitInstruction::CallWithBanks { pc, .. } = *op else {
