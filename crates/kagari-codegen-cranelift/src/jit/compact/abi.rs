@@ -11,7 +11,7 @@ use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
+    abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
     jit::{DirectCall, JitBody, JitInstruction, JitVmCtx, ScalarTerminator},
 };
 use std::{iter::repeat_n, mem::offset_of, slice};
@@ -24,6 +24,7 @@ pub(super) struct Target {
     pub(super) id: FuncId,
     pub(super) literals: Option<u32>,
     pub(super) words: Option<usize>,
+    loop_candidate: bool,
 }
 
 pub(super) fn has_loop(body: &JitBody) -> bool {
@@ -42,8 +43,9 @@ pub(super) fn declare(
 ) -> Result<Vec<Option<Target>>, BackendCompileError> {
     let mut targets = vec![None; bodies.len()];
     let mut overflow = None;
-    for body in bodies.iter().flatten() {
+    for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
+        let Some(body) = body else { continue };
         if *overflow.get_or_insert(body.overflow) != body.overflow {
             return Err(internal_error("mixed integer policies in one JIT image"));
         }
@@ -54,7 +56,12 @@ pub(super) fn declare(
                     continue;
                 };
                 if targets[site.target].is_none() {
-                    targets[site.target] = Some(declare_child(module, child, cancel)?);
+                    targets[site.target] = Some(declare_core(module, child, cancel)?);
+                }
+                // Expansion can move a loop into a caller with no back
+                // edge of its own. Keep the C result pointer out of it.
+                if targets[i].is_none() && targets[site.target].is_some_and(|t| t.loop_candidate) {
+                    targets[i] = Some(declare_core(module, body, cancel)?);
                 }
             }
         }
@@ -62,7 +69,7 @@ pub(super) fn declare(
     Ok(targets)
 }
 
-fn declare_child(
+fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
     cancel: &CancellationToken,
@@ -77,7 +84,15 @@ fn declare_child(
         }
     }
     // A long-lived precolored argument can force moves on every back edge.
-    let words = (child.param_count <= 2 && !has_loop(child)).then_some(child.param_count);
+    let has_loop = has_loop(child);
+    let words = (child.param_count <= 2 && !has_loop).then_some(child.param_count);
+    // One-hop cost hint only. Region selection owns the actual decision.
+    let loop_candidate = !EXECUTION_CANCELLATION
+        && has_loop
+        && !child
+            .blocks
+            .iter()
+            .any(|b| matches!(b.terminator, ScalarTerminator::ForLoop { .. }));
     let mut sig = module.make_signature();
     let ptr = module.target_config().pointer_type();
     sig.params.extend([ptr, types::I64].map(AbiParam::new));
@@ -93,6 +108,7 @@ fn declare_child(
         id,
         words,
         literals,
+        loop_candidate,
     })
 }
 

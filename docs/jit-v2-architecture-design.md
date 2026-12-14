@@ -5411,3 +5411,52 @@ short screen is 4.81 / 7.42 / 5.61×. Four backend, eleven SDK and
 three cancellation tests passed, covering staging, resumed results,
 fault PCs, cleanup and reentry. Local gates passed, production +7
 effective lines. Platform layout checks remain CI work.
+
+### JV40 Keep the C output pointer out of expanded loops
+
+In [the scalar controls](../benchmarks/suites/matched/micro_ops/abstraction.kgr)
+each of 50003 trips increments state via a direct, generic or forwarding
+call. A cold check can execute 50005 entries. The warm unobserved loop
+runs inside the entry with **one** actual entry, zero direct children
+and zero helper calls. Keep the two profiles separate. Moving the
+standalone callee's invariant admission out of its loop with two
+[bounded versions](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/SimpleLoopUnswitch.cpp)
+cut a comparison but left warm time at 31 µs. Discarded.
+
+In both CLIF graphs of the actual wrapping entry only two adds and a
+comparison remain in the loop. [regalloc2 0.15.2 edge moves](https://github.com/bytecodealliance/regalloc2/blob/2fe490bc9dda433f70c54f90f7633ed929f693d9/src/ion/moves.rs#L153-L187)
+can still give the back edge an extra block. AArch64 VCode copies the
+C result pointer x27 → x3. Final text branches from 0x60 to 0x90,
+moves and jumps back to 0x54. A trial moving scalar results beside
+the terminal PC instead moved the context x27 → x0, no time gain.
+Discard that ABI change.
+
+Reuse the [existing private result pair](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+for likely loop callers. The hot edge now returns from 0x50 directly
+to 0x44. Body 200 → 172 B plus 84 B for its C adapter. Stack bound
+160 → 144 + 144 B. Count both frames and keep the exact same platform
+ABI at the public boundary. Applying this to all direct callers cost
+3.0% more text for nine wrapping cases. Use one cached hint in the
+declaration scan. Consider only immediate callees with a back edge,
+exclude fused loops and cancellation builds, and leave actual expansion
+and all legality checks to the region. A failed selection costs a
+possible extra adapter. No second call planner.
+
+JV38 four pairs vs JV39 on matching inputs. For the three wrapping
+calls 31.31 / 31.33 / 31.25 → 15.77 µs each, ratios 0.491–0.505.
+Flat 15.77 unchanged. All 15 checked JIT cases within 1.6%, original
+within 1% and forms within 2.6%. On the micro set checked preparation
+420.45 → 421.79 ms and text 920620 → 923496 B. Wrapping 410.87 →
+413.64 ms and 902400 → 905236 B. Wrapping polymorphic / array / tail
+ratios 1.045 / 1.021 / 1.023. Six more pairs gave 0.951 / 1.004 /
+1.015, step 0.504. The three workload bodies had unchanged projection,
+CLIF, VCode, final bytes, entry alignment and counters. Array and
+interface **callers** gained unused adapters. Replace the hint with
+one shared expansion decision in JV41 if it can avoid these and the
+unused JV25 adapters at comparable cost.
+
+Two JV30 full AWFY pairs, all native, ratio 0.996, individual ratios
+0.984–1.009. Independent review covered declaration order, self and
+forward edges, stack accounting and cancellation. Five backend, seven
+SDK and four cancellation tests passed with local gates. Production
++13 effective lines. Windows execution and the broad matrix remain CI.
