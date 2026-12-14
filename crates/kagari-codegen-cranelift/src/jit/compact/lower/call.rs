@@ -4,7 +4,10 @@ use super::{
     BodyLowering, Ingress,
     numeric::{Exit, Operand},
 };
-use crate::{internal_error, jit::compact::check_cancel};
+use crate::{
+    internal_error,
+    jit::compact::{check_cancel, plan::inline_ends},
+};
 use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC,
     types,
@@ -94,16 +97,6 @@ fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir::StackSlot
         (words * SCALAR_BYTES) as u32,
         SCALAR_BYTES.trailing_zeros() as u8,
     ))
-}
-
-/// Relative to this caller's two outgoing bank bases, including any
-/// deeper calls already flattened into the verified computation.
-pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
-    let refs = match &site.args {
-        InlineArgs::Snapshot { .. } => 0,
-        InlineArgs::Banks(args) => args.refs,
-    };
-    [refs.into(), site.slots.into()]
 }
 
 /// The minimum available capacity is fixed at entry. A failed aggregate

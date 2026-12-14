@@ -1,6 +1,7 @@
 //! In-process image compilation for verified Compact bodies.
 mod abi;
 pub(crate) mod lower;
+mod plan;
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests;
@@ -39,12 +40,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .as_mut()
             .expect("new owner");
         let mut entries = vec![None; bodies.len()];
-        let targets = abi::declare(module, bodies, cancel)?;
-        for (i, body) in bodies.iter().enumerate() {
+        let plans = plan::prepare(module, bodies, cancel)?;
+        for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 entries[i] = Some(lower::define_linked(
-                    module, None, body, cancel, targets[i], &targets, bodies,
+                    module, None, body, cancel, plan, bodies,
                 )?);
             }
         }

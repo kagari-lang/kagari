@@ -107,9 +107,31 @@ No collection or reentry can intervene from reservation through retirement
 of the outgoing roots. While the object is live, the ordinary graph keeps
 its captures reachable. The weak entry keeps only the code alive.
 
+Each immutable JIT batch has one short-lived
+[call plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+per caller. A word PC and target identify an edge, so two closure
+targets can make different choices at the same PC. A nested expansion
+uses the outer proof and recovery edge. A missing target retains the
+original Runtime call. Drop each plan after lowering that caller.
+
+```mermaid
+flowchart LR
+    B[Verified batch] --> P[Select each outer call once]
+    P -->|Bounded region| X[Record capacity demand and nested loops]
+    P -->|Machine edge| M[Declare private target]
+    P -->|Outside batch| R[Original call]
+    X -->|Expands a loop| W[Private caller]
+    X --> G[Guard and expand in caller]
+    M --> E[Private code and C adapter]
+    W --> E
+    G -->|Miss before commit| R
+```
+
 Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
 The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
-gives potential direct targets a private signature and a C adapter.
+adds a private signature and a C adapter for surviving machine targets
+and callers expanding a loop. This keeps the external result pointer
+out of the expanded loop. Other bodies need only a C entry.
 For `inc(5)` this lets a generated caller pass context, remaining
 capacity and the value 5 directly. The child returns a scalar word
 and a control word. A return PC occupies its low 32 bits on success.

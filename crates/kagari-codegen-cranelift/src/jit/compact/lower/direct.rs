@@ -3,46 +3,53 @@
 use super::{BodyLowering, call::capacity, check_cancel};
 use crate::{
     internal_error,
-    jit::compact::abi::{self, Target, direct_sites},
+    jit::compact::{
+        abi,
+        plan::{Call, Plan},
+    },
 };
 use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
 };
-use cranelift_module::Module;
+use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{DirectCall, JitBanks, JitBody, JitCapacity, JitVmCtx};
+use kagari_exec::jit::{DirectCall, JitBanks, JitCapacity, JitVmCtx};
 use std::{collections::BTreeMap, mem::offset_of};
 
-#[derive(Default)]
 pub(super) struct DirectCalls {
-    entries: BTreeMap<usize, (ir::FuncRef, Target)>,
+    plan: Plan,
+    imports: BTreeMap<FuncId, ir::FuncRef>,
+    pub(super) expanded: bool,
     finish: Option<ir::SigRef>,
 }
 
 impl DirectCalls {
     pub(super) fn new(
-        body: &JitBody,
-        targets: &[Option<Target>],
+        plan: Plan,
         module: &mut impl Module,
         function: &mut ir::Function,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        let mut calls = Self::default();
-        if !targets.is_empty() {
-            for instruction in body.blocks.iter().flat_map(|b| &b.instructions) {
-                check_cancel(cancel)?;
-                for site in direct_sites(instruction) {
-                    let Some(Some(target)) = targets.get(site.target) else {
-                        continue;
-                    };
-                    calls.entries.entry(site.target).or_insert_with(|| {
-                        (module.declare_func_in_func(target.id, function), *target)
-                    });
+        let mut imports = BTreeMap::new();
+        let mut expanded = false;
+        for (_, route) in &plan.calls {
+            check_cancel(cancel)?;
+            match route {
+                Call::Expand(_) => expanded = true,
+                Call::Machine(target) => {
+                    imports
+                        .entry(target.id)
+                        .or_insert_with(|| module.declare_func_in_func(target.id, function));
                 }
             }
         }
-        Ok(calls)
+        Ok(Self {
+            plan,
+            imports,
+            expanded,
+            finish: None,
+        })
     }
 }
 
@@ -87,7 +94,7 @@ impl BodyLowering<'_> {
             .ok_or_else(|| internal_error("missing closure receiver"))?;
         if !group
             .iter()
-            .any(|site| self.direct_calls.entries.contains_key(&site.target))
+            .any(|site| self.direct_calls.plan.route(site).is_some())
         {
             return self.fallback_call(first, cancel);
         }
@@ -116,7 +123,7 @@ impl BodyLowering<'_> {
             .call_indirect(signature, target, &[self.runtime, slot]);
         let actual = self.builder.inst_results(call)[0];
         for site in group {
-            if !self.direct_calls.entries.contains_key(&site.target) {
+            if self.direct_calls.plan.route(site).is_none() {
                 continue;
             }
             let matched = self.builder.create_block();
@@ -144,12 +151,15 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        if self.try_region(site, cancel)? {
-            return Ok(());
+        if let Some(parent) = &self.region {
+            return self.expand(site, parent.miss, cancel);
         }
-        let Some(&(function, target)) = self.direct_calls.entries.get(&site.target) else {
-            return self.fallback_call(site, cancel);
+        let target = match self.direct_calls.plan.route(site) {
+            Some(Call::Expand(need)) => return self.expand_call(site, need, cancel),
+            Some(Call::Machine(target)) => target,
+            None => return self.fallback_call(site, cancel),
         };
+        let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();
         let Some(demand) = JitCapacity::demand(1, 1, site.ends) else {
             return self.fallback_call(site, cancel);

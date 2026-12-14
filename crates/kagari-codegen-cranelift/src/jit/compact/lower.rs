@@ -11,10 +11,7 @@ use self::{
     call::CallLowering, direct::DirectCalls, managed::AllocationValue, numeric::Exit,
     region::Region,
 };
-use super::{
-    abi::{self, Target},
-    check_cancel,
-};
+use super::{abi, check_cancel, plan::Plan};
 use crate::internal_error;
 use cranelift_codegen::{
     CodegenResult, Context,
@@ -44,15 +41,13 @@ use std::{
     mem::{offset_of, size_of},
 };
 
-const REGION_BUDGET: usize = 128;
-
 pub(crate) fn define(
     module: &mut impl Module,
     symbol: Option<&str>,
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    define_linked(module, symbol, body, cancel, None, &[], &[])
+    define_linked(module, symbol, body, cancel, Plan::default(), &[])
 }
 
 pub(super) fn define_linked(
@@ -60,13 +55,13 @@ pub(super) fn define_linked(
     symbol: Option<&str>,
     body: &JitBody,
     cancel: &CancellationToken,
-    declared: Option<Target>,
-    targets: &[Option<Target>],
+    plan: Plan,
     bodies: &[Option<JitBody>],
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
+    let declared = plan.core;
     let target = module.target_config();
     let pointer = target.pointer_type();
     let mut context = module.make_context();
@@ -78,7 +73,7 @@ pub(super) fn define_linked(
             .clone(),
         None => abi::signature(module),
     };
-    let direct_calls = DirectCalls::new(body, targets, module, &mut context.func, cancel)?;
+    let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
     let prologue = builder.create_block();
@@ -126,12 +121,12 @@ pub(super) fn define_linked(
         region: None,
         allocations: BTreeMap::new(),
         bodies,
-        region_budget: REGION_BUDGET,
+
         out,
         error,
     };
     lower.emit_body(body, ingress, cancel)?;
-    let expanded = lower.region_budget < REGION_BUDGET;
+    let expanded = lower.direct_calls.expanded;
     lower.builder.finalize(target);
     let analyzed = ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
@@ -218,7 +213,6 @@ struct BodyLowering<'a> {
     region: Option<Region>,
     allocations: BTreeMap<u32, AllocationValue>,
     bodies: &'a [Option<JitBody>],
-    region_budget: usize,
     out: Option<ir::Value>,
     error: ir::Block,
 }

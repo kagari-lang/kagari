@@ -1,0 +1,262 @@
+//! Choose the outermost expansions before declaring private machine entries.
+//! The immutable plan belongs to this one image build. A site is identified
+//! by its original instruction PC and, for dispatch, its exact target.
+use super::{
+    abi::{self, Target},
+    check_cancel,
+};
+use crate::internal_error;
+use cranelift_module::Module;
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    jit::{
+        DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp, JitBody, JitCapacity,
+        JitInstruction, ScalarTerminator, Transfer,
+    },
+};
+use std::slice;
+
+const REGION_BUDGET: usize = 128;
+const MAX_LEVELS: usize = 3;
+
+#[derive(Clone, Copy)]
+pub(super) enum Call {
+    Expand(u64),
+    Machine(Target),
+}
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub(super) core: Option<Target>,
+    pub(super) calls: Vec<(Site, Call)>,
+}
+
+// Word PC within this caller, then the concrete target in the same image.
+type Site = (usize, usize);
+
+impl Plan {
+    pub(super) fn route(&self, site: &DirectCall) -> Option<Call> {
+        let index = self
+            .calls
+            .binary_search_by_key(&(site.pc, site.target), |(key, _)| *key)
+            .ok()?;
+        Some(self.calls[index].1)
+    }
+
+    fn declare(
+        &mut self,
+        module: &mut impl Module,
+        body: &JitBody,
+        cancel: &CancellationToken,
+    ) -> Result<Target, BackendCompileError> {
+        if let Some(core) = self.core {
+            return Ok(core);
+        }
+        let core = abi::declare_core(module, body, cancel)?;
+        self.core = Some(core);
+        Ok(core)
+    }
+}
+
+pub(super) fn prepare(
+    module: &mut impl Module,
+    bodies: &[Option<JitBody>],
+    cancel: &CancellationToken,
+) -> Result<Vec<Plan>, BackendCompileError> {
+    let mut plans: Vec<_> = (0..bodies.len()).map(|_| Plan::default()).collect();
+    let mut overflow = None;
+    for (i, body) in bodies.iter().enumerate() {
+        check_cancel(cancel)?;
+        let Some(body) = body else { continue };
+        if *overflow.get_or_insert(body.overflow) != body.overflow {
+            return Err(internal_error("mixed integer policies in one JIT image"));
+        }
+        let mut remaining = REGION_BUDGET;
+        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+            check_cancel(cancel)?;
+            let sites = match op {
+                JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
+                JitInstruction::Dispatch(group) => group,
+                _ => continue,
+            };
+            for site in sites {
+                let Some(Some(child)) = bodies.get(site.target) else {
+                    continue;
+                };
+                // Reject the whole candidate without spending any of the
+                // caller's remaining budget, including on capacity overflow.
+                let mut budget = remaining;
+                let route = if let Some(demand) =
+                    qualify(bodies, site, MAX_LEVELS, true, &mut budget)
+                    && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
+                {
+                    remaining = budget;
+                    // Keep the public result pointer out of an expanded loop.
+                    if demand.has_loop {
+                        plans[i].declare(module, body, cancel)?;
+                    }
+                    Call::Expand(need)
+                } else {
+                    Call::Machine(plans[site.target].declare(module, child, cancel)?)
+                };
+                plans[i].calls.push(((site.pc, site.target), route));
+            }
+        }
+        let calls = &mut plans[i].calls;
+        calls.sort_unstable_by_key(|(key, _)| *key);
+        if calls.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(internal_error(
+                "duplicate Compact JIT call target at one PC",
+            ));
+        }
+    }
+    Ok(plans)
+}
+
+/// Relative to this caller's two outgoing bank bases, including any
+/// deeper calls already flattened into the verified computation.
+pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
+    let refs = match &site.args {
+        InlineArgs::Snapshot { .. } => 0,
+        InlineArgs::Banks(args) => args.refs,
+    };
+    [refs.into(), site.slots.into()]
+}
+
+struct Demand {
+    has_loop: bool,
+    depth: u32,
+    banks: [u32; 2],
+}
+
+fn qualify(
+    bodies: &[Option<JitBody>],
+    site: &DirectCall,
+    levels: usize,
+    can_commit: bool,
+    budget: &mut usize,
+) -> Option<Demand> {
+    if levels == 0
+        || site.params.iter().copied().map(usize::from).sum::<usize>() != site.sources.len()
+    {
+        return None;
+    }
+    let body = bodies.get(site.target)?.as_ref()?;
+    let mut demand = Demand {
+        has_loop: false,
+        depth: 1,
+        banks: site.ends,
+    };
+    let mut returns = false;
+    for block in &body.blocks {
+        *budget = budget.checked_sub(1)?;
+        // IDs track discovery order. A forward diamond can jump to an
+        // earlier ID. Only JumpBack carries a poll among these jumps.
+        let returning = match block.terminator {
+            ScalarTerminator::Branch { .. } => false,
+            ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {
+                demand.has_loop |= poll.is_some();
+                false
+            }
+            ScalarTerminator::Return { .. } | ScalarTerminator::ReturnRef { .. } => {
+                returns = true;
+                can_commit
+            }
+            // No predecessor can commit. Leave the entire failing block,
+            // including any effects before the trap, to the original call.
+            ScalarTerminator::Trap { .. } => continue,
+            _ => return None,
+        };
+        *budget = budget.checked_sub(block.instructions.len())?;
+        // Float remainder and scalar hashing use pure leaves with no Runtime access.
+        let mut writes = 0;
+        for (index, op) in block.instructions.iter().enumerate() {
+            let nested = match op {
+                JitInstruction::Constant { .. }
+                | JitInstruction::Copy { .. }
+                | JitInstruction::CopyRoot { .. }
+                | JitInstruction::Numeric { .. }
+                | JitInstruction::StageBank { .. }
+                | JitInstruction::Enum {
+                    operation: EnumOp::Construct { .. },
+                    ..
+                } => continue,
+                JitInstruction::Field {
+                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    ..
+                } => {
+                    // Pay for every potential alias tested by field_word.
+                    *budget = budget.checked_sub(writes)?;
+                    continue;
+                }
+                JitInstruction::Field {
+                    transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                    ..
+                }
+                | JitInstruction::Array {
+                    transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                    ..
+                }
+                | JitInstruction::Primitive {
+                    kind: InstalledOp::Write(_),
+                    ..
+                } if returning => {
+                    writes += 1;
+                    continue;
+                }
+                // Only a field read can resolve aliases with staged writes.
+                // Refuse other heap reads and managed calls after a write.
+                _ if writes != 0 => return None,
+                JitInstruction::Hash { .. }
+                | JitInstruction::Primitive {
+                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
+                    ..
+                }
+                | JitInstruction::Enum {
+                    operation: EnumOp::Direct { .. } | EnumOp::Scalar { .. } | EnumOp::Tag { .. },
+                    ..
+                }
+                | JitInstruction::Array {
+                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    ..
+                } => continue,
+                JitInstruction::Direct(child) => {
+                    // A child can commit only if every expanded ancestor
+                    // returns immediately, with no staged writes of its own.
+                    let terminal = returning && index + 1 == block.instructions.len();
+                    qualify(bodies, child, levels - 1, terminal, budget)?
+                }
+                JitInstruction::Inline(child)
+                    if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
+                {
+                    match &child.body {
+                        InlineBody::Scalar { value, .. } => {
+                            // The instruction itself already paid for one step.
+                            let (steps, _) = value.computation()?;
+                            *budget = budget.checked_sub(steps.len().saturating_sub(1))?;
+                        }
+                        InlineBody::Field {
+                            transfer: Transfer::ReadScalar(_),
+                            ..
+                        } => {}
+                        _ => return None,
+                    }
+                    Demand {
+                        has_loop: false,
+                        depth: child.depth.into(),
+                        banks: inline_ends(child),
+                    }
+                }
+                _ => return None,
+            };
+            demand.has_loop |= nested.has_loop;
+            demand.depth = demand.depth.max(nested.depth + 1);
+            for (n, end) in demand.banks.iter_mut().enumerate() {
+                *end = (*end).max(site.consumed[n].checked_add(nested.banks[n])?);
+            }
+        }
+    }
+    returns.then_some(demand)
+}

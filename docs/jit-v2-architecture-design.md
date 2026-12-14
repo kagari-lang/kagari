@@ -5460,3 +5460,63 @@ Two JV30 full AWFY pairs, all native, ratio 0.996, individual ratios
 forward edges, stack accounting and cancellation. Five backend, seven
 SDK and four cancellation tests passed with local gates. Production
 +13 effective lines. Windows execution and the broad matrix remain CI.
+
+### JV41 Select expansions before declaring machine targets
+
+[C2 call selection](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/doCall.cpp#L214-L243)
+can treat two targets of one call differently. Here all candidates
+come from the verified batch. The live dispatch guard still checks
+each execution. For example, a closure subtracting its argument can
+expand where the same site's other closure allocates and can trap.
+Plan the two separately. The [call graph and lifetime](architecture/runtime/calls.md#same-image-machine-calls)
+are shared by eager and tiered JIT.
+
+Move region selection to the existing declaration walk. Track a back
+edge in the existing depth and bank summary, including nested callees.
+One accepted outer decision covers the complete chain. Keep the
+128-unit budget, ordering and no-charge rejection. Remove JV40's
+one-hop guess, the lowering-time selection pass and declarations for
+fully expanded callees without another machine user. Each batch still
+provides every requested C entry. Import each surviving machine target
+once per caller since [Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/module/src/module.rs)
+imports the signature on each request. AOT keeps standalone entries.
+
+JV38 four pairs on the 15 JV39 cases vs JV40. Checked preparation
+422.20 → 416.18 ms and 923496 → 913604 B, wrapping 413.74 →
+409.64 ms and 905236 → 895740 B. All JIT execution ratios
+within 2% of unity. Wrapping step, generic and forward
+15.77 / 15.75 / 15.81 µs. Step caller loses an unused import in both
+CLIF graphs, identical VCode and machine code. Its callee loses a
+private entry. The total falls from 296 B with adapter to 244 B. The polymorphic
+caller's text and stack bound fall 496 → 428 and 320 → 192 B with
+unchanged dynamic counts. Original and forms, initial map plan vs JV40,
+within 2% including captured cell at −1.7%.
+Two JV30 pairs on the sorted plan before earlier plan drops, all 14
+native, ratio 0.995. Machine text totals remained identical after
+that lifetime change.
+
+For each full AWFY artifact use a diagnostics worker with the benchmark
+[thread allocator](../benchmarks/src/diagnostics/allocations.rs).
+Measure just JIT engine link after verification, then check the oracle
+and observed frames. Across 14 links, requests 1065562 → 1039686,
+requested 443.37 → 436.62 MB, text 737804 → 730672 B. The sorted
+site vector saves 77504 B requested vs a per-caller tree. Release it
+after each body. CD peak net bytes 3161101 → 3156169 and Havlak
+2197479 → 2194595. DeltaBlue 2628264 → 2776344 (+5.6%), including
+other changes to code generation. Peak measures net requests within
+the interval, including releases of prior data. It omits mapped text,
+allocator overhead and other threads.
+
+The small VM setup samples shifted upwards. Repeat the 15 checked
+KBCs in ten alternating fresh-process pairs with `--check`,
+`--interpreter-only` and reversed case order every two pairs. Pooled
+medians for verification 23.766 → 23.796 ms, link 4.531 → 4.530 ms,
+actor creation 333 → 375 ns. This last difference of one measured tick
+precedes JIT setup. Track it independently of execution.
+
+Independent review covered mixed closure routes at one PC, nested
+expansion and partial tier batches. Five codegen, fourteen SDK and
+four cancellation tests passed, including source-free wrapping, exact
+faults, late images, reentry and recursion limits. Production +46
+effective lines. Local gates passed. Other platforms and broad suites
+remain with CI. Next reduce pending scalar traffic.
