@@ -483,28 +483,19 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let ptr = self.load_root(receiver)?;
         // An expansion has a separate numbering space.
-        let base = if self.region.is_none()
+        let length = if self.region.is_none()
             && let Some(&length) = self.array_lengths.get(&receiver)
         {
-            let valid = self
-                .builder
-                .ins()
-                .icmp(IntCC::UnsignedLessThan, position, length);
-            self.require(valid, miss);
-            self.element_address(ptr, position, kind)
+            length
         } else {
-            self.require_object(ptr, miss);
-            self.element(ptr, position, kind, miss)
+            self.physical_length(ptr)
         };
+        let base = self.element(ptr, position, length, kind, miss);
         match transfer {
             Transfer::WriteRoot(src) => self.store_edge(src, base, 0, miss)?,
             Transfer::ReadRoot(dst) => {
-                let child = self
-                    .builder
-                    .ins()
-                    .load(self.pointer, MemFlagsData::trusted(), base, 0);
-                let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
-                self.require(present, miss);
+                // Fixed arrays are fully initialized. Only Buffer can have holes.
+                let child = self.load_element(base, ArrayKind::Ref)?;
                 self.store_root(dst, child)?;
             }
             Transfer::ReadScalar(dst) => {
@@ -519,40 +510,33 @@ impl BodyLowering<'_> {
         self.fallback(miss, pc, Some(index), transfer)
     }
 
+    // An admitted String owns exactly this many UTF-8 bytes. For
+    // arrays and Buffer the same field counts physical elements.
+    fn physical_length(&mut self, ptr: ir::Value) -> ir::Value {
+        let length =
+            self.builder
+                .ins()
+                .load(types::I32, MemFlagsData::trusted(), ptr, heap::AUX as i32);
+        self.builder.ins().uextend(types::I64, length)
+    }
+
+    // Verification or an installed primitive fixes the exact array storage.
+    // Check even zero-width Unit before addressing any element.
     fn element(
         &mut self,
         ptr: ir::Value,
         position: ir::Value,
+        length: ir::Value,
         kind: ArrayKind,
         miss: ir::Block,
     ) -> ir::Value {
-        let header = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::new(), ptr, 0);
-        let shape = self.builder.ins().band_imm_u(header, 0xffff_ff00_i64);
-        let expected = (i64::from(kind as u16) << 16) | (i64::from(heap::ARRAY) << 8);
-        let valid = self.builder.ins().icmp_imm_u(IntCC::Equal, shape, expected);
-        let length = self.builder.ins().ushr_imm_u(header, 32);
         // Negative and high-bit indices fail before any narrowing or scaling.
         let in_range = self
             .builder
             .ins()
             .icmp(IntCC::UnsignedLessThan, position, length);
-        let valid = self.builder.ins().band(valid, in_range);
-        self.require(valid, miss);
-        self.element_address(ptr, position, kind)
-    }
-
-    // After full-width admission, return the complete address for this
-    // access. A zero displacement lets the ISA fold scaling into the memory
-    // operation. Unit has no payload and never dereferences the result.
-    fn element_address(
-        &mut self,
-        ptr: ir::Value,
-        position: ir::Value,
-        kind: ArrayKind,
-    ) -> ir::Value {
+        self.require(in_range, miss);
+        // A zero displacement lets the ISA fold scaling into the memory operation.
         let width = kind.width();
         if width == 0 {
             ptr
@@ -642,38 +626,17 @@ impl BodyLowering<'_> {
                 Some(dst)
             }
             InstalledOp::Scalar(
-                kind @ (ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength),
+                ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength,
                 dst,
             ) => {
-                let ptr = self.object(receiver, miss)?;
-                let expected = if kind == ScalarPrimitive::StringLength {
-                    heap::STRING
-                } else {
-                    heap::ARRAY
-                };
-                let actual = self.builder.ins().load(
-                    types::I8,
-                    MemFlagsData::trusted(),
-                    ptr,
-                    heap::KIND as i32,
-                );
-                let valid =
-                    self.builder
-                        .ins()
-                        .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
-                self.require(valid, miss);
-                let length = self.builder.ins().load(
-                    types::I32,
-                    MemFlagsData::trusted(),
-                    ptr,
-                    heap::AUX as i32,
-                );
-                let value = self.builder.ins().uextend(types::I64, length);
+                let ptr = self.load_root(receiver)?;
+                let value = self.physical_length(ptr);
                 self.write_bits(dst, value)?;
                 Some(dst)
             }
             kind => {
-                let ptr = self.object(receiver, miss)?;
+                let ptr = self.load_root(receiver)?;
+                let length = self.physical_length(ptr);
                 let bank = self.scalar_bank();
                 let position = self.load_staged(bank, index)?;
                 match kind {
@@ -683,13 +646,13 @@ impl BodyLowering<'_> {
                             ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never
                         ) =>
                     {
-                        let base = self.element(ptr, position, element, miss);
+                        let base = self.element(ptr, position, length, element, miss);
                         let bits = self.load_element(base, element)?;
                         self.write_bits(dst, bits)?;
                         Some(dst)
                     }
                     InstalledOp::ReadRoot(dst) => {
-                        let base = self.element(ptr, position, ArrayKind::Ref, miss);
+                        let base = self.element(ptr, position, length, ArrayKind::Ref, miss);
                         let edge = self.load_element(base, ArrayKind::Ref)?;
                         // A vacant Buffer slot is a canonical provider error.
                         let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
@@ -698,7 +661,7 @@ impl BodyLowering<'_> {
                         None
                     }
                     InstalledOp::Write(element) => {
-                        let base = self.element(ptr, position, element, miss);
+                        let base = self.element(ptr, position, length, element, miss);
                         if element == ArrayKind::Ref {
                             // Admission excludes any reachable Host proxy.
                             // Storage and parking checks are both vacuous.
@@ -799,14 +762,12 @@ impl BodyLowering<'_> {
         text: bool,
         invert: bool,
     ) -> Result<(), BackendCompileError> {
+        let a = self.load_root(left)?;
+        let b = self.load_root(right)?;
         let (same, miss) = if text {
             let miss = self.miss_block();
-            let a = self.object(left, miss)?;
-            let b = self.object(right, miss)?;
             (self.text_equal(a, b, miss), Some(miss))
         } else {
-            let a = self.load_root(left)?;
-            let b = self.load_root(right)?;
             (self.builder.ins().icmp(IntCC::Equal, a, b), None)
         };
         let value = if invert {
@@ -823,20 +784,7 @@ impl BodyLowering<'_> {
     }
 
     fn text_equal(&mut self, a: ir::Value, b: ir::Value, miss: ir::Block) -> ir::Value {
-        let [alen, blen] = [a, b].map(|ptr| {
-            let kind =
-                self.builder
-                    .ins()
-                    .load(types::I8, MemFlagsData::trusted(), ptr, heap::KIND as i32);
-            let valid = self
-                .builder
-                .ins()
-                .icmp_imm_u(IntCC::Equal, kind, i64::from(heap::STRING));
-            self.require(valid, miss);
-            self.builder
-                .ins()
-                .load(types::I32, MemFlagsData::trusted(), ptr, heap::AUX as i32)
-        });
+        let [alen, blen] = [a, b].map(|ptr| self.physical_length(ptr));
         let done = self.builder.create_block();
         self.builder.append_block_param(done, types::I8);
         let compare = self.builder.create_block();
@@ -866,11 +814,10 @@ impl BodyLowering<'_> {
         );
         let [left, right] =
             [a, b].map(|ptr| self.builder.ins().iadd_imm_u(ptr, i64::from(heap::HEADER)));
-        let len = self.builder.ins().uextend(self.pointer, alen);
         let call = self
             .builder
             .ins()
-            .call_indirect(sig, function, &[left, right, len]);
+            .call_indirect(sig, function, &[left, right, alen]);
         let result = self.builder.inst_results(call)[0];
         let value = self.builder.ins().ireduce(types::I8, result);
         self.builder.ins().jump(done, &[value.into()]);

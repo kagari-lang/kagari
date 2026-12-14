@@ -214,6 +214,16 @@ noncollecting leaf leave them unchanged. Use the current root to read the
 payload. Aliased mutation remains visible and reference stores retain
 their carrier and Host restrictions.
 
+For a fixed array, verification fixes the element layout and publication
+requires every slot initialized. A reference read may return an inline
+enum but never a vacant slot. An installed Buffer adapter fixes the same
+physical layout while permitting holes. Read its capacity, check the
+full index, then reject a vacant reference at the original call site.
+Both paths read the extent of the current receiver. Unit still requires
+a bounds check despite its zero stride. For verified String operands
+and installed String length, the extent counts initialized UTF-8 bytes,
+including immutable literals.
+
 A non-parameter fixed array root with exactly one reachable writer,
 including hidden writes, may also carry its immutable length across
 transitions. The successful constructor must dominate every direct use.

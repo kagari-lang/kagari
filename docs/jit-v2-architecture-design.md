@@ -4720,3 +4720,51 @@ loop-carried data dependency. Each final ARM64 loop gained a load from
 the just-stored address. Revisit when a more general proof can span
 the same admitted call and its recovery join. Next use admitted storage
 types at array accesses and separate remaining publication costs.
+
+### JV52 Use the extent of the admitted receiver
+
+Use [verified element types](../crates/kagari-bytecode/src/verify/structure/arrays.rs)
+and sealed [Native adapters](../crates/kagari-runtime/src/native/binding.rs).
+As in [Wasmtime at c307ec81](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/func_environ/gc.rs#L1027-L1081)
+and [OpenJDK 17.0.7 C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse2.cpp#L101-L170),
+check the unsigned index against a typed extent before scaling.
+Kagari has full-width indices and non-null typed operands. Its
+[storage contract](spec/jit.md) distinguishes a fixed array from a
+Buffer even though both have the same header. For `a.rows[i].x`,
+replacing `rows` through another alias can change the base and length.
+Use the current values. Do not recheck the array kind or fixed-array
+vacancy. Retain the Buffer hole branch, installation gate, store
+checks, miss PC and long String comparison polls. No new facts stored.
+
+JV38 four pairs against JV51 on nine array and Vec kernels. Checked
+Vec index / get / iter / each 107.81 → 63.85 / 140.85 → 97.42 /
+255.71 → 209.52 / 375.52 → 345.94 µs. Wrapping 89.67 → 51.00 /
+125.90 → 85.38 / 227.35 → 185.06 / 363.75 → 336.44. Both fixed array
+loops already had a length binding. Checked i32 26.08 → 25.79 and
+reference 31.79 → 31.35. Checked preparation 286.58 → 279.24 ms,
+text 525084 → 513552 B. Ten-case JV30 screen, Sieve 71.44 → 33.69 ms
+(0.471–0.472), Queens 42.02 → 23.74 (0.557–0.573), Havlak 297.89 →
+282.61 (0.929–0.969). NBody and DeltaBlue within 1.1%.
+
+Then use the same extent load for admitted Strings. Four checked pairs
+on five cases. Equality on one reference 124.19 → 54.54 µs, different
+lengths 119.85 → 54.50, equal distinct 254.75 → 202.52, same length
+263.56 → 201.67. Concatenation within 0.5%. Preparation 129.36 →
+127.14 ms, text 266240 → 260976 B. On the five JV30 macros JSON
+236.52 → 227.99 ms (0.961–0.967), DeltaBlue 83.73 → 81.16
+(0.966–0.973), other three within 2%. Both screens fully native.
+
+Separate JV50 and final ARM64 diagnostics. Sieve.sieve 596 → 444 B,
+Queens.place_queen 2272 → 1580 B, NBody.advance 1704 → 1344 B.
+Conditional branches including recovery 15 → 13, 47 → 37, 33 → 21.
+The Sieve store loop uses one unsigned branch in place of testing
+non-null object representation, kind, element tag and range. Warm direct children
+6001 / 1141001 / 250014 and publications 3001 / 11001 / 0 unchanged.
+
+Independent review covered construction, mutation, ingress, parked
+values, old allocations and retained bodies. Two backend, three bytecode,
+six heap / Native, twelve SDK and four cancellation checks passed,
+including high indices, alias replacement, a hole vs bounds, old
+literals and multi-byte slices. Local gates passed, production −56
+effective lines. Windows object execution remains with CI. Next
+address multi-block commits and repeated publication.
