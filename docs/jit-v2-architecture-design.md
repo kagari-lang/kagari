@@ -5385,3 +5385,29 @@ comparisons never count as speedups between revisions.
 Structure, formatting, workspace Clippy, diff and doc links checked
 locally. No changes to worker algorithms or interpreter acceptance.
 Windows and broad tests remain with CI.
+
+### JV39 Keep private callback continuations cold
+
+[Cranelift 0.137.1 emission](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/vcode.rs#L701-L717)
+partitions blocks individually. After a slow call succeeded the private
+result load could land between the admission branch and the inlined add.
+Carry the caller block's hint across the single-predecessor status edge
+in [stop_if](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
+Leave the shared join, result checks and exact exits unchanged.
+The wrapping AArch64 step now branches directly to a miss and falls
+through to the add (212 → 208 B). The loop still tests admission each
+trip. Time stays at 31 µs against 16 for flat and 21 for checked.
+
+JV38 four pairs vs JV37 per policy, 15 micro cases on matching KBC.
+Wrapping getter 31.29 → 21.65 µs, interface ratio 0.959, packed i32
+and tail +2.2%. Checked within 1.2%. Sum of image medians, checked
+421.08 → 421.19 ms preparation, 938124 → 920620 B. Wrapping
+411.08 → 412.70 ms, 919352 → 902400 B. Checked original within
+1%, forms string constants −8.2% and helper +1.9%. Two JV30
+opposite-order AWFY pairs, all 14 native, ratio 0.993. Bounce
+120.02 → 112.60 ms, DeltaBlue 111.65 → 114.31 and Havlak 351.50 →
+357.83. Monitor the two regressions. Against JV08 warm HotSpot the
+short screen is 4.81 / 7.42 / 5.61×. Four backend, eleven SDK and
+three cancellation tests passed, covering staging, resumed results,
+fault PCs, cleanup and reentry. Local gates passed, production +7
+effective lines. Platform layout checks remain CI work.

@@ -601,6 +601,15 @@ impl BodyLowering<'_> {
 
     fn stop_if(&mut self, condition: ir::Value, status: ir::Value) {
         let next = self.builder.create_block();
+        // A successful slow callback still needs to restore its result
+        // before joining the hot path. Keep that private continuation cold.
+        if self
+            .builder
+            .current_block()
+            .is_some_and(|block| self.builder.func.layout.is_cold(block))
+        {
+            self.builder.set_cold_block(next);
+        }
         self.builder
             .ins()
             .brif(condition, self.error, &[status.into()], next, &[]);
