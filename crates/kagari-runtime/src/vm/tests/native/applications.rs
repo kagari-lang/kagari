@@ -24,7 +24,7 @@ use crate::{
     heap::storage::native::{NativeEdges, NativePayload},
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
-        ReferenceType, typed,
+        ReferenceType, storage::StorageType, typed,
     },
     vm::{Argument, Fault, RuntimeLimits, Value, Vm, native::NativeCtx},
 };
@@ -98,6 +98,8 @@ impl ReferenceType for Meter {
         Ty::native_object(nominal(&owner(), DefinitionKind::NativeType, "Meter"))
     }
 }
+
+impl StorageType for Meter {}
 
 // SAFETY: the payload contains only an integer.
 unsafe impl NativePayload for Meter {

@@ -39,17 +39,17 @@ impl<S: DtoSchema, T: 'static> Reference for SerdeDto<S, T> {}
 
 impl<S: DtoSchema, T: 'static> Codec for SerdeDto<S, T> {
     fn ty() -> Ty {
-        nominal::<S>()
+        nominal(S::declaration())
     }
 }
 
 impl<S: DtoSchema, T: Serialize + 'static> Encode for SerdeDto<S, T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        require_schema::<S>(scope)?;
+        let ty = require_schema::<S>(scope)?;
         self.0
             .serialize(writer::Writer {
                 scope,
-                expected: &Self::ty(),
+                expected: &ty,
                 depth,
             })
             .map_err(|error| error.0)
@@ -62,10 +62,10 @@ impl<S: DtoSchema, T: DeserializeOwned + 'static> Decode for SerdeDto<S, T> {
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
-        require_schema::<S>(scope)?;
+        let ty = require_schema::<S>(scope)?;
         T::deserialize(reader::Reader {
             scope,
-            expected: &Self::ty(),
+            expected: &ty,
             value,
             depth,
         })
@@ -108,13 +108,14 @@ impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeDto<(), T> {
     }
 }
 
-fn require_schema<S: DtoSchema>(scope: &Conversion<'_, '_>) -> Result<(), Fault> {
+fn require_schema<S: DtoSchema>(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
+    let id = S::declaration();
     scope
         .lease
         .dto_schemas
-        .definition::<S>(&S::declaration())
-        .map(|_| ())
-        .ok_or(Fault::InvalidAggregateLayout)
+        .definition::<S>(&id)
+        .ok_or(Fault::InvalidAggregateLayout)?;
+    Ok(nominal(id))
 }
 
 #[derive(Debug)]

@@ -84,7 +84,8 @@ impl NativeFn for Snapshot {
                 "snapshot must return its checked interface",
             ));
         };
-        ManagedOutput::new(copy).ok_or(NativeFault::Failed("snapshot interface type mismatch"))
+        assert_eq!(copy.ty(), &Payload::ty());
+        Ok(ManagedOutput::new(copy))
     }
 }
 

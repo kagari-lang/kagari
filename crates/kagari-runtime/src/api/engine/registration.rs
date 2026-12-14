@@ -23,16 +23,15 @@ use crate::host::HostError;
 
 use crate::{
     code::Bindings,
-    heap::storage::native::NativePayload,
     host::{
         HostBindings, HostFault, HostField, HostFieldBinding, HostSchema, HostType,
         binding::FieldCarrier,
     },
     native::{
         binding::{
-            IntoOperation, NativeBindings, NativeLinkFault, NativeLoanFn, ReferenceType,
+            IntoOperation, NativeBindings, NativeLinkFault, NativeLoanFn,
             host::HostFn,
-            storage::{NativeStorageFault, valid_storage},
+            storage::{NativeStorageFault, StorageType, valid_storage},
         },
         bundled::CompactProviders,
         provider::{Callback, DtoContract},
@@ -302,13 +301,13 @@ impl<'a> HostPackage<'a> {
             .expect("indexed Host field has a registry"))
     }
 
-    /// Bind an authorized opaque Native type to edge-free `NativeData` with
-    /// the exact `ManagedType` target. The storage tag remains private.
+    /// Bind an authorized opaque Native type to an edge-free `NativeData`
+    /// payload or a fixed `TracedNative` field. The storage tag remains private.
     #[allow(
         private_bounds,
         reason = "external payloads use NativeData and ManagedType"
     )]
-    pub fn bind_native_storage<T: NativePayload + ReferenceType>(
+    pub fn bind_native_storage<T: StorageType>(
         &mut self,
         id: &DefinitionId,
     ) -> Result<(), InstallError> {

@@ -23,7 +23,8 @@ use crate::{
     heap::storage::native::{NativeEdges, NativePayload},
     native::binding::{
         Managed, ManagedOutput, NativeFault, NativeFn, NativeRef, ReferenceType,
-        storage::NativeStorageFault, typed,
+        storage::{NativeStorageFault, StorageType},
+        typed,
     },
     native::managed::{ManagedType, NativeTarget},
     scalar::Scalar,
@@ -42,6 +43,10 @@ impl ManagedType for Counter<i32> {
 impl ManagedType for Counter<u64> {
     const TARGET: NativeTarget = NativeTarget::new(PACKAGE, &[], "WideCounter");
 }
+
+impl StorageType for Counter<i32> {}
+
+impl StorageType for Counter<u64> {}
 
 // SAFETY: a Compact Scalar has no managed edges.
 unsafe impl<T: Scalar + Send> NativePayload for Counter<T> {

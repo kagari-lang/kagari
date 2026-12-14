@@ -1,6 +1,7 @@
 use std::{cell::Cell, sync::Arc};
 
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -12,24 +13,26 @@ use kagari_exec::{
 use kagari_source::source::SourceFile;
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
+    scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
-    code::{Bindings, StagedProgram},
+    code::{Bindings, StagedProgram, tests::verify},
     heap::{
         GcError,
         storage::native::{NativeEdge, NativeEdges, NativePayload},
     },
     native::binding::{
         Managed, ManagedOutput, NativeArray, NativeBindings, NativeFault, NativeFn, NativeRef,
-        ReferenceType, Script, typed,
+        Operation, ReferenceType, Script, storage::StorageType, typed,
     },
     native::managed::{ManagedType, NativeTarget},
     vm::{
-        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx,
-        publication::SharedProgram, tests::function,
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm,
+        native::{NativeCtx, traced::typed::TracedNative},
+        publication::SharedProgram,
     },
 };
 
@@ -49,6 +52,8 @@ struct Handler {
 impl ManagedType for Handler {
     const TARGET: NativeTarget = TARGET;
 }
+
+impl StorageType for Handler {}
 
 // SAFETY: both indexed edges belong to this payload and the trace visits both.
 // Drop only updates a Rust counter and has no access to the owning actor.
@@ -89,13 +94,13 @@ impl NativeFn for Hold {
         ),
     ) -> Result<Self::Output, NativeFault> {
         let value = cx.root_argument(&value)?;
-        let callback = cx.root_script(&callback)?;
+        let callback = cx.root_argument(&callback)?;
         cx.alloc_traced(
             Handler {
                 value: NativeEdge::EMPTY,
                 callback: NativeEdge::EMPTY,
             },
-            [value.root(), &callback],
+            [&value, &callback],
         )
     }
 }
@@ -112,9 +117,9 @@ impl NativeFn for Apply {
     ) -> Result<Self::Output, NativeFault> {
         let value = TypedRoot {
             ty: Values::ty(),
-            root: cx.root_traced(&handler, 0)?,
+            root: cx.root_traced(&handler, 0)?.0,
         };
-        let callback = cx.root_traced(&handler, 1)?;
+        let (callback, _) = cx.root_traced(&handler, 1)?;
         let execution = &mut cx.execution;
         // SAFETY: outgoing banks and the two local roots protect all live operands.
         unsafe { execution.heap.collect(&execution.scratch.refs) }.map_err(Fault::from)?;
@@ -125,7 +130,8 @@ impl NativeFn for Apply {
         else {
             return Err(Fault::InvalidAggregateLayout.into());
         };
-        ManagedOutput::new(result).ok_or(Fault::InvalidAggregateLayout.into())
+        assert_eq!(result.ty(), &Values::ty());
+        Ok(ManagedOutput::new(result))
     }
 }
 
@@ -189,43 +195,54 @@ fn provider() -> ExecutableModule {
     }
 }
 
+fn compile(
+    text: String,
+    contract: &ExecutableModule,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let file =
+        SourceFile::new_in_module(URI, text, ModuleIdentity::root("traced-storage")).unwrap();
+    stripped_product(compile_fixture(file, Some(contract), &[], cancel), cancel)
+}
+
+fn link<T: StorageType>(
+    product: VerifiedCompactProgram,
+    contract: &ExecutableModule,
+    operations: [Operation; 2],
+    cancel: &CancellationToken,
+) -> StagedProgram {
+    let mut bindings = NativeBindings::default();
+    bindings
+        .bind_storage::<T>(&contract.native_storage[0])
+        .unwrap();
+    for (decl, op) in contract.native_declarations.iter().zip(operations) {
+        bindings.bind_operation(decl.clone(), op).unwrap();
+    }
+    StagedProgram::link_with_bindings(
+        product,
+        Bindings {
+            native: Some(Arc::new(bindings)),
+            ..Default::default()
+        },
+        cancel,
+    )
+    .unwrap()
+}
+
 #[test]
 fn traced_native_payload_preserves_array_and_callback_across_collection_and_publication() {
     DROPS.set(0);
     let cancel = CancellationToken::default();
     let contract = provider();
-    let compile = |text| {
-        let file =
-            SourceFile::new_in_module(URI, text, ModuleIdentity::root("traced-storage")).unwrap();
-        stripped_product(
-            compile_fixture(file, Some(&contract), &[], &cancel),
-            &cancel,
-        )
-    };
-    let first = compile(SOURCE.to_owned());
-    let mut bindings = NativeBindings::default();
-    bindings
-        .bind_storage::<Handler>(&contract.native_storage[0])
-        .unwrap();
-    bindings
-        .bind_operation(contract.native_declarations[0].clone(), typed::<Hold>())
-        .unwrap();
-    bindings
-        .bind_operation(contract.native_declarations[1].clone(), typed::<Apply>())
-        .unwrap();
-    let exports =
-        ["retain", "use_retained", "read", "fresh", "update"].map(|name| function(&first, name).1);
-    let first = StagedProgram::link_with_bindings(
-        first,
-        Bindings {
-            native: Some(Arc::new(bindings)),
-            ..Default::default()
-        },
+    let first = link::<Handler>(
+        compile(SOURCE.to_owned(), &contract, &cancel),
+        &contract,
+        [typed::<Hold>(), typed::<Apply>()],
         &cancel,
-    )
-    .unwrap();
+    );
     let [retain, use_retained, read, fresh, update] =
-        exports.map(|export| first.bind_named(&export).unwrap());
+        ["retain", "use_retained", "read", "fresh", "update"]
+            .map(|name| first.bind_export(name).unwrap());
     let shared = Arc::new(SharedProgram::new(first));
     let mut actor = Vm::actor(shared.clone(), RuntimeLimits::default());
     for round in 1..=3 {
@@ -249,7 +266,7 @@ fn traced_native_payload_preserves_array_and_callback_across_collection_and_publ
         actor.run_named(&read, &[], &cancel),
         Ok(Value::Scalar(13))
     ));
-    let successor = compile(SOURCE.replace("    10\n", "    20\n"));
+    let successor = compile(SOURCE.replace("    10\n", "    20\n"), &contract, &cancel);
     let successor = shared
         .prepare(&cancel, |_| Ok(successor.program().clone()))
         .unwrap();
@@ -284,4 +301,97 @@ fn traced_native_payload_preserves_array_and_callback_across_collection_and_publ
     let finalized = DROPS.get();
     drop(handler);
     assert_eq!(DROPS.get(), finalized);
+}
+
+// Simulate a provider whose marker chooses another reference type after installation.
+thread_local! {
+    static STRING_FIELD: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Selected;
+
+impl ReferenceType for Selected {
+    fn ty() -> Ty {
+        if STRING_FIELD.get() {
+            Ty::builtin(BuiltinType::String)
+        } else {
+            Values::ty()
+        }
+    }
+}
+
+type Fixed = TracedNative<Handler, Selected>;
+
+struct SaveField;
+
+impl NativeFn for SaveField {
+    type Args = (Managed<Selected>, Callback);
+    type Output = ManagedOutput<Fixed>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (value, _): (
+            NativeRef<'call, Managed<Selected>>,
+            NativeRef<'call, Callback>,
+        ),
+    ) -> Result<Self::Output, NativeFault> {
+        cx.alloc_traced_field(&value)
+    }
+}
+
+struct ReadField;
+
+impl NativeFn for ReadField {
+    type Args = (Managed<Fixed>,);
+    type Output = ManagedOutput<Selected>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (owner,): (NativeRef<'call, Managed<Fixed>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        cx.return_traced_field(&owner)
+    }
+}
+
+#[test]
+fn traced_child_type_stays_bound_to_its_registration() {
+    let cancel = CancellationToken::default();
+    let contract = provider();
+    let product = compile(SOURCE.to_owned(), &contract, &cancel);
+    let install = |string_field| {
+        // The two function signatures always use the array type.
+        STRING_FIELD.set(false);
+        let operations = [typed::<SaveField>(), typed::<ReadField>()];
+        STRING_FIELD.set(string_field);
+        let stage = link::<Fixed>(
+            verify(product.program().clone()),
+            &contract,
+            operations,
+            &cancel,
+        );
+        STRING_FIELD.set(false);
+        let save = stage.bind_export("retain").unwrap();
+        let load = stage.bind_export("use_retained").unwrap();
+        (
+            Vm::dedicated(stage.image, RuntimeLimits::default()),
+            save,
+            load,
+        )
+    };
+
+    let (mut actor, save, load) = install(false);
+    let Value::Ref(owner) = actor.run_named(&save, &[], &cancel).unwrap() else {
+        panic!("expected the traced owner");
+    };
+    STRING_FIELD.set(true);
+    assert!(matches!(
+        actor.run_named(&load, &[Argument::Ref(&owner)], &cancel),
+        Ok(Value::Scalar(40))
+    ));
+
+    let (mut other, save, _) = install(true);
+    assert!(matches!(
+        other.run_named(&save, &[], &cancel),
+        Err(error) if matches!(error.fault, Fault::InvalidAggregateLayout)
+    ));
 }

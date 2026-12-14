@@ -504,10 +504,11 @@ impl<'a> NativeTargets<'a> {
                     let (tags, option) = self.aggregates.native_ordering(provider_result)?;
                     PreparedRefResult::Ordering { tags, option }
                 }
-                ResultEncoding::Direct => PreparedRefResult::Direct,
+                ResultEncoding::Direct => PreparedRefResult::Direct(provider_result.clone()),
                 ResultEncoding::Never => return Err(NativeLinkFault::Mismatch),
                 ResultEncoding::Option => {
-                    PreparedRefResult::Option(self.aggregates.native_option(provider_result)?)
+                    let (layout, payload) = self.aggregates.native_option(provider_result)?;
+                    PreparedRefResult::Option(layout, payload.clone())
                 }
                 ResultEncoding::ScalarResult(variants) => {
                     self.aggregates

@@ -90,11 +90,10 @@ impl NativeFn for Fill {
                 })?;
             execution.heap.root(array).map_err(Fault::from)?
         };
-        ManagedOutput::new(TypedRoot {
+        Ok(ManagedOutput::new(TypedRoot {
             ty: Rows::ty(),
             root,
-        })
-        .ok_or(Fault::InvalidAggregateLayout.into())
+        }))
     }
 }
 

@@ -5,6 +5,7 @@ mod traced_storage;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
 use kagari_bytecode::verify::layout::EnumStorage;
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{
@@ -13,8 +14,8 @@ use crate::{
         tests::{empty_product, verify},
     },
     heap::{GcError, GcHeap, storage::StringBuilder},
-    native::binding::NativeValue,
-    vm::{Fault, RuntimeLimits, Vm},
+    native::binding::{NativeOutput, NativeValue, PreparedRefResult},
+    vm::{Execution, Fault, RuntimeLimits, TypedRoot, Vm},
 };
 
 #[test]
@@ -41,10 +42,11 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
                 payload_bank: SlotBank::Scalar,
                 storage: EnumStorage::Scalar,
             };
+            let payload_ty = Ty::builtin(BuiltinType::I32);
             let bits = i32::MIN as u64;
             for (payload, tag) in [(Some(bits), layout.some), (None, layout.none)] {
                 let value = payload.map(NativeValue::Scalar);
-                let slot = execution.native_option(layout, value).unwrap();
+                let slot = execution.native_option(layout, &payload_ty, value).unwrap();
                 assert!(slot.is_inline());
                 // SAFETY: the inline value has no heap edges.
                 unsafe {
@@ -57,7 +59,7 @@ fn cancellation_and_root_registration_do_not_collect_an_overdue_heap() {
             }
             let invalid = NativeValue::Scalar(1_u64 << 32);
             assert!(matches!(
-                execution.native_option(layout, Some(invalid)),
+                execution.native_option(layout, &payload_ty, Some(invalid)),
                 Err(Fault::InvalidAggregateLayout)
             ));
         }
@@ -95,8 +97,11 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
             payload_bank: SlotBank::Ref,
             storage: EnumStorage::Boxed,
         };
+        let string = Ty::builtin(BuiltinType::String);
         let value = NativeValue::String(text.clone());
-        let option = execution.native_option(layout, Some(value)).unwrap();
+        let option = execution
+            .native_option(layout, &string, Some(value))
+            .unwrap();
         assert_eq!(execution.heap.live_bytes(), string_bytes + option_bytes);
         // SAFETY: no allocation follows materialization before these reads.
         let payload = unsafe {
@@ -109,16 +114,44 @@ fn native_option_roots_a_fresh_string_across_finite_quota_admission() {
         };
         // SAFETY: keep the fresh Some and its String live at the quota limit.
         let _root = unsafe { execution.heap.root(option) }.unwrap();
-        let empty = execution.native_option(layout, None);
+        let empty = execution.native_option(layout, &string, None);
         if cfg!(target_pointer_width = "64") {
             assert!(empty.unwrap().is_inline());
             assert_eq!(execution.heap.live_bytes(), string_bytes + option_bytes);
         } else {
             assert!(matches!(empty, Err(Fault::Heap(GcError::LimitExceeded))));
         }
-        // Reuse the string so only another Some wrapper can exhaust quota.
+        let managed = || {
+            NativeValue::Managed(TypedRoot {
+                ty: string.clone(),
+                root: payload.clone(),
+            })
+        };
+        let array = Ty::array(Box::new(string.clone()));
+        let direct = |execution: &mut Execution<'_>, expected: &Ty| {
+            execution.materialize_reference_output(
+                &PreparedRefResult::Direct(expected.clone()),
+                NativeOutput::Value(managed()),
+            )
+        };
         assert!(matches!(
-            execution.native_option(layout, Some(NativeValue::Ref(payload))),
+            direct(execution, &array),
+            Err(Fault::InvalidAggregateLayout)
+        ));
+        assert_eq!(
+            direct(execution, &string).unwrap(),
+            execution.heap.root_slot(&payload).unwrap()
+        );
+        // A wrong managed payload must fail before charging a Some wrapper.
+        assert!(matches!(
+            execution.materialize_reference_output(
+                &PreparedRefResult::Option(layout, array),
+                NativeOutput::Option(Some(managed()))
+            ),
+            Err(Fault::InvalidAggregateLayout)
+        ));
+        assert!(matches!(
+            execution.native_option(layout, &string, Some(managed())),
             Err(Fault::Heap(GcError::LimitExceeded))
         ));
     });

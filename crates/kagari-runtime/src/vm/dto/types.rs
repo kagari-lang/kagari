@@ -122,12 +122,13 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         Ok(())
     }
 
-    fn tuple_layout(
-        &self,
-        ty: Ty,
-        fields: impl ExactSizeIterator<Item = Ty>,
-    ) -> Result<DtoLayout, Fault> {
-        DtoLayout::new(ty, FieldTag::Tuple, fields, self.execution.cancel)
+    fn tuple_layout<const N: usize>(&self, fields: [Ty; N]) -> Result<DtoLayout, Fault> {
+        DtoLayout::new(
+            Ty::tuple(fields.to_vec()),
+            FieldTag::Tuple,
+            fields.into_iter(),
+            self.execution.cancel,
+        )
     }
 
     fn enum_layout(&self, ty: Ty, ordinal: u16) -> Result<DtoLayout, Fault> {
@@ -158,7 +159,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     }
 
     pub(super) fn option_tags(&self, ty: &Ty) -> Result<(u16, u16), Fault> {
-        let layout = self
+        let (layout, _) = self
             .lease
             .aggregates
             .native_option(ty)
@@ -646,7 +647,7 @@ macro_rules! tuple {
             ) -> Result<DtoValue, Fault> {
                 scope.node(depth)?;
                 let ($($value,)+) = self;
-                let layout = scope.tuple_layout(Self::ty(), [$($ty::ty()),+].into_iter())?;
+                let layout = scope.tuple_layout([$($ty::ty()),+])?;
                 let children = [$($value.encode(scope, depth + 1)?),+];
                 scope.construct(&layout, &children)
             }
@@ -659,7 +660,7 @@ macro_rules! tuple {
                 depth: usize,
             ) -> Result<Self, Fault> {
                 scope.node(depth)?;
-                let layout = scope.tuple_layout(Self::ty(), [$($ty::ty()),+].into_iter())?;
+                let layout = scope.tuple_layout([$($ty::ty()),+])?;
                 let mut children = scope.snapshot(&layout, value)?.into_iter();
                 Ok(($($ty::decode(
                     children.next().ok_or(Fault::InvalidAggregateLayout)?,

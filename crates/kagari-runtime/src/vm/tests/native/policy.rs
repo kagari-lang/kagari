@@ -26,7 +26,8 @@ use crate::{
     native::binding::{
         Managed, ManagedOutput, MutableReceiver, NativeBindings, NativeFault, NativeFn,
         NativeLinkFault, NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
-        storage::NativeStorageFault, typed,
+        storage::{NativeStorageFault, StorageType},
+        typed,
     },
     vm::{Argument, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx},
 };
@@ -76,6 +77,10 @@ impl Drop for Child {
         DROPPED.set(DROPPED.get() | self.0);
     }
 }
+
+impl StorageType for Holder {}
+
+impl StorageType for Child {}
 
 // SAFETY: the payload contains only a scalar.
 unsafe impl NativePayload for Child {
@@ -267,7 +272,7 @@ fn native<'a>(provider: &'a ExecutableModule, name: &str) -> &'a NativeDeclarati
         .unwrap()
 }
 
-fn package<T: NativePayload + ReferenceType>(
+fn package<T: StorageType>(
     provider: &ExecutableModule,
     wrong_loan: bool,
     cancel: &CancellationToken,

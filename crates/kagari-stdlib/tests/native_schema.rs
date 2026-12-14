@@ -5,6 +5,7 @@ mod native_schema_derive;
 mod native_schema_serde;
 
 use std::{
+    cell::Cell,
     panic::{AssertUnwindSafe, catch_unwind},
     slice,
     sync::Arc,
@@ -200,6 +201,18 @@ fn tree() -> TreeValue {
     })
 }
 
+struct SelectedLeaf;
+
+thread_local! {
+    static SELECT: Cell<fn() -> DefinitionId> = const { Cell::new(LeafSchema::declaration) };
+}
+
+impl DtoSchema for SelectedLeaf {
+    fn declaration() -> DefinitionId {
+        SELECT.get()()
+    }
+}
+
 #[test]
 fn source_free_registration_reconciles_recursive_fields_and_exact_mutability() {
     let cancel = CancellationToken::default();
@@ -215,6 +228,30 @@ fn source_free_registration_reconciles_recursive_fields_and_exact_mutability() {
         actor.call_with_cancel(inspect, (&root,), &cancel).unwrap(),
         42
     );
+
+    // A provider may choose another declaration on its next query.
+    // Keep the admitted Leaf identity with its fields for this conversion.
+    let leaf = || NamedDto::<SelectedLeaf, Leaf>::new(Leaf { value: 17 });
+    SELECT.set(|| {
+        SELECT.set(OtherLeafSchema::declaration);
+        LeafSchema::declaration()
+    });
+    let saved = actor
+        .encode_dto(leaf(), Default::default(), &cancel)
+        .unwrap();
+    let error = actor
+        .encode_dto(leaf(), Default::default(), &cancel)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
+    assert!(error.to_string().contains("linked aggregate layout"));
+    // A stable decoder must recover the first declaration, even if the
+    // encoder would have received another answer to a second query.
+    SELECT.set(LeafSchema::declaration);
+    let copy = actor
+        .decode_dto(&saved, Default::default(), &cancel)
+        .unwrap();
+    assert_eq!(copy.0.value, 17);
 
     let TyKind::Struct(reference) = DtoRoot::<TreeValue>::ty().kind().clone() else {
         panic!("expected the declared struct");

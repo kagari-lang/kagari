@@ -4,9 +4,11 @@ use std::marker::PhantomData;
 
 use crate::{
     heap::storage::native::{NativeEdge, NativeEdges, NativePayload},
-    native::binding::{Managed, ManagedOutput, NativeFault, NativeRef, ReferenceType},
+    native::binding::{
+        Managed, ManagedOutput, NativeFault, NativeRef, ReferenceType, storage::StorageType,
+    },
     native::managed::{ManagedType, NativeTarget},
-    vm::{TypedRoot, native::NativeCtx},
+    vm::{Fault, TypedRoot, native::NativeCtx},
 };
 use kagari_types::ty::Ty;
 
@@ -37,6 +39,12 @@ unsafe impl<Owner: ManagedType, Child: ReferenceType> NativePayload for TracedNa
     });
 }
 
+impl<Owner: ManagedType, Child: ReferenceType> StorageType for TracedNative<Owner, Child> {
+    fn fixed_field_type() -> Option<Ty> {
+        Some(Child::ty())
+    }
+}
+
 #[allow(
     private_bounds,
     reason = "exact public reference carriers implement the sealed internal marker"
@@ -54,7 +62,7 @@ impl<'call> NativeCtx<'call, '_> {
                 field: NativeEdge::EMPTY,
                 types: PhantomData,
             },
-            [child.root()],
+            [&child],
         )
     }
 
@@ -64,10 +72,8 @@ impl<'call> NativeCtx<'call, '_> {
         &mut self,
         owner: &NativeRef<'call, Managed<TracedNative<Owner, Child>>>,
     ) -> Result<ManagedOutput<Child>, NativeFault> {
-        let child = TypedRoot {
-            ty: Child::ty(),
-            root: self.root_traced(owner, 0)?,
-        };
-        Ok(ManagedOutput::new(child).expect("the fixed field has the exact child type"))
+        let (root, ty) = self.root_traced(owner, 0)?;
+        let ty = ty.ok_or(Fault::InvalidAggregateLayout)?;
+        Ok(ManagedOutput::new(TypedRoot { ty, root }))
     }
 }

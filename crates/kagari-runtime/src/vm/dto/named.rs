@@ -3,7 +3,7 @@
 use std::{fmt, marker::PhantomData};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::declarations::TypeDef;
+use kagari_exec::declarations::{TypeDef, TypeDefKind};
 use kagari_types::ty::{NominalTy, Ty};
 
 use crate::{code::aggregate::FieldTag, native::binding::NativeFault, vm::Fault};
@@ -283,7 +283,7 @@ impl Members {
                 types: variant.payload.clone(),
                 variant: Some(variant.name.clone()),
             })
-        } else if schema.variants.is_empty() {
+        } else if schema.kind == TypeDefKind::Struct {
             Ok(Self {
                 tag: FieldTag::Struct,
                 names: schema
@@ -316,8 +316,7 @@ impl Members {
     }
 }
 
-pub(super) fn nominal<S: DtoSchema>() -> Ty {
-    let declaration = S::declaration();
+pub(super) fn nominal(declaration: DefinitionId) -> Ty {
     let kind = declaration.kind();
     let nominal = NominalTy {
         declaration,
@@ -335,19 +334,24 @@ impl<S: DtoSchema, T: DtoRecord> Reference for NamedDto<S, T> {}
 
 impl<S: DtoSchema, T: DtoRecord> Codec for NamedDto<S, T> {
     fn ty() -> Ty {
-        nominal::<S>()
+        nominal(S::declaration())
     }
+}
+
+fn named_schema<S: DtoSchema, T: DtoRecord>(schemas: &DtoSchemas) -> Result<(Ty, &TypeDef), Fault> {
+    let id = S::declaration();
+    let schema = schemas
+        .definition_for_value::<S, T>(&id)
+        .ok_or(Fault::InvalidAggregateLayout)?;
+    Ok((nominal(id), schema))
 }
 
 impl<S: DtoSchema, T: DtoRecord> Encode for NamedDto<S, T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
         let lease = scope.lease.clone();
-        let schema = lease
-            .dto_schemas
-            .definition_for_value::<S, T>(&S::declaration())
-            .ok_or(Fault::InvalidAggregateLayout)?;
-        encode_record(self.0, scope, depth, Self::ty(), schema)
+        let (ty, schema) = named_schema::<S, T>(&lease.dto_schemas)?;
+        encode_record(self.0, scope, depth, ty, schema)
     }
 }
 
@@ -393,11 +397,8 @@ impl<S: DtoSchema, T: DtoRecord> Decode for NamedDto<S, T> {
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
         let lease = scope.lease.clone();
-        let schema = lease
-            .dto_schemas
-            .definition_for_value::<S, T>(&S::declaration())
-            .ok_or(Fault::InvalidAggregateLayout)?;
-        decode_record(value, scope, depth, Self::ty(), schema).map(Self::new)
+        let (ty, schema) = named_schema::<S, T>(&lease.dto_schemas)?;
+        decode_record(value, scope, depth, ty, schema).map(Self::new)
     }
 }
 
@@ -409,7 +410,7 @@ fn decode_record<T: DtoRecord>(
     schema: &TypeDef,
 ) -> Result<T, Fault> {
     let root = value.root()?;
-    let ordinal = (!schema.variants.is_empty())
+    let ordinal = (schema.kind == TypeDefKind::Enum)
         .then(|| scope.enum_tag(root, &ty).map(usize::from))
         .transpose()?;
     let fields = Members::new(schema, ordinal)?;

@@ -299,6 +299,23 @@ the outgoing window even after reload. The current installation supplies
 the admitted adapter for the target slot. If a Host callback reenters script, the nested frames occupy a distinct suffix. Returning or
 trapping releases the inner suffix without invalidating rooted outer values.
 
+For a managed result the [linked adapter](../../../crates/kagari-runtime/src/code/native.rs)
+names the concrete carrier before interface conversion. For a typed
+`Some` result it names the payload. An adapter returning an existing
+reference carries its actual type and root to materialization. Check them
+against the linked type and the actor's current root table before boxing
+or publishing. Sealed Runtime operations can return a root directly when
+the operation itself establishes the carrier.
+
+For example, a provider storing an array in a
+[traced field](../../../crates/kagari-runtime/src/vm/native/traced/typed.rs)
+must supply an argument of the type bound at storage registration.
+Loading that field uses the same registration even after publication.
+Querying the provider again could yield a different type. Likewise, one
+[named conversion](../../../crates/kagari-runtime/src/vm/dto/named.rs)
+uses one declaration for admission, layout and root identity. Nested
+conversions still validate their actual children independently.
+
 For `state = step(state)`, the checked receiver and RHS are evaluated once in
 source order. The returned value becomes visible at the assignment's commit
 point. A failure before that point releases the pending result without reversing

@@ -11,7 +11,7 @@ use kagari_exec::declarations::{
 use kagari_types::ty::{Ty, TyKind};
 use thiserror::Error;
 
-use crate::heap::storage::native::NativePayload;
+use crate::{heap::storage::native::NativePayload, native::payload::NativeData};
 
 use super::{NativeBindings, ReferenceType};
 
@@ -56,11 +56,22 @@ impl StorageUse {
     }
 }
 
+/// Storage registration owns the type of a fixed traced child. Resolve
+/// its marker once for this installation, before any actor can store it.
+pub(crate) trait StorageType: NativePayload + ReferenceType {
+    fn fixed_field_type() -> Option<Ty> {
+        None
+    }
+}
+
+impl<T: NativeData + ReferenceType> StorageType for T {}
+
 #[derive(Debug)]
 struct Registration {
     definition: TypeDef,
     rust_type: TypeId,
     tag: u16,
+    fixed_field: Option<Ty>,
 }
 
 /// Images share the installation's exact registrations, so a declaration can
@@ -129,11 +140,18 @@ impl ManagedStorage {
     }
 
     pub(crate) fn tag<T: NativePayload>(&self, ty: &Ty) -> Result<u16, NativeStorageFault> {
+        Ok(self.registered::<T>(ty)?.0)
+    }
+
+    pub(crate) fn registered<T: NativePayload>(
+        &self,
+        ty: &Ty,
+    ) -> Result<(u16, Option<&Ty>), NativeStorageFault> {
         let registration = self.payload(ty).ok_or(NativeStorageFault::Missing)?;
         if registration.rust_type != TypeId::of::<T>() {
             return Err(NativeStorageFault::Mismatch);
         }
-        Ok(registration.tag)
+        Ok((registration.tag, registration.fixed_field.as_ref()))
     }
 
     fn payload(&self, ty: &Ty) -> Option<&Registration> {
@@ -148,7 +166,7 @@ impl ManagedStorage {
 }
 
 impl NativeBindings {
-    pub(crate) fn bind_storage<T: NativePayload + ReferenceType>(
+    pub(crate) fn bind_storage<T: StorageType>(
         &mut self,
         declaration: &TypeDeclaration,
     ) -> Result<(), NativeStorageFault> {
@@ -172,6 +190,7 @@ impl NativeBindings {
                 definition: declaration.definition.clone(),
                 rust_type: TypeId::of::<T>(),
                 tag,
+                fixed_field: T::fixed_field_type(),
             }),
         );
         Ok(())

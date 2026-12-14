@@ -39,7 +39,7 @@ use crate::{
     },
     native::binding::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
-        ReferenceType, Script, typed,
+        ReferenceType, Script, storage::StorageType, typed,
     },
     vm::{
         Argument, CallFrame, Execution, Fault, RuntimeLimits, Scratch, SharedProgram, Value, Vm,
@@ -68,6 +68,8 @@ impl ReferenceType for Meter {
         })
     }
 }
+
+impl StorageType for Meter {}
 
 // SAFETY: the payload has no heap edges.
 unsafe impl NativePayload for Meter {

@@ -96,7 +96,7 @@ impl<'call> NativeCtx<'call, '_> {
         let layout = self.enum_layout(ty, ordinal, &contract.variants[usize::from(ordinal)])?;
         let fields = fields.map(|field| field.value);
         let root = self.execution.dto_construct(&layout, &fields)?;
-        Ok(ManagedOutput::new(root).expect("the exact Native enum type"))
+        Ok(ManagedOutput::new(root))
     }
 
     /// Tell whether the checked argument has this variant of its own declaration.

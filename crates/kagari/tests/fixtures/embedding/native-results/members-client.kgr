@@ -1,6 +1,13 @@
 use alloc::string::String;
 
+use core::cmp::Ordering;
+
 use example::methods::{Player, Describe};
+
+pub fn initial_order() -> Ordering {
+    // Materialize the layout used by the Rust callback in both entry paths.
+    Ordering::Equal
+}
 
 pub fn make() -> Player {
     Player::new(100)

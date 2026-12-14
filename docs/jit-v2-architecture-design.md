@@ -4488,3 +4488,38 @@ The diagnostic worker rejected an ordinary timing run. Four harness
 tests, fixture format, diagnostic Clippy and local gates passed. Core
 source 119462 effective lines, +194 behind diagnostic features.
 Windows text and broad matrices remain with CI.
+
+### JV46 Establish concrete layout identity at ingress
+
+Before using a projected field offset, consider a Rust marker that
+selects Leaf once and another type thereafter. Previously a named DTO
+could bind the first schema and label the resulting root with the
+second type. A decoder repeating the same queries missed the problem.
+A stable decoder reproduced `InvalidAggregateLayout` on JV45. The
+[conversion and return rules](architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services)
+now keep admission and identity together for named and Serde values,
+tuples, traced children and provider results. A registration owns one
+optional child type. No per-object type or change to GC layout.
+A root also needs the correct actor and generation, including after
+reload. The public Host handle and borrow paths remain separate.
+
+Test the actual type at direct and Some materialization and at the
+quota limit, a fixed traced field across changing marker answers,
+cross-actor cleanup and a concrete result adapted to an interface.
+The Native member test also failed on JV45. Its callback constructs
+`Ordering::Equal` while the stripped fixture had zero Ordering layouts.
+[Request the layout](../crates/kagari/tests/fixtures/embedding/native-results/members-client.kgr)
+explicitly, retaining both script and frame-free calls and reload checks.
+Five DTO, twelve Runtime and ten SDK Native cases passed across the
+runs, including a focused rerun of the member fixture. Local gates
+and Kagari formatting passed. Core production +46 effective lines.
+Independent review found a separate scalar tuple return using a Host
+carrier in an ordinary Native callback. Resolve at the callback boundary
+before relying on typed returns. Cross-target and full coverage stay with CI.
+
+JV38 four checked pairs against JV45 on identical products. One reference
+argument, Host reference loop, nested fields, enum construction, Option
+and Result chains, string concatenation and equal distinct strings, Vec
+iteration and each. JIT ratios 0.984–1.008. Sum of per-image median
+native preparation 168.88 → 169.44 ms and text unchanged at 338848 B.
+These script controls do not measure provider DTO conversion cost.

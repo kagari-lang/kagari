@@ -270,7 +270,7 @@ impl NativeDispatch {
             ) if matches!(
                 linked.result,
                 PreparedNativeResult::Ref {
-                    encoding: PreparedRefResult::Direct,
+                    encoding: PreparedRefResult::Direct(_),
                     vtable: None
                 }
             ) =>

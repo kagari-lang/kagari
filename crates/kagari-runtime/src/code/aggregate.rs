@@ -275,7 +275,10 @@ impl AggregateContracts {
         }
     }
 
-    pub(crate) fn native_option(&self, ty: &Ty) -> Result<NativeOptionLayout, NativeLinkFault> {
+    pub(crate) fn native_option<'a>(
+        &self,
+        ty: &'a Ty,
+    ) -> Result<(NativeOptionLayout, &'a Ty), NativeLinkFault> {
         let option = binding::option_declaration();
         let TyKind::Enum(nominal) = ty.kind() else {
             return Err(NativeLinkFault::Mismatch);
@@ -307,12 +310,15 @@ impl AggregateContracts {
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        Ok(NativeOptionLayout {
-            some: some_tag,
-            none: none_tag,
-            payload_bank: SlotBank::for_value(payload),
-            storage: contract.storage,
-        })
+        Ok((
+            NativeOptionLayout {
+                some: some_tag,
+                none: none_tag,
+                payload_bank: SlotBank::for_value(payload),
+                storage: contract.storage,
+            },
+            payload,
+        ))
     }
 
     /// Resolve the exact Core comparison variants once per linked adapter.
@@ -323,8 +329,8 @@ impl AggregateContracts {
     ) -> Result<([u16; 3], Option<NativeOptionLayout>), NativeLinkFault> {
         let (ordering, option) = match result.kind() {
             TyKind::Enum(ty) if ty.declaration == binding::option_declaration() => {
-                let layout = self.native_option(result)?;
-                (&ty.arguments[0], Some(layout))
+                let (layout, payload) = self.native_option(result)?;
+                (payload, Some(layout))
             }
             _ => (result, None),
         };

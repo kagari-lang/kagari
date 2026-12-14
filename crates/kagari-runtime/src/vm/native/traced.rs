@@ -5,66 +5,65 @@ pub(crate) mod typed;
 #[cfg(test)]
 use std::sync::Arc;
 
+use kagari_types::ty::Ty;
+
 #[cfg(test)]
-use crate::{
-    native::binding::Script,
-    vm::{Argument, Value},
-};
+use crate::vm::{Argument, Value};
 
 use crate::{
     heap::{GcError, roots::Root, storage::native::NativePayload},
     native::binding::{Managed, ManagedOutput, NativeFault, NativeRef, ReferenceType},
-    vm::TypedRoot,
+    vm::{Fault, TypedRoot},
 };
 
 use super::NativeCtx;
 
 impl<'call> NativeCtx<'call, '_> {
-    #[cfg(test)]
-    pub(crate) fn root_script<A, R>(
-        &mut self,
-        function: &NativeRef<'call, Script<A, R>>,
-    ) -> Result<Root, NativeFault> {
-        let slot = self.execution.scratch.refs[function.index()];
-        // SAFETY: the checked argument bank still protects the callable.
-        Ok(unsafe { self.execution.heap.root(slot) }?)
-    }
-
     /// Install a fresh payload with empty indexed fields and populate them with
     /// admitted same-actor edges. The result is published only after all edits.
     pub(crate) fn alloc_traced<T: NativePayload + ReferenceType, const N: usize>(
         &mut self,
         payload: T,
-        fields: [&Root; N],
+        fields: [&TypedRoot; N],
     ) -> Result<ManagedOutput<T>, NativeFault> {
         for field in fields {
-            let slot = self.execution.heap.root_slot(field)?;
+            let slot = self.execution.heap.root_slot(field.root())?;
             self.execution.check_parkable(&[slot], false)?;
         }
         let ty = T::ty();
-        let tag = self.execution.image.native_storage().tag::<T>(&ty)?;
+        let (tag, expected) = self.execution.image.native_storage().registered::<T>(&ty)?;
+        if let Some(expected) = expected
+            && !matches!(fields.as_slice(), [child] if child.ty() == expected)
+        {
+            return Err(Fault::InvalidAggregateLayout.into());
+        }
         let root = self.alloc_payload_root(tag, payload)?;
         let heap = &mut self.execution.heap;
         heap.with_scope(|scope| {
             for (index, field) in fields.into_iter().enumerate() {
-                scope.with_traced_mut::<T>(&root, tag, index, Some(field))?;
+                scope.with_traced_mut::<T>(&root, tag, index, Some(field.root()))?;
             }
             Ok::<_, GcError>(())
         })?;
-        Ok(ManagedOutput::new(TypedRoot { ty, root }).expect("the exact Native payload type"))
+        Ok(ManagedOutput::new(TypedRoot { ty, root }))
     }
 
     pub(crate) fn root_traced<T: NativePayload + ReferenceType>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
         index: usize,
-    ) -> Result<Root, NativeFault> {
+    ) -> Result<(Root, Option<Ty>), NativeFault> {
         let owner = self.root_argument(owner)?;
-        let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
-        Ok(self
+        let (tag, expected) = self
+            .execution
+            .image
+            .native_storage()
+            .registered::<T>(owner.ty())?;
+        let root = self
             .execution
             .heap
-            .with_scope(|scope| scope.root_traced::<T>(owner.root(), tag, index))?)
+            .with_scope(|scope| scope.root_traced::<T>(owner.root(), tag, index))?;
+        Ok((root, expected.cloned()))
     }
 
     /// Invoke an installed callback that remains rooted during this call.

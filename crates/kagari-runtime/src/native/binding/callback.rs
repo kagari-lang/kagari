@@ -96,8 +96,7 @@ impl<T: DtoReference + DtoEncode> Return<Owned> for T {
     }
 
     fn finish(self, cx: &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault> {
-        let root = cx.encode_dto(self)?.into_root();
-        Ok(NativeOutput::Value(NativeValue::Ref(root.root)))
+        Ok(Output::encode(cx.encode_dto(self)?))
     }
 }
 
@@ -111,7 +110,7 @@ where
 
     fn finish(self, cx: &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault> {
         let root = reference(encode_registered(self, &mut cx.conversion(), 0)?)?;
-        Ok(NativeOutput::Value(NativeValue::Ref(root.root)))
+        Ok(NativeOutput::Value(NativeValue::Managed(root)))
     }
 }
 

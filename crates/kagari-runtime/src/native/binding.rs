@@ -212,7 +212,11 @@ pub(crate) enum NativeValue {
     Scalar(u64),
     String(String),
     FlatString(NativeString),
+    // Sealed Runtime operations construct the known result directly.
     Ref(Root),
+    // A provider can forward an existing root. Keep its actual type until
+    // the linked result or Option payload has been checked.
+    Managed(TypedRoot),
 }
 
 type NativeThunk = fn(NativeCtx<'_, '_>, [usize; 2]) -> Result<NativeOutput, NativeFault>;
@@ -364,7 +368,7 @@ pub(crate) struct PreparedNativeCall {
     pub(crate) result: PreparedNativeResult,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum PreparedNativeResult {
     Never,
     Unit,
@@ -376,14 +380,16 @@ pub(crate) enum PreparedNativeResult {
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum PreparedRefResult {
     Ordering {
         tags: [u16; 3],
         option: Option<NativeOptionLayout>,
     },
-    Direct,
-    Option(NativeOptionLayout),
+    /// The concrete carrier before a possible interface conversion.
+    Direct(Ty),
+    /// The linked Some payload, even if the provider returns a retained root.
+    Option(NativeOptionLayout, Ty),
     ScalarResult {
         error_variants: usize,
     },
@@ -482,11 +488,10 @@ impl<T> ManagedOutput<T> {
         self.0
     }
 
-    pub(crate) fn new(root: TypedRoot) -> Option<Self>
-    where
-        T: ReferenceType,
-    {
-        (root.ty() == &T::ty()).then_some(Self(root, PhantomData))
+    // Keep the real type for the consumer. Querying a provider marker
+    // again cannot authenticate a previously linked result.
+    pub(crate) fn new(root: TypedRoot) -> Self {
+        Self(root, PhantomData)
     }
 }
 
@@ -1106,7 +1111,7 @@ pub(super) mod carrier {
         }
 
         fn encode_value(self) -> NativeValue {
-            NativeValue::Ref(self.0.root)
+            NativeValue::Managed(self.0)
         }
 
         fn storage() -> Option<StorageUse> {

@@ -246,7 +246,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// The decoder branded this reference with its original parameter ordinal.
-    fn argument_type<T>(&self, value: &NativeRef<'call, Managed<T>>) -> Result<&Ty, NativeFault> {
+    fn argument_type<T>(&self, value: &NativeRef<'call, T>) -> Result<&Ty, NativeFault> {
         self.linked
             .signature
             .params
@@ -256,7 +256,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 
     pub(crate) fn root_argument<T>(
         &mut self,
-        value: &NativeRef<'call, Managed<T>>,
+        value: &NativeRef<'call, T>,
     ) -> Result<TypedRoot, NativeFault> {
         let ty = self.argument_type(value)?.clone();
         let slot = self.execution.scratch.refs[value.index()];
@@ -280,7 +280,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let root = self
             .execution
             .encode_dto(value, self.execution.conversion_limits)?;
-        Ok(ManagedOutput::new(root).expect("the exact encoded DTO type"))
+        Ok(ManagedOutput::new(root))
     }
 
     /// Copy an admitted structural argument into independent Rust data.
@@ -334,7 +334,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         value: &NativeRef<'call, Managed<T>>,
     ) -> Result<ManagedOutput<T>, NativeFault> {
         let root = self.root_argument(value)?;
-        Ok(ManagedOutput::new(root).expect("the exact typed Native argument"))
+        Ok(ManagedOutput::new(root))
     }
 
     /// Allocate a payload under its exact installed Native storage registration.
@@ -349,7 +349,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let ty = T::ty();
         let tag = self.execution.image.native_storage().tag::<T>(&ty)?;
         let root = self.alloc_payload_root(tag, payload)?;
-        Ok(ManagedOutput::new(TypedRoot { ty, root }).expect("the exact Native payload type"))
+        Ok(ManagedOutput::new(TypedRoot { ty, root }))
     }
 
     fn alloc_payload_root<T: NativePayload>(
@@ -686,7 +686,7 @@ impl Execution<'_> {
         linked: &PreparedNativeCall,
         output: NativeOutput,
     ) -> Result<Returned, Fault> {
-        Ok(match (linked.result, output) {
+        Ok(match (&linked.result, output) {
             (PreparedNativeResult::Never, _) => {
                 return Err(NativeFault::Failed("Never provider returned a value").into());
             }
@@ -704,7 +704,7 @@ impl Execution<'_> {
             (PreparedNativeResult::Ref { encoding, vtable }, output) => {
                 let slot = self.materialize_reference_output(encoding, output)?;
                 if let Some(table) = vtable {
-                    Returned::Ref(self.box_native_interface(table, slot)?)
+                    Returned::Ref(self.box_native_interface(*table, slot)?)
                 } else {
                     Returned::Ref(slot)
                 }
@@ -715,12 +715,12 @@ impl Execution<'_> {
 
     fn materialize_reference_output(
         &mut self,
-        encoding: PreparedRefResult,
+        encoding: &PreparedRefResult,
         output: NativeOutput,
     ) -> Result<GcSlot, Fault> {
         Ok(match (encoding, output) {
             (PreparedRefResult::Ordering { tags, option }, NativeOutput::Ordering(order)) => {
-                let [less, equal, greater] = tags;
+                let [less, equal, greater] = *tags;
                 let tag = match order {
                     Ordering::Less => less,
                     Ordering::Equal => equal,
@@ -730,27 +730,37 @@ impl Execution<'_> {
                     execution.enum_leaf(tag, None, cfg!(target_pointer_width = "64"))
                 };
                 match option {
-                    Some(layout) => self.native_option_ref(layout, make)?,
+                    Some(layout) => self.native_option_ref(*layout, make)?,
                     None => make(self)?,
                 }
             }
-            (PreparedRefResult::Direct, NativeOutput::Value(value)) => {
-                self.materialize_native_ref(value)?
+            (PreparedRefResult::Direct(expected), NativeOutput::Value(value)) => {
+                self.materialize_native_ref(value, expected)?
             }
-            (PreparedRefResult::Option(layout), NativeOutput::Option(value)) => {
-                self.native_option(layout, value)?
+            (PreparedRefResult::Option(layout, expected), NativeOutput::Option(value)) => {
+                self.native_option(*layout, expected, value)?
             }
             (
                 PreparedRefResult::ScalarResult { error_variants },
                 NativeOutput::ScalarResult(value),
-            ) => self.native_scalar_result(value, error_variants)?,
+            ) => self.native_scalar_result(value, *error_variants)?,
             _ => unreachable!("link proved the adapter reference carrier"),
         })
     }
 
-    fn materialize_native_ref(&mut self, value: NativeValue) -> Result<GcSlot, Fault> {
+    fn materialize_native_ref(
+        &mut self,
+        value: NativeValue,
+        expected: &Ty,
+    ) -> Result<GcSlot, Fault> {
         match value {
             NativeValue::Ref(root) => Ok(self.heap.root_slot(&root)?),
+            NativeValue::Managed(root) => {
+                if root.ty() != expected {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                Ok(self.heap.root_slot(root.root())?)
+            }
             NativeValue::String(text) => self.native_string(&text),
             NativeValue::FlatString(NativeString::Built(builder)) => {
                 Ok(self.heap.finish_string(builder)?)
@@ -763,6 +773,7 @@ impl Execution<'_> {
     fn native_option(
         &mut self,
         layout: NativeOptionLayout,
+        expected: &Ty,
         value: Option<NativeValue>,
     ) -> Result<GcSlot, Fault> {
         self.check_cancel()?;
@@ -771,9 +782,9 @@ impl Execution<'_> {
             (Some(NativeValue::Scalar(bits)), SlotBank::Scalar) => {
                 self.native_option_leaf(layout, Some(bits))
             }
-            (Some(value), SlotBank::Ref) => {
-                self.native_option_ref(layout, |execution| execution.materialize_native_ref(value))
-            }
+            (Some(value), SlotBank::Ref) => self.native_option_ref(layout, |execution| {
+                execution.materialize_native_ref(value, expected)
+            }),
             _ => unreachable!("link proved the Option payload bank"),
         }
     }
