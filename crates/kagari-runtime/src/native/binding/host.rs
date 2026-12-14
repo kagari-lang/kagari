@@ -15,13 +15,16 @@ use crate::{
     api::value::RegisteredHost,
     host::{HostBindings, HostBorrow, HostHandle},
     scalar::Scalar,
-    vm::native::{NativeCtx, host::HostCtx},
+    vm::{
+        dto::types::DtoEncode,
+        native::{NativeCtx, host::HostCtx},
+    },
 };
 
 use super::{
     Adapter, Arguments, NativeBindings, NativeFault, NativeInvoker, NativeLinkFault, NativeOutput,
     NativeRef, ResultEncoding,
-    carrier::{Output, Parameter, Parameters},
+    carrier::{NativeReturn, Output, Parameter, Parameters},
     signature,
 };
 
@@ -132,6 +135,17 @@ macro_rules! tuple_result {
         }
 
         impl<$($item: HostReturn),+> HostReturn for ($($item,)+) {}
+
+        // Only scalars and nested scalar tuples implement both sealed codecs.
+        // The DTO encoder checks each field and roots children across allocation.
+        impl<$($item: HostReturn + DtoEncode),+> NativeReturn for ($($item,)+) {
+            fn into_native_output(
+                self,
+                cx: &mut NativeCtx<'_, '_>,
+            ) -> Result<NativeOutput, NativeFault> {
+                Ok(Output::encode(cx.encode_dto(self)?))
+            }
+        }
     };
 }
 

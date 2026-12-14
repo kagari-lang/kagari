@@ -372,24 +372,33 @@ fn traced_child_type_stays_bound_to_its_registration() {
         STRING_FIELD.set(false);
         let save = stage.bind_export("retain").unwrap();
         let load = stage.bind_export("use_retained").unwrap();
+        let shared = Arc::new(SharedProgram::new(stage));
         (
-            Vm::dedicated(stage.image, RuntimeLimits::default()),
+            Vm::actor(shared.clone(), RuntimeLimits::default()),
+            shared,
             save,
             load,
         )
     };
 
-    let (mut actor, save, load) = install(false);
+    let (mut actor, shared, save, load) = install(false);
     let Value::Ref(owner) = actor.run_named(&save, &[], &cancel).unwrap() else {
         panic!("expected the traced owner");
     };
     STRING_FIELD.set(true);
+    // SAFETY: the idle actor has no frames. Only the retained owner
+    // protects the array as its field type is carried across an update.
+    unsafe { actor.heap.collect(&[]) }.unwrap();
+    let next = shared
+        .prepare(&cancel, |_| Ok(product.program().clone()))
+        .unwrap();
+    shared.publish(next).unwrap();
     assert!(matches!(
         actor.run_named(&load, &[Argument::Ref(&owner)], &cancel),
         Ok(Value::Scalar(40))
     ));
 
-    let (mut other, save, _) = install(true);
+    let (mut other, _, save, _) = install(true);
     assert!(matches!(
         other.run_named(&save, &[], &cancel),
         Err(error) if matches!(error.fault, Fault::InvalidAggregateLayout)

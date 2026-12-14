@@ -59,7 +59,7 @@ use crate::{
 };
 
 use self::{
-    carrier::{NominalArguments, Output, Parameters, ReceiverLoan},
+    carrier::{NativeReturn, NominalArguments, Output, Parameters, ReceiverLoan},
     host::HostAdapter,
     storage::{ManagedStorage, NativeStorageFault, StorageUse},
 };
@@ -114,6 +114,24 @@ impl NativeFault {
 }
 
 /// A synchronous Native callback over exact built-in argument and result carriers.
+/// Tuples of scalars can be nested. A Host capability anywhere in the result
+/// requires a Host callback with an authorized retention and borrow policy.
+///
+/// ```compile_fail,E0277
+/// use kagari_runtime::compact::{HostDeclaration, HostOutput, NativeCtx, NativeFault, NativeFn};
+/// use std::marker::PhantomData;
+///
+/// struct Escape<T>(PhantomData<T>);
+///
+/// impl<T: HostDeclaration> NativeFn for Escape<T> {
+///     type Args = ();
+///     type Output = (i32, (HostOutput<T>, bool));
+///
+///     fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<Self::Output, NativeFault> {
+///         unreachable!()
+///     }
+/// }
+/// ```
 ///
 /// ```
 /// use kagari_runtime::compact::{NativeCtx, NativeFault, NativeFn, NativeRef};
@@ -138,7 +156,7 @@ impl NativeFault {
 )]
 pub trait NativeFn {
     type Args: Parameters;
-    type Output: Output;
+    type Output: NativeReturn;
 
     #[allow(
         private_interfaces,
@@ -159,7 +177,7 @@ pub trait NativeFn {
 pub trait NativeLoanFn {
     type Receiver: ReceiverLoan;
     type Args: Parameters;
-    type Output: Output;
+    type Output: NativeReturn;
 
     #[allow(
         private_interfaces,
@@ -878,7 +896,7 @@ fn invoke<N: NativeFn>(
     next: [usize; 2],
 ) -> Result<NativeOutput, NativeFault> {
     let args = <N::Args as Parameters>::decode(&mut Arguments::new(&cx, next))?;
-    N::call(&mut cx, args).map(Output::encode)
+    N::call(&mut cx, args)?.into_native_output(&mut cx)
 }
 
 fn invoke_loan<N: NativeLoanFn>(
@@ -891,7 +909,8 @@ fn invoke_loan<N: NativeLoanFn>(
     let cancel = cx.cancel();
     let loan = <N::Receiver as ReceiverLoan>::lend(&mut cx, &receiver)?;
     let output = N::call(cancel, loan, args)?;
-    Ok(output.encode())
+    // The receiver loan ends before tuple conversion can allocate or collect.
+    output.into_native_output(&mut cx)
 }
 
 /// Only the linked thunk may start decoding from a verified outgoing window.
@@ -1006,6 +1025,25 @@ pub(super) mod carrier {
             None
         }
     }
+
+    /// Ordinary callbacks can return checked values and scalar tuples.
+    /// Host capabilities require the separate Host call and loan protocol.
+    pub(crate) trait NativeReturn: Output + Sized {
+        fn into_native_output(
+            self,
+            _: &mut NativeCtx<'_, '_>,
+        ) -> Result<NativeOutput, NativeFault> {
+            Ok(self.encode())
+        }
+    }
+
+    impl NativeReturn for Infallible {}
+
+    impl<T: ValueType> NativeReturn for PendingNative<T> {}
+
+    impl<T: ValueOutput> NativeReturn for T {}
+
+    impl<T: ValueOutput> NativeReturn for Option<T> {}
 
     impl Output for Infallible {
         const BOXED_OPTION: bool = false;

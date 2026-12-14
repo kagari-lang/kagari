@@ -70,6 +70,10 @@ operations backed by a shared Rust helper.
   In `SplitOnce`, the two `NativeRef` arguments identify managed strings for
   this call. Borrow text with `cx.string`, copy the fields into owned strings,
   then use `cx.encode_dto` to return the rooted pair inside `Option`.
+  A `NativeFn` or `NativeLoanFn` can directly return nested scalar tuples
+  with one to four elements at each level, such as `(i32, (i32, bool))`.
+  Conversion uses the actor's DTO limits after releasing a receiver loan.
+  Returning a Host capability at any depth requires a Host callback.
 - Closed types still require supported carriers. Passing an exact Script
   struct reference does not expose its fields, permit retention or turn a
   `Vec<i32>` into a Rust vector. Use Script methods for collection operations.

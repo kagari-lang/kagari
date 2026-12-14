@@ -161,20 +161,32 @@ impl NativeFn for NewCounter {
     }
 }
 
+struct Increment;
+
+impl NativeFn for Increment {
+    type Args = (i32,);
+    type Output = (i32, bool);
+
+    fn call(_: &mut NativeCtx<'_, '_>, (delta,): Self::Args) -> Result<Self::Output, NativeFault> {
+        Ok(delta.overflowing_add(1))
+    }
+}
+
 struct Bump;
 
 impl NativeLoanFn for Bump {
     type Receiver = MutableReceiver<RustCounter>;
     type Args = (i32,);
-    type Output = i32;
+    type Output = (i32, (i32, bool));
 
     fn call(
         _: &CancellationToken,
         counter: &mut RustCounter,
         (delta,): (i32,),
-    ) -> Result<i32, NativeFault> {
+    ) -> Result<Self::Output, NativeFault> {
+        let previous = counter.0;
         counter.0 += delta;
-        Ok(counter.0)
+        Ok((previous, (counter.0, previous != counter.0)))
     }
 }
 
@@ -204,8 +216,10 @@ impl<const CHECK_COLLECTION: bool> NativeFn for SetEdge<CHECK_COLLECTION> {
 }
 
 fn provider(owner: ModuleIdentity) -> ExecutableModule {
-    let method = |name, access, tail: Vec<_>| {
-        let mut import = native_import(&owner, name, vec![], Ty::builtin(BuiltinType::I32));
+    let number = Ty::builtin(BuiltinType::I32);
+    let pair = Ty::tuple(vec![number.clone(), Ty::builtin(BuiltinType::Bool)]);
+    let method = |name, access, tail: Vec<_>, result| {
+        let mut import = native_import(&owner, name, vec![], result);
         import.instance.declaration = DefinitionId::root(owner.clone())
             .unwrap()
             .child(DefinitionKind::Impl, "", 0)
@@ -248,11 +262,16 @@ fn provider(owner: ModuleIdentity) -> ExecutableModule {
                 native_import(&owner, "counter", vec![], nominal("Counter")),
                 vec![param("value", Ty::builtin(BuiltinType::I32))],
             ),
-            method("read", ReferenceAccess::Shared, vec![]),
+            declaration(
+                native_import(&owner, "increment", vec![], pair.clone()),
+                vec![param("delta", number.clone())],
+            ),
+            method("read", ReferenceAccess::Shared, vec![], number.clone()),
             method(
                 "bump",
                 ReferenceAccess::Mutable,
-                vec![param("delta", Ty::builtin(BuiltinType::I32))],
+                vec![param("delta", number.clone())],
+                Ty::tuple(vec![number, pair]),
             ),
             edge("set_edge"),
             edge("replace_edge"),
@@ -286,6 +305,7 @@ fn package<T: StorageType>(
         package.bind_native_storage::<Child>(&child.declaration)?;
         let id = |name| &native(provider, name).declaration;
         package.bind_native(id("counter"), typed::<NewCounter>())?;
+        package.bind_native(id("increment"), typed::<Increment>())?;
         if wrong_loan {
             package.bind_native_loan::<WrongRead>(id("read"))?;
         } else {
@@ -311,6 +331,9 @@ fn bindings() -> Bindings {
     bindings.bind_storage::<Child>(child).unwrap();
     bindings
         .bind_operation(authorized("counter"), typed::<NewCounter>())
+        .unwrap();
+    bindings
+        .bind_operation(authorized("increment"), typed::<Increment>())
         .unwrap();
     bindings.bind_loan::<Read>(authorized("read")).unwrap();
     bindings.bind_loan::<Bump>(authorized("bump")).unwrap();

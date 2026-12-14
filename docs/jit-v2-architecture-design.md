@@ -4523,3 +4523,25 @@ and Result chains, string concatenation and equal distinct strings, Vec
 iteration and each. JIT ratios 0.984–1.008. Sum of per-image median
 native preparation 168.88 → 169.44 ms and text unchanged at 338848 B.
 These script controls do not measure provider DTO conversion cost.
+
+### JV47 Keep Host tuples on the Host path
+
+Independent review reproduced an ordinary `NativeFn` returning
+`(i32, bool)`. Registration accepted the signature, but encoding a
+Host tuple reached an unreachable arm at ordinary result materialization.
+Restrict [ordinary outputs](../crates/kagari-runtime/src/native/binding.rs)
+to their own sealed carriers. Scalar tuples reuse the DTO converter
+after any receiver loan ends and follow JV46 typed materialization.
+[Host callbacks](native-registration.md#closed-declarations-and-typed-calls)
+retain their distinct lease and validation rules. An ordinary callback
+attempting to return a nested Host capability now fails at the Rust
+type boundary. No valid ordinary carrier was removed.
+
+The existing stripped policy fixture now checks both flat and nested
+results, mutation visible through an alias and the receiver loan.
+Also kept the fixed traced owner live through collection and publication
+with the new marker answer active. Five Runtime and two SDK tests passed,
+including Host reentry and scoped loan rejection. Positive and negative
+rustdoc examples passed. The latter also produced E0277 on the intended
+result bound in a separate compile. Local gates and fixture format
+passed, +23 effective production lines. No JIT lowering change.
