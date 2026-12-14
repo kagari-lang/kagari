@@ -214,6 +214,11 @@ impl Sampling {
 
 pub(super) fn run(overflow_checks: bool, mut args: impl Iterator<Item = String>) {
     let mode = args.next().expect("AWFY mode");
+    #[cfg(feature = "jit-dump")]
+    assert_eq!(
+        mode, "jit",
+        "diagnostic builds require a checked JIT invocation"
+    );
     let cancel = CancellationToken::default();
     if mode == "profile" {
         let name = args.next().unwrap();
@@ -237,6 +242,11 @@ pub(super) fn run(overflow_checks: bool, mut args: impl Iterator<Item = String>)
         batch_ms: args.next().unwrap().parse().unwrap(),
         probe: args.next().unwrap().parse().unwrap(),
     };
+    #[cfg(feature = "jit-dump")]
+    assert!(
+        sampling.warmups == 0 && sampling.samples == 1 && sampling.batch_ms == 0,
+        "diagnostic builds require one sample without warmup or batching"
+    );
     let sdk = (mode != "lua").then(|| {
         let (source, engine) = benchmark_sdk();
         let engine = if mode == "jit" {

@@ -6,7 +6,11 @@ mod plan;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod tests;
 
+#[cfg(feature = "jit-dump")]
+use self::plan::Call;
 use super::CodeMemory;
+#[cfg(feature = "jit-dump")]
+use crate::dump::Recording;
 use crate::{CraneliftBackend, internal_error, with_inline_stack_probes};
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
@@ -39,14 +43,35 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .expect("exclusive owner")
             .as_mut()
             .expect("new owner");
+        #[cfg(feature = "jit-dump")]
+        // SAFETY: the default JITModule provider makes finalized pages readable.
+        let module = &mut unsafe { Recording::new(module) }
+            .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
         let plans = plan::prepare(module, bodies, cancel)?;
         for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
-                entries[i] = Some(lower::define_linked(
-                    module, None, body, cancel, plan, bodies,
-                )?);
+                #[cfg(feature = "jit-dump")]
+                let core = plan.core.map(|t| t.id);
+                #[cfg(feature = "jit-dump")]
+                let routes = plan
+                    .calls
+                    .iter()
+                    .map(|&((pc, target), call)| {
+                        let native = match call {
+                            Call::Expand(_) => None,
+                            Call::Machine(target) => Some(target.id),
+                        };
+                        (pc, target, native)
+                    })
+                    .collect::<Vec<_>>();
+                let entry = lower::define_linked(module, None, body, cancel, plan, bodies)?;
+                #[cfg(feature = "jit-dump")]
+                module
+                    .body(i, core, entry.0, body, &routes)
+                    .map_err(|e| internal_error(format!("write projected body {e}")))?;
+                entries[i] = Some(entry);
             }
         }
         check_cancel(cancel)?;

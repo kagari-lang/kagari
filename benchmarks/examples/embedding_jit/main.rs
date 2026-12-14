@@ -168,6 +168,8 @@ fn main() -> Result<()> {
             _ => panic!("expected [--check] [--reverse]"),
         }
     }
+    #[cfg(feature = "jit-dump")]
+    assert!(check, "diagnostic builds require --check");
     let plain = Engine::builder().with_jit().build()?;
     let registered = Engine::builder()
         .with_jit()

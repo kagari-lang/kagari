@@ -120,6 +120,43 @@ those optimizations and cannot establish physical allocation counts.
 Java has no matching actor, Host capabilities, reload or VM stack quotas.
 Keep these per-case controls separate from the AWFY score.
 
+### Inspect JIT code
+
+Build a separate diagnostic worker and select an output root explicitly.
+Use these workers for checks only. Rebuild without the feature for timing.
+
+```sh
+cargo build --locked --release -p kagari-bench --features jit-dump --bin kagari-bench --example raw_cranelift
+KAGARI_JIT_DUMP=target/inspect/raw target/release/examples/raw_cranelift speed --check
+KAGARI_JIT_DUMP=target/inspect/jit target/release/kagari-bench --check --micro-ops --only=array_i32_rw
+```
+
+An image gets its own directory. Each `funcidN` has CLIF before Cranelift
+module definition (after Kagari-specific optimization), CLIF after codegen,
+VCode, and finally the relocated function bytes in `.bin`. Read raw kernel
+names from the first line of `.before`. For Kagari look up the wire index
+and C entry in the first line of `.projected`. Its filename identifies
+the call target, which may differ from the C entry. The last line lists
+the call PC, target wire index and selected machine FuncId for each planned
+site. None means expansion. Check the planned route against
+`OUTER_DIRECT_ENTRIES`, which counts direct descendants of an actual
+top-level machine invocation. Runtime re-entry starts a separate count.
+Lengths exclude inter-function alignment, veneers and the GOT.
+Disassemble as native binary data. Treat
+absolute addresses and relocations as local to this process.
+
+AWFY uses an existing artifact and one checked invocation, e.g.
+`KAGARI_JIT_DUMP=target/inspect/queens target/release/kagari-bench awfy jit full 0 1 0 false queens 0 PATH_TO_KBC`.
+The `embedding_jit` and `script_collections` examples also accept
+`--check` with this feature. Discard timing columns from these runs.
+On Apple silicon, change to a single image directory. For example,
+inspect the first function using the host's LLVM tools.
+
+```sh
+printf '.text\n.globl _code\n_code:\n.incbin "funcid0.bin"\n' | clang -arch arm64 -x assembler -c -o image.o -
+xcrun llvm-objdump --no-show-raw-insn -d image.o
+```
+
 ### JIT isolation controls
 
 For a paired JIT comparison use the [saved-worker driver](tools/jit_pair.py).
@@ -162,6 +199,31 @@ Different products require `--compare-producers`. For original, forms, micro or 
 `--overflow-checks off` on both sides or `--compare-overflow` with the
 same binary twice for checked A and wrapping B. Keep these comparisons
 separate from the interpreter gates and [AWFY](tools/awfy_pair.py).
+
+For a native reference use the two matching release binaries from one
+revision. Keep the default checked run separate from wrapping arithmetic.
+
+```sh
+uv run python benchmarks/tools/jit_reference.py "$a/kagari-bench" "$a/raw_cranelift" --rounds 4
+uv run python benchmarks/tools/jit_reference.py "$a/kagari-bench" "$a/raw_cranelift" --overflow-checks off
+```
+
+[The driver](tools/jit_reference.py) rotates nine processes per round.
+Three run the original, forms and micro suites. Six cover all three raw
+levels with a loop test at the header or the back edge (`--latch`).
+Reverse case order on alternating rounds. Verify input, checksum and
+policy for every alternative. For each workload use one implementation
+and level with the lowest median across the run. Report the median and
+range of same-round JIT/reference ratios. Find all candidate times,
+phase medians, text sizes and switch call counts in `results.json`.
+
+The diagnostic geometric mean gives each row with a limit one vote.
+It is withheld if the ordinary call no longer has a plausible execution
+count. Confirm the actual machine edge and exclude Runtime transfers in
+a separate diagnostic run. A folded call belongs with removable calls
+and requires another surviving call to cover the ordinary-call target.
+The raw workers have no actor, quota, collection or reload behavior.
+Account separately for those differences even on equivalent payloads.
 
 Run from the repository root. Keep builds and diagnostics outside timing.
 The [audit](../docs/jit-v2-architecture-design.md#compiler-and-jit-audit)

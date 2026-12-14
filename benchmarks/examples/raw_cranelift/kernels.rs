@@ -1,14 +1,14 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
 //! checked overflow stops the process. There is no Runtime trap adapter.
-use super::{BUCKETS, Method, READERS};
+use super::{BUCKETS, Edges, Method, READERS, Wrapper};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
     immediates::Ieee64,
     types::{I32, I64},
 };
-use cranelift_frontend::FunctionBuilder;
+use cranelift_frontend::{FunctionBuilder, Switch};
 use std::{iter::once, mem::offset_of};
 
 fn add<const CHECKED: bool>(b: &mut FunctionBuilder, x: Value, y: Value) -> Value {
@@ -74,42 +74,52 @@ fn field(b: &mut FunctionBuilder, object: Value, offset: i32) -> Value {
 
 // Each loop passes the induction variable followed by its live values.
 // The same 0 <= i < n <= i32::MAX proof permits an unchecked increment.
-fn counted<const N: usize>(
+fn counted<const LATCH: bool, const N: usize>(
     b: &mut FunctionBuilder,
     n: Value,
     initial: [Value; N],
     step: impl FnOnce(&mut FunctionBuilder, Value, [Value; N]) -> [Value; N],
 ) -> [Value; N] {
     let head = b.create_block();
-    let body = b.create_block();
+    let body = (!LATCH).then(|| b.create_block());
     let exit = b.create_block();
     let i = b.append_block_param(head, I32);
-    let state = initial.map(|v| {
-        let ty = b.func.dfg.value_type(v);
-        b.append_block_param(head, ty)
-    });
-    let edge = |index: Value, state: [Value; N]| {
-        once(index)
-            .chain(state)
-            .map(BlockArg::from)
-            .collect::<Vec<_>>()
+    let mut params = |block| {
+        initial.map(|v| {
+            let ty = b.func.dfg.value_type(v);
+            b.append_block_param(block, ty)
+        })
+    };
+    let state = params(head);
+    let out = if LATCH { params(exit) } else { state };
+    let advance = |b: &mut FunctionBuilder, index: Value, values: [Value; N]| {
+        let done = values.map(BlockArg::from);
+        let next = once(BlockArg::from(index)).chain(done).collect::<Vec<_>>();
+        if LATCH {
+            let more = b.ins().icmp(IntCC::SignedLessThan, index, n);
+            b.ins().brif(more, head, &next, exit, &done);
+        } else {
+            b.ins().jump(head, &next);
+        }
     };
     let zero = b.ins().iconst(I32, 0);
-    b.ins().jump(head, &edge(zero, initial));
+    advance(b, zero, initial);
     b.switch_to_block(head);
-    let more = b.ins().icmp(IntCC::SignedLessThan, i, n);
-    b.ins().brif(more, body, &[], exit, &[]);
-    b.switch_to_block(body);
+    if let Some(body) = body {
+        let more = b.ins().icmp(IntCC::SignedLessThan, i, n);
+        b.ins().brif(more, body, &[], exit, &[]);
+        b.switch_to_block(body);
+    }
     let updated = step(b, i, state);
     let next = b.ins().iadd_imm_s(i, 1);
-    b.ins().jump(head, &edge(next, updated));
+    advance(b, next, updated);
     b.switch_to_block(exit);
-    state
+    out
 }
 
 // Compare three distinct machine callees at one dynamic site to a version
 // where all methods have been proven to read the same immutable field.
-fn rotate<const CHECKED: bool>(
+fn rotate<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     n: Value,
     methods: Value,
@@ -129,7 +139,7 @@ fn rotate<const CHECKED: bool>(
     });
     let zero = b.ins().iconst(I32, 0);
     let [x, y, z] = initial;
-    let [total, ..] = counted(
+    let [total, ..] = counted::<LATCH, _>(
         b,
         n,
         [zero, x, y, z],
@@ -147,21 +157,25 @@ fn rotate<const CHECKED: bool>(
     total
 }
 
-fn float_loop(b: &mut FunctionBuilder, n: Value) -> Value {
+fn float_loop<const LATCH: bool>(b: &mut FunctionBuilder, n: Value) -> Value {
     let init = b.ins().f64const(Ieee64::with_float(2.0));
     let nine = b.ins().f64const(Ieee64::with_float(9.0));
     // State alternates between finite, exactly representable 2 and 7.
     // Multiplication by -1 is exact, so the subtraction rounds identically.
-    let [state] = counted(b, n, [init], |b, _, [value]| [b.ins().fsub(nine, value)]);
+    let [state] = counted::<LATCH, _>(b, n, [init], |b, _, [value]| [b.ins().fsub(nine, value)]);
     b.ins().fcvt_to_sint_sat(I32, state)
 }
 
-fn fields<const CHECKED: bool>(b: &mut FunctionBuilder, n: Value, object: Option<Value>) -> Value {
+fn fields<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    object: Option<Value>,
+) -> Value {
     let one = b.ins().iconst(I32, 1);
     // Each field increases by one every other iteration. For n <= i32::MAX
     // neither field can overflow. The final checksum follows the build policy.
     let [left, right] = if let Some(ptr) = object {
-        counted(b, n, [], |b, _, []| {
+        counted::<LATCH, _>(b, n, [], |b, _, []| {
             let left = field(b, ptr, 8);
             let right = field(b, ptr, 16);
             let value = b.ins().iadd(left, one);
@@ -176,7 +190,7 @@ fn fields<const CHECKED: bool>(b: &mut FunctionBuilder, n: Value, object: Option
     } else {
         // The receiver cannot escape. Promote both fields to loop parameters.
         let two = b.ins().iconst(I32, 2);
-        counted(b, n, [one, two], |b, _, [left, right]| {
+        counted::<LATCH, _>(b, n, [one, two], |b, _, [left, right]| {
             [right, b.ins().iadd(left, one)]
         })
     };
@@ -246,6 +260,19 @@ fn packed<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value, i: Value, on
     b.ins().store(mem, value, addr, 0);
 }
 
+fn packed_loop<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    data: Value,
+) -> Value {
+    let one = b.ins().iconst(I32, 1);
+    counted::<LATCH, _>(b, n, [], |b, i, []| {
+        packed::<CHECKED>(b, data, i, one);
+        []
+    });
+    checksum::<CHECKED>(b, data)
+}
+
 fn checksum<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value) -> Value {
     let mem = MemFlagsData::trusted();
     let first = b.ins().load(I32, mem, ptr, 0);
@@ -259,17 +286,21 @@ fn checksum<const CHECKED: bool>(b: &mut FunctionBuilder, ptr: Value) -> Value {
 
 // The caller bounds n by the capacity of the freshly cleared packed tail.
 // After pass one size == n. Neither growth nor a logical bounds miss is possible.
-fn vector<const CHECKED: bool>(b: &mut FunctionBuilder, n: Value, data: Value) -> Value {
+fn vector<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    data: Value,
+) -> Value {
     let mem = MemFlagsData::trusted();
     let zero = b.ins().iconst(I32, 0);
     let one = b.ins().iconst(I32, 1);
-    counted(b, n, [], |b, i, []| {
+    counted::<LATCH, _>(b, n, [], |b, i, []| {
         let slot = address(b, data, i);
         let value = nonnegative_rem(b, i, 97);
         b.ins().store(mem, value, slot, 0);
         []
     });
-    counted(b, n, [], |b, i, []| {
+    counted::<LATCH, _>(b, n, [], |b, i, []| {
         let slot = address(b, data, i);
         let value = b.ins().load(I32, mem, slot, 0);
         let value = mul::<CHECKED>(b, value, 3);
@@ -277,7 +308,7 @@ fn vector<const CHECKED: bool>(b: &mut FunctionBuilder, n: Value, data: Value) -
         b.ins().store(mem, value, slot, 0);
         []
     });
-    let [sum] = counted(b, n, [zero], |b, i, [sum]| {
+    let [sum] = counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
         let slot = address(b, data, i);
         let value = b.ins().load(I32, mem, slot, 0);
         [add::<CHECKED>(b, sum, value)]
@@ -310,7 +341,7 @@ fn probe(b: &mut FunctionBuilder, keys: Value, key: Value) -> (Value, Value, Val
     (index, slot, hit)
 }
 
-fn map<const CHECKED: bool>(b: &mut FunctionBuilder, args: &[Value]) -> Value {
+fn map<const CHECKED: bool, const LATCH: bool>(b: &mut FunctionBuilder, args: &[Value]) -> Value {
     let [n, stride, keys, values]: [Value; 4] = args.try_into().unwrap();
     let mem = MemFlagsData::trusted();
     let zero = b.ins().iconst(I32, 0);
@@ -335,13 +366,13 @@ fn map<const CHECKED: bool>(b: &mut FunctionBuilder, args: &[Value]) -> Value {
         let value = b.ins().load(I32, mem, slot, 0);
         b.ins().select(hit, value, missing)
     };
-    counted(b, n, [], |b, i, []| {
+    counted::<LATCH, _>(b, n, [], |b, i, []| {
         let k = key(b, i);
         let value = nonnegative_rem(b, i, 97);
         insert(b, k, value);
         []
     });
-    counted(b, n, [], |b, i, []| {
+    counted::<LATCH, _>(b, n, [], |b, i, []| {
         let k = key(b, i);
         let value = get(b, k);
         let updated = add::<CHECKED>(b, value, one);
@@ -349,7 +380,7 @@ fn map<const CHECKED: bool>(b: &mut FunctionBuilder, args: &[Value]) -> Value {
         insert(b, k, updated);
         []
     });
-    let [sum] = counted(b, n, [zero], |b, i, [sum]| {
+    let [sum] = counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
         let k = key(b, i);
         let value = get(b, k);
         [add::<CHECKED>(b, sum, value)]
@@ -357,7 +388,77 @@ fn map<const CHECKED: bool>(b: &mut FunctionBuilder, args: &[Value]) -> Value {
     sum
 }
 
-pub(super) fn emit<const CHECKED: bool>(
+// Isolate the dispatch itself from the direct-call protocol.
+fn switch_table<const CHECKED: bool>(b: &mut FunctionBuilder, sum: Value, i: Value) -> Value {
+    let index = b.ins().band_imm_u(i, 7);
+    let mut dispatch = Switch::new();
+    let done = b.create_block();
+    let value = b.append_block_param(done, I32);
+    let arms = [7, 19, 3, 29, 11, 23, 5, 17].map(|k| (b.create_block(), k));
+    for (i, (block, _)) in arms.iter().enumerate() {
+        dispatch.set_entry(i as u128, *block);
+    }
+    // The masked index cannot reach the default destination.
+    dispatch.emit(b, index, arms[0].0);
+    for (block, k) in arms {
+        b.switch_to_block(block);
+        let score = b.ins().iconst(I32, k);
+        b.ins().jump(done, &[score.into()]);
+    }
+    b.switch_to_block(done);
+    add::<CHECKED>(b, sum, value)
+}
+
+// The selector is in 0..8. Pack the eight literal arms into one word.
+// Both versions execute the same checked sum with the previous result.
+fn switch_step<const CHECKED: bool>(b: &mut FunctionBuilder, sum: Value, i: Value) -> Value {
+    let arms = i64::from_le_bytes([7, 19, 3, 29, 11, 23, 5, 17]);
+    let table = b.ins().iconst(I64, arms);
+    let index = b.ins().band_imm_u(i, 7);
+    let shift = b.ins().ishl_imm_u(index, 3);
+    let bits = b.ins().ushr(table, shift);
+    let low = b.ins().ireduce(I32, bits);
+    let score = b.ins().band_imm_u(low, 255);
+    add::<CHECKED>(b, sum, score)
+}
+
+fn references<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    base: Value,
+    init: Value,
+) -> Value {
+    let mem = MemFlagsData::trusted();
+    let ptr = b.func.dfg.value_type(base);
+    let first = offset_of!(Edges, tail) as i32;
+    let last = first + 7 * ptr.bytes() as i32;
+    let [carry] = counted::<LATCH, _>(b, n, [init], |b, i, [carry]| {
+        let index = b.ins().band_imm_u(i, 7);
+        let index = if ptr == I64 {
+            b.ins().uextend(ptr, index)
+        } else {
+            index
+        };
+        let offset = b
+            .ins()
+            .ishl_imm_u(index, ptr.bytes().trailing_zeros() as i64);
+        let slot = b.ins().iadd(base, offset);
+        let old = b.ins().load(ptr, mem, slot, first);
+        b.ins().store(mem, carry, slot, first);
+        [old]
+    });
+    let a = b.ins().load(ptr, mem, base, first);
+    let z = b.ins().load(ptr, mem, base, last);
+    let x = field(b, a, 8);
+    let y = field(b, z, 8);
+    let y = mul::<CHECKED>(b, y, 2);
+    let total = add::<CHECKED>(b, x, y);
+    let z = field(b, carry, 8);
+    let z = mul::<CHECKED>(b, z, 4);
+    add::<CHECKED>(b, total, z)
+}
+
+pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     name: &str,
     args: &[Value],
@@ -367,32 +468,67 @@ pub(super) fn emit<const CHECKED: bool>(
     match name {
         _ if READERS.contains(&name) => return field(b, n, 8),
         "interface_poly" | "interface_poly_scalarized" => {
-            return rotate::<CHECKED>(b, n, args[1], name == "interface_poly_scalarized");
+            return rotate::<CHECKED, LATCH>(b, n, args[1], name == "interface_poly_scalarized");
         }
-        "float_f64_loop" => return float_loop(b, n),
-        "vec_expanded_reserved" => return vector::<CHECKED>(b, n, args[1]),
-        "map_expanded" => return map::<CHECKED>(b, args),
+        "float_f64_loop" => return float_loop::<LATCH>(b, n),
+        "array_i32_rw" => return packed_loop::<CHECKED, LATCH>(b, n, args[1]),
+        // Starting from 256 zeros, even i32::MAX trips add at most
+        // 8,388,608 per slot. The weighted checksum fits in 58,720,256.
+        "array_i32_rw_proven" => return packed_loop::<false, LATCH>(b, n, args[1]),
+        "array_ref_rw" => return references::<CHECKED, LATCH>(b, n, args[1], args[2]),
+        "struct_field_rw" => {
+            // The wrapper never escapes and its state reference is immutable.
+            let ptr = b.func.dfg.value_type(args[1]);
+            let pair = b.ins().load(
+                ptr,
+                MemFlagsData::trusted(),
+                args[1],
+                offset_of!(Wrapper, tail) as i32,
+            );
+            return fields::<CHECKED, LATCH>(b, n, Some(pair));
+        }
+        "switch_step" => return switch_step::<CHECKED>(b, args[0], args[1]),
+        "switch_step_table" => return switch_table::<CHECKED>(b, args[0], args[1]),
+        "switch_dispatch" | "switch_call" | "switch_dispatch_table" | "switch_call_table" => {
+            let zero = b.ins().iconst(I32, 0);
+            return counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+                [match target {
+                    Some(f) => {
+                        let call = b.ins().call(f, &[sum, i]);
+                        b.inst_results(call)[0]
+                    }
+                    None if name == "switch_dispatch_table" => switch_table::<CHECKED>(b, sum, i),
+                    None => switch_step::<CHECKED>(b, sum, i),
+                }]
+            })[0];
+        }
+        "nested_loop" => {
+            let zero = b.ins().iconst(I32, 0);
+            let width = b.ins().iconst(I32, 16);
+            return counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+                let row = b.ins().band_imm_u(i, 31);
+                counted::<LATCH, _>(b, width, [sum], |b, j, [total]| {
+                    // Both terms are nonnegative and their sum is at most 46.
+                    let term = b.ins().iadd(row, j);
+                    [add::<CHECKED>(b, total, term)]
+                })
+            })[0];
+        }
+        "vec_expanded_reserved" => return vector::<CHECKED, LATCH>(b, n, args[1]),
+        "map_expanded" => return map::<CHECKED, LATCH>(b, args),
         "struct_field_flat_rw" | "struct_field_scalarized" => {
-            return fields::<CHECKED>(b, n, args.get(1).copied());
+            return fields::<CHECKED, LATCH>(b, n, args.get(1).copied());
         }
         "step" | "mix" => return step::<CHECKED>(b, n, name == "step"),
         "fibonacci" => return fib::<CHECKED>(b, target.unwrap(), n, 1),
         "fib_inline" => return fib::<CHECKED>(b, target.unwrap(), n, 2),
         _ => {}
     }
-    if name == "array_i32_rw" {
-        let one = b.ins().iconst(I32, 1);
-        counted(b, n, [], |b, i, []| {
-            packed::<CHECKED>(b, args[1], i, one);
-            []
-        });
-        return checksum::<CHECKED>(b, args[1]);
-    }
     let zero = b.ins().iconst(I32, 0);
     let init = b
         .ins()
         .iconst(I32, if name.starts_with("branches") { 7 } else { 1 });
-    let [_, total] = counted(b, n, [init, zero], |b, i, [mut state, sum]| {
+    let [_, total] = counted::<LATCH, _>(b, n, [init, zero], |b, i, [mut state, sum]| {
         let term = match name {
             "arithmetic" => rem(b, i, 97),
             "arithmetic_unsigned" => nonnegative_rem(b, i, 97),

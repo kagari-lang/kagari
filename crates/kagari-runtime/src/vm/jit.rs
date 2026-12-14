@@ -13,6 +13,11 @@ use std::{
     slice,
     sync::Arc,
 };
+#[cfg(feature = "jit-dump")]
+use std::{
+    env,
+    io::{self, Write},
+};
 
 use kagari_bytecode::{program::SlotBank, word::Opcode};
 use kagari_exec::{
@@ -289,6 +294,19 @@ impl Execution<'_> {
         // The argument pointer is consumed before the first helper.
         // The entry never retains pointers or unwinds through the ABI.
         let status = unsafe { native.invoke(&mut context, args, &mut result) };
+        #[cfg(feature = "jit-dump")]
+        if active
+            && state.execution.scratch.frames.len() == 1
+            && env::var_os("KAGARI_JIT_DUMP").is_some()
+        {
+            // Count only children of this machine invocation. A call
+            // through Runtime starts an independent invocation.
+            let _ = writeln!(
+                io::stderr(),
+                "OUTER_DIRECT_ENTRIES,{}",
+                context.direct_entries
+            );
+        }
         let stopped = state.stopped;
         if context.direct_entries != 0 {
             let total = &mut self

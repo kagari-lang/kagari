@@ -266,6 +266,8 @@ fn main() -> Result<(), String> {
             _ => return Err("expected [--check] [--reverse] [--only KEY]".into()),
         }
     }
+    #[cfg(feature = "jit-dump")]
+    assert!(check, "diagnostic builds require --check");
     let mut selected = cases();
     if let Some(key) = &only {
         let Some(case) = selected.iter().find(|case| case.key() == *key) else {

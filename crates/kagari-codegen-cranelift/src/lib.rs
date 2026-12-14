@@ -1,4 +1,6 @@
 //! Host-native compilation of checked executable facts. Execution belongs to the runtime.
+#[cfg(feature = "jit-dump")]
+pub mod dump;
 mod jit;
 mod object;
 

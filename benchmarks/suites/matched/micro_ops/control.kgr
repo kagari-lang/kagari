@@ -21,6 +21,31 @@ pub fn switch_dispatch() -> i32 {
     sum
 }
 
+fn switch_step(sum: i32, i: i32) -> i32 {
+    val value = match i & 7 {
+        0 => 7,
+        1 => 19,
+        2 => 3,
+        3 => 29,
+        4 => 11,
+        5 => 23,
+        6 => 5,
+        7 => 17,
+        _ => 0,
+    };
+    sum + value
+}
+
+pub fn switch_call() -> i32 {
+    var i = 0;
+    var sum = 0;
+    while i < __N__ {
+        sum = switch_step(sum, i);
+        i += 1;
+    }
+    sum
+}
+
 fn tail_sum(remaining: i32, sum: i32) -> i32 {
     if remaining == 0 {
         return sum;

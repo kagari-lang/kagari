@@ -38,6 +38,11 @@ fn main() {
         return;
     }
     let options = Options::parse(overflow_checks, args);
+    #[cfg(feature = "jit-dump")]
+    assert!(
+        options.compare_native() && options.samples == 1 && options.warmups == 0 && !options.aot,
+        "diagnostic builds require a JIT suite with --check"
+    );
     eprintln!(
         "BENCH_OVERFLOW_CHECKS,{}",
         if overflow_checks { "on" } else { "off" }

@@ -28,6 +28,40 @@ local function switch_dispatch()
     return sum
 end
 
+local function switch_step(sum, i)
+    local selector = i & 7
+    local value
+    if selector == 0 then
+        value = 7
+    elseif selector == 1 then
+        value = 19
+    elseif selector == 2 then
+        value = 3
+    elseif selector == 3 then
+        value = 29
+    elseif selector == 4 then
+        value = 11
+    elseif selector == 5 then
+        value = 23
+    elseif selector == 6 then
+        value = 5
+    elseif selector == 7 then
+        value = 17
+    else
+        value = 0
+    end
+    return sum + value
+end
+
+local function switch_call()
+    local i, sum = 0, 0
+    while i < __N__ do
+        sum = switch_step(sum, i)
+        i = i + 1
+    end
+    return sum
+end
+
 local function tail_sum(remaining, sum)
     if remaining == 0 then
         return sum
@@ -110,6 +144,7 @@ end
 
 return {
     switch_dispatch = switch_dispatch,
+    switch_call = switch_call,
     tail_recursion = tail_recursion,
     call_one_arg_scalar = call_one_arg_scalar,
     call_multi_arg_scalar = call_multi_arg_scalar,

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import gates
 import jit_pair
+import jit_reference
 import matched
 from matched import parse_args
 from results import FORMS, MICRO_CASES, ORIGINAL, EvidenceError, fixture_names, native_report
@@ -290,6 +291,21 @@ class MatchedHarnessTests(unittest.TestCase):
             self.assertEqual(row["pair_ratios"], [2, 3, 1, 4])
             self.assertEqual(row["ratio"], 2.5)
             self.assertNotEqual(row["candidate_ns"] / row["baseline_ns"], row["ratio"])
+
+    def test_reference_keeps_one_implementation_and_checks_even_losing_controls(self):
+        times = [{("jit", "script"): 300, ("speed", "plain"): slow,
+                  ("speed", "bounded"): fast, ("none", "bounded"): other,
+                  ("none", "plain"): 450}
+                 for slow, fast, other in [(300, 150, 100), (140, 210, 600), (280, 200, 700)]]
+        contracts = {("execute", name): (250, 42, None) for name in ("script", "plain", "bounded")}
+        with patch.object(jit_reference, "CASES", {"script": (1.1, ("plain", "bounded"))}), \
+                patch.object(jit_reference, "LEVELS", ("none", "speed")):
+            row, = jit_reference.compare(times, contracts)
+            self.assertEqual(row["reference"], "speed/bounded")
+            self.assertEqual(row["ratio"], 1.5)
+            contracts["execute", "plain"] = (249, 42, None)
+            with self.assertRaisesRegex(EvidenceError, "mismatch for script/plain"):
+                jit_reference.compare(times, contracts)
 
     def test_focused_micro_modes_are_explicit_and_interpreter_only(self):
         _, args, _ = parse_args(["--micro-ops", "--group", "enum", "--kagari-only", "--precompile"])

@@ -271,6 +271,16 @@ impl<'a> Comparison<'a> {
         let make_timing_actor =
             |program: &Program| (program.runtime(self.limits), entry.bind(program));
         let mut jit_actor = jit.map(make_timing_actor);
+        #[cfg(feature = "jit-dump")]
+        if let Some((actor, function)) = &mut jit_actor {
+            // Let the first entry establish Scratch capacity before
+            // checking the warmed direct-call path without observation.
+            let value = invoke(actor, *function, self.cancel);
+            case.verify(Backend::Jit, value.into(), 1);
+        }
+        let initial_entries = jit_actor
+            .as_ref()
+            .map_or(0, |(actor, _)| actor.jit_entries());
         let mut aot_actor = aot.map(make_timing_actor);
         let cancel = self.cancel;
         let vm_function = entry.bind(self.interpreter);
@@ -310,6 +320,18 @@ impl<'a> Comparison<'a> {
                     Backend::Lua => case.timed(backend, sample, &mut lua),
                 }
             }
+        }
+        // Observation selects ordinary call admission. Read the existing
+        // actor counter outside timing to see which entries actually ran.
+        if options.fixture_evidence
+            && let Some((actor, _)) = jit_actor
+        {
+            let invocations = options.warmups + options.samples * case.batch;
+            let entries = actor.jit_entries() - initial_entries;
+            eprintln!(
+                "UNOBSERVED_JIT_ENTRIES,{},{invocations},{entries}",
+                case.report.name
+            );
         }
     }
 }

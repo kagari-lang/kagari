@@ -126,6 +126,7 @@ impl Case {
 
 const CASES: &[Case] = &[
     Case::new("switch_dispatch", CONTROL, switch_score),
+    Case::new("switch_call", CONTROL, switch_score),
     Case::new("tail_recursion", CONTROL, |n| n * (n + 1) / 2).with_size(1000),
     Case::new("call_one_arg_scalar", CONTROL, |n| 13 * n),
     Case::new("call_multi_arg_scalar", CONTROL, |n| 13 * n),

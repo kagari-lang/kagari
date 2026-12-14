@@ -7,12 +7,14 @@ publish = false
 
 [features]
 diagnostics = []
+jit-dump = ["dep:kagari-codegen-cranelift", "kagari-codegen-cranelift/jit-dump", "kagari-runtime/jit-dump"]
 
 [dependencies]
 kagari-base.workspace = true
 kagari-source.workspace = true
 kagari-stdlib.workspace = true
 kagari-bytecode.workspace = true
+kagari-codegen-cranelift = { workspace = true, optional = true }
 kagari-exec.workspace = true
 kagari-types.workspace = true
 kagari = { workspace = true, features = ["source", "jit", "stdlib"] }

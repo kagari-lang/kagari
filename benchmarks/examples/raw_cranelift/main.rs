@@ -10,9 +10,12 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
 use cranelift_native::builder as native_builder;
-use std::{collections::HashMap, env, hint::black_box, mem, time::Instant};
+#[cfg(feature = "jit-dump")]
+use kagari_codegen_cranelift::dump::Recording;
+use kagari_exec::heap::{self, ArrayKind};
+use std::{collections::HashMap, env, hint::black_box, mem, ptr, time::Instant};
 
-const CASES: [(&str, i32, i32); 19] = [
+const CASES: [(&str, i32, i32); 35] = [
     ("arithmetic", 50000, 2398830),
     ("branches", 30000, 775385),
     ("calls", 10000, 8283268),
@@ -34,7 +37,44 @@ const CASES: [(&str, i32, i32); 19] = [
     ("arithmetic_unsigned", 50000, 2398830),
     ("branches_specialized", 30000, 775385),
     ("calls_specialized", 10000, 8283268),
+    ("array_i32_rw_proven", 50003, 1366),
+    ("switch_dispatch", 50003, 712529),
+    ("switch_call", 50003, 712529),
+    ("switch_dispatch_table", 50003, 712529),
+    ("switch_call_table", 50003, 712529),
+    ("nested_loop", 3127, 1149080),
+    ("array_ref_rw", 50003, 13),
+    ("struct_field_rw", 50003, 75009),
+    ("arithmetic_unsigned_bounded", 50000, 2398830),
+    ("branches_specialized_bounded", 30000, 775385),
+    ("calls_specialized_bounded", 10000, 8283268),
+    ("forms_specialized_bounded", 5000, 569840),
+    ("fib_inline_bounded", 20, 6765),
+    ("switch_call_bounded", 50003, 712529),
+    ("switch_dispatch_bounded", 50003, 712529),
+    ("nested_loop_bounded", 3127, 1149080),
 ];
+
+// The private bounded entries are called only with 0..=n. The original
+// checked entries remain independently timed. The bounds cover every
+// intermediate, including the two helper arguments on the switch edge.
+fn checked_domain(name: &str, n: i32) -> &str {
+    let Some(kernel) = name.strip_suffix("_bounded") else {
+        return name;
+    };
+    let max = match kernel {
+        "arithmetic_unsigned" | "branches_specialized" => i32::MAX / 96,
+        "calls_specialized" => i32::MAX / (96 * 17 + 13),
+        "forms_specialized" => i32::MAX / 250,
+        "switch_call" | "switch_dispatch" => i32::MAX / 29,
+        "nested_loop" => i32::MAX / (16 * (31 + 15)),
+        // Every result in the recursion tree is at most 2^n.
+        "fib_inline" => 30,
+        _ => unreachable!(),
+    };
+    assert!((7..=max).contains(&n));
+    kernel
+}
 
 const BUCKETS: usize = 2048;
 const ROWS: i32 = 1000;
@@ -46,6 +86,26 @@ const COLLECTIONS: [(&str, i32, i32); 3] = [
 ];
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
 
+// Same offsets and canonical tail words as epoch-zero compact objects.
+// Storage is private to the benchmark. There is no collector or allocation charge.
+#[repr(C)]
+struct Object<T> {
+    header: u64,
+    tail: T,
+}
+
+type Cell = Object<i64>;
+type Edges = Object<[*const Cell; 8]>;
+type Pair = Object<[i64; 2]>;
+type Wrapper = Object<*mut Pair>;
+
+const _: () = assert!(
+    mem::offset_of!(Edges, tail) == heap::HEADER as usize
+        && mem::offset_of!(Cell, tail) == heap::HEADER as usize
+        && mem::offset_of!(Wrapper, tail) == heap::HEADER as usize
+        && mem::offset_of!(Pair, tail) == heap::HEADER as usize
+);
+
 // Two-word interface surrogate. The call site already has the implementation
 // address in place of a managed witness. The receiver has an eight-byte
 // header followed by one canonical sign-extended field.
@@ -55,7 +115,10 @@ struct Method {
     receiver: *const [i64; 2],
 }
 
-fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str, FuncId>) {
+fn compile<const LATCH: bool>(
+    opt: &str,
+    overflow_checks: bool,
+) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
     flags.set("opt_level", opt).unwrap();
     flags.set("use_colocated_libcalls", "false").unwrap();
@@ -66,14 +129,25 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
     };
     flags.set("is_pic", pic).unwrap();
     let isa = native_builder().unwrap().finish(Flags::new(flags)).unwrap();
-    let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    let mut owner = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+    let module = &mut owner;
+    #[cfg(feature = "jit-dump")]
+    // SAFETY: the default JITModule provider makes finalized pages readable.
+    let module = &mut unsafe { Recording::new(module) }.expect("open diagnostic image");
     let mut ids = HashMap::new();
-    for name in ["mix", "step"]
-        .into_iter()
-        .chain(CASES.map(|case| case.0))
-        .chain(READERS)
-        .chain(["vec_expanded_reserved", "map_expanded"])
+    for label in [
+        "mix",
+        "step",
+        "switch_step",
+        "switch_step_table",
+        "switch_step_bounded",
+    ]
+    .into_iter()
+    .chain(CASES.map(|case| case.0))
+    .chain(READERS)
+    .chain(["vec_expanded_reserved", "map_expanded"])
     {
+        let name = label.strip_suffix("_bounded").unwrap_or(label);
         let mut ctx = module.make_context();
         let sig = &mut ctx.func.signature;
         let pointer = module.target_config().pointer_type();
@@ -82,14 +156,20 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
         } else {
             I32
         }));
-        if name == "map_expanded" {
+        if matches!(name, "switch_step" | "switch_step_table") {
+            sig.params.push(AbiParam::new(I32));
+        } else if name == "array_ref_rw" {
+            sig.params.extend([AbiParam::new(pointer); 2]);
+        } else if name == "map_expanded" {
             sig.params
                 .extend([I32, pointer, pointer].map(AbiParam::new));
         } else if matches!(
             name,
             "array_i32_rw"
+                | "array_i32_rw_proven"
                 | "vec_expanded_reserved"
                 | "struct_field_flat_rw"
+                | "struct_field_rw"
                 | "forms_indirect"
                 | "interface_poly"
                 | "interface_poly_scalarized"
@@ -97,11 +177,14 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
             sig.params.push(AbiParam::new(pointer));
         }
         sig.returns.push(AbiParam::new(I32));
-        let id = module.declare_function(name, Linkage::Local, sig).unwrap();
-        let callee = match name {
+        let id = module.declare_function(label, Linkage::Local, sig).unwrap();
+        let callee = match label {
+            "switch_call_bounded" => Some(ids["switch_step_bounded"]),
             "calls" => Some(ids["mix"]),
+            "switch_call" => Some(ids["switch_step"]),
+            "switch_call_table" => Some(ids["switch_step_table"]),
             "forms_helper" => Some(ids["step"]),
-            "fibonacci" | "fib_inline" => Some(id),
+            "fibonacci" | "fib_inline" | "fib_inline_bounded" => Some(id),
             _ => None,
         };
         let target = callee.map(|f| module.declare_func_in_func(f, &mut ctx.func));
@@ -111,10 +194,10 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let args = b.block_params(entry).to_vec();
-        let emit = if overflow_checks {
-            kernels::emit::<true>
+        let emit = if overflow_checks && label == name {
+            kernels::emit::<true, LATCH>
         } else {
-            kernels::emit::<false>
+            kernels::emit::<false, LATCH>
         };
         let out = emit(&mut b, name, &args, target);
         b.ins().return_(&[out]);
@@ -122,18 +205,37 @@ fn compile(opt: &str, overflow_checks: bool) -> (JITModule, HashMap<&'static str
         b.finalize(module.target_config());
         ctx.verify(module.isa()).unwrap();
         module.define_function(id, &mut ctx).unwrap();
-        ids.insert(name, id);
+        ids.insert(label, id);
     }
     module.finalize_definitions().unwrap();
-    (module, ids)
+    (owner, ids)
 }
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "float_f64_loop" => return 2 + 5 * (n % 2),
+        "switch_dispatch" | "switch_call" | "switch_dispatch_table" | "switch_call_table" => {
+            let scores = [7, 19, 3, 29, 11, 23, 5, 17];
+            return (0..n).map(|i| scores[(i % 8) as usize]).sum();
+        }
+        "nested_loop" => {
+            return (0..n)
+                .map(|i| (0..16).map(|j| i % 32 + j).sum::<i32>())
+                .sum();
+        }
+        "array_ref_rw" => {
+            let mut slots = [1, 2, 1, 2, 1, 2, 1, 2];
+            let mut carry = 3;
+            for i in 0..n {
+                mem::swap(&mut slots[(i % 8) as usize], &mut carry);
+            }
+            return slots[0] + 2 * slots[7] + 4 * carry;
+        }
         "vec_expanded_reserved" => return (0..n).map(|i| i % 97 * 3 + 1).sum(),
         "map_expanded_full" | "map_expanded_clustered" => return (0..n).map(|i| i % 97 + 1).sum(),
-        "struct_field_flat_rw" | "struct_field_scalarized" => return 5 + 3 * (n / 2) + n % 2,
+        "struct_field_flat_rw" | "struct_field_scalarized" | "struct_field_rw" => {
+            return 5 + 3 * (n / 2) + n % 2;
+        }
         "interface_poly" | "interface_poly_scalarized" => {
             return 6 * (n / 3) + [0, 1, 3][(n % 3) as usize];
         }
@@ -155,7 +257,7 @@ fn oracle(name: &str, n: i32) -> i32 {
             }
             "calls" | "calls_inline" | "calls_specialized" => sum += (i % 97 * 17 + 13) % 65521,
             "fibonacci" | "fib_inline" => (x, y) = (y, x + y),
-            "array_i32_rw" => {
+            "array_i32_rw" | "array_i32_rw_proven" => {
                 sum += match i % 256 {
                     0 => 1,
                     127 => 2,
@@ -170,8 +272,9 @@ fn oracle(name: &str, n: i32) -> i32 {
 }
 
 fn measure((name, n, expected): (&str, i32, i32), check: bool, mut run: impl FnMut(i32) -> i32) {
+    let kernel = checked_domain(name, n);
     for input in [0, 1, 2, 3, 7, n / 2, n - 1, n] {
-        assert_eq!(run(input), oracle(name, input), "{name}({input})");
+        assert_eq!(run(input), oracle(kernel, input), "{name}({input})");
     }
     assert_eq!(run(n), expected, "{name}");
     if check {
@@ -229,6 +332,7 @@ fn main() {
     let mut overflow_checks = true;
     let mut collections = false;
     let mut reverse = false;
+    let mut latch = false;
     for arg in args {
         match arg.as_str() {
             "--check" => check = true,
@@ -236,9 +340,12 @@ fn main() {
             "--overflow-checks=off" => overflow_checks = false,
             "--collections" => collections = true,
             "--reverse" => reverse = true,
+            "--latch" => latch = true,
             _ => panic!("unknown option {arg}"),
         }
     }
+    #[cfg(feature = "jit-dump")]
+    assert!(check, "diagnostic builds require --check");
     let mut cases = if collections {
         Vec::new()
     } else {
@@ -249,7 +356,13 @@ fn main() {
         cases.reverse();
     }
     let start = Instant::now();
-    let (module, ids) = compile(&opt, overflow_checks);
+    let build = if latch {
+        compile::<true>
+    } else {
+        compile::<false>
+    };
+    let (module, ids) = build(&opt, overflow_checks);
+    eprintln!("RAW_LOOP_LATCH,{latch}");
     eprintln!(
         "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
         start.elapsed()
@@ -296,12 +409,54 @@ fn main() {
                     assert_eq!(value, i as i32 % 97 * 3 + 1);
                 }
             }
-            "array_i32_rw" => {
+            "array_i32_rw" | "array_i32_rw_proven" => {
                 let f: unsafe extern "C" fn(i32, *mut i32) -> i32 = unsafe { mem::transmute(ptr) };
                 let mut buffer = [0i32; 256];
                 measure(case, check, |n| {
                     buffer.fill(0);
                     unsafe { f(n, buffer.as_mut_ptr()) }
+                });
+            }
+            "array_ref_rw" => {
+                let f: unsafe extern "C" fn(i32, *mut Edges, *const Cell) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                let cells = [1, 2, 3].map(|tail| Cell {
+                    header: u64::from(heap::STRUCT) | (1 << 48),
+                    tail,
+                });
+                let [a, b, carry] = cells.each_ref().map(ptr::from_ref);
+                let initial = [a, b, a, b, a, b, a, b];
+                let mut edges = Edges {
+                    header: (8 << 32)
+                        | ((ArrayKind::Ref as u64) << 16)
+                        | (u64::from(heap::ARRAY) << 8),
+                    tail: initial,
+                };
+                measure(case, check, |n| {
+                    edges.tail = initial;
+                    unsafe { f(n, &mut edges, carry) }
+                });
+                // A full eight-step sweep rotates the nine identities one place.
+                let mut ring = [a, b, a, b, a, b, a, b, carry];
+                ring.rotate_right((case.1 as usize / 8) % 9);
+                for i in 0..case.1 as usize % 8 {
+                    ring.swap(i, 8);
+                }
+                assert_eq!(edges.tail, ring[..8]);
+            }
+            "struct_field_rw" => {
+                let f: unsafe extern "C" fn(i32, *const Wrapper) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                measure(case, check, |n| {
+                    let mut pair = Pair {
+                        header: u64::from(heap::STRUCT) | (2 << 48),
+                        tail: [1, 2],
+                    };
+                    let wrapper = Wrapper {
+                        header: u64::from(heap::STRUCT) | (1 << 32),
+                        tail: &mut pair,
+                    };
+                    unsafe { f(n, &wrapper) }
                 });
             }
             "struct_field_flat_rw" => {

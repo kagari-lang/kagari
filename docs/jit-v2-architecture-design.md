@@ -5728,3 +5728,93 @@ cases after the status change. Local gates and fixture format passed.
 Windows AOT tests are target-gated, broad coverage remains with CI.
 Production −70 effective lines to 119268. Next close the gaps in
 equivalent CLIF controls before further call and heap changes.
+
+### JV45 Calibrate the native reference
+
+Use [jit_reference.py](../benchmarks/tools/jit_reference.py) with
+[JV38 workers](../benchmarks/README.md#jit-isolation-controls) from
+one locked Release build on the JV08 machine. Checked, default features,
+warm build cache, default Cargo parallelism, four sequential rounds.
+Rotate nine fresh processes by four each round and alternate case order.
+Each raw process checks eight inputs, calibrates to 20 ms, warms six
+batches and measures eleven. Each managed worker checks the route
+independently and measures eleven after three warmups. Prepare micro KBC
+once. Compare execute times alone. Keep build, link, codegen, first
+entry and instrumentation separate. For each row take one fixed CLIF
+alternative by lowest median, then pair within rounds. Keep losing
+controls and verify their inputs and results too.
+
+- `nested_loop` illustrates a weak control. The raw header test compiled
+  to a move and a jump back to the test on Apple ARM64. With the same
+  bounded arithmetic, testing at the latch changed a pilot 34.96 → 17.47
+  µs but raised the physical flat field loop 42.68 → 66.28. Keep both
+  layouts at none, speed and speed_and_size.
+- The [raw kernels](../benchmarks/examples/raw_cranelift/kernels.rs)
+  retain checked alternatives. Separate bounded entries validate the
+  full input domain before timing. For example each nested row adds at
+  most 16 × 46, so at most floor(i32::MAX / 736) rows fit. Each of 256
+  zeroed slots gets at most 8388608 increments. A reference ring checks
+  final aliases as well as the checksum. Both field layouts compare
+  against scalar replacement too. These are unmanaged limits. Raw
+  storage has no actor, GC, stack or heap accounting.
+- Compare a masked eight-way dispatch inline and behind a real call.
+  Keep both Cranelift Switch and a packed literal lookup as in
+  [LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/SimplifyCFG.cpp#L6107-L6176).
+  Both carry the previous sum. The diagnostic mean counts each targeted
+  workload once, including both arrays and both field layouts. If the
+  call disappears, test it as removable and supply a new surviving edge.
+
+[Diagnostic workers](../benchmarks/README.md#inspect-jit-code) borrow
+one module through relocation, recording each definition's own extent,
+including adapters separately. This uses the [Cranelift 0.137.1 entry
+lifetime](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/jit/src/backend.rs#L285-L290)
+and [readable default pages](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/jit/src/memory/system.rs#L183-L190).
+Only diagnostic builds record CLIF, VCode, relocated text and planned
+edges. A separate unobserved warm invocation of `switch_call` has one
+outer entry and 50004 direct children including the loop. The inline
+control has one child. Independent callback counters found zero frame
+publications, finish, effect, ordinary call or poll callbacks in both.
+
+JV44 production with JV45 controls. Microseconds, median of process
+medians and same-round ratios. H tests at the header and L at the
+latch. N, S and Z are none, speed and speed_and_size. The last five
+rows are diagnostics outside the 13-row **1.513** mean.
+
+| Workload | Fastest CLIF | JIT | CLIF | Ratio | Range |
+| --- | --- | ---: | ---: | ---: | ---: |
+| arithmetic | NH arithmetic_unsigned_bounded | 31.60 | 31.04 | 1.017 | 1.013–1.023 |
+| float_f64_loop | ZL float_f64_loop | 46.69 | 46.48 | 1.004 | 1.003–1.005 |
+| branches | ZL branches_specialized | 219.10 | 201.81 | 1.088 | 1.070–1.102 |
+| nested_loop | NL nested_loop_bounded | 18.67 | 17.48 | 1.068 | 1.067–1.068 |
+| calls | NH calls_specialized | 6.46 | 6.22 | 1.039 | 1.038–1.113 |
+| forms_concrete_generic | ZH forms_specialized_bounded | 20.33 | 18.58 | 1.095 | 1.092–1.126 |
+| forms_interface | ZH forms_specialized_bounded | 25.52 | 18.58 | 1.374 | 1.363–1.398 |
+| array_i32_rw | NL array_i32_rw | 25.85 | 20.98 | 1.230 | 1.221–1.311 |
+| array_ref_rw | SH array_ref_rw | 39.58 | 31.05 | 1.275 | 1.270–1.378 |
+| struct_field_flat_rw | ZL struct_field_scalarized | 31.25 | 15.53 | 2.010 | 1.958–2.032 |
+| struct_field_rw | ZL struct_field_scalarized | 31.25 | 15.53 | 2.010 | 1.971–2.015 |
+| fibonacci | NL fib_inline_bounded | 95.69 | 22.09 | 4.331 | 4.302–4.452 |
+| switch_call | SL switch_call_bounded | 199.17 | 46.55 | 4.276 | 4.147–4.353 |
+| switch_dispatch | NH switch_dispatch_bounded | 117.46 | 31.05 | 3.782 | 3.780–3.793 |
+| forms_direct | ZH forms_specialized_bounded | 20.29 | 18.58 | 1.093 | 1.091–1.126 |
+| forms_helper | ZH forms_specialized_bounded | 24.29 | 18.58 | 1.308 | 1.302–1.344 |
+| array_ref_rw_host | SH array_ref_rw | 39.67 | 31.05 | 1.276 | 1.275–12.510 |
+| interface_poly | NL interface_poly_scalarized | 105.75 | 23.33 | 4.522 | 4.395–4.594 |
+
+Keep the host outlier. Its second process median was 388.42 µs,
+full native. Six additional JV38 identical-worker pairs on the two
+reference loops gave 39.52 µs plain and 39.50 µs registered. Their
+slowest pair of observations (48.58 and 48.67) came from the same
+process. This does not isolate the cause of the earlier outlier.
+Likewise, the two promoted fields still cost 2×, even with the heap
+traffic removed. Compare the two resulting loops before changing
+object access. Treat receiver selection, the remaining array guards,
+switch lowering and recursive admission as separate costs.
+
+All timed oracles and native routes passed. Also checked separate
+diagnostic header and latch, array and switch fixtures, Queens,
+embedding and collections images through final byte extraction.
+The diagnostic worker rejected an ordinary timing run. Four harness
+tests, fixture format, diagnostic Clippy and local gates passed. Core
+source 119462 effective lines, +194 behind diagnostic features.
+Windows text and broad matrices remain with CI.

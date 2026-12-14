@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = []
+jit-dump = []
 cancellation = ["kagari-codegen/cancellation", "kagari-exec/cancellation"]
 
 [dependencies]
