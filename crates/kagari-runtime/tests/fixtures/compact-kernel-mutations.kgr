@@ -114,3 +114,19 @@ fn calculate(log: Item, x: i32, take: bool) -> i32 {
         -1
     }
 }
+
+fn assign(target: Item, value: i32) {
+    target.count = value;
+}
+
+fn mark_changed(target: Item) {
+    if target.count != 7 {
+        target.spare += 1;
+    }
+}
+
+fn write_then_increment(target: Item, value: i32) -> i32 {
+    assign(target, value);
+    mark_changed(target);
+    increment(value)
+}

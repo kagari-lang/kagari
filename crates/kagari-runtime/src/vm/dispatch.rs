@@ -416,19 +416,33 @@ impl Execution<'_> {
                                 && batch
                                 && !observing
                                 && !native_enabled
-                                && let ResultSlot::Scalar(dst) = result
-                                && let Some(bits) = handoff.try_inline(
-                                    self.scratch,
-                                    self.heap,
-                                    callee,
-                                    &CallPrefix::None,
-                                    self.limits,
-                                )
                             {
-                                registers = self.scratch.registers(frame);
-                                registers.scalars[dst as usize] = bits;
-                                suffix = remaining;
-                                continue 'dispatch;
+                                match result {
+                                    ResultSlot::Scalar(dst) => {
+                                        if let Some(bits) = handoff.try_inline(
+                                            self.scratch,
+                                            self.heap,
+                                            callee,
+                                            &CallPrefix::None,
+                                            self.limits,
+                                        ) {
+                                            registers = self.scratch.registers(frame);
+                                            registers.scalars[dst as usize] = bits;
+                                            suffix = remaining;
+                                            continue 'dispatch;
+                                        }
+                                    }
+                                    ResultSlot::Unit
+                                        if handoff
+                                            .try_unit(self.scratch, self.heap, callee, self.limits)
+                                            .is_some() =>
+                                    {
+                                        registers = self.scratch.registers(frame);
+                                        suffix = remaining;
+                                        continue 'dispatch;
+                                    }
+                                    _ => {}
+                                }
                             }
                             handoff
                                 .try_enter_direct(self.scratch, index, callee, result, self.limits)

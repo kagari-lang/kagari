@@ -193,10 +193,9 @@ impl BodyLowering<'_> {
                     Input::Param(src) => self.read_as(param(src)?, ValueType::I32)?,
                     Input::Immediate(n) => self.builder.ins().iconst(types::I32, i64::from(n)),
                 };
-                let (value, overflow) = if op == Arithmetic::AddI32 {
-                    self.builder.ins().sadd_overflow(lhs, rhs)
-                } else {
-                    self.builder.ins().ssub_overflow(lhs, rhs)
+                let (value, overflow) = match op {
+                    Arithmetic::AddI32 => self.builder.ins().sadd_overflow(lhs, rhs),
+                    Arithmetic::SubI32 => self.builder.ins().ssub_overflow(lhs, rhs),
                 };
                 let success = self.builder.ins().icmp_imm_s(IntCC::Equal, overflow, 0);
                 admitted = self.builder.ins().band(admitted, success);

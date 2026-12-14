@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness, inline::InlineTarget},
+    verify::{KnownReceiver, ParkLiveness},
     word::{
         DecodedInstruction, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -12,7 +12,7 @@ use kagari_bytecode::{
 use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
 use super::{
-    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
+    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, InlineAction, LinkError, PreparedFunc,
     interfaces::InterfaceTables, numeric, poll, scalar_bits,
 };
 
@@ -103,7 +103,6 @@ pub(super) struct Projection {
 pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
     slots: &[ActiveSlot],
-    targets: &[Option<InlineTarget>],
     receivers: &[KnownReceiver],
     interfaces: &InterfaceTables,
     cancel: &CancellationToken,
@@ -133,12 +132,20 @@ pub(super) fn select_calls(
             _ => unreachable!("verified dynamic call"),
         }
     }
+    // Classify once per stable slot, after constant and field relocation.
+    // Discard the eligibility bitmap once the records are marked.
+    let mut eligible = Vec::with_capacity(slots.len());
+    for slot in slots {
+        poll(cancel)?;
+        let body = &bodies[slot.body.index() as usize];
+        eligible.push(body.inline_action.is_some());
+    }
     for body in bodies {
         for call in &mut body.projection.records {
             poll(cancel)?;
             if call.opcode() == Opcode::CallDirect && !call.is_self_tail() {
                 let slot = call.extension().function_target() as usize;
-                if targets[slots[slot].body.index() as usize].is_some() {
+                if eligible[slot] {
                     call.dispatch = Dispatch::InlineCall;
                 }
             }
@@ -196,6 +203,43 @@ impl Projection {
             switches: switches.into_boxed_slice(),
             parks: parks.into_boxed_slice(),
         })
+    }
+
+    // A conditional exit can leave the rest of the function entirely opaque.
+    // Inline just the successful return edge. The other edge retains its
+    // original PC, calls, cleanups and diagnostics.
+    pub(super) fn unit_exit(&self) -> Option<InlineAction> {
+        // The first field receiver and any store source must be parameters:
+        // no instruction has yet defined another local. Verification also
+        // proves the return type and the comparison's boolean destination.
+        let code = self.records.as_ref();
+        match code {
+            [store, ret]
+                if store.opcode() == Opcode::SetStructFieldScalar
+                    && ret.opcode() == Opcode::ReturnUnit =>
+            {
+                Some(InlineAction::Store)
+            }
+            [load, constant, compare, branch, ..]
+                if load.opcode() == Opcode::GetStructFieldScalar
+                    && matches!(constant.opcode(), Opcode::LoadConst | Opcode::LoadConstWide)
+                    && compare.dispatch == Dispatch::Word(Opcode::NumericBinary)
+                    && matches!(branch.opcode(), Opcode::JumpIfTrue | Opcode::JumpIfFalse)
+                    && branch.branch_target() > 3
+                    && code[branch.branch_target()].opcode() == Opcode::ReturnUnit
+                    && load.b() != constant.a()
+                    && compare.b() == load.b()
+                    && compare.c() == constant.a()
+                    && branch.a() == compare.a() =>
+            {
+                Some(InlineAction::Conditional {
+                    constant: constant.index(),
+                    operation: compare.extension().bits(),
+                    expected: branch.opcode() == Opcode::JumpIfTrue,
+                })
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn start(&self, word: usize) -> ExecPc {

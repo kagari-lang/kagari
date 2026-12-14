@@ -522,7 +522,8 @@ inner calls reduce to a checked addition with the original parameter.
 The logical depth below the caller is two, not four. The scalar bank
 bound uses the maximum end across the sequential calls. Nested reference
 windows are declined. A direct getter requires a verified parameter,
-a scalar destination at zero and the original body-local **ordinal**.
+the matching return lane and the original body-local **ordinal**.
+OC07 removed the initial restriction to scalar destination zero.
 Its relocated tag and offset stay with that body. No field operation
 changes its declared accessor. The earlier attempt to emit the read
 under a caller with no private access was correctly rejected. Domain
@@ -841,6 +842,65 @@ closure, mutation and mixed-entry cases, five cancellation cases and
 three real JIT cases passed. Reviewed the new read-only field borrow,
 live prefix, stale image rejection and capture aliases. No new exemption,
 re-export or feature. Structure, formatting, Clippy and diff checks pass.
+
+### OC08 Successful unit exits and collection costs
+
+[Vec.index](../library/std/std/collections/sequence/vec.kgr) reads
+the shared [Guard](../library/core/alloc/buffer.kgr), checks the length
+and calls Buffer.read. A get also forwards, constructs Some on success
+and has a consumer match. Iteration checks the revision and commits
+the next position after the read. Each adds a callback with an aliased
+accumulator. An alias can change a guard between calls. Storage still
+has an independent tail, vacancy and owner contract. [IE21](#ie21-collections-callbacks-and-sealed-storage)
+separates dense hash probes, callbacks, SOM and the rejected Native
+selector. No knowledge of a library name or private layout belongs
+in dispatch.
+
+**Decision.** Extend the current direct call annotation with two
+VM-only exits at [link time](../crates/kagari-runtime/src/code/control.rs).
+Keep a typed action per eligible body in place of the previous optional
+expression. One path ends with the original scalar store and unit return.
+The other reads a field, compares a literal and branches directly to a
+unit return. Only a taken return edge completes in place. Preserve the
+verified field receiver, both input operands and comparison polarity.
+Read the actual field each time. No look-through into the opaque suffix.
+A miss, including a trap or inadequate storage, has committed nothing.
+The [handoff](../crates/kagari-runtime/src/vm/call.rs) applies the same
+logical depth and window checks before a terminal write as before a
+pure result. Use the existing register operation to perform that write.
+The original root and call site survive any miss. Ignore self tails,
+async bodies and closure entries. No per-element cache, new operation,
+library rewrite, extra Native path or permanent benchmark setting.
+
+**Evidence.** OC01 environment, Release, same micro and IE21-style
+collection KBC per pair, default heap, three warmups and eleven samples
+per process in mirrored order. Add an ordinary object with put(i) vs
+directly storing i for 50,000 updates, checking the final value 49,999.
+Enable only these exits in one experimental worker at link time. Setter
+25.11 → 17.34 ns, field methods −17.74%, two Guard checks on each of
+32,768 iterations 59.09 → 39.11 ns, index −9.36%, get −5.54%,
+iterator −4.31%, each −2.13%, push/pop −6.15%. Map hit +3.11%, miss
++0.99%, replace −0.77%, grouped hash −0.74%, deque −2.59%. A read-only
+control changed +0.92%. No general hash speed claim.
+
+Re-reading the caller to combine all writebacks cost +2.27% dev AWFY
+elapsed, 17,316 bytes and 348 SP-relative operands in the drive loop.
+Returning bits to dispatch kept 17,132 / 314 vs 17,260 / 350 before
+the change. Discard the variant that inferred the action from positions
+on each call (+0.06% dev). Record the explicit action once instead.
+Final vs OC07, two orders, field methods 37.44/38.85 → 31.99/32.10 ns,
+index 82.29/84.96 → 73.04/73.38, get 131.83/132.23 → 120.70/120.79,
+iter 163.12/163.26 → 152.62/152.29, each 238.35/239.13 → 227.12/226.98.
+Dev AWFY ABBA, 40 ms batches, −0.04%. Do not infer an AWFY improvement.
+
+**Review.** The independent reader requested an explicit action and a
+changing-field oracle. Check the same actor and receiver on both edges,
+depth denial before the store and a later overflow after exactly one
+suffix mutation. Keep dynamic checks on all unknown closures. Reuse
+an existing closure site without recloning its type and make the JIT
+arithmetic choice exhaustive. Scoped runtime mutation, cancellation,
+guard, collection, equality, async retention and actual native call
+checks, fixture formatting and the four repository gates passed.
 
 ## IE14–IE23 Inlining, reload and abstraction costs
 

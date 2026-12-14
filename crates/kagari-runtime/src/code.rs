@@ -738,7 +738,6 @@ impl StagedProgram {
         control::select_calls(
             &mut bodies,
             &active_funcs,
-            &inline_targets,
             &known_receivers,
             &interfaces,
             cancel,
@@ -970,10 +969,23 @@ pub(super) struct ClosureSite {
     pub(super) exact: Option<BodyIndex>,
 }
 
+/// A whole scalar reduction or one verified normal exit. The field
+/// operation for either unit exit is the original entry instruction.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum InlineAction {
+    Scalar(InlineTarget),
+    Store,
+    Conditional {
+        constant: u32,
+        operation: u32,
+        expected: bool,
+    },
+}
+
 /// Per-image physical frame contract and linked executable body.
 #[derive(Debug)]
 pub(super) struct PreparedFunc {
-    pub(super) inline_target: Option<InlineTarget>,
+    pub(super) inline_action: Option<InlineAction>,
     pub(super) local_refs: usize,
     pub(super) local_scalars: usize,
     /// Physical reference and scalar spans, including outgoing storage.
@@ -1116,7 +1128,7 @@ impl PreparedFunc {
                     let SlotType::Value(ty) = &body.refs[receiver as usize] else {
                         unreachable!("verified closure receiver");
                     };
-                    closure_sites[receiver as usize] = Some(ClosureSite {
+                    closure_sites[receiver as usize].get_or_insert_with(|| ClosureSite {
                         ty: ty.clone(),
                         exact: None,
                     });
@@ -1199,7 +1211,13 @@ impl PreparedFunc {
         }
 
         Ok(Self {
-            inline_target,
+            inline_action: inline_target.map(InlineAction::Scalar).or_else(|| {
+                if body.is_async || closure.is_some() {
+                    None
+                } else {
+                    projection.unit_exit()
+                }
+            }),
             local_refs: body.refs.len(),
             local_scalars: body.scalars.len(),
             bank_extents: [

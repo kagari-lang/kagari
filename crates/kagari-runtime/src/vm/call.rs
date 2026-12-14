@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use kagari_bytecode::word::ResultSlot;
+use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
@@ -8,13 +8,13 @@ use kagari_exec::{
 };
 
 use crate::{
-    code::{BodyIndex, CodeLease, ExecPc, PreparedFunc, aggregate::field_operand},
+    code::{BodyIndex, CodeLease, ExecPc, InlineAction, PreparedFunc, aggregate::field_operand},
     heap::{GcHeap, GcSlot, InterfaceReceiver},
 };
 
 use super::{
     CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT,
-    jit::check_native_call_stack,
+    jit::check_native_call_stack, scratch::Registers,
 };
 
 /// Ownership transfer for both overlapping banks. The caller retains its locals;
@@ -239,7 +239,66 @@ impl Execution<'_> {
     }
 }
 
+// Callers supply a verified field operation from the selected callee
+// and its corresponding live, rooted receiver. No safepoint on this path.
+#[inline]
+fn scalar_field(heap: &GcHeap, receiver: GcSlot, op: &PreparedInstruction) -> Option<u64> {
+    let (tag, offset) = field_operand(op);
+    // SAFETY: the checked receiver is rooted in the outgoing bank or
+    // dynamic prefix for the complete duration of this shared borrow.
+    let (_, fields) = unsafe { heap.fields(receiver, tag) }?;
+    fields.get(offset).copied()
+}
+
 impl CallHandoff {
+    // The caller owns the staged windows until success. A setter commits
+    // only its terminal store, after every check. A conditional exit never
+    // writes memory. On a miss the original body owns the whole execution.
+    #[inline(never)]
+    pub(super) fn try_unit(
+        &self,
+        scratch: &mut Scratch,
+        heap: &mut GcHeap,
+        body: &PreparedFunc,
+        limits: Limits,
+    ) -> Option<()> {
+        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
+        if !scratch.admits(
+            [refs + body.bank_extents[0], scalars + body.bank_extents[1]],
+            limits,
+        ) {
+            return None;
+        }
+        let first = body.record(body.entry_pc);
+        match body.inline_action? {
+            InlineAction::Store => {
+                let mut registers = Registers {
+                    refs: &mut scratch.refs[refs..],
+                    scalars: &mut scratch.scalars[scalars..],
+                };
+                if !registers.try_field(first, heap) {
+                    return None;
+                }
+            }
+            InlineAction::Conditional {
+                constant,
+                operation,
+                expected,
+            } => {
+                let object = scratch.refs[refs + first.a() as usize];
+                let left = scalar_field(heap, object, first)?;
+                let right = body.constant_bits(constant)?;
+                let cond = body.evaluate_numeric(operation, left, right).ok()?;
+                if (cond != 0) != expected {
+                    return None;
+                }
+            }
+            InlineAction::Scalar(_) => return None,
+        }
+        scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        Some(())
+    }
+
     /// On a miss the inputs and caller are intact. Let ordinary admission
     /// grow the banks or report the logical call failure. A failed checked
     /// operation commits nothing and gets its exact location in the callee.
@@ -252,7 +311,9 @@ impl CallHandoff {
         prefix: &CallPrefix<'_>,
         limits: Limits,
     ) -> Option<u64> {
-        let target = body.inline_target?;
+        let InlineAction::Scalar(target) = body.inline_action? else {
+            return None;
+        };
         if EXECUTION_CANCELLATION && target.depth > 1 {
             return None;
         }
@@ -293,12 +354,7 @@ impl CallHandoff {
                     .get(slot)
                     .copied()
                     .unwrap_or_else(|| scratch.refs[refs + (slot - edges.len())]);
-                let (tag, offset) = field_operand(operation);
-                // SAFETY: the checked receiver is rooted in the caller's
-                // outgoing bank or live prefix until this read completes.
-                // The linked field belongs to the original verified callee.
-                let (_, fields) = unsafe { heap.fields(object, tag) }?;
-                *fields.get(offset)?
+                scalar_field(heap, object, operation)?
             }
         };
         scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);

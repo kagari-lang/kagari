@@ -353,3 +353,45 @@ fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() 
         assert_eq!(field(&mut vm, count, &log), committed);
     }
 }
+
+#[test]
+fn terminal_store_commits_only_after_admission_and_survives_a_later_fault() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [item, count, inspect, write]) = setup(
+        OptLevel::Release,
+        ["item", "count", "inspect", "write_then_increment"],
+    );
+    let target = reference(&mut vm, item, &[Argument::Scalar(0)]);
+    let args = |x| [Argument::Ref(&target), Argument::Scalar(x)];
+    assert!(matches!(
+        vm.run(write, &args(7), &cancel),
+        Ok(Value::Scalar(8))
+    ));
+    assert_eq!(field(&mut vm, inspect, &target), 130);
+    vm.limits.frames = 1;
+    let Err(denied) = vm.run(write, &args(9), &cancel) else {
+        panic!("setter must require a logical child")
+    };
+    assert!(matches!(denied.fault, Fault::StackOverflow));
+    let span = denied.location.unwrap().source.unwrap().span;
+    assert_eq!(
+        &SOURCE[span.start as usize..span.end as usize],
+        "assign(target, value)"
+    );
+    assert_eq!(field(&mut vm, count, &target), 7);
+
+    vm.limits.frames = 2;
+    let Err(failed) = vm.run(write, &args(i32::MAX as u64), &cancel) else {
+        panic!("the increment must overflow")
+    };
+    assert!(matches!(failed.fault, Fault::Overflow));
+    assert_idle(vm.dedicated.as_ref().unwrap());
+    assert_eq!(field(&mut vm, count, &target), i32::MAX as u64);
+    // The second call saw the new value and ran the suffix exactly once.
+    assert_eq!(field(&mut vm, inspect, &target), 131);
+    assert!(matches!(
+        vm.run(write, &args(7), &cancel),
+        Ok(Value::Scalar(8))
+    ));
+    assert_eq!(field(&mut vm, inspect, &target), 131);
+}
