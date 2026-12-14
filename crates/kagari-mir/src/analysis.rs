@@ -1,15 +1,58 @@
 //! Revision-bound execution facts, computed before a verified module is sealed.
 use crate::ids::{BlockId, LocalId, TempId};
 
-/// A dense set of logical slots. Temporaries and locals have distinct namespaces.
+// Spend at most the old Vec header on the snapshot. Slots are indexed
+// across two independently verified u16 domains, so their sum fits u32.
+const INLINE: usize = size_of::<[usize; 2]>() / size_of::<u32>();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Slots {
+    Inline { ids: [u32; INLINE], len: u8 },
+    Dense(Box<[u64]>),
+}
+
+/// An immutable set of logical slots. Temporaries and locals have distinct namespaces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotSet {
-    pub(crate) words: Vec<u64>,
-    pub(crate) temps: usize,
-    pub(crate) locals: usize,
+    slots: Slots,
+    temps: usize,
+    locals: usize,
 }
 
 impl SlotSet {
+    pub(crate) fn empty(temps: usize, locals: usize) -> Self {
+        Self {
+            slots: Slots::Inline {
+                ids: [0; INLINE],
+                len: 0,
+            },
+            temps,
+            locals,
+        }
+    }
+
+    /// Seal a dense scratch row. Only low-population rows fit inline.
+    pub(crate) fn save(&mut self, words: &[u64]) {
+        let mut ids = [0; INLINE];
+        let mut len = 0;
+        for (index, &bits) in words.iter().enumerate() {
+            let mut remaining = bits;
+            while remaining != 0 {
+                if len == INLINE {
+                    self.slots = Slots::Dense(words.into());
+                    return;
+                }
+                ids[len] = (index * 64) as u32 + remaining.trailing_zeros();
+                len += 1;
+                remaining &= remaining - 1;
+            }
+        }
+        self.slots = Slots::Inline {
+            ids,
+            len: len as u8,
+        };
+    }
+
     pub fn contains_temp(&self, temp: TempId) -> bool {
         temp.index() < self.temps && self.contains(temp.index())
     }
@@ -19,19 +62,38 @@ impl SlotSet {
     }
 
     pub fn temps(&self) -> impl Iterator<Item = TempId> + '_ {
-        (0..self.temps)
-            .map(TempId::new)
-            .filter(|&id| self.contains_temp(id))
+        self.indices(0, self.temps).map(TempId::new)
     }
 
     pub fn locals(&self) -> impl Iterator<Item = LocalId> + '_ {
-        (0..self.locals)
-            .map(LocalId::new)
-            .filter(|&id| self.contains_local(id))
+        self.indices(self.temps, self.temps + self.locals)
+            .map(|index| LocalId::new(index - self.temps))
     }
 
     fn contains(&self, index: usize) -> bool {
-        self.words[index / 64] & (1 << (index % 64)) != 0
+        match &self.slots {
+            Slots::Inline { ids, len } => ids[..usize::from(*len)].contains(&(index as u32)),
+            Slots::Dense(words) => words[index / 64] & (1 << (index % 64)) != 0,
+        }
+    }
+
+    fn indices(&self, start: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+        let (ids, range) = match &self.slots {
+            Slots::Inline { ids, len } => (&ids[..usize::from(*len)], 0..0),
+            Slots::Dense(_) => (&[][..], start..end),
+        };
+        ids.iter()
+            .map(|&id| id as usize)
+            .filter(move |&id| start <= id && id < end)
+            .chain(range.filter(|&index| self.contains(index)))
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn retained_words(&self) -> &[u64] {
+        match &self.slots {
+            Slots::Inline { .. } => &[],
+            Slots::Dense(words) => words,
+        }
     }
 }
 

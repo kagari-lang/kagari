@@ -264,6 +264,176 @@ exception. Real Windows AOT, 32-bit and full feature suites remain CI
 scope. Address measured point-analysis growth next, independently of
 the call experiment, so later passes share the same compiler baseline.
 
+### OC01 and OC05–OC08 MIR audit
+
+**What survives a wrapper.** The [candidate builder](../crates/kagari-compiler/src/source/program/candidate.rs)
+freezes concrete demands and construction evidence before optimizing.
+[Program verification](../crates/kagari-mir/src/program.rs) checks the input
+module before edits, then seals the result under a separate shared program
+budget. [Passes](../crates/kagari-mir/src/passes.rs) consume the old seal.
+Neither removing an instruction nor recognizing a call gives authority
+to drop a selected witness, private-access rule or retained demand.
+
+At the starting revision, SCCP tracks scalar constants and executable
+successor ordinals, including two arms entering the same block. Each
+fact changes at most twice. Its operand-user list is specific to the
+supported transfers. It runs before bounded rotation (16 condition
+operations, 256 units growth), local promotion and copies. Release
+promotion reserves half the remaining module budget for planning and
+skips suspending or incompletely reachable CFGs. It uses pruned dominance
+frontiers, block arguments and trivial-parameter folding. Capture cells
+and parameter homes survive. Copies meet only identical immutable
+snapshots on all incoming edges. Then Release runs memory, CFG, scoped
+scalar CSE and literal LICM. DCE marks effect and evidence roots,
+forwards live moves and folds joins before stable compaction of aligned
+operations, spans and scopes. There is no whole-pipeline fixed point.
+
+[Memory](../crates/kagari-mir/src/passes/memory.rs) reuses previously
+successful checks. A repeated division on the same operands can use the
+first result. It cannot speculate or delete the first check. Read
+facts are keyed by concrete field, element or cell and SSA inputs,
+with at most 32 outgoing facts and no optimistic backedge assumption.
+A call, possible module initializer, suspension or unknown write kills
+memory facts. [Constructor elimination](../crates/kagari-mir/src/passes/memory/constructors.rs)
+requires matching projections accounting for every use in one region,
+including uses as edge arguments. Only admitted scalar inputs qualify.
+A variant folded here misses the earlier SCCP round. Different
+incoming payloads may still agree on a tag. A test on the false edge of
+an earlier test of the exact same binary enum can also be redundant.
+With three variants a failed test leaves two possibilities.
+
+**Controls.** In [field_direct](../benchmarks/suites/matched/micro_ops/abstraction.kgr),
+writing a checked sum and immediately reading it can reuse the stored
+operand after successful commit. A write through a different SSA
+receiver kills the whole field class, even when two references happen
+to be equal. A read through a readonly view cannot assume the object
+is frozen. Keep the alias-write, clean join, backedge, call, cell and
+Host barriers in the [memory tests](../crates/kagari-mir/src/passes/memory/tests.rs).
+A setter may be replaced during reload. A separate Script call still
+kills facts. Reusing an input after a successful store does not prove
+deadness of that store on traps, suspension or observation. Do not
+infer array bounds from an earlier check on an interveningly mutated
+array. No general range analysis, heap DSE, virtual-object graph,
+interprocedural side-effect inference or devirtualization pass is
+present in this sequence.
+
+Concrete [callable uses](../crates/kagari-mir/src/function/uses.rs)
+schedule exact instances but do not certify a dynamic target.
+[Propagation](../crates/kagari-compiler/src/source/lower/expr/propagation.rs)
+already specializes Core success tests. Identical failure carriers
+return the original value and therefore escape. A different error
+type can introduce one selected conversion. In vec_each, retaining
+a callback through a replaceable iterator implementation makes its
+captured mutable Cell observable by additional aliases. An inliner's
+target and escape proof would need to cover both edges. Replacing
+the callback allocation alone leaves the repeated transfers.
+
+**Scale.** One million units bound each module's pass work. Different
+passes compute fresh CFG snapshots for rotation, promotion, forwarding
+and CSE. They cannot all share a single tree across changes to edges or
+block IDs. Two-phase [flow](../crates/kagari-mir/src/verify/flow.rs)
+and [liveness](../crates/kagari-mir/src/verify/analysis.rs) are bounded.
+Before compression each program point retains three dense sets over
+temps plus locals, including unreachable points. With P points and W
+64-bit words, payload alone is 24PW bytes. The [allocator](../crates/kagari-compiler/src/bytecode/compact_emit/liveness.rs)
+walks entry and tail liveness plus explicit operands. Suspension and
+debug checks still consume point facts. At 512 generated diamonds,
+OC01 observed 8,410,464 B before passes and 4,907,016 B after. Keep
+the dense worst-case preflight and active fixed-point scratch. Compare
+small sorted inline sets for sealed sparse rows, dense fallback otherwise.
+An inline ID must span the sum of two u16 domains. Check index 65,536
+plus word, namespace and empty boundaries. Measure payload separately
+from headers, allocator peak and process RSS. Dense initialization and
+live-entry matrices can still be quadratic.
+
+#### Sources for bounded MIR transformations
+
+- Rust 1.90.0 [dataflow constant propagation](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dataflow_const_prop.rs#L26-L56)
+  bounds blocks and tracked places at ordinary pass levels. Its
+  [aggregate transfer](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/dataflow_const_prop.rs#L299-L341)
+  tracks a discriminant apart from the projected fields. Its
+  [GVN](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/gvn.rs#L5-L55)
+  uses symbolic value IDs, dominance and reference provenance. Kagari
+  cannot import Rust's Freeze inference for a readonly script handle.
+- LLVM 20.1.8 [SCCP](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/SCCPSolver.cpp#L1149-L1189)
+  merges feasible incoming values with bounded range widening, declining
+  struct PHIs and high-degree merges there. A single typed enum ordinal
+  needs no aggregate lattice. [Jump threading](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/JumpThreading.cpp#L2126-L2178)
+  excludes self edges and loop headers. A known successor can instead
+  use the existing branch rewrite without copying either arm.
+- LLVM 20.1.8 [GVN](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/GVN.cpp#L1235-L1269)
+  accepts an available store only after checking type and ordering.
+  [MemorySSA](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/MemorySSA.cpp#L927-L963)
+  queries aliasing clobbers with a traversal limit. [DSE](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/DeadStoreElimination.cpp#L8-L25)
+  additionally needs proof of overwrite on all paths, without intervening
+  observers. Kagari can use exact receiver and field plus existing kills
+  to forward a stored value without a new memory graph.
+- Rust 1.90.0 [MixedBitSet](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_index/src/bit_set.rs#L1107-L1148)
+  chooses dense or chunked by domain. LLVM 20.1.8
+  [SparseBitVector](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/include/llvm/ADT/SparseBitVector.h#L25-L61)
+  stores occupied elements. Kagari repeatedly updates dense scratch,
+  but the sealed point sets never mutate, so it can choose by observed
+  population once and keep membership queries bounded.
+
+#### OC05 Sealed liveness results
+
+Keep [dense transfer scratch and compact snapshots](../crates/kagari-mir/src/analysis.rs).
+Inline up to four sorted u32 IDs in a former Vec header on this host,
+two on 32-bit. Use a boxed dense slice above that. Enumerating a sparse
+point now examines occupied slots. The independent initialization,
+liveness and lexical visibility calculations still use bitsets, and
+preflight still reserves the old dense worst case. No new pass.
+Preserve point ordering, duplicates across namespaces and access only
+through the original sealed API.
+
+Measure on the OC01 host, two processes each, SDK Core source+jit
+Release, fresh compilation of generated files in one warm session
+with one thread. Use the [CM06 recipe](#integrated-evaluation), plus
+2 linear increments, 32 and 256 public identity wrappers chained or
+all calling f0, 16 levels calling the previous function twice, 12/48
+distinct struct arguments to id<T>, 64/128-element arrays of one-field
+objects and 3/6 nested applications of a generic wrapper. No execution
+of the exponential call graph. Wrap the example allocator's successful
+System calls to count requests, full requested sizes including realloc
+and peak live bytes. Time from compile_source through admission,
+lower_program_with_demands, emit_with_level, verification and link.
+Trace lexer/parser, lower_module_controlled, check_bodies_controlled,
+demand closure, module passes, analysis and allocator inside those
+phases. Diagnostic timings include trace overhead, exclude generating
+the source and destroying retained outputs. Generated shapes' word,
+body, block and operation counts agree. Instrument both old and new.
+
+| Input | Old total ms | New ms | Old MIR ms | New ms | New words |
+|---|---:|---:|---:|---:|---:|
+| linear 512 | 23.21 | 20.96 | 7.96 | 7.51 | 520 |
+| branch 128 | 24.10 | 21.75 | 7.33 | 6.78 | 584 |
+| branch 512 | 63.63 | 51.16 | 30.54 | 26.41 | 2312 |
+| chain 256 | 57.79 | 58.12 | 24.52 | 24.49 | 1031 |
+| fan 256 | 49.05 | 50.07 | 23.84 | 24.29 | 1031 |
+| doubling 16 | 24.25 | 23.87 | 2.74 | 2.55 | 135 |
+| generic 48 | 35.74 | 35.58 | 10.20 | 10.75 | 485 |
+| array 128 | 17.87 | 18.24 | 2.30 | 2.42 | 518 |
+| nesting 6 | 23.16 | 23.39 | 10.21 | 10.35 | 36 |
+
+Branch 512 MIR requests 320,002 → 290,777, bytes 79.31 → 65.99 MB,
+allocator peak 26.26 → 21.35 MB. External point word payload fell to
+zero before and after passes on this sparse shape. Inline IDs, headers
+and dense transient state remain. New 51.16 ms includes 21.63 frontend
+(0.51 parse, 0.27 HIR, 8.43 body checks), 0.11 admission, 26.41 MIR
+(6.11 closing demands, 2.26 passes, 3.37 flow inside verification),
+2.08 emit (0.73 fusion/intervals/slots), 0.78 product verification
+and 0.15 link. Nine passes, 367,379 charged units. A separate ABBA
+using linear 2 then the largest branch, chain, fan, generic, array and
+nested cases gave 60.71 / 59.35 → 49.98 / 49.65 ms on branch 512,
+emit 9.44 / 9.10 → 2.03 / 2.02. Whole-process RSS 58.75 / 58.79 →
+49.18 / 49.77 MB via `/usr/bin/time -l`. Original long sequences
+used 0.45–0.46 s user CPU vs 0.44 s. Small changes on other inputs
+are inconclusive. Retain the sparse representation. Keep dense-scale
+and compile-limit investigation open. Three MIR analysis/suspension
+and nine compiler analysis and point tests pass, as do structure,
+format, workspace Clippy and diff checks. No new exemptions, unsafe,
+re-exports or backend dependencies. Full matrices remain with CI.
+
 ## IE14–IE23 Inlining, reload and abstraction costs
 
 Authorized on 2026-12-14, starting at clean `b509dba64` on Apple M1 Max.

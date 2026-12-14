@@ -599,6 +599,13 @@ locations on its own bounded optimization exhaustion; verification never falls b
 to unchecked code. Construction overhead can exceed a scan for tiny inputs; see
 [bounded measurements](performance-baseline.md#bounded-analysis-and-mir-compaction-2026-10-21).
 
+MIR keeps dense working rows during verification and [seals each
+point set](../crates/kagari-mir/src/analysis.rs) by population. A few
+live temporary and local IDs fit inside the set header. Denser points
+own a word slice. The original domain lengths disambiguate namespaces,
+and verifier limits still cover the dense worst case. Debug availability
+and execution roots stay independent.
+
 MIR dead-operation policy stays in `passes::dead`. Its grouped descending decisions
 feed one stable compaction of each affected block's instructions, spans and scopes.
 One keep decision controls all columns; retained order and exact provenance survive.

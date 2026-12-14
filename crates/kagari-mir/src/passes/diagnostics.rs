@@ -158,7 +158,7 @@ fn write_cfg(out: &mut impl Write, function: &MirFunction) -> io::Result<()> {
 }
 
 fn population(set: &SlotSet) -> u32 {
-    set.words.iter().map(|word| word.count_ones()).sum()
+    (set.temps().count() + set.locals().count()) as u32
 }
 
 fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Result<()> {
@@ -174,7 +174,7 @@ fn write_analysis(out: &mut impl Write, analysis: &FunctionAnalysis) -> io::Resu
             // Retained word payload only, including unreachable points. This is
             // not verifier peak memory (headers, allocation and scratch excluded).
             for set in [point.live(), point.roots(), point.debug_available()] {
-                point_bitset_bytes += size_of_val(set.words.as_slice());
+                point_bitset_bytes += size_of_val(set.retained_words());
             }
             if block.reachable() {
                 peak_live = peak_live.max(population(point.live()));

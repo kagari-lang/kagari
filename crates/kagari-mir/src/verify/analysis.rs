@@ -59,6 +59,7 @@ pub(super) fn reserve(
             .saturating_add(block.instructions.len())
             .saturating_add(1)
     });
+    // Reserve the dense worst case regardless of the observed population.
     let point_bytes = mem::size_of::<PointAnalysis>().saturating_add(words.saturating_mul(24));
     let block_bytes = mem::size_of::<BlockAnalysis>()
         .saturating_add(words.saturating_mul(24))
@@ -99,11 +100,8 @@ fn debug_points(
     budget: &mut Budget,
 ) -> Result<Vec<BlockAnalysis>, MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
-    let empty = SlotSet {
-        words: vec![0; words],
-        temps: function.temps.len(),
-        locals: function.locals.len(),
-    };
+    let empty = SlotSet::empty(function.temps.len(), function.locals.len());
+    let mut visible = vec![0; words];
     let mut blocks = Vec::with_capacity(function.blocks.len());
     for (index, block) in function.blocks.iter().enumerate() {
         let mut state = initialized.entries[index].clone();
@@ -117,12 +115,10 @@ fn debug_points(
             budget.work(words + 1, context)?;
             let mut debug_available = empty.clone();
             if initialized.reachable[index] {
+                visible.fill(0);
                 budget.work(function.params.len(), context)?;
                 for param in &function.params {
-                    flow::insert(
-                        &mut debug_available.words,
-                        function.temps.len() + param.local.index(),
-                    );
+                    flow::insert(&mut visible, function.temps.len() + param.local.index());
                 }
                 let mut cursor = Some(scope);
                 while let Some(index) = cursor {
@@ -131,11 +127,12 @@ fn debug_points(
                     if let Some(local) = scope.local {
                         let slot = function.temps.len() + local.index();
                         if flow::contains(&state, slot) {
-                            flow::insert(&mut debug_available.words, slot);
+                            flow::insert(&mut visible, slot);
                         }
                     }
                     cursor = scope.parent;
                 }
+                debug_available.save(&visible);
             }
             let safepoint =
                 block
@@ -215,6 +212,7 @@ fn record_liveness(
 ) -> Result<(), MirVerificationError> {
     let words = (function.temps.len() + function.locals.len()).div_ceil(64);
     let mut heap = vec![0; words];
+    let mut roots = vec![0; words];
     for (index, temp) in function.temps.iter().enumerate() {
         if temp.ty == ValueType::HeapObject {
             flow::insert(&mut heap, index);
@@ -230,7 +228,12 @@ fn record_liveness(
             continue;
         }
         let mut state = live_at_terminator(function, index, entries, context, budget)?;
-        save(block.points.last_mut().expect("terminator"), &state, &heap);
+        save(
+            block.points.last_mut().expect("terminator"),
+            &state,
+            &heap,
+            &mut roots,
+        );
         for (instruction, point) in function.blocks[index]
             .instructions
             .iter()
@@ -238,7 +241,7 @@ fn record_liveness(
             .rev()
         {
             transfer(function, instruction, &mut state, context, budget)?;
-            save(point, &state, &heap);
+            save(point, &state, &heap, &mut roots);
         }
     }
     Ok(())
@@ -310,18 +313,58 @@ fn remove(state: &mut [u64], index: usize) {
     state[index / 64] &= !(1 << (index % 64));
 }
 
-fn save(point: &mut PointAnalysis, state: &[u64], heap: &[u64]) {
-    point.live.words.copy_from_slice(state);
-    for ((root, &live), &heap) in point.roots.words.iter_mut().zip(state).zip(heap) {
+fn save(point: &mut PointAnalysis, state: &[u64], heap: &[u64], roots: &mut [u64]) {
+    point.live.save(state);
+    for ((root, &live), &heap) in roots.iter_mut().zip(state).zip(heap) {
         *root = live & heap;
     }
+    point.roots.save(roots);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verify::MirVerificationErrorKind;
+    use crate::{
+        ids::{LocalId, TempId},
+        verify::MirVerificationErrorKind,
+    };
     use kagari_base::cancellation::CancellationToken;
+
+    #[test]
+    fn snapshots_keep_temp_and_local_ids_distinct_across_word_boundaries() {
+        let mut slots = SlotSet::empty(65, 64);
+        for (words, expected_temps, expected_locals) in [
+            ([0, 1, 1], &[64][..], &[63][..]),
+            ([3, 7, 1], &[0, 1, 64][..], &[0, 1, 63][..]),
+            ([0, 0, 0], &[][..], &[][..]),
+        ] {
+            slots.save(&words);
+            assert_eq!(
+                slots.temps().map(TempId::index).collect::<Vec<_>>(),
+                expected_temps
+            );
+            assert_eq!(
+                slots.locals().map(LocalId::index).collect::<Vec<_>>(),
+                expected_locals
+            );
+            for index in 0..=65 {
+                assert_eq!(
+                    slots.contains_temp(TempId::new(index)),
+                    expected_temps.contains(&index)
+                );
+                assert_eq!(
+                    slots.contains_local(LocalId::new(index)),
+                    expected_locals.contains(&index)
+                );
+            }
+        }
+        let mut wide = SlotSet::empty(65535, 2);
+        let mut words = vec![0; 1025];
+        words[1024] = 1;
+        wide.save(&words);
+        assert_eq!(wide.temps().next(), None);
+        assert_eq!(wide.locals().collect::<Vec<_>>(), [LocalId::new(1)]);
+    }
 
     #[test]
     fn work_is_bounded_across_fixed_points_and_observes_cancellation() {
