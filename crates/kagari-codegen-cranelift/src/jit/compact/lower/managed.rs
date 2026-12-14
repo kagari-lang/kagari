@@ -487,14 +487,12 @@ impl BodyLowering<'_> {
             _ => return Err(internal_error("invalid bound array receiver")),
         };
         match transfer {
-            Transfer::WriteRoot(src) => self.store_edge(roots, src, base, heap::HEADER, miss)?,
+            Transfer::WriteRoot(src) => self.store_edge(roots, src, base, 0, miss)?,
             Transfer::ReadRoot(dst) => {
-                let child = self.builder.ins().load(
-                    self.pointer,
-                    MemFlagsData::trusted(),
-                    base,
-                    heap::HEADER,
-                );
+                let child = self
+                    .builder
+                    .ins()
+                    .load(self.pointer, MemFlagsData::trusted(), base, 0);
                 let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
                 self.require(present, miss);
                 self.store_root(roots, dst, child)?;
@@ -536,6 +534,9 @@ impl BodyLowering<'_> {
         self.element_address(ptr, position, kind)
     }
 
+    // After full-width admission, return the complete address for this
+    // access. A zero displacement lets the ISA fold scaling into the memory
+    // operation. Unit has no payload and never dereferences the result.
     fn element_address(
         &mut self,
         ptr: ir::Value,
@@ -550,7 +551,8 @@ impl BodyLowering<'_> {
                 .builder
                 .ins()
                 .ishl_imm_u(position, i64::from(width.trailing_zeros()));
-            self.builder.ins().iadd(ptr, offset)
+            let data = self.builder.ins().iadd_imm_s(ptr, i64::from(heap::HEADER));
+            self.builder.ins().iadd(data, offset)
         }
     }
 
@@ -562,12 +564,10 @@ impl BodyLowering<'_> {
         Ok(if kind.width() == 0 {
             self.builder.ins().iconst(types::I64, 0)
         } else {
-            let raw = self.builder.ins().load(
-                element_type(kind)?,
-                MemFlagsData::trusted(),
-                base,
-                heap::HEADER,
-            );
+            let raw =
+                self.builder
+                    .ins()
+                    .load(element_type(kind)?, MemFlagsData::trusted(), base, 0);
             self.extend_element(kind, raw)
         })
     }
@@ -696,12 +696,9 @@ impl BodyLowering<'_> {
                             let edge = self.load_root(roots, receiver + 1)?;
                             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
                             self.require(valid, miss);
-                            self.builder.ins().store(
-                                MemFlagsData::trusted(),
-                                edge,
-                                base,
-                                heap::HEADER,
-                            );
+                            self.builder
+                                .ins()
+                                .store(MemFlagsData::trusted(), edge, base, 0);
                         } else {
                             let bits = self.load_staged(bank, index + 1)?;
                             self.store_element(element, base, bits, miss)?;
@@ -776,7 +773,7 @@ impl BodyLowering<'_> {
         };
         self.builder
             .ins()
-            .store(MemFlagsData::trusted(), raw, base, heap::HEADER);
+            .store(MemFlagsData::trusted(), raw, base, 0);
         Ok(())
     }
 }

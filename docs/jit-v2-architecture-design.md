@@ -4902,3 +4902,59 @@ the extended witness with and without cancellation. Fixture format and
 the four repository checks passed. JV28 → JV29 production +16 and
 tests +18 effective lines in the eight owners. Other platforms and
 exhaustive suites remain CI scope.
+
+### JV30 Give element addressing one owner
+
+For `a[i & 255] += 1`, the [JV21 proof](#jv21-prove-the-taken-edge-and-keep-failures-cold)
+already removed both bounds branches. A discarded experiment followed
+[LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/InstCombine/InstCombineCasts.cpp#L1483-L1488)
+and replaced sign extension of a proven nonnegative i32 with zero
+extension. Six JV14 pairs against JV29 gave 39.58 → 39.65 µs checked,
+35.08 → 34.90 wrapping. In the 312 B AArch64 core only `sxtw` became
+`mov w2, w2`.
+
+[Cranelift 0.137.1 addressing](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/inst.isle#L4086-L4114)
+prefers a nonzero scaled displacement over an indexed operand. Each
+consumer used to add the header independently. After full-width admission
+[element_address](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+now forms `(object + HEADER) + (index << scale)` once per access, for
+array and Buffer, scalar and reference. Unit still performs the check
+without touching memory. Same width, alignment, rooting, layout,
+vacancy, mutability and miss paths. The address is never a root or
+state carried by a helper. The allocation binding still holds the
+original object. Final checked text 308 B. The add of 8 remains in
+the loop, independent of the mask. Both load and store use
+`[x3, w2, sxtw #2]`. Checked arithmetic and its exact fault PC remain.
+
+Four JV14 pairs on identical JV29 KBC per group, execution in µs.
+First group checked packed 40.33 → 26.25, wrapping 35.63 → 24.73.
+The second checked group included eleven array, Buffer and Vec cases.
+
+| JIT operation | JV29 | JV30 | JV30 range |
+| --- | ---: | ---: | ---: |
+| Packed i32 | 40.33 | 26.42 | 26.13–27.88 |
+| Array index | 37.40 | 28.90 | 28.79–29.13 |
+| Array push/pop | 42.56 | 28.04 | 27.96–28.13 |
+| Reference | 43.25 | 40.94 | 40.13–41.75 |
+| Reference with Host | 43.27 | 40.90 | 40.17–41.79 |
+| Buffer read | 91.02 | 91.06 | 90.96–93.42 |
+| Vec iteration | 1040.98 | 1044.85 | 1041.50–1060.58 |
+
+Total text 765516 → 765432 B and preparation 342.33 → 344.49 ms
+over eleven separate loads. Four JV12 collection pairs, full map
+1132.48 → 1133.83 and growing Vec 175.90 → 176.33. Address formation
+alone does little for the remaining abstraction costs.
+
+Two full AWFY JIT pairs (one warmup and two samples) gave 1.000
+overall, individual medians 0.986–1.008. All 14 fully native. For
+diagnosis only, these short JIT medians against the earlier 30+11
+HotSpot reference give 6.23 / 8.62 / 6.99 for micro / macro / all.
+Havlak 16.04, CD 13.57, List 12.40. Next examine the many ordinary
+calls without collection as well as pending publication triggers.
+
+Local codegen (two), SDK JIT (seven) and cancellation (three)
+cases passed, including negative and wide indices, Unit, narrow signed
+reads, null Buffer elements, old aliases, pending calls and precise
+PCs. The four local checks passed, production −6 effective lines.
+Other ISAs, AOT and the full test suites remain CI work. Keep the
+[ban on carrying interior pointers](spec/jit.md) across a transfer.
