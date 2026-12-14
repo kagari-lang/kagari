@@ -949,6 +949,65 @@ establish a latency bound. Cases without a collection omitted.
 | CD | 803 | 25.891 | 30.71 | 52.75 | 60.46 |
 | Havlak | 68 | 68.015 | 1402.52 | 1665.08 | 2546.96 |
 
+## Post-IE13 AWFY on Windows x64 2026-12-14
+
+**0.9919× PUC Lua 5.4.9** on clean `677e0adb2`. All 14 official pairs
+passed their oracles. The separate first-round frame probes recorded only
+interpreted frames in every case. Windows used the portable Rust loop, not
+[the macOS ARM64 segment](../crates/kagari-runtime/src/vm/dispatch.rs#L152-L158).
+Six cases led Lua. Macro led overall; Towers and List were the largest gaps.
+Both rounds were just below parity. This is not a demonstrated lead or an
+estimate of what an x64 segment would save.
+
+Run `uv run python scripts/bench.py run awfy --full --engines vm,lua`.
+Windows 11 Pro build 26300, i9-12900K (24 logical CPUs), 64 GiB, Rust/Cargo
+1.100.0, LLVM 23.1.5, `x86_64-pc-windows-msvc`, workspace Release opt-level 3,
+default Cargo parallelism. SDK `source,jit,stdlib` linked, normal GC,
+cancellation off, vendored `lua-src` 551.0.2. CPU load was 6% in a single
+pre-run reading; no continuous load, affinity, clock or temperature control.
+Wall 299.32 s including 25.02 s setup (Cargo 18.45 s, KBC preparation 4.60 s,
+14 misses, four compiler processes). Setup and frame probes are not scored.
+Worker SHA-256 `77334b35b4386f67e597dfa6dd7e2aca2b0b5722fe07eef6447bb45f1508ef5d`;
+workload `5a4e3a0bad0e374060826fd820f1ccbf5afe73808a187c8d4930813ef9615fe9`;
+[KBC digest in manifest order](#ie06-arm64-interpreter-baseline-2026-12-14)
+`5b86d78102d2e86f010900701c8812a026db798b655b3be3bea8e4585e7a2d77`.
+
+Two rounds, alternating engine order, sequential single-threaded fresh
+processes per case and engine, two warmups and three unbatched samples each.
+Times are medians of process medians. [Scoring](../benchmarks/suites/awfy/README.md#official-size-comparison)
+takes the median of the two within-round Lua/VM ratios per case, then the
+equally weighted geometric mean. Higher is faster. Summary rows use geometric
+means of the respective columns, not ratios of aggregate times.
+
+| Case | VM ms | Lua ms | Lua/VM | Round 1 / 2 Lua/VM |
+| --- | ---: | ---: | ---: | ---: |
+| Sieve | 528.414 | 543.529 | 1.0286 | 1.0322 / 1.0250 |
+| Mandelbrot | 225.900 | 192.293 | 0.8512 | 0.8502 / 0.8523 |
+| NBody | 466.098 | 451.358 | 0.9683 | 0.9636 / 0.9731 |
+| Queens | 512.000 | 432.032 | 0.8438 | 0.8653 / 0.8224 |
+| Permute | 636.648 | 589.624 | 0.9259 | 0.9623 / 0.8895 |
+| List | 771.118 | 557.905 | 0.7235 | 0.7245 / 0.7225 |
+| Towers | 1209.165 | 691.471 | 0.5719 | 0.5732 / 0.5705 |
+| Bounce | 605.261 | 673.141 | 1.1122 | 1.1067 / 1.1176 |
+| Storage | 1076.048 | 1485.412 | 1.3804 | 1.3746 / 1.3863 |
+| Json | 656.264 | 649.998 | 0.9904 | 0.9955 / 0.9853 |
+| Richards | 1871.696 | 2490.973 | 1.3317 | 1.3701 / 1.2933 |
+| DeltaBlue | 467.345 | 434.456 | 0.9301 | 0.9444 / 0.9158 |
+| CD | 1274.575 | 1384.079 | 1.0860 | 1.0690 / 1.1031 |
+| Havlak | 1810.799 | 2881.113 | 1.5910 | 1.6084 / 1.5737 |
+| Micro | 605.948 | 550.397 | 0.9083 | 0.9139 / 0.9025 |
+| Macro | 1057.882 | 1229.107 | 1.1621 | 1.1724 / 1.1516 |
+| All | 739.375 | 733.311 | **0.9919** | 0.9989 / 0.9846 |
+
+Median between-round spread (max/min − 1) was 0.64% for VM and 1.75% for
+Lua; maxima were 6.42% on VM DeltaBlue and 9.60% on Lua Permute.
+Compared with the [previous Windows session](#post-ie05-awfy-against-lua-windows-2026-12-13)
+at `4545d5235` (0.7808×), all 14 VM medians fell. VM elapsed geometric mean
+went from 898.692 to 739.375 ms (−17.73%); Lua went from 701.631 to
+733.311 ms (+4.52%). The workload hash matched but all 14 KBC hashes changed.
+These are separate sessions, not a paired VM A/B. Neither this trend nor the
+[M1 Max score](#ie13-final-m1-max-comparison) isolates a particular change.
+
 ## Post-IE05 AWFY against Lua Windows 2026-12-13
 
 **`4545d5235`: 0.7808× PUC Lua 5.4.9** across all 14 live pairs, including

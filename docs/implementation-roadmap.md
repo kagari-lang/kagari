@@ -1282,9 +1282,10 @@ leaves compiler scaling open. The [IE06–IE13 study](compiler-mir-modernization
 completed local ARM64 interpreter acceptance on 2026-12-14. The
 [live 14-case comparison](performance-baseline.md#ie13-final-m1-max-comparison) improved
 from 0.6160× to 1.0343× PUC Lua 5.4.9 on M1 Max. The result includes
-a bounded macOS ARM64 interpreter segment. Windows and other targets
-need their own measurements. Full test and platform matrices remain
-with CI. See the [review](runtime-architecture-review.md#14-interpreter-convergence-on-apple-arm64)
+a bounded macOS ARM64 interpreter segment. The [Windows x64 follow-up](performance-baseline.md#post-ie13-awfy-on-windows-x64-2026-12-14)
+measured 0.9919× Lua on the portable Rust loop. Neither comparison isolates
+the effect of the segment on another platform. Full test and platform
+matrices remain with CI. See the [review](runtime-architecture-review.md#14-interpreter-convergence-on-apple-arm64)
 for limits on generalization, numeric fallback costs and remaining
 call and object representation questions.
 

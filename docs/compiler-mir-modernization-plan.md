@@ -4,8 +4,9 @@
 [IE06–IE13](#ie06ie13-arm64-interpreter-study) reached 1.0343× PUC Lua 5.4.9
 in the [14-case live comparison](performance-baseline.md#ie13-final-m1-max-comparison) on M1 Max.
 See the [integration decision](#ie13-integration-decision) for limits.
-The [earlier evaluation](#integrated-evaluation) and
-[Windows baseline](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
+The [Windows x64 follow-up](performance-baseline.md#post-ie13-awfy-on-windows-x64-2026-12-14)
+measured 0.9919× Lua with the portable Rust loop. The [earlier evaluation](#integrated-evaluation)
+and [pre-study Windows baseline](performance-baseline.md#post-ie05-awfy-against-lua-windows-2026-12-13)
 remain specific to their revisions and machines.
 The [roadmap](implementation-roadmap.md#interpreter-performance-follow-up) owns activation.
 `CM00` prepares the six compiler modernization phases. Their IDs are
@@ -2992,5 +2993,7 @@ justified here by the full comparisons with the portable implementation,
 the matched branch control and the common immutable program. It introduces
 no program-specific native code. Keep the operation set bounded. Reopen a
 specific transfer only with evidence of removable work and a complete
-account of observers, roots and error recovery. Compiler scaling and
-the earlier cross-platform evaluation stay open independently.
+account of observers, roots and error recovery. The subsequent
+[Windows x64 run](performance-baseline.md#post-ie13-awfy-on-windows-x64-2026-12-14)
+establishes a portable control, not an x64 segment comparison. Compiler
+scaling and other platform evaluations remain open.
