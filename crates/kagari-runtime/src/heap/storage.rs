@@ -11,7 +11,7 @@ use crate::{
     heap::page::{PAGE_BYTES, PageHeader},
     host::HostHandle,
 };
-use kagari_exec::heap::{self, ArrayKind};
+use kagari_exec::heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT};
 
 use super::{GcError, GcHeap, GcSlot, InterfaceReceiver};
 
@@ -223,13 +223,8 @@ const _: () = {
     assert!(offset_of!(ObjHeader, aux) == heap::AUX);
     assert!(ObjKind::Fields as u8 == heap::FIELDS);
     assert!(ObjKind::Array as u8 == heap::ARRAY);
+    assert!(ObjKind::String as u8 == heap::STRING);
 };
-const HAS_PAYLOAD: usize = 1 << 1;
-const TAG_SHIFT: u32 = 2;
-// Keep the sign bit of the 33-bit payload at the top of the word. The extra
-// bit distinguishes a sign-extended negative i32 from the same low u32 bits.
-const PAYLOAD_SHIFT: u32 = u64::BITS - 33;
-
 /// Layout operands for the non-collecting ARM64 projection. Only ordinary
 /// packed fields and array tails are addressable by that code.
 #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]

@@ -12,8 +12,6 @@ use std::{
 };
 
 use kagari_bytecode::{program::SlotBank, word::Opcode};
-#[cfg(test)]
-use kagari_exec::jit::EffectScalars;
 use kagari_exec::{
     abi::native_call::{
         EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
@@ -138,6 +136,7 @@ impl Execution<'_> {
         check_stack(native.stack_bytes(), remaining_stack())?;
         let scalar_only = body.bank_extents[0] == 0;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
+        let constants = body.constants_ptr();
         let lease = Arc::clone(lease);
         // Reborrow the selected entry from its local owner across helpers.
         let (_, native) = lease
@@ -200,6 +199,7 @@ impl Execution<'_> {
             native_call,
             effect::native_effect,
         );
+        context.constants = constants;
         context.inline_depth = depth;
         context.inline_slots = slots;
         let mut result = 0;
@@ -361,9 +361,9 @@ impl Invocation<'_, '_> {
         self.stopped = Some(
             match catch_unwind(AssertUnwindSafe(|| {
                 let status = run(self.execution, &mut origin)?;
-                if status == JIT_STATUS_OK {
-                    self.banks = self.execution.jit_banks();
-                }
+                // Successful self-tail restarts also reborrow the scalar
+                // window, even if its address did not change.
+                self.banks = self.execution.jit_banks();
                 Ok(status)
             })) {
                 Ok(Ok(status)) => return status,
@@ -431,21 +431,17 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
 }
 
 /// # Safety
-/// The active test frame, word PC, and packet must satisfy the verified JIT
+/// The active test frame, word PC, and both banks must satisfy the verified JIT
 /// effect contract, including the live reference bank and scalar carriers.
 #[cfg(test)]
-pub(super) unsafe fn invoke_effect_for_test(
-    execution: &mut Execution<'_>,
-    pc: usize,
-    packet: &mut EffectScalars,
-) -> i32 {
+pub(super) unsafe fn invoke_effect_for_test(execution: &mut Execution<'_>, pc: usize) -> i32 {
     let mut state = Invocation {
         banks: execution.jit_banks(),
         execution,
         stopped: None,
     };
     // SAFETY: verified test sites and all invocation data are live and disjoint.
-    unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc, packet) }
+    unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc) }
 }
 
 #[cfg(test)]

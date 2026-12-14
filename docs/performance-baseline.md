@@ -2263,8 +2263,8 @@ steady state, and one round cannot establish variance across processes.
    nbody,permute,richards,json,mandelbrot` found 330 scalar field loads and 78
    stores in the one-step NBody control. These are **VM** events, not JIT helper
    counts. The [call path](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L154)
-   uses an indirect ABI, while [effects](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs#L35)
-   build a stack packet and [return to Runtime](../crates/kagari-runtime/src/vm/jit/effect.rs#L29)
+   used an indirect ABI, while [effects, since revised in JV02](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+   built a stack packet and [returned to Runtime](../crates/kagari-runtime/src/vm/jit/effect.rs#L29)
    for frame lookup, operand synchronization and dispatch. Instrument calls and
    effects separately outside timing. Compare scalar recursion with field-heavy
    loops before attributing time to either bridge or attempting inlining. No

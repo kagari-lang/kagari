@@ -63,6 +63,6 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
     assert_eq!(
         actor.jit_entries(),
         before_fallback,
-        "the range-based lookup must stay interpreted even with a required native entry"
+        "the formatting-based lookup must stay interpreted even with a required native entry"
     );
 }

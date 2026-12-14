@@ -249,21 +249,12 @@ From [performance-baseline.md](performance-baseline.md):
      native CPU stack and register ABI (`call rel32` or a single indirect load
      through a hot-reload code-pointer table), using a single inline
      `sp < vmctx.stack_limit` compare instead of OS probes or `catch_unwind`.
-2. **Zero inline heap or reference operations**
-   ([`native/jit.rs`](../crates/kagari-bytecode/src/native/jit.rs#L507-L596),
-   [`lower/effect.rs`](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs#L35-L97),
-   [`vm/jit/effect.rs`](../crates/kagari-runtime/src/vm/jit/effect.rs#L13-L97)):
-   `ScalarBody` models scalar registers only. Every ref move (`MoveRef`,
-   `MoveToOutRef`), struct/array/enum access, cell op, string literal load, and
-   allocation lowers to `ScalarInstruction::Effect`, which packs
-   `EffectScalars`, makes an indirect C-ABI call to `native_effect` →
-   `catch_unwind` → `Arc::clone` → `dispatch_effect` (one PC publish plus a
-   second opcode match; field/array reads then take the same `read_aggregate`
-   path as the interpreter — there is no bytecode re-decode, the instruction
-   tables are pre-expanded per word).
-   - *Mature VMs:* pin `ref_base` (or use GC stack maps) and emit direct native
-     loads/stores for fields, bounds-checked arrays, enum tags, and fast-path
-     allocations.
+2. **Managed operations at the original revision**. Each root move and
+   object access previously required a helper packet. [JV02](jit-v2-architecture-design.md#jv02-rooted-transfers-and-compact-tails)
+   replaced that path with direct bank operations, guarded loads and stores,
+   and [current lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs).
+   Allocation, uncertain layouts and operations needing Host traversal
+   still use [Runtime dispatch](../crates/kagari-runtime/src/vm/jit/effect.rs).
 3. **Unconditional C-ABI `native_poll` on every loop back-edge and return**
    ([`lower.rs`](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs#L402-L413),
    [`vm/jit.rs`](../crates/kagari-runtime/src/vm/jit.rs#L293-L313)):
@@ -803,10 +794,10 @@ Ordered by removability:
   (`RT/vm/jit.rs:123-218`). Three fault channels coexist (`Stopped`, negative
   status, `InvalidEntry`); `JIT_STATUS_CANCELLED` is dead outside unit tests.
   Two call protocols (`Call` vs `CallWithBanks`, branched on `args.is_null()`
-  at four sites in `RT/vm/jit/call.rs`). `FormatBuiltin`, `HashValue`,
-  `MakeRange` and `RangeBound` are absent from the effect table, so bodies
-  using them are never compiled. The whole image is recompiled on every
-  publication (`crates/kagari/src/engine/jit.rs:20-25`) although `ScalarBody`
+  at four sites in `RT/vm/jit/call.rs`). JV02 projects `HashValue`,
+  `MakeRange` and `RangeBound` as effects. `FormatBuiltin` still requires
+  interpretation. The whole image is recompiled on every
+  publication (`crates/kagari/src/engine/jit.rs:20-25`) although `JitBody`
   derives `PartialEq`. Inline alternatives exist unused: a vmctx poll word is
   sound today (generated code never holds heap references), and Cranelift
   0.137's `FunctionParameters::stack_limit` provides the inline stack check.
@@ -1082,9 +1073,9 @@ Count seeded/final bodies, lookup work, elaborations and stage times.
 sets `managed_staging` from the entire function's ref slots/outgoing capacity,
 before [reachable-CFG projection](../crates/kagari-bytecode/src/native/jit.rs#L209-L241).
 [`376–390`](../crates/kagari-bytecode/src/native/jit.rs#L376-L390) then changes
-scalar outgoing moves from `Stage` to effects and calls to the banked protocol.
-Each effect constructs a packet and crosses the helper boundary
-([lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs#L45-L92)).
+scalar outgoing moves to bank writes and calls to the banked protocol.
+JV02 eliminated the original packet and helper for these moves
+([lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)).
 
 A cold String branch can therefore change the hot scalar-call loop even when that
 branch is never taken. An unreachable Compact block can have the same effect if

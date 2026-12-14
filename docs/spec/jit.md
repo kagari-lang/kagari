@@ -74,8 +74,22 @@ elements require independent receiver and member proofs and a matching
 live layout. All guards precede a write. A miss runs the original effect
 with the same fault PC. A direct edge write additionally requires that the
 verified carrier cannot be a Host proxy or a tuple. Runtime retains the
-complete storage check for other carriers. Only scalar inputs and results
-cross the native effect packet boundary. GC checks occur only
+complete storage check for other carriers. The compiler writes only the
+scalar inputs required by an effect into their verified slots. It calls
+Runtime with the activation and word PC and reloads a scalar output from
+the renewed bank only after success. A certified self-tail restart renews
+the bases as well.
+
+Enum values retain their exact application-specific encoding. A direct
+constructor publishes its result before clearing the entire outgoing root
+window. Wrong tags take the original fault path. A literal indexes the
+executing lease's constant table. String equality uses identity, byte
+length and a bounded byte comparison, preserving Runtime's polling for
+long equal-length strings. Cell reads and scalar writes can use the field
+layout. Cell reference writes retain Runtime parkability checks. Ranges
+and hashing use the ordinary effect callback.
+
+GC checks occur only
 before managed allocation/backing growth with complete roots, including when the
 unlimited-quota estimate is zero (`collection_due_for(0)`). Pure loops, calls,
 copies and returns do not query heap pressure. Garbage from the final allocation

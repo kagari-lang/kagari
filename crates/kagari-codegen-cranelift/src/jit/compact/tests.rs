@@ -12,7 +12,7 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        ABSENT_SCALAR, EffectScalars, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitEntryFn,
+        JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitEntryFn,
         JitInstruction::{
             Call, CallWithBanks, Constant, Copy, CopyRoot, Effect, Numeric, Stage, StageBank,
         },
@@ -56,7 +56,7 @@ unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _:
     JIT_STATUS_ENGINE_FAULT
 }
 
-unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize, _: *mut EffectScalars) -> i32 {
+unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize) -> i32 {
     JIT_STATUS_ENGINE_FAULT
 }
 
@@ -175,41 +175,28 @@ fn invoke_call(
     (invoke_native(entry, args, context), trace)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct EffectVisit {
-    pc: usize,
-    inputs: [u32; 2],
-    output: u32,
-    values: [u64; 2],
-    result: u64,
-}
-
+#[repr(C)]
 struct EffectTrace {
-    visits: Vec<EffectVisit>,
+    banks: JitBanks,
+    next: *mut u64,
+    visits: Vec<(usize, [u64; 2])>,
     stop_at: Option<usize>,
     reply: u64,
 }
 
-unsafe extern "C" fn trace_effect(
-    runtime: *mut c_void,
-    pc: usize,
-    packet: *mut EffectScalars,
-) -> i32 {
-    // SAFETY: the test supplies exclusive trace state; the JIT ABI supplies
-    // an initialized, exclusive packet in the native frame.
-    let (trace, packet) = unsafe { (&mut *runtime.cast::<EffectTrace>(), &mut *packet) };
-    trace.visits.push(EffectVisit {
-        pc,
-        inputs: packet.inputs,
-        output: packet.output,
-        values: packet.values,
-        result: packet.result,
-    });
+unsafe extern "C" fn trace_effect(runtime: *mut c_void, pc: usize) -> i32 {
+    // SAFETY: this test lends one trace and two disjoint, initialized
+    // two-slot scalar windows for the complete native invocation.
+    let trace = unsafe { &mut *runtime.cast::<EffectTrace>() };
+    let values = unsafe { trace.banks.scalars.cast::<[u64; 2]>().read() };
+    trace.visits.push((pc, values));
     if trace.stop_at == Some(pc) {
         return JIT_STATUS_CANCELLED;
     }
-    if packet.output != ABSENT_SCALAR {
-        packet.result = trace.reply;
+    if pc == 10 {
+        trace.banks.scalars = trace.next;
+        // SAFETY: slot one is the projected output in the refreshed bank.
+        unsafe { trace.next.add(1).write(trace.reply) };
     }
     JIT_STATUS_OK
 }
@@ -821,7 +808,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 }
 
 #[test]
-fn compact_jit_effect_packets_marshal_typed_bits_without_a_return_effect() {
+fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
@@ -848,24 +835,16 @@ fn compact_jit_effect_packets_marshal_typed_bits_without_a_return_effect() {
     );
     let args = [(-17i64) as u64, u64::from((-1.5f32).to_bits())];
     let result = u64::from((-0.0f32).to_bits());
-    let expected = [
-        EffectVisit {
-            pc: 10,
-            inputs: [0, 1],
-            output: 1,
-            values: args,
-            result: 0,
-        },
-        EffectVisit {
-            pc: 20,
-            inputs: [ABSENT_SCALAR, 1],
-            output: ABSENT_SCALAR,
-            values: [0, result],
-            result: 0,
-        },
-    ];
+    let expected = [(10, args), (20, [UNWRITTEN, result])];
     let run = |stop_at| {
+        let mut old = [0u64; 2];
+        let mut new = [UNWRITTEN; 2];
         let mut trace = EffectTrace {
+            banks: JitBanks {
+                roots: ptr::null_mut(),
+                scalars: old.as_mut_ptr(),
+            },
+            next: new.as_mut_ptr(),
             visits: Vec::new(),
             stop_at,
             reply: result,
@@ -876,7 +855,9 @@ fn compact_jit_effect_packets_marshal_typed_bits_without_a_return_effect() {
             unexpected_call,
             trace_effect,
         );
-        (invoke_native(entry, &args, context), trace.visits)
+        let outcome = invoke_native(entry, &args, context);
+        assert_eq!(old, args);
+        (outcome, trace.visits)
     };
     let (outcome, visits) = run(None);
     assert_eq!(outcome, (JIT_STATUS_OK, UNWRITTEN));

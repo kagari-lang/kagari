@@ -147,7 +147,18 @@ fn jit_projection_marshals_only_scalar_locals_and_returns_refs_by_pc() {
             } else {
                 effect(10, [Some(3), None], None)
             },
-            effect(11, [None, None], Some(2)),
+            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
+                JitInstruction::Equal {
+                    pc: 11,
+                    dst: 2,
+                    left: 4,
+                    right: 0,
+                    text: true,
+                    invert: false,
+                }
+            } else {
+                effect(11, [None, None], Some(2))
+            },
         ]
     );
     assert_eq!(

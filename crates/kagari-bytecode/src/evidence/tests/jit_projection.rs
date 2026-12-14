@@ -403,7 +403,11 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
     assert_eq!(
         mixed.blocks[0].instructions,
         [
-            effect(0, [None, None], None),
+            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
+                JitInstruction::Literal { dst: 0, index: 0 }
+            } else {
+                effect(0, [None, None], None)
+            },
             JitInstruction::Constant { dst: 0, bits: 7 },
             JitInstruction::StageBank { dst: 2, src: 0 },
             JitInstruction::CallWithBanks {
@@ -412,11 +416,12 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
             },
         ]
     );
-    // HashValue still needs the interpreter; neither call requires a JIT callee.
-    assert!(
-        project(&program, FunctionRef::new(2), Canonical, &cancel)
-            .unwrap()
-            .is_none()
+    let hash = project(&program, FunctionRef::new(2), Canonical, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hash.blocks[0].instructions,
+        [effect(0, [Some(0), None], Some(1))]
     );
 }
 
@@ -707,7 +712,7 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
 }
 
 #[test]
-fn jit_projection_compacts_raw_branches_and_skips_a_dead_unsupported_op() {
+fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
     let cancel = CancellationToken::default();
     let mut program = program();
     add_hash_contract(&mut program);

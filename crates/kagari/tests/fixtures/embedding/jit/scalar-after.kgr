@@ -1,5 +1,3 @@
-use core::ops::{Bound, RangeBounds};
-
 use alloc::string::String;
 
 pub fn step(value: i32, adjustment: i32) -> i32 {
@@ -24,9 +22,10 @@ pub fn unit_identity(unit: ()) ->() {
 
 pub fn interpreted_only(first: i32, second: i32, index: u64) -> i32 {
     val values = [first, second];
-    match (index..).start_bound() {
-        Bound::Included(start) => values[start],
-        _ => first,
+    if "{index}" == "" {
+        first
+    } else {
+        values[index]
     }
 }
 

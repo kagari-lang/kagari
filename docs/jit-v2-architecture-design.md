@@ -657,7 +657,7 @@ never pay back.
 
 ## 6. Implementation order and acceptance
 
-JV00 and JV01 have local evidence below. JV02 is active. The Windows measurements are historical controls.
+JV00 through JV02 have local evidence below. JV03 is active. The Windows measurements are historical controls.
 Treat OC01–OC10 as the starting implementation. Preserve the [existing
 native tests](../crates/kagari/tests/compact_jit.rs) and use the
 [paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
@@ -764,9 +764,9 @@ an inline hit or the absence of helper traffic on the timed route.
 ### JV00 Execution path and experiments
 
 Consider one successful iteration of `counter.value = (counter.value * 3 + 7) % 251`.
-The multiplication, addition and remainder are visible to the optimizer. The
-[effect emitter](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs)
-also writes two source indices, two values, one output index and a zero
+The multiplication, addition and remainder are visible to the optimizer.
+At the JV00 revision the [effect emitter, since replaced](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+also wrote two source indices, two values, one output index and a zero
 result into an invocation-local packet for **each** field operation, including
 absent operands. The packet occupies 40 bytes on this target. Every callback
 has a checked status. Measure the final stores separately from the six CLIF
@@ -1366,3 +1366,98 @@ at its owner and corrected the imports. Structure, fixture formatting,
 workspace fmt, Clippy and diff checks passed. Windows DLL and Linux
 execution remain pending. Enum operations, literals, coverage gaps and
 remaining callback costs continue in JV02.
+
+### JV02 Enums and remaining effects
+
+Consider two calls that construct `Signed(i32::MIN)` and
+`Unsigned(u32::MAX)`. Both use the same 33-bit field at bit 31,
+so arithmetic shift right by 31 recovers the correct high bits for
+each. The low bit selects an immediate. The next bit indicates a
+payload. A guarded projection also checks the 16-bit ordinal at bit
+two. Tag range uses the variant count directly, including zero. A
+direct application with two empty alternatives and one array reuses
+the live array for its sole nonempty variant. A box instead supplies
+its own header tag and checked compact field shape. Exact application
+identity, not an address pattern, selects the representation. See
+[enum lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs).
+Nonallocating constructors publish the destination then retire all
+outgoing roots. More than eight outgoing references keeps the helper
+to bound unrolling. Actual boxed allocation still belongs to Runtime.
+
+With fixed fields and arrays, paired checked results in ns per iteration
+(ABBA release protocol) were 159.90 to 96.22 for matching an existing
+box, 209.64 to 147.41 for construct and match, 326.90 to 204.25 for
+Option and 344.77 to 201.56 for Result. Data-suite text grew from
+123,352 to 132,736 B. Option and Result each retained 100,008 native
+entries including the driver and zero interpreted entries. The 75,005
+constructors and 100,006 tests per invocation had no general callbacks
+left. Surviving calls now dominate these chains.
+
+Move range construction, bound selection and exact scalar, string and
+structural hashing into the existing effect projection. Runtime owns
+the allocation poll, cancellation, hash plan and semantic result.
+A full 12,000-size DeltaBlue diagnostic on the original KBC reached
+7,694,252 native entries and zero interpreted on the second invocation,
+with 20 range constructions and 40 bound operations. The mixed tests now
+exercise unsupported builtin formatting. The first replacement fixtures
+omitted the Display import required for i32 interpolation. Corrected
+the imports and checked the actual opcode. The retained closed hash
+helper now enters natively and still selects the current inner method.
+
+### JV02 Scoped effects and text
+
+A slow field path used to reserve 40 B and emit six stores even for
+a reference move. Use the same admitted frame as the interpreter.
+Only named scalar inputs are synchronized. Call `effect(runtime, pc)`
+and reload the output after a successful status through the renewed
+bank. Eliminate the packet, its copy and both sentinel indices.
+Independent review caught a reborrow hazard even on scalar self-tail
+restart. Refresh on both successful statuses. A backend test changes
+the output window at the first effect and observes the raw negative-zero
+bits at the next one. A failed callback cannot publish a result.
+
+Against the identical projection with packets, i32 data-suite text
+fell from 142,284 to 113,604 B and preparation from 54.28 to 47.52 ms.
+The check at the field loop stayed at 6.74 ns. Captured-cell accesses
+took 173.75 vs 180.18 ns. Vec push/pop samples overlapped (904.28 vs
+895.52 ns). Prefer the smaller ABI and its simpler data flow.
+
+The immutable [constant table](../crates/kagari-runtime/src/code/constants.rs)
+now contains the actual slot in a string payload, with a separate lease
+per literal. Generated code indexes the executing body's table at
+16 × index + 8. The private Sync wrapper is safe only for immutable,
+unmarked, interned leaves kept alive by that table. A retained closure
+must keep its own table alive. Rejected putting the cumulative pool in
+each retained code lease after review identified quadratic table retention
+when every edit adds a literal and keeps a closure. Keep the cumulative
+pool with the active installation for edges that outlive their code.
+The first literal experiment reduced the constant loop from 55.23 to
+44.62 ns and string calls from 150.13 to 136.72 ns. Recheck the final
+ownership arrangement in the combined pair.
+
+Use compact fields for cell reads and scalar writes. A reference cell
+write keeps the Runtime parkability check. Object identity compares
+slot words. For strings check the live immutable headers, then use
+identity or unequal lengths, followed by a bounded byte comparison
+for at most one 4,096-byte batch. The non-unwinding leaf borrows
+only the initialized byte ranges from rooted inputs during this call.
+No allocation, reentry, callback or escape is possible there. Longer
+equal-length inputs still call Runtime, which can poll between batches.
+Cell recurrence dropped from 198.51 to 132.31 ns. Same-string and
+different-length comparisons fell from 22.92 and 22.94 to 2.79 and
+2.80 ns. Distinct equal strings and equal-length mismatches went from
+30.71 and 32.19 to 5.76 and 5.60 ns. Each control exercises its own
+mechanism. Array and string length calls still use installed Native
+contracts. A method name alone cannot authorize an intrinsic.
+
+Local checks passed for 2 Cranelift bridge tests, 11 projection tests,
+14 SDK cases, 10 Runtime cases and 3 enabled-cancellation SDK cases.
+After extracting the constant module and renewing self-tail banks, four
+affected SDK and three Runtime tests passed again. The standalone
+`scripts/check_features.py --jit-only` consumer passed both cancellation
+policies without frontend dependencies. Structure initially found a
+long path and an oversized linker. Both are fixed. Fixture formatting,
+structure, workspace fmt, workspace Clippy and diff checks passed. AOT
+admission and fallback used test entries. Windows object tests are
+target gated and did not execute. Rebuild disposable native artifacts
+after the ABI change. No claim of DLL execution or full CI.

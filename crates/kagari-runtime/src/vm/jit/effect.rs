@@ -3,53 +3,27 @@
 use std::ffi::c_void;
 
 use kagari_bytecode::word::Opcode;
-use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
-    jit::{ABSENT_SCALAR, EffectScalars},
-};
+use kagari_exec::abi::native_call::JIT_STATUS_OK;
 
 use crate::vm::{Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation};
 
-pub(super) unsafe extern "C" fn native_effect(
-    runtime: *mut c_void,
-    pc: usize,
-    packet: *mut EffectScalars,
-) -> i32 {
-    // SAFETY: this entry owns the invocation and the fully initialized packet
-    // in its native frame. Neither pointer escapes or aliases Scratch.
+pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -> i32 {
+    // SAFETY: this entry owns the activation. Generated code has published
+    // all input slots and released borrowed addresses before the callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    let packet = unsafe { &mut *packet };
     state.helper(|execution, origin| {
-        execution.run_jit_effect(pc, packet, origin)?;
+        execution.run_jit_effect(pc, origin)?;
         Ok(JIT_STATUS_OK)
     })
 }
 
 impl Execution<'_> {
-    fn run_jit_effect(
-        &mut self,
-        pc: usize,
-        packet: &mut EffectScalars,
-        origin: &mut FaultOrigin,
-    ) -> Result<(), Fault> {
+    fn run_jit_effect(&mut self, pc: usize, origin: &mut FaultOrigin) -> Result<(), Fault> {
         self.advance(pc);
         let frame = *self.scratch.frames.last().expect("native effect frame");
         let lease = self.frame_lease(frame).clone();
         let body = lease.body(frame.body).expect("admitted native effect body");
         let instruction = body.instruction(pc);
-        let scalar_base = frame.scalar_base as usize;
-        let scalar_slot = |slot: u32| match slot {
-            ABSENT_SCALAR => Ok(None),
-            slot if (slot as usize) < body.local_scalars => Ok(Some(scalar_base + slot as usize)),
-            _ => Err(Fault::InvalidEntry),
-        };
-        let output = scalar_slot(packet.output)?;
-        for (slot, value) in packet.inputs.into_iter().zip(packet.values) {
-            if let Some(slot) = scalar_slot(slot)? {
-                self.scratch.scalars[slot] = value;
-            }
-        }
-
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
         match instruction.opcode() {
@@ -89,9 +63,6 @@ impl Execution<'_> {
                     return Err(Fault::InvalidEntry);
                 }
             }
-        }
-        if let Some(slot) = output {
-            packet.result = self.scratch.scalars[slot];
         }
         Ok(())
     }

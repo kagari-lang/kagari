@@ -4,11 +4,7 @@ use kagari_bytecode::{
     program::{CompactProgram, ConstantOperand, SlotType, TypedConstant},
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
-    ids::FunctionRef,
-    jit::{ABSENT_SCALAR, EffectScalars, PollSite},
-};
+use kagari_exec::{abi::native_call::JIT_STATUS_OK, ids::FunctionRef, jit::PollSite};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -166,20 +162,13 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         assert_eq!(execution.scratch.scalars.len(), 4);
         assert_eq!(execution.scratch.scalars[2], COUNT);
 
-        // Model the scalar local residing in CLIF, not in Scratch. The input
-        // String has no external root and lives in the extended callee window.
-        execution.scratch.scalars[2] = 0;
-        let mut packet = EffectScalars {
-            inputs: [0, ABSENT_SCALAR],
-            output: ABSENT_SCALAR,
-            values: [COUNT, 0],
-            result: 0,
-        };
+        // Native staging has published the count at the callee base. The
+        // String has no external root and lives in the extended window.
         make_collection_due(execution.heap);
         let before_effect = execution.heap.live_bytes();
         // SAFETY: the admitted RepeatRef site reads the protected value and
-        // the packet supplies its canonical u64 count in scalar local zero.
-        let status = unsafe { invoke_effect_for_test(execution, callee_word, &mut packet) };
+        // the callee holds its canonical u64 count in scalar local zero.
+        let status = unsafe { invoke_effect_for_test(execution, callee_word) };
         assert_eq!(status, JIT_STATUS_OK);
         let retained_bytes = execution.heap.live_bytes();
         assert!(

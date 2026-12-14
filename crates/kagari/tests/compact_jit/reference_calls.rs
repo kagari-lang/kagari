@@ -52,7 +52,7 @@ fn source_expression<'a>(site: &ErrorSource, file: &str, text: &'a str) -> &'a s
 fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
-    opcode_pc(&product, "middle", Opcode::MakeRange);
+    opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
     let leaf = product
         .function(function_ref(&product, "leaf"))
@@ -195,7 +195,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         )
         .unwrap();
     let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
-    opcode_pc(&product, "middle", Opcode::MakeRange);
+    opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
     let stores = [
         ("store_array", Opcode::MakeArrayRef, "[player]"),
@@ -425,4 +425,31 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
         65409
     );
     assert_eq!(actor.jit_entries(), 7);
+}
+
+#[test]
+fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///reference-mixed.kgr", MIXED, &cancel);
+    opcode_pc(&product, "update", Opcode::GetEnumPayloadRef);
+    opcode_pc(&product, "widen", Opcode::GetEnumPayloadScalar);
+    let program = with_jit(core_engine(&cancel).unwrap())
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let carry = program
+        .bind::<(ArrayRoot<i32>, i32, u32), i64>("carry")
+        .unwrap();
+    let mut actor = program.runtime(Limits::default());
+    let array = actor.call(make, (7,), &cancel).unwrap();
+    actor.start_backend_observation();
+    let total = actor
+        .call(carry, (&array, i32::MIN, u32::MAX), &cancel)
+        .unwrap();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!(counts.jit, 6);
+    assert_eq!(total, i64::from(i32::MIN) + i64::from(u32::MAX) + 132);
+    assert_eq!(actor.call(read, (&array,), &cancel).unwrap(), i32::MIN);
 }

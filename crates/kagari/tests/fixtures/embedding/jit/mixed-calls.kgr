@@ -1,5 +1,3 @@
-use core::ops::{Bound, RangeBounds};
-
 fn leaf(dividend: i64, divisor: i64) -> i64 {
     dividend / divisor
 }
@@ -23,9 +21,10 @@ pub fn thrice(x: i32, divisor: i32) -> i32 {
 
 pub fn middle(first: i64, second: i64, index: u64, divisor: i64) -> i64 {
     val values = [first, second];
-    val selected = match (index..).start_bound() {
-        Bound::Included(start) => start,
-        _ => 0u64,
+    val selected = if "{index}" == "" {
+        0u64
+    } else {
+        index
     };
     leaf(values[selected], divisor) + first
 }

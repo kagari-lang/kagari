@@ -15,9 +15,16 @@ pub const TAG: usize = 2;
 pub const AUX: usize = 4;
 pub const FIELDS: u8 = 0;
 pub const ARRAY: u8 = 1;
+pub const STRING: u8 = 4;
+pub const TEXT_BATCH_BYTES: usize = 4096;
 pub const IMMORTAL: u8 = 1 << 3;
 pub const TUPLE: u8 = 1 << 4;
 pub const INLINE: usize = 1;
+pub const HAS_PAYLOAD: usize = 1 << 1;
+pub const TAG_SHIFT: u32 = 2;
+// Keep the sign bit of the 33-bit payload at the top of the word. The extra
+// bit distinguishes a sign-extended negative i32 from the same low u32 bits.
+pub const PAYLOAD_SHIFT: u32 = u64::BITS - 33;
 
 /// Stored in the array header, never serialized as executable type evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

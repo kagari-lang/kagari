@@ -1,4 +1,4 @@
-use core::ops::{Bound, RangeBounds};
+use core::fmt::Display;
 
 pub fn make(seed: i32) -> [i32] {
     [seed]
@@ -15,9 +15,10 @@ fn leaf(values: [i32], spare: [i32], divisor: i32, bump: i32) -> [i32] {
 }
 
 fn middle(values: [i32], spare: [i32], divisor: i32) -> [i32] {
-    val shift = match (3..).start_bound() {
-        Bound::Included(start) => start,
-        _ => 0,
+    val shift = if "{divisor}" == "" {
+        0
+    } else {
+        3
     };
     val result = leaf(values, spare, divisor, shift);
     spare[0] += shift;
@@ -49,4 +50,39 @@ pub fn packed(signed: i8, unsigned: u16, index: u64) -> i64 {
     bytes[index] = signed;
     words[index] = unsigned;
     (bytes[0] as i64) + (bytes[1] as i64) + (words[0] as i64) + (words[1] as i64)
+}
+
+enum Choice {
+    First,
+    Items([i32]),
+    Last
+}
+
+fn update(choice: Choice, value: i32) -> i32 {
+    match choice {
+        Choice::First => 1,
+        Choice::Last => 2,
+        Choice::Items(items) => {
+            items[0] = value;
+            3
+        }
+    }
+}
+
+enum Number {
+    Signed(i32),
+    Unsigned(u32)
+}
+
+fn widen(number: Number) -> i64 {
+    match number {
+        Number::Signed(x) => x as i64,
+        Number::Unsigned(x) => x as i64
+    }
+}
+
+pub fn carry(items: [i32], signed: i32, unsigned: u32) -> i64 {
+    val options = [Choice::First, Choice::Items(items), Choice::Last];
+    val tags = update(options[0], 1) * 100 + update(options[1], signed) * 10 + update(options[2], 2);
+    widen(Number::Signed(signed)) + widen(Number::Unsigned(unsigned)) + (tags as i64)
 }

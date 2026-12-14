@@ -92,7 +92,7 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
         .unwrap();
     let lowering = Default::default();
     let original = prepare(&checked, &lowering).unwrap();
-    opcode_pc(&original, "interpreted_only", Opcode::MakeRange);
+    opcode_pc(&original, "interpreted_only", Opcode::FormatBuiltin);
     let draft = original.program().clone();
     let reference = core_engine(&cancel)
         .unwrap()
@@ -169,7 +169,7 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
         .compile_source(SourceFile::new(URI, EFFECTFUL))
         .unwrap();
     let product = prepare(&checked, &Default::default()).unwrap();
-    opcode_pc(&product, "main", Opcode::MakeRange);
+    opcode_pc(&product, "main", Opcode::FormatBuiltin);
     let required = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
     let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
 

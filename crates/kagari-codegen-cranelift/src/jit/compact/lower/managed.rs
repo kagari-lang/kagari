@@ -1,12 +1,16 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
 //! Never retain a base or interior pointer across a callback.
+mod enumeration;
+
 use std::mem::offset_of;
 
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{
+    self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
+};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap::{self, ArrayKind},
-    jit::{FieldLayout, JitBanks, Transfer},
+    jit::{FieldLayout, JitBanks, JitVmCtx, Transfer},
 };
 
 use super::BodyLowering;
@@ -19,6 +23,56 @@ fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
 }
 
 impl BodyLowering<'_> {
+    /// A helper borrows the existing live frame. Synchronize only the
+    /// scalar slots consumed or defined by this exact verified operation.
+    pub(super) fn effect(
+        &mut self,
+        pc: usize,
+        inputs: [Option<u32>; 2],
+        output: Option<u32>,
+    ) -> Result<(), BackendCompileError> {
+        for slot in inputs.into_iter().flatten() {
+            self.stage_bank(slot, slot)?;
+        }
+        let signature = *self.effects.get_or_insert_with(|| {
+            let mut sig = Signature::new(self.builder.func.signature.call_conv);
+            sig.params.extend([AbiParam::new(self.pointer); 2]);
+            sig.returns.push(AbiParam::new(types::I32));
+            self.builder.import_signature(sig)
+        });
+        let pc = self.builder.ins().iconst(self.pointer, pc as i64);
+        let callback = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, effect) as i32,
+        );
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, callback, &[self.runtime, pc]);
+        let status = self.builder.inst_results(call)[0];
+        self.check_status(status);
+        if let Some(dst) = output {
+            let base = self.scalar_bank();
+            let bits =
+                self.builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), base, offset(dst, 8)?);
+            self.write_bits(dst, bits)?;
+        }
+        Ok(())
+    }
+
+    fn scalar_bank(&mut self) -> ir::Value {
+        self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.runtime,
+            offset_of!(JitBanks, scalars) as i32,
+        )
+    }
+
     fn roots(&mut self) -> ir::Value {
         self.builder.ins().load(
             self.pointer,
@@ -52,6 +106,23 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    pub(super) fn literal(&mut self, dst: u32, index: u32) -> Result<(), BackendCompileError> {
+        let base = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, constants) as i32,
+        );
+        let value = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            base,
+            offset(index, 16)? + 8,
+        );
+        let roots = self.roots();
+        self.store_root(roots, dst, value)
+    }
+
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let roots = self.roots();
         let value = self.load_root(roots, src)?;
@@ -61,12 +132,7 @@ impl BodyLowering<'_> {
     pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let (ty, value) = self.read(src)?;
         let bits = self.pack_scalar(ty, value);
-        let base = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.runtime,
-            offset_of!(JitBanks, scalars) as i32,
-        );
+        let base = self.scalar_bank();
         self.builder
             .ins()
             .store(MemFlagsData::trusted(), bits, base, offset(dst, 8)?);
@@ -103,9 +169,6 @@ impl BodyLowering<'_> {
         index: Option<u32>,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
-        let join = self.builder.create_block();
-        self.builder.ins().jump(join, &[]);
-        self.builder.switch_to_block(miss);
         let mut inputs = [index, None];
         let output = match transfer {
             Transfer::WriteScalar(src) => {
@@ -115,6 +178,19 @@ impl BodyLowering<'_> {
             Transfer::ReadScalar(dst) => Some(dst),
             Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => None,
         };
+        self.missed_effect(miss, pc, inputs, output)
+    }
+
+    fn missed_effect(
+        &mut self,
+        miss: ir::Block,
+        pc: usize,
+        inputs: [Option<u32>; 2],
+        output: Option<u32>,
+    ) -> Result<(), BackendCompileError> {
+        let join = self.builder.create_block();
+        self.builder.ins().jump(join, &[]);
+        self.builder.switch_to_block(miss);
         self.effect(pc, inputs, output)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
@@ -174,6 +250,7 @@ impl BodyLowering<'_> {
         let mask = !0xff_i64 | i64::from(flags);
         let expected = (i64::from(layout.refs) << 32)
             | (i64::from(layout.scalars) << 48)
+            | (i64::from(layout.tag) << 16)
             | (i64::from(heap::FIELDS) << 8)
             | if layout.tuple {
                 i64::from(heap::TUPLE)
@@ -375,5 +452,96 @@ fn element_type(kind: ArrayKind) -> Result<ir::Type, BackendCompileError> {
         4 => Ok(types::I32),
         8 => Ok(types::I64),
         _ => Err(internal_error("unexpected packed element width")),
+    }
+}
+
+impl BodyLowering<'_> {
+    pub(super) fn equal(
+        &mut self,
+        pc: usize,
+        dst: u32,
+        [left, right]: [u32; 2],
+        text: bool,
+        invert: bool,
+    ) -> Result<(), BackendCompileError> {
+        let roots = self.roots();
+        let (same, miss) = if text {
+            let miss = self.builder.create_block();
+            self.builder.set_cold_block(miss);
+            let a = self.object(roots, left, miss)?;
+            let b = self.object(roots, right, miss)?;
+            (self.text_equal(a, b, miss), Some(miss))
+        } else {
+            let a = self.load_root(roots, left)?;
+            let b = self.load_root(roots, right)?;
+            (self.builder.ins().icmp(IntCC::Equal, a, b), None)
+        };
+        let value = if invert {
+            self.builder.ins().icmp_imm_u(IntCC::Equal, same, 0)
+        } else {
+            same
+        };
+        let wide = self.builder.ins().uextend(types::I64, value);
+        self.write_bits(dst, wide)?;
+        if let Some(miss) = miss {
+            self.missed_effect(miss, pc, [None, None], Some(dst))?;
+        }
+        Ok(())
+    }
+
+    fn text_equal(&mut self, a: ir::Value, b: ir::Value, miss: ir::Block) -> ir::Value {
+        let [alen, blen] = [a, b].map(|ptr| {
+            let kind =
+                self.builder
+                    .ins()
+                    .load(types::I8, MemFlagsData::trusted(), ptr, heap::KIND as i32);
+            let valid = self
+                .builder
+                .ins()
+                .icmp_imm_u(IntCC::Equal, kind, i64::from(heap::STRING));
+            self.require(valid, miss);
+            self.builder
+                .ins()
+                .load(types::I32, MemFlagsData::trusted(), ptr, heap::AUX as i32)
+        });
+        let done = self.builder.create_block();
+        self.builder.append_block_param(done, types::I8);
+        let compare = self.builder.create_block();
+        let identical = self.builder.ins().icmp(IntCC::Equal, a, b);
+        let different = self.builder.ins().icmp(IntCC::NotEqual, alen, blen);
+        let easy = self.builder.ins().bor(identical, different);
+        self.builder
+            .ins()
+            .brif(easy, done, &[identical.into()], compare, &[]);
+        self.builder.switch_to_block(compare);
+        // Long equal-length strings retain the Runtime poll schedule.
+        let short = self.builder.ins().icmp_imm_u(
+            IntCC::UnsignedLessThanOrEqual,
+            alen,
+            heap::TEXT_BATCH_BYTES as i64,
+        );
+        self.require(short, miss);
+        let mut sig = Signature::new(self.builder.func.signature.call_conv);
+        sig.params.extend([AbiParam::new(self.pointer); 3]);
+        sig.returns.push(AbiParam::new(types::I32));
+        let sig = self.builder.import_signature(sig);
+        let function = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, equal_bytes) as i32,
+        );
+        let [left, right] =
+            [a, b].map(|ptr| self.builder.ins().iadd_imm_u(ptr, i64::from(heap::HEADER)));
+        let len = self.builder.ins().uextend(self.pointer, alen);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(sig, function, &[left, right, len]);
+        let result = self.builder.inst_results(call)[0];
+        let value = self.builder.ins().ireduce(types::I8, result);
+        self.builder.ins().jump(done, &[value.into()]);
+        self.builder.switch_to_block(done);
+        self.builder.block_params(done)[0]
     }
 }

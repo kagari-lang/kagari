@@ -2594,9 +2594,9 @@ replacing Native storage. The [ownership decision](architecture/runtime.md#libra
 prioritizes Script implementations and a smaller provider API independently of
 JIT or call elimination. Even the array-only JIT took 2.0694× VM; expanded Map took
 3.9216× VM. [Array and field projection](../crates/kagari-bytecode/src/native/jit.rs)
-still uses the [Runtime effect callback](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs).
-`HashValue` lacks native projection; the mixed counts above are consistent with
-fallback, not proof that compiled hashing is faster. Native eligibility and
+at that revision used the [Runtime effect callback, since revised](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs).
+The measured backend lacked native projection for `HashValue`. JV02 adds
+a Runtime hash callback, so repeat the mixed-entry counts before comparing. Native eligibility and
 helper costs are separate, deferred questions. Keep the checked Native results
 as a pre-migration control. This experiment made no production changes.
 Local fixture checks, structure, formatting, workspace all-target

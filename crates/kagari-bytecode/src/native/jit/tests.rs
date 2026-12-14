@@ -237,7 +237,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
 }
 
 #[test]
-fn jit_projection_effect_packets_use_locals_not_receivers_metadata_or_windows() {
+fn jit_projection_effects_use_locals_not_receivers_metadata_or_windows() {
     let field = Operands::Field {
         receiver: 2,
         value: 3,

@@ -12,6 +12,7 @@ use crate::{
     verify::{ClosureEntry, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
+        hashing::HashInput,
         numeric::{RightOperand, scalar_operation},
     },
 };
@@ -605,6 +606,12 @@ fn project_effect(instruction: DecodedInstruction) -> Option<JitInstruction> {
     // Pack only scalar locals, in wire order. Constructors with window operands
     // consume Runtime's already-staged slots rather than marshalling their bases.
     let (inputs, output) = match (instruction.opcode, instruction.operands) {
+        (Opcode::MakeRange, Operands::MakeRange { start, end, .. }) => ([start, end], None),
+        (Opcode::RangeBound, Operands::RangeBound { upper, .. }) => ([Some(upper), None], None),
+        (Opcode::HashValue, Operands::Abc { a, b, c }) => {
+            let source = matches!(HashInput::decode(c)?, HashInput::Scalar(_)).then_some(b);
+            ([source, None], Some(a))
+        }
         (Opcode::MakeCellScalar | Opcode::WriteCellScalar, Operands::Ab { b: src, .. })
         | (Opcode::SetStructFieldScalar, Operands::StructFieldWrite { src, .. })
         | (Opcode::HostSetFieldScalar, Operands::Field { value: src, .. })

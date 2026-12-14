@@ -1,5 +1,5 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
-use std::{ffi::c_void, sync::Arc};
+use std::{ffi::c_void, ptr, slice, sync::Arc};
 
 use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
@@ -45,6 +45,26 @@ pub enum JitInstruction {
         dst: u32,
         lhs: ScalarOperand,
         rhs: Option<ScalarOperand>,
+    },
+    /// The representation belongs to the exact closed enum application.
+    Enum {
+        pc: usize,
+        dst: u32,
+        operation: EnumOp,
+    },
+    /// Compare two root words or the immutable UTF-8 texts they name.
+    Equal {
+        pc: usize,
+        dst: u32,
+        left: u32,
+        right: u32,
+        text: bool,
+        invert: bool,
+    },
+    /// Index in the executing lease's module-local constant table.
+    Literal {
+        dst: u32,
+        index: u32,
     },
     /// Fixed array access. The exact verified element type fixes the stride.
     Array {
@@ -109,6 +129,47 @@ pub struct FieldLayout {
     pub scalars: u16,
     pub ordinal: u16,
     pub tuple: bool,
+    pub tag: u16,
+}
+
+/// Construction reads the staged payload and retires the complete
+/// outgoing root bank. Projections leave the receiver live until commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumOp {
+    Construct {
+        tag: u16,
+        payload: EnumInput,
+        first_out: u32,
+        clear: u8,
+    },
+    Tag {
+        receiver: u32,
+        storage: TagStorage,
+        variants: u32,
+        expected: Option<u16>,
+    },
+    Scalar {
+        receiver: u32,
+        tag: u16,
+    },
+    Direct {
+        receiver: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumInput {
+    Empty,
+    Scalar(u32),
+    Direct(u32),
+}
+
+/// How to obtain the tag when the slot is not immediate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagStorage {
+    Immediate,
+    Header,
+    Direct(u16),
 }
 
 /// Each payload names a local in the corresponding bank.
@@ -273,25 +334,16 @@ pub const JIT_STATUS_TAIL: i32 = 7;
 /// result only on success. It can grow Scratch, but must not unwind.
 pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u64) -> i32;
 
-/// A native-stack packet; indices are relative to the current scalar bank.
-/// `ABSENT_SCALAR` denotes a missing slot. `result` is written only on success.
-#[repr(C)]
-pub struct EffectScalars {
-    pub inputs: [u32; 2],
-    pub output: u32,
-    pub values: [u64; 2],
-    pub result: u64,
-}
-
-pub const ABSENT_SCALAR: u32 = u32::MAX;
-
-pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize, *mut EffectScalars) -> i32;
+/// Execute the exact operation at this word PC. The caller synchronizes
+/// the verified scalar inputs beforehand and reads outputs only on success
+/// through the refreshed bank. The callback may reenter but never unwind.
+pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
 /// Prefix of the Runtime invocation for entries that use managed operations.
 /// Both bases address the current frame's initialized, admitted windows.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
-/// Every successful callback renews both bases before native execution resumes.
+/// Renew both bases before resuming native code, including self-tail restarts.
 #[repr(C)]
 pub struct JitBanks {
     pub roots: *mut *mut c_void,
@@ -318,6 +370,12 @@ pub struct JitVmCtx {
     pub inline_depth: u32,
     /// Available scalar slots measured from the caller's outgoing base.
     pub inline_slots: u32,
+    /// Immutable 16-byte tagged entries on 64-bit targets. A verified
+    /// string index selects the live, leased slot at byte eight.
+    pub constants: *const u8,
+    /// Noncollecting leaf for equal-length string tails within one poll batch.
+    /// Both pointers must address at least the supplied byte count.
+    pub equal_bytes: unsafe extern "C" fn(*const u8, *const u8, usize) -> i32,
 }
 
 impl JitVmCtx {
@@ -337,8 +395,24 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             inline_depth: 0,
             inline_slots: 0,
+            constants: ptr::null(),
+            equal_bytes,
         }
     }
+}
+
+/// Compare a single bounded batch. Neither slice escapes or crosses a
+/// callback. Callers keep the immutable strings rooted and prove the lengths.
+unsafe extern "C" fn equal_bytes(left: *const u8, right: *const u8, len: usize) -> i32 {
+    // SAFETY: the checked string headers describe initialized byte tails.
+    // The leaf takes shared loans only, including for aliased strings.
+    let (a, b) = unsafe {
+        (
+            slice::from_raw_parts(left, len),
+            slice::from_raw_parts(right, len),
+        )
+    };
+    i32::from(a == b)
 }
 
 // CLIF has no floating-point remainder instruction. These leaf helpers use

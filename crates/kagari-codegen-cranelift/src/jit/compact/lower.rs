@@ -1,10 +1,9 @@
 //! Lower verified Compact bodies to the shared native entry ABI.
 mod call;
-mod effect;
 mod managed;
 mod numeric;
 
-use self::{call::CallLowering, effect::EffectLowering, numeric::Exit};
+use self::{call::CallLowering, numeric::Exit};
 use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
@@ -138,7 +137,7 @@ struct BodyLowering<'a> {
     pointer: ir::Type,
     runtime: ir::Value,
     calls: CallLowering,
-    effects: Option<EffectLowering>,
+    effects: Option<ir::SigRef>,
     out: ir::Value,
     error: ir::Block,
 }
@@ -242,6 +241,16 @@ impl BodyLowering<'_> {
                 kind,
                 transfer,
             } => self.array(pc, receiver, index, kind, transfer)?,
+            JitInstruction::Equal {
+                pc,
+                dst,
+                left,
+                right,
+                text,
+                invert,
+            } => self.equal(pc, dst, [left, right], text, invert)?,
+            JitInstruction::Literal { dst, index } => self.literal(dst, index)?,
+            JitInstruction::Enum { pc, dst, operation } => self.enumeration(pc, dst, operation)?,
             JitInstruction::Field {
                 pc,
                 receiver,

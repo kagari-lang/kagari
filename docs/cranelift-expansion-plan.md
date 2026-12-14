@@ -573,8 +573,9 @@ git diff --check
       not addressed; the independent `check_aot.py` deployment passed.
 - [x] `J04` Windows x86_64 local acceptance. Reference-bearing bodies keep
       both outgoing banks in Runtime; heap effects use exact word PCs and a
-      native-stack packet of up to two scalar inputs and one scalar output.
-      No heap pointer or borrowed bank crosses the ABI. The shared call
+      native-stack packet of up to two scalar inputs and one scalar output
+      in this historical run. [JV02](spec/jit.md#runtime-abi-and-safepoints)
+      replaces packets with scoped access to admitted Runtime banks. The shared call
       handoff restores overlapping windows and copies a reference into the
       caller's live destination before dropping the callee bank. The escape
       check is applied to external returns from either backend, not internal

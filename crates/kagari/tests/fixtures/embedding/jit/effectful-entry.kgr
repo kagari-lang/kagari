@@ -1,4 +1,4 @@
-use core::ops::{Bound, RangeBounds};
+use core::fmt::Display;
 
 static var CALLS: i32 = 0;
 
@@ -8,8 +8,9 @@ pub fn calls() -> i32 {
 
 fn main() -> i32 {
     CALLS += 1;
-    match (CALLS..).start_bound() {
-        Bound::Included(count) => count,
-        _ => 0,
+    if "{CALLS}" == "" {
+        0
+    } else {
+        CALLS
     }
 }

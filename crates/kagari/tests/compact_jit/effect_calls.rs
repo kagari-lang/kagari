@@ -497,12 +497,10 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     let Err(error) = actor.call(invoke, (0,), &cancel) else {
         panic!("the retained closure did not reach the current trap");
     };
-    // HashValue in the closed helper is intentionally interpreted; its ordinary
-    // hash method and the final ordinary call may still use generated code.
     assert_eq!(
         actor.jit_entries() - before,
-        4,
-        "invoke, retained closure, hash method, current"
+        5,
+        "invoke, retained closure, retained helper, hash method, current"
     );
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(error.to_string(), "integer division by zero");

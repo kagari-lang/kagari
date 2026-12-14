@@ -150,7 +150,7 @@ Read in **data-flow order**, not alphabetical directory order.
    **[`kagari-codegen-cranelift/src/jit/compact/lower.rs`](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)**
    - Read `try_run_native`, `Invocation::helper`, `native_poll`, and
      `native_call`. A compiled frame can reenter the runtime for calls
-     and effects. Follow the packet validation and root windows across
+     and effects. Follow the scalar input stores and the renewal of both banks across
      this transition. The interpreter comparisons exclude compiled frames.
 
 ---

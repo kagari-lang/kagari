@@ -4,7 +4,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     heap::ArrayKind,
-    jit::{FieldLayout, JitInstruction, Transfer},
+    jit::{EnumInput, EnumOp, FieldLayout, JitInstruction, TagStorage, Transfer},
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use std::collections::{HashMap, hash_map::Entry};
@@ -12,7 +12,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use super::ProjectionError;
 use crate::{
     program::{CompactFunction, SlotBank},
-    verify::layout::{ModuleLayout, TailPlan},
+    verify::layout::{EnumStorage, ModuleLayout, TailPlan, inline_variant},
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
 };
 
@@ -62,6 +62,150 @@ impl<'a> Layouts<'a> {
         let pc = op.start_pc;
         Ok(match (op.opcode, op.operands) {
             (
+                opcode @ (Opcode::StringEq
+                | Opcode::StringNotEq
+                | Opcode::IdentityEq
+                | Opcode::IdentityNotEq),
+                Operands::Abc {
+                    a: dst,
+                    b: left,
+                    c: right,
+                },
+            ) => Some(JitInstruction::Equal {
+                pc,
+                dst,
+                left,
+                right,
+                text: matches!(opcode, Opcode::StringEq | Opcode::StringNotEq),
+                invert: matches!(opcode, Opcode::StringNotEq | Opcode::IdentityNotEq),
+            }),
+            // Ref writes must run check_parkable, including transitive edges.
+            (
+                opcode @ (Opcode::ReadCellScalar | Opcode::WriteCellScalar | Opcode::ReadCellRef),
+                Operands::Ab {
+                    a: receiver,
+                    b: slot,
+                },
+            ) => {
+                let reference = opcode == Opcode::ReadCellRef;
+                let layout = FieldLayout {
+                    refs: u16::from(reference),
+                    scalars: u16::from(!reference),
+                    ordinal: 0,
+                    tuple: false,
+                    tag: 0,
+                };
+                let transfer = match opcode {
+                    Opcode::WriteCellScalar => Transfer::WriteScalar(slot),
+                    Opcode::ReadCellRef => Transfer::ReadRoot(slot),
+                    _ => Transfer::ReadScalar(slot),
+                };
+                Some(JitInstruction::Field {
+                    pc,
+                    receiver,
+                    layout,
+                    transfer,
+                })
+            }
+            (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
+                Some(JitInstruction::Literal { dst, index })
+            }
+            (
+                Opcode::MakeEnum,
+                Operands::Construct {
+                    dst,
+                    layout,
+                    variant: Some(variant),
+                    ref_base,
+                    scalar_base,
+                },
+            ) => {
+                let plan = &self.module.enums[layout as usize];
+                let tag = variant as u16;
+                let counts = plan.variants[variant as usize].counts;
+                let payload = if plan.storage.direct_tag() == Some(tag) {
+                    // The only direct carriers are exact struct or array values.
+                    EnumInput::Direct(ref_base)
+                } else if inline_variant(counts, plan.storage == EnumStorage::Scalar) {
+                    if counts[1] == 0 {
+                        EnumInput::Empty
+                    } else {
+                        EnumInput::Scalar(scalar_base)
+                    }
+                } else {
+                    return Ok(None);
+                };
+                // Avoid unbounded unrolling on large call windows.
+                if self.function.max_out_refs > 8 {
+                    return Ok(None);
+                }
+                Some(JitInstruction::Enum {
+                    pc,
+                    dst,
+                    operation: EnumOp::Construct {
+                        tag,
+                        payload,
+                        first_out: self.function.refs.len() as u32,
+                        clear: self.function.max_out_refs as u8,
+                    },
+                })
+            }
+            (
+                Opcode::GetEnumPayloadScalar
+                | Opcode::GetEnumPayloadRef
+                | Opcode::EnumTag
+                | Opcode::TestEnumVariant,
+                Operands::AggregateRead {
+                    receiver,
+                    dst,
+                    layout,
+                    member,
+                },
+            ) => {
+                let plan = &self.module.enums[layout as usize];
+                let operation = match member {
+                    AggregateMember::Field(_) => return Ok(None),
+                    AggregateMember::Payload { variant, field } => {
+                        let tag = variant as u16;
+                        match plan.storage {
+                            EnumStorage::Scalar => EnumOp::Scalar { receiver, tag },
+                            EnumStorage::Direct(_) => EnumOp::Direct { receiver },
+                            EnumStorage::Boxed => {
+                                return Ok(access(
+                                    op,
+                                    receiver,
+                                    &plan.variants[variant as usize],
+                                    field,
+                                    dst,
+                                    tag,
+                                ));
+                            }
+                        }
+                    }
+                    AggregateMember::Variant(_) | AggregateMember::Tag => {
+                        let storage = match plan.storage {
+                            EnumStorage::Scalar => TagStorage::Immediate,
+                            EnumStorage::Direct(tag) => TagStorage::Direct(u16::from(tag)),
+                            EnumStorage::Boxed => TagStorage::Header,
+                        };
+                        let variants =
+                            u32::try_from(plan.variants.len()).expect("verified variant count");
+                        let expected = if let AggregateMember::Variant(tag) = member {
+                            Some(tag as u16)
+                        } else {
+                            None
+                        };
+                        EnumOp::Tag {
+                            receiver,
+                            storage,
+                            variants,
+                            expected,
+                        }
+                    }
+                };
+                Some(JitInstruction::Enum { pc, dst, operation })
+            }
+            (
                 opcode @ (Opcode::ArrayGetRef
                 | Opcode::ArrayGetScalar
                 | Opcode::ArraySetScalar
@@ -102,13 +246,12 @@ impl<'a> Layouts<'a> {
                     member: AggregateMember::Field(field),
                 },
             ) => access(
-                pc,
+                op,
                 receiver,
                 &self.module.structures[layout as usize],
                 field,
                 dst,
-                false,
-                false,
+                0,
             ),
             (
                 Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef,
@@ -119,13 +262,12 @@ impl<'a> Layouts<'a> {
                     field,
                 },
             ) => access(
-                pc,
+                op,
                 receiver,
                 &self.module.structures[layout as usize],
                 field,
                 src,
-                false,
-                true,
+                0,
             ),
             (
                 Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef,
@@ -149,7 +291,7 @@ impl<'a> Layouts<'a> {
                         )
                     }
                 };
-                access(pc, receiver, tail, field, dst, true, false)
+                access(op, receiver, tail, field, dst, 0)
             }
             _ => None,
         })
@@ -157,14 +299,22 @@ impl<'a> Layouts<'a> {
 }
 
 fn access(
-    pc: usize,
+    op: DecodedInstruction,
     receiver: u32,
     tail: &TailPlan,
     field: u32,
     local: u32,
-    tuple: bool,
-    write: bool,
+    tag: u16,
 ) -> Option<JitInstruction> {
+    let pc = op.start_pc;
+    let tuple = matches!(
+        op.opcode,
+        Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef
+    );
+    let write = matches!(
+        op.opcode,
+        Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef
+    );
     let (bank, ordinal) = tail.field(field)?;
     let transfer = match (bank, write) {
         (SlotBank::Ref, true) => Transfer::WriteRoot(local),
@@ -177,6 +327,7 @@ fn access(
         scalars: tail.counts[1].try_into().ok()?,
         ordinal: ordinal.try_into().ok()?,
         tuple,
+        tag,
     };
     Some(JitInstruction::Field {
         pc,

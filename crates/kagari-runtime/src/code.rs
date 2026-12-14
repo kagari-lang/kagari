@@ -16,10 +16,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    program::{
-        CompactFunction, CompactModule, CompactProgram, ConstantOperand, DebugLocal, SlotBank,
-        SlotType,
-    },
+    program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, SlotBank, SlotType},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
         VerifyError, inline::InlineTarget, layout::ModuleLayout,
@@ -47,6 +44,7 @@ use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     aot::AotAdmissionError,
     compiled::{CodePreparation, CompiledCode},
+    constants::Constants,
     control::Projection,
     demand::{PublicationDemands, RetainedDemands},
     hashing::HashPlan,
@@ -62,10 +60,7 @@ use self::{
 };
 use super::{
     compact::jit::{JitPreparationConfig, JitPreparationError},
-    heap::{
-        GcError, GcSlot,
-        strings::{Literal, StringLiteralPool},
-    },
+    heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
     vm::{dispatch, dto::schema::DtoSchemas},
@@ -74,6 +69,7 @@ use super::{
 pub(super) mod aggregate;
 pub(crate) mod aot;
 pub(crate) mod compiled;
+mod constants;
 mod control;
 mod demand;
 pub(super) mod hashing;
@@ -93,15 +89,6 @@ pub(super) mod tests;
 static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
 type FunctionSlots = HashMap<ConcreteFunctionIdentity, FunctionRef>;
-type Constants = Arc<[LinkedConstant]>;
-
-#[derive(Debug)]
-#[repr(C, u8)]
-enum LinkedConstant {
-    Scalar(u64),
-    String(Literal),
-}
-
 /// A verified product could not be linked to an execution image.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1013,7 +1000,7 @@ pub(super) struct PreparedFunc {
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
 
-    constants: Constants,
+    constants: Arc<Constants>,
     debug_locals: Box<[DebugLocal]>,
     debug_local_types: Box<[Option<Ty>]>,
     host_fields: HostFields,
@@ -1312,32 +1299,12 @@ impl PreparedFunc {
     /// tagged entry. Neither pointer may outlive the current body loan.
     #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
     pub(super) fn segment_bases(&self) -> (*const PreparedInstruction, *const u8) {
-        const _: () = assert!(size_of::<LinkedConstant>() == 16);
-        (
-            self.suffix(ExecPc(0)).as_ptr(),
-            self.constants.as_ptr().cast(),
-        )
-    }
-
-    /// Scalar bits in the function's owning module's constant table.
-    pub(super) fn constant_bits(&self, index: u32) -> Option<u64> {
-        match self.constants.get(index as usize)? {
-            LinkedConstant::Scalar(bits) => Some(*bits),
-            LinkedConstant::String(_) => None,
-        }
-    }
-
-    /// The caller keeps the active image's literal leases while this slot is live.
-    pub(super) fn literal_slot(&self, index: u32) -> GcSlot {
-        let LinkedConstant::String(literal) = &self.constants[index as usize] else {
-            unreachable!("verified string literal");
-        };
-        literal.slot()
+        (self.suffix(ExecPc(0)).as_ptr(), self.constants_ptr())
     }
 }
 
 struct LinkModule<'a> {
-    constants: Constants,
+    constants: Arc<Constants>,
     aggregates: ModuleAggregates,
     host: ModuleHostFields<'a>,
 }
@@ -1354,17 +1321,8 @@ fn link_modules<'a>(
     for (module, layout) in product_modules.iter().zip(layouts) {
         poll(cancel)?;
 
-        let mut constants = Vec::with_capacity(module.constants.len());
-        for value in &module.constants {
-            poll(cancel)?;
-            let constant = match &value.value {
-                ConstantOperand::Str(text) => LinkedConstant::String(literals.intern(text)?),
-                _ => LinkedConstant::Scalar(value.scalar_bits().expect("verified scalar constant")),
-            };
-            constants.push(constant);
-        }
         modules.push(LinkModule {
-            constants: Arc::from(constants),
+            constants: Constants::link(module, literals, cancel)?,
             aggregates: aggregates.module(module, layout, cancel)?,
             host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });

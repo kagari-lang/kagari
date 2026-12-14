@@ -3,7 +3,7 @@
 use kagari_types::scalar::BuiltinType;
 use std::{cmp::Ordering, fmt};
 
-const TEXT_BATCH_BYTES: usize = 4096;
+use kagari_exec::heap::TEXT_BATCH_BYTES;
 
 pub(crate) fn write_scalar(
     output: &mut impl fmt::Write,
