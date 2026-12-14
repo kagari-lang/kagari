@@ -2,6 +2,7 @@
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::representation::ValueType,
     heap,
     jit::{EnumOp, JitSlot, TagStorage},
 };
@@ -15,111 +16,114 @@ impl BodyLowering<'_> {
         dst: u32,
         op: EnumOp,
     ) -> Result<(), BackendCompileError> {
-        if let EnumOp::Construct { tag, payload } = op {
-            // Staged values are canonical and the verifier limits immediate
-            // domains to i32::MIN..=u32::MAX. No operation here can collect.
-            let prefix = heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT);
-            let word = match payload {
-                JitSlot::Empty => self.builder.ins().iconst(self.pointer, prefix as i64),
-                JitSlot::Root(slot) => self.load_root(slot)?,
-                JitSlot::Scalar(slot) => {
-                    let bank = self.scalar_bank();
-                    let bits = self.load_staged(bank, slot)?;
-                    let high = self
-                        .builder
-                        .ins()
-                        .ishl_imm_u(bits, i64::from(heap::PAYLOAD_SHIFT));
-                    self.builder
-                        .ins()
-                        .bor_imm_u(high, (prefix | heap::HAS_PAYLOAD) as i64)
+        let (miss, output) = match op {
+            EnumOp::Construct { tag, payload } => {
+                // Only scalar payloads in i32::MIN..=u32::MAX can
+                // enter the high 33 bits. Inputs are already canonical.
+                let prefix = empty_variant(tag);
+                let word = match payload {
+                    JitSlot::Empty => self.builder.ins().iconst(self.pointer, prefix),
+                    JitSlot::Root(slot) => self.load_root(slot)?,
+                    JitSlot::Scalar(slot) => {
+                        let bank = self.scalar_bank();
+                        let bits = self.load_staged(bank, slot)?;
+                        let high = self
+                            .builder
+                            .ins()
+                            .ishl_imm_u(bits, i64::from(heap::PAYLOAD_SHIFT));
+                        self.builder
+                            .ins()
+                            .bor_imm_u(high, prefix | heap::HAS_PAYLOAD as i64)
+                    }
+                };
+                self.store_root(dst, word)?;
+                self.clear_outgoing()?;
+                return Ok(());
+            }
+            EnumOp::Tag {
+                receiver,
+                storage,
+                expected,
+            } => {
+                let word = self.load_root(receiver)?;
+                if let Some(tag) = expected {
+                    let matches = self.has_tag(word, storage, tag);
+                    return self.write(dst, ValueType::Bool, matches);
                 }
-            };
-            self.store_root(dst, word)?;
-            self.clear_outgoing()?;
-            return Ok(());
-        }
-        let miss = self.miss_block();
-        let output = match op {
-            EnumOp::Construct { .. } => unreachable!(),
+                let ordinal = self.enum_tag(word, storage);
+                return self.write(dst, ValueType::I64, ordinal);
+            }
             EnumOp::Direct { receiver } => {
-                let object = self.object(receiver, miss)?;
+                let miss = self.miss_block();
+                let object = self.load_root(receiver)?;
+                // The exact layout has a sole nonempty variant. An empty
+                // immediate here is a genuine wrong-variant fault.
+                let direct = self.is_direct(object);
+                self.require(direct, miss);
                 self.store_root(dst, object)?;
-                None
+                (miss, None)
             }
             EnumOp::Scalar { receiver, tag } => {
+                let miss = self.miss_block();
                 let word = self.load_root(receiver)?;
-                let prefix =
-                    heap::INLINE | heap::HAS_PAYLOAD | (usize::from(tag) << heap::TAG_SHIFT);
-                let mask = (1_i64 << heap::PAYLOAD_SHIFT) - 1;
-                let low = self.builder.ins().band_imm_u(word, mask);
-                let valid = self
-                    .builder
-                    .ins()
-                    .icmp_imm_u(IntCC::Equal, low, prefix as i64);
+                // The selected ordinal has exactly one scalar payload.
+                let valid = self.has_tag(word, TagStorage::Immediate, tag);
                 self.require(valid, miss);
                 let bits = self
                     .builder
                     .ins()
                     .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT));
                 self.write_bits(dst, bits)?;
-                Some(dst)
-            }
-            EnumOp::Tag {
-                receiver,
-                storage,
-                variants,
-                expected,
-            } => {
-                let word = self.load_root(receiver)?;
-                let tag = self.enum_tag(word, storage, miss);
-                let valid = self.builder.ins().icmp_imm_u(
-                    IntCC::UnsignedLessThan,
-                    tag,
-                    i64::from(variants),
-                );
-                self.require(valid, miss);
-                let bits = if let Some(expected) = expected {
-                    let matched =
-                        self.builder
-                            .ins()
-                            .icmp_imm_u(IntCC::Equal, tag, i64::from(expected));
-                    self.builder.ins().uextend(types::I64, matched)
-                } else {
-                    tag
-                };
-                self.write_bits(dst, bits)?;
-                Some(dst)
+                (miss, Some(dst))
             }
         };
         self.recover(miss, |this| this.effect(pc, [None, None], output))
     }
 
-    fn enum_tag(&mut self, word: ir::Value, storage: TagStorage, miss: ir::Block) -> ir::Value {
+    fn is_direct(&mut self, word: ir::Value) -> ir::Value {
         let flag = self.builder.ins().band_imm_u(word, heap::INLINE as i64);
-        let inline = self.builder.ins().icmp_imm_u(IntCC::NotEqual, flag, 0);
+        self.builder.ins().icmp_imm_u(IntCC::Equal, flag, 0)
+    }
+
+    fn has_tag(&mut self, word: ir::Value, storage: TagStorage, tag: u16) -> ir::Value {
+        let (actual, expected) = match storage {
+            TagStorage::Direct(ordinal) if tag == ordinal => return self.is_direct(word),
+            TagStorage::Direct(_) => (word, empty_variant(tag)),
+            TagStorage::Immediate => {
+                let mask = i64::from(u16::MAX) << heap::TAG_SHIFT;
+                let field = self.builder.ins().band_imm_u(word, mask);
+                (field, i64::from(tag) << heap::TAG_SHIFT)
+            }
+            TagStorage::Header => (self.enum_tag(word, storage), i64::from(tag)),
+        };
+        self.builder
+            .ins()
+            .icmp_imm_u(IntCC::Equal, actual, expected)
+    }
+
+    /// The verifier and typed ingress guarantee a live, canonical value.
+    /// A variant test observes this word again on every execution.
+    fn enum_tag(&mut self, word: ir::Value, storage: TagStorage) -> ir::Value {
         let shifted = self
             .builder
             .ins()
             .ushr_imm_u(word, i64::from(heap::TAG_SHIFT));
-        let tag = self.builder.ins().band_imm_u(shifted, i64::from(u16::MAX));
-        if storage == TagStorage::Immediate {
-            self.require(inline, miss);
-            return tag;
+        // try_join can forward an immediate Err into a normally boxed
+        // Result. Only the ordinal bits are common to both immediate forms.
+        let inline_tag = self.builder.ins().band_imm_u(shifted, i64::from(u16::MAX));
+        match storage {
+            TagStorage::Immediate => inline_tag,
+            TagStorage::Header => self.boxed_tag(word, inline_tag),
+            TagStorage::Direct(ordinal) => {
+                let object = self.is_direct(word);
+                let tag = self.builder.ins().iconst(types::I64, i64::from(ordinal));
+                self.builder.ins().select(object, tag, inline_tag)
+            }
         }
-        let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
-        self.require(live, miss);
-        if let TagStorage::Direct(ordinal) = storage {
-            // A direct ordinal can never be an empty immediate.
-            let distinct = self
-                .builder
-                .ins()
-                .icmp_imm_u(IntCC::NotEqual, tag, i64::from(ordinal));
-            let object = self.builder.ins().icmp_imm_u(IntCC::Equal, flag, 0);
-            let valid = self.builder.ins().bor(object, distinct);
-            self.require(valid, miss);
-            let direct = self.builder.ins().iconst(types::I64, i64::from(ordinal));
-            return self.builder.ins().select(inline, tag, direct);
-        }
+    }
+
+    fn boxed_tag(&mut self, word: ir::Value, tag: ir::Value) -> ir::Value {
+        let inline = self.builder.ins().band_imm_u(word, heap::INLINE as i64);
         let boxed = self.builder.create_block();
         let join = self.builder.create_block();
         self.builder.append_block_param(join, types::I64);
@@ -136,4 +140,8 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(join);
         self.builder.block_params(join)[0]
     }
+}
+
+fn empty_variant(tag: u16) -> i64 {
+    (heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT)) as i64
 }

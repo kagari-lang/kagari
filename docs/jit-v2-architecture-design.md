@@ -5050,3 +5050,76 @@ Removed the probe. Thirty focused cases including sibling reload, GC,
 tiering, AOT and cancellation passed. Standalone compiler-free execution
 in both modes, diagnostic Clippy and local gates passed. Production +76
 effective lines. Cross-platform execution remains CI work.
+
+### JV59 Read the live enum representation
+
+In [the mixed fixture](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+`Choice::Items` carries the array directly. Its header describes the
+array. Match the low bit for the only payload or compare the entire
+immediate for either empty variant. An arbitrary payload projection
+still checks the selected variant before access at the original PC.
+[Layout selection](../crates/kagari-bytecode/src/verify/layout.rs)
+requires an exact application with one object payload. The
+[verifier](../crates/kagari-bytecode/src/verify/structure/aggregates.rs)
+checks the concrete receiver, member and result. All construction and
+typed ingress paths preserve live values. A Buffer hole, a parked
+temporary and an uninitialized static cannot be read as an enum.
+Reload preserves storage and variant contracts.
+
+[Rust 1.90 layout](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L596-L636)
+reserves unused values and [its discriminant read](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_codegen_ssa/src/mir/operand.rs#L519-L558)
+selects between an untagged ordinal and the encoded alternatives.
+Kagari uses its existing low-bit convention. No new physical layout.
+Drop the projected variant count. Write predicate results as Bool.
+[Read the current word](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs)
+on each use. No branch facts survive a possible change of receiver.
+
+Independent review found a counterexample in the initial generalization.
+[TryJoin](../crates/kagari-runtime/src/vm/driver/join/fallible.rs) forwards
+`Err(-1)` from a scalar Result to a normally boxed pair Result. Shifting
+the immediate without masking included payload bits. A real stripped
+[async fixture](../crates/kagari/tests/fixtures/embedding/async/compact-pairs.kgr)
+returned 0 instead of -1. A separate native ordinal probe, which source
+match does not emit, returned 4611686017890516993 instead of 1. Both
+now extract only the 16-bit ordinal. The synchronous helper receives
+the original error on VM, JIT and JIT with cancellation. A boxed
+payload access still checks the actual representation before touching
+the header. Runtime can read a forwarded immediate.
+
+Checked JV30 screens, native. Direct variant test alone, two pairs,
+List 116.38 → 84.50 ms and Towers 70.07 → 57.29. Generalizing tag reads
+changed DeltaBlue by −2.7%, other cases within 2%. Sharing the bit test
+with direct payload projection, four pairs of two warmups and three
+samples, List 84.29 → 64.64 ms and Towers 57.33 → 53.21. Use these
+initial trials only for attribution. The draft above failed the forwarded
+error probe before acceptance.
+
+The first correct typed branch removed a widen/truncate pair, but the
+wrapping Result chain slowed 87.13 → 103.50 µs over six pairs. The
+repeated path still shifted and masked the word on every test, then
+compared the payload prefix separately. For a verified scalar variant
+compare the ordinal in place on both accesses. A wrong ordinal still
+recovers. Finalized ARM64 replaces LSR, AND and CBZ with AND and CBZ.
+The outer loop can still repeat the same predicate. Revisit generic
+dominating facts if they justify the added optimization time.
+
+Final JV38, four pairs per policy against JV58, same nine checked or
+wrapping inputs. Checked Option chain 95.50 → 70.10 µs, Result chain
+107.10 → 70.90, Vec get 96.44 → 71.65. Wrapping 94.12 → 70.02,
+93.25 → 77.79 and 83.96 → 65.56. Wrapping enum construction +1.5%
+(1.004–1.046) and Result branch +1.6%. Sum of image medians checked
+213.25 → 200.95 ms preparation, 379240 → 359972 B. Wrapping 206.23 →
+190.23 ms and 369336 → 350200 B.
+
+Final JV30 checked, two full pairs, all native. List 114.15 → 63.77 ms
+(0.552–0.566), Towers 68.86 → 52.20 (0.754–0.762), DeltaBlue
+67.11 → 59.75, CD 120.16 → 113.24, JSON 201.83 → 199.52, Havlak
+280.27 → 278.90. Against JV57 diagnostic images List's recursive
+body shrank 2904 → 2308 B and Towers move-top 1048 → 584 B. Same
+direct entries (4296001 / 9830401) and publications (6001 / 138).
+
+Two backend and seven SDK checks on the final change, including the
+stripped pair with and without cancellation, plus unchanged VM, verifier
+and layout checks above. Fixture format, compiler-free consumers with
+and without cancellation, diagnostic Clippy and local gates passed.
+Production −6 effective lines. Cross-platform coverage remains with CI.

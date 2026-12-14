@@ -32,3 +32,18 @@ pub async fn failed_pair(left: Future<i32>, right: Future<i32>) -> String {
         Ok(_) => "unexpected success",
     }
 }
+
+async fn code(input: i32) -> Result<i32, i32> {
+    Err(input)
+}
+
+fn read_pair(pair: Result<(i32, i32), i32>) -> i32 {
+    match pair {
+        Err(value) => value,
+        Ok(_) => 0,
+    }
+}
+
+pub async fn failure_code(input: i32) -> i32 {
+    read_pair(try_join(code(input), code(input)).await)
+}

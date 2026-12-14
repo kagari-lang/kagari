@@ -114,6 +114,15 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
         "the failed pair retired its parked sibling"
     );
 
+    // try_join forwards the scalar Err as-is. The synchronous reader
+    // normally receives a boxed Result because success holds a tuple.
+    let code = program.bind_async::<(i32,), i32>("failure_code").unwrap();
+    let before = actor.jit_entries();
+    let immediate = actor.submit_with_cancel(code, (-1,), &cancel).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(immediate.outcome().unwrap().result().unwrap(), -1);
+    assert_eq!(actor.jit_entries() - before, HELPER_ENTRIES);
+
     let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
     let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
     let cancelled = actor

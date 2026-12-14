@@ -4,9 +4,9 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
     jit::{
-        DirectCall, InlineArgs, InlineBody, InlineCall, InstalledOp,
-        JitInstruction::{Direct, Inline, Literal, Primitive},
-        ScalarPrimitive,
+        DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
+        JitInstruction::{Direct, Enum, Inline, Literal, Primitive},
+        ScalarPrimitive, TagStorage,
     },
 };
 
@@ -315,5 +315,72 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             ptr
         };
         assert_eq!(roots[32..], [ptr, staged, ptr::null_mut(), staged]);
+    }
+}
+
+#[test]
+fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
+    // Source match emits variant tests. A verified source-free caller may
+    // instead request the u32 ordinal without selecting any variant first.
+    let mut owner = host_module();
+    let [direct, boxed, scalar] = compile(
+        &mut owner,
+        [
+            TagStorage::Direct(1),
+            TagStorage::Header,
+            TagStorage::Immediate,
+        ]
+        .map(|storage| JitBody {
+            overflow: Default::default(),
+            slots: vec![I64],
+            param_count: 0,
+            local_refs: 1,
+            outgoing_refs: 0,
+            outgoing_scalars: 0,
+            blocks: vec![JitBlock {
+                instructions: vec![Enum {
+                    pc: 2,
+                    dst: 0,
+                    operation: EnumOp::Tag {
+                        receiver: 0,
+                        storage,
+                        expected: None,
+                    },
+                }],
+                terminator: Return {
+                    pc: 3,
+                    value: JitSlot::Scalar(0),
+                },
+            }],
+        }),
+    );
+    // A direct object's header carries a struct epoch, independent of
+    // the ordinal. The signed payload of the scalar must not enter its tag.
+    let mut object = [(1_u64 << 48) | (7 << 16) | u64::from(heap::STRUCT), 17];
+    let mut payload = [(1_u64 << 48) | (3 << 16), 17];
+    for (entry, mut root, ordinal) in [
+        (direct, object.as_mut_ptr().cast(), 1),
+        (direct, ptr::without_provenance_mut(9), 2),
+        (boxed, payload.as_mut_ptr().cast(), 3),
+        (boxed, ptr::without_provenance_mut(1), 0),
+        // A forwarded Err(-1) can still be immediate in a boxed application.
+        (boxed, ptr::without_provenance_mut(0xffff_ffff_8000_0007), 1),
+        (
+            scalar,
+            ptr::without_provenance_mut(0xffff_ffff_8000_0007),
+            1,
+        ),
+    ] {
+        let mut banks = JitBanks {
+            roots: ptr::from_mut(&mut root),
+            ..JitBanks::default()
+        };
+        let ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        assert_eq!(invoke_native(entry, &[], ctx), (JIT_STATUS_OK, ordinal));
     }
 }

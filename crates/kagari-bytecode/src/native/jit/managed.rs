@@ -181,8 +181,6 @@ impl<'a> Layouts<'a> {
                             EnumStorage::Direct(tag) => TagStorage::Direct(u16::from(tag)),
                             EnumStorage::Boxed => TagStorage::Header,
                         };
-                        let variants =
-                            u32::try_from(plan.variants.len()).expect("verified variant count");
                         let expected = if let AggregateMember::Variant(tag) = member {
                             Some(tag as u16)
                         } else {
@@ -191,7 +189,6 @@ impl<'a> Layouts<'a> {
                         EnumOp::Tag {
                             receiver,
                             storage,
-                            variants,
                             expected,
                         }
                     }

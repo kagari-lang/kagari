@@ -247,9 +247,19 @@ Each execution snapshots the new count, even if a copied alias still
 names an earlier allocation. An index still needs a full-width unsigned
 bounds proof.
 
-Enum values retain their exact application-specific encoding. A direct
-constructor publishes its result before clearing the entire outgoing root
-window. Wrong tags take the original fault path. A literal indexes the
+Enum values retain their exact application-specific encoding. Each
+variant test or ordinal read observes the current live value. An
+immediate can include a high scalar payload. A direct reference's
+object header belongs to the payload, so its only possible ordinal
+comes from the exact enum layout. A boxed enum stores the ordinal in
+its own header. Empty variants are immediate in all three layouts.
+A forwarded error from `try_join` can retain its scalar immediate
+even when a newly constructed pair result would occupy a box. Read
+only the ordinal bits of either immediate form.
+Construction publishes the result before retiring the entire outgoing
+root window. Projecting the wrong payload takes the original fault path.
+
+A literal indexes the
 executing lease's constant table. String equality uses identity, byte
 length and a bounded byte comparison, preserving Runtime's polling for
 long equal-length strings. Cell reads and scalar writes can use the field

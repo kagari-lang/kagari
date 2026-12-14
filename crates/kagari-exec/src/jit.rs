@@ -288,7 +288,6 @@ pub enum EnumOp {
     Tag {
         receiver: u32,
         storage: TagStorage,
-        variants: u32,
         expected: Option<u16>,
     },
     Scalar {
@@ -300,11 +299,17 @@ pub enum EnumOp {
     },
 }
 
-/// How to obtain the tag when the slot is not immediate.
+/// Representation of every live value of an exact enum application.
+/// Empty variants are immediate. Reading a tag is total. Reading a
+/// payload still requires the selected variant at the access PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagStorage {
     Immediate,
+    /// A non-immediate carries its own ordinal. A forwarded Result
+    /// error can carry a scalar immediate even in this representation.
     Header,
+    /// This ordinal alone carries a non-null struct or array. Every
+    /// other variant of the exact application is an empty immediate.
     Direct(u16),
 }
 
