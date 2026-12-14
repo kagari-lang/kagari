@@ -135,19 +135,23 @@ fn promoted_reference_join_preserves_the_selected_child_identity() {
 fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
-    let exchange = product
-        .program()
-        .functions
-        .iter()
-        .position(|body| body.identity.declaration.name() == Some("exchange"))
-        .unwrap();
-    let store_pc = product
-        .instructions(FunctionRef::new(exchange))
-        .unwrap()
-        .iter()
-        .find(|op| op.opcode == Opcode::ArraySetScalar)
-        .unwrap()
-        .start_pc;
+    let store = |name| {
+        let index = product
+            .program()
+            .functions
+            .iter()
+            .position(|body| body.identity.declaration.name() == Some(name))
+            .unwrap();
+        product
+            .instructions(FunctionRef::new(index))
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::ArraySetScalar)
+            .unwrap()
+            .start_pc
+    };
+    let store_pc = store("exchange");
+    let late_pc = store("update_then_store");
     let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let replace = program.bind::<(bool, u64), i32>("replace").unwrap();
@@ -163,8 +167,9 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     let calls = actor.take_backend_observation().unwrap();
     assert_eq!(calls.interpreted, 0);
     assert!(calls.jit >= 2);
-    // Both writes can match the alias. The later value must win.
-    for (alias, saved) in [(true, 53), (false, 9)] {
+    // The same alias determines both the array value and the branch
+    // after staging the writes. Both successors are safe to commit.
+    for (alias, saved, after) in [(true, 53, 41), (false, 9, 50)] {
         let before = actor.jit_entries();
         assert_eq!(
             actor
@@ -176,11 +181,11 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
             actor.jit_entries() - before,
             if EXECUTION_CANCELLATION { 2 } else { 1 }
         );
-        assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 50);
+        assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), after);
     }
 
     // A miss must leave both increments to the ordinary call.
-    // The final assignment to 50 is beyond the failing store.
+    // The conditional reset is beyond the failing store.
     let error = actor
         .call_with_cancel(replace, (true, 1 << 32), &cancel)
         .unwrap_err();
@@ -189,4 +194,18 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     assert_eq!(at.function().declaration.name(), Some("exchange"));
     assert_eq!(at.word_pc(), store_pc);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 53);
+
+    // The other path returns immediately, but one successor can miss.
+    // An early commit followed by a replay would increment twice.
+    let conditional = program.bind::<(u64,), ()>("conditional_store").unwrap();
+    actor.call_with_cancel(conditional, (0,), &cancel).unwrap();
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 54);
+    let error = actor
+        .call_with_cancel(conditional, (1,), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("update_then_store"));
+    assert_eq!(at.word_pc(), late_pc);
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 55);
 }

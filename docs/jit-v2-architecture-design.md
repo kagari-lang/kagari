@@ -4768,3 +4768,37 @@ including high indices, alias replacement, a hole vs bounds, old
 literals and multi-byte slices. Local gates passed, production −56
 effective lines. Windows object execution remains with CI. Next
 address multi-block commits and repeated publication.
+
+### JV53 Commit before a proven return suffix
+
+Extend the [JV32 dependency model](#jv32-commit-returning-stores-in-order)
+without carrying writes across a join. The first write outside a
+return block requires a proof over every successor. Charge repeated
+joins to the existing expansion budget. Accept returns, unpolled
+jumps and simple branches over copies, constants, staging, immediate
+or direct enum construction and exact Struct / Cell scalar stores.
+Guarded reads of immutable enum tags can still precede the commit.
+Preserve the ancestor rule and [original call recovery](spec/jit.md).
+
+Strengthened [exchange](../crates/kagari/tests/fixtures/embedding/jit/managed-inline.kgr).
+An aliased read sees both increments, stores 53 in the array and
+selects 41. A distinct object supplies 9 and selects 50. JV52 used
+two entries instead of one. Both results and entry counts now agree.
+In the second function one arm can fail after the increment. Keep the
+call and report the exact callee store PC. The final value 55 proves
+one increment per invocation. A replay would leave 56.
+
+JV30 eight checked cases, two full-size pairs, all native. Richards
+166.13 → 140.00 ms (0.841–0.844), DeltaBlue 81.63 → 73.80
+(0.903–0.905). Havlak 290.14 → 281.06 (0.927–1.013) inconclusive.
+Bounce +1.4% (1.008–1.019) with identical input CLIF, definition
+sizes and warm counters. Other four within 1%. Separate Richards
+counters 20820201 → 13241301 direct children, exactly the projected
+6579000 take_message and 999900 release reduction combined, still
+425 publications. Text 23700 → 23300 B. DeltaBlue 5641408 → 2665080
+with 90006 publications unchanged.
+
+Nine SDK and five cancellation probes, fixture formatting and local
+gates passed. Production +35 effective lines. Cross-platform CI
+pending. Next separate machine-entry selection from expansion cost
+and share dispatch continuations.

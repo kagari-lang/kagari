@@ -13,7 +13,7 @@ pub(super) struct Region {
     pub(super) staged: Vec<Variable>,
     pub(super) miss: ir::Block,
     // Compile-time only. Values and guards are emitted in program order.
-    // Writes from one returning block are committed in order at its exit.
+    // Writes commit in order before a return or a proven infallible suffix.
     writes: Vec<(ir::Value, i32, ir::Value)>,
 }
 
@@ -176,12 +176,8 @@ impl BodyLowering<'_> {
                 self.instruction(op, cancel)?;
             }
             let value = match block.terminator {
-                ScalarTerminator::Return { value, .. } => self.result_word(value)?,
-                _ => {
-                    debug_assert!(self.region.as_ref().unwrap().writes.is_empty());
-                    self.terminator(&block.terminator, cancel)?;
-                    continue;
-                }
+                ScalarTerminator::Return { value, .. } => Some(self.result_word(value)?),
+                _ => None,
             };
             let region = self.region.as_mut().expect("active region");
             for (base, offset, bits) in region.writes.drain(..) {
@@ -189,7 +185,11 @@ impl BodyLowering<'_> {
                     .ins()
                     .store(MemFlagsData::trusted(), bits, base, offset);
             }
-            self.builder.ins().jump(join, &[value.into()]);
+            if let Some(value) = value {
+                self.builder.ins().jump(join, &[value.into()]);
+            } else {
+                self.terminator(&block.terminator, cancel)?;
+            }
         }
         self.builder.switch_to_block(join);
         Ok(self.builder.block_params(join)[0])

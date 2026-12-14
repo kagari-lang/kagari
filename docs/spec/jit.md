@@ -122,7 +122,7 @@ and both bank ends over all candidate paths.
 Read-only intermediate roots can live in registers only until the end of
 the non-collecting region. A miss must resume the original outer call
 with the exact already evaluated inputs. A successful substitution
-counts no physical callee entry. A return block can stage ordinary
+counts no physical callee entry. A block can stage ordinary
 field, scalar Cell, array and installed Buffer writes using the same
 access and storage checks as the original operations. A nested body
 may do this only when every substituted ancestor returns immediately
@@ -130,9 +130,13 @@ after that call with no staged writes of its own. Preserve the value
 and address at each store. Subsequent field reads observe the
 latest matching write, including through another alias. No read of a
 potentially modified array, managed call, poll or collection can intervene.
-After the last possible failure, commit in program order. No fallback
-may follow the first visible store. On any earlier miss the original
-call owns the entire sequence, including effects before a trap.
+Commit the block's writes in program order only if every continuation
+must return without a miss, poll, call or trap. For example, a branch
+selecting a constant scalar store on each arm is safe. If either arm
+can fail a bounds check, even the preceding store must remain with the
+original call. No fallback may follow the first visible store. On any
+earlier miss the original call owns the entire sequence, including
+effects before a trap.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing

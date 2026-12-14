@@ -12,8 +12,8 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp, JitBody, JitCapacity,
-        JitInstruction, ScalarTerminator, Transfer,
+        DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall, InstalledOp, JitBody,
+        JitCapacity, JitInstruction, ScalarTerminator, Transfer,
     },
 };
 use std::slice;
@@ -187,10 +187,9 @@ fn qualify(
                 | JitInstruction::CopyRoot { .. }
                 | JitInstruction::Numeric { .. }
                 | JitInstruction::StageBank { .. }
-                | JitInstruction::Enum {
-                    operation: EnumOp::Construct { .. },
-                    ..
-                } => continue,
+                // These operations read only carriers and immutable tags.
+                // A guard can still miss before committing this block.
+                | JitInstruction::Enum { .. } => continue,
                 JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
@@ -210,7 +209,10 @@ fn qualify(
                 | JitInstruction::Primitive {
                     kind: InstalledOp::Write(_),
                     ..
-                } if returning => {
+                } if can_commit => {
+                    if writes == 0 && !returning {
+                        infallible_suffix(body, &block.terminator, budget)?;
+                    }
                     writes += 1;
                     continue;
                 }
@@ -220,10 +222,6 @@ fn qualify(
                 JitInstruction::Hash { .. }
                 | JitInstruction::Primitive {
                     kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
-                    ..
-                }
-                | JitInstruction::Enum {
-                    operation: EnumOp::Direct { .. } | EnumOp::Scalar { .. } | EnumOp::Tag { .. },
                     ..
                 }
                 | JitInstruction::Array {
@@ -267,4 +265,49 @@ fn qualify(
         }
     }
     returns.then_some(demand)
+}
+
+/// Every path beyond the commit must finish without a miss, poll or trap.
+/// Visit actual outgoing edges, charging repeated joins to the same budget.
+/// No proof depends on block numbering or assumes a particular branch.
+fn infallible_suffix<'a>(
+    body: &'a JitBody,
+    from: &'a ScalarTerminator,
+    budget: &mut usize,
+) -> Option<()> {
+    let mut work = vec![from];
+    while let Some(end) = work.pop() {
+        let successors = match *end {
+            ScalarTerminator::Return { .. } => continue,
+            ScalarTerminator::Jump { target, poll: None } => [Some(target), None],
+            ScalarTerminator::Branch { yes, no, .. } => [Some(yes), Some(no)],
+            _ => return None,
+        };
+        for target in successors.into_iter().flatten() {
+            let block = body.blocks.get(target)?;
+            *budget = budget.checked_sub(1 + block.instructions.len())?;
+            for op in &block.instructions {
+                match op {
+                    JitInstruction::Constant { .. }
+                    | JitInstruction::Copy { .. }
+                    | JitInstruction::CopyRoot { .. }
+                    | JitInstruction::StageBank { .. }
+                    | JitInstruction::Enum {
+                        operation: EnumOp::Construct { .. },
+                        ..
+                    } => {}
+                    // Exact scalar stores emit only a payload write. A root
+                    // store, variant or array access can still take a miss.
+                    JitInstruction::Field {
+                        layout,
+                        transfer: Transfer::WriteScalar(_),
+                        ..
+                    } if matches!(layout.shape, FieldShape::Struct | FieldShape::Cell) => {}
+                    _ => return None,
+                }
+            }
+            work.push(&block.terminator);
+        }
+    }
+    Some(())
 }
