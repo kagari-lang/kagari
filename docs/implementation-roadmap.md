@@ -1276,6 +1276,15 @@ is claimed.
 
 ## Interpreter performance follow-up
 
+[OC01–OC10](compiler-mir-modernization-plan.md#oc01oc10-cross-function-optimization-and-abstraction-costs)
+is active from 2026-12-14. Review the compiler pipeline and scaling,
+then investigate shared enum layouts, cross-function optimization with
+live updates, data flow, temporary elimination, abstraction costs and
+native projection. Finish with combined measurements and independent
+review. The owner accepts changes to actual heap consumption and
+failure thresholds from representation and allocation improvements.
+Other observed behavior and admission rules remain in force.
+
 [IE14–IE23](compiler-mir-modernization-plan.md#ie23-integrated-decision)
 completed local interpreter acceptance on M1 Max on 2026-12-14.
 The [full comparison](performance-baseline.md#ie23-integrated-comparison)
@@ -1283,8 +1292,7 @@ measured 1.0384× Lua vs a fresh 1.0441× control and 1.0087× paired VM speed.
 Keep linked scalar leaves, contiguous local reference inputs and
 bounded ARM64 numeric coverage. The 1.10× challenge remains unmet.
 [Remaining work](runtime-architecture-review.md#15-calls-and-abstraction-costs)
-includes mixed-width regressions, other-platform measurement and
-the product decision on physical heap thresholds for reference options.
+includes mixed-width regressions and other-platform measurement.
 For broader cross-function optimization first preserve access, origin
 and admission on an image-owned edge shared by VM and native lowering.
 The JIT prototypes were isolated. No new release or language contract.

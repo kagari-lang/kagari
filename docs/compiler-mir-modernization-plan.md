@@ -1,6 +1,7 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
-**CM00–CM05 implemented. CM06 compiler scaling remains open.**
+**[OC01–OC10](#oc01oc10-cross-function-optimization-and-abstraction-costs)
+is active. CM00–CM05 implemented. CM06 compiler scaling remains open.**
 [IE14–IE23](#ie14ie23-inlining-reload-and-abstraction-costs)
 [completed local acceptance](#ie23-integrated-decision) with
 [1.0384× Lua and 1.0087× paired interpreter speed](performance-baseline.md#ie23-integrated-comparison).
@@ -23,6 +24,88 @@ cost of executing the remaining ones. Keep the register VM, separate Scalar
 and Ref banks, independently verified Compact programs and a portable Rust
 interpreter. Native execution is a compatibility boundary, not a performance
 target of the original phases. IE18 also requires isolated JIT experiments.
+
+## OC01–OC10 Cross-function optimization and abstraction costs
+
+Active from 2026-12-14 on clean `7e0acd701`. The owner authorized
+autonomous experiments, implementation, independent review and verified
+phase commits. Measure real allocation. A physical layout change may
+move the heap-limit failure threshold and collection schedule. Preserve
+all actual quotas, failure cleanup, shared identity, source access,
+checked arithmetic, logical depth, current calls, retained computations,
+cancellation and observation. No publication or other semantics changes.
+
+| Phase | Decision and required evidence |
+|---|---|
+| OC01 | Freeze the Release worker, full AWFY, micro, forms, generated compiler scale and reload controls. Trace typed facts into executed work. |
+| OC02 | Select a single verified enum layout. Check occupied and vacant carriers through GC, Native, DTO, reflection, retained code, quota and independent object chains. |
+| OC03 | Compare typed expansion, product-local summaries and image selection. Preserve delegated access and ordinary calls across updates including mixed-age tasks. |
+| OC04 | Implement bounded production cross-function substitution. Measure copies, physical frame removal and simplification separately. Prove admission, precise faults and observer fallback. |
+| OC05 | Audit propagation, alias barriers, CFG and work limits. Quantify pass and scaling costs before extending data flow. |
+| OC06 | Test aggregate forwarding and materialization boundaries with real allocation counts. |
+| OC07 | Trace concrete type, receiver and capture information. Preserve escape, current target choice and mutation through aliases. |
+| OC08 | Compare library methods with direct operations, SOM and custom wrappers. Attribute actual calls, copies and object costs. |
+| OC09 | Verify applicability to real Cranelift code, frame costs, retained code and failure recovery. Keep native results separate. |
+| OC10 | Compare combinations and simpler replacements, review independently, remove experiments, run paired full VM and fresh live VM/Lua, record costs and residual limits. |
+
+Use the [benchmark protocol](../benchmarks/README.md) with sequential
+processes and isolated builds. The 1.15–1.30× Lua challenge on this Mac
+is diagnostic. Keep an unchanged input and oracle for each comparison.
+Use focused local contract and backend samples and the [repository
+checks](../AGENTS.md). Full workspace tests and exhaustive matrices
+remain CI work. The [previous conclusions](#ie23-integrated-decision)
+are controls, including rejected alternatives and their limitations.
+
+### OC01 Starting evidence
+
+Run the [IE23 full protocol](performance-baseline.md#ie23-integrated-comparison)
+again on the same M1 Max, macOS 26.6.2, Rust/Cargo 1.100.0, default jobs,
+Release, single-threaded measurement, normal GC, cancellation off.
+Worker SHA-256 `487c3fbf59bab5e2c90c4aaa2d5e5ea367753525527b1fe208b8d452e3f72010`
+matches the prior production worker. All 14 KBC hits. Setup 0.49 s
+including Cargo 0.28 s, workers 258.18 s. Six leads, micro 1.0303×,
+macro 1.0727×, overall 1.0452× Lua, rounds 1.0381× and 1.0519×.
+All 14 probes exclusively interpreted. Load averages 8.64/5.58/4.37
+to 21.31/9.77/6.22 with no reported power or thermal warnings. Treat
+cross-session changes cautiously. The same binary previously measured
+1.0384×. Repeat the IE23 micro and forms commands, three processes each.
+All 46 checksums pass in the independent count run. Flat / step / generic /
+forward 3.27 / 13.53 / 14.71 / 56.09 ns per update. Getter 17.03 vs
+direct 5.40. Option and Result chains 87.09 / 95.97 vs 7.75 / 9.64.
+Vec index / get / iter / each 84.66 / 133.92 / 169.90 / 239.50.
+Count-run cumulative source, preparation, link and init times
+17.2474 / 2.4698 / 0.3875 / 0.0001 s. Same 17,128 B drive loop.
+
+For `s = step(s)`, the [source session](../crates/kagari/src/engine/source.rs)
+checks parsed syntax and lowered module bodies. The [scheduler](../crates/kagari-compiler/src/source/program/scheduler.rs)
+closes concrete demands and [build](../crates/kagari-compiler/src/source/program/candidate.rs)
+attaches trait and boxing evidence before optimization. The [pass driver](../crates/kagari-mir/src/passes.rs)
+runs constants before rotation and local promotion, then copies, memory,
+CFG, CSE, LICM and dead cleanup, ending with fresh verification. The
+[slot allocator](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs)
+fixes parameters and assigns typed live intervals. Step_call words 5–6
+still stage s3 in s4 then call into s2. After [admission](../crates/kagari-bytecode/src/verify.rs)
+the [linker](../crates/kagari-runtime/src/code.rs) asks for native code
+before relocating direct edges to stable slots. Current VM selection
+only recognizes a single operation followed by a return. Forward's
+seven instructions include two identity calls and the same increment.
+Its three target edges and physical slot reuse must survive in the
+canonical product for updates, diagnostics and partial admission.
+
+**Initial design constraints.** Derive substitution proofs on the
+verified product before relocation, scoped to the exact revision. A
+private field must keep the callee's already checked field site. Never
+reinterpret its layout index against another module. Reject unresolved
+effects. Compare bounded substitution with the earlier full expansion
+and alternate stream. [HotSpot recursion checks](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/bytecodeInfo.cpp#L438-L468)
+and [RyuJIT budget policy](https://github.com/dotnet/runtime/blob/v10.0.0/src/coreclr/jit/inlinepolicy.cpp#L468-L523)
+limit compiler expansion separately from runtime stack admission.
+[V8 rewires frame state and exceptional exits](https://github.com/v8/v8/blob/13.8.258.6/src/compiler/js-inlining.cc#L99-L184).
+A statically substituted expression with no observable intermediate
+effect can instead miss into its unchanged canonical call before
+commit. Preserve the original edge and check the deepest logical call
+and both bank ends. Compare this policy to [broader models](#ie16ie17-validity-and-frame-controls)
+before adding a second durable execution format.
 
 ## IE14–IE23 Inlining, reload and abstraction costs
 
