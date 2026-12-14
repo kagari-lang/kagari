@@ -1,5 +1,8 @@
 # Performance-First Runtime, GC, JIT & Host Boundary Review (`6eb7c931d`)
 
+> **OC10.** [Shared optimization and physical work](#16-shared-optimization-and-physical-work)
+> updates §15 with production VM and JIT substitution and object layout.
+
 > **IE23.** [Calls and abstraction costs](#15-calls-and-abstraction-costs)
 > updates §14 with the retained leaf, array and numeric changes and
 > the heap-limit decision subsequently resolved in OC02.
@@ -3190,3 +3193,31 @@ in OC02, allowing representation changes to move the success threshold. See
 [the threshold witness](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination).
 There is no measured reason here to freeze ordinary calls, waive depth
 checks, expose null to scripts, disable backtraces or change arithmetic.
+
+## 16. Shared optimization and physical work
+
+[OC01–OC10](compiler-mir-modernization-plan.md#oc10-integrated-decision)
+replaced the narrow direct scalar leaf check with a bounded expression
+shared by the interpreter and JIT. A valid result requires two independent
+facts. The admitted product proves the expression for its own body and
+edges. The execution engine proves the current activation can consume it
+without changing observation, depth, storage, ownership or fault order.
+An old closure can keep old arithmetic and still call a new function.
+The [release measurements](performance-baseline.md#oc10-reload-and-retirement)
+cover owners of actual executable memory.
+
+Generalize by the work that disappears. Store forwarding can remove a
+field read while keeping the write. A projected tuple can disappear.
+An enum around a shared Node can use that very same Node while keeping
+its logical variant. A closure that captures a mutable counter still needs
+the shared counter when its identity escapes. A statically known closure
+origin selects a body, never the contents of a particular instance.
+
+The remaining common costs are staging and admitting ordinary calls,
+reifying values across opaque boundaries and exposing managed state
+around helpers. [Measured effects](performance-baseline.md#oc10-integrated-comparison)
+differ sharply between scalar JIT loops and reference-heavy programs.
+Prioritize precise managed transitions and size limits over broader
+interpreter substitution. Track compilation and retained generation
+costs as well as steady execution. No evidence here supports a separate
+Windows assembly interpreter or removing a semantic check.

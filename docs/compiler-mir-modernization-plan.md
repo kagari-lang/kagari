@@ -1,7 +1,10 @@
 # Compiler, MIR & Bytecode Modernization Plan (`CM01`–`CM06`)
 
 **[OC01–OC10](#oc01oc10-cross-function-optimization-and-abstraction-costs)
-is active. CM00–CM05 implemented. CM06 compiler scaling remains open.**
+completed local acceptance. CM06 compiler scaling remains open.**
+See the [integrated decision](#oc10-integrated-decision) and
+[final measurements](performance-baseline.md#oc10-integrated-comparison).
+CM00–CM05 are implemented.
 [IE14–IE23](#ie14ie23-inlining-reload-and-abstraction-costs)
 [completed local acceptance](#ie23-integrated-decision) with
 [1.0384× Lua and 1.0087× paired interpreter speed](performance-baseline.md#ie23-integrated-comparison).
@@ -27,7 +30,7 @@ target of the original phases. IE18 also requires isolated JIT experiments.
 
 ## OC01–OC10 Cross-function optimization and abstraction costs
 
-Active from 2026-12-14 on clean `7e0acd701`. The owner authorized
+Started 2026-12-14 on clean `7e0acd701`. The owner authorized
 autonomous experiments, implementation, independent review and verified
 phase commits. Measure real allocation. A physical layout change may
 move the heap-limit failure threshold and collection schedule. Preserve
@@ -965,6 +968,218 @@ The source-free inspection tests live under core_calls, not a standalone
 compact_facade target. Corrected the command and both async stepping
 and declared-field reflection passed. Fixture format, structure,
 workspace format, Clippy and diff checks passed.
+
+### OC10 Integrated decision
+
+**Ownership.** Independent reviews covered the MIR lattice and point
+storage, Native entry, receiver proofs, access, transparent enums and
+the final call path. They changed the DTO traversal order, receiver
+test oracle, layout of the VM action, handling of fresh captures,
+arithmetic exhaustiveness and the coverage of failed admissions.
+The final read-through found no blocking defect. Keep the original
+product as the sole source of executable authority. Retain explicit
+access checks, observer paths and current-target selection. No new
+per-instruction allocation, platform backend, persistent dependency
+graph, virtual object protocol, cache epoch or second executable stream.
+The extra summaries are bounded facts, not a second control-flow IR.
+
+The [field borrow](../crates/kagari-runtime/src/vm/call.rs) and
+[variant readers](../crates/kagari-runtime/src/vm/aggregate.rs) rely on
+live, typed slots. An instruction, rooted dynamic prefix or Native adapter
+supplies a receiver from this heap with a verified exact application.
+Only its own layout may replace the ordinal. No value may escape the
+borrow except copied bits or a still-rooted edge. A null, stale generation,
+untrusted handle, different application or suspended loan cannot establish
+that contract. No new dereference of a tagged address. Changing collection
+to move objects, allowing user code between checking and reading or
+accepting unschematized slots would require a new proof. Canonical stores
+still apply access, tag, offset and ownership checks. See the
+[heap rules](spec/runtime.md#collection-pressure-and-failure).
+The ARM segment uses the same markers, has no safepoint and still exits
+before an unsupported operation.
+
+**What remains expensive.** A VM successful substitution saves the
+callee's physical work but the producer still writes an outgoing slot.
+The interpreter fetches the call, checks admission, locates the target,
+returns bits and advances the cursor. A native projection can keep a value
+in a register through the loop. In contrast, an option returned by a
+replaceable function remains a real sum. Its consumer cannot assume
+which arm succeeds. Even a cheap carrier must cross that edge. A callback
+that changes a captured Cell and a mutable iterator must expose their
+commits to aliases and traps. Neither can use the pure expression.
+Specializing one more numeric opcode, assuming stable method selection
+or privately duplicating the ARM loop would leave those costs intact.
+
+**Follow-up.** First measure managed JIT transitions by separating packet
+construction, root publication, argument windows, helper dispatch and
+fault reconstruction on getters, option producers and callbacks. Preserve
+the fixed meaning of ordinary calls. Explore extending the shared proof
+only where a normal and a failing continuation both have independent
+oracles. Require estimates of code growth, retained bytes, compile cost
+and actual hit counts before expanding to arbitrary CFGs or speculative
+guards. Keep CM06 open for dense analysis and repeated module preparation.
+Retain the portable Rust path and measure on Windows and Linux before
+considering platform kernels. No measured need to change the language.
+
+**Layout limits.** On a 64-bit host an Option of Node or an array uses
+one immediate for None and otherwise the original rooted edge. A
+single-payload user sum with extra empty cases behaves the same way.
+Option of String, function and interface as well as user sums around
+such values retain one traced carrier on the occupied arm. Their payloads
+have separate storage or dispatch and lease behavior. No evidence here
+establishes a material gain from expanding their eligibility. In
+Option of Option of either Node or i32 the inner alternative can be
+immediate. A boxed outer Some keeps it distinct from the outer None.
+User sums with a nested sum follow the same rule. Scalar Result branches
+fit if all payloads satisfy the scalar rule. With two reference-bearing
+alternatives there is no unique implicit ordinal. Nothing here establishes
+zero propagation cost or a different public identity rule.
+
+**Cost of the design.** Compare `7e0acd701` to `c313ad10e` using
+the structure checker's lexical Rust parser. Blank comment ranges,
+strip outer whitespace and compare remaining lines per file with
+SequenceMatcher and autojunk disabled. Count tests.rs and tests/
+files separately. Production-file estimate +1,574 / −329 effective
+lines, test files +747 / −97. Mixed files stay with their owner.
+Fixtures +251 / −12 raw lines. ARM assembly +20 / −1, including
+comments. Two new internal unsafe functions centralize variant reads.
+The production patch has twelve added and seven removed lines containing
+an unsafe block start, including rewrites. No new raw slot encoding,
+FFI dependency or globally disabled check.
+
+On this host the [drive loop](../crates/kagari-runtime/src/vm/dispatch.rs)
+measured by adjacent text symbols is 17,128 → 17,132 B. Static SP
+operands 295 → 314, branch-with-link sites 62 → 63, indirect jumps
+five in both. Whole worker Mach-O __TEXT 19,415,040 → 19,431,424 B
+including alignment and read-only data. These are not dynamic instruction
+counts. The VM's prepared record remains 12 B. No new frame field.
+Measuring the old header with the same field types next to B gives
+376 → 400 B per prepared function. An optional summary and optional
+action each occupy 24 B at their respective stages. A receiver proof
+is 12 B per known origin before link. An optional closure site occupies
+16 vs 8 B in a table allocated only in functions with closure calls.
+An interface call occupies 24 vs 8 B. No new public IR or pass in the
+Release MIR sequence. The verifier adds bounded expression and receiver
+analysis. The linker discards the call eligibility bitmap.
+
+The three largest debts are duplicated checked scalar execution between
+backends, the retained general ABI for effectful operations and the
+dense analysis bound. The first keeps genuine backend-specific lowering.
+The second preserves checked state transfer while the native tier has no
+general managed register map. Neither justifies another execution stream.
+The independent [cost comparison](performance-baseline.md#oc10-independent-pairing)
+and [work counts](performance-baseline.md#oc10-work-and-storage)
+show why wholesale expansion is not a prerequisite for useful gains.
+
+**Independent closeout.** An additional read-only review of the
+[allocator](../crates/kagari-runtime/src/heap/arrays.rs) confirmed
+that even an empty array has a header. Element vacancy cannot become
+an exposed value. The recursive array and the Guard branch probes
+test distinct boundaries. VM, DTO and Native consume the same storage
+choice. No outstanding local integration error. CI owns full workspace,
+feature and platform suites, especially Windows x64 and actual AOT,
+Linux and 32-bit carriers. Machine evidence is specific to macOS
+ARM64. Keep the reproducible workload, checks, assumptions and negative
+findings in this plan and the [measurements](performance-baseline.md#oc10-integrated-comparison).
+No publication, protocol version bump or product compatibility promise.
+
+#### One update from source to a register
+
+Extract [step and step_call](../benchmarks/suites/matched/micro_ops/abstraction.kgr)
+with `__N__ = 50003`. The small Core translation unit includes
+`use core::cmp::PartialOrd;` and main returning step_call(). Print the
+typed module at entry to the Release passes and just before final local
+verification. The assembly and KBC excerpts below are from the full
+matched product. Function IDs are local to each compilation.
+
+```text
+fn step(x: i32) -> i32 { x + 1 }
+
+pub fn step_call() -> i32 {
+    var state = 0;
+    var i = 0;
+    while i < 50003 {
+        state = step(state);
+        i += 1;
+    }
+    state
+}
+```
+
+Abbreviated MIR with the observed temp numbers. All numeric values are
+I32. Comparisons produce Bool. The callee keeps LoadLocal 0, LoadConst 1,
+Binary Add and Return. The emitter can combine the last constant use
+with the checked operation. The caller changes more substantially.
+
+```text
+before, bb2 of four blocks
+  t5 = LoadLocal 0
+  t6 = Call Function(0), t5
+  StoreLocal 0, t6
+  t7 = 1
+  t8 = LoadLocal 1
+  t9 = CheckedAdd(t8, t7)
+  StoreLocal 1, t9
+  jump bb1
+
+after, three blocks
+  bb0    t0 = 0, t3 = 50003, t7 = 1, t4 = Lt(t0,t3)
+         branch t4, bb1(t0,t0), bb2(t0)
+  bb1(t11,t5)
+         t6 = Call Function(0), t11
+         t9 = CheckedAdd(t5,t7)
+         t13 = Lt(t9,t3)
+         branch t13, bb1(t6,t9), bb2(t6)
+  bb2(t8)
+         return t8
+```
+
+No mutable local loads in the hot caller. Block parameters carry both
+values in parallel. The call is still an ordinary call with an origin.
+The [emitter](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs)
+assigns four scalar locals and one outgoing slot to body 261. No refs.
+Body 255 uses two scalar locals. Caller 12 instructions in 15 words,
+callee two in two. Selected instructions from kg inspect follow.
+
+```text
+261.0005 MoveToOutScalar a=4, b=3
+261.0006 CallDirect refs=0, scalars=4, result=scalar[2], target=255
+261.0008 AddI32Imm dst=0, lhs=0, imm=1
+261.0009 JumpIfLtI32 lhs=0, rhs=1, invert=true, +4
+261.0011 MoveScalar a=3, b=2
+261.0012 JumpBack -7
+255.0000 AddI32Imm dst=1, lhs=0, imm=1
+255.0001 ReturnScalar a=1
+```
+
+The verifier infers AddI32(Param(0), Immediate(1)), depth 1, ends
+[0,2]. Relocation marks the call InlineCall with a stable slot. The
+VM reads staged s4, admits the two slots starting there, returns to s2
+and continues at word 8. The JIT can defer the stage itself. Below are
+actual CLIF lines from the [native experiment](#oc09-native-projection-and-eligibility),
+omitting intermediate comparisons and definitions. v22 combines the
+capacity checks and v28 tests no overflow. On the cold arm v35 is 6.
+
+```text
+v16 = load.i32 notrap aligned v0+56
+v19 = load.i32 notrap aligned v0+60
+v25, v26 = sadd_overflow v23, v24
+v29 = band v22, v28
+brif v29, block8, block9
+block8:
+    jump block10(v52, v25)
+block9 cold:
+    v31 = sextend.i64 v30
+    v32 = stack_addr.i64 ss0
+    store notrap v31, v32
+    ...
+    v36 = call_indirect.i64 sig0, v5(v4, v35, v33, v34)
+```
+
+The corresponding ARM64 text has `adds w0, w7, w0` at +0x64.
+The cold call through x20 is at +0x11c. The callee's own code and
+original call coordinates still exist for recovery and retained images.
+This is where the two consumers of one summary diverge.
 
 ## IE14–IE23 Inlining, reload and abstraction costs
 

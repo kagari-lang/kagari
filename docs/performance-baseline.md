@@ -39,6 +39,443 @@ not significance claims, and local correctness does not imply GitHub CI or Lua p
 Use [AWFY](../benchmarks/suites/awfy/README.md) for an aggregate across languages.
 Matched comparisons keep their own estimators and units.
 
+## OC10 integrated comparison
+
+Initial A at `7e0acd701`, final B at `c313ad10e`, clean main.
+Use the [full protocol](#ie14-m1-max-controls-2026-12-14) and
+[study](compiler-mir-modernization-plan.md#oc01oc10-cross-function-optimization-and-abstraction-costs).
+Apple M1 Max 32 GiB, macOS 26.6.2 ARM64, Rust/Cargo 1.100.0, LLVM 23.1.5,
+Cranelift 0.137.1, Release opt-level 3, default jobs. Warm Cargo targets,
+locked dependencies, source, jit, stdlib, vendored PUC Lua 5.4.9.
+Single-threaded workers with default heap and no execution cancellation.
+Separate engine processes. No competing builds or performance tests.
+Desktop, CPU placement, clock and thermals uncontrolled.
+
+`uv run python scripts/bench.py run awfy --full --engines vm,lua`.
+Same workload `bda1be1a72b3ba726fadd950063bd516e31feda136dcc74489bde3b9dd47c8e9`.
+Each run has 56 records with successful checks, and 14 distinct VM
+probes showing interpretation only. Two alternating rounds per case,
+two warmups, three single samples. Report ms as medians of process
+medians and speed vs Lua as median of round ratios with that session's
+Lua. GM gives one vote per case. The displayed Lua times are B's.
+The two final columns show B's separate Lua/VM rounds.
+
+A SHA-256 `487c3fbf59bab5e2c90c4aaa2d5e5ea367753525527b1fe208b8d452e3f72010`,
+B `8d6a3d8fd871d87d20eecf3d807c7be5a5ccccbe74fc28686dada49d606e3f3c`.
+A had 14 KBC hits and 258.18 s in workers. B wall 250.48 s, setup 2.32 s
+including Cargo 0.10 s, KBC 1.99 s for 14 misses in four compiler
+processes, workers 248.16 s. B load averages 12.27/10.95/10.44 →
+2.13/5.76/8.24, no reported thermal or power warning. The
+[initial session](compiler-mir-modernization-plan.md#oc01-starting-evidence)
+finished with much higher load. No processor affinity or hardware
+counter attribution.
+
+| Case | A | B | Lua | A/B | Lua/A | Lua/B | Round 1 | Round 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 316.0743 | 315.5091 | 499.4009 | 1.0018 | 1.6035 | 1.5829 | 1.5739 | 1.5919 |
+| mandelbrot | 188.9479 | 186.3661 | 182.5295 | 1.0139 | 0.9712 | 0.9794 | 0.9890 | 0.9698 |
+| nbody | 370.0958 | 367.4905 | 408.9588 | 1.0071 | 1.1003 | 1.1128 | 1.1113 | 1.1144 |
+| queens | 504.9610 | 488.9064 | 502.6710 | 1.0328 | 0.9888 | 1.0281 | 0.9988 | 1.0574 |
+| permute | 637.3850 | 608.7042 | 659.0844 | 1.0471 | 0.9917 | 1.0828 | 1.0893 | 1.0762 |
+| list | 696.0301 | 561.1056 | 582.0350 | 1.2405 | 0.7528 | 1.0373 | 1.0363 | 1.0383 |
+| towers | 1016.7503 | 906.6283 | 686.5081 | 1.1215 | 0.6848 | 0.7574 | 0.7892 | 0.7256 |
+| bounce | 543.8774 | 525.6752 | 652.6110 | 1.0346 | 1.1647 | 1.2414 | 1.2752 | 1.2076 |
+| storage | 1048.0766 | 970.0159 | 1345.7180 | 1.0805 | 1.2960 | 1.3874 | 1.3984 | 1.3764 |
+| json | 654.2179 | 625.9412 | 590.2307 | 1.0452 | 0.8977 | 0.9430 | 0.9438 | 0.9421 |
+| richards | 1771.9274 | 1653.2010 | 2580.8595 | 1.0718 | 1.4939 | 1.5611 | 1.5753 | 1.5469 |
+| deltablue | 450.9475 | 431.9735 | 354.2860 | 1.0439 | 0.8001 | 0.8202 | 0.8146 | 0.8257 |
+| cd | 1254.6215 | 1196.8987 | 1221.3013 | 1.0482 | 0.9893 | 1.0204 | 1.0105 | 1.0302 |
+| havlak | 1860.6052 | 1773.9822 | 2383.3769 | 1.0488 | 1.3379 | 1.3436 | 1.3593 | 1.3279 |
+| Micro | 521.8407 | 491.3134 | 546.3013 | 1.0621 | 1.0303 | 1.1120 | 1.1187 | 1.1048 |
+| Macro | 1040.6202 | 989.6112 | 1094.5387 | 1.0515 | 1.0727 | 1.1060 | 1.1072 | 1.1048 |
+| All | 667.7179 | 630.9107 | 700.1926 | 1.0583 | 1.0452 | 1.1098 | 1.1146 | 1.1048 |
+
+Leads 6 → 10. All VM medians improved across live sessions. Largest
+gain List. Smallest Sieve. Only List met its named challenge. Queens
+crosses parity between rounds. Overall, micro and macro remain below
+1.15×. Use the independent comparison for the VM effect. The
+[first integrated worker](compiler-mir-modernization-plan.md#oc10-array-payload-follow-up)
+also had a different live Lua denominator. For instance List ran
+in 559.57 then 561.11 ms yet scored 0.9963× then 1.0373× Lua.
+Do not attribute the change in lead count to the array rule.
+
+### OC10 independent pairing
+
+Repeat the [per-case ABBA protocol](#paired-interpreter-effect)
+without observation. Check all four fresh processes per case, their
+routes, input, three singleton samples after two warmups and the hashes
+of both binaries and all 28 products against both clean live runs.
+
+| Case | A ms | B ms | A/B | First | Last |
+|---|---:|---:|---:|---:|---:|
+| sieve | 313.3115 | 314.7999 | 0.9953 | 0.9897 | 1.0009 |
+| mandelbrot | 186.5683 | 186.4172 | 1.0008 | 0.9989 | 1.0027 |
+| nbody | 371.6479 | 372.6997 | 0.9972 | 0.9972 | 0.9971 |
+| queens | 506.9427 | 490.6309 | 1.0332 | 1.0219 | 1.0446 |
+| permute | 629.2952 | 613.7274 | 1.0254 | 1.0324 | 1.0184 |
+| list | 692.7931 | 560.9724 | 1.2350 | 1.2378 | 1.2321 |
+| towers | 1014.0396 | 909.2631 | 1.1152 | 1.1275 | 1.1031 |
+| bounce | 542.9061 | 524.2389 | 1.0356 | 1.0422 | 1.0290 |
+| storage | 1049.7584 | 968.1595 | 1.0843 | 1.0857 | 1.0829 |
+| json | 631.9372 | 617.5542 | 1.0233 | 1.0202 | 1.0263 |
+| richards | 1767.2877 | 1690.1296 | 1.0457 | 1.0291 | 1.0629 |
+| deltablue | 441.9549 | 444.8407 | 0.9935 | 1.0148 | 0.9727 |
+| cd | 1239.8917 | 1191.2534 | 1.0408 | 1.0420 | 1.0396 |
+| havlak | 1812.8543 | 1770.9064 | 1.0237 | 1.0207 | 1.0267 |
+| Micro | 519.8938 | 492.5077 | 1.0556 | 1.0567 | 1.0545 |
+| Macro | 1020.9893 | 995.8636 | 1.0252 | 1.0253 | 1.0252 |
+| All | 661.6001 | 633.3191 | 1.0447 | 1.0454 | 1.0440 |
+
+Across cases the median absolute spread of the two process medians
+relative to their mean is 0.45% A and 0.42% B. Maxima 2.78% and 3.94%.
+Load averages 7.32/6.29/7.88 → 2.23/4.26/6.63, no reported power or
+thermal warning. The directional GMs agree. Eleven paired improvements.
+List +23.50% speed, Storage +8.43%. Largest elapsed regression DeltaBlue
++0.65% with opposite directions, then Sieve +0.48%, NBody +0.28%.
+Small differences are inconclusive. All 14 KBC hashes changed, including
+repeated library code. Total 19,349,308 → 19,309,334 B. The two micro
+count runs passed 46/46 checks each. Cumulative source, prepare, link
+and init seconds 17.2474/2.4698/0.3875/0.0001 →
+16.4858/2.3618/0.3567/0.0001. These totals exclude execution.
+
+### OC10 abstractions and native projection
+
+Repeat `uv run python scripts/bench.py run micro --runs 3`,
+`uv run python scripts/bench.py run matched --group forms --runs 3`
+and `uv run python scripts/bench.py count micro`. Both stages use
+the same [micro protocol](#ie14-m1-max-controls-2026-12-14).
+Values are ns per benchmark unit, median of three process medians. B range is
+the spread of its three VM medians. Probe reports interpreted entries
+for VM, native for JIT and no interpreted JIT frames. Observed counts
+include the initial entry and disable substitution. Timing is unobserved.
+No native number contributes to the AWFY comparison. Forms use their
+own operations and sizes.
+
+| Work | VM A | VM B | B range | JIT A | JIT B | B observed VM frames |
+|---|---:|---:|---:|---:|---:|---:|
+| alloc_short_lived_enum | 48.85 | 47.99 | 47.87-49.38 | 201.13 | 201.56 | 50005 |
+| alloc_short_lived_struct | 39.39 | 39.78 | 39.70-39.79 | 192.48 | 193.22 | 50005 |
+| alloc_struct_reuse_control | 16.90 | 17.67 | 17.63-17.75 | 161.41 | 164.25 | 50005 |
+| array_i32_rw | 10.06 | 10.12 | 10.09-10.22 | 55.45 | 54.91 | 2 |
+| array_index | 8.10 | 8.69 | 8.58-8.70 | 28.76 | 28.03 | 2 |
+| array_push_pop | 10.90 | 11.07 | 11.05-11.25 | 56.15 | 55.26 | 2 |
+| array_ref_rw | 9.35 | 10.11 | 10.10-10.27 | 66.29 | 65.72 | 2 |
+| array_ref_rw_host | 33.19 | 33.53 | 33.53-34.50 | 69.52 | 69.55 | 2 |
+| buffer_read | 21.46 | 21.45 | 21.33-21.82 | 68.51 | 67.73 | 2 |
+| call_multi_arg_ref | 18.95 | 19.52 | 19.43-19.56 | 196.55 | 195.87 | 50005 |
+| call_multi_arg_scalar | 14.99 | 15.87 | 15.79-15.95 | 105.59 | 1.32 | 50005 |
+| call_one_arg_ref | 15.25 | 15.40 | 15.39-15.45 | 135.16 | 133.84 | 50005 |
+| call_one_arg_scalar | 12.36 | 12.32 | 12.26-12.35 | 103.80 | 1.32 | 50005 |
+| closure_captured_cell | 73.82 | 58.32 | 58.26-58.41 | 185.63 | 181.08 | 50005 |
+| closure_captured_read | 53.35 | 25.40 | 25.40-25.52 | 149.95 | 153.06 | 50005 |
+| closure_stateless | 52.43 | 24.39 | 24.35-24.43 | 145.55 | 148.04 | 50005 |
+| enum_construct_match | 65.05 | 63.99 | 63.72-64.20 | 258.45 | 241.89 | 50005 |
+| enum_match | 44.71 | 43.30 | 43.11-43.46 | 213.27 | 196.75 | 50005 |
+| field_direct | 5.40 | 4.15 | 4.15-4.15 | 56.92 | 26.41 | 2 |
+| field_getter | 17.03 | 17.72 | 17.62-17.77 | 160.93 | 160.67 | 50005 |
+| field_methods | 37.82 | 31.97 | 31.95-32.03 | 287.54 | 285.92 | 100008 |
+| float_f64_loop | 7.09 | 6.82 | 6.82-7.04 | 2.24 | 2.17 | 2 |
+| interface_poly | 73.86 | 36.69 | 36.63-36.89 | 225.13 | 198.13 | 50005 |
+| nested_loop | 76.58 | 75.71 | 75.57-75.75 | 21.64 | 21.47 | 2 |
+| option_branch | 7.75 | 8.87 | 8.81-8.90 | 0.94 | 0.94 | 2 |
+| option_chain | 87.09 | 86.29 | 86.11-86.35 | 367.60 | 351.20 | 100008 |
+| result_branch | 9.64 | 10.48 | 10.39-10.49 | 1.09 | 1.09 | 2 |
+| result_chain | 95.97 | 91.94 | 91.82-92.50 | 394.18 | 375.33 | 100008 |
+| step_call | 13.53 | 13.32 | 13.27-13.47 | 104.58 | 1.40 | 50005 |
+| step_flat | 3.27 | 3.17 | 3.17-3.22 | 0.75 | 0.83 | 2 |
+| step_forward | 56.09 | 13.23 | 13.20-13.29 | 416.55 | 1.42 | 200014 |
+| step_generic | 14.71 | 14.74 | 14.64-14.75 | 105.70 | 1.36 | 50005 |
+| string_concat | 128.79 | 125.31 | 125.22-129.21 | 300.55 | 296.95 | 2 |
+| string_eq_different_length | 12.08 | 11.75 | 11.71-11.89 | 25.88 | 26.64 | 3 |
+| string_eq_equal_distinct | 16.95 | 16.78 | 16.78-16.93 | 31.87 | 32.59 | 3 |
+| string_eq_equal_length | 17.77 | 17.59 | 17.34-17.67 | 32.84 | 32.75 | 3 |
+| string_eq_same_ref | 12.01 | 11.83 | 11.82-11.87 | 26.16 | 26.70 | 3 |
+| struct_field_flat_rw | 9.19 | 9.00 | 8.99-9.02 | 113.83 | 111.84 | 2 |
+| struct_field_rw | 10.96 | 10.80 | 10.79-10.84 | 143.03 | 139.63 | 2 |
+| switch_dispatch | 24.26 | 24.66 | 24.44-25.22 | 2.71 | 2.70 | 2 |
+| tail_recursion | 12.21 | 12.58 | 12.58-12.62 | 48.50 | 47.58 | 3 |
+| vec_each | 239.50 | 227.49 | 226.80-227.50 | 1143.42 | 1141.21 | 243755 |
+| vec_get | 133.92 | 120.88 | 120.60-121.41 | 637.64 | 635.53 | 150005 |
+| vec_index | 84.66 | 73.15 | 72.84-73.36 | 416.95 | 415.21 | 100005 |
+| vec_iter | 169.90 | 157.04 | 152.77-157.71 | 965.62 | 965.18 | 187505 |
+| vec_push_pop | 328.47 | 298.45 | 297.91-314.27 | 1750.59 | 1742.68 | 350007 |
+| forms_byte_state | 114.39 | 116.65 | 115.96-116.85 | 83.61 | 82.90 | 1 |
+| forms_capture_cell | 84.71 | 69.48 | 69.31-69.62 | 213.20 | 221.54 | 5001 |
+| forms_concrete_generic | 20.88 | 21.80 | 21.76-21.80 | 105.62 | 4.62 | 5001 |
+| forms_direct | 10.68 | 11.93 | 11.93-11.97 | 4.61 | 4.61 | 1 |
+| forms_field | 13.59 | 13.42 | 13.38-13.50 | 87.81 | 56.26 | 1 |
+| forms_helper | 32.17 | 32.02 | 31.62-32.07 | 107.20 | 109.39 | 5001 |
+| forms_host_callback | 21.35 | 20.66 | 20.62-20.69 | 46.90 | 46.92 | 1 |
+| forms_interface | 78.20 | 52.35 | 51.98-52.74 | 143.36 | 130.96 | 5001 |
+| forms_native | 21.27 | 20.60 | 20.57-20.77 | 48.74 | 46.88 | 1 |
+| forms_string_calls | 51.56 | 51.25 | 51.09-54.38 | 169.01 | 171.11 | 5001 |
+| forms_string_constants | 31.70 | 31.59 | 31.24-31.64 | 69.10 | 68.72 | 1 |
+
+Even flat branches and Host controls shifted. The direct field loop can
+forward a stored value where the replaceable method cannot. The shared proof removes physical call
+work in Forward. An ordinary VM Step still has a staged argument and
+a dispatch. The JIT fast arm also removes the packet and helper.
+See [ablation](compiler-mir-modernization-plan.md#oc03oc04-current-image-substitution)
+and [machine code](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
+
+### OC10 reload and retirement
+
+Repeat the [16 caller and 64 filler probe](#ie16ie18-reload-and-reselection)
+with 198 bodies. Five edits per kind per engine, excluding bootstrap.
+Times through Stage in ms. Stage includes checking through linking.
+Native preparation is a subset of link. Publication, the adoption
+ping minus an ordinary ping, first and steady 4,096-iteration calls
+are in µs. Each column reports its own median.
+
+| Engine | Edit | Check | Admit | MIR | Emit | Verify | Link | Native | Stage | Publish | Adopt Δ | First | Steady |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A.vm | leaf | 49.379 | 1.566 | 47.557 | 4.697 | 17.401 | 10.160 | 0.000 | 132.151 | 258.417 | 6.292 | 151.458 | 146.334 |
+| A.vm | cold | 49.131 | 1.685 | 46.019 | 4.793 | 16.404 | 9.147 | 0.000 | 126.849 | 255.375 | 5.750 | 146.125 | 144.083 |
+| A.vm | generic | 47.903 | 1.567 | 45.729 | 4.990 | 16.566 | 9.746 | 0.000 | 127.586 | 274.833 | 5.708 | 150.625 | 148.375 |
+| B.vm | leaf | 46.216 | 1.412 | 43.858 | 4.489 | 16.180 | 8.800 | 0.000 | 120.985 | 229.250 | 3.917 | 55.750 | 54.833 |
+| B.vm | cold | 47.634 | 1.482 | 44.701 | 4.617 | 16.242 | 8.888 | 0.000 | 123.874 | 231.500 | 4.666 | 56.083 | 54.791 |
+| B.vm | generic | 46.807 | 1.424 | 43.882 | 4.532 | 16.142 | 8.758 | 0.000 | 121.207 | 225.916 | 3.292 | 55.625 | 54.750 |
+| A.jit | leaf | 47.894 | 1.579 | 45.369 | 4.681 | 16.351 | 29.323 | 19.954 | 145.480 | 266.583 | 21.334 | 846.167 | 848.541 |
+| A.jit | cold | 47.793 | 1.561 | 45.599 | 4.797 | 16.284 | 29.611 | 20.108 | 145.942 | 274.500 | 25.208 | 831.916 | 828.541 |
+| A.jit | generic | 48.196 | 1.603 | 45.342 | 4.807 | 16.436 | 29.657 | 20.347 | 146.492 | 268.959 | 24.084 | 830.125 | 828.875 |
+| B.jit | leaf | 46.183 | 1.429 | 43.736 | 4.363 | 15.873 | 28.609 | 19.804 | 140.225 | 231.875 | 22.125 | 6.291 | 5.917 |
+| B.jit | cold | 46.084 | 1.422 | 43.625 | 4.349 | 15.794 | 28.544 | 19.789 | 139.955 | 230.250 | 19.916 | 6.250 | 5.916 |
+| B.jit | generic | 45.891 | 1.413 | 43.582 | 4.371 | 15.832 | 28.582 | 19.792 | 139.746 | 228.708 | 24.959 | 6.250 | 5.917 |
+
+Full rechecking, MIR and verification dominate, even for an unrelated
+edit. All three edits replace the prepared image. No claim of incremental
+compile or publication speedup across sessions. Verified answers include
+the original and a fixed actor, changed leaf through a wrapper, different
+generic selection, old closure with a current inner call, new closure,
+retained static values, parked and queued results 42 and fresh result
+100. Observing the last run still visits 8,193 frames. Native body count
+remains 196 and generated text rises 60,124 → 61,404 B.
+
+For a separate counting allocator, after bootstrap and 36 edits the
+last retirement estimate after subtracting the actor is 271,072 →
+276,183 B and live bytes at that point are 15,073,933 → 15,086,651. These are process allocator counts with
+other state alive. A separate marker backend checks the retained-owner
+sequence independently of code generation.
+
+**Real code release.** In a separate diagnostic at `83cdd2f12`, keep a
+weak reference to each actual JitImage code owner. Record creation and
+the point immediately after the Cranelift module frees memory. Use
+the same SDK workload with 16 callers, 64 fillers and two edit cycles.
+Initial load, bootstrap and six updates created eight distinct owners.
+198 bodies per image, 196 native and 61,404 text bytes on the edited
+images. With a lagging actor the live set at the last publish was
+{0, 6, 7}. Dropping it left {0, 7}, releasing the original actor left
+{7}, dropping the program left the empty set. All eight frees observed.
+This confirms native ownership independently of the synthetic marker
+probe. It does not measure when an OS returns pages. The later VM unit
+exits have no native projection. Neither timing workers nor production
+code retain those weak references.
+
+### OC10 collection controls
+
+Rebuild the [collection harness](compiler-mir-modernization-plan.md#ie21-collections-callbacks-and-sealed-storage)
+at each revision. Run the same setup and independent checks on each
+product before measurement. VM only, no observer for time, ns per
+unit, two orders, three warmups and eleven samples. Record canonical
+work in a different process. One ring operation contains a push and a
+pop. Builder rows have 256 rounds. Reserved and grow append four UTF-8
+bytes, char measures a character append. Construction is inside the
+timed region for the chain and tuple probes.
+
+| Operation | A | B | Logical ops B | Out B | Direct B | Native B |
+|---|---:|---:|---:|---:|---:|---:|
+| chain | 10.99 | 9.3 | 336129 | 6000 | 1 | 0 |
+| setter | 26.41 | 17.96 | 400008 | 100001 | 50001 | 0 |
+| store | 3.43 | 3.34 | 100009 | 1 | 1 | 0 |
+| tuple | 53.94 | 4.0 | 200007 | 0 | 1 | 0 |
+| map_hit | 460.69 | 458.08 | 103083 | 22008 | 6002 | 5503 |
+| map_miss | 395.33 | 386.06 | 91124 | 16312 | 5002 | 4155 |
+| map_replace | 460.81 | 438.5 | 103082 | 26008 | 5002 | 6503 |
+| map_insert | 912.83 | 899.35 | 211986 | 42215 | 9078 | 9773 |
+| map_contains | 389.15 | 373.02 | 86069 | 17006 | 5001 | 4503 |
+| set_contains | 379.94 | 373.12 | 86069 | 17006 | 5001 | 4503 |
+| custom_hit | 540.73 | 522.02 | 126008 | 29000 | 10001 | 6000 |
+| custom_group | 698.48 | 675.29 | 171008 | 35000 | 11501 | 7500 |
+| array_ring | 28.15 | 28.25 | 98385 | 8 | 1 | 0 |
+| deque_ring | 411.92 | 390.93 | 992222 | 221405 | 65602 | 41001 |
+| guard_idle | 7.4 | 8.12 | 131091 | 2 | 3 | 0 |
+| guard_checks | 60.51 | 37.75 | 589843 | 65538 | 65539 | 0 |
+| guard_probe | 44.23 | 43.75 | 262163 | 65538 | 3 | 65536 |
+| guard_exclusive | 44.57 | 43.79 | 262163 | 65538 | 3 | 65536 |
+| builder_reserved | 302.9 | 298.99 | 19492 | 4618 | 772 | 1539 |
+| builder_grow | 359.46 | 372.31 | 27726 | 4636 | 773 | 1548 |
+| builder_char | 240.97 | 237.06 | 15653 | 3594 | 516 | 1539 |
+
+Repeated A B B A, original and reverse order, same checks, build-specific
+micro KBC. VM ns per unit, paired process medians. Forward 55.56/55.32 →
+13.22/13.24. Getter 16.83/16.81 → 18.13/17.67. Array index 8.07/8.15 →
+8.70/8.70, array reference read/write 9.35/9.39 → 10.09/10.17. Direct
+Option branch 7.75/7.76 → 8.83/8.82, direct Result branch 9.47/9.62 →
+10.39/10.39. The larger gains do not erase these regressions. The
+effects on controls with little new work are consistent with sensitivity
+to generated code layout. No causal instruction-level attribution.
+The forms Native control was 21.26/21.26 → 20.52/20.52, host callback
+21.13/21.12 → 20.45/20.58. Avoid a universal Native claim.
+
+### OC10 work and storage
+
+Use a separate local Release diagnostic on B, one checked invocation
+per input, same KBC. Disable the ARM segment only in this counting
+worker and record Rust steps at the opcode fetch. Keep normal batching
+and eligibility, no observation callback. Count successes separately
+at scalar writeback, unit completion and dynamic result commit. Track
+actual maximum frame vector length at each transfer. Count completed
+return instructions, including the entrypoint. A successful expression
+may cover several logical calls with just one result. Physical returns
+do not count self-tail restarts. Out combines both MoveToOut banks.
+Projections count actual struct field and enum payload read opcodes,
+excluding reads performed by an expression. Native counts CallNative,
+not other runtime helpers.
+
+| Input | Steps | Moves | Out | Direct | Closure | Interface | Native | Scalar hits | Unit hits | Dynamic hits | Max frames | Returns | MakeEnum | Projections |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| alloc_short_lived_enum | 550040 | 1 | 100006 | 50004 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 50005 | 50003 | 50003 |
+| alloc_short_lived_struct | 300027 | 1 | 100006 | 50004 | 0 | 0 | 0 | 50002 | 0 | 0 | 3 | 3 | 0 | 1 |
+| closure_captured_cell | 600047 | 100008 | 50004 | 1 | 50003 | 0 | 0 | 0 | 0 | 0 | 3 | 50005 | 0 | 0 |
+| closure_captured_read | 300029 | 50004 | 50004 | 1 | 50003 | 0 | 0 | 0 | 0 | 50002 | 3 | 3 | 0 | 0 |
+| closure_stateless | 300027 | 50004 | 50003 | 1 | 50003 | 0 | 0 | 0 | 0 | 50002 | 3 | 3 | 0 | 0 |
+| deltablue | 97205299 | 2940193 | 18667257 | 5641899 | 1992233 | 60162 | 2929467 | 96154 | 0 | 0 | 16 | 7598142 | 1236747 | 21496145 |
+| field_getter | 250027 | 2 | 50004 | 50004 | 0 | 0 | 0 | 50002 | 0 | 0 | 3 | 3 | 0 | 1 |
+| field_methods | 350033 | 2 | 150010 | 100007 | 0 | 0 | 0 | 50003 | 50002 | 0 | 3 | 3 | 0 | 0 |
+| interface_poly | 450045 | 200011 | 3 | 1 | 0 | 50003 | 0 | 0 | 0 | 50002 | 3 | 3 | 0 | 1 |
+| json | 136771034 | 5154501 | 25319808 | 6895002 | 0 | 0 | 7172600 | 0 | 0 | 0 | 20 | 6895004 | 873700 | 16270200 |
+| list | 348853511 | 11589001 | 29770502 | 8511001 | 0 | 0 | 0 | 0 | 0 | 0 | 19 | 8511002 | 51000 | 119959500 |
+| option_chain | 1025076 | 25005 | 150010 | 100007 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 100008 | 75005 | 50004 |
+| queens | 170202018 | 1 | 37273005 | 12082001 | 0 | 0 | 0 | 1000 | 0 | 0 | 13 | 12081002 | 0 | 22190000 |
+| result_chain | 1125080 | 25005 | 175011 | 100007 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 100008 | 75005 | 75005 |
+| richards | 442489208 | 999601 | 63877601 | 17495701 | 6579000 | 0 | 0 | 0 | 0 | 0 | 7 | 24074702 | 21913300 | 109014200 |
+| step_call | 300026 | 50004 | 50003 | 50004 | 0 | 0 | 0 | 50002 | 0 | 0 | 3 | 3 | 0 | 0 |
+| step_flat | 100014 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 0 |
+| step_forward | 300031 | 50004 | 50006 | 50007 | 0 | 0 | 0 | 50005 | 0 | 0 | 3 | 3 | 0 | 0 |
+| step_generic | 350030 | 50004 | 100006 | 50004 | 0 | 0 | 0 | 50002 | 0 | 0 | 3 | 3 | 0 | 0 |
+| storage | 217859011 | 8192001 | 53435002 | 9560001 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 9560002 | 15017000 | 9558000 |
+| towers | 280068013 | 601 | 68858403 | 19668601 | 0 | 0 | 0 | 0 | 0 | 0 | 18 | 19668602 | 14762400 | 48958200 |
+| vec_each | 2225139 | 50004 | 475057 | 193754 | 50000 | 0 | 50018 | 0 | 62500 | 0 | 5 | 181255 | 56250 | 500000 |
+| vec_get | 1350134 | 2 | 400056 | 150004 | 0 | 0 | 50018 | 0 | 50000 | 0 | 5 | 100005 | 50000 | 200000 |
+| vec_index | 900135 | 3 | 250056 | 100004 | 0 | 0 | 50018 | 0 | 50000 | 0 | 5 | 50005 | 0 | 150000 |
+| vec_iter | 1950134 | 50003 | 412556 | 187504 | 0 | 0 | 50018 | 0 | 62500 | 0 | 5 | 125005 | 56250 | 500000 |
+| chain | 336129 | 40023 | 6000 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 2001 | 120000 |
+| setter | 300010 | 0 | 100001 | 50001 | 0 | 0 | 0 | 0 | 49999 | 0 | 3 | 3 | 0 | 1 |
+| store | 100009 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 1 |
+| tuple | 200007 | 2 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 0 |
+| guard_checks | 262158 | 1 | 65538 | 65539 | 0 | 0 | 0 | 0 | 65537 | 0 | 3 | 3 | 0 | 0 |
+
+Object reservations follow the [OC02 method](compiler-mir-modernization-plan.md#oc02-single-struct-enum-storage).
+The peak is charged live bytes when reserving. The root count is the
+largest VM root slice at a sweep. No sweep yields zero for the last
+two sweep statistics. Separately owned buffer capacity and executable
+pages are outside this tally. Constructor counts include every direct
+reuse, even if the program visits the same child more than once.
+
+| Input | Objects | Bytes | Peak B | Sweeps | Roots | Max after sweep B | Direct reuse |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| alloc_short_lived_struct | 50003 | 800048 | 262144 | 3 | 2 | 16 | 0 |
+| closure_captured_cell | 2 | 32 | 32 | 0 | 0 | 0 | 0 |
+| closure_captured_read | 1 | 16 | 16 | 0 | 0 | 0 | 0 |
+| closure_stateless | 1 | 16 | 16 | 0 | 0 | 0 | 0 |
+| deltablue | 840775 | 27220016 | 10181928 | 14 | 67 | 5481704 | 708099 |
+| field_getter | 1 | 16 | 16 | 0 | 0 | 0 | 0 |
+| field_methods | 1 | 16 | 16 | 0 | 0 | 0 | 0 |
+| interface_poly | 6 | 96 | 96 | 0 | 0 | 0 | 0 |
+| json | 2055302 | 48147492 | 1285460 | 101 | 117 | 642692 | 0 |
+| list | 46501 | 1488016 | 262160 | 5 | 29 | 272 | 46500 |
+| queens | 40005 | 1280112 | 262176 | 4 | 10 | 240 | 0 |
+| richards | 3600 | 176000 | 176000 | 0 | 0 | 0 | 12392600 |
+| storage | 5462001 | 346432016 | 524384 | 1499 | 70 | 262160 | 5461000 |
+| towers | 9002 | 288048 | 262160 | 1 | 12 | 80 | 9837600 |
+| vec_each | 6256 | 200192 | 200192 | 0 | 0 | 0 | 0 |
+| vec_get | 4 | 160 | 160 | 0 | 0 | 0 | 0 |
+| vec_index | 4 | 160 | 160 | 0 | 0 | 0 | 0 |
+| vec_iter | 6254 | 200160 | 200160 | 0 | 0 | 0 | 0 |
+
+The first cold Step may miss capacity. 50,002 of 50,003 loop calls
+finish without a physical frame. Forward has three physical returns
+against 200,014 observed entries, 50,005 successful substitutions
+including the first wrapper's children. Generic still stages 100,006
+arguments compared to Step's 50,003. An inline hit need not remove
+the dispatch or pending staging. There were no charged allocations
+in either scalar propagation chain. The physical returns remain 100,008
+in each. Mutable callbacks in each also remain physical. Each constructs
+6,256 objects over 6,250 eight-item batches. The array wrapper change
+removed 5,461,000 Storage objects and 87,376,000 object bytes, with
+1,999 → 1,499 sweeps. Compare the [fixed executable and fixed product
+controls](compiler-mir-modernization-plan.md#oc10-array-payload-follow-up).
+
+Separate sizes via size_of on the counted build. The matched Forward
+image has 281 bodies of which 10 have actions, 135 closure table slots
+and 4 interface contracts. Header change +24 B per body, +8 B per
+closure slot and +16 B per interface contract amount to 7,888 B
+additional inline storage in those arrays. This excludes allocator
+rounding and transient verification data. See [review](compiler-mir-modernization-plan.md#oc10-integrated-decision)
+for code and metadata costs.
+
+### OC10 compiler scale
+
+Repeat [OC05](compiler-mir-modernization-plan.md#oc05-sealed-liveness-results)
+with both integrated products. Warm Core session per process, two processes
+per version with the same input order. A/B ms through link, MIR ms,
+emission ms, allocator peak MB in the largest phase, B final blocks,
+operations including terminators, temporary table slots and KBC words.
+All totals include diagnostic overhead. The last four columns are
+unchanged from A for this suite. These timings include neither runtime
+execution nor JIT. Tree16 compiles the two calls per level without
+running the exponential call graph.
+
+| Work | Total | MIR | Emit | Peak | Blocks | Ops | Temps | Words |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| linear2 | 30.021/29.440 | 3.459/3.399 | 0.120/0.108 | 11.704/11.706 | 2 | 9 | 11 | 10 |
+| linear128 | 16.321/15.331 | 2.788/2.547 | 0.194/0.168 | 11.912/11.915 | 2 | 135 | 389 | 136 |
+| linear512 | 23.209/20.751 | 7.962/7.250 | 0.446/0.377 | 12.738/12.740 | 2 | 519 | 1541 | 520 |
+| branch128 | 24.098/20.992 | 7.331/6.672 | 1.090/0.549 | 12.419/12.379 | 386 | 903 | 901 | 584 |
+| branch512 | 63.630/51.517 | 30.542/26.459 | 9.624/2.145 | 26.255/21.351 | 1538 | 3591 | 3589 | 2312 |
+| chain32 | 26.178/26.030 | 3.900/3.920 | 0.565/0.506 | 13.161/13.163 | 34 | 103 | 69 | 135 |
+| chain256 | 57.787/55.985 | 24.521/23.636 | 3.505/3.315 | 17.584/17.568 | 258 | 775 | 517 | 1031 |
+| wide32 | 18.461/17.249 | 3.860/3.514 | 0.511/0.450 | 14.466/14.468 | 34 | 103 | 69 | 135 |
+| wide256 | 49.052/46.324 | 23.835/22.756 | 3.317/3.183 | 18.815/18.799 | 258 | 775 | 517 | 1031 |
+| tree16 | 24.253/22.774 | 2.738/2.317 | 0.336/0.305 | 15.611/15.613 | 18 | 103 | 85 | 135 |
+| generic12 | 25.587/23.279 | 3.288/2.957 | 0.420/0.381 | 15.746/15.749 | 25 | 87 | 62 | 125 |
+| generic48 | 35.744/33.547 | 10.200/9.687 | 1.461/1.346 | 16.227/16.229 | 97 | 339 | 242 | 485 |
+| array64 | 23.740/22.074 | 1.437/1.275 | 0.189/0.166 | 16.069/16.071 | 1 | 132 | 133 | 262 |
+| array128 | 17.868/17.034 | 2.296/2.183 | 0.294/0.273 | 16.149/16.152 | 1 | 260 | 261 | 518 |
+| nested3 | 25.091/23.102 | 4.023/3.775 | 0.091/0.066 | 16.212/16.214 | 2 | 11 | 10 | 21 |
+| nested6 | 23.157/21.981 | 10.209/9.798 | 0.108/0.079 | 16.238/16.241 | 2 | 17 | 16 | 36 |
+
+Branch512 details in ms. Parse, HIR, type checking, demand closure,
+flow, pass sum and slot allocation are nested diagnostics and may
+overlap their parents. The combined rows include source preparation,
+concrete lowering and verification work outside the optimizer.
+
+| Stage | A | B |
+|---|---:|---:|
+| front | 22.384 | 21.787 |
+| parse | 0.467 | 0.448 |
+| hir | 0.266 | 0.250 |
+| typeck | 8.596 | 8.633 |
+| admit | 0.123 | 0.117 |
+| mir | 30.542 | 26.459 |
+| demands | 6.012 | 6.324 |
+| flow | 5.197 | 3.386 |
+| passes | 2.370 | 2.226 |
+| emit | 9.624 | 2.145 |
+| slots | 7.908 | 0.769 |
+| verify | 0.810 | 0.797 |
+| link | 0.147 | 0.213 |
+
+Branch512 MIR allocation requests 320,002 → 290,777 and cumulative
+requested bytes 79.308 → 65.992 MB. Whole-series peak resident sizes
+63,553,536 / 63,913,984 → 50,364,416 / 52,658,176 B. The dense worst
+case is still admitted against existing limits. The largest measured
+reduction in this example is slot allocation. No expansion of the
+16-level doubling tree. Both 256-caller shapes have identical final
+sizes but different type checking and analysis costs. Further reducing
+the pass sum alone cannot remove repeated analysis, rechecking and
+program preparation.
+
 ## IE23 integrated comparison
 
 Same [IE14 protocol and hardware](#ie14-m1-max-controls-2026-12-14).

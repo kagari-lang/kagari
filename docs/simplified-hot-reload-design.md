@@ -157,7 +157,9 @@ PC to a current callee, which can use its own new proof. No
 mutable entry cell, dependency graph, on-stack replacement or separate
 retirement queue. If future expansion can cross an effect, fault or
 suspension, it needs explicit origin, continuation and root information
-before it can replace that call. See the [measurements](performance-baseline.md#ie16ie18-reload-and-reselection).
+before it can replace that call. The [integrated timing and lifetime probe](performance-baseline.md#oc10-reload-and-retirement)
+measures whole-image preparation and owner release. See also
+[earlier controls](performance-baseline.md#ie16ie18-reload-and-reselection).
 
 ### Publication and adoption
 

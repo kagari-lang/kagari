@@ -1277,13 +1277,16 @@ is claimed.
 ## Interpreter performance follow-up
 
 [OC01–OC10](compiler-mir-modernization-plan.md#oc01oc10-cross-function-optimization-and-abstraction-costs)
-is active from 2026-12-14. Review the compiler pipeline and scaling,
-then investigate shared enum layouts, cross-function optimization with
-live updates, data flow, temporary elimination, abstraction costs and
-native projection. Finish with combined measurements and independent
-review. The owner accepts changes to actual heap consumption and
-failure thresholds from representation and allocation improvements.
-Other observed behavior and admission rules remain in force.
+completed [local acceptance](compiler-mir-modernization-plan.md#oc10-integrated-decision)
+on 2026-12-14. On M1 Max the [integrated comparison](performance-baseline.md#oc10-integrated-comparison)
+measured 1.1098× Lua vs a fresh 1.0452× control, and 1.0447× paired VM speed.
+Keep the bounded shared scalar expression, current-image selection,
+MIR forwarding, compact point sets and direct reference enum payloads.
+Physical heap usage determines admission. The 1.15× challenge remains
+open. The [runtime review](runtime-architecture-review.md#16-shared-optimization-and-physical-work)
+prioritizes managed JIT transitions, precise failure recovery and
+compiler scaling. No commitment to change observable semantics or
+add a platform-specific backend.
 
 [IE14–IE23](compiler-mir-modernization-plan.md#ie23-integrated-decision)
 completed local interpreter acceptance on M1 Max on 2026-12-14.
@@ -1293,9 +1296,8 @@ Keep linked scalar leaves, contiguous local reference inputs and
 bounded ARM64 numeric coverage. The 1.10× challenge remains unmet.
 [Remaining work](runtime-architecture-review.md#15-calls-and-abstraction-costs)
 includes mixed-width regressions and other-platform measurement.
-For broader cross-function optimization first preserve access, origin
-and admission on an image-owned edge shared by VM and native lowering.
-The JIT prototypes were isolated. No new release or language contract.
+OC03–OC09 subsequently preserved access, origin and admission in a
+shared summary. IE18 JIT prototypes were isolated. No new release or language contract.
 
 The [compiler and MIR modernization plan](compiler-mir-modernization-plan.md)
 owns CM00–CM06. CM00–CM05 are implemented. The [earlier CM06 evaluation](compiler-mir-modernization-plan.md#integrated-evaluation)
