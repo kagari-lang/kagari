@@ -402,6 +402,12 @@ comparisons in `J06`). Async state-machine compilation, Tiered/hotness
 compilation, non-Windows AOT dynamic loaders, LLVM, and speculative
 deoptimization remain outside `J01`–`J06`. NC remains an independent migration.
 
+The [queued JIT v2 design](jit-v2-architecture-design.md) builds on
+[OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
+It starts with managed transition costs and extends shared scalar proofs
+before changing the native call ABI. The existing native plan retains
+J07 and current AOT acceptance.
+
 ### Deferred native execution API boundary review
 
 Pending acceptance under [cranelift-expansion-plan.md](cranelift-expansion-plan.md)
@@ -2210,6 +2216,7 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
+| [Optimizing Cranelift JIT](jit-v2-architecture-design.md) | JV00–JV03 measure managed transitions and extend shared scalar, layout and receiver proofs. JV04–JV07 cover residual native calls, broader inlining, tiering and allocation. Preserve the [J01–J07](cranelift-expansion-plan.md) execution and AOT contracts. |
 | [Rust embedding SDK](sdk-api-redesign.md) | UX01–UX07 cover the single-crate facade, typed and dynamic script calls, independent Std selection, provider registration, DTOs and coordinated reload. The current embedding spec remains authoritative. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 

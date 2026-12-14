@@ -1,520 +1,737 @@
-# Kagari JIT v2 Architecture Design
+# Kagari JIT v2 architecture design
 
-> **Status:** Proposed architecture design (not yet activated).
-> **Baseline:** `677e0adb2` (pure Rust interpreter at `0.9919×` PUC Lua 5.4.9 on
-> Windows x64; `1.0343×` on Apple M1 Max with optional ARM64 assembly segments).
-> **Related documents:** [JIT spec](spec/jit.md),
-> [Cranelift expansion plan](cranelift-expansion-plan.md),
-> [Simplified hot reload](simplified-hot-reload-design.md),
-> [Runtime architecture review](runtime-architecture-review.md),
-> [Runtime reading guide](architecture/runtime-reading-guide.md).
+**Queued proposal, JV00–JV07.** The review includes a Windows baseline.
+No v2 implementation phase has started. The [roadmap](implementation-roadmap.md#other-queued-designs)
+owns activation. [J01–J07](cranelift-expansion-plan.md) still own the existing
+native work. The [JIT](spec/jit.md), [AOT](spec/aot.md), [backend](spec/codegen-backend.md),
+[execution](spec/execution.md) and [activation](spec/module-activation.md)
+contracts govern the implementation until an explicit contract change.
 
-## 1. Problem Statement: Why JIT v1 Cannot Deliver Native Speed
+**Decision.** Keep Cranelift and build on the [OC03–OC09 shared proofs](compiler-mir-modernization-plan.md#oc03oc04-current-image-substitution)
+already used by the interpreter and JIT. First eliminate eligible calls
+before CLIF generation. Expose proven field and array operations, then
+optimize the remaining calls that need real frames. Runtime retains
+admission, roots, Host access and version selection. Measure these paths
+before adding demand-driven compilation.
 
-Kagari's current Cranelift JIT (`crates/kagari-codegen-cranelift/src/jit/compact/`
-and `crates/kagari-runtime/src/vm/jit/`) successfully proves a safe, source-free
-native compilation pipeline from `VerifiedCompactProgram`, with stack bounds,
-GC root isolation, and panic containment. However, as an execution engine, **v1
-behaves as a scalar arithmetic wrapper around repeated interpreter callbacks
-rather than a true native compiler**:
+Tier 0 is the Compact interpreter. Tier 1 is optimized native code generated
+by Cranelift. Eager and tiered JIT differ in when they prepare Tier 1.
+The [performance objective](#performance-objectives) is to approach warmed
+HotSpot on comparable work. Measure the gap and the speedup over Tier 0
+independently.
 
-1. **Every heap, array, enum, string, and reference operation falls back to the
-   interpreter via `native_effect`.**
-   In [lower/effect.rs](../crates/kagari-codegen-cranelift/src/jit/compact/lower/effect.rs)
-   and [vm/jit/effect.rs](../crates/kagari-runtime/src/vm/jit/effect.rs),
-   `ScalarBody` erases all references and object layouts into opaque
-   `ScalarInstruction::Effect` nodes. Executing a single struct field load or
-   array store packs an `EffectScalars` struct on the native stack, makes an
-   indirect C-ABI call into `native_effect`, wraps the transition in
-   `catch_unwind`, executes `Arc::clone(self.frame_lease(frame))`, copies scalar
-   operands back into `scratch.scalars`, invokes the interpreter's
-   `dispatch_effect()`, copies the scalar result back to the packet, and returns
-   to native code.
-2. **Every script-to-script call round-trips through the full VM frame engine.**
-   In [lower/call.rs](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
-   and [vm/jit/call.rs](../crates/kagari-runtime/src/vm/jit/call.rs), even a
-   direct call between two compiled pure-scalar functions stages arguments onto
-   a native stack buffer, invokes `native_call` through `catch_unwind`,
-   `Arc::clone`s the caller lease, copies arguments into `scratch.scalars`,
-   runs `admit_script_call`, re-enters `drive_until_boundary` → `try_run_native`,
-   probes the OS thread stack via `stacker::remaining_stack()`, `Arc::clone`s
-   the callee lease, builds a fresh `JitVmCtx`, invokes the callee, validates
-   `symbols.origin(pc)` and `valid_scalar` on return, and copies the result back.
-3. **Cranelift optimization passes are disabled and compilation is eager.**
-   [kagari-codegen-cranelift/src/lib.rs](../crates/kagari-codegen-cranelift/src/lib.rs)
-   creates the host ISA without setting `opt_level = "speed"`, leaving Cranelift
-   at its default `none` setting (skipping e-graph simplification, GVN, LICM,
-   and strength reduction). Meanwhile, `compile_jit` compiles every supported
-   body in the image up front regardless of hotness.
-4. **`ScalarBody` strips away the information Cranelift needs to optimize.**
-   Because the projection hides object offsets, array element widths, reference
-   registers, and callee bodies behind opaque helper indices, Cranelift cannot
-   hoist bounds checks, keep `GcSlot` pointers in hardware registers, or inline
-   small functions.
+## 1. Evidence and diagnosis
 
-### Worked Comparison: Two Hot-Loop Scenarios
+### Windows x64 review baseline
 
-#### Scenario A: Packed array write (`flags[k] = false` in `Sieve`) or field walk (`x = x.next` in `List`)
+On 2026-12-14, A (`66e8a0ac5`) preceded IE14–IE23 and OC01–OC10.
+B (`73c117858`) includes both studies. JIT beat the interpreter in
+3 of 18 cases in A and 4 of 18 in B. These are independent sessions.
+Use paired experiments to attribute changes to a specific mechanism.
 
-| Layer | JIT v1 (Current) | JIT v2 (Target) |
-| --- | --- | --- |
-| Argument / value staging | Pack `k` and `0` into stack `EffectScalars` | `arr`, `k` already live in hardware registers |
-| Runtime transition | `call_indirect native_effect` + `catch_unwind` + `Arc::clone(lease)` | **None** |
-| Execution | Copy scalars to `scratch.scalars` → `dispatch_effect()` → bounds/tag check → store | `cmp k, [arr + 4]; jae cold_oob; mov byte ptr [arr + 8 + k], 0` (3 instructions) |
-| Preserved guarantees | Exact bounds trap PC, immutable guard, exact GC | Identical bounds trap PC (via cold stub), identical immutability & GC |
+The [same 5,000-step recurrence](../benchmarks/suites/matched/source_forms.kgr)
+isolates the main differences. In B, `add(state * 3, 7) % 251` took
+38.9 µs in JIT code, within 2.1% of the direct loop at 38.1 µs. The
+specialized generic callee contains only the checked addition. Calling
+`step(state)` took 806.4 µs because the multiply, addition and remainder
+inside that callee exceed today's expression proof. The field form took
+430.1 µs even with a single script frame. It isolates a second problem
+that faster script calls alone cannot solve.
 
-#### Scenario B: Direct script call (`permute(n - 1)` in `Permute` or getter in `DeltaBlue`)
+Times are medians of process medians in µs per invocation, excluding setup.
+Speed is B's VM time divided by B's JIT time using unrounded samples.
+The last column counts JIT / interpreted script entries in a separate
+**observed** probe, identical for A and B. Observation disables substitution.
+The [SDK regression](../crates/kagari/tests/compact_jit/workloads.rs)
+checks 5,001 observed entries for the generic form and one warmed,
+unobserved entry with automatic cancellation disabled. Never infer physical
+work in the timed loop from the observed count alone. A fully native probe
+can still include Rust helpers, GC and Host work.
 
-| Layer | JIT v1 (Current) | JIT v2 (Target) |
-| --- | --- | --- |
-| Call entry | Stage stack snapshot → `native_call` → `catch_unwind` → `Arc::clone` → `admit_script_call` → `drive_until_boundary` → `stacker::remaining_stack()` → `Arc::clone` → `JitVmCtx` → `invoke` | **Small callee:** inlined (0 call overhead). **Outlined callee:** register args + `call [dispatch_table + id*8]` + single `sp < stack_limit` check |
-| Return path | Write `return_pc` → `symbols.origin(pc)` lookup → opcode check → `valid_scalar` → `return_to_caller` → stack load | Callee sets `status = 0` in register + `ret`; caller tests register (`test/cbnz cold_unwind`) |
-| Preserved guarantees | Stack/depth limits, hot-reload dispatch, exact trap location | Identical stack/depth limits (`stack_limit` + `depth_remaining`), reload invalidation, exact cold trap reporting |
+| Workload | VM A | JIT A | VM B | JIT B | B speed | Observed frames |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `entry` | 0.124 | 0.154 | 0.127 | 0.160 | 0.80× | 1 / 0 |
+| `arithmetic` | 393.800 | 175.300 | 416.300 | 175.200 | 2.38× | 2 / 0 |
+| `branches` | 830.400 | 418.900 | 933.800 | 419.400 | 2.23× | 2 / 0 |
+| `calls` | 381.100 | 1,585.500 | 388.600 | 1,630.500 | 0.24× | 10,002 / 0 |
+| `fibonacci` | 808.600 | 3,499.000 | 815.600 | 3,812.100 | 0.21× | 21,892 / 0 |
+| `arrays` | 1,228.900 | 7,369.100 | 1,171.000 | 7,495.800 | 0.16× | 20,028 / 0 |
+| `maps` | 3,097.600 | 11,756.700 | 3,367.200 | 11,686.000 | 0.29× | 22,073 / 4,000 |
+| `forms_direct` | 55.000 | 38.100 | 63.800 | 38.100 | 1.67× | 1 / 0 |
+| `forms_helper` | 193.900 | 736.700 | 208.500 | 806.400 | 0.26× | 5,001 / 0 |
+| `forms_concrete_generic` | 184.900 | 716.900 | 147.100 | 38.900 | 3.78× | 5,001 / 0 |
+| `forms_interface` | 458.200 | 964.500 | 389.200 | 1,008.200 | 0.39× | 5,001 / 0 |
+| `forms_capture_cell` | 543.600 | 1,684.400 | 543.300 | 1,666.000 | 0.33× | 5,001 / 0 |
+| `forms_field` | 96.900 | 631.100 | 96.600 | 430.100 | 0.22× | 1 / 0 |
+| `forms_native` | 166.500 | 299.300 | 184.600 | 306.700 | 0.60× | 1 / 0 |
+| `forms_byte_state` | 377.600 | 571.800 | 471.900 | 569.600 | 0.83× | 1 / 0 |
+| `forms_host_callback` | 165.900 | 301.400 | 183.400 | 305.400 | 0.60× | 1 / 0 |
+| `forms_string_constants` | 180.200 | 555.600 | 246.300 | 541.800 | 0.45× | 1 / 0 |
+| `forms_string_calls` | 303.300 | 1,421.100 | 387.600 | 1,411.200 | 0.27× | 5,001 / 0 |
 
----
+**Preparation.** The seven original workloads each have their own image.
+All eleven forms share one. `native_prepare` includes linking and code
+generation. Body text excludes allocator and executable mapping overhead.
 
-## 2. Why Kagari Can Use a Dramatically Simpler JIT Than V8 or HotSpot
+| Session | Original images, ms each | Body bytes each | Forms image, ms | Forms body bytes |
+| --- | ---: | ---: | ---: | ---: |
+| A | 83.90–90.14 | 155,023–166,839 | 40.61 | 68,181 |
+| B | 82.80–88.36 | 154,333–165,917 | 40.77 | 67,880 |
 
-A common trap when upgrading from a toy JIT is importing the complexity of
-dynamic-language VMs (inline caches, hidden classes, speculative type guards,
-on-stack replacement). Kagari's semantics eliminate most of that machinery:
+**When compilation pays off.** In B, even free compilation leaves
+`forms_field` 333.5 µs slower per invocation than interpretation.
+Delaying promotion can avoid that loss while the function stays interpreted.
+`forms_direct` saves 25.7 µs per invocation. Estimate its break-even point
+using the incremental cost of compiling that body over interpreter linking.
+Charging the full shared image to one function would distort the estimate.
 
-1. **Static typing everywhere:** Struct field offsets, packed array element
-   widths, enum representations, and function signatures are statically known at
-   link time. JIT v2 needs **zero speculative type guards and zero type-feedback
-   deoptimization**.
-2. **Non-moving mark-sweep GC:** [heap/storage.rs](../crates/kagari-runtime/src/heap/storage.rs)
-   and [heap/page.rs](../crates/kagari-runtime/src/heap/page.rs) allocate objects
-   in fixed 4 KiB bitmap pages and large `Block`s that **never relocate live
-   objects**. A `GcPtr` kept in a hardware register remains valid at the exact
-   same address across a GC safepoint, eliminating derived-pointer relocation.
-3. **Single-threaded actor + idle-boundary hot reload:** Under
-   [simplified-hot-reload-design.md](simplified-hot-reload-design.md), code
-   publication occurs only when the actor's synchronous call stack is empty.
-   Therefore, **JIT v2 can freely inline calls within the current `CodeLease`
-   with zero on-stack deoptimization (OSR)**: on a rare reload, `v1` JIT code is
-   simply retired and any retained `v1` closures/futures fall back to the Tier 0
-   interpreter.
-4. **Fast portable Tier 0 already exists:** With the pure Rust interpreter at
-   `0.9919×` Lua on Windows x64, cold code already runs fast without needing a
-   baseline assembly compiler or per-architecture hand-written assembly loops.
+**Reproduction.** Windows 10 x64 build 19045, i7-10700F, 16 logical CPUs,
+64 GiB, Rust/Cargo 1.100.1, Cranelift 0.137.1, workspace Release opt-level 3,
+default build parallelism. The worker enabled `source,jit,stdlib,aot-build`
+and vendored PUC Lua 5.4.9, with normal GC and automatic execution cancellation
+off. Only documentation differed from each revision. A reused a Release
+worker after a cold build (3m 34s). B rebuilt with the existing Cargo cache
+for forms (62.937 s) and reused that worker for original (0.380 s build check).
+Each suite used three sequential fresh processes, single-threaded execution,
+three warmups per route and eleven samples per process. All checksums passed.
+Use UTF-8 console output on Windows.
 
-### Industry Reference Mechanisms and Intentional Differences
-
-| Reference System | Mechanism Adopted | Key Assumption Difference in Kagari |
-| --- | --- | --- |
-| **Wasmtime / Cranelift** (`cranelift-codegen` 0.137) | Pinned `VMContext` pointer register, `opt_level = "speed"`, cold trap blocks, `Fast` calling convention | Kagari adds managed GC roots (`ref_sp` shadow slots) and hot-reloadable dispatch entries rather than linear Wasm memory. |
-| **OpenJDK HotSpot (C1/C2)** | Fast inline stack-limit check (`sp < stack_limit`), cold trap stubs for uncommon errors, tiered hotness compilation | Kagari is statically typed and single-threaded per actor, so it skips Stop-The-World safepoint polling pages, lock-biasing, and OSR frame reconstruction. |
-| **LuaJIT / V8** | Fast-path inline object allocation, flat dispatch table, loop-carried register values | Kagari avoids hand-written multi-arch assembly interpreters and polymorphic inline caches; one portable Rust→Cranelift backend targets both x86-64 and ARM64. |
-| **Go / Dart (non-moving / precise roots)** | Explicit root discipline with non-relocating objects | Instead of building a custom DWARF/StackMap unwinder in Phase 1, Kagari exploits non-moving GC + shadow ref-slots (spill before safepoint, **no reload after safepoint**). |
-
----
-
-## 3. Target Architecture (Five Core Pillars)
-
-The guiding invariant of JIT v2 is: **hot execution stays entirely in
-Cranelift-generated machine code; Rust runtime helpers are called only for
-genuinely slow or boundary operations (GC slow allocation, Native/Host calls,
-traps, `Await`, and cross-tier trampolines).**
-
-```mermaid
-flowchart TD
-    Tier0["Tier 0: Portable Rust Interpreter (~1.0x Lua)\nCounts calls & loop back-edges"]
-    Compiler["Tier 1 Compiler (JitBody IR -> Cranelift opt_level=speed)\nBounded inlining + HeapLayoutContract"]
-    Dispatch["CodeLease Flat Dispatch Table\n[*const u8; N] (JIT ptr or Interp Trampoline)"]
-    Native["Tier 1 Native Code (x86-64 & ARM64)\n• Direct struct/array/enum load & store\n• Fast ABI JIT->JIT register calls\n• Single-instruction sp < stack_limit\n• Shadow ref_sp spills at safepoints"]
-    Slow["Rust Runtime Slow Paths\n• alloc_slow (GC / page refill)\n• call_native / host (catch_unwind)\n• interp_trampoline (cold/async/excluded)\n• cold_trap (location & fault reporting)"]
-
-    Tier0 -->|"hotness >= threshold (or --jit-eager)"| Compiler
-    Compiler -->|"atomic publish slot"| Dispatch
-    Tier0 <-->|"entry stub / trampoline"| Dispatch
-    Dispatch --> Native
-    Native -->|"cold path only"| Slow
-    Slow -->|"return (non-moving GC: no ptr reload)"| Native
+```powershell
+$env:PYTHONIOENCODING = "utf-8"
+uv run python scripts/bench.py run matched --group forms --runs 3
+uv run python scripts/bench.py run matched --runs 3
 ```
 
-### 3.1 Pillar 1: Shared `HeapLayoutContract` & Direct Memory Operations
+These local timings cover neither AOT nor full-size AWFY. The
+[older J06 comparison](performance-baseline.md#j06-compact-interpreter-jit-and-windows-aot)
+used a different build and machine.
 
-`crates/kagari-runtime/src/heap/storage.rs` already defines a compact, stable
-`#[repr(C)]` layout and asserts its offsets for `storage::arm64`. JIT v2
-generalizes those exact constants into a platform-independent
-`HeapLayoutContract` owned by `kagari-exec` and compile-time asserted in
-`kagari-runtime/src/heap/storage.rs`:
+### What the M1 Max experiments establish
 
-| Constant / Field | Physical Layout (from `heap/storage.rs`) | Compile-Time Guarantee |
+The [OC10 measurements](performance-baseline.md#oc10-abstractions-and-native-projection)
+report ns per benchmark unit on macOS ARM64. The table uses that study's
+own before and after workers. Compare rows within each workload.
+
+| Workload | Earlier JIT | Integrated JIT | Integrated VM |
+| --- | ---: | ---: | ---: |
+| `step_call` | 104.58 | 1.40 | 13.32 |
+| `step_forward` | 416.55 | 1.42 | 13.23 |
+| `forms_concrete_generic` | 105.62 | 4.62 | 21.80 |
+| `forms_direct` | 4.61 | 4.61 | 11.93 |
+| `forms_helper` | 107.20 | 109.39 | 32.02 |
+| `field_getter` | 160.93 | 160.67 | 17.72 |
+| `array_i32_rw` | 55.45 | 54.91 | 10.12 |
+| `call_one_arg_ref` | 135.16 | 133.84 | 15.40 |
+
+[OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility)
+confirmed that a successful scalar expansion keeps the value in a register
+and moves the argument snapshot and Runtime call to a cold branch. The
+first invocation can still miss on capacity. Compare first and warm calls.
+
+[IE18's isolated controls](compiler-mir-modernization-plan.md#ie18-native-lowering-controls)
+measured 4.44 ns for a fixed direct call with a stack packet, 1.56 ns for
+a `Fast` scalar call with status and 0.77 ns for expansion before CLIF.
+The prototypes omit dynamic admission, updates and full fault recovery.
+They motivate testing elimination first and a lighter ABI for surviving
+calls. They do not predict production latency.
+
+The [OC10 full AWFY score](performance-baseline.md#oc10-integrated-comparison)
+of 1.1098× Lua and the [paired 1.0447× improvement](performance-baseline.md#oc10-independent-pairing)
+both measure the interpreter. Neither measures JIT v2.
+
+### How much headroom is there?
+
+An earlier eight-kernel comparison on 2026-12-09 used Zulu OpenJDK
+21.0.11+10 on Windows and PUC Lua 5.4.8 under WSL2. Each route calibrated
+its own iteration count towards 400 ms and reported the median of five
+samples. Small fixed inputs agreed on checksums. Using the original timings,
+Java default beat Java `-Xint` by 28.13× on arithmetic, 14.79× on recursive
+`fib(24)`, 21.40× on random array reads and 11.28× on three-way dispatch.
+The eight-case geometric mean was 23.42×. This measures the benefit of the
+whole JVM execution policy. It cannot predict a Cranelift speedup.
+
+Three distinctions matter when translating that evidence into Kagari goals.
+
+- The arithmetic loop uses masked 64-bit arithmetic. Kagari's matched
+  loop accumulates `i % 97` with checked additions. Java indexes a prebuilt
+  million-element `int[]` using a wrapping random generator. The Kagari
+  `arrays` fixture builds, mutates and sums a `Vec`.
+- Java uses a boxed `HashMap<Long, Long>` while Lua uses consecutive positive
+  integer keys. The 1.93× Java lead over Lua and the 18.46× lead over
+  `-Xint` describe different comparisons.
+- The short-lived object case reads two fields without publishing the object.
+  [HotSpot escape analysis](https://docs.oracle.com/en/java/javase/21/vm/java-hotspot-virtual-machine-performance-enhancements.html)
+  can eliminate eligible allocations. The observed 0.235 ns per iteration
+  gives no evidence of a physical allocation at that rate. Count allocations
+  and include an escaping control before attributing a gain to the allocator.
+
+### Same-machine Java controls
+
+On 2026-12-14, a local diagnostic port used the Windows x64 machine above
+and Zulu OpenJDK 21.0.11+10 with JVM defaults. The table compares independent
+sessions. Both Kagari columns use Windows session A (`66e8a0ac5`).
+Java times are medians of process medians with their range in parentheses.
+All times are µs per invocation. Ratios divide the indicated Kagari time
+by Java time. A larger ratio means more time to recover.
+
+| Workload | Tier 0 A | JIT A | Java default (range) | Tier 0 A / Java | JIT A / Java |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `arithmetic` | 393.80 | 175.30 | 45.27 (45.23–45.28) | 8.70× | 3.87× |
+| `branches` | 830.40 | 418.90 | 246.57 (246.48–248.01) | 3.37× | 1.70× |
+| `calls` | 381.10 | 1,585.50 | 26.84 (26.84–28.20) | 14.20× | 59.07× |
+| `fibonacci` | 808.60 | 3,499.00 | 24.36 (24.27–25.18) | 33.20× | 143.65× |
+| `forms_direct` | 55.00 | 38.10 | 20.29 (20.27–20.31) | 2.71× | 1.88× |
+| `forms_helper` | 193.90 | 736.70 | 20.34 (20.32–20.40) | 9.53× | 36.22× |
+| `forms_interface` | 458.20 | 964.50 | 20.34 (20.32–20.60) | 22.52× | 47.41× |
+| `forms_field` | 96.90 | 631.10 | 20.51 (20.48–20.56) | 4.72× | 30.77× |
+
+**Reproduction method.** Port the [matched kernels](../benchmarks/suites/matched/)
+in table order to static Java methods taking an `int` size. Preserve signed
+remainder and use `Math.addExact`, `subtractExact` and `multiplyExact` for
+script arithmetic, including increments. Use sizes 50,000, 30,000, 10,000,
+20 and 5,000 for all forms. Expected results are 2,398,830, 775,385,
+8,283,268, 6,765 and 569,840 for each form. Keep the helper call, local
+counter object and interface with one final implementation in their
+respective forms. The Java port has no Kagari actor, reload, logical frame
+limits or Host boundary. The interface receiver is a Java object.
+
+Compile once with `javac`. Reuse classes in three sequential fresh JVMs with
+one benchmark thread and default JVM compiler threads. Within each process,
+call each method through an `IntUnaryOperator` with a volatile size read on
+each invocation. Double the batch from one until it takes at least 20 ms.
+Warm six more batches and time eleven with `System.nanoTime()`. Accumulate
+into a `long`, publish to a volatile sink and check every batch against the
+expected total outside timing. Exclude process startup and class compilation.
+This pilot estimates scale. Use paired runs for acceptance.
+
+A separate `-XX:+UnlockDiagnosticVMOptions -XX:+PrintCompilation -XX:+PrintInlining`
+run showed hot inlining of `mix`, `step` and the sole interface implementation,
+and bounded recursive inlining of `fib`. The four Java forms converge near
+20 µs. Compare the same forms within Kagari to distinguish a slow arithmetic
+loop from overhead introduced by the source form. The Java trace does not
+establish which checks or allocations disappeared.
+
+The [earlier official-size AWFY round](performance-baseline.md#awfy-windows-2026-12-13)
+provides a separate whole-program reference. Kagari JIT ran Mandelbrot in
+32.09 ms against Java default at 35.80 ms, but NBody took 2,812.05 ms
+against 9.53 ms. That run used JDK 17, a different build and one complete
+round with mixed Kagari execution in DeltaBlue. Do not combine its Java
+score with a later interpreter score.
+
+### Where the time can go
+
+| Operation | Current path | First change to measure |
 | --- | --- | --- |
-| `ObjHeader` size | `8` bytes (`#[repr(C)]`) | `size_of::<ObjHeader>() == 8` |
-| `ObjHeader::gc_color` | offset `+0` (`u8`): `GC_MARKED=1`, `GC_LARGE=4`, `GC_IMMORTAL=8`, `TUPLE_VALUE=16` | `offset_of!(ObjHeader, gc_color) == 0` |
-| `ObjHeader::kind` | offset `+1` (`u8`): `Fields=0`, `Array=1`, `WithTailHeader=2`, `Future=3`, `String=4`, `Interface=5`, `HostHandle=6`, `Native=7` | `offset_of!(ObjHeader, kind) == 1` |
-| `ObjHeader::layout_tag` | offset `+2` (`u16`): struct/enum layout tag or `ArrayKind` | `offset_of!(ObjHeader, layout_tag) == 2` |
-| `ObjHeader::aux` | offset `+4` (`u32`): array element count, or packed `FieldCounts(refs \| (scalars << 16))` | `offset_of!(ObjHeader, aux) == 4` |
-| `DIRECT_REFS` | offset `+8`: reference fields start immediately after `ObjHeader` | `DIRECT_REFS == 8` |
-| Compact struct scalar offset | `8 + ref_field_count * 8 + scalar_index * 8` (known constant at link time) | Matches `FieldCounts::scalar_offset()` |
-| Packed array elements | offset `+8`, stride `ArrayKind::width()` (`0, 1, 2, 4, 8` bytes) | Matches `ArrayLayout::new()` (`offset == HEADER_SIZE`) |
-| `GcSlot` inline enum bits | `INLINE = 1`, `HAS_PAYLOAD = 2`, `TAG_SHIFT = 2`, `PAYLOAD_SHIFT = 31` | Odd word = inline small scalar enum; even nonzero = `*mut ObjHeader` |
+| `counter.value = (counter.value * 3 + 7) % 251` | The [projection](../crates/kagari-bytecode/src/native/jit.rs) packages the field operations as `Effect`. [native_effect](../crates/kagari-runtime/src/vm/jit/effect.rs) recovers the frame and lease, stages scalar values and invokes Runtime dispatch. | Use a proven field offset, checked arithmetic and a store only after success. Count effect crossings separately from time. |
+| `step(state)` | [Call lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs) stages a snapshot or rooted windows. [Runtime](../crates/kagari-runtime/src/vm/jit/call.rs) selects a target, admits a child and drives it to a boundary. A native child enters through [another context](../crates/kagari-runtime/src/vm/jit.rs). | Extend the bounded expression proof. Measure direct native calls separately on edges that survive substitution. |
+| `values[i]` on `Vec<i32>` | The [arrays fixture](../benchmarks/suites/matched/arrays.kgr) includes collection calls, allocation and indexing. | Measure a packed array separately before attributing collection time to memory access. |
+| Linking a small entry | The [SDK](../crates/kagari/src/engine/jit.rs) projects every function. The [backend](../crates/kagari-codegen-cranelift/src/jit/compact.rs) eagerly compiles each eligible body. | Separate projection, backend initialization, CLIF generation, finalization, linking and first entry. |
 
-#### Direct CLIF Lowering vs. Slow-Path Delegation
+The current [ISA builder](../crates/kagari-codegen-cranelift/src/lib.rs)
+leaves the Cranelift optimization level at its default. Evaluate `speed`
+separately from representation changes. An optimizer cannot see a field
+load hidden inside a general callback. The observations above do not assign
+a cost to `Arc::clone`, panic containment or any particular machine instruction.
 
-| Operation | JIT v2 Fast Path (Inline CLIF) | Slow Path / Fallback |
+## 2. Verified input and ownership
+
+```text
+Typed MIR -> Compact artifact -> verification (also accepts source-free KBC)
+    VerifiedCompactProgram + product-local expression and receiver proofs
+        |-- Runtime link -> PreparedFunc -> interpreter
+        |-- native projection -> JitBody -> CLIF -> JIT image / AOT object
+Runtime installation + exact code lease -> eligible entry, bindings and live state
+```
+
+### Existing foundation
+
+[Verification](../crates/kagari-bytecode/src/verify/inline.rs) derives a
+bounded summary for a concrete body after checking its instructions, access
+and dependencies. Each product owns its proofs. They cannot be supplied by
+an artifact or carried over by slot number. The current limits are four
+sweeps, 16 instructions per candidate and 16 scalar lanes. The shared
+[expression](../crates/kagari-exec/src/inline.rs) covers parameters, constants,
+checked i32 addition and subtraction, and a field ordinal owned by the callee.
+[Receiver analysis](../crates/kagari-bytecode/src/verify/receiver.rs) can identify
+a unique origin. It does not freeze a captured value or a method implementation.
+
+The VM already consumes managed cases such as a verified getter.
+[Native projection](../crates/kagari-bytecode/src/native/jit.rs) admits a
+narrower direct scalar subset with adjacent argument stages. The
+[SDK](../crates/kagari/src/engine/jit.rs) requests `CallPolicy::Inline`.
+[Offline AOT](../crates/kagari-bytecode/src/native/bundle.rs) requests
+`CallPolicy::Canonical`. Sharing the input preserves these policy choices.
+
+At entry, [Runtime](../crates/kagari-runtime/src/vm/jit.rs) grants inline
+capacity only for a scalar-only caller in the adopted JIT image, with
+sufficient committed storage, no actor exclusions, no Host context, no
+observation and automatic cancellation disabled. A successful expansion
+checks depth, scalar room and arithmetic before committing the result.
+On a miss the original call uses the already evaluated arguments and
+original word PC. The ordinary call can grow storage or report the precise
+fault. This is legal only while the expansion has committed no effects.
+
+### Proposed ownership
+
+| Owner | Responsibility |
+| --- | --- |
+| `kagari-bytecode` | Derive shared summaries once after verification. Project executable facts from the seal, preserving program-wide function slots, unsupported entries and Compact word PCs. |
+| `kagari-exec` | Define the shared expression vocabulary, source-independent `JitBody`, layout descriptors, helper contracts, entry ABI and image ownership. Keep addresses out of portable artifacts. |
+| `kagari-codegen` | Own the compiler interface and native transformations over verified facts. Reuse the verifier's eligibility and receiver proofs. |
+| `kagari-codegen-cranelift` | Lower to CLIF, emit machine code, report actual stack and text bounds, finalize code and retain executable memory. |
+| `kagari-runtime` | Own physical storage, admission, binding and version selection, per-actor state, roots, diagnostics and slow operations. Check matching target layout facts before native use. |
+| `kagari` | Configure policy and compose verification, preparation, linking and updates. Preserve direct Runtime API ownership. |
+
+[PreparedFunc](../crates/kagari-runtime/src/code.rs) is an interpreter and
+Runtime product containing installed state. AOT must be able to compile the
+same verified input without creating an actor or installing callbacks.
+Share pure layout derivation where both consumers need it. Keep installation
+indices symbolic until linking. An unresolved fact selects a checked helper
+or makes the body ineligible before entry. Never recover types from source
+or use numeric offsets from an unverified file.
+
+### From simple expressions to managed operations
+
+**JV01.** Extend the shared summary only for bounded, straight-line scalar
+work. Use `(state * 3 + 7) % 251` as the first witness. Keep operand order
+and every possible fault, including a checked intermediate whose result is
+discarded. Never issue a potentially trapping machine operation before its
+guards. On an uncommitted miss take the original call. Reject joins, cycles,
+unproven effects and excessive growth. Measure verifier time and summary
+storage as well as the generated text and execution time. Either engine
+can decline a proven operation it cannot safely lower.
+
+**JV02–JV03.** Use the existing VM banks for rooted operands. Start with
+direct field and packed array access. For `counter.get()` retain the getter's
+own checked field ordinal and access scope, even if the caller could not
+read the private field directly. Resolve layout against that exact body.
+Check receiver application, ownership and current selection before use.
+Keep the receiver rooted through any miss. A known closure origin still
+needs the actual capture prefix. Keep calls with allocation, reentry or
+observable intermediate state on the checked path until JV04 supplies
+the corresponding handoff. Preserve the original path for polymorphic
+receivers and failed checks.
+
+### What JitBody must retain
+
+`JitBody` is the native projection for code generation. The verified
+Compact product remains the authority for both engines. Keep shared proofs
+bounded and leave native control flow and register lifetimes in the projection.
+
+- Typed scalar and reference operands, block arguments, results, outgoing
+  windows, captures and concrete type environments. Keep the distinction
+  between a stable named function slot and a body local to one image.
+- Explicit field, array, enum, literal, call and allocation operations. Record
+  bank, exact type, access rights, layout, signedness, width and origin where
+  relevant. Preserve possible traps, storage checks, aliases, allocation,
+  reentry, cancellation and other observable effects.
+- Preserve instruction and sub-operation origins through rewriting. Recompute
+  liveness and root locations on the **final** control flow after inlining
+  and elimination, including exceptional exits and helper arguments.
+- Kagari owns transformations requiring language semantics. Start with closed
+  direct calls and proven layouts. Require an exact receiver and target before
+  devirtualizing an interface. Let Cranelift handle general expression
+  simplification, instruction selection and register allocation. Avoid a
+  second type checker or a duplicate generic optimization pipeline.
+
+JV01 can use the existing `ScalarBody`. At JV02 evolve it into `JitBody`
+for both native producers as managed operations need explicit representation.
+Keep one projection with distinct JIT and AOT policies. Preserve checked
+helpers until each replacement passes differential tests. The AOT loader
+and interpreter remain independent of compiler and backend crates.
+
+### Reference mechanisms
+
+- Cranelift 0.137.1 defines [internal calling conventions](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/call_conv.rs)
+  and [machine frame construction](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/abi.rs).
+  `Fast` is unstable. Keep its use inside compatible generated code. Check
+  the actual target lowering before relying on register returns or stack checks.
+- Wasmtime 53.0.0-dev documents [guest stack limits and host headroom](https://docs.wasmtime.dev/api/wasmtime/struct.Config.html#method.max_wasm_stack)
+  and [scoped root lifetimes](https://docs.wasmtime.dev/api/wasmtime/struct.RootScope.html).
+  Kagari additionally accounts for split VM banks and retained versions.
+  The proposed shadow stack reuses the actor's root scanner. Host scopes
+  alone cannot describe live references in generated frames.
+- The [Rust FFI unwinding contract](https://doc.rust-lang.org/nomicon/ffi.html#ffi-and-unwinding)
+  constrains every generated-to-Rust boundary. Preserve the checked status
+  protocol even when removing general-purpose callbacks.
+
+## 3. Direct memory access and allocation
+
+### Layout and access proofs
+
+`HeapLayoutContract` in Exec describes only the target-specific facts needed
+by generated code. Runtime owns the physical layout and asserts sizes,
+alignment, offsets, tags and masks against [storage](../crates/kagari-runtime/src/heap/storage.rs)
+and [array representations](../crates/kagari-runtime/src/heap/arrays.rs).
+Reuse the checks behind the [bounded ARM64 projection](../crates/kagari-runtime/src/vm/dispatch/arm64.rs).
+Its entry requires Host storage checks and stepping to be inactive. General
+JIT code must establish those conditions or preserve the affected checks.
+
+On the current 64-bit targets the compact header occupies eight bytes.
+Reference fields precede aligned scalar fields. The header's auxiliary word
+depends on object kind. A physical tag never proves nominal type, lifetime,
+mutability or permission to retain a value. Use compile-time assertions for
+both targets and validate the selected layout when mounting code. No raw
+layout constant becomes a script-visible property or a KBC guarantee.
+
+| Operation | Conditions for direct lowering | Other route |
 | --- | --- | --- |
-| Compact struct / tuple field get | Direct `load` from `[obj + field_byte_offset]` (offset resolved at link time for known concrete `Fields` layout) | Wide `WithTailHeader` objects (`refs > u16::MAX` or `scalars > u16::MAX`) fall back to helper |
-| Compact struct field set | Check `(gc_color & (GC_IMMORTAL \| TUPLE_VALUE)) == 0` when mutability isn't statically guaranteed (or omit when verifier proves mutable struct), then direct `store` | Readonly / immutable violation jumps to cold trap |
-| Packed array len / get / set | `len = load.u32 [arr + 4]`; `u_cmp idx, len -> jae cold_oob`; `load/store [arr + 8 + idx * stride]` with exact width/sign-extension | Readonly array trap or OOB jumps to cold trap |
-| Inline small enum test / unwrap / make | Bitwise ops on `i64` `GcSlot`: `(slot & 1) != 0`, tag = `(slot >> 2) & mask`, payload = `slot >> 31` | None (100% inline!) |
-| Heap enum test / payload read | Test `(slot & 1) == 0`, load `layout_tag` from `[slot + 2]`, compare variant tag, load payload field at fixed offset | Wrong variant jumps to cold trap |
-| `LoadString` / string literal | Load `GcSlot` from `[vmctx.literal_table + idx * 8]` (1 instruction) | None |
-| `MoveRef` | Pure SSA `Variable` copy (0 instructions after Cranelift regalloc) | None |
-| Object / Array / String allocation | Phase 1–3: direct typed `helper_alloc_*` (no `EffectScalars`, no `Arc::clone`, no `dispatch_effect`); Phase 4: inline page-bitmap fast path | Page full or `live_bytes >= gc_threshold` calls `helper_alloc_slow` |
-| `CallNative`, `CallInterface`, `CallClosure`, `LoadStatic*`, `Await` | Direct specialized runtime helper (no generic `EffectScalars` packing); monomorphic `CallClosure` / `CallInterface` can be specialized later if measured | Full runtime semantics preserved |
+| Struct and tuple reads | Known exact compact layout, live receiver and proven bank and offset | Checked helper for wide tails, uncertain layouts or special representations |
+| Struct scalar write | Exact writable member, mutable object and valid scalar. Perform all failing checks before the single store. | Keep dynamic immutability checks wherever proof is incomplete. |
+| Packed array length and access | Preserve full index bits before comparing against length. Apply exact stride, extension, alignment and element contract. Unit still checks bounds. | Report the original fault and word PC. Do not truncate a large index into range. |
+| Reference load or move | Preserve root lifetime and aliasing. The destination becomes visible to the next collecting path. | Use Runtime banks until the shadow protocol is verified. |
+| Reference store | Require proof that ordinary storage permits the actual value, plus normal access and layout checks. | Delegate to the same checked store used by Runtime. |
+| Enum construction and projection | Distinguish inline scalars, reused struct or array references and boxed carriers. Honor exact application, variant, payload presence and signed 33-bit extraction where applicable. | Use Runtime's verified representation for ambiguous or unsupported payloads. |
+| Literals and Host members | Load literals from the executing lease. | Keep Host fields, permissions, borrowed receivers and write commits in installed adapters. |
 
-### 3.2 Pillar 2: Unified `JitVmCtxV2`, Native Calling Convention & Stack Guard
+For example, an attempted store into a writable field can carry a borrowed
+Host capability inside a tuple. Checking the destination alone would allow that
+capability to escape. Keep [ordinary storage checks](../crates/kagari-runtime/src/vm/host.rs)
+including transparent tuple traversal and the fault ordering of
+[field](../crates/kagari-runtime/src/vm/aggregate.rs) and
+[array](../crates/kagari-runtime/src/vm/arrays.rs) stores. Parking and external
+result checks have different reachability rules. Do not substitute one for
+another or insert cancellation into a commit. A readonly view also permits
+mutation through other authorized aliases. Invalidate cached field values
+across possible writes and reentry.
 
-#### Invocation Context (`#[repr(C)]`)
+### Allocation stays under GC ownership
 
-A single `JitVmCtxV2` pointer (`vmctx`) is passed as the first parameter to
-every Tier 1 function and pinned in a callee-saved/dedicated register:
+Initially use typed allocation helpers. Preserve the
+[allocation boundary](spec/execution.md#allocation-driven-collection) before
+allocation or backing growth, even when the unlimited-quota estimate is
+zero. Pure calls, copies, loop edges and returns never poll heap pressure
+solely because they are convenient spill points.
 
-```rust
-#[repr(C)]
-pub struct JitVmCtxV2 {
-    /// Opaque pointer to active `Execution` (used only by slow-path helpers).
-    pub execution: *mut c_void,
-    /// Lowest safe machine SP before `Fault::NativeStackOverflow`.
-    pub stack_limit: usize,
-    /// Remaining Kagari logical call depth (`Limits::max_depth`).
-    pub depth_remaining: u32,
-    /// Active actor-local flags (e.g. debugger active / cancellation bit mirror).
-    pub exec_flags: u32,
-    /// Current top of the unified GC reference shadow stack (`scratch.refs`).
-    pub ref_sp: *mut GcSlot,
-    /// End of allocated capacity of `scratch.refs` (trigger slow grow when exceeded).
-    pub ref_limit: *mut GcSlot,
-    /// Flat current-image dispatch table: `dispatch_table[body_id]` -> native entry or trampoline.
-    pub dispatch_table: *const *const u8,
-    /// Pointer to the active `CodeLease`'s mounted string literal table.
-    pub literal_table: *const GcSlot,
-    /// Pointer to actor cancellation flag (read only under `#[cfg(feature = "cancellation")]`).
-    pub cancel_flag: *const AtomicBool,
-    /// Pointer to static runtime slow-path function table (`JitHelpers`).
-    pub helpers: *const JitHelpers,
-    /// Cold-only trap record written exclusively on fault/cancel before returning error status.
-    pub trap_body: u32,
-    pub trap_pc: u32,
-    pub trap_kind: u32,
-    pub _pad: u32,
+Only pursue inline allocation after profiling a remaining allocation cost.
+The [page allocator](../crates/kagari-runtime/src/heap/page.rs) owns valid
+slot masks, cached free bits, the current word, page lists and accounting.
+A 4,096-byte page with a 128-byte prefix holds 248 sixteen-byte objects.
+The final eight bitmap positions are invalid. Simply complementing
+`occupied[word]` can select one of them and leave the allocator's cached
+free slots stale.
+
+The allocator must define a single reservation and initialization protocol
+for both paths. Check quota and pacing, select a valid free bit, advance all
+allocator state, initialize the header and edges before exposure and charge
+exactly once. No collection or callback can observe partial initialization.
+Branch to Runtime before committing if the fast path cannot finish. Refresh
+page state after growth, GC or reentry. Exercise the last valid slot, boundary
+failure, sweep and reuse with alternating native and Runtime allocations.
+
+[Heap limits charge physical storage](spec/runtime.md#collection-pressure-and-failure).
+An eligible `Some(node)` or `Some(array)` can reuse the original rooted
+reference. There is no wrapper to allocate or charge. A boxed outer sum
+may still be required to distinguish `Some(None)` from `None`. Preserve
+the [existing layout rules](compiler-mir-modernization-plan.md#oc10-integrated-decision)
+in code generation and root scanning.
+
+Evaluate scalar replacement separately. Prove identity, alias, fault,
+lifetime and escape behavior first. Eliminating physical storage can change
+quota use and collection points. Admit every remaining allocation and
+backing growth, keep logical limits and cleanup intact, and never move
+managed storage outside resource accounting. Retain the allocation when
+these conditions cannot be established.
+
+## 4. Calls, roots and observable execution
+
+### Two independent stack checks
+
+Preserve [call admission](../crates/kagari-runtime/src/vm/call.rs) at the
+actual call site. Read and stage arguments once, retain their effects,
+perform the required checks in order and commit entry only on success.
+
+1. **Logical execution.** Account for frames and bytes using the same
+   [Scratch rules](../crates/kagari-runtime/src/vm/scratch.rs) as the
+   interpreter. The current fields are `Limits.frames` and `Limits.bytes`.
+   The [SDK proposal](sdk-api-redesign.md) renames the type to `RuntimeLimits`.
+   Count scalar and reference windows, frame records, retained images and
+   guards even when values occupy machine registers. Share Runtime's checked
+   reservation calculation. A depth counter and shadow slots alone do not
+   establish byte admission.
+2. **Machine stack.** Establish headroom on every outer native entry and
+   reentry, including transitions through Rust and the interpreter. Preserve
+   checked arithmetic, `NativeStackOverflow` on unknown or insufficient headroom,
+   Windows guard-page probes and a margin for helpers. Compute bounds from
+   final machine frames, outgoing stack arguments, spills, saved registers
+   and adapters. [The existing stack bound](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
+   assumes no machine tail calls or stack arguments. Revalidate it for each
+   supported ABI. Check before consuming unsafe stack space. A check in the
+   first CLIF block may run after a machine prologue has already used it.
+
+A fast call may use a compact logical frame record instead of eagerly
+materializing all VM state. Keep enough information to reconstruct the
+ordered logical frames, exact lease, type environment, caller site, roots,
+guard ownership and return destination at any observable boundary. Cover
+Host reentry, stack capture, static initialization, trap and unwind. Keep
+the existing admission route until each elision has an equivalent check.
+
+**Counterexample to a maximum-depth prologue check.** Assume `run` occupies
+the last permitted frame and `extra` requires a normal child frame.
+
+```text
+fn run(enabled: bool) -> i32 {
+    if enabled { extra() + 1 } else { 42 }
 }
 ```
 
-#### Native `Fast` Calling Convention & Zero-Cost Error Propagation
+`run(false)` must return 42. `run(true)` must fail at the call to `extra`.
+An unconditional rejection at entry changes both the path and the fault
+location. An inline site consumes its logical budget on the taken path,
+including cancellation and release on every exit. A conservative precheck
+may select a checked path before entry. It cannot introduce an earlier
+observable failure. Only certified self-tail sites with matching body,
+lease and Runtime eligibility reuse a frame.
 
-All Tier 1 functions share Cranelift's `CallConv::Fast` (or `Tail` where
-supported for guaranteed self/mutual tail calls):
+### Root handoff before native calls
 
-- **Parameters:** `(vmctx: ptr, p0, p1, ..., pK)` passed directly in CPU
-  registers (`i8/i16/i32/i64/f32/f64` for scalars, `i64` for `GcSlot` refs;
-  `Unit` parameters are omitted).
-- **Return values:** Cranelift `Fast` natively supports **multi-value register
-  returns**:
-  - Value-returning function: returns `(value_reg, status_i32_reg)`.
-  - `Unit`-returning function: returns `(status_i32_reg)`.
-  - **`status == 0` (`JIT_STATUS_OK`)**: Happy path. Caller checks
-    `status != 0` (`brif` predicted not-taken to a cold unwind block). Zero
-    memory writes, zero `return_pc` symbol lookups, zero `valid_scalar` checks!
-  - **`status != 0` (`JIT_STATUS_FAULT`)**: The failing frame already recorded
-    `(trap_body, trap_pc, trap_kind)` (or set `execution.stopped` inside a slow
-    helper). Every enclosing JIT caller jumps to its cold unwind block, restores
-    `vmctx.ref_sp` and `vmctx.depth_remaining`, and returns `status` up to the
-    top-level Rust entry.
-- **No `catch_unwind` inside script calls:** Rust panic containment lives
-  strictly at (1) the top-level Rust→JIT entry trampoline and (2) the
-  `call_native` wrapper that invokes user Rust host providers.
+JV02 and JV03 keep the existing rooted VM banks authoritative. In JV04
+validate the following protocol before enabling direct reference transfers
+between native frames. Use actor-local shadow slots in `Scratch.refs`
+with frame-relative indices.
+Runtime owns initialized lengths and growth. Never expose uninitialized
+capacity to the scanner or keep a Rust slice loan across growth or reentry.
 
-#### Dual Stack & Depth Admission (Zero OS Syscalls on Hot Calls)
-
-To preserve both memory safety and Kagari's `Limits` contract without calling
-`stacker::remaining_stack()` per call:
-
-1. **Once at top-level Rust→JIT entry**, Runtime computes:
-   `vmctx.stack_limit = current_sp - (remaining_stack() - RUST_HELPER_MARGIN)`
-   (if `remaining_stack()` is unavailable, Tier 1 is not entered).
-2. **In every non-leaf Tier 1 prologue** (3–4 instructions total):
-   - Check machine stack: `if current_sp - frame_bytes < vmctx.stack_limit { jump cold_native_overflow }`
-   - Check logical depth: `if vmctx.depth_remaining == 0 { jump cold_depth_overflow }`; `vmctx.depth_remaining -= 1`.
-   - Restore `vmctx.depth_remaining += 1` in epilogue and cold unwind block.
-3. **Leaf functions** (no outgoing calls, no slow helpers): checked once by the
-   entry margin or a single `sp < stack_limit` check without touching
-   `depth_remaining` unless `depth_remaining == 0` (preserving exact
-   `Limits::max_depth` parity on leaf calls as well).
-
-#### Cross-Tier Bridges (Dispatch Table + Trampolines)
-
-Every entry in `CodeLease::dispatch_table` is a callable native pointer using
-the `Fast` ABI for that function's signature:
-
-- **Compiled Tier 1 body:** points directly to the Cranelift machine code.
-- **Uncompiled / async / debugger-excluded body:** points to a tiny generated
-  **JIT-to-Interpreter Trampoline** (one per unique signature shape, cached on
-  the backend) that marshals the register args into `scratch`, runs Tier 0
-  `drive_until_boundary(..., ReturnBoundary::Internal, ...)`, and returns
-  `(val, status)` in registers.
-- **Tier 0 → Tier 1 entry:** When the interpreter executes `CallDirect` and
-  sees a Tier 1 entry (and `allow_jit` is true), it invokes a lightweight
-  **Interpreter-to-JIT Entry Adapter** (generated alongside the Tier 1 body:
-  `extern "C" fn(*mut JitVmCtxV2, *const u64, *const GcSlot, *mut u64) -> i32`)
-  which loads args from `scratch`, calls the internal `Fast` body, and writes
-  the result back. Because Tier 1 → Tier 1 calls go directly to the `Fast`
-  symbol, this adapter is only crossed at the outermost Tier 0 → Tier 1 edge!
-
-### 3.3 Pillar 3: Non-Moving GC Shadow Ref-Frame Protocol
-
-Handling GC roots across native registers is the single most error-prone part of
-a managed JIT. Two standard designs exist:
-
-| Option | Mechanism | Trade-off |
-| --- | --- | --- |
-| **Option A: Shadow Ref-Frame (`vmctx.ref_sp`)** *(Recommended for JV01–JV03)* | Push/pop a slice of `scratch.refs` via `vmctx.ref_sp`; keep `GcSlot` in registers between safepoints; spill live refs to `ref_sp[0..k]` immediately before any safepoint. | **5× simpler implementation**, zero custom native frame unwinder, zero Cranelift `UserStackMap` plumbing, unified GC root scanner (`&scratch.refs`). Because GC is **non-moving**, registers do **not** need reloading after safepoints! |
-| **Option B: Cranelift `UserStackMap`** *(Optional future upgrade)* | Keep refs on native stack slots; emit `(return_pc -> offsets)` metadata; unwind native FP chain during GC. | Eliminates pre-safepoint spill stores, but requires platform-specific native frame unwinding and stackmap parsing across x86-64/ARM64. |
-
-#### Exact Shadow Ref-Frame Protocol (Option A)
-
-1. **Unified backing storage:** `vmctx.ref_sp` points directly into the active
-   actor's `scratch.refs` buffer (with `scratch.refs.len()` synchronized on slow
-   helper entry via `(vmctx.ref_sp - base_ptr)`). GC continues to scan
-   `&scratch.refs` unchanged!
-2. **Prologue (only for functions with ≥ 1 live ref across any safepoint):**
-   - Check `vmctx.ref_sp + local_ref_slots > vmctx.ref_limit` → if exceeded,
-     call `helper_grow_ref_stack(vmctx, local_ref_slots)` (which checks
-     `Limits::bytes` and reallocates `scratch.refs`, updating `ref_sp`/`ref_limit`).
-   - Zero-initialize the newly claimed slots (`GcSlot::NULL`) and advance
-     `vmctx.ref_sp`.
-3. **Between safepoints:** All `GcSlot` values live in SSA registers (`i64`).
-   Reading a struct field or array element touches **zero** shadow-stack memory.
-4. **At a safepoint (slow allocation, `Call`, `CallNative`, `CallInterface`):**
-   - Spill only the **liveness-computed** set of `GcSlot` SSA variables that
-     are live across that safepoint into `frame_ref_base[slot_i]`.
-   - Overwrite dead ref slots with `GcSlot::NULL` (or restrict the active window
-     count) so unreachable objects are not retained.
-   - Invoke the callee or helper.
-   - **After return: NO reload required** — Kagari's GC never moves objects, so
-     the `GcSlot` bits already sitting in callee-saved registers remain exact,
-     valid object pointers. (Note: `frame_ref_base` itself *must* be re-derived
-     from `vmctx.ref_sp - local_ref_slots` after a call that might have grown
-     `scratch.refs`.)
-5. **Epilogue & Cold Unwind:** Decrement `vmctx.ref_sp -= local_ref_slots`. If
-   returning a `GcSlot`, return it in the return register; the caller either
-   uses it before its next safepoint or spills it into its own shadow slot, and
-   the top-level Rust adapter writes it into `Returned::Ref` before any GC can
-   run.
-
-### 3.4 Pillar 4: Tiered Compilation, Bounded Inlining & Reload Coexistence
-
-#### Structured `JitBody` IR (Replacing `ScalarBody`)
-
-Instead of projecting `VerifiedCompactProgram` down to `ScalarBody` (which
-destroys reference and heap semantics), Tier 1 consumes a typed **`JitBody`**
-built directly from `PreparedFunc` + linked layout tables:
-
-- Typed local slots for both **scalars** (`ValueType`) and **references**
-  (`GcSlot` with known static layout tag where applicable).
-- Explicit memory instructions: `GetFieldScalar`/`GetFieldRef`,
-  `SetFieldScalar`/`SetFieldRef`, `ArrayLen`, `ArrayGet`/`ArraySet` (carrying
-  exact `ArrayKind`), `EnumTag`, `EnumPayload`, `LoadString`.
-- Explicit call instructions: `CallDirect(BodyIndex)`, `CallHelper(BodyIndex)`,
-  `CallNative(NativeIndex)`, `CallClosure`, `CallInterface`.
-- Precomputed per-safepoint live-reference bitsets for minimal Shadow Ref-Frame
-  spills.
-
-#### Two-Tier Execution Policy
-
-| Tier | Engine | Role |
-| --- | --- | --- |
-| **Tier 0** | Portable Rust interpreter (`crates/kagari-runtime/src/vm/dispatch.rs`) | Instant startup, cold code, async suspension, debugger stepping, retained old-generation closures after reload. Increments a lightweight per-body `hotness: u32` counter on entry / loop back-edge. |
-| **Tier 1** | Cranelift (`opt_level = "speed"`) | Triggered when `hotness >= JIT_THRESHOLD` (e.g., `256`; or eagerly at link time under `--jit-eager` / AOT). Compiles the hot body (with bounded inlining of small callees) and publishes its pointer into `CodeLease::dispatch_table`. |
-
-#### Bounded Compile-Time Inlining
-
-Inlining is the single biggest multiplier for Kagari's Script-implemented
-collections (`Vec`, `HashMap`, `VecDeque`) and object-heavy workloads
-(`DeltaBlue`, `Towers`, `Richards`, `Havlak`, `List`):
-
-- **Scope:** Inline only `CallDirect` / `CallHelper` targets within the **same
-  `CodeLease`** that are synchronous, non-async, and within a strict instruction
-  budget (e.g., callee ≤ 40 instructions, total caller growth ≤ 4×, max inline
-  depth = 3, no self-recursion except optional 1-level unroll).
-- **Zero-cost diagnostics:** Each inlined instruction keeps a compact
-  `InlineSiteId` referencing an off-line table `(inline_site -> (callee_body, callee_pc, parent_site))`
-  stored on the `JitImage`. The table is **never touched on the happy path**; on
-  a cold trap, Runtime decodes the exact innermost `(body, pc)` (and optional
-  logical stack frames) matching interpreter behavior.
-- **Logical depth preservation:** An inlined call still respects
-  `Limits::max_depth` because any non-recursive inline chain has a static
-  compile-time depth `D`; the caller checks `depth_remaining >= D` once in its
-  prologue!
-
-#### Zero-OSR Hot Reload & Debugger Coexistence
-
-- **Hot reload (`v1` → `v2`):** Because reload happens only at an idle
-  synchronous boundary ([simplified-hot-reload-design.md](simplified-hot-reload-design.md)),
-  there are zero active Tier 1 frames on the call stack at publication time.
-  - `v2` publishes a fresh `CodeLease` with a fresh `dispatch_table` starting in
-    Tier 0 (instant reload latency, no blocking recompile of cold functions).
-  - Any `v1` closure or `Future` retained on the heap holds `v1`'s exact
-    `CodeLease`; its Tier 1 entries are marked invalidated upon supersession so
-    retained `v1` code executes cleanly in Tier 0 (selecting `v1` helpers and
-    `v2` ordinary calls per [spec/module-activation.md](spec/module-activation.md#live-installations-and-call-selection)).
-  - **No on-stack deoptimization, no code patching of running loops, no
-    dependency graph tracking which caller inlined which callee across versions.**
-- **Debugger coexistence:** Debugger breakpoints are actor-local. When an actor
-  attaches a debugger or sets exclusions, it passes a Tier-0-only dispatch table
-  (or clears `allow_jit` for excluded bodies) without mutating any shared
-  `CodeLease`.
-- **Cooperative cancellation:** Under `#[cfg(not(feature = "cancellation"))]`
-  (default), Tier 1 emits **zero cancellation instructions**. Under
-  `#[cfg(feature = "cancellation")]`, loop back-edges emit a 3-instruction
-  inline check: `load.u8 [vmctx.cancel_flag]; brnz cold_cancel` — eliminating
-  `call_indirect native_poll`.
-
-### 3.5 Pillar 5: Cold-Path Isolation & Inline Fast-Path Allocation (Phase 4)
-
-Once Phases 1–3 remove `native_effect` and `native_call`, allocation-heavy
-programs (`Towers`, `Storage`, `Json`) become bounded by small-object
-allocation:
-
-1. **Bitmap Page Fast-Path Allocation (matches `heap/page.rs` directly):**
-   `heap/page.rs` uses 7 fixed size classes (`[16, 32, 48, 64, 128, 256, 512]`
-   bytes) where each 4 KiB page stores `occupied: [u64; 4]` at offset `+0`.
-   For a known constant size class `C`, `JitVmCtxV2` can cache
-   `(active_page_ptr, active_word_idx, live_bytes, gc_threshold)`:
-   - Fast path (~8–10 CLIF instructions): check `live_bytes + stride < gc_threshold`;
-     load `free = !occupied[word]`; if `free == 0` jump `alloc_slow`; compute
-     `bit = tzcnt(free)`; set bit in `occupied[word]`; `ptr = page + 128 + slot * stride`;
-     write `ObjHeader` (`u64` store); bump `live_bytes += stride`.
-   - Slow path (`alloc_slow`): advances to next word/page or runs GC and retries.
-   - **Zero change to the GC collector or page format!**
-2. **Optional Escape Elimination / Scalar Replacement (Phase 4):**
-   After small-function inlining, short-lived `Option<Ref>` values (like `Towers`
-   or `List` iterator steps) and non-escaping local structs become visible inside
-   a single `JitBody`. Scalar-replacing non-escaping `MakeEnum` / `MakeStruct`
-   into SSA `(tag, payload)` variables eliminates millions of heap allocations
-   **without** contaminating Kagari's global `GcSlot` representation with tagged
-   pointers (which previously regressed general pointer operations in IE06–IE13).
-
----
-
-## 4. Semantic Guarantees & Dependency Boundary Matrix
-
-JIT v2 must preserve every observable Kagari contract:
-
-| Contract | How JIT v2 Preserves It |
+| Boundary | Responsibility |
 | --- | --- |
-| **Checked numerics** | Overflow (`sadd_overflow`/`uadd_overflow` etc.), div/rem by zero, shift bounds, float-to-int saturation and NaN→0 lower directly to exact CLIF ops with cold traps (reusing existing `lower/numeric.rs` semantics). |
-| **Trap order & completed effects** | Instructions execute in left-to-right program order; memory writes commit before subsequent operations; cold traps report the exact failing `(body, pc)` without replaying prior writes. |
-| **GC precision & non-escaping handles** | Every live `GcSlot` across any safepoint is rooted in `vmctx.ref_sp` (`scratch.refs`). Host handles never cross into raw Rust references; `check_parkable` remains on external host/parking boundaries. |
-| **`Limits` parity** | `vmctx.stack_limit` enforces native stack safety (`NativeStackOverflow`), `vmctx.depth_remaining` enforces `Limits::max_depth`, and `ref_sp` / `alloc_slow` enforce `Limits::bytes` and heap quota. |
-| **Host panic & reentry safety** | `catch_unwind` wraps top-level Rust→JIT entry and `call_native` host provider calls; sticky reentry faults/cancellations cannot be masked by a provider returning `Ok`. |
-| **Reload semantics** | Ordinary calls use current `CodeLease`; reload occurs at idle boundary; `v1` JIT is invalidated so retained `v1` closures run safely in Tier 0. |
-| **Async & task scheduling** | Async bodies and suspended tasks execute in Tier 0; synchronous calls invoked from task contexts respect `allow_jit` eligibility without breaking suspension boundaries. |
-| **Crate & feature isolation** | Pure-interpreter and AOT-loader-only builds keep **zero** dependency on `kagari-codegen-cranelift`; `HeapLayoutContract` lives in `kagari-exec` with `const _` assertions in `kagari-runtime`. |
+| Before a possible collection or reentry | Spill every reachable live reference, including temporaries, outgoing arguments and values needed only by a slow or exceptional path. Clear dead slots or narrow the initialized scan window. |
+| Callee entry and reservation | The caller protects arguments through every fallible entry step, even for last uses. Install the child's roots before relinquishing parent slots. Failed reservation leaves the parent valid. |
+| Nested interpreter or Host execution | Keep all suspended callers visible. End conflicting loans before a collecting operation. Reestablish valid bank bases after growth, relocation or reentry. |
+| Successful return | Protect a reference in the caller's destination before releasing the child's last root. A register transfer is legal only through a proven noncollecting interval. Apply Host escape checks at the proper external boundary. |
+| Trap, cancellation, depth failure or panic | Preserve the first failure, exact origin and diagnostic frames. Restore roots, guards, execution limits and lease ownership exactly once. Leave the actor reusable. |
 
----
+For `consume(make_object())` the temporary can be dead in the caller after
+the call but still required by the callee's first allocation. Liveness
+across the call alone misses that interval. Force GC there and in a nested
+JIT → interpreter → Host → JIT transition. Exercise reference return and
+scratch growth in the same ownership model.
 
-## 5. Phased Implementation Plan (`JV01`–`JV04`)
+Non-moving GC preserves addresses of **live** objects. It does not protect
+unrooted objects, caller-clobbered registers or addresses into a growable
+vector. Reload values when required by the ABI or allocator. Defer native
+stack maps and custom frame unwinding until measured spill costs justify them.
 
-Each phase is independently shippable, testable, and benchmarkable on both
-Windows x64 and macOS ARM64 from a single portable Rust codebase:
+### Internal calls and external ABI
 
-### Phase `JV01`: Direct Heap Memory Access + `opt_level = "speed"`
-- **Deliverables:**
-  1. Enable `opt_level = "speed"` in `CraneliftBackend::host_isa()`.
-  2. Define `HeapLayoutContract` in `kagari-exec` and add compile-time `const _`
-     layout assertions in `kagari-runtime/src/heap/storage.rs`.
-  3. Introduce `JitBody` (replacing `ScalarBody` for Tier 1) carrying typed ref
-     slots and resolved struct/tuple/array/enum/literal operations.
-  4. Lower compact struct field get/set, packed array len/get/set, inline & heap
-     enum test/payload, `LoadString`, and `MoveRef` directly in CLIF.
-  5. Keep calls and allocations on direct typed helpers (removing `EffectScalars`
-     packing and `Arc::clone` on hot heap ops).
-- **Acceptance Gates:**
-  - Differential parity tests (Tier 0 vs Tier 1) covering all array widths,
-    OOB traps, readonly guards, inline & heap enums, wide objects, and GC.
-  - Probe confirms **0 `native_effect` calls** in the hot loops of `Sieve`,
-    `Mandelbrot`, `NBody`, and `List`.
-  - Measurable multi-× speedup over pure interpreter on `Sieve`, `Mandelbrot`,
-    `NBody`, and `List` on Windows x64 and macOS ARM64.
+Keep the [checked entry ABI](spec/jit.md#runtime-abi-and-safepoints) for
+Runtime ingress and exported AOT entries. Within compatible generated code,
+evaluate a private `Fast` convention with explicit context, typed arguments
+and a value plus status (status alone for unit). Compare against the existing
+route with inlining disabled. Include high arity, mixed floats and integers,
+references and return-area lowering on Windows x64 and macOS ARM64. No
+assumption about fixed registers, pinned context or zero spills is required.
 
-### Phase `JV02`: Native JIT-to-JIT Calls, Shadow Ref-Frames & Stack Guard
-- **Deliverables:**
-  1. Implement `JitVmCtxV2`, flat `CodeLease::dispatch_table`, `Fast` ABI
-     multi-return `(val, status)`, and Interpreter↔JIT trampolines.
-  2. Replace `native_call` + `stacker::remaining_stack()` per call with direct
-     `Fast` calls, `sp < stack_limit`, and `depth_remaining` checks.
-  3. Implement the Option A Shadow Ref-Frame protocol (`vmctx.ref_sp` /
-     `ref_limit`) with per-safepoint liveness spilling and zero post-safepoint
-     reloading.
-  4. Restrict `catch_unwind` to top-level JIT entry and `call_native` host
-     boundaries.
-- **Acceptance Gates:**
-  - GC stress tests forcing collection inside deeply nested JIT→JIT→Interp→JIT
-    call chains with live references in registers and return values.
-  - Exact parity tests for `Limits::max_depth`, `Limits::bytes`,
-    `NativeStackOverflow`, host panics, and sticky reentry faults.
-  - Measurable multi-× speedup on `Permute`, `Queens`, `Towers`, and `Richards`.
+- Resolve a call to a descriptor containing its exact target identity,
+  signature, tier, stack bound, origin metadata and owning image. Capture
+  one consistent descriptor through admission and invocation. An interpreter
+  bridge needs the selected target as well as the signature. Two same-shaped
+  callees can share marshalling code but must reach different bodies.
+- Keep the outer context scoped to the active execution. It identifies the
+  adopted image and exact executing lease, stack and root state, inherited
+  execution policy, helpers and sticky fault state. A nested drive restores
+  the enclosing context. Do not serialize process addresses.
+- Preserve the actual terminal Compact Return word PC for Runtime and
+  scheduler arbitration. Check instruction start, result opcode, bank,
+  scalar validity and rooted result before publication. A Wide extension
+  word is invalid. Optimize internal return checks only with an equivalent
+  verified proof. Failure never consumes a stale result or Return PC.
+- Retain [panic containment](../crates/kagari-runtime/src/vm/jit.rs) inside
+  every Rust boundary that can unwind, including allocation, interpreter
+  bridges and callbacks. Catch before leaving Rust, propagate a failure
+  status through generated frames and resume unwinding only in Rust. An
+  outer catch cannot recover a panic crossing a non-unwinding ABI. Sticky
+  reentry failures outrank a provider's later success.
+- Preserve checked arithmetic, conversions, once-only evaluation and completed
+  writes. Report the innermost failing word PC, sub-operation and inline
+  caller chain. A cold static retries the pending access after initialization,
+  preserving its input, original recipe and poison state. Never replay the
+  entered body or switch backend mid-frame.
 
-### Phase `JV03`: Tier 0/1 Hotness Compilation, Bounded Inlining & Reload Invalidation
-- **Deliverables:**
-  1. Add lightweight per-body hotness counters in Tier 0 and lazy Tier 1
-     compilation publishing atomically into `dispatch_table` (retaining
-     `--jit-eager` for full-native benchmarks and AOT).
-  2. Implement bounded synchronous inlining on `JitBody` prior to CLIF lowering,
-     plus cold-only `InlineSiteId` trap attribution.
-  3. Implement reload invalidation: publishing `v2` retires `v1` Tier 1 entries
-     so retained `v1` closures fall back cleanly to Tier 0 while `v2` warms up.
-  4. Inline `#[cfg(feature = "cancellation")]` back-edge flag check (0
-     instructions when feature is off).
-- **Acceptance Gates:**
-  - Hot-reload witness: run `v1` in Tier 1 → publish `v2` → retained `v1`
-    closure runs in Tier 0 and calls `v2` (which warms into Tier 1) → verify
-    call routing, trap locations, and zero stale inlined calls.
-  - Cold-startup benchmark confirms no whole-image compile stall when lazy
-    tiering is active.
-  - Measurable speedup on collection/abstraction-heavy benchmarks (`DeltaBlue`,
-    `Havlak`, `CD`, `Json`).
+### Cancellation and scheduling
 
-### Phase `JV04`: Inline Fast-Path Allocation, Escape Elimination & Unified AOT
-- **Deliverables:**
-  1. Implement inline bitmap page fast-path allocation for small fixed size
-     classes (`heap/page.rs` `SLOT_SIZES`) with slow-path fallback on full page
-     or GC threshold.
-  2. Evaluate and implement intra-body scalar replacement for non-escaping
-     `MakeEnum` (`Option<Ref>`) and `MakeStruct` after inlining.
-  3. Rebase AOT object emission onto `JitBody` + `HeapLayoutContract` so JIT and
-     AOT share one lowering pipeline.
-  4. Evaluate retiring `crates/kagari-runtime/src/vm/dispatch/arm64/segment.s`
-     once Tier 1 covers hot loops on both ARM64 and x86-64, returning Tier 0 to
-     a single portable Rust implementation.
-- **Acceptance Gates:**
-  - Full 14-case AWFY 3-way report (Tier 0, Tier 1 JIT, Lua 5.4.9) on both
-    Windows x64 and macOS ARM64, separating compile time, code memory, and
-    steady-state runtime.
-  - Independent compiler-free AOT deployment witness passing cross-body native
-    execution and metadata tampering rejection.
+Follow the [effective execution policy](spec/execution.md#opt-in-execution-cancellation)
+from Exec. When enabled, check calls, including inlined calls, and taken
+backward transfers. In a fused loop commit the checked step before testing
+the branch. Preserve distinct origins for overflow and cancellation at the
+same word PC. A raw flag load is insufficient without proof that it observes
+the effective token, watchdog and sticky failure semantics. When disabled,
+omit automatic checks while retaining explicit provider checks, ingress,
+terminal arbitration and task cancellation. Keep GC pressure checks separate.
 
----
+Only fresh eligible synchronous bodies can enter native execution. Preserve
+J07's unobserved `drive_ready` behavior and inherited eligibility on reentry.
+Keep async resumes and suspended work interpreted. An observed drive excludes
+native execution throughout, including nested branches. AOT scheduling and
+required-entry policy remain as specified. No native suspension or OSR.
 
-## 6. Explicit Non-Goals
+## 5. Inlining, reload and tiering
 
-To keep the runtime understandable, auditable, and portable:
+### Select code before optimizing a call
 
-- **No x86-64 assembly interpreter or cross-architecture assembly generator.**
-  Pure Rust Tier 0 (`0.9919×` Lua on Windows x64) + portable Cranelift Tier 1
-  covers both x86-64 and ARM64 from a single codebase.
-- **No on-stack replacement (OSR) or speculative deoptimization.** Idle-boundary
-  reload + Tier 0 fallback for retained old-generation bodies makes OSR
-  unnecessary.
-- **No moving/copying GC rewrite as a prerequisite.** Non-moving bitmap pages
-  are a strength for JIT simplicity; if a generational or moving collector is
-  ever introduced later, upgrading Pillar 3 from Shadow Ref-Frames to Cranelift
-  `UserStackMap` (or post-safepoint reloads) is a cleanly isolated change.
-- **No polymorphic inline caches in v2.** Static typing already resolves struct,
-  array, and direct calls; interface devirtualization can be considered later
-  only if profiling identifies `CallInterface` as a top bottleneck after `JV03`.
+[Publication and adoption](architecture/runtime/reload.md) are separate.
+Publication commits a compatible candidate for one installation. An actor
+adopts at its outer entry. Other actors can still own earlier images.
+Compilation and publication cannot assume global quiescence.
+
+| Call or resource | Required selection |
+| --- | --- |
+| Ordinary direct, named, recursive, interface and callback calls | Use the checked slot or application in the actor's currently adopted image. |
+| Exact internal `CallHelper`, literals and selected provider environment | Use the executing body's exact lease and environment. |
+| Created closure, cold Future, admitted frame or queued invocation | Keep the originally selected body, providers and type environment. Resolve ordinary inner calls against the adopted image. |
+
+**Example.** A v1 closure uses a v1 literal and exact internal helper, then
+calls ordinary `damage()`. After its actor adopts v2, the closure still
+uses the v1 literal and helper but must invoke v2 `damage()`. Entering
+machine code containing an unconditional v1 copy of `damage` would be wrong.
+
+For the example above, keep the retained closure in eligible native code.
+At the ordinary call, disable the stale substitution and take the original
+call to the current slot. The new callee can use its own proofs. The
+[OC09 lifecycle test](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility)
+already exercises this route for a retained scalar closure. The
+[retirement probe](performance-baseline.md#oc10-reload-and-retirement)
+observed all eight actual code owners released after their last users left.
+
+- Prefer a guarded original call over rejecting the entire caller. A
+  synchronous activation has a stable adopted image. Check this once at
+  admission where possible. Validate dynamic receivers at their use.
+  Preserve the exact lease throughout execution. Avoid global invalidation,
+  a cache of old/new image pairs, OSR and speculative deoptimization.
+- Preserve actor-local exclusions at the entry and every transitive site.
+  If the original call cannot be retained and an assumption fails, select
+  a compatible body or Tier 0 before entry, subject to required-entry policy.
+  Never switch an admitted frame or replay a committed prefix.
+- JV05 can expand beyond pure expressions only with a bounded growth
+  budget, exact target and type environment, and valid execution policy.
+  Track each logical site's body, lease, parent and word PC. Recompute
+  roots and preserve admission, cancellation and diagnostics. After any
+  committed write, continue from its successor or report the actual fault.
+  Require normal and failing tests before admitting a new effect. Keep
+  recursion and speculative receiver expansion out of the initial scope.
+- Keep the [activation checks](spec/module-activation.md#live-installations-and-call-selection)
+  for retained demands, compatibility, expected base and lazy statics.
+  Staging occurs off the publication lock. Failed or cancelled preparation
+  and stale candidates cannot change the live image.
+
+### Compilation policies
+
+| Policy | Behavior |
+| --- | --- |
+| Interpreter | Default. Preserve the portable loop and the measured macOS ARM64 segment. No JIT dependency, compilation counters or job queue. |
+| Eager JIT | Existing opt-in behavior and reproducible coverage control. Prepare eligible bodies before link or update succeeds. |
+| Tiered JIT | Proposed opt-in mode. Start eligible cold bodies in Tier 0. Publish compiled entries for subsequent calls. An already running loop finishes in its selected tier. |
+| AOT | Build offline using the same verified projection and lowering. Keep the loader compiler-free with no background JIT or JIT successor. |
+
+A required native entry must be ready and validated at link or update even
+in tiered mode. Preserve [AOT admission](spec/aot.md), cancellation-policy
+matching, exact image ownership, complete manifest verification and trusted
+loading. Keep ABI and format identifiers under the unpublished development
+policy. Invalidate affected disposable products on contract changes and
+prove mismatched products reject before use.
+
+**Tiered compilation ownership.** Runtime owns eligibility and the dispatch
+state for one exact image. The configured backend owns compilation and final
+code memory. Workers consume immutable projected input without borrowing
+actors. Index by exact image, body, specialization and effective policy.
+Start with actor-local saturating entry and back-edge samples. Measure
+counting cost, aggregation and cross-actor contention before choosing a
+threshold. Include short-lived and one-shot loops where compilation may
+never pay back.
+
+1. Coalesce competing requests into one in-flight job for a target. Bound
+   queued work, concurrent compilation and resident text. Keep interpreting
+   while the job runs. Do not compile on a publication lock.
+2. Finalize and validate the code owner, stack bound and metadata as one
+   immutable entry before publishing it with release/acquire synchronization.
+   Readers pin the matching owner through return. Never swap a raw code
+   address independently of its metadata.
+3. Reject stale installation into a different generation. A superseded job
+   cannot retarget a reused body index. Drop unneeded products when jobs and
+   users release their owners. Avoid lease-to-job ownership cycles. Exercise
+   shutdown during compilation and reclamation after the last retained use.
+4. Optional compilation failure leaves an interpretable entry and a bounded
+   diagnostic. Avoid retrying on every call. Keep required-entry failures,
+   explicit cancellation and execution faults visible. No failure after
+   native entry can trigger interpreter replay.
+
+## 6. Implementation order and acceptance
+
+All phases remain queued. The Windows measurements cover part of JV00.
+Treat OC01–OC10 as the starting implementation. Preserve the [existing
+native tests](../crates/kagari/tests/compact_jit.rs) and use the
+[paired benchmark protocol](../benchmarks/README.md#beforeafter-workflow).
+Keep interpreter, JIT and AOT usable at each checkpoint.
+
+**First experiment.** Follow the [OC10 diagnosis](runtime-architecture-review.md#16-shared-optimization-and-physical-work)
+on a getter, an Option producer and a callback. Separate snapshot creation,
+argument windows, root publication, helper dispatch and failure recovery.
+Use equivalent checked paths, counts outside timing and generated code
+inspection. Compare a successful transfer with a deliberately failing one.
+Test `opt_level=speed` separately against the existing backend configuration.
+
+| Phase | Change | Acceptance before advancing |
+| --- | --- | --- |
+| JV00 | Attribute managed transition costs and establish first-entry, warm, preparation and text baselines. | Distinguish observed frames from unobserved entries, hits and misses. Separate packed arrays from collections. Verify checksums and report the isolated optimization-level result. |
+| JV01 | Extend the shared scalar summary before CLIF generation. | Compare `forms_helper` with `forms_direct` and measure `calls` with substitution enabled and disabled. Preserve the generic win. Check intermediate overflow, discarded results, depth, cancellation, observation, retained callers and the original fault PC. Bound verification and code growth. |
+| JV02 | Evolve the native projection into `JitBody`. Lower verified fields, packed arrays, enum forms, literals and moves under the layout contract. | Preserve source-free eligibility, canonical AOT mount and malformed-input rejection. Show which general effects disappeared and measure the paired gain. Check wide layouts, index widths, payloads, aliases, forbidden Host stores and trap order. |
+| JV03 | Expand proven getters, rooted reference arguments and exact receivers within the existing bank protocol. | Compare getter, single-reference, monomorphic and polymorphic controls. Test private access, capture identity, retained selection, alias mutation and recovery without replay. Keep collecting or reentrant transfers on Runtime paths. |
+| JV04 | Establish logical admission, machine stack bounds, root handoff and no-unwind bridges before enabling direct native calls and cross-tier adapters. | Hold scalar substitution fixed. Measure surviving edges including recursion. Check distinct same-signature callees, [self-tail calls](../crates/kagari/tests/compact_jit/scalar_calls.rs), exact limits, GC during [reference handoff](../crates/kagari/tests/compact_jit/reference_calls.rs), [reentry](../crates/kagari/tests/compact_jit/effect_calls.rs), panic, sticky faults and reuse. |
+| JV05 | Extend bounded inlining and devirtualization across control flow only where justified by measured misses. | Compare against JV04. Check untaken calls at the depth limit, exact inline traces, post-write failure, retained closures, two actors on different images, exclusions and both update routes. Recompute roots and measure retained bytes. |
+| JV06 | Add opt-in tiering, publication, failure handling and reclamation. | Compare cold startup, time to break even, warm calls, reload and text retention with eager JIT and interpreter. Test concurrent requests, late jobs, required entry, rejected updates and last-owner release. |
+| JV07 | Evaluate allocator-owned fast allocation and scalar replacement independently. Complete AOT and cross-platform validation. | Retain only proven wins. Verify quota and GC behavior, page boundaries, sweep and reuse. Demonstrate actual cross-body DLL execution, compiler-free loading and metadata rejection. Record end-to-end results and remaining limits. |
+
+### Performance objectives
+
+Aim for **HotSpot parity** on comparable hot code. These are proposed
+engineering targets. No v2 result has been measured. Cranelift compiles
+the IR supplied by Kagari. The runtime and lowering layers must expose
+the same optimization opportunities before attributing a gap to the backend.
+
+| Scope | Proposed v2 target | What to check on a miss |
+| --- | --- | --- |
+| Eight Java controls above | At most 1.5× Java elapsed time per case, stretch goal 1.0×. | Compare optimized IR and machine code for checked arithmetic, remainder, loop branches, surviving calls, stores and spills. Separate recursion from inlineable leaves. |
+| Equivalent 5,000-step forms | Helper, concrete generic, local field and exact-receiver interface each within 10% of optimized `forms_direct`. Meet the external Java target for the direct loop too. | Count surviving dispatch, logical admission, root traffic and field operations. Recheck aliasing, trapping, depth and reload semantics before removing work. |
+| Packed arrays, collections and allocation | Target parity with equivalent Java operations. Establish separate matched controls before setting interpreter multiples. | Separate prebuilt random reads, construction, updates, lookup, escaping allocation and scalar replacement. Match representations and check overflow behavior. |
+| Polymorphic and external calls | Compare three-receiver dispatch separately from an exact receiver. Reach at least interpreter throughput on Native and Host callbacks. | Split unavoidable adapter work from repeated preparation and measure the script loop separately. |
+| Full official-size AWFY | Aim for at least 10× Tier 0 throughput and at most 2× Java default elapsed time, each as a 14-case geometric mean. Stretch to Java parity. | Show every case, native coverage, port differences and regressions. Analyze the largest gaps even when the mean passes. |
+
+For example, in the session A comparison the 1.5× Java time budget for
+`calls` is about 40.3 µs, or 9.5× that session's Tier 0 speed. Parity implies
+14.2×. For `forms_direct`, parity implies only 2.7×. The B generic form meets
+the 10% relative target in this sample. The other forms and a paired Java
+comparison remain open. Recompute budgets from paired controls on each
+machine. Keep absolute times visible so a slower interpreter cannot make
+the native implementation appear more competitive.
+
+### Measurement and release criteria
+
+- Compare identical workloads, inputs, checked results, cancellation policy,
+  GC, build settings and machine. Use paired runs for each implementation
+  decision. Report spread, machine and compiler details, build and input
+  cache state, warm and cold execution, code size and setup separately.
+  Estimate break-even only for a positive per-invocation saving, dividing
+  extra preparation time by that saving on the same workload.
+- Report interpreted, native and mixed frames separately from logical
+  sites, Runtime calls and slow paths. Record actor entry counts without
+  observation on separate first and warmed invocations. Use the observer
+  to check the original path. Keep diagnostic counters outside timed runs.
+  An unsupported or mixed case cannot establish a pure native speedup.
+- Before scoring against Java, retain reproducible control sources at the
+  benchmark owner and pair engines by round. Keep semantic checks mandatory.
+  For AWFY run `uv run python scripts/bench.py run awfy --full --engines vm,lua,jit,java-int,java-jit`.
+  Keep the official Lua score. Separately compute the median paired
+  `VM / JIT` and `JIT / Java default` time ratios per case, then their
+  equally weighted geometric means. Require all 14 valid, unmixed cases.
+  Report each platform independently.
+- Locally run focused regressions with real native probes and representative
+  source-free inputs, plus the repository's implementation quality checks.
+  CI owns full workspace tests and exhaustive feature, backend and platform
+  coverage. Final performance review calls for official-size
+  [AWFY](../benchmarks/suites/awfy/README.md#official-size-comparison) with
+  interpreter, JIT, Lua and both Java modes on Windows x64 and macOS ARM64,
+  alongside Windows AOT matched workloads. Record missing coverage separately.
+- Preserve J07, the interpreter's independent performance work and the SDK's
+  typed and dynamic call contracts. Exclude alternate backends, new assembly
+  interpreters, moving GC, speculative inline caches, native async suspension
+  and browser JIT. A phase cannot justify retiring the ARM64 interpreter
+  segment solely because JIT becomes faster.
