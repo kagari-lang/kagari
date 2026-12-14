@@ -457,6 +457,43 @@ fn park_masks_follow_join_loop_staged_arguments_and_initialized_watches() {
 }
 
 #[test]
+fn local_array_inputs_are_exact_initialized_roots_across_await() {
+    let mut program = await_fixture(Ty::builtin(Unit));
+    let body = &mut program.functions[0];
+    let text = Ty::builtin(String);
+    body.signature.params.extend([text.clone(), text.clone()]);
+    body.refs.extend([
+        SlotType::Value(text.clone()),
+        SlotType::Value(text.clone()),
+        SlotType::Value(Ty::array(Box::new(text))),
+    ]);
+    await_(body, 0, ResultSlot::Unit);
+    with_origin(
+        body,
+        Opcode::MakeArrayRef,
+        Operands::MakeArray {
+            dst: 3,
+            base: 1,
+            count: 2,
+        },
+    );
+    with_origin(body, Opcode::ReturnUnit, Operands::None);
+
+    let parks = check_body(&program, 0).unwrap().park_liveness;
+    assert_eq!(parks[0].ref_mask(), &[(1 << 1) | (1 << 2)]);
+    program.functions[0].signature.params.pop();
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("read of uninitialized local"))
+    );
+    program.functions[0].refs[2] = program.functions[0].refs[0].clone();
+    assert_eq!(
+        check(&program),
+        Err(VerifyError::InvalidProduct("local operand exact type"))
+    );
+}
+
+#[test]
 fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
     let text = Ty::builtin(String);
     let flag = Ty::builtin(Bool);

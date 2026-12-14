@@ -6,12 +6,12 @@ use kagari_bytecode::{
     verify::ParkLiveness,
     word::{
         DecodedInstruction, Opcode, Operands,
-        read::{InstructionWords, PreparedInstruction},
+        read::{Dispatch, InstructionWords, PreparedInstruction},
     },
 };
 use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
-use super::{BodyFacts, ExecPc, LinkError, PreparedFunc, numeric, poll, scalar_bits};
+use super::{ActiveSlot, BodyFacts, ExecPc, LinkError, PreparedFunc, numeric, poll, scalar_bits};
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
 /// reverse table per instruction. Single-word bodies need no index at all.
@@ -95,7 +95,56 @@ pub(super) struct Projection {
     parks: Box<[(ExecPc, ParkLiveness)]>,
 }
 
+/// Classify ordinary targets only after stable slots and all bodies are linked.
+/// The caller keeps its original slot, arguments and result. A different
+/// adopted image must interpret this site as an ordinary direct call.
+pub(super) fn select_calls(
+    bodies: &mut [PreparedFunc],
+    slots: &[ActiveSlot],
+    cancel: &CancellationToken,
+) -> Result<(), LinkError> {
+    let mut eligible = Vec::with_capacity(slots.len());
+    for slot in slots {
+        poll(cancel)?;
+        let target = &bodies[slot.body.0 as usize];
+        eligible.push(
+            !target.is_async && target.entry_pc == ExecPc(0) && target.projection.is_scalar_leaf(),
+        );
+    }
+    for body in bodies {
+        for call in &mut body.projection.records {
+            poll(cancel)?;
+            if call.opcode() == Opcode::CallDirect
+                && !call.is_self_tail()
+                && eligible[call.extension().function_target() as usize]
+            {
+                call.dispatch = Dispatch::LeafCall;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Projection {
+    /// No effects, polls, allocation, back edges or temporary roots. Every
+    /// input of the first instruction is a verified parameter. A getter
+    /// can use one scalar slot for its result without touching the caller.
+    fn is_scalar_leaf(&self) -> bool {
+        match &*self.records {
+            [ret] => ret.opcode() == Opcode::ReturnScalar,
+            [op, ret] if ret.opcode() == Opcode::ReturnScalar => match op.opcode() {
+                Opcode::LoadImmI
+                | Opcode::AddI32
+                | Opcode::AddI32Imm
+                | Opcode::SubI32
+                | Opcode::SubI32Imm => op.a() == ret.a(),
+                Opcode::GetStructFieldScalar => op.b() == 0 && ret.a() == 0,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,

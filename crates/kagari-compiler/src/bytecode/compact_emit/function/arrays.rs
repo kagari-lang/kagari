@@ -31,17 +31,11 @@ impl Lowering<'_, '_> {
             "compact array element count",
         )
         .map_err(|error| function_error(self.function, span, error))?;
-        // MIR has already evaluated these expressions. Copies follow the exact
-        // order of the evaluated operands, without interleaving new evaluation.
-        let [ref_base, scalar_base] = self.stage(
-            elements.iter().map(|&value| (value, element)),
-            "array element exact type",
-            span,
-        )?;
-        let (opcode, base) = match SlotBank::for_value(element) {
-            SlotBank::Ref => (Opcode::MakeArrayRef, ref_base),
-            SlotBank::Scalar => (Opcode::MakeArrayScalar, scalar_base),
+        let opcode = match SlotBank::for_value(element) {
+            SlotBank::Ref => Opcode::MakeArrayRef,
+            SlotBank::Scalar => Opcode::MakeArrayScalar,
         };
+        let base = self.array_inputs(elements, element, span)?;
         self.asm.op(
             opcode,
             Operands::MakeArray {
@@ -51,6 +45,48 @@ impl Lowering<'_, '_> {
             },
             span,
         )
+    }
+
+    /// MIR already evaluated every element. A contiguous run of managed
+    /// locals is rooted in the frame through allocation in every backend.
+    /// Scalar locals may exist only in native registers.
+    fn array_inputs(
+        &mut self,
+        elements: &[MirValue],
+        element: &Ty,
+        span: Span,
+    ) -> Result<u32, EmitError> {
+        let bank = SlotBank::for_value(element);
+        if self.release
+            && bank == SlotBank::Ref
+            && let Some(&first) = elements.first()
+        {
+            let base = self.slots.value(first).index;
+            let mut contiguous = true;
+            for (offset, &value) in elements.iter().enumerate() {
+                check_cancel(self.cancel)?;
+                let slot = self.slots.value(value);
+                if slot.bank != bank || slot.index != base + offset as u32 {
+                    contiguous = false;
+                    break;
+                }
+                if !matches!(self.slots.ty(slot), SlotType::Value(actual) if actual == element) {
+                    return Err(self.unsupported(span, "array element exact type"));
+                }
+            }
+            if contiguous {
+                return Ok(base);
+            }
+        }
+        let [refs, scalars] = self.stage(
+            elements.iter().map(|&value| (value, element)),
+            "array element exact type",
+            span,
+        )?;
+        Ok(match bank {
+            SlotBank::Ref => refs,
+            SlotBank::Scalar => scalars,
+        })
     }
 
     pub(super) fn array_repeat(
@@ -144,11 +180,7 @@ impl Lowering<'_, '_> {
         {
             return Err(self.unsupported(span, "StrConcatN exact destination and array types"));
         }
-        let [base, _] = self.stage(
-            fragments.iter().map(|&value| (value, &string)),
-            "StrConcatN exact fragment type",
-            span,
-        )?;
+        let base = self.array_inputs(fragments, &string, span)?;
         self.asm.op(
             Opcode::StrConcatN,
             Operands::StrConcatN {

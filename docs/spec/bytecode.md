@@ -874,6 +874,14 @@ inputs. Reading an old argument requires staging it again. The contents of an
 invalid slot are unobservable. The [Runtime](../architecture/runtime.md#values-and-roots)
 owns physical storage and root retirement.
 
+For a nonempty reference array, including the temporary in `StrConcatN`,
+a base below the reference local count selects consecutive locals. Every
+element must be local, exactly typed and initialized on every incoming
+path. Both outgoing banks must be clean. The range is read in order
+before publishing the result and remains rooted through allocation and
+live across any preceding suspension that reaches this use. All other
+array inputs use the staged window. Empty arrays require base zero.
+
 ## Relationship to IR
 
 Bytecode is the flattened interpreter target of verified MIR.

@@ -63,6 +63,17 @@ preserving feature-controlled call cancellation and current-code selection.
 No execution transfer budget, GC pressure query or implicit scheduling yield is
 attached to a call or back edge.
 
+The [linker](../../crates/kagari-runtime/src/code/control.rs) can mark
+a direct site whose current target returns a scalar parameter or the
+result of one supported pure operation. After polling and current target
+selection, [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs)
+can execute from staged parameters and write the caller result directly.
+This requires active-image interpreter execution without Host, debugging
+or observation and enough capacity and logical depth for a normal entry.
+Failure leaves all inputs intact for normal admission and exact fault
+reporting. Success clears the complete outgoing reference suffix.
+The action expires with [its image](../simplified-hot-reload-design.md#publication-and-adoption).
+
 The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
 can remember one successful signature check on each generated receiver.
 Reuse requires the same active image, caller body and typed receiver slot.
@@ -248,7 +259,10 @@ success type. This is not a scalar-bank ABI or a layout guarantee to hosts.
 hold staged inputs until the receiving operation commits. Constructors publish
 the result into a local before clearing the entire outgoing reference suffix.
 An unused staged reference would otherwise keep its object alive during GC,
-even after a zero-input construction.
+even after a zero-input construction. Reference arrays and the array
+step of string concatenation can instead read an already ordered range
+of rooted locals when the staging area is clean. A large literal then
+need not increase the outgoing area restored on every small return.
 
 For script calls [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs)
 places each nonempty argument bank at the verified staging base. Empty banks

@@ -158,11 +158,11 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
     );
     let expected = ["«", "{left}", "|", "{right}", "|", "{left}", "»"];
     assert_eq!(
-        staged_fragments(&ordinary, render, array, base, count),
+        array_fragments(&ordinary, render, array, base, count),
         expected
     );
     assert_eq!(
-        staged_fragments(&fused, render, concat, fused_base, fused_count),
+        array_fragments(&fused, render, concat, fused_base, fused_count),
         expected
     );
 
@@ -229,7 +229,9 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
         VerifiedCompactProgram::new(wrong_temp, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("array operand requires exact array value")
     );
-    let mut wrong_count = optimized;
+    // The first extra input in this run is the array temporary, not a String.
+    assert_eq!(fused_base + count, temp);
+    let mut wrong_count = optimized.clone();
     replace(
         &mut wrong_count.functions[render.index()],
         concat,
@@ -242,6 +244,22 @@ fn authored_string_interpolation_preserves_rendering_order_and_phase_origins() {
     );
     assert_eq!(
         VerifiedCompactProgram::new(wrong_count, &cancel).unwrap_err(),
+        VerifyError::InvalidProduct("local operand exact type")
+    );
+    let mut missing_out = optimized;
+    let body = &mut missing_out.functions[render.index()];
+    replace(
+        body,
+        concat,
+        Operands::StrConcatN {
+            dst,
+            base: body.refs.len() as u32 + u32::from(body.max_out_refs),
+            array: temp,
+            count,
+        },
+    );
+    assert_eq!(
+        VerifiedCompactProgram::new(missing_out, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("outgoing window range")
     );
 }
@@ -357,7 +375,7 @@ fn concat_selection_requires_empty_separator_and_common_origin() {
     }
 }
 
-fn staged_fragments<'a>(
+fn array_fragments<'a>(
     program: &'a VerifiedCompactProgram,
     function: FunctionRef,
     consumer: &DecodedInstruction,
@@ -369,7 +387,13 @@ fn staged_fragments<'a>(
         .iter()
         .position(|op| op.start_pc == consumer.start_pc)
         .unwrap();
-    let staging = position - count as usize;
+    let locals = program.function(function).unwrap().refs.len();
+    let local_run = (base as usize) < locals;
+    let staging = if local_run {
+        position
+    } else {
+        position - count as usize
+    };
     let mut fragments = HashMap::new();
     for op in &code[..staging] {
         match (op.opcode, op.operands) {
@@ -388,6 +412,10 @@ fn staged_fragments<'a>(
             }
             _ => {}
         }
+    }
+    if local_run {
+        assert!(base as usize + count as usize <= locals);
+        return (base..base + count).map(|reg| fragments[&reg]).collect();
     }
     code[staging..position]
         .iter()

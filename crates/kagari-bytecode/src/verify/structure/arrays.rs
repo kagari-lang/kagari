@@ -41,6 +41,22 @@ impl Checker<'_, '_> {
             bank == SlotBank::for_value(element),
             "array construction element bank",
         )?;
+        if bank == SlotBank::Ref && count != 0 && (base as usize) < self.layout.function.refs.len()
+        {
+            budget.operands(count)?;
+            budget.work(count)?;
+            require(!element.is_never(), "uninhabited array element")?;
+            // Both base and count are decoded u16 operands.
+            let inputs = base..base + count as u32;
+            for index in inputs.clone() {
+                self.layout.value(bank, index, element)?;
+            }
+            return Ok(Effect {
+                write: Some(local),
+                window: Window::LocalRefs(inputs),
+                ..Effect::default()
+            });
+        }
         let bases = match bank {
             SlotBank::Ref => [base, 0],
             SlotBank::Scalar => [0, base],

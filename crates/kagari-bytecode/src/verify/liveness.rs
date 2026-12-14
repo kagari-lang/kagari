@@ -178,9 +178,7 @@ fn visit_block(
         // Earlier awaits need all inputs, including those of synchronous calls.
         // The current pending awaitable has its own root.
         for slot in effect
-            .reads
-            .into_iter()
-            .flatten()
+            .local_reads(budget)?
             .filter(|&slot| (slot as usize) < ref_count)
         {
             set(refs, slot, true);

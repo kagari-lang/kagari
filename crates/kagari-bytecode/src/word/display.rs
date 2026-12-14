@@ -156,7 +156,7 @@ impl fmt::Display for DecodedInstruction {
                 base,
                 array,
                 count,
-            } => write!(f, " r{dst}, out r{base}, array r{array}, {count}"),
+            } => write!(f, " r{dst}, fragments r{base}, array r{array}, {count}"),
             Operands::MakeArray { dst, base, count } => {
                 write!(f, " dst=ref[{dst}], base={base}, count={count}")
             }

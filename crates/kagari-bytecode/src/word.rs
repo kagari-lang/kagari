@@ -43,7 +43,7 @@
 //! | `CallHelper` | ref argument base, scalar argument base, result register | `[result kind:8][exact local helper FunctionRef:24]` |
 //! | `IdentityEq/IdentityNotEq` | scalar bool dst, left ref, right ref | — |
 //! | `StringEq/StringNotEq` | scalar bool dst, left String ref, right String ref | — |
-//! | `StrConcatN` | ref dst, outgoing ref base, ref array temporary | `[0:16][fragment count:16]` |
+//! | `StrConcatN` | ref dst, ref element base, ref array temporary | `[0:16][fragment count:16]` |
 //! | `LoadString` | ref dst, `u16` constant index in B:C (`ABx`) | — |
 //! | `LoadStringWide` | ref dst, 0, 0 | `[0:8][constant index:24]` |
 //! | `ArrayGetScalar/Ref`, `ArraySetScalar/Ref` | array ref, index scalar, element dst (get) or src (set) in the opcode's bank | — |
@@ -100,9 +100,10 @@
 //! the signature. Both instructions consume the entire outgoing window.
 //!
 //! `MakeArrayScalar/Ref` takes its exact element type from the destination's
-//! array type; that type must agree with the opcode's bank. It reads staged elements in ascending
-//! order; an empty array requires base zero. It consumes the entire outgoing
-//! window. Keep staged refs rooted through allocation. Array indexing uses the
+//! array type. Read consecutive elements in ascending order from the correct
+//! bank. Empty arrays require base zero. Staged inputs consume the outgoing
+//! window. A nonempty reference range can instead be entirely local with a
+//! clean window. Keep all inputs rooted through allocation. Array indexing uses the
 //! index register's exact integer width and signedness; a negative or out-of-bounds
 //! index traps before any write. `StringPartsJoin` reads an exact `[String]` and
 //! `String`, joins in array order, and requires checked byte sizing and cooperative
@@ -117,7 +118,7 @@
 //! Identity operations compare admitted object references without reading their fields.
 //! String equality compares UTF-8 bytes, with bounded cancellation polling.
 //! `StrConcatN` fuses dispatch, not the allocation contract: first construct
-//! the exact `[String]` from consecutive staged fragments as `MakeArrayRef` would,
+//! the exact `[String]` from consecutive fragments as `MakeArrayRef` would,
 //! publish it to the array temporary and consume the outgoing window; then join
 //! with the implicit empty separator using `StringPartsJoin` sizing, copying,
 //! polling and allocation. Write the String destination only on join success.
@@ -540,13 +541,13 @@ pub enum Operands {
         value: u32,
         field: u32,
     },
-    /// An array destination and consecutive elements in the opcode's outgoing bank.
+    /// An array destination and consecutive elements in the opcode's bank.
     MakeArray {
         dst: u32,
         base: u32,
         count: u32,
     },
-    /// In-order staged String fragments, with a rooted array temporary between phases.
+    /// In-order String fragments, with a rooted array temporary between phases.
     StrConcatN {
         dst: u32,
         base: u32,

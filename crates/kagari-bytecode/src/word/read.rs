@@ -318,6 +318,8 @@ pub enum Dispatch {
     MulF64,
     SubF64,
     DivF64,
+    /// Retain all direct-call operands for admission, observation and reload.
+    LeafCall,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -358,6 +360,7 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
+            Dispatch::LeafCall => Opcode::CallDirect,
             _ => Opcode::NumericBinary,
         }
     }

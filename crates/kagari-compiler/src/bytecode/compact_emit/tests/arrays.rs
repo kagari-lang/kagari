@@ -77,16 +77,28 @@ fn source_arrays_index_both_banks_and_keep_utf8_literals() {
                 assert!(instruction(code, Opcode::CallDirect).start_pc < create.start_pc);
                 (body.scalars.len(), Opcode::MoveToOutScalar)
             };
-            assert_eq!(base as usize, locals);
+
             let site = code
                 .iter()
                 .position(|op| op.start_pc == create.start_pc)
                 .unwrap();
-            for (offset, copy) in code[site - 2..site].iter().enumerate() {
-                assert_eq!(copy.opcode, stage);
-                assert!(
-                    matches!(copy.operands, Operands::Ab { a, .. } if a == base + offset as u32)
-                );
+            if name == "words" && level == OptLevel::Release {
+                assert_eq!(body.max_out_refs, 0);
+                assert!(!code.iter().any(|op| op.opcode == stage));
+                for (offset, load) in code[site - 2..site].iter().enumerate() {
+                    assert_eq!(load.opcode, Opcode::LoadString);
+                    assert!(
+                        matches!(load.operands, Operands::Index { reg, .. } if reg == base + offset as u32)
+                    );
+                }
+            } else {
+                assert_eq!(base as usize, locals);
+                for (offset, copy) in code[site - 2..site].iter().enumerate() {
+                    assert_eq!(copy.opcode, stage);
+                    assert!(
+                        matches!(copy.operands, Operands::Ab { a, .. } if a == base + offset as u32)
+                    );
+                }
             }
             assert!(create.start_pc < instruction(code, set).start_pc);
             assert!(instruction(code, set).start_pc < instruction(code, get).start_pc);

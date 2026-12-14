@@ -29,7 +29,25 @@ pub(super) enum Window {
         inputs: Box<[(u32, u32)]>,
         mismatch: &'static str,
     },
+    /// Reference array inputs occupying an initialized range of locals.
+    LocalRefs(Range<u32>),
     Clean(&'static str),
+}
+
+impl Effect {
+    pub(super) fn local_reads(
+        &self,
+        budget: &mut Budget<'_>,
+    ) -> Result<impl Iterator<Item = u32>, VerifyError> {
+        let run = match &self.window {
+            Window::LocalRefs(range) => {
+                budget.work(range.len())?;
+                range.clone()
+            }
+            _ => 0..0,
+        };
+        Ok(self.reads.into_iter().flatten().chain(run))
+    }
 }
 
 pub(super) enum Control {
@@ -103,7 +121,7 @@ impl State {
                 "watch of uninitialized local",
             )?;
         }
-        for local in effect.reads.into_iter().flatten() {
+        for local in effect.local_reads(budget)? {
             require(
                 self.initialized[local as usize / 64] & (1 << (local % 64)) != 0,
                 "read of uninitialized local",
@@ -123,6 +141,10 @@ impl State {
                 self.window.fill(0);
                 self.window_may_be_dirty = false;
             }
+            Window::LocalRefs(_) => require(
+                !self.window_may_be_dirty,
+                "dirty window at local array construction",
+            )?,
             Window::Clean(reason) => require(!self.window_may_be_dirty, reason)?,
         }
         for local in [effect.write, effect.temporary_write].into_iter().flatten() {

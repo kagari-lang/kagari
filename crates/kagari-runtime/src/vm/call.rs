@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
-use kagari_bytecode::word::ResultSlot;
+use kagari_bytecode::word::{Opcode, ResultSlot};
 use kagari_exec::ids::FunctionRef;
 
 use crate::{
     code::{BodyIndex, CodeLease, ExecPc, PreparedFunc},
-    heap::{GcSlot, InterfaceReceiver},
+    heap::{GcHeap, GcSlot, InterfaceReceiver},
 };
 
 use super::{
     CallFrame, Execution, Fault, Limits, ReturnTo, Returned, Scratch, TAIL_ELIDED_BIT,
-    jit::check_native_call_stack,
+    jit::check_native_call_stack, scratch::Registers,
 };
 
 /// Ownership transfer for both overlapping banks. The caller retains its locals;
@@ -223,6 +223,49 @@ impl Execution<'_> {
 }
 
 impl CallHandoff {
+    /// On a miss the inputs and caller are intact. Let ordinary admission
+    /// grow the banks or report the logical call failure. A failed checked
+    /// operation commits nothing and gets its exact location in the callee.
+    #[inline]
+    pub(super) fn try_leaf(
+        &self,
+        scratch: &mut Scratch,
+        heap: &mut GcHeap,
+        body: &PreparedFunc,
+        limits: Limits,
+    ) -> Option<u64> {
+        let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
+        let ends = [refs + body.bank_extents[0], scalars + body.bank_extents[1]];
+        if !scratch.admits(ends, limits) {
+            return None;
+        }
+        let operation = body.record(body.entry_pc);
+        let bits = |slot: u32| scratch.scalars[scalars + slot as usize];
+        let lhs = || bits(operation.b()) as i32;
+        let value = match operation.opcode() {
+            Opcode::ReturnScalar => bits(operation.a()),
+            Opcode::LoadImmI => operation.imm() as i64 as u64,
+            Opcode::AddI32Imm => lhs().checked_add(operation.signed_c())? as u64,
+            Opcode::SubI32Imm => lhs().checked_sub(operation.signed_c())? as u64,
+            Opcode::AddI32 => lhs().checked_add(bits(operation.c()) as i32)? as u64,
+            Opcode::SubI32 => lhs().checked_sub(bits(operation.c()) as i32)? as u64,
+            Opcode::GetStructFieldScalar => {
+                let mut scalars = [0];
+                let mut registers = Registers {
+                    refs: &mut scratch.refs[refs..],
+                    scalars: &mut scalars,
+                };
+                if !registers.try_field(operation, heap) {
+                    return None;
+                }
+                scalars[0]
+            }
+            _ => unreachable!(),
+        };
+        scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
+        Some(value)
+    }
+
     /// The transfer out of `caller`, whose running body is `from`.
     #[inline]
     pub(super) fn new(from: &PreparedFunc, caller: CallFrame, bases: [u32; 2]) -> Self {

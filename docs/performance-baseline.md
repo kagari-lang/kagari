@@ -133,6 +133,85 @@ direct, 31.94/106.99 via helper, 29.51/104.60 via generic addition,
 and Native, 5,001 for the others. Different helper arity and arithmetic
 placement matter. Check elimination on the same input and body.
 
+### IE16–IE18 Reload and reselection
+
+Temporary Release SDK example, no default features, source + jit,
+same IE14 host and jobs. VM uses no native backend. Warm Core session,
+fixed literal vocabulary, same whole-file replacement base and a fresh
+complete successor on every edit. The [plan](compiler-mir-modernization-plan.md#ie18-linked-interpreter-candidates)
+describes the discarded alternate-record candidate A. Use the
+[source update test](../crates/kagari/tests/async_facade/typed_calls.rs)
+for the retained closure pattern and [publication boundary](spec/module-activation.md#publication-boundary)
+for admission. Generate 16 extra exported callers of `leaf(x) = x + delta`
+and 64 unrelated functions. A 4,096-iteration loop calls middle → leaf.
+Change the leaf, an unrelated constant or choose<T>(x,y) returning x vs y
+(only i32 instantiated), rotating through nine edits of each kind after
+a separate bootstrap. Keep a lagging subscriber through publication
+and adoption. No contention benchmark, asynchronous compiler or cache.
+
+Time check_file_replacement, CheckedCompilation::from_program,
+lower_program_with_demands (including optimization and MIR verification),
+emit_with_level, VerifiedCompactProgram::new, then prepare_update_with
+remainder including snapshot capture. The caller drops MIR inside emit.
+Link includes any JIT. Stage is the median of sums. Exclude initial
+binding, generating source, observer runs and checked snapshot destruction.
+Adopt is the first trivial call minus the median of 15 subsequent pings,
+an approximate upper-level delta. First and steady are one and the
+median of seven hot-loop invocations after that ping. Each checks the
+result. Entries are **ms through stage**, then **µs**.
+
+| Route, edit | Check | Admit | MIR | Emit | Verify | Link | JIT within link | Stage | Publish | Adopt | First | Steady |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| vm leaf | 48.075 | 1.608 | 46.553 | 4.831 | 16.636 | 9.324 | 0.000 | 127.079 | 259.291 | 5.459 | 194.833 | 191.416 |
+| vm cold | 48.416 | 1.575 | 46.326 | 4.719 | 16.486 | 9.227 | 0.000 | 126.925 | 251.625 | 5.375 | 193.666 | 192.416 |
+| vm generic | 48.303 | 1.627 | 46.178 | 4.899 | 16.808 | 9.399 | 0.000 | 127.785 | 266.666 | 5.500 | 192.875 | 191.333 |
+| shadow leaf | 46.111 | 1.439 | 44.375 | 4.512 | 16.091 | 8.804 | 0.000 | 121.590 | 231.083 | 4.043 | 127.959 | 126.792 |
+| shadow cold | 46.924 | 1.450 | 44.104 | 4.496 | 15.894 | 8.843 | 0.000 | 121.616 | 228.833 | 4.042 | 127.875 | 126.708 |
+| shadow generic | 46.518 | 1.441 | 44.477 | 4.520 | 15.909 | 8.731 | 0.000 | 121.757 | 227.125 | 3.792 | 126.667 | 125.750 |
+| jit leaf | 48.185 | 1.576 | 46.129 | 4.787 | 16.523 | 29.745 | 20.290 | 147.368 | 260.750 | 26.833 | 844.334 | 844.292 |
+| jit cold | 48.651 | 1.580 | 45.994 | 4.737 | 16.452 | 29.532 | 20.082 | 146.990 | 256.584 | 26.543 | 843.333 | 842.500 |
+| jit generic | 48.279 | 1.559 | 46.043 | 4.750 | 16.587 | 29.582 | 20.086 | 147.607 | 261.084 | 26.291 | 844.542 | 844.416 |
+| base-wide leaf | 67.375 | 1.692 | 56.060 | 6.336 | 18.013 | 10.040 | 0.000 | 159.501 | 248.625 | 4.292 | 189.312 | 187.688 |
+| base-wide cold | 67.094 | 1.686 | 55.834 | 6.317 | 17.994 | 10.073 | 0.000 | 159.087 | 249.958 | 4.875 | 190.958 | 187.542 |
+| base-wide generic | 67.068 | 1.664 | 55.649 | 6.314 | 18.165 | 10.050 | 0.000 | 159.014 | 249.646 | 4.521 | 188.875 | 187.458 |
+| shadow-wide leaf | 67.228 | 1.668 | 55.703 | 6.334 | 18.006 | 10.005 | 0.000 | 158.940 | 250.375 | 4.938 | 126.562 | 125.229 |
+| shadow-wide cold | 67.222 | 1.666 | 55.646 | 6.337 | 18.006 | 10.013 | 0.000 | 158.767 | 250.000 | 5.146 | 126.791 | 125.521 |
+| shadow-wide generic | 67.890 | 1.737 | 56.183 | 6.409 | 18.067 | 10.056 | 0.000 | 160.705 | 252.354 | 5.208 | 127.228 | 125.645 |
+
+Shadow denotes A. The 198-body comparisons are separate runs. For leaf
+edits the VM stage range was 125.04–131.74 ms vs 119.67–122.28 ms
+including the alternate records. Unrelated phases shifted together.
+Use the **wide** rows for a paired comparison. These use 64 extra callers,
+256 fillers and four edits of each kind per process, base A A base.
+There is no credible stage speedup. A rebuilds all variants even on
+a cold edit. The current JIT also regenerates all 196 eligible entries
+in the 198-body case (about 60 KB text) for every edit. Final loop
+probes observed 8,193 interpreted or 8,193 JIT frames respectively with
+zero other routes. A uses canonical calls under explicit observation.
+
+In a separate timing of the overlay builder, 118 / 198 / 438 bodies
+gave 4 / 20 / 68 affected callers and the same number of copied sites,
+1,324 / 3,052 / 8,236 extra requested bytes per lease, taking about
+1 / 2 / 5 µs to prepare. In the middle case 1,373 decoded instructions
+occupy 16,476 B before metadata. A leaf edit affects all 20 direct sites
+plus one transitive caller for a recursive dependency scheme. A cold
+edit affects none. The generic edit has one direct caller outside the
+selected copies. In all cases original demand evidence survives. No
+extra lock. Old and current owners cannot reuse one another's copied
+operands merely because they share a slot.
+
+Measure requested heap separately with the existing architecture example
+allocator. Hold an old closure and static, park and queue A tasks before
+bootstrap, keep a fixed A actor while a subscriber adopts B. Check
+11 → 12 vs 102, 42 vs 100, old recipe calling B, repeated updates,
+then drop the lagging actor on each step. Net retired bytes (subtract
+idle actor storage) **271,117 → 274,169**. Live bytes after every
+post-bootstrap edit **15,074,023 → 15,080,127**, flat for 36 vs 27 edits.
+Independent weak markers on empty native tables verified only pinned A,
+lagging and current generations at the checkpoints, all released at
+shutdown. This does not measure RSS or native mappings. Newly introduced
+declarations, types and distinct inherited literals can grow separately.
+
 ## IE06 ARM64 interpreter baseline 2026-12-14
 
 **0.6160× Lua**, micro 0.5728×, macro 0.7019×, rounds 0.6172× and

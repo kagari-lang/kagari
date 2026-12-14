@@ -732,6 +732,7 @@ impl StagedProgram {
 
         poll(cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
+        control::select_calls(&mut bodies, &active_funcs, cancel)?;
         Ok(Self {
             base_image_id: previous.map(|base| base.image.image_id()),
             static_prefix: previous.map_or(0, |base| base.image.static_bindings().len()),

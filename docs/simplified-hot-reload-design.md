@@ -142,6 +142,20 @@ embeds a replaceable body must preserve selection for **old** callers too.
 Updating a global JIT pointer halfway through an activation would violate
 the actor snapshot. The JIT must respect the same activation boundary.
 
+A [linked scalar leaf](architecture/runtime.md#program-product-installation-and-publication)
+keeps its ordinary slot and exact argument/result coordinates. In A,
+a closure computing `10 + value()` can use the proof for `value() = 1`.
+After B changes the closure to `100 + value()` and the helper to return
+2, an actor finishing A still gets 11. On adoption an A closure runs
+its own addition, declines its old site proof and selects B through
+the ordinary slot, giving 12. A B closure can use B's newly linked
+proof and gets 102. The same retained-body rule applies after an await.
+The test for a retained caller already exists for direct calls. No
+mutable entry cell, dependency graph, on-stack replacement or separate
+retirement queue. If future expansion can cross an effect, fault or
+suspension, it needs explicit origin, continuation and root information
+before it can replace that call. See the [measurements](performance-baseline.md#ie16ie18-reload-and-reselection).
+
 ### Publication and adoption
 
 1. Capture the installation and exact committed base. Prepare and link the

@@ -98,10 +98,14 @@ fn divide(x: i32, y: i32) -> i32 {
     x / y
 }
 
+fn increment(x: i32) -> i32 {
+    x + 1
+}
+
 fn calculate(log: Item, x: i32, take: bool) -> i32 {
     log.count += 1;
     if take {
-        divide(10, x)
+        divide(10, increment(x))
     } else {
         -1
     }

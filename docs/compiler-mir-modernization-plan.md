@@ -676,6 +676,361 @@ establish this condition. A scalar-only experiment adds no GC roots and
 does not establish safe elimination of Runtime-owned roots, safepoints, stack
 admission, logical frames or observer semantics.
 
+### IE18 Linked interpreter candidates
+
+All use the original admitted KBC, default GC and opt-in cancellation
+contract. Screen with IE14's 14 development inputs in one group,
+alternating ABBA processes, one warmup and median of three calibrated
+35 ms samples per process. Compare medians across processes. Micro
+ABBA uses the count run's KBC, three warmups and eleven samples, no
+Lua. The extra fixtures change the worker. Micro control uses the same
+harness as the candidates, algorithm control uses the original AWFY
+worker. The two initial drive loops both occupy 15,512 B and have 234
+static SP-relative references at different addresses. Count `[sp` in
+the symbol bounded by `nm -n` and `xcrun llvm-objdump -d`. Static
+references include saved registers and stack locals, not just spills.
+No JIT or AOT code in the VM timings.
+
+| Experiment | Increment ns | Generic ns | Forward ns | Getter ns | AWFY elapsed change | Drive B / SP refs |
+|---|---:|---:|---:|---:|---:|---:|
+| Control near first candidate | 24.71 | 25.98 | 85.55 | 27.73 | reference | 15512 / 234 |
+| F target summary | 15.74 | 17.08 | 64.63 | 19.57 | +0.29% | 15700 / 234 |
+| A alternate records | 6.58 | 7.19 | 78.50 | 29.62 | +2.45% | 16980 / 298 |
+| Delayed physical frame | 24.17 | 25.41 | 93.62 | 27.09 | +3.17% | 16388 / 296 |
+| C linked call action with target copy | 10.31 | 11.32 | 47.47 | 13.53 | −0.85% | 17416 / 256 |
+
+**F.** Record one instruction on a returning scalar leaf including
+constant, checked i32 addition/subtraction, identity or scalar getter.
+After current slot selection and capacity/depth checks, read staged
+arguments and produce the result without a frame. An instrumented
+4,096-step middle → leaf loop falls from 8,193 to 4,097 frames,
+191 to 158 µs. The first screen also elided a frame during explicit
+backend observation, failing jit_entry_exclusions_are_actor_local
+(1 vs expected 2). Excluding observation restored the test, leaving
+all expected counts intact. Other controls pass. Reject a summary
+load in every direct call, especially for ineligible bodies.
+
+**A.** Build a second contiguous array only for modified bodies. Keep
+the exact number of records. Replace pure one-operation scalar calls
+with the operation itself using offset argument indices and a remapped
+caller result. Exclude outgoing references. At frame selection and
+resume, choose the array once for active-image ordinary VM execution,
+outside Host, observation and cancellation, if Scratch already admits
+one more frame and the maximum bank end. Otherwise use canonical
+records. Overflow hands the untouched operation back to the original
+call, preserving its PC. Branches and ARM64 segment bases use the
+selected array. No site guard. This achieves the strongest scalar
+result but adds a live stream pointer and checks at every rebinding,
+including returns from ineligible bodies. Permute regressed 6.34%.
+No evidence that this additional execution representation pays broadly.
+
+**Actual invalidation.** Run the typed handle test with a temporary
+trace at initial and subsequent stream selections. In this execution
+the generated closure body's local index was 122 and the helper site
+ordinal 1. A selects LoadImmI 1 after the first headroom miss. In B
+the retained A body still has that alternative but declines it both
+times it binds. The original call selects B. A new B closure selects
+LoadImmI 2. Assertions give 11, 12, 102. The same candidate passes
+the 13 Runtime and six SDK controls above. Also see the
+[update costs](performance-baseline.md#ie16ie18-reload-and-reselection).
+This is executable evidence for invalidation without OSR even if the
+alternate array itself is discarded.
+
+**Delayed materialization.** Let ARM64 run a newly admitted child on
+its own banks before pushing the frame. At a return, restore immediately.
+At any other stop, push the reserved frame at the exact uncommitted PC,
+including after a completed store. No version speculation. Queens
+improves 3.30%, Towers regresses 10.48% and Vec index regresses 15.1%.
+A second segment exit, return and resume path costs more than the
+eliminated push/pop. Remove this extra handoff.
+
+**C.** At link time mark calls to eligible leaves with an execution
+action. Original operands and canonical opcode survive. A retained
+caller, Host, observation or active native dispatch takes the normal
+route. An ordinary active caller can use the proof after polling and
+checking actual frame and storage headroom. Overflow falls back at
+the call with inputs intact. The first version retains the target's
+operation twice and Bounce regresses 17.49%. Test deriving the action
+without retaining a copy and checking interaction with window clearing.
+
+**C2 and C3.** Drop the redundant target copy. A transient boolean per
+active slot is used only during construction. Each eligible site gets
+one action in the existing 12 B record, restoring CallDirect for canonical
+inspection. Keep the proof with the image. No new root, pointer, version
+counter, per-frame state or recursive expansion. C2 duplicates direct
+admission dispatch. C3 selects inside the existing transfer after current
+target lookup. This changes the price of C2's more isolated fast arm.
+
+| Candidate | Increment | Generic | Forward | Getter | Drive B / SP refs |
+|---|---:|---:|---:|---:|---:|
+| C2 matched control | 24.78 | 25.92 | 85.43 | 28.05 | 15512 / 234 |
+| C2 | 10.64 | 11.71 | 48.87 | 14.09 | 18104 / 293 |
+| C3 matched control | 25.41 | 25.91 | 85.51 | 27.71 | 15512 / 234 |
+| C3 with local arrays | 13.42 | 14.72 | 55.87 | 17.00 | 17116 / 296 |
+
+The combined C3 screen gives −1.58% GM time. Prefer its single admission
+and fallback path over C2 pending integration. Neither control establishes
+an algorithm-level win for call removal. Across all full AWFY inputs
+only 97,154 of 162,685,263 ordinary direct calls completed as scalar
+leaves (96,154 DeltaBlue, 1,000 Queens). Count successful returns without
+observation in a separate diagnostic VM with Rust dispatch. A 1–2% change
+on unrelated workloads with zero hits cannot be credited to call removal.
+The independent script microcases provide the positive evidence.
+Other leaf shapes would need evidence for their own operation semantics.
+
+**Control.** In the nested `divide(10, increment(x))` fixture, warm a
+successful pair first. Check that a one-frame limit permits the untaken
+arm but fails on the inner call even for MAX. With two frames assert
+overflow at `x + 1`, then use −1 and assert division by zero at `x / y`.
+The count store commits once even on each error. Check body, PC, source
+span and idle state. The first C3 build needed a labeled dispatch continue
+from the direct admission block (E0695). Fixed before measuring.
+
+### IE19 Consumers and outgoing capacity
+
+**Case and mechanism.** Consider `[first(), second()]` of managed
+objects. Release already has both results live at the array operation.
+A call between elements could overwrite outgoing storage. If the final
+values are in r1 and r2, name r1 as the base only *at the consumer*.
+This reuses the constructor and preserves rooting, quota, Host checks,
+element order and once-only evaluation. No alias or mutation inference.
+Unordered, repeated and mixed locations keep their copies. The String
+concatenation temporary already uses the same array operation in both
+verification and execution. No scalar extension because native scalar
+locals need not exist in VM memory.
+
+In the full Bounce product, inspect benchmark with `kg inspect` before
+and after. The same 102 locals include the objects in r1–r100 and the
+destination in r101. Replace 100 MoveToOutRef operations into r102–201
+by MakeArrayRef at word 303, base 1 count 100. The new body holds
+224 instructions / 333 words with one outgoing reference. A direct call
+inside the loop uses one staged argument. At 7.5M such returns, the
+accessible suffix to restore falls from 750M to 7.5M slots. This is
+separate from the 150,000 copies removed over 1,500 literals. Capacity
+remains a reusable allocation, the accessible vector length determines
+the conservative scan, and only non-null managed edges can keep an
+object alive. A parked frame uses verifier liveness. No change to
+ordinary access cost, staging semantics or return admission. No high
+water marker. The physical size checked for a new product can shrink.
+
+**Factorial screen.** Use worker A, local array consumption alone,
+C2 alone, both, then reverse. Development grouping with 40 ms, one
+warmup and three samples gives GM elapsed −0.75%, +1.45%, −1.46%.
+For the five algorithms with changed KBC repeat per case at full size
+with two warmups, three samples and no batching. Medians in ms.
+
+| Case | A | Local | C2 | Both |
+|---|---:|---:|---:|---:|
+| NBody | 365.27 | 368.92 | 367.36 | 365.57 |
+| Towers | 1031.72 | 1024.36 | 1027.43 | 1038.61 |
+| Bounce | 599.00 | 540.80 | 706.48 | 537.66 |
+| Storage | 1076.95 | 1071.17 | 1078.39 | 1080.72 |
+| Richards | 1760.68 | 1753.73 | 1795.74 | 1787.15 |
+
+The same C2 code with and without the wide window differs by 23.90%
+of its old elapsed time. That is an interaction, not an additive gain.
+The exact cause of the large sensitivity to unrelated dispatch changes
+is unproved. Keep local consumption and check the combined worker again.
+The first compiler tests expected the old physical layout and failure
+reason. Explicitly check both modes, literal order, no outgoing copies,
+mistyped local range and out-of-window inputs. Verify independently
+that an array keeps both roots across Await and that a missing final
+input fails on definite assignment. A forged range cannot straddle
+the two areas. Charge both structure and repeated flow visits.
+
+#### IE19 argument locations and lifetime
+
+These mechanisms separate producing a value at its destination, encoding
+where it already lives, copying it and borrowing the same storage.
+
+- **Lua 5.4.9.** [explist and funcargs](https://github.com/lua/lua/blob/v5.4.9/lparser.c#L1013-L1069)
+  place each nonfinal argument before parsing the next. [discharge2reg](https://github.com/lua/lua/blob/v5.4.9/lcode.c#L857-L867)
+  patches a relocatable producer's A operand, moving a fixed result only
+  when necessary. A [single call result](https://github.com/lua/lua/blob/v5.4.9/lcode.c#L749-L765)
+  lives at the function's base. [OP_CALL](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1681-L1698)
+  sets the current top for fixed arity. [luaD_precall](https://github.com/lua/lua/blob/v5.4.9/ldo.c#L623-L635)
+  reserves frame space and fills missing parameters.
+  [RETURN1](https://github.com/lua/lua/blob/v5.4.9/lvm.c#L1763-L1789)
+  normally writes back over the function and adjusts top. In `f(a(), g(b()), c())`
+  the single tagged stack lets g work above the first result. Kagari's
+  [consume](../crates/kagari-bytecode/src/verify/flow.rs)
+  invalidates the staged window. Preserve earlier snapshots, then compare
+  a final producer and a whole suffix free of intervening consumers.
+- **LuaJIT 2.1, b82d612f.** [Parser](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/lj_parse.c#L2183-L2187)
+  reserves the extra frame slot for FR2. ARM64 [CALL and CALLT](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_arm64.dasc#L3517-L3563)
+  illustrate the difference. Ordinary calls advance BASE by `8*A+16`,
+  [save the return PC](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_arm64.dasc#L257-L272)
+  and enter over the inputs. Tail reuse can still copy arguments down.
+  [RET1](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_arm64.dasc#L3819-L3851)
+  reads A at PC−4 to invert the slide. [Growth](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_arm64.dasc#L493-L510)
+  reacquires the base before retry. Kagari already overlays staged inputs.
+  Measure usable dead suffixes independently in each bank, excluding
+  watched locals, surviving roots and values needed after the call.
+- **ART android-15.0.0_r1.** [DoCall](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r1/runtime/interpreter/interpreter_common.cc#1416)
+  decodes either a DEX 35c list or 3rc count and first register.
+  [DoCallCommon](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r1/runtime/interpreter/interpreter_common.cc#1287)
+  places parameters at the end of a fresh shadow frame. ARM64 nterp
+  [clears shadow references](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r1/runtime/interpreter/mterp/arm64ng/main.S#392)
+  and [range setup](https://android.googlesource.com/platform/art/+/refs/tags/android-15.0.0_r1/runtime/interpreter/mterp/arm64ng/main.S#624)
+  copies register and reference words backwards before installing new bases.
+  A contiguous encoding can still pay both costs. Count writes, clears
+  and traced words separately on rare wide and frequent narrow calls.
+- **Wasmi v0.46.0.** The translator's [RegisterAlloc](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/translator/stack/register_alloc.rs#L39-L84)
+  grows temporaries and preserved snapshots from opposite ends and compacts
+  preservation indices at finish. [encode_local_set](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/translator/instr_encoder.rs#L697-L797)
+  can redirect the previous result, falling back on preservation conflicts.
+  [Single-result calls](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/translator/relink_result.rs#L126-L143)
+  qualify too. [visit_call](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/translator/visit.rs#L481-L513)
+  selects internal/imported and zero/nonzero arity. Trailing
+  [register lists](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/executor/instrs/call.rs#L194-L260)
+  supply grouped copies under one call. [Return](https://github.com/wasmi-labs/wasmi/blob/v0.46.0/crates/wasmi/src/engine/executor/instrs/return_.rs#L15-L96)
+  writes a distinct caller span before truncation. Compare gathering from
+  exact source lanes with destination placement, preserving independent
+  verification of every entry, consumer and result.
+- **Pulley, Wasmtime c307ec81.** [Call lowering](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/pulley_shared/lower/isle.rs#L75-L120)
+  relaxes up to four integer argument constraints except under PreserveAll.
+  [Allocation](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/pulley_shared/inst/mod.rs#L155-L186)
+  still accounts for fixed results and clobbers. [Emission](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/pulley_shared/inst/emit.rs#L169-L196)
+  trims a matching trailing suffix before selecting call through call4.
+  [Execution](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/pulley/src/interp.rs#L1355-L1416)
+  snapshots inputs before writing ABI registers. Test swaps and repeated
+  arguments. Only a proved placement removes the corresponding data traffic.
+
+#### IE22 what a handler generator actually shares
+
+- **LuaJIT b82d612f.** [DynASM build](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/Makefile#L675-L679)
+  produces an architecture-specific header. [buildvm](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/host/buildvm.c#L189-L216)
+  links and encodes actions at build time. Compare ARM64 CALL above with
+  [x64 CALL](https://github.com/LuaJIT/LuaJIT/blob/b82d612fe6d4d9901e63cb9fb9d7ddd201b03180/src/vm_x64.dasc#L4219-L4230).
+  Both implement the same slide independently. Shared assembler tooling
+  still leaves two implementations to audit.
+- **HotSpot jdk-25+36.** [Initialization](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/interpreter/templateInterpreter.cpp#L41-L78)
+  allocates a StubQueue and generates codelets. A [table](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/interpreter/templateTable.cpp#L367-L381)
+  describes input/output states and a generator. The [common driver](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/interpreter/templateInterpreterGenerator.cpp#L367-L401)
+  owns ordinary dispatch around it. Java i2b still has separate
+  [AArch64](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp#L1628-L1650)
+  and [x86](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/cpu/x86/templateTable_x86.cpp#L1566-L1588)
+  sign-extension templates. Kagari's unsigned byte requires zero extension.
+- **V8 13.8.258.31.** [Builtin setup](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/builtins/setup-builtins-internal.cc#L282-L299)
+  schedules each bytecode/scale generator. [InterpreterAssembler](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/interpreter/interpreter-assembler.h#L19)
+  builds on CodeStubAssembler. The [compilation job](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/compiler/pipeline.cc#L2490-L2507)
+  supplies a dispatch descriptor and [Turboshaft](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/compiler/pipeline.cc#L2415-L2446)
+  emits target code. [Tail dispatch](https://github.com/v8/v8/blob/82ea130494ea43ed0e1bba1ccf97e5db06668ba1/src/compiler/code-assembler.cc#L1488-L1505)
+  is a graph operation. Sharing the body this way requires control of
+  register conventions and a compiler for the handlers.
+- **CPython 3.14.0.** The [integer-add definition](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/bytecodes.c#L632-L665)
+  combines guards, cache space and a micro-op. Compare [tier one](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/generated_cases.c.h#L142-L199)
+  and [tier two](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Python/executor_cases.c.h#L919-L945).
+  Both publish and reload the stack pointer around the same C operation,
+  with different failure exits. The [generator](https://github.com/python/cpython/blob/ebf955df7a89ed0c7968f79faec1de49f61ed7cb/Tools/cases_generator/stack.py#L311-L337)
+  tracks logical versus materialized storage. Sharing this policy requires
+  accurate effects for every operation that can invalidate a loan.
+- **Pulley c307ec81.** The [opcode list](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/pulley/src/lib.rs#L85-L112)
+  generates dispatch around Rust visitor methods for the [match loop](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/pulley/src/interp/match_loop.rs#L20-L38)
+  and [tail loop](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/pulley/src/interp/tail_loop.rs#L155-L187).
+  This revision's latter mode needs explicit tail calls or a manually
+  audited compiler assumption. [Lowering](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/pulley_shared/lower.isle#L1372-L1400)
+  can reuse low bits on reduction and [extend by use width](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/pulley_shared/inst.isle#L773-L799).
+  Kagari's [canonical carriers](architecture/runtime/scalar-execution.md)
+  reverse this opportunity. A verified u8 already contains the u64 bits.
+  Narrowing 256 back to u8 must produce zero before exposure.
+
+These generated handlers belong to the executable or VM, independently of
+individual script updates. Kagari already derives [dispatch keys and layouts](../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
+from Rust. Compare unchanged KBC with and without the leaf after shared
+selection changes. Inspect exit PCs on overflow, cancellation and a mixed
+width loop. A second ISA needs its own measured coverage and ABI tests before
+a generator's cost can be assessed.
+
+#### IE19 Producer placement and sliding calls
+
+Instrument one invocation of each full input in C3. Disable the ARM64
+segment in this **untimed** worker to count every committed Rust dispatch
+and every successful leaf completion without enabling a debugger or
+backend observer. Record body and instruction ordinal. At verification
+record local reads including Watch and array ranges, ordinary and temporary
+writes, exact successors, and outgoing effects. Backwards fixed point
+per instruction, set union over successors and kill definitions before
+adding uses. Count repeated execution, with separate static plans for
+each scale. Two diagnostics agreed on all dynamic figures.
+
+| Dynamic count | Full inputs summed |
+|---|---:|
+| Dispatches including staging | 3,475,572,830 |
+| Local moves ref / scalar | 34,497,014 / 16,583,420 |
+| Outgoing ref / scalar | 364,776,370 / 172,618,026 |
+| Before direct / Native / closure | 360,518,707 / 70,281,630 / 23,516,358 |
+| Before arrays / enums / structures | 27,491,000 / 34,017,027 / 17,364,708 |
+| Before closure construction / tuples / concatenation | 4,084,637 / 120,322 / 7 |
+| Last use at staging | 313,630,211 |
+| Redirectable with tested operation set | 117,925,388 |
+| Of which non-adjacent | 87,071,728 |
+
+**Sliding opportunity.** Of 230,418,411 reference and 130,100,296
+scalar inputs staged before direct calls, ordered contiguous sequences
+cover 131,917,988 and 88,581,637. Exclude an entire bank if any slot
+from its first input to the end of the locals survives across the call
+or is read at the call including watches. This leaves 38,938,682 and
+38,295,117, of which 17,713,471 and 6,365,942 end exactly at the bank
+boundary. Requiring both nonempty banks to pass together gives 64,111,630
+moves, 1.84% of dispatches, before implementing new clobber, stack limits,
+park restore and resume rules. This is a screen, not permission to
+overwrite any live caller. Interface calls (60,162) have distinct prefix
+placement. No immediately staged arguments there in this sample. Managed
+constructors consume storage without transferring ownership of a frame.
+Prefer the useful contiguous consumer over dual variable-base admission.
+
+**Producer experiment.** Walk back from the staging use over a straight
+line with a single entry per instruction. Reject additional reads,
+watches, competing writes, suspension and intervening window effects.
+This includes multiple producers before one call, unlike the earlier
+adjacency estimate. Generate the final destination as an explicit
+constraint on the producer before assembly relaxation. Remove the copy
+while mapping labels, origins and watch boundaries through the new PCs.
+Extend independent verification in the isolated VM to derive an exact
+window write from the checked operation result and a separately bounded
+destination. No local initialization as a side effect. The earlier
+inputs in `f(a(), g(b(), c()), d())` cannot be placed in a single
+fully consumed window. Even returning g directly there would leave it
+exposed to d. The screen found 11,780,057 direct results and 8,890,367
+Native results as sole producers before staging, outside this experiment.
+A useful allocator would need separate nested spans or fixed result
+locations, then prove every join. Current JIT scalar staging has a
+separate packet and managed effects. Do not project experimental window
+bodies to native.
+
+Apply this research pass only to unmodified products from the same
+compiler and input. Cross-process hashing of interned definitions first
+produced byte-identical controls. Discard that run. An assertion caught
+a full-size constant differing from a development immediate in NBody.
+Regenerate the constraints per scale using concrete identities and check
+each original producer and copy. Discard the incomplete run. Run one
+Release VM worker with original, adjacent, aggregate reads, and all
+selected producers (also typed constants and arithmetic), then reverse.
+Three samples with 50 ms calibration, one warmup, 14 development cases.
+GM elapsed changes −0.19%, −0.56%, −0.36%. All-producer CD falls
+32.25 → 31.62 ms, Towers 33.92 → 33.46, Storage rises 31.69 → 32.11.
+Havlak's two controls span 69.63–74.84. CD KBC shrinks 1,705,080 →
+1,682,772 B. Same machine loop and input bounds. ARM64 still issues the
+producer store but omits the subsequent load, store and indirect dispatch
+of the move. Projected savings of 64.80M direct and 45.19M Native copies
+are not a prediction of time. Reject this extra destination class for
+now. Preserve evaluation order, including aliases and traps in later
+arguments.
+
+**Review and checks.** The first depth control's overflowing input
+could mask a missing admission on a successful leaf. Add a successful
+addition under a one-frame limit and check the inner call PC. Correct
+the StrConcatN inspector's old outgoing-only label. Reviewed production
+imports, visibility, typed roots and native projection with a second
+reviewer. No new unsafe, re-export or exception. Scoped Compact array
+and interpolation compiler tests (9), bytecode park and join controls
+(3), Runtime array, alias, async, cancellation and fault controls, the
+13 Runtime and six SDK reload controls, cancellation-enabled Runtime
+sample (3), and three actual JIT cases including a rejected Host array escape pass. Structure, formatting,
+workspace all-target Clippy with warnings denied and diff checks pass.
+Full workspace, other platform and exhaustive backend tests remain CI.
+
 ## 1. Evidence and diagnosis
 
 ### Four-workload attribution at `a7ab9a22c`

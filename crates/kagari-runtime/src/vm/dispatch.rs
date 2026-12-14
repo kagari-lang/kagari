@@ -82,7 +82,6 @@ impl Execution<'_> {
     ) -> Result<RunOutcome<Returned>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled();
         let observing = self.observation.is_some();
-        #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
         let batch = {
             let eligible = debug.is_none() && self.host.is_none();
             #[cfg(test)]
@@ -143,7 +142,7 @@ impl Execution<'_> {
                     *self.scratch.frames.last().expect("active compact frame")
                 };
             }
-            loop {
+            'dispatch: loop {
                 // Only non-collecting operations share the register loan.
                 // Publish its ordinal for observation, transfer, parking or
                 // faults. A taken branch selects a new suffix in this body.
@@ -377,7 +376,7 @@ impl Execution<'_> {
                         suffix = body.suffix(body.switch_target(pc, scalars!(instruction.a())));
                         continue;
                     }
-                    Word(CallDirect) => {
+                    Dispatch::LeafCall | Word(CallDirect) => {
                         let caller = self.publish_pc(pc);
                         poll!({});
                         let slot =
@@ -411,7 +410,21 @@ impl Execution<'_> {
                             let Some(callee) = image.code.body(index) else {
                                 break 'direct None;
                             };
-                            CallHandoff::new(body, caller, bases)
+                            let handoff = CallHandoff::new(body, caller, bases);
+                            if instruction.dispatch == Dispatch::LeafCall
+                                && batch
+                                && !observing
+                                && !native_enabled
+                                && let ResultSlot::Scalar(dst) = result
+                                && let Some(bits) =
+                                    handoff.try_leaf(self.scratch, self.heap, callee, self.limits)
+                            {
+                                registers = self.scratch.registers(frame);
+                                registers.scalars[dst as usize] = bits;
+                                suffix = remaining;
+                                continue 'dispatch;
+                            }
+                            handoff
                                 .try_enter_direct(self.scratch, index, callee, result, self.limits)
                                 .map(|frame| (frame, callee))
                         };

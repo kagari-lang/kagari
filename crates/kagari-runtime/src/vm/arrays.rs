@@ -191,7 +191,7 @@ impl Execution<'_> {
                 let start = frame.ref_base as usize + base as usize;
                 let refs = &self.scratch.refs[start..start + count];
                 self.reject_host_storage(refs)?;
-                // SAFETY: the outgoing window still owns every admitted edge.
+                // SAFETY: the frame still roots every admitted input edge.
                 // No second safepoint between admission and publication.
                 unsafe {
                     self.heap
