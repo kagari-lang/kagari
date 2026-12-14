@@ -284,7 +284,16 @@ location. Heap quotas charge actual storage only.
 
 A linked Buffer operation must preserve vacant-slot faults, full-width
 bounds, storage and parking checks. Publish a loaded reference before
-retiring inputs. No miss may follow a committed write. A linked scalar
+retiring inputs. No miss may follow a committed write. A Buffer
+constructor can use an existing page only when no collection is due.
+Charge the full stride and produce a distinct initialized Buffer even
+at zero length. A [linked reference result](../architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services)
+can also select an existing empty or one-byte String for a valid
+UTF-8 slice on an unlimited heap. This must preserve both boundary
+checks, even for an empty range. A finite quota keeps normal String
+allocation admission. Neither fast path accepts an adapted result.
+
+A linked scalar
 square root uses the [specified width](value-semantics.md#utilities-bounds-and-exact-bits)
 and the ordinary adapter on any installation miss. A method name alone
 never establishes either optimization.

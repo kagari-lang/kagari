@@ -4611,3 +4611,75 @@ targets, failed returns and credit lifetimes. Windows execution remains
 CI work. The gap to raw recursion is still over 4×. Remove writes of
 dead scalar words and reduce pending metadata next to the larger
 collection and String callback costs.
+
+### JV26 Keep short Native reference results out of publication
+
+JV25 improved the machine edges but Havlak still took 892 ms against
+29 ms on warmed HotSpot. In an independent, untimed release worker
+run one warmup and one full input from the paired KBC cache. Exclude
+observation and count every `native_call` and `native_effect` by
+caller and word PC. Read the number pending before the helper, then
+identify the active frame and opcode after publication. Attribute that
+many frames to the triggering site. Cross-check the sum against the
+number of frames individually materialized by `direct::publish`.
+Match Native slots to installed invokers and call sites after linking.
+For example, Havlak's Buffer constructors triggered 5,104,974 of
+5,698,310 published frames. Removing that trigger can move the cost
+to the next stateful operation.
+
+Follow [JV07 page ownership](#jv07-fixed-allocations).
+[OpenJDK 17.0.7 array allocation](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/memAllocator.cpp#L371-L390)
+keeps layout initialization inside allocation before publication to a
+concurrent scanner. Kagari's actor-exclusive heap can reuse its normal
+array initializer between a successful existing-page reservation and
+rooting. No GC can intervene. Check the entire u64 count, element kind,
+layout, collection pressure, quota and page availability. Keep even
+zero-length Buffer identities distinct. No collector state enters CLIF.
+
+[V8 12.4 substrings](https://github.com/v8/v8/blob/12.4.254/src/heap/factory.cc#L977-L990)
+reuse [single-character roots](https://github.com/v8/v8/blob/12.4.254/src/heap/factory-base.cc#L873-L882).
+Kagari's [existing table](../crates/kagari-runtime/src/heap/storage.rs)
+covers empty UTF-8 and ASCII, with no sharing on a finite quota.
+Check the byte range before lookup, including zero-length intervals.
+A subrange of a multibyte character must still fail. Use the exact
+typed adapter on any miss. A callback with the same source signature
+does not qualify. See [selection and transfer](architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services).
+The installed slot and both bank coordinates are the only additional
+arguments. One optional pointer in JitVmCtx serves both operations.
+
+Isolate the two mechanisms on the JV25 inputs, two pairs per full case.
+A Buffer-only trial with a dedicated callback reduced Havlak from
+894.86 to 710.93 ms, DeltaBlue 197.05 → 184.22, CD 374.96 → 364.60
+and JSON 594.54 → 583.91. It left only 12,377 of 2,009,480 Havlak
+constructors on the ordinary path. Publication still reached 3,343,056
+frames, including 1,952,228 from MakeClosure. JV12 standard map full
+and Vec grow stayed within 1%. Replacing this dedicated callback
+with the shared leaf and admitting short slices reduced JSON from
+584.74 to 292.98 ms (ratios 0.499–0.503). Havlak 1.000, CD 1.009,
+DeltaBlue 1.013. Discard the dedicated ABI.
+
+Final vs JV25. Run `benchmarks/tools/awfy_pair.py` with saved workers
+and `--full --engines vm,jit --warmups 1 --samples 2 --runs 2 --only havlak,cd,deltablue,json`.
+These four inputs exercise both allocation-heavy and short-slice-heavy
+sites. Use the last full input of the separate diagnostic worker for
+counts. Each timed JIT case also passed the independent frame check.
+
+| Case | VM time ratio | JIT ms before → after | JIT ratio range | Published frames before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Havlak | 1.005 | 886.12 → 706.48 | 0.790–0.805 | 5698310 → 3343056 |
+| CD | 0.987 | 374.30 → 359.51 | 0.958–0.963 | 797443 → 693390 |
+| DeltaBlue | 1.000 | 194.21 → 186.13 | 0.952–0.965 | 601296 → 494175 |
+| JSON | 0.970 | 593.59 → 292.21 | 0.489–0.496 | 4386701 → 913321 |
+
+Ordinary slice callbacks 2848100 → 240800. JSON retains 449200
+partial comparisons. CD still loads static references 1566708 times.
+The nine micro probes (four Vec operations, two Strings, interface,
+capture and Option) added 1.8% preparation and 1.0% text. Keep the
+general Native call path for cancellation, conversions and misses.
+The eight-crate inventory rose by 117 production and 11 test lines
+to 120911 and 90931. Share repeated SDK linking setup across the
+affected tests. Check oversized capacities, vacancies, invalid UTF-8
+including an empty interior range, retained roots, original PCs and
+finite quotas. Eight Runtime, twelve SDK and three cancellation cases
+passed, as did fixture format, structure, Rust format, workspace Clippy
+and diff. Broader suites and platform validation remain with CI.

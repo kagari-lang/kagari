@@ -478,6 +478,15 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 }
 
 impl Execution<'_> {
+    /// A bounded actor must perform ordinary allocation admission even for
+    /// an empty string. The Native adapter and its JIT leaf share this rule.
+    pub(super) fn shared_literal(&self, text: &str) -> Option<&'static ShortLiteral> {
+        if self.limits.max_heap_bytes != usize::MAX {
+            return None;
+        }
+        ShortLiteral::lookup(text)
+    }
+
     /// An admitted caller may still use a retained layout. A host entry has no caller.
     pub(super) fn native_lease(&self) -> &Arc<CodeLease> {
         self.scratch
@@ -558,7 +567,7 @@ impl Execution<'_> {
                 .map(|value| NativeOutput::Value(NativeValue::Scalar(value)))
                 .ok_or(NativeFault::InvalidScalar)
             }
-            NativeInvoker::Plain(invoke) => invoke(cx, bases),
+            NativeInvoker::Plain(invoke) | NativeInvoker::StringSlice(invoke) => invoke(cx, bases),
             NativeInvoker::Bound(invoke) => invoke(cx, bases),
             NativeInvoker::HostHandles(adapter) => adapter.invoke(cx, bases),
             NativeInvoker::HostText(sink) => cx.string_at(bases[0]).and_then(|text| {
@@ -872,12 +881,10 @@ impl Execution<'_> {
 }
 
 impl NativeCtx<'_, '_> {
-    /// Keep exact allocation admission for actors with a finite heap budget.
     pub(crate) fn shared_string(&self, text: &str) -> Option<NativeString> {
-        if self.execution.limits.max_heap_bytes != usize::MAX {
-            return None;
-        }
-        ShortLiteral::lookup(text).map(NativeString::Static)
+        self.execution
+            .shared_literal(text)
+            .map(NativeString::Static)
     }
 
     /// Fill exactly `len` UTF-8 bytes in the final, unpublished allocation.

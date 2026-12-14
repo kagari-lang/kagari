@@ -1,4 +1,6 @@
-use super::{compile, function_ref, instructions, opcode_pc, release_lowering, warm_inline_call};
+use super::{
+    compile, function_ref, instructions, link_jit, opcode_pc, release_lowering, warm_inline_call,
+};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -643,10 +645,7 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
     opcode_pc(&product, "read_items", Opcode::LoadStaticRef);
     opcode_pc(&product, "churn", Opcode::ArrayRepeatScalar);
     let poisoned_pc = opcode_pc(&product, "read_broken", Opcode::LoadStaticScalar);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let number = program.bind::<(), i32>("read_number").unwrap();
     let store = program.bind::<(), ()>("store_items").unwrap();
     let items = program.bind::<(), i32>("read_items").unwrap();
@@ -735,11 +734,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     let lowering = release_lowering(&cancel);
     let product = prepare(&checked, &lowering).unwrap();
     let pc = opcode_pc(&product, "selected", Opcode::CallInterface);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap()
-        .into_shared();
+    let program = link_jit(product, &cancel).into_shared();
     let selected = program.bind::<(bool,), i32>("selected").unwrap();
     let saved = program.bind::<(), i32>("saved").unwrap();
     let mut actor = program.runtime(Default::default());
@@ -953,15 +948,54 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
 }
 
 #[test]
+fn installed_slice_falls_back_at_its_original_pc_on_invalid_utf8_or_a_finite_quota() {
+    let cancel = CancellationToken::default();
+    let source =
+        include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-string-slice.kgr");
+    let product = compile("memory:///jit-slice.kgr", source, &cancel);
+    let pc = opcode_pc(&product, "slice_bytes", Opcode::CallNative);
+    let program = link_jit(product, &cancel);
+    let slice = program
+        .bind::<(u64, u64), StringRoot>("slice_bytes")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let first = actor.call_with_cancel(slice, (0, 1), &cancel).unwrap();
+    assert_eq!(actor.string(&first).unwrap(), "a");
+    // Even an empty range must start on a boundary. A high offset cannot
+    // alias the one-byte literal through a narrowing conversion.
+    for range in [(2, 2), (1u64 << 32, (1u64 << 32) + 1)] {
+        let Err(error) = actor.call_with_cancel(slice, range, &cancel) else {
+            panic!("an invalid byte range reached a shared literal");
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        assert_eq!(error.location().unwrap().word_pc(), pc);
+    }
+    let empty = actor.call_with_cancel(slice, (7, 7), &cancel).unwrap();
+    assert_eq!(actor.string(&empty).unwrap(), "");
+    let owned = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
+    assert_eq!(actor.string(&owned).unwrap(), "é🙂");
+    assert_eq!(actor.string(&first).unwrap(), "a");
+    assert_eq!(actor.jit_entries(), 5);
+
+    let mut bounded = program.runtime(RuntimeLimits {
+        max_heap_bytes: 0,
+        ..Default::default()
+    });
+    let Err(error) = bounded.call_with_cancel(slice, (0, 1), &cancel) else {
+        panic!("a finite quota must admit even a one-byte slice");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), pc);
+    assert_eq!(bounded.jit_entries(), 1);
+}
+
+#[test]
 fn literal_free_wrapper_cannot_lend_the_outer_modules_table_to_its_leaf() {
     let cancel = CancellationToken::default();
     let source = include_str!("../fixtures/embedding/jit/module-literals.kgr");
     let product = compile("memory:///module-literals.kgr", source, &cancel);
     opcode_pc(&product, "select", Opcode::CallDirect);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let select = program.bind::<(bool,), StringRoot>("select").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();

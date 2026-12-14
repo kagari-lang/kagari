@@ -56,7 +56,7 @@ impl CompactBinding {
     }
 
     pub(crate) fn string_slice() -> Self {
-        typed::<Slice>().into_binding()
+        Operation::string_slice::<Slice>().into_binding()
     }
 
     pub(crate) fn string_trim() -> Self {

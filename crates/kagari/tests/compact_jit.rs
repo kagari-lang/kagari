@@ -30,7 +30,7 @@ use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
     compact::{
-        LinkError, ReflectionAccessError, Runtime, RuntimeLimits, TypedFunc,
+        LinkError, Program, ReflectionAccessError, Runtime, RuntimeLimits, TypedFunc,
         jit::JitPreparationError,
     },
     error::RuntimeErrorKind,
@@ -85,6 +85,13 @@ fn compile(uri: &str, source: &str, cancel: &CancellationToken) -> VerifiedCompa
         .unwrap_or_else(|error| panic!("check {uri}: {error}"));
     prepare(&checked, &release_lowering(cancel))
         .unwrap_or_else(|error| panic!("prepare {uri}: {error}"))
+}
+
+fn link_jit(product: VerifiedCompactProgram, cancel: &CancellationToken) -> Program {
+    with_jit(core_engine(cancel).unwrap())
+        .unwrap()
+        .link(product, cancel)
+        .unwrap()
 }
 
 fn function_ref(product: &VerifiedCompactProgram, name: &str) -> FunctionRef {

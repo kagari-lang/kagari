@@ -161,6 +161,36 @@ status alone and its first failure wins.
 
 ## Native call, prepared slots and mutable services
 
+An [installed reference leaf](../../../crates/kagari-runtime/src/code/compiled.rs)
+can return a root without publishing its pending callers. The linker
+requires a sealed adapter and a direct result without an interface
+conversion. It stores the installed slot in the JIT projection. No
+function name or provider address is a proof. Like other installed
+primitives this requires the current image, no execution cancellation
+or observations, and unrestricted storage.
+
+```mermaid
+flowchart LR
+    L[Linked invoker and direct result] --> J[Image-local leaf slot]
+    J --> A{Active invocation and eligible storage}
+    A -->|Yes| R[Read current staged inputs]
+    R --> B{Initialized object available without GC}
+    B -->|Yes| S[Root result then retire outgoing roots]
+    A -->|No| C[Original Native call and PC]
+    B -->|No| C
+    C --> P[Publish pending frames before any safepoint]
+```
+
+The [leaf](../../../crates/kagari-runtime/src/vm/jit.rs) reads the
+running frame's banks, which may be ahead of the last published frame.
+For `Buffer<i16>::new(2)` the [heap](../../../crates/kagari-runtime/src/heap/arrays.rs)
+can charge an existing 16-byte slot and initialize two zeros. For
+`"aé".slice(0, 1)` the same callback can obtain the existing
+[static String](../runtime.md#values-and-roots) on an unlimited heap.
+Neither operation may change bank addresses or collect. A miss leaves
+both arguments and heap ownership intact. Only the ordinary Native
+call can grow the heap, collect, or report a range or quota fault.
+
 A Native call uses an installed adapter and checked import layout and callable
 requirements. The [call site](../../../crates/kagari-runtime/src/vm/native.rs)
 borrows the executing body and record from its lease. These determine

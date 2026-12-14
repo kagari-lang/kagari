@@ -226,10 +226,14 @@ pub struct Operation(Adapter);
 /// Select a typed adapter, including its managed storage and result codecs.
 /// Pass this to a module selector or to `HostPackage::bind_native`.
 pub fn typed<N: NativeFn>() -> Operation {
+    typed_with::<N>(NativeInvoker::Plain)
+}
+
+fn typed_with<N: NativeFn>(invoker: fn(NativeThunk) -> NativeInvoker) -> Operation {
     Operation(Adapter::Exact {
         signature: signature::<N::Args, N::Output>(),
         receiver_access: None,
-        invoker: NativeInvoker::Plain(invoke::<N>),
+        invoker: invoker(invoke::<N>),
         encoding: ResultEncoding::typed::<N::Output>(),
         storage: typed_storage::<N::Args, N::Output>().into_boxed_slice(),
     })
@@ -279,6 +283,14 @@ impl Operation {
         })
     }
 
+    /// Only the bundled slice adapter may opt into a shared short result.
+    pub(super) fn string_slice<N>() -> Self
+    where
+        N: NativeFn<Args = (&'static str, u64, u64), Output = NativeString>,
+    {
+        typed_with::<N>(NativeInvoker::StringSlice)
+    }
+
     pub(super) fn string_length() -> Self {
         Self(Adapter::Exact {
             signature: signature::<(&str,), u64>(),
@@ -309,6 +321,7 @@ type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + 
 #[derive(Clone)]
 pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
+    StringSlice(NativeThunk),
     Bound(Arc<BoundThunk>),
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
@@ -324,6 +337,7 @@ impl fmt::Debug for NativeInvoker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
+            Self::StringSlice(_) => "StringSlice",
             Self::Bound(_) => "Bound",
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",

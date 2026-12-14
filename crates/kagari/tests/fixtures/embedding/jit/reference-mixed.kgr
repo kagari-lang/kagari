@@ -166,8 +166,8 @@ pub fn accumulate(items: [i32], bias: i32, delta: i32) -> i32 {
     add(delta)
 }
 
-pub fn from_buffer(index: u64) -> i32 {
-    val buffer: Buffer<i16> = Buffer::new(2u64);
+pub fn from_buffer(count: u64, index: u64) -> i32 {
+    val buffer: Buffer<i16> = Buffer::new(count);
     buffer.write(1u64, -128i16);
     buffer.read(index) as i32
 }

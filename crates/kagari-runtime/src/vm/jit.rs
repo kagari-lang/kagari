@@ -18,6 +18,7 @@ use kagari_exec::{
     abi::native_call::{
         EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
     },
+    declarations::native::BufferMethod,
     jit::{JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitVmCtx, PollSite, ScalarTrap},
 };
 use kagari_types::{
@@ -34,6 +35,8 @@ use crate::{
         compiled::{CompiledCode, NativeTier},
     },
     compact::jit::BackendCounts,
+    heap::GcSlot,
+    native::binding::NativeInvoker,
 };
 
 use super::{Execution, Fault, FaultOrigin, Location, Returned, Vm, valid_scalar};
@@ -251,6 +254,7 @@ impl Execution<'_> {
         context.constant_owner = constant_owner;
         if unrestricted_storage {
             context.reserve = Some(reserve);
+            context.ref_leaf = Some(ref_leaf);
         }
         context.finish = Some(direct::finish);
         // An explicitly polled scalar leaf needs logical space only.
@@ -482,11 +486,50 @@ impl Invocation<'_, '_> {
 unsafe extern "C" fn reserve(runtime: *mut c_void, class: usize) -> *mut u8 {
     // SAFETY: the running invocation lends its allocator exclusively.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    match catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the verified plan uses this exact size class and commits
-        // the complete object before another transfer or safepoint.
-        unsafe { state.execution.heap.reserve_native(class) }
-    })) {
+    // SAFETY: the verified plan uses this exact size class and commits
+    // the complete object before another transfer or safepoint.
+    leaf(state, |e, _| unsafe { e.heap.reserve_native(class) })
+}
+
+/// A same-image call with a direct object result. Read the current window,
+/// which can be above the last published frame. No operation can collect.
+unsafe extern "C" fn ref_leaf(
+    runtime: *mut c_void,
+    slot: u32,
+    ref_base: u32,
+    scalar_base: u32,
+) -> *mut u8 {
+    // SAFETY: as for reserve. The pinned image owns this installed slot.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    leaf(state, |e, banks| {
+        let args = banks.scalars.wrapping_add(scalar_base as usize);
+        match &e.image.native_call(slot).invoker {
+            NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
+                // SAFETY: the constructor takes a single staged u64.
+                e.heap.try_new_buffer(buffer.kind, unsafe { args.read() })
+            }
+            NativeInvoker::StringSlice(_) => {
+                // SAFETY: the checked receiver and both offsets remain in
+                // their original slots. The shared heap loan excludes GC.
+                let (source, start, end) = unsafe {
+                    let input = banks.roots.cast::<GcSlot>().add(ref_base as usize).read();
+                    (e.heap.string(input).ok()?, args.read(), args.add(1).read())
+                };
+                let text = source.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?;
+                let literal = e.shared_literal(text)?;
+                // Retain provenance over the entire immutable object.
+                Some(ptr::from_ref(literal).cast_mut().cast())
+            }
+            _ => None,
+        }
+    })
+}
+
+fn leaf(
+    state: &mut Invocation<'_, '_>,
+    run: impl FnOnce(&mut Execution<'_>, &JitBanks) -> Option<*mut u8>,
+) -> *mut u8 {
+    match catch_unwind(AssertUnwindSafe(|| run(state.execution, &state.banks))) {
         Ok(slot) => slot.unwrap_or(ptr::null_mut()),
         Err(panic) => {
             state.stopped = Some(Stopped::Panic(panic));

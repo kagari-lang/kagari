@@ -6,7 +6,11 @@
 use crate::scalar::Scalar;
 use kagari_exec::heap::ArrayKind;
 
-use super::{GcError, GcHeap, GcSlot, page::SLOT_SIZES, storage::arrays::ArrayLayout};
+use super::{
+    GcError, GcHeap, GcSlot,
+    page::{Classes, SLOT_SIZES},
+    storage::arrays::ArrayLayout,
+};
 
 #[cfg(test)]
 mod tests;
@@ -44,6 +48,19 @@ pub(crate) enum ArrayInit<'a> {
 }
 
 impl GcHeap {
+    /// Reserve a new Buffer only if the ordinary allocation poll is a no-op.
+    /// Never share even an empty Buffer. The caller roots the fresh object.
+    pub(crate) fn try_new_buffer(&mut self, kind: ArrayKind, count: u64) -> Option<*mut u8> {
+        let layout = ArrayLayout::new(kind, u32::try_from(count).ok()?).ok()?;
+        let class = Classes::class_for(layout.complete)?;
+        let ptr = self.reserve_existing(class)?;
+        let slot = ptr.uninitialized();
+        // SAFETY: the exact slot fits this array. Zero scalars and vacant
+        // reference slots introduce no edges and cannot cause collection.
+        unsafe { layout.initialize(ptr, false, None) };
+        Some(slot)
+    }
+
     /// Allocate zero scalars or NULL managed slots. Never has only the empty layout.
     /// `poll` is the actor's allocation safepoint. Keep all inputs in live banks
     /// or scoped roots; install the result in a reserved root before polling again.

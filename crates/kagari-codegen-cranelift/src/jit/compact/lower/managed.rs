@@ -597,6 +597,36 @@ impl BodyLowering<'_> {
         self.require(active, miss);
         let roots = self.roots();
         let scalar = match kind {
+            InstalledOp::RefLeaf { slot, dst } => {
+                // Inputs already occupy the ordinary call windows. A miss
+                // retains both, including the receiver and full-width offsets.
+                debug_assert!(self.region.is_none());
+                let leaf = self.builder.ins().load(
+                    self.pointer,
+                    MemFlagsData::trusted(),
+                    self.vmctx,
+                    offset_of!(JitVmCtx, ref_leaf) as i32,
+                );
+                let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
+                self.require(enabled, miss);
+                let mut sig = Signature::new(self.builder.func.signature.call_conv);
+                sig.params.push(AbiParam::new(self.pointer));
+                sig.params.extend([AbiParam::new(types::I32); 3]);
+                sig.returns.push(AbiParam::new(self.pointer));
+                let sig = self.builder.import_signature(sig);
+                let [target, refs, scalars] = [slot, receiver, index]
+                    .map(|n| self.builder.ins().iconst(types::I32, i64::from(n)));
+                let call = self.builder.ins().call_indirect(
+                    sig,
+                    leaf,
+                    &[self.runtime, target, refs, scalars],
+                );
+                let slot = self.builder.inst_results(call)[0];
+                let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
+                self.require(valid, miss);
+                self.store_root(roots, dst, slot)?;
+                None
+            }
             InstalledOp::Sqrt(width, dst) => {
                 let ty = match width {
                     FloatType::F32 => ValueType::F32,

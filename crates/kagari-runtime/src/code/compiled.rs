@@ -15,7 +15,10 @@ use kagari_exec::{
 use crate::{
     compact::jit::{JitPreparationConfig, JitPreparationError, TieredStats, tier::Tiered},
     heap::{GcHeap, storage::NativeTail},
-    native::binding::NativeInvoker,
+    native::{
+        array::PreparedBuffer,
+        binding::{NativeInvoker, PreparedNativeResult, PreparedRefResult},
+    },
 };
 
 use super::{
@@ -209,8 +212,26 @@ impl NativeDispatch {
                 if wire.opcode() != Opcode::CallNative {
                     continue;
                 }
-                let linked = self.get(wire.extension().function_target());
+                let slot = wire.extension().function_target();
+                let linked = self.get(slot);
                 let kind = match (&linked.invoker, wire.direct_result()) {
+                    (
+                        NativeInvoker::StringSlice(_)
+                        | NativeInvoker::Buffer(PreparedBuffer {
+                            operation: BufferMethod::New,
+                            ..
+                        }),
+                        Some(ResultSlot::Ref(dst)),
+                    ) if matches!(
+                        linked.result,
+                        PreparedNativeResult::Ref {
+                            encoding: PreparedRefResult::Direct,
+                            vtable: None
+                        }
+                    ) =>
+                    {
+                        InstalledOp::RefLeaf { slot, dst }
+                    }
                     (NativeInvoker::Sqrt(width), Some(ResultSlot::Scalar(dst))) => {
                         InstalledOp::Sqrt(*width, dst)
                     }

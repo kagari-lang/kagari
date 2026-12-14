@@ -1,4 +1,6 @@
-use super::{compile, function_ref, instructions, opcode_pc, release_lowering, warm_inline_call};
+use super::{
+    compile, function_ref, instructions, link_jit, opcode_pc, release_lowering, warm_inline_call,
+};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -67,10 +69,7 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         .unwrap()
         .identity
         .clone();
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let caller = program
@@ -475,10 +474,7 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     let write_pc = opcode_pc(&product, "put", Opcode::ArraySetScalar);
     let unit_pc = opcode_pc(&product, "unit_at", Opcode::ArrayGetScalar);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let put = program.bind::<(ArrayRoot<i32>, i64), ()>("put").unwrap();
@@ -547,10 +543,7 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "update", Opcode::GetEnumPayloadRef);
     opcode_pc(&product, "widen", Opcode::GetEnumPayloadScalar);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let carry = program
@@ -578,10 +571,7 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let write_pc = opcode_pc(&product, "write_read", Opcode::CallDirect);
     let divide_pc = opcode_pc(&product, "write_read", Opcode::NumericBinary);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let write_read = program.bind::<(i32, i32), i32>("write_read").unwrap();
     let nested = program.bind::<(i32,), i32>("nested").unwrap();
@@ -636,10 +626,7 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let pc = opcode_pc(&product, "fresh", Opcode::MakeStruct);
     let call = opcode_pc(&product, "fresh", Opcode::CallDirect);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let fresh = program.bind::<(i32,), i32>("fresh").unwrap();
     let twice = program.bind::<(i32,), i32>("twice").unwrap();
@@ -690,10 +677,7 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
         include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-generic-interface.kgr");
     let cancel = CancellationToken::default();
     let product = compile("memory:///routed.kgr", SOURCE, &cancel);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let routed = program.bind::<(bool,), i32>("routed").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.start_backend_observation();
@@ -720,10 +704,7 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     let pc = opcode_pc(&product, "consume", Opcode::NumericBinary);
     let array_pc = opcode_pc(&product, "consume", Opcode::MakeArrayRef);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let handoff = program
@@ -799,10 +780,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     let pc = opcode_pc(&product, "attempt", Opcode::CallDirect);
     let nested = opcode_pc(&product, "select_wrapper", Opcode::CallDirect);
     let add = opcode_pc(&product, "select_value", Opcode::AddI32);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let attempt = program
@@ -878,10 +856,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
 fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let accumulate = program
@@ -938,16 +913,13 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
 fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
-    let read_pc = instructions(&product, "from_buffer")
+    let mut calls = instructions(&product, "from_buffer")
         .iter()
-        .rfind(|op| op.opcode == Opcode::CallNative)
-        .unwrap()
-        .start_pc;
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
-    let from_buffer = program.bind::<(u64,), i32>("from_buffer").unwrap();
+        .filter(|op| op.opcode == Opcode::CallNative);
+    let new_pc = calls.next().unwrap().start_pc;
+    let read_pc = calls.next_back().unwrap().start_pc;
+    let program = link_jit(product, &cancel);
+    let from_buffer = program.bind::<(u64, u64), i32>("from_buffer").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         frames: 1,
         ..Default::default()
@@ -955,11 +927,25 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     // The installed scalar Buffer adapter needs no child frame.
     // A failed fast bounds check must use the original Native call PC.
     assert_eq!(
-        actor.call_with_cancel(from_buffer, (1,), &cancel).unwrap(),
+        actor
+            .call_with_cancel(from_buffer, (2, 1), &cancel)
+            .unwrap(),
         -128
     );
+    // A populated page must not turn an oversized capacity into a small Buffer.
+    let oversized = actor
+        .call_with_cancel(from_buffer, ((1u64 << 32) + 2, 1), &cancel)
+        .unwrap_err();
+    assert_eq!(oversized.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(oversized.location().unwrap().word_pc(), new_pc);
+    assert_eq!(
+        actor
+            .call_with_cancel(from_buffer, (2, 0), &cancel)
+            .unwrap(),
+        0
+    );
     let bounds = actor
-        .call_with_cancel(from_buffer, ((1u64 << 32) + 1,), &cancel)
+        .call_with_cancel(from_buffer, (2, (1u64 << 32) + 1), &cancel)
         .unwrap_err();
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     assert_eq!(bounds.location().unwrap().word_pc(), read_pc);
@@ -968,7 +954,9 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
         "buffer.read(index)"
     );
     assert_eq!(
-        actor.call_with_cancel(from_buffer, (1,), &cancel).unwrap(),
+        actor
+            .call_with_cancel(from_buffer, (2, 1), &cancel)
+            .unwrap(),
         -128
     );
 }
@@ -979,10 +967,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     let limit_pc = opcode_pc(&product, "selected", Opcode::CallDirect);
     let add_pc = opcode_pc(&product, "increment", Opcode::AddI32Imm);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let select = program
@@ -1088,10 +1073,7 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
     let [_, write_pc, read_pc] = calls[..] else {
         panic!("expected new, write, read")
     };
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let exchange = program
@@ -1138,10 +1120,7 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
 fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let small = program
@@ -1195,10 +1174,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "through", Opcode::CallClosure);
-    let program = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .link(product, &cancel)
-        .unwrap();
+    let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let choose = program
