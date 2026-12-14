@@ -3342,7 +3342,7 @@ do not need native preparation.
 | [Verified MIR](../crates/kagari-mir/src/passes.rs) | Compiler, one checked transformation sequence | Existing promotion, memory, CSE and loop passes can use permanent local proofs. Reverify results and preserve source and update obligations. |
 | [InlineTarget](../crates/kagari-bytecode/src/verify/inline.rs) | Verifier, exact sealed product | One checked expression plus depth and bank demands serves two consumers. A new implementation can invalidate the choice of callee. |
 | [PreparedFunc](../crates/kagari-runtime/src/code.rs) and [JitBody](../crates/kagari-exec/src/jit.rs) | Runtime installation, selected code image | VM actions and native projections have different consumers. Installed provider identity and layout belong at link. Do not push backend policy into the wire format. |
-| JitBanks and JitLink | Running activation and suspended native parent | Preserve live roots, fault PCs and completed effects before a collecting call. Reborrow bank bases after helpers. |
+| [JitBanks and Scratch](architecture/runtime/calls.md#same-image-machine-calls) | Running activation and suspended native parents | Preserve roots, fault PCs and completed effects. Reborrow bank bases after helpers. JV24 removed JitLink. |
 | [CLIF](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs) | Backend, one compilation | Choose instructions, registers and cold paths from supplied proofs. No type resolution or independent reload policy. |
 
 For example, a parked v1 Future resumes its old body after publication, but
@@ -4553,3 +4553,61 @@ successful publication step independently of elapsed time.
 Eight Runtime, five codegen, 15 SDK and six cancellation SDK cases,
 fixture formatting, structure, format, workspace Clippy and diff passed.
 Other platforms and complete suites remain CI work.
+
+### JV25 Carry call credit and both results in machine values
+
+After JV24 even a scalar child loaded the caller's arguments, published
+a scalar word and terminal PC in memory, and wrote and restored a
+shared credit word. A caller with two children then had to invalidate
+the first PC before it could fault itself. Keep just one C protocol
+for Runtime and AOT. Use a private signature between functions in one
+pinned JIT image. See the [call graph and ownership](architecture/runtime/calls.md#same-image-machine-calls)
+and [declarations](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs).
+
+[Wasmtime direct calls](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/crates/cranelift/src/func_environ.rs#L1829-L1885)
+add explicit context operands to user values. Kagari has one invocation
+and a conservative four-lane resource bound. Supply the child's reduced
+bound as an SSA value. The caller's bound remains valid after any
+successful helper because backing storage cannot shrink below the
+admitted capacity. This also applies to siblings after publication.
+Keep the platform convention. Cranelift 0.137.1 can return two integer
+words on [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/abi.rs#L161-L201)
+and [x64 including Windows](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/abi.rs#L987-L1023).
+Rust never calls this pair signature. The adapter returns a C status
+and writes only a successful outer result. Compare the whole control
+word to the verified terminal set. A nonzero high half precludes a
+match even when the low half happens to be a valid PC. The ordinary
+finish callback still owns published children and pending faults.
+
+Four JV14 pairs on the JV24 products. Passing up to two scalar words
+unconditionally cut Fibonacci from 106.67 to 97.12 µs but raised the
+removable call loop from 6.46 to 7.23. CLIF carried the limit unchanged.
+AArch64 VCode and final text moved it from x25 to x2 and back, with
+an extra jump per iteration. Using the bank for all inputs recovered
+6.65 but lost 6.6% on recursion vs register inputs. Keep the bank for
+loops and wider calls. Final loop 6.46 vs JV24 6.48, recursion 98.25
+vs 106.65. Recursive core 892 B / 208 B stack bound plus 104 / 144
+for its outer adapter. JV24 924 / 224. Stateless closure 46.96 → 31.46,
+captured read 62.48 → 65.69, captured cell 140.04 → 134.06. Result
+chain 124.23 → 131.96. Neither slower loop gained a machine child
+inside its loop. Both still check the same capture or tagged storage
+on every iteration. Their register and branch placements changed.
+Revisit these costs with root and checked-layout facts.
+Original / micro subset / forms preparation ratios 1.040 / 1.046 /
+1.023, text 1.013 / 1.017 / 1.006. Adapters are still generated for
+targets reached only by successful substitutions. Do not duplicate
+the region selection pass to remove those. Revisit at call planning.
+
+Full JV24 JIT screen, two alternating pairs per case. Micro / macro /
+overall 0.980 / 0.960 / 0.973. 198.93 → 193.51 ms overall.
+Richards 458.55 → 422.43, Towers 213.96 → 203.95, List 224.69 →
+218.33. NBody 87.49 → 88.11. All 14 full native. Five codegen cases
+including independent Unit success, adapter trap and parent PC checks,
+17 SDK and six cancellation cases passed. Split specialization cases
+from the over-limit codegen test module. Structure, format, workspace
+Clippy and diff passed. Eight-crate inventory 120794 production,
+90920 test. Independent ABI review checked capture arity, both machine
+targets, failed returns and credit lifetimes. Windows execution remains
+CI work. The gap to raw recursion is still over 4×. Remove writes of
+dead scalar words and reduce pending metadata next to the larger
+collection and String callback costs.

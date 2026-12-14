@@ -1,19 +1,22 @@
 //! Same-image direct calls overlap the caller's outgoing area with the
-//! child's Scratch frame. Only the ABI result word lives on the stack.
+//! child's Scratch frame. The result stays in registers until publication.
 use super::{BodyLowering, call::capacity, check_cancel};
-use crate::{internal_error, jit::compact::Target};
+use crate::{
+    internal_error,
+    jit::compact::abi::{self, Target, direct_sites},
+};
 use cranelift_codegen::ir::{
     self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
 };
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{DirectCall, JitBanks, JitBody, JitCapacity, JitInstruction, JitVmCtx};
-use std::{collections::BTreeMap, mem::offset_of, slice};
+use kagari_exec::jit::{DirectCall, JitBanks, JitBody, JitCapacity, JitVmCtx};
+use std::{collections::BTreeMap, mem::offset_of};
 
 #[derive(Default)]
 pub(super) struct DirectCalls {
-    entries: BTreeMap<usize, (ir::FuncRef, Option<u32>)>,
+    entries: BTreeMap<usize, (ir::FuncRef, Target)>,
     finish: Option<ir::SigRef>,
 }
 
@@ -29,20 +32,12 @@ impl DirectCalls {
         if !targets.is_empty() {
             for instruction in body.blocks.iter().flat_map(|b| &b.instructions) {
                 check_cancel(cancel)?;
-                let sites = match instruction {
-                    JitInstruction::Direct(site) => slice::from_ref(site.as_ref()),
-                    JitInstruction::Dispatch(group) => group.as_ref(),
-                    _ => continue,
-                };
-                for site in sites {
+                for site in direct_sites(instruction) {
                     let Some(Some(target)) = targets.get(site.target) else {
                         continue;
                     };
                     calls.entries.entry(site.target).or_insert_with(|| {
-                        (
-                            module.declare_func_in_func(target.id, function),
-                            target.literals,
-                        )
+                        (module.declare_func_in_func(target.id, function), *target)
                     });
                 }
             }
@@ -54,8 +49,8 @@ impl DirectCalls {
 /// The bank addresses are usable on return only if the child is still pending.
 struct Child {
     parent: [ir::Value; 2],
-    child: [ir::Value; 2],
-    out: ir::Value,
+    top: ir::Value,
+    inputs: Vec<ir::Value>,
 }
 
 impl BodyLowering<'_> {
@@ -152,7 +147,7 @@ impl BodyLowering<'_> {
         if self.try_region(site, cancel)? {
             return Ok(());
         }
-        let Some(&(function, literals)) = self.direct_calls.entries.get(&site.target) else {
+        let Some(&(function, target)) = self.direct_calls.entries.get(&site.target) else {
             return self.fallback_call(site, cancel);
         };
         let flags = MemFlagsData::trusted();
@@ -161,14 +156,15 @@ impl BodyLowering<'_> {
         };
         let cost = JitCapacity::demand(1, 1, site.consumed)
             .ok_or_else(|| internal_error("invalid child displacement"))?;
-        let (available, ready) = capacity(&mut self.builder, self.vmctx, demand);
+        let available = self.calls.credit;
+        let ready = capacity(&mut self.builder, available, demand);
         let slow = self.builder.create_block();
         let fast = self.builder.create_block();
         let join = self.builder.create_block();
         self.builder.set_cold_block(slow);
         // A literal-free intermediate can cross modules without switching
         // tables. Compare with the actual outer table even for local calls.
-        if let Some(owner) = literals {
+        if let Some(owner) = target.literals {
             let table = self.builder.ins().load(
                 types::I32,
                 flags,
@@ -186,12 +182,13 @@ impl BodyLowering<'_> {
         self.fallback_call(site, cancel)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(fast);
-        let frame = self.enter_child(site, slow)?;
-        let (status, terminal) = self.invoke_child(function, &frame, available, cost);
+        let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
+        let frame = self.enter_child(site, slow, credit, target.words)?;
+        let (bits, terminal) = self.invoke_child(function, &frame);
         let Child {
             parent: [roots, scalars],
-            child: [top, _],
-            out,
+            top,
+            ..
         } = frame;
         let pending = self.builder.ins().load(
             self.pointer,
@@ -203,9 +200,7 @@ impl BodyLowering<'_> {
         // later nested call restores zero before returning here.
         let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, pending, 0);
         let (valid, returned) = self.terminal(site, terminal)?;
-        let ok = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 0);
         let success = self.builder.ins().band(live, valid);
-        let success = self.builder.ins().band(success, ok);
         let ordinary = self.builder.create_block();
         let publish = self.builder.create_block();
         self.builder.set_cold_block(publish);
@@ -214,6 +209,9 @@ impl BodyLowering<'_> {
             .brif(success, ordinary, &[], publish, &[]);
 
         self.builder.switch_to_block(publish);
+        let status = abi::status(&mut self.builder, terminal);
+        let out = self.result_address();
+        self.builder.ins().store(flags, bits, out, 0);
         self.finish_child(status, terminal, out);
         let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
@@ -230,7 +228,9 @@ impl BodyLowering<'_> {
         self.clear_outgoing(roots, site.first_out, site.clear)?;
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
-        self.load_scalar_result(site.result, out)?;
+        if let Some(dst) = site.result {
+            self.write_bits(dst, bits)?;
+        }
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
         Ok(())
@@ -240,9 +240,10 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         slow: ir::Block,
+        credit: ir::Value,
+        words: Option<usize>,
     ) -> Result<Child, BackendCompileError> {
         let flags = MemFlagsData::trusted();
-        let out = self.result_address();
         let roots = self.roots();
         let scalars = self.scalar_bank();
         // Both complete ends were admitted. Each empty user window
@@ -259,8 +260,10 @@ impl BodyLowering<'_> {
             Some(inputs) => self.captures(roots, inputs, slow)?,
             None => (Vec::new(), Vec::new()),
         };
-        self.populate(
+        let inputs = self.populate(
             site,
+            credit,
+            words,
             roots,
             [top, local],
             [&captured_refs, &captured_scalars],
@@ -287,36 +290,14 @@ impl BodyLowering<'_> {
         self.set_banks(pending, top, local);
         Ok(Child {
             parent: [roots, scalars],
-            child: [top, local],
-            out,
+            top,
+            inputs,
         })
     }
 
-    fn invoke_child(
-        &mut self,
-        function: ir::FuncRef,
-        frame: &Child,
-        available: ir::Value,
-        cost: u64,
-    ) -> (ir::Value, ir::Value) {
+    fn invoke_child(&mut self, function: ir::FuncRef, frame: &Child) -> (ir::Value, ir::Value) {
         let flags = MemFlagsData::trusted();
-        let local = frame.child[1];
-        let out = frame.out;
-        let adjusted = self.builder.ins().iadd_imm_s(available, -(cost as i64));
-        self.builder.ins().store(
-            flags,
-            adjusted,
-            self.vmctx,
-            offset_of!(JitVmCtx, capacity) as i32,
-        );
-        let call = self.builder.ins().call(function, &[self.vmctx, local, out]);
-        let status = self.builder.inst_results(call)[0];
-        self.builder.ins().store(
-            flags,
-            available,
-            self.vmctx,
-            offset_of!(JitVmCtx, capacity) as i32,
-        );
+        let call = self.builder.ins().call(function, &frame.inputs);
         let offset = offset_of!(JitVmCtx, direct_entries) as i32;
         let count = self
             .builder
@@ -324,22 +305,8 @@ impl BodyLowering<'_> {
             .load(types::I64, flags, self.vmctx, offset);
         let count = self.builder.ins().iadd_imm_u(count, 1);
         self.builder.ins().store(flags, count, self.vmctx, offset);
-        let terminal = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.vmctx,
-            offset_of!(JitVmCtx, return_pc) as i32,
-        );
-        // A child success cannot supply a terminal PC for the parent
-        // or a later child that faults before reaching a return.
-        let none = self.builder.ins().iconst(self.pointer, -1);
-        self.builder.ins().store(
-            flags,
-            none,
-            self.vmctx,
-            offset_of!(JitVmCtx, return_pc) as i32,
-        );
-        (status, terminal)
+        let results = self.builder.inst_results(call);
+        (results[0], results[1])
     }
 
     fn terminal(
@@ -383,10 +350,22 @@ impl BodyLowering<'_> {
     fn populate(
         &mut self,
         site: &DirectCall,
+        credit: ir::Value,
+        words: Option<usize>,
         roots: ir::Value,
         banks: [ir::Value; 2],
         captures: [&[ir::Value]; 2],
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<Vec<ir::Value>, BackendCompileError> {
+        let mut inputs = Vec::with_capacity(4);
+        inputs.extend([self.vmctx, credit]);
+        let arity = usize::from(site.params[1]) + captures[1].len();
+        if let Some(n) = words {
+            if n != arity {
+                return Err(internal_error("inconsistent direct scalar arity"));
+            }
+        } else {
+            inputs.push(banks[1]);
+        }
         let zero = self.builder.ins().iconst(types::I64, 0);
         let snapshot = if site.params[1] != 0
             && site.sources.is_empty()
@@ -419,6 +398,9 @@ impl BodyLowering<'_> {
                         return Err(internal_error("unstaged closure argument"));
                     }
                     let Some((args, first)) = snapshot else {
+                        if bank == 1 && words.is_some() {
+                            inputs.push(self.bank_word(banks[1], u32::from(i))?);
+                        }
                         continue;
                     };
                     self.bank_word(args, first + u32::from(i))?
@@ -432,10 +414,13 @@ impl BodyLowering<'_> {
                         self.read_bits(src)?
                     }
                 };
+                if bank == 1 && words.is_some() && usize::from(i) < arity {
+                    inputs.push(value);
+                }
                 self.store_root(banks[bank], u32::from(i), value)?;
             }
         }
-        Ok(())
+        Ok(inputs)
     }
 
     fn set_banks(&mut self, pending: ir::Value, roots: ir::Value, scalars: ir::Value) {

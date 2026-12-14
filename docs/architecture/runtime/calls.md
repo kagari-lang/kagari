@@ -85,9 +85,22 @@ both capture prefixes. On publication the suspended caller still roots
 the same receiver, so Runtime can recover the target without an extra
 field per direct call. No table address or cached target escapes.
 
-At outer entry, reserve the actual machine frame and helper margin from
-measured available stack. Limit direct nesting by the largest final
-machine frame in this image. Independently bound logical depth, reference
+Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
+The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+gives potential direct targets a private signature and a C adapter.
+For `inc(5)` this lets a generated caller pass context, remaining
+capacity and the value 5 directly. The child returns a scalar word
+and a control word. A return PC occupies its low 32 bits on success.
+A nonzero status occupies its high 32 bits on failure. A child never
+publishes a PC for its caller. A C adapter publishes its own result
+only on success. A reference stays in its protected bank throughout.
+Wider inputs and loop parameters use a bank pointer instead of scalar
+words. No private signature crosses an image or AOT boundary.
+
+At outer entry, reserve the measured machine frames including the
+adapter, and helper margin from available stack. Limit direct nesting
+by the largest final entry bound in this image. This conservatively
+counts the adapter even on an internal edge. Independently bound logical depth, reference
 slots and scalar slots by both limits and already paid Scratch capacity.
 At each taken call, [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
 checks both full bank ends before subtracting the displacement to the
@@ -97,13 +110,14 @@ machine call starts before all four checks pass.
 
 ```mermaid
 flowchart LR
-    I[Pinned image and admitted Scratch] --> W[Current caller windows]
+    I[Pinned image and admitted Scratch] --> E[C entry or adapter]
+    E --> W[Current caller windows and credit]
     W --> A{Depth, machine stack and both bank ends fit}
     A -->|No| B[Original call and PC]
     A -->|Yes| F[Child windows overlap outgoing arguments]
     F --> P[Append parent PC to spare frame storage]
-    P --> C[Direct machine entry]
-    C -->|Unpublished success| R[Return to protected caller slot]
+    P --> C[Private entry with remaining credit]
+    C -->|Unpublished success| R[Validate returned PC and transfer result]
     C -->|Stateful transition or failure| M[Publish frames oldest first]
     B --> M
     M --> S[Commit lengths and clear skipped roots]
@@ -111,7 +125,7 @@ flowchart LR
     G -->|Success| V[Refresh windows and complete published returns]
 ```
 
-The native caller keeps one reusable result word and, for calls that
+Runtime transfers use a reusable stack result word and, for calls that
 need it, a scalar argument snapshot. The child uses the same Scratch
 suffix as ordinary admission. Banked arguments already occupy
 their slots. A deferred source always names a parent local. Read captures

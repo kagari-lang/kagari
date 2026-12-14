@@ -1,7 +1,7 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
 use super::{
-    BodyLowering,
+    BodyLowering, Ingress,
     numeric::{Exit, Operand},
 };
 use crate::{internal_error, jit::compact::check_cancel};
@@ -27,6 +27,7 @@ use std::mem::{offset_of, size_of};
 const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
+    pub(super) credit: ir::Value,
     admitted: Option<ir::Value>,
     restarted: Variable,
     function: ir::Value,
@@ -42,6 +43,7 @@ impl CallLowering {
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
         vmctx: ir::Value,
+        credit: ir::Value,
         body: &JitBody,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
@@ -67,7 +69,8 @@ impl CallLowering {
         builder.def_var(restarted, initial);
         Ok(Self {
             restarted,
-            admitted: admission(builder, vmctx, body, cancel)?,
+            credit,
+            admitted: admission(builder, credit, body, cancel)?,
             function,
             signature: builder.import_signature(signature),
             param_count: body.param_count,
@@ -108,7 +111,7 @@ pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
 /// anything. The original path and PC still decide whether admission fails.
 fn admission(
     builder: &mut FunctionBuilder<'_>,
-    vmctx: ir::Value,
+    credit: ir::Value,
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<Option<ir::Value>, BackendCompileError> {
@@ -128,28 +131,21 @@ fn admission(
     let Some(demand) = JitCapacity::demand(depth.into(), 0, [refs, slots]) else {
         return Ok(Some(builder.ins().iconst(types::I8, 0)));
     };
-    Ok(Some(capacity(builder, vmctx, demand).1))
+    Ok(Some(capacity(builder, credit, demand)))
 }
 
 pub(super) fn capacity(
     builder: &mut FunctionBuilder<'_>,
-    ctx: ir::Value,
+    available: ir::Value,
     demand: u64,
-) -> (ir::Value, ir::Value) {
-    let available = builder.ins().load(
-        types::I64,
-        MemFlagsData::trusted(),
-        ctx,
-        offset_of!(JitVmCtx, capacity) as i32,
-    );
+) -> ir::Value {
     let balance = builder.ins().iadd_imm_s(available, -(demand as i64));
     let guards = builder
         .ins()
         .band_imm_s(balance, JitCapacity::GUARDS as i64);
-    let ready = builder
+    builder
         .ins()
-        .icmp_imm_s(IntCC::Equal, guards, JitCapacity::GUARDS as i64);
-    (available, ready)
+        .icmp_imm_s(IntCC::Equal, guards, JitCapacity::GUARDS as i64)
 }
 
 impl BodyLowering<'_> {
@@ -441,7 +437,7 @@ impl BodyLowering<'_> {
         for index in 0..self.calls.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.slots[index];
-            let value = self.parameter(args, index, ty)?;
+            let value = self.parameter(Ingress::Bank(args), index, ty)?;
             self.builder.def_var(var, value);
         }
         let entry = self.block(0)?;

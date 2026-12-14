@@ -11,10 +11,13 @@ use self::{
     call::CallLowering, direct::DirectCalls, managed::AllocationValue, numeric::Exit,
     region::Region,
 };
-use super::{Target, check_cancel};
+use super::{
+    abi::{self, Target},
+    check_cancel,
+};
 use crate::internal_error;
 use cranelift_codegen::{
-    CodegenResult, Context, RelocTarget,
+    CodegenResult, Context,
     control::ControlPlane,
     ir::{self, AbiParam, InstBuilder, MemFlagsData, Opcode, Signature, condcodes::IntCC, types},
     isa::TargetIsa,
@@ -50,21 +53,12 @@ pub(crate) fn define(
     define_linked(module, symbol, body, cancel, None, &[], &[])
 }
 
-pub(super) fn signature(module: &impl Module) -> Signature {
-    let mut signature = module.make_signature();
-    signature
-        .params
-        .extend([AbiParam::new(module.target_config().pointer_type()); 3]);
-    signature.returns.push(AbiParam::new(types::I32));
-    signature
-}
-
 pub(super) fn define_linked(
     module: &mut impl Module,
     symbol: Option<&str>,
     body: &JitBody,
     cancel: &CancellationToken,
-    declared: Option<FuncId>,
+    declared: Option<Target>,
     targets: &[Option<Target>],
     bodies: &[Option<JitBody>],
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
@@ -74,7 +68,14 @@ pub(super) fn define_linked(
     let target = module.target_config();
     let pointer = target.pointer_type();
     let mut context = module.make_context();
-    context.func.signature = signature(module);
+    context.func.signature = match declared {
+        Some(core) => module
+            .declarations()
+            .get_function_decl(core.id)
+            .signature
+            .clone(),
+        None => abi::signature(module),
+    };
     let direct_calls = DirectCalls::new(body, targets, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -82,8 +83,21 @@ pub(super) fn define_linked(
     builder.append_block_params_for_function_params(prologue);
     builder.switch_to_block(prologue);
     let vmctx = builder.block_params(prologue)[0];
-    let args = builder.block_params(prologue)[1];
-    let out = builder.block_params(prologue)[2];
+    let (ingress, out, credit) = if let Some(core) = declared {
+        let args = if core.words.is_some() {
+            Ingress::Scalars(prologue)
+        } else {
+            Ingress::Bank(builder.block_params(prologue)[2])
+        };
+        (args, None, builder.block_params(prologue)[1])
+    } else {
+        let params = builder.block_params(prologue);
+        (
+            Ingress::Bank(params[1]),
+            Some(params[2]),
+            abi::credit(&mut builder, vmctx),
+        )
+    };
     let error = builder.create_block();
     builder.append_block_param(error, types::I32);
     builder.set_cold_block(error);
@@ -94,7 +108,7 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, module, vmctx, body, cancel)?;
+    let calls = CallLowering::new(&mut builder, module, vmctx, credit, body, cancel)?;
 
     let mut lower = BodyLowering {
         builder,
@@ -114,7 +128,7 @@ pub(super) fn define_linked(
         out,
         error,
     };
-    lower.emit_body(body, args, cancel)?;
+    lower.emit_body(body, ingress, cancel)?;
     lower.builder.finalize(target);
     let analyzed = ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
@@ -124,8 +138,8 @@ pub(super) fn define_linked(
         check_cancel(cancel)?;
     }
     let signature = &context.func.signature;
-    let id = if let Some(id) = declared {
-        id
+    let id = if let Some(core) = declared {
+        core.id
     } else {
         match symbol {
             Some(name) => module.declare_function(name, Linkage::Export, signature),
@@ -133,75 +147,20 @@ pub(super) fn define_linked(
         }
         .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?
     };
-    module
-        .define_function(id, &mut context)
-        .map_err(|e| internal_error(format!("define Compact native body: {e}")))?;
-    let code = context
-        .compiled_code()
-        .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
-    // All AOT helper calls go through the context. Do not publish code needing
-    // external symbols, including libcalls introduced by machine lowering.
-    if symbol.is_some()
-        && let Some(reloc) = code
-            .buffer
-            .relocs()
-            .iter()
-            .find(|reloc| matches!(reloc.target, RelocTarget::ExternalName(_)))
-    {
-        let target = reloc.target.display(Some(&context.func.params));
-        return Err(internal_error(format!(
-            "unexpected Compact AOT relocation: {target}"
-        )));
+    let bounds = abi::emit(module, context, id, symbol.is_some())?;
+    if let Some(core) = declared {
+        check_cancel(cancel)?;
+        abi::adapter(module, body, core, bounds)
+    } else {
+        Ok((id, bounds))
     }
-    let layout = code
-        .buffer
-        .frame_layout()
-        .ok_or_else(|| internal_error("compiled Compact native frame layout unavailable"))?;
-    // Cranelift 0.137's SP-to-FP offset includes spills, callee-save storage,
-    // explicit stack slots, and the outgoing ABI argument area. With no machine
-    // tail calls or stack arguments, 128 more bytes cover x86-64/Arm64 linkage,
-    // incoming Win64 home space, alignment, and inline probe reach. Runtime
-    // budgets the Rust helper's own frame(s) separately.
-    const ABI_OVERHEAD: u32 = 128;
-    let stack_bytes = layout
-        .frame_to_fp_offset
-        .checked_add(ABI_OVERHEAD)
-        .ok_or_else(|| internal_error("Compact native stack bound overflow"))?;
-    let code_bytes = code.code_info().total_size;
-    // Cranelift JIT can redirect a distant call to a 16-byte veneer
-    // following this body. Bound its reach before finalizing relocations.
-    if symbol.is_none() && !targets.is_empty() {
-        let reach = if cfg!(target_arch = "aarch64") {
-            1u64 << 27
-        } else {
-            1u64 << 31
-        };
-        let reserved = (code.buffer.relocs().len() as u64) * 16;
-        if reserved != 0 && u64::from(code_bytes) + reserved >= reach {
-            return Err(internal_error("Compact call veneer out of range"));
-        }
-    }
-    Ok((
-        id,
-        ObjectBody {
-            stack_bytes,
-            code_bytes,
-        },
-    ))
 }
 
 // Only run the extra pass on bounded loops with repeated opportunities
 // for address and tag reuse. Count unsigned tests even after proving their
 // branches, since their address computations can still be redundant.
 fn optimize_loop(body: &JitBody, context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
-    if isa.flags().opt_level() != OptLevel::None
-        || !body.blocks.iter().any(|b| {
-            matches!(
-                b.terminator,
-                ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
-            )
-        })
-    {
+    if isa.flags().opt_level() != OptLevel::None || !abi::has_loop(body) {
         return Ok(());
     }
     let func = &context.func;
@@ -232,6 +191,12 @@ fn optimize_loop(body: &JitBody, context: &mut Context, isa: &dyn TargetIsa) -> 
     context.egraph_pass(isa, &mut ControlPlane::default())
 }
 
+#[derive(Clone, Copy)]
+enum Ingress {
+    Bank(ir::Value),
+    Scalars(ir::Block),
+}
+
 struct BodyLowering<'a> {
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
@@ -247,7 +212,7 @@ struct BodyLowering<'a> {
     allocations: BTreeMap<u32, AllocationValue>,
     bodies: &'a [Option<JitBody>],
     region_budget: usize,
-    out: ir::Value,
+    out: Option<ir::Value>,
     error: ir::Block,
 }
 
@@ -255,7 +220,7 @@ impl BodyLowering<'_> {
     fn emit_body(
         &mut self,
         body: &JitBody,
-        args: ir::Value,
+        ingress: Ingress,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         for (index, &ty) in body.slots.iter().enumerate() {
@@ -263,7 +228,7 @@ impl BodyLowering<'_> {
             let var = self.builder.declare_var(scalar_type(ty)?);
             self.slots.push((ty, var));
             if index < body.param_count {
-                let value = self.parameter(args, index, ty)?;
+                let value = self.parameter(ingress, index, ty)?;
                 self.builder.def_var(var, value);
             }
         }
@@ -286,7 +251,14 @@ impl BodyLowering<'_> {
         }
         self.builder.switch_to_block(self.error);
         let status = self.builder.block_params(self.error)[0];
-        self.builder.ins().return_(&[status]);
+        if self.out.is_some() {
+            self.builder.ins().return_(&[status]);
+        } else {
+            let empty = self.builder.ins().iconst(types::I64, 0);
+            let word = self.builder.ins().uextend(types::I64, status);
+            let failure = self.builder.ins().ishl_imm_u(word, 32);
+            self.builder.ins().return_(&[empty, failure]);
+        }
         // Later blocks and generated switch/loop edges can add predecessors.
         self.builder.seal_all_blocks();
         Ok(())
@@ -294,21 +266,27 @@ impl BodyLowering<'_> {
 
     fn parameter(
         &mut self,
-        args: ir::Value,
+        ingress: Ingress,
         index: usize,
         ty: ValueType,
     ) -> Result<ir::Value, BackendCompileError> {
         if ty == ValueType::Unit {
             return Ok(self.builder.ins().iconst(types::I8, 0));
         }
-        let offset = index
-            .checked_mul(size_of::<u64>())
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(|| internal_error("Compact JIT argument offset exceeds CLIF range"))?;
-        let bits = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), args, offset);
+        let bits = match ingress {
+            Ingress::Scalars(block) => self.builder.block_params(block)[index + 2],
+            Ingress::Bank(args) => {
+                let offset = index
+                    .checked_mul(size_of::<u64>())
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        internal_error("Compact JIT argument offset exceeds CLIF range")
+                    })?;
+                self.builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), args, offset)
+            }
+        };
         self.unpack_scalar(ty, bits)
     }
 
@@ -453,7 +431,7 @@ impl BodyLowering<'_> {
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::ReturnRef { pc } => {
                 // The result remains in Runtime's root bank until return admission.
-                self.return_ok(pc);
+                self.return_value(pc, None)?;
             }
             ScalarTerminator::Trap { pc } => {
                 let status = self.trap_status(ScalarTrap::Trap, pc)?;
@@ -623,30 +601,21 @@ impl BodyLowering<'_> {
     }
 
     fn return_value(&mut self, pc: usize, value: Option<u32>) -> Result<(), BackendCompileError> {
-        if let Some(slot) = value {
-            let (ty, value) = self.read(slot)?;
-            let bits = self.pack_scalar(ty, value);
-            self.builder
-                .ins()
-                .store(MemFlagsData::trusted(), bits, self.out, 0);
+        let bits = value.map(|slot| self.read_bits(slot)).transpose()?;
+        if let Some(out) = self.out {
+            if let Some(value) = bits {
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), value, out, 0);
+            }
+            let pc = self.builder.ins().iconst(self.pointer, pc as i64);
+            abi::publish(&mut self.builder, self.vmctx, pc);
+        } else {
+            let bits = bits.unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0));
+            let code = self.builder.ins().iconst(types::I64, pc as i64);
+            self.builder.ins().return_(&[bits, code]);
         }
-        self.return_ok(pc);
         Ok(())
-    }
-
-    fn return_ok(&mut self, pc: usize) {
-        let pc = self.builder.ins().iconst(self.pointer, pc as i64);
-        self.builder.ins().store(
-            MemFlagsData::trusted(),
-            pc,
-            self.vmctx,
-            offset_of!(JitVmCtx, return_pc) as i32,
-        );
-        let ok = self
-            .builder
-            .ins()
-            .iconst(types::I32, i64::from(JIT_STATUS_OK));
-        self.builder.ins().return_(&[ok]);
     }
 
     fn block(&self, index: usize) -> Result<ir::Block, BackendCompileError> {

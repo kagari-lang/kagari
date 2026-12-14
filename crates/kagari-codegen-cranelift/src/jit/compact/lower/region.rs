@@ -211,7 +211,7 @@ impl BodyLowering<'_> {
         };
         self.region_budget -= cap - budget;
         let miss = self.miss_block();
-        let (_, ready) = capacity(&mut self.builder, self.vmctx, need);
+        let ready = capacity(&mut self.builder, self.calls.credit, need);
         self.require(ready, miss);
         self.expand(site, miss, cancel)?;
         self.recover(miss, |this| this.fallback_call(site, cancel))?;

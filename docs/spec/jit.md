@@ -68,8 +68,8 @@ interpreter's fault kind and word PC.
 
 Every invocation has a fixed-layout
 [`JitVmCtx`](../../crates/kagari-exec/src/jit.rs) with `return_pc: usize` initialized
-to `usize::MAX`. Generated `Return*` writes the actual terminal word PC directly
-to `ctx.return_pc` and returns success, without calling a poll or effect helper.
+to `usize::MAX`. The entry writes its actual terminal word PC to
+`ctx.return_pc` on successful return, without calling a poll or effect helper.
 Runtime consumes that PC only after successful status and after excluding a
 sticky helper failure. It requires a mandatory Return origin identifying a real
 instruction start in the selected body, verifies the return opcode against the
@@ -130,9 +130,9 @@ area with the child's initialized Scratch windows after checking logical
 and machine resources. It must retain the precise
 parent PC and all live bank contents. Before any collection, reentry or
 error inspection, publish every pending frame in order. On success the
-verified terminal determines the result slot. Restore the terminal
-sentinel before resuming the caller. A materialized child returns via
-Runtime. Count each actual native entry, including faulted children.
+verified terminal determines the result slot. An internal return must
+leave the outer entry's sentinel untouched. A materialized child returns
+via Runtime. Count each actual native entry, including faulted children.
 Backend observation selects the ordinary route.
 
 For generated closures a bounded group of code targets can share the

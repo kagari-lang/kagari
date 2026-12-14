@@ -1,7 +1,13 @@
 use super::*;
+use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
+    heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
-    jit::{InlineArgs, InlineBody, InlineCall, JitInstruction::Inline},
+    jit::{
+        DirectCall, InlineArgs, InlineBody, InlineCall, InstalledOp,
+        JitInstruction::{Direct, Inline, Literal, Primitive},
+        ScalarPrimitive,
+    },
 };
 
 #[test]
@@ -64,4 +70,190 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     assert_eq!(trace.calls, [(42, args)]);
     assert_eq!(trace.polls.sites, [called]);
     assert_eq!(outcome, (JIT_STATUS_OK, 99));
+}
+
+#[test]
+fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
+    unsafe extern "C" fn unexpected_finish(_: *mut c_void, _: i32, _: usize, _: *mut u64) -> i32 {
+        JIT_STATUS_ENGINE_FAULT
+    }
+
+    // The child must see the outer constant table even when its immediate
+    // caller has no literals. A mismatch must use the original bridge.
+    let leaf = JitBody {
+        overflow: Default::default(),
+        slots: vec![Bool],
+        param_count: 1,
+        outgoing_scalars: 0,
+        blocks: vec![
+            JitBlock {
+                instructions: vec![],
+                terminator: Branch {
+                    condition: Truthy(0),
+                    yes: 1,
+                    no: 2,
+                },
+            },
+            JitBlock {
+                instructions: vec![Literal {
+                    owner: 42,
+                    dst: 0,
+                    index: 0,
+                }],
+                terminator: Return {
+                    pc: 19,
+                    value: None,
+                },
+            },
+            JitBlock {
+                instructions: vec![],
+                terminator: Trap { pc: 23 },
+            },
+        ],
+    };
+    let site = DirectCall {
+        captures: None,
+        pc: 3,
+        target: 0,
+        result: None,
+        root_result: None,
+        snapshot: Some(0),
+        sources: Box::new([0]),
+        terminals: Box::new([(19, None)]),
+        bases: [0, 1],
+        params: [0, 1],
+        ends: [1, 1],
+        consumed: [1, 1],
+        extents: [1, 1],
+        first_out: 0,
+        clear: 0,
+    };
+    let parent = JitBody {
+        overflow: Default::default(),
+        slots: vec![Bool],
+        param_count: 0,
+        outgoing_scalars: 1,
+        blocks: vec![JitBlock {
+            instructions: vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))],
+            terminator: Trap { pc: 5 },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(leaf), Some(parent)], &CancellationToken::default())
+        .unwrap();
+    assert!(image.largest_frame() >= image.entry(0).unwrap().stack_bytes());
+    let entry = image.entry(1).unwrap();
+    let mut roots = [ptr::null_mut(); 1];
+    let mut scalars = [0u64; 2];
+    let mut sites = [u32::MAX];
+    let mut banks = JitBanks {
+        pending: 0,
+        sites: sites.as_mut_ptr(),
+        roots: roots.as_mut_ptr(),
+        scalars: scalars.as_mut_ptr(),
+    };
+    let table = [1_u64, 0];
+    // Runtime reaches this same child through its C adapter. Neither
+    // a Unit success nor a trap supplies a scalar result.
+    for (flag, expected, pc) in [
+        (0, ScalarTrap::Trap.status(23).unwrap(), usize::MAX),
+        (1, JIT_STATUS_OK, 19),
+    ] {
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.constants = table.as_ptr().cast();
+        ctx.constant_owner = 42;
+        let mut out = UNWRITTEN;
+        let child = image.entry(0).unwrap();
+        // SAFETY: the table, input word and one writable root cover both arms.
+        let actual = unsafe { child.invoke(&mut ctx, [flag].as_ptr(), &mut out) };
+        assert_eq!((actual, ctx.return_pc, out), (expected, pc, UNWRITTEN));
+    }
+    for (owner, available, count, status) in [
+        (42, 0, 0, JIT_STATUS_ENGINE_FAULT),
+        (41, 1, 0, JIT_STATUS_ENGINE_FAULT),
+        (42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
+    ] {
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(1, available, [1, 1]);
+        ctx.constants = table.as_ptr().cast();
+        ctx.constant_owner = owner;
+        ctx.finish = Some(unexpected_finish);
+        let mut out = UNWRITTEN;
+        // SAFETY: the live image and table outlast the call. The child's
+        // root, scalar and pending PC fit the supplied windows. No outer arguments or
+        // collecting operations are involved and all helpers reject.
+        let actual = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+        assert_eq!(actual, status);
+        assert_eq!(ctx.return_pc, usize::MAX);
+        assert_eq!(out, UNWRITTEN);
+        assert_eq!(ctx.direct_entries, count);
+        assert_eq!(banks.pending, 0);
+        assert_eq!(sites[0], if count == 0 { u32::MAX } else { 3 });
+    }
+}
+
+#[test]
+fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
+    let mut owner = host_module();
+    let [entry] = compile(
+        &mut owner,
+        [JitBody {
+            overflow: Default::default(),
+            slots: vec![I32],
+            param_count: 0,
+            outgoing_scalars: 1,
+            blocks: vec![JitBlock {
+                instructions: vec![Primitive {
+                    pc: 3,
+                    kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 0),
+                    receiver: 1,
+                    scalar_base: 1,
+                    first_out: 1,
+                    clear: 1,
+                }],
+                terminator: Return {
+                    pc: 5,
+                    value: Some(0),
+                },
+            }],
+        }],
+    );
+    let header = (2u64 << 32) | ((ArrayKind::I16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+    let mut object = [header, 0xff80_0001u64];
+    let ptr = object.as_mut_ptr().cast();
+    for (installed_primitives, index, expected) in [
+        (0, 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
+        (1, (1u64 << 32) + 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
+        (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
+    ] {
+        let mut roots = [ptr, ptr];
+        let mut scalars = [0, index];
+        let mut banks = JitBanks {
+            pending: 0,
+            sites: ptr::null_mut(),
+            roots: roots.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+        };
+        let mut context = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        context.installed_primitives = installed_primitives;
+        assert_eq!(invoke_native(entry, &[], context), expected);
+        assert_eq!(roots[0], ptr);
+        assert_eq!(roots[1].is_null(), expected.0 == JIT_STATUS_OK);
+    }
 }
