@@ -5,6 +5,14 @@ ships a trusted DLL alongside the exact `.kbc` artifact. It shares the
 [projection, Cranelift lowering, frame admission and Runtime helper ABI](codegen-backend.md)
 with JIT. No compiler is needed in the serving process.
 
+Offline compilation uses canonical call sites. In-process links between
+JIT entries, dynamic closure groups, installation-specific primitive
+selection and the initial-image allocation leaf do not become DLL
+dependencies. AOT still shares checked field, array and enum operations,
+the executing literal table and exact fault and return PCs. Rebuild
+unpublished native bundles after changes to the context layout. Keep
+the producer, loader, target and layout checks paired.
+
 ## Supported deployment
 
 The target is x86_64 Windows MSVC with baseline SSE2, independent of optional

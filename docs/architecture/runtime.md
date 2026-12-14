@@ -111,10 +111,12 @@ checking the receiver. An adjacent getter on that same local and field can
 reuse the written scalar. Its own logical call still counts for admission.
 
 [Linking](../../crates/kagari-runtime/src/code/compiled.rs) finishes the
-projection with the exact installed adapter for eligible scalar reads.
-The active invocation authorizes those reads independently of spare
-frames. Retained code keeps the call and selects through the actor's
-current installation. No provider pointer is embedded in generated code.
+projection with exact adapters for eligible reads, writes and square
+roots. The active invocation authorizes these primitives independently of
+spare frames. The heap computes the class and header for eligible fixed
+allocations. A [successful reservation](../spec/jit.md#non-collecting-reservation)
+must be initialized and rooted before control can transfer. Retained
+code keeps the call and selects through the actor's current installation. No provider pointer is embedded in generated code.
 
 Only unobserved active JIT entries without Host, exclusions or enabled
 cancellation have usable inline headroom. Entry tests the maximum required
@@ -613,3 +615,6 @@ and scheduled drives acquire this generation at ingress. Every admission
 and entry in that activation uses the same cutoff, including calls into
 retained code. A generation authorizes visibility only. The exact
 lease still selects the implementation and owns the machine code.
+Each immutable batch stores its text and entry counts. At permanent
+budget exhaustion the worker drops unclaimed projections and disables
+their countdowns. Earlier batches and their owners remain usable.

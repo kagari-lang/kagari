@@ -1,5 +1,33 @@
 # Performance Measurements
 
+## Managed JIT on M1 Max, 2026-12-14
+
+The [JV07 comparison](jit-v2-architecture-design.md#jv07-final-evidence)
+uses clean `c3f7c69a7` and `fa09851ee`, macOS 26.6.2 ARM64,
+Rust 1.100.0, Cranelift 0.137.1, Zulu 17.0.7+7, PUC Lua 5.4.9,
+release defaults, normal GC and automatic cancellation disabled.
+Run `uv run python scripts/bench.py run awfy --full --engines vm,lua,jit,java-int,java-jit`.
+Both sessions used identical full-scale KBC. Final preparation rebuilt
+14 products. First session hit all caches. Two rounds of sequential
+fresh processes, two warmups and three samples. These geometric means
+use paired round ratios with equal case weights.
+
+| Cases | Lua/VM | VM/JIT | Lua/JIT | Java -Xint/JIT | JIT/Java default |
+|---|---:|---:|---:|---:|---:|
+| Micro (9) | 1.105 | 3.823 | 4.224 | 4.958 | 6.079 |
+| Macro (5) | 1.068 | 2.134 | 2.279 | 2.772 | 10.823 |
+| All (14) | 1.092 | 3.104 | 3.389 | 4.028 | 7.470 |
+
+Final JIT beat VM in 14, Lua in 13 and default Java in zero. All
+final probes used only native script frames. In the [independent
+pair](jit-v2-architecture-design.md#independent-full-scale-pairing),
+JIT improved 13.932× including the old mixed DeltaBlue route or
+14.230× on the 13 pure pairs. VM slowed about 1.7% overall. The
+[matched forms](jit-v2-architecture-design.md#matched-controls-and-abstraction-costs)
+show far smaller overheads for local abstractions, with additional
+compilation time and code size. See the [extended Java warmup](jit-v2-architecture-design.md#longer-java-warmup)
+before extrapolating. No current AOT or non-Apple result is implied.
+
 Historical commands below describe the test layout at their recorded revisions.
 In particular, `kagari-lua-benchmark`, the old standalone benchmark and profiling
 commands, and `target/lua-comparison/` refer to those checkouts, not current tools.

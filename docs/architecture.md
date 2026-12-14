@@ -291,14 +291,18 @@ its current body. See [publication](architecture/runtime/reload.md).
 
 Runtime and bytecode have no production dependency on MIR, source/syntax/HIR/Sema
 or codegen. Among shared workspace crates, `kagari-types` depends only on
-`kagari-base`, and `kagari-exec` depends on both. The `abi` module is inside
-`kagari-exec` shares concrete declaration, layout, proof, source, update and
-ABI contracts. Runtime checks live bindings and actor ownership at their
+`kagari-base`, and `kagari-exec` depends on both. The `abi` module belongs to
+`kagari-exec`, which shares concrete declaration, layout, proof, source,
+update and ABI contracts. Runtime checks live bindings and actor ownership at their
 respective boundaries. Bytecode verifies complete Compact executable inventory.
-Compiler core can build without source analysis. Concrete backends use a checked
-scalar projection and shared ABI records without depending on source, compiler,
-Bytecode or Runtime. SDK `aot-load` admits a trusted platform image separately
-from compilation. See [AOT deployment](spec/aot.md).
+Compiler core can build without source analysis. Concrete backends use the checked
+[JitBody projection](spec/codegen-backend.md) and shared ABI records
+without depending on source, compiler, Bytecode or Runtime. Bytecode
+projects verified operations. Runtime authorizes installed primitives
+and reservations. The JIT compiler owns lowering and final code,
+including links within a batch. [Pending calls](architecture/runtime/calls.md#same-image-machine-calls)
+publish to Runtime before a collecting transition. SDK `aot-load` admits
+a trusted platform image separately from compilation. See [AOT deployment](spec/aot.md).
 
 The [shared-crate boundaries](#crate-responsibility-target) distinguish semantic
 headers from similarly named executable declarations. Module declaration validation

@@ -1,7 +1,9 @@
 # Kagari JIT v2 architecture design
 
-**Active plan, JV00–JV07.** Authorized on 2026-12-14, starting from
-`c3f7c69a7`. See [current evidence](#jv00-controls-and-attribution) and the
+**JV00–JV07 local implementation and evidence.** Authorized on
+2026-12-14 from `c3f7c69a7`. Start with [final evidence](#jv07-final-evidence)
+for the local decision, remaining performance gaps and platform gates.
+See [initial controls](#jv00-controls-and-attribution) and the
 [roadmap](implementation-roadmap.md#cranelift-synchronous-execution).
 [J01–J07](cranelift-expansion-plan.md) still own the existing
 native work. The [JIT](spec/jit.md), [AOT](spec/aot.md), [backend](spec/codegen-backend.md),
@@ -12,8 +14,12 @@ contracts govern the implementation until an explicit contract change.
 already used by the interpreter and JIT. First eliminate eligible calls
 before CLIF generation. Expose proven field and array operations, then
 optimize the remaining calls that need real frames. Runtime retains
-admission, roots, Host access and version selection. Measure these paths
-before adding demand-driven compilation.
+admission, roots, Host access and version selection. Eager compilation
+and [optional background compilation](spec/jit.md#optional-background-compilation)
+use the same verified input and backend. The design sections below
+record the initial questions and constraints. Current behavior lives in
+the linked contracts. Intermediate measurements describe the named
+experiments, including discarded prototypes.
 
 Tier 0 is the Compact interpreter. Tier 1 is optimized native code generated
 by Cranelift. Eager and tiered JIT differ in when they prepare Tier 1.
@@ -2540,3 +2546,751 @@ then tries a cold root. Neither can compile. Earlier and last entries
 remain selectable. Three Runtime and two SDK tier tests passed.
 After replacing a long module path, structure, fmt, workspace Clippy
 and diff checks passed. This does not change eager JIT or VM policy.
+
+## JV07 Final evidence
+
+**Scope.** Local production changes through `fa09851ee` (Z), compared
+with `c3f7c69a7` (A). The comparison below uses the
+[JV00 M1 Max configuration](#jv00-m1-max-control). Both trees were
+clean. Same lock file and workload digest, workspace release defaults,
+Cargo default parallelism, one workload thread and sequential workers.
+No competing builds, profiling or benchmark jobs during timing.
+Normal GC and default cancellation policy. No core pinning, fixed clock,
+temperature control or isolation from other macOS tasks. The one-minute
+load average at start and end of full AWFY was 7.81 to 2.19 in A and
+4.21 to 1.88 in Z. No thermal warning reported. These samples support
+large changes better than close rankings.
+
+SHA-256 of the original worker is
+`8d6a3d8fd871d87d20eecf3d807c7be5a5ccccbe74fc28686dada49d606e3f3c`.
+Final worker
+`298ab274b393186a0ee6287d7e87d2f24f7bc4fa6b812cf753ab90f934ed5d74`.
+Both full suites have byte-identical KBC, 19,309,334 bytes across
+14 files, set hash
+`1f08147a8b093dac90d1ef4045bab5f9f331a68c462114f4dd4248c467da2836`.
+A used 14 cached products. Z rebuilt all 14 with four compiler processes.
+Total Z wall time 502.62 s including 2.90 s setup. For micro use
+`--micro-ops --interpreter-only --emit-kbc=DIR`. Hash the sorted UTF-8
+lines `stem SPACE lowercase_sha256 LF` as in JV00. A has 60,926,051 bytes
+and digest `adc56c7d86b880c32484b90623a5ea98db0f53ad12f40fd7947eca42800f3e1e`.
+Z has 60,921,155 bytes and digest
+`101e42ed82c02061979a7e099b83b1d35a5651694f4925e095dc0c03cc2eaf19`.
+Seventeen of 46 products changed. Keep regenerated source and frozen
+execution controls distinct.
+
+### Full workloads
+
+Run `uv run python scripts/bench.py run awfy --full --engines vm,lua,jit,java-int,java-jit`.
+Fresh process per engine, workload and round. Two rounds, two warmups,
+three samples per process, one verified invocation per sample. The 420
+measured samples passed. Times in ms are medians of process medians.
+Compute within-session ratios per round before taking their median.
+A/Z JIT here divides the two session time medians. Summary rows use
+equal-weight geometric means of individual columns from unrounded data.
+Java means Zulu 17.0.7+7 default with `-Xss16m`, Lua means vendored PUC
+Lua 5.4.9, both in Z. Z had no interpreted frames on either observed
+probe for any workload. A DeltaBlue had 56 in each. Every aggregate
+involving that old JIT row describes the requested policy including
+mixed execution. See the independent pair for a pure intersection.
+
+| AWFY | VM A | VM Z | JIT A | JIT Z | Lua | Java -Xint | Java | VM/JIT Z | A/Z JIT | Z/Java |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 318.094 | 315.516 | 1362.682 | 105.817 | 500.380 | 473.759 | 28.877 | 2.982 | 12.878 | 3.664 |
+| mandelbrot | 186.416 | 186.300 | 39.547 | 39.021 | 186.100 | 297.392 | 38.099 | 4.774 | 1.013 | 1.024 |
+| nbody | 369.078 | 363.703 | 2820.284 | 97.406 | 410.105 | 1219.159 | 15.078 | 3.735 | 28.954 | 6.460 |
+| queens | 491.708 | 505.412 | 3078.727 | 105.161 | 501.681 | 397.174 | 11.289 | 4.806 | 29.276 | 9.315 |
+| permute | 609.000 | 631.208 | 4392.862 | 146.022 | 662.500 | 512.985 | 17.337 | 4.323 | 30.084 | 8.423 |
+| list | 560.107 | 569.565 | 6240.035 | 227.978 | 598.531 | 1093.191 | 17.487 | 2.499 | 27.371 | 13.037 |
+| towers | 920.148 | 923.617 | 6069.669 | 209.303 | 693.279 | 928.852 | 17.508 | 4.413 | 28.999 | 11.955 |
+| bounce | 522.867 | 530.244 | 3639.923 | 132.587 | 639.705 | 417.696 | 11.235 | 4.000 | 27.453 | 11.802 |
+| storage | 961.731 | 974.170 | 3406.638 | 271.823 | 1348.990 | 1293.401 | 83.854 | 3.584 | 12.533 | 3.242 |
+| json | 619.897 | 650.261 | 2670.938 | 617.893 | 577.947 | 2410.062 | 54.932 | 1.052 | 4.323 | 11.248 |
+| richards | 1658.184 | 1708.172 | 9557.574 | 480.786 | 2587.576 | 2597.677 | 73.110 | 3.553 | 19.879 | 6.576 |
+| deltablue | 435.545 | 451.181 | 2213.125 | 209.027 | 354.630 | 386.175 | 17.376 | 2.158 | 10.588 | 12.053 |
+| cd | 1198.744 | 1218.365 | 6251.638 | 402.463 | 1223.414 | 970.867 | 59.724 | 3.027 | 15.533 | 6.739 |
+| havlak | 1780.358 | 1801.901 | 8115.763 | 995.838 | 2359.653 | 1733.871 | 42.055 | 1.809 | 8.150 | 24.718 |
+| Micro | 492.298 | 497.094 | 2146.010 | 130.022 | 549.195 | 644.543 | 21.388 | 3.823 | 16.505 | 6.079 |
+| Macro | 990.932 | 1019.285 | 4914.373 | 477.745 | 1088.919 | 1324.082 | 44.539 | 2.134 | 10.287 | 10.823 |
+| All | 632.025 | 642.415 | 2884.992 | 206.951 | 701.284 | 833.523 | 27.794 | 3.104 | 13.940 | 7.470 |
+
+| AWFY | Lua/VM | Lua/JIT | -Xint/JIT | JIT/Java | A/Z VM |
+|---|---:|---:|---:|---:|---:|
+| sieve | 1.586 | 4.730 | 4.478 | 3.664 | 1.008 |
+| mandelbrot | 0.999 | 4.769 | 7.621 | 1.024 | 1.001 |
+| nbody | 1.128 | 4.210 | 12.519 | 6.460 | 1.015 |
+| queens | 0.993 | 4.771 | 3.777 | 9.315 | 0.973 |
+| permute | 1.050 | 4.537 | 3.513 | 8.423 | 0.965 |
+| list | 1.051 | 2.626 | 4.795 | 13.037 | 0.983 |
+| towers | 0.751 | 3.313 | 4.438 | 11.955 | 0.996 |
+| bounce | 1.206 | 4.826 | 3.151 | 11.802 | 0.986 |
+| storage | 1.385 | 4.963 | 4.758 | 3.242 | 0.987 |
+| json | 0.889 | 0.935 | 3.900 | 11.248 | 0.953 |
+| richards | 1.515 | 5.382 | 5.403 | 6.576 | 0.971 |
+| deltablue | 0.786 | 1.697 | 1.847 | 12.053 | 0.965 |
+| cd | 1.004 | 3.040 | 2.412 | 6.739 | 0.984 |
+| havlak | 1.310 | 2.370 | 1.741 | 24.718 | 0.988 |
+| Micro | 1.105 | 4.224 | 4.958 | 6.079 | 0.990 |
+| Macro | 1.068 | 2.279 | 2.772 | 10.823 | 0.972 |
+| All | 1.092 | 3.389 | 4.028 | 7.470 | 0.984 |
+
+Process ranges in ms span the two medians. The sample is too small
+for precise confidence intervals.
+
+| AWFY | A JIT | Z VM | Z JIT | Lua | Java -Xint | Java |
+|---|---:|---:|---:|---:|---:|---:|
+| sieve | 1360.15–1365.22 | 314.70–316.34 | 104.23–107.41 | 500.32–500.44 | 473.31–474.20 | 28.50–29.26 |
+| mandelbrot | 39.01–40.08 | 186.24–186.36 | 39.02–39.02 | 185.60–186.60 | 297.36–297.42 | 38.07–38.13 |
+| nbody | 2813.43–2827.14 | 362.46–364.95 | 95.92–98.89 | 402.46–417.75 | 1217.08–1221.23 | 14.93–15.23 |
+| queens | 3071.32–3086.13 | 505.11–505.72 | 105.10–105.22 | 484.46–518.90 | 392.58–401.76 | 11.24–11.33 |
+| permute | 4389.56–4396.16 | 624.31–638.11 | 145.97–146.08 | 652.80–672.20 | 508.81–517.16 | 17.32–17.35 |
+| list | 6216.79–6263.28 | 568.10–571.03 | 225.63–230.32 | 597.68–599.39 | 1082.09–1104.29 | 17.25–17.72 |
+| towers | 5956.30–6183.04 | 916.44–930.80 | 207.36–211.24 | 692.57–693.98 | 920.91–936.80 | 17.42–17.60 |
+| bounce | 3623.61–3656.24 | 530.13–530.35 | 130.76–134.41 | 632.35–647.06 | 417.45–417.94 | 11.21–11.26 |
+| storage | 3402.18–3411.10 | 967.75–980.59 | 271.45–272.19 | 1347.19–1350.79 | 1290.94–1295.86 | 82.45–85.26 |
+| json | 2669.14–2672.74 | 647.46–653.06 | 617.76–618.03 | 573.71–582.18 | 2406.47–2413.65 | 54.72–55.14 |
+| richards | 9537.30–9577.85 | 1701.30–1715.04 | 480.51–481.06 | 2550.56–2624.60 | 2592.44–2602.91 | 73.03–73.19 |
+| deltablue | 2208.53–2217.72 | 449.09–453.27 | 208.48–209.57 | 352.31–356.95 | 384.53–387.82 | 16.59–18.16 |
+| cd | 6239.79–6263.49 | 1217.10–1219.63 | 402.29–402.63 | 1216.07–1230.76 | 966.13–975.61 | 59.41–60.04 |
+| havlak | 8050.09–8181.43 | 1790.81–1812.99 | 988.77–1002.90 | 2349.52–2369.79 | 1724.23–1743.51 | 33.29–50.82 |
+
+Z was faster than VM and Java interpreted in all fourteen, faster
+than Lua in thirteen (JSON was slower) and faster than Java default in
+none. It reached 3.104× VM against a 10× challenge, 7.470× Java
+time against a goal of at most 2×. Reaching these objectives would
+require another 3.22× and 3.74× on this comparison. A/Z median ratios
+ranged from 1.013× Mandelbrot to 30.084× Permute. No cross-session
+JIT regression in this suite. VM alone was 1.092× Lua by speed.
+Largest relative Z JIT span was 3.10% on NBody. Java Havlak varied
+substantially. The separate longer warmup is important here.
+
+### Independent full-scale pairing
+
+Keep both release binaries. Verify the input, lock, artifact and
+binary hashes. For each name in [case order](../benchmarks/suites/awfy/cases.csv),
+invoke each saved binary with `awfy ENGINE full 1 2 0 false NAME 0 A_KBC`.
+Use JIT then VM and AZZA for the first case, VM then JIT and ZAAZ
+for the next. Alternate until all fourteen are complete. Each process
+runs its observed probe, one warmup and two samples. Use the median
+of each process, then the median of the two adjacent A/Z pair ratios
+per case. Each row reports ms and ratios. Both pure excludes DeltaBlue
+from both columns. Recheck the two entry counters separately.
+
+| AWFY | VM A | VM Z | A/Z VM | JIT A | JIT Z | A/Z JIT | Z VM range | Z JIT range |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 313.543 | 316.595 | 0.990 | 1358.679 | 106.455 | 12.769 | 313.82–319.37 | 104.24–108.67 |
+| mandelbrot | 186.130 | 188.630 | 0.987 | 38.949 | 39.106 | 0.996 | 186.18–191.08 | 39.00–39.22 |
+| nbody | 367.654 | 363.362 | 1.012 | 2809.845 | 95.620 | 29.385 | 361.68–365.04 | 95.54–95.70 |
+| queens | 488.294 | 500.004 | 0.977 | 3069.112 | 103.947 | 29.526 | 498.17–501.83 | 103.89–104.01 |
+| permute | 612.666 | 625.145 | 0.980 | 4401.844 | 148.598 | 29.625 | 623.62–626.67 | 147.45–149.74 |
+| list | 567.942 | 562.095 | 1.010 | 6221.516 | 227.666 | 27.329 | 561.48–562.71 | 225.73–229.60 |
+| towers | 905.344 | 925.374 | 0.978 | 5966.589 | 205.924 | 28.975 | 916.63–934.12 | 205.80–206.05 |
+| bounce | 525.395 | 531.751 | 0.988 | 3617.814 | 130.962 | 27.625 | 531.10–532.41 | 130.87–131.05 |
+| storage | 973.034 | 969.272 | 1.004 | 3418.649 | 270.020 | 12.661 | 966.43–972.12 | 269.29–270.75 |
+| json | 619.510 | 647.612 | 0.957 | 2672.307 | 618.738 | 4.319 | 646.80–648.42 | 618.66–618.82 |
+| richards | 1654.052 | 1700.491 | 0.973 | 9561.251 | 483.789 | 19.764 | 1695.80–1705.18 | 481.46–486.11 |
+| deltablue | 434.585 | 458.654 | 0.948 | 2215.284 | 209.365 | 10.581 | 457.14–460.16 | 209.19–209.54 |
+| cd | 1193.255 | 1216.741 | 0.981 | 6286.010 | 403.090 | 15.595 | 1214.59–1218.90 | 402.64–403.54 |
+| havlak | 1771.048 | 1803.975 | 0.982 | 8057.924 | 989.631 | 8.142 | 1803.56–1804.39 | 986.32–992.95 |
+| Micro | 491.938 | 496.045 | 0.992 | 2135.158 | 129.431 | 16.498 |  |  |
+| Macro | 987.932 | 1020.847 | 0.968 | 4914.572 | 478.177 | 10.278 |  |  |
+| All | 631.043 | 641.895 | 0.983 | 2875.647 | 206.412 | 13.932 |  |  |
+| Both pure | 649.411 | 658.708 | 0.986 | 2933.942 | 206.186 | 14.230 |  |  |
+
+The 112 processes and 224 timed samples gave 13.932× for the requested
+policy, 14.230× on thirteen pure pairs. Only the old DeltaBlue probes
+were mixed (56 VM entries in both). JIT won thirteen cases. Permute
+improved 29.625×. Mandelbrot regressed 0.4%, a smaller change than
+the difference between the sessions. The recorded one-minute host
+load range was 1.34 to 5.39. VM improved on three, with a geometric
+mean time increase of 1.72%. The largest increases were DeltaBlue
+(434.58 to 458.65 ms) and JSON (619.51 to 647.61). See the separate
+VM attribution below. These are real paired costs, even though
+there is no JIT instrumentation in the VM loop.
+
+### Longer Java warmup
+
+Use the same compiled [AwfyRunner](../benchmarks/tools/AwfyRunner.java)
+and Java environment. Run three more fresh JVMs per case with
+`java -Xss16m -cp CLASSES AwfyRunner CLASS SIZE 30 11 0 0`, reversing
+case order on the middle pass. This tests sensitivity to warmup and
+has no simultaneous Kagari timing. Compare Z official medians with
+these new Java medians in ms. Do not assume all methods reached C2.
+
+| AWFY | Java 2+3 | Java 30+11 | Z JIT / Java 30+11 | 30+11 range |
+|---|---:|---:|---:|---:|
+| sieve | 28.877 | 30.974 | 3.416 | 30.861–31.187 |
+| mandelbrot | 38.099 | 37.884 | 1.030 | 37.881–38.071 |
+| nbody | 15.078 | 14.925 | 6.526 | 14.919–14.936 |
+| queens | 11.289 | 11.211 | 9.380 | 11.118–11.548 |
+| permute | 17.337 | 17.186 | 8.497 | 17.129–17.200 |
+| list | 17.487 | 17.359 | 13.133 | 17.267–17.868 |
+| towers | 17.508 | 17.378 | 12.044 | 17.367–17.413 |
+| bounce | 11.235 | 10.475 | 12.658 | 10.451–10.784 |
+| storage | 83.854 | 34.833 | 7.804 | 22.888–36.858 |
+| json | 54.932 | 53.857 | 11.473 | 53.616–54.995 |
+| richards | 73.110 | 72.897 | 6.595 | 72.826–73.032 |
+| deltablue | 17.376 | 11.091 | 18.846 | 9.749–11.257 |
+| cd | 59.724 | 25.277 | 15.922 | 25.195–25.911 |
+| havlak | 42.055 | 27.727 | 35.916 | 26.246–29.466 |
+| Micro | 21.388 | 19.299 | 6.737 |  |
+| Macro | 44.539 | 31.398 | 15.216 |  |
+| All | 27.794 | 22.963 | 9.012 |  |
+
+All 462 measured batches passed. The longer reference raises Z/Java
+to 9.012 overall and 15.216 on the five macro workloads. No wins
+against this reference. Mandelbrot at 1.030 is closest. CD's Java
+median fell from 59.72 to 25.28 ms. Storage varied from 22.89 to
+36.86 even in this longer run. A longer warmup changes compilation,
+collector and scheduling history. It does not isolate any one cause.
+Use this sensitivity when deciding what to optimize next.
+
+### Matched controls and abstraction costs
+
+Run `uv run python scripts/bench.py run` with `matched --group forms --runs 3`,
+`matched --runs 3` and `micro --runs 3` separately. Recompile the sources
+at each revision. Three processes each, three warmups, eleven samples
+per process and the original checksums. Divide by batch and N, then take
+the median of the process medians. Units are ns per size unit, including
+the driver amortized over N. Fibonacci uses input 20 as N even though
+the recursive call count is much higher. Multiply by N to recover a complete invocation. Entry uses one.
+J/I means observed JIT and interpreted frames in a canonical preflight.
+All A probes were pure except maps (22,073 JIT and 4,000 VM). Java is
+the independent [matched comparison](#jv00-matched-hotspot-controls)
+with all 28 result and size oracles checked again against Z. Dashes
+mean no matched port. Neither a benchmark name nor an entry count
+alone proves elimination.
+
+| Kernel | N | VM A | VM Z | JIT A | JIT Z | A/Z JIT | VM/JIT Z | Java | Z/Java | Z JIT range | Z probe J/I |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `forms_byte_state` | 5000 | 116.850 | 121.517 | 83.767 | 5.483 | 15.28 | 22.16 | — | — | 5.433–5.575 | 1/0 |
+| `forms_capture_cell` | 5000 | 69.750 | 76.708 | 223.325 | 7.125 | 31.34 | 10.77 | — | — | 7.050–7.142 | 5001/0 |
+| `forms_concrete_generic` | 5000 | 21.842 | 24.550 | 4.633 | 4.667 | 0.99 | 5.26 | — | — | 4.408–4.667 | 5001/0 |
+| `forms_direct` | 5000 | 11.967 | 11.342 | 4.617 | 4.767 | 0.97 | 2.38 | 5.290 | 0.901 | 4.675–4.983 | 1/0 |
+| `forms_field` | 5000 | 13.442 | 11.358 | 56.508 | 4.892 | 11.55 | 2.32 | 5.294 | 0.924 | 4.858–4.900 | 1/0 |
+| `forms_helper` | 5000 | 32.083 | 28.567 | 110.975 | 5.083 | 21.83 | 5.62 | 5.288 | 0.961 | 5.042–5.092 | 5001/0 |
+| `forms_host_callback` | 5000 | 20.683 | 19.050 | 46.833 | 35.950 | 1.30 | 0.53 | — | — | 35.592–37.350 | 1/0 |
+| `forms_interface` | 5000 | 52.467 | 48.492 | 131.175 | 5.250 | 24.99 | 9.24 | 5.293 | 0.992 | 5.242–5.275 | 5001/0 |
+| `forms_native` | 5000 | 20.675 | 19.042 | 46.817 | 36.042 | 1.30 | 0.53 | — | — | 35.617–37.317 | 1/0 |
+| `forms_string_calls` | 5000 | 51.275 | 56.617 | 173.925 | 2.767 | 62.87 | 20.46 | — | — | 2.592–2.775 | 5001/0 |
+| `forms_string_constants` | 5000 | 31.500 | 34.192 | 69.325 | 2.358 | 29.40 | 14.50 | — | — | 2.350–2.358 | 1/0 |
+| `arithmetic` | 50000 | 7.129 | 5.592 | 1.560 | 0.917 | 1.70 | 6.09 | 0.772 | 1.188 | 0.916–0.919 | 2/0 |
+| `arrays` | 2000 | 361.625 | 354.584 | 2226.500 | 210.895 | 10.56 | 1.68 | 6.109 | 34.525 | 209.208–211.354 | 20028/0 |
+| `branches` | 30000 | 28.856 | 24.532 | 8.249 | 7.918 | 1.04 | 3.10 | 8.301 | 0.954 | 7.862–7.933 | 2/0 |
+| `calls` | 10000 | 33.383 | 28.558 | 112.088 | 1.762 | 63.60 | 16.20 | 2.160 | 0.816 | 1.762–1.817 | 10002/0 |
+| `entry` | 1 | 69.958 | 67.750 | 97.667 | 102.833 | 0.95 | 0.66 | — | — | 100.959–105.958 | 1/0 |
+| `fibonacci` | 20 | 30731.250 | 31275.000 | 117929.150 | 5739.550 | 20.55 | 5.45 | 924.550 | 6.208 | 5731.250–5745.850 | 21892/0 |
+| `maps` | 1000 | 2258.417 | 2165.959 | 7096.875 | 1385.083 | 5.12 | 1.56 | 18.447 | 75.084 | 1383.166–1386.125 | 26073/0 |
+| `alloc_short_lived_enum` | 50003 | 48.114 | 49.936 | 201.633 | 5.865 | 34.38 | 8.51 | — | — | 5.865–5.895 | 50005/0 |
+| `alloc_short_lived_struct` | 50003 | 39.769 | 40.574 | 193.253 | 1.014 | 190.57 | 40.01 | 0.166 | 6.120 | 1.012–1.067 | 50005/0 |
+| `alloc_struct_reuse_control` | 50003 | 18.165 | 17.722 | 167.925 | 1.555 | 108.00 | 11.40 | 0.168 | 9.238 | 1.553–1.555 | 50005/0 |
+| `array_i32_rw` | 50003 | 10.116 | 10.028 | 54.853 | 3.101 | 17.69 | 3.23 | 0.502 | 6.172 | 3.069–3.168 | 2/0 |
+| `array_index` | 50000 | 8.578 | 8.447 | 28.009 | 1.968 | 14.24 | 4.29 | 0.448 | 4.395 | 1.960–1.968 | 2/0 |
+| `array_push_pop` | 50000 | 11.288 | 10.998 | 55.765 | 4.108 | 13.57 | 2.68 | — | — | 4.107–4.108 | 2/0 |
+| `array_ref_rw` | 50003 | 10.190 | 9.499 | 65.723 | 2.950 | 22.28 | 3.22 | — | — | 2.834–2.956 | 2/0 |
+| `array_ref_rw_host` | 50003 | 33.533 | 31.355 | 69.979 | 2.970 | 23.56 | 10.56 | — | — | 2.963–2.971 | 2/0 |
+| `buffer_read` | 50000 | 21.203 | 21.126 | 68.237 | 2.123 | 32.14 | 9.95 | 0.444 | 4.782 | 2.101–2.124 | 2/0 |
+| `call_multi_arg_ref` | 50003 | 19.586 | 19.769 | 195.622 | 1.555 | 125.81 | 12.71 | — | — | 1.555–1.557 | 50005/0 |
+| `call_multi_arg_scalar` | 50003 | 15.924 | 16.004 | 1.304 | 1.393 | 0.94 | 11.49 | 0.332 | 4.202 | 1.393–1.395 | 50005/0 |
+| `call_one_arg_ref` | 50003 | 15.399 | 15.736 | 133.908 | 1.555 | 86.12 | 10.12 | — | — | 1.555–1.582 | 50005/0 |
+| `call_one_arg_scalar` | 50003 | 12.388 | 12.739 | 1.322 | 0.934 | 1.42 | 13.64 | — | — | 0.933–0.937 | 50005/0 |
+| `closure_captured_cell` | 50003 | 58.426 | 60.663 | 181.382 | 2.941 | 61.68 | 20.63 | 0.168 | 17.490 | 2.936–2.987 | 50005/0 |
+| `closure_captured_read` | 50003 | 25.453 | 26.924 | 152.486 | 1.559 | 97.81 | 17.27 | 0.168 | 9.255 | 1.557–1.559 | 50005/0 |
+| `closure_stateless` | 50003 | 24.880 | 26.038 | 150.785 | 0.939 | 160.56 | 27.73 | 0.166 | 5.664 | 0.938–0.940 | 50005/0 |
+| `enum_construct_match` | 50003 | 64.085 | 65.776 | 242.258 | 7.725 | 31.36 | 8.52 | — | — | 7.714–7.956 | 50005/0 |
+| `enum_match` | 50003 | 43.487 | 43.858 | 197.057 | 2.927 | 67.32 | 14.98 | — | — | 2.922–2.937 | 50005/0 |
+| `field_direct` | 50003 | 4.157 | 3.176 | 26.393 | 0.729 | 36.20 | 4.36 | — | — | 0.728–0.753 | 2/0 |
+| `field_getter` | 50003 | 17.807 | 17.891 | 160.550 | 1.555 | 103.25 | 11.51 | 0.168 | 9.249 | 1.554–1.556 | 50005/0 |
+| `field_methods` | 50003 | 32.021 | 32.064 | 288.537 | 1.672 | 172.62 | 19.18 | 0.168 | 9.952 | 1.670–1.672 | 100008/0 |
+| `float_f64_loop` | 50003 | 6.821 | 6.878 | 2.174 | 2.230 | 0.97 | 3.08 | — | — | 2.172–2.312 | 2/0 |
+| `interface_poly` | 50003 | 36.881 | 36.738 | 198.216 | 117.074 | 1.69 | 0.31 | 3.746 | 31.252 | 115.624–119.910 | 50005/0 |
+| `nested_loop` | 3127 | 75.658 | 75.698 | 21.520 | 21.506 | 1.00 | 3.52 | — | — | 21.493–21.586 | 2/0 |
+| `option_branch` | 50003 | 8.883 | 8.061 | 0.936 | 0.933 | 1.00 | 8.64 | — | — | 0.933–0.934 | 2/0 |
+| `option_chain` | 50003 | 86.182 | 90.640 | 351.773 | 2.641 | 133.21 | 34.32 | 1.499 | 1.762 | 2.638–2.729 | 100008/0 |
+| `result_branch` | 50003 | 10.403 | 9.917 | 1.092 | 1.089 | 1.00 | 9.11 | — | — | 1.088–1.089 | 2/0 |
+| `result_chain` | 50003 | 92.053 | 94.544 | 375.079 | 2.948 | 127.22 | 32.07 | 1.696 | 1.738 | 2.948–2.948 | 100008/0 |
+| `step_call` | 50003 | 13.232 | 13.961 | 1.401 | 0.935 | 1.50 | 14.93 | — | — | 0.934–0.963 | 50005/0 |
+| `step_flat` | 50003 | 3.216 | 3.206 | 0.980 | 0.830 | 1.18 | 3.86 | — | — | 0.727–0.855 | 2/0 |
+| `step_forward` | 50003 | 13.231 | 13.839 | 1.427 | 0.935 | 1.53 | 14.80 | 0.166 | 5.641 | 0.934–0.966 | 200014/0 |
+| `step_generic` | 50003 | 14.751 | 15.072 | 1.374 | 1.244 | 1.10 | 12.11 | — | — | 1.243–1.244 | 50005/0 |
+| `string_concat` | 50003 | 126.397 | 127.248 | 299.935 | 155.907 | 1.92 | 0.82 | — | — | 155.709–156.001 | 2/0 |
+| `string_eq_different_length` | 50003 | 11.735 | 11.988 | 26.458 | 2.718 | 9.73 | 4.41 | — | — | 2.716–2.771 | 3/0 |
+| `string_eq_equal_distinct` | 50003 | 16.761 | 17.132 | 32.512 | 5.582 | 5.82 | 3.07 | — | — | 5.554–5.585 | 3/0 |
+| `string_eq_equal_length` | 50003 | 17.738 | 17.841 | 32.819 | 5.564 | 5.90 | 3.21 | — | — | 5.422–5.564 | 3/0 |
+| `string_eq_same_ref` | 50003 | 11.836 | 12.198 | 26.378 | 2.761 | 9.55 | 4.42 | — | — | 2.749–2.766 | 3/0 |
+| `struct_field_flat_rw` | 50003 | 9.120 | 9.054 | 112.312 | 3.491 | 32.17 | 2.59 | — | — | 3.416–3.500 | 2/0 |
+| `struct_field_rw` | 50003 | 10.841 | 10.783 | 140.437 | 4.235 | 33.16 | 2.55 | — | — | 4.233–4.237 | 2/0 |
+| `switch_dispatch` | 50003 | 24.577 | 24.409 | 2.698 | 2.657 | 1.02 | 9.19 | — | — | 2.657–2.739 | 2/0 |
+| `tail_recursion` | 1000 | 12.625 | 13.292 | 47.334 | 30.833 | 1.54 | 0.43 | — | — | 30.625–31.041 | 3/0 |
+| `vec_each` | 50000 | 228.382 | 234.603 | 1141.924 | 53.627 | 21.29 | 4.37 | 0.566 | 94.788 | 53.519–53.708 | 243755/0 |
+| `vec_get` | 50000 | 120.971 | 122.970 | 636.807 | 22.032 | 28.90 | 5.58 | — | — | 22.027–22.034 | 150005/0 |
+| `vec_index` | 50000 | 73.236 | 72.666 | 414.982 | 14.057 | 29.52 | 5.17 | 0.942 | 14.927 | 14.028–14.062 | 100005/0 |
+| `vec_iter` | 50000 | 153.278 | 155.171 | 941.623 | 30.325 | 31.05 | 5.12 | 0.805 | 37.666 | 30.301–30.328 | 187505/0 |
+| `vec_push_pop` | 50000 | 299.598 | 301.073 | 1747.310 | 388.058 | 4.50 | 0.78 | — | — | 386.865–388.148 | 350007/0 |
+
+On the eight specified Java controls, Z/Java ratios for arithmetic,
+branches, calls, Fibonacci, direct, helper, fixed interface and local
+field were 1.188, .954, .816, 6.208, .901, .961, .992 and .924.
+Geometric mean 1.209. Seven met 1.5 individually, six met parity.
+Fibonacci still makes physical recursive calls. The equivalent
+5,000-step forms used 23.834 µs direct, 25.417 helper, 23.333 concrete
+generic, 24.459 field and 26.250 interface. The first three alternatives
+met the 10% threshold. Interface at 1.10137 narrowly missed. Packed
+i32 update cost 6.172 times Java. The 64 cases include 57 faster than
+Z VM and 59 faster than A JIT. The largest improvement was the
+single-use Struct with getter at 190.57×. The five-argument scalar
+control regressed 1.304 to 1.393 ns per unit in these separate runs.
+Treat these counts as a description of this set. Several kernels
+share a body or exercise the same abstraction.
+
+Both callback names in the forms module measure the same Native
+adapter. Z JIT took about 36 ns per step versus VM 19 ns. Use the
+separate [actual Host trial](#jv07-ordinary-provider-handoff) for
+the Host criterion. A normal non-reentering Host loan was comparable
+to VM. Reentrant, failing or externally blocking operations have
+different costs.
+
+**Additional paired screens.** AZZA fresh release processes, reverse
+case order in the second half. With the official binaries the direct
+form was 4.571 ns, helper 4.750, generic 4.400, field 4.621 and interface
+4.942. Thus the interface ratio in this screen was 1.081. The official
+1.10137 remains the score. In the twelve cases including calls, A/Z
+geometric mean was 10.201 JIT and 1.101 VM. For all 46 frozen A
+micro products use release workers that permit loading JIT KBC, same
+default compiler settings, no counters. The Z side is the call and
+literal implementation before the tier-only retirement change.
+Geometric means were 12.843 JIT and .993 VM. The same multi-argument
+scalar regressed 1.329 to 1.400 ns. The largest VM increase was
+stateless closure (24.41 to 26.08). Frozen field_direct cost 1.436 ns
+versus .729 with fresh source. The difference is consistent with the
+new source optimization. The first launch used an undefined variant
+label and stopped after one A run. Discard it and restart the complete
+balanced block.
+
+**VM impact.** In a separate release diagnostic use the same JSON and
+DeltaBlue artifacts and the VM worker only. Sweep A, four intermediate
+workers and Z, then reverse. Use one warmup in each, one sample forward
+and four backward. Subtract whole-process `/usr/bin/time -l` instruction
+and cycle totals and divide by three to estimate additional work per
+invocation, including any variation in startup. These are not hardware
+events attributed to individual functions.
+
+| VM case | A median of four ms | Z median of four ms | A/Z instructions B | A/Z cycles B |
+|---|---:|---:|---:|---:|
+| JSON | 620.21 | 651.21 | 11.612/11.549 | 2.001/2.104 |
+| DeltaBlue | 439.12 | 446.12 | 7.689/7.716 | 1.403/1.440 |
+
+The intermediate four-sample medians were 631.64, 644.15, 648.86,
+648.24 ms for JSON and 442.30, 455.56, 445.91, 445.76 for DeltaBlue.
+They bracket linked primitive specialization, Native return changes
+and final call eligibility. VM dispatch still uses the existing ARM64
+handlers. Tier sampling requires a tiered installation. Constant,
+layout, provider, closure and scalar summary handling did change.
+The added cycles exceed the instruction growth. This rules out a
+simple increase in work proportional to the time loss. The experiment
+does not separate code placement, register pressure, memory stalls,
+frequency or scheduling. Carry these two regressions into any future
+shared Runtime change. We accept the observed small overall VM cost
+for the measured cross-engine wins, without claiming a VM speedup.
+
+### Supplementary controls
+
+Repeat the [JV00 failure controls](#jv00-attribution-and-failure-controls)
+and the collection runs in three processes, reversing engine order in
+the middle. Values are ns per SDK call for small success/trap probes
+and µs per complete 1,000-item collection. Verify successful values,
+failure identity, message, function and PC, then retry successfully.
+As in JV00, HashSet and VecDeque oracles are 46,995.
+
+| Probe | Path | VM A | VM Z | JIT A | JIT Z | A/Z JIT |
+|---|---:|---:|---:|---:|---:|---:|
+| getter | ok | 109.90 | 110.11 | 290.76 | 95.94 | 3.03 |
+| getter | trap | 134.77 | 135.90 | 316.89 | 118.16 | 2.68 |
+| option | ok | 125.47 | 125.43 | 299.03 | 97.36 | 3.07 |
+| option | trap | 118.32 | 117.19 | 204.59 | 200.36 | 1.02 |
+| callback | ok | 133.81 | 134.43 | 308.01 | 167.85 | 1.84 |
+| callback | trap | 165.20 | 166.66 | 288.57 | 260.74 | 1.11 |
+| helper | ok | 93.47 | 92.31 | 209.88 | 93.03 | 2.26 |
+| helper | trap | 100.91 | 109.05 | 189.45 | 191.73 | 0.99 |
+| field | ok | 102.38 | 76.03 | 200.89 | 104.96 | 1.91 |
+| field | trap | 118.65 | 88.22 | 199.38 | 105.96 | 1.88 |
+| packed | ok | 104.32 | 103.72 | 278.90 | 145.75 | 1.91 |
+| packed | trap | 135.25 | 137.04 | 240.89 | 187.01 | 1.29 |
+| tuple | ok | 69.12 | 69.40 | 93.50 | 100.68 | 0.93 |
+| tuple | trap | 88.05 | 88.06 | 95.22 | 100.59 | 0.95 |
+| unused | ok | 93.13 | 91.53 | 209.81 | 93.19 | 2.25 |
+| unused | trap | 100.75 | 109.21 | 188.64 | 191.25 | 0.99 |
+| hashset | ok | 1274.166 | 1218.500 | 3919.958 | 698.958 | 5.61 |
+| deque | ok | 364.875 | 368.458 | 2219.500 | 342.334 | 6.48 |
+| vec_std | reserved | 352.125 | 355.458 | 2192.667 | 207.500 | 10.57 |
+| vec_std | grow | 354.875 | 357.750 | 2195.417 | 209.834 | 10.46 |
+| vec_std | optional | 401.208 | 403.792 | 2412.875 | 215.500 | 11.20 |
+| vec_expanded | reserved | 59.667 | 58.959 | 370.000 | 14.833 | 24.94 |
+| vec_expanded | grow | 69.875 | 69.125 | 487.791 | 20.083 | 24.29 |
+| map_std | full | 2247.791 | 2172.500 | 6984.000 | 1381.375 | 5.06 |
+| map_std | clustered | 2208.750 | 2129.625 | 6894.500 | 1376.292 | 5.01 |
+| map_std | hit | 459.375 | 442.041 | 1490.583 | 343.958 | 4.33 |
+| map_std | cluster_hit | 447.084 | 433.125 | 1473.833 | 341.042 | 4.32 |
+| map_std | miss | 390.542 | 377.250 | 1084.291 | 329.708 | 3.29 |
+| map_std | replace | 437.916 | 426.250 | 1148.416 | 309.125 | 3.72 |
+| map_expanded | full | 99.959 | 101.416 | 741.958 | 30.167 | 24.60 |
+| map_expanded | clustered | 184.625 | 184.250 | 1442.333 | 55.458 | 26.01 |
+| map_expanded | hit | 24.250 | 23.000 | 170.875 | 7.542 | 22.66 |
+| map_expanded | cluster_hit | 46.083 | 45.292 | 346.416 | 13.875 | 24.97 |
+| map_expanded | miss | 42.417 | 41.958 | 274.708 | 10.958 | 25.07 |
+| map_expanded | replace | 24.083 | 24.333 | 196.958 | 8.625 | 22.84 |
+| map_std | reuse | 1887.750 | 1832.417 | 5783.792 | 1343.500 | 4.31 |
+
+In A the HashSet probe and all map_std rows were mixed. Z had only
+native script frames, including 14,072 HashSet and 8,028 deque entries
+under observation. Warm unobserved counts were 10,534 and 6,018.
+The JV00 Java collection controls were 10.580 and 4.332 µs respectively,
+with different representations. The expanded examples omit general
+library work and cannot replace the standard API contract. The tuple
+entry regressed 93.50 to 100.68 ns. Traps in a helper or unused
+calculation still require precise recovery. The success improvements
+do not predict fault throughput.
+
+### Actual execution in Z
+
+Separate release instrumentation as in [JV00](#jv00-what-actually-runs).
+One checked first and one checked warm invocation on a new actor
+after observed preflight. No wall times from these workers. Ingress
+counts entries via Runtime, Linked counts physical native children
+sharing their caller's context and Published counts newly exposed
+pending frames. The first two sum to the measured change in the
+public native entry counter. Inline and Region count successful
+outer substitutions and their following Miss columns count fallbacks.
+Bridge counts classify ordinary JIT calls by the original opcode.
+Lookup counts non-collecting generated-closure identity checks.
+These categories overlap. They must not be summed into an instruction
+count. Observed J uses a separate canonical invocation. Warm I is
+the unobserved interpreter count.
+
+| Case | Observed J | Warm I | Ingress | Linked | Published | Inline | Miss | Region | Miss | Direct bridge | Closure bridge | Interface bridge | Native | Lookup |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 9002 | 0 | 1 | 6001 | 3001 | 3000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| mandelbrot | 4 | 0 | 1 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| nbody | 250017 | 0 | 1 | 250016 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| queens | 12082002 | 0 | 1 | 12081001 | 11001 | 1000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| permute | 18740002 | 0 | 1 | 18739001 | 1001 | 1000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| list | 8511002 | 0 | 1 | 8509501 | 6001 | 0 | 0 | 1500 | 0 | 0 | 0 | 0 | 0 | 0 |
+| towers | 19668602 | 0 | 1 | 19668001 | 138 | 600 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| bounce | 10393502 | 0 | 1501 | 7651501 | 1893 | 1500 | 0 | 2739000 | 0 | 1500 | 0 | 0 | 0 | 0 |
+| storage | 9560002 | 0 | 1 | 5463001 | 310001 | 1000 | 0 | 4096000 | 0 | 0 | 0 | 0 | 0 | 0 |
+| json | 6895004 | 0 | 355001 | 6480101 | 4386701 | 0 | 0 | 59900 | 0 | 355000 | 0 | 0 | 3558000 | 0 |
+| richards | 24074702 | 0 | 1 | 24074701 | 1021 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6579000 |
+| deltablue | 7694296 | 0 | 144179 | 6061670 | 601296 | 96146 | 0 | 1392257 | 0 | 72016 | 12000 | 60162 | 108443 | 1980233 |
+| cd | 26428626 | 0 | 27115 | 19492335 | 797443 | 0 | 0 | 6854946 | 0 | 27114 | 0 | 0 | 368350 | 280559 |
+| havlak | 28797038 | 0 | 3500 | 19131289 | 5698310 | 0 | 0 | 7970882 | 88 | 3462 | 37 | 0 | 2276326 | 1506566 |
+| forms_helper | 5001 | 0 | 1 | 0 | 0 | 5000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| forms_concrete_generic | 5001 | 0 | 1 | 0 | 0 | 5000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| forms_capture_cell | 5001 | 0 | 1 | 0 | 0 | 0 | 0 | 5000 | 0 | 0 | 0 | 0 | 0 | 0 |
+| forms_interface | 5001 | 0 | 1 | 0 | 0 | 5000 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| forms_field | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| forms_native | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5000 | 0 |
+| forms_host_callback | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5000 | 0 |
+| forms_direct | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| alloc_short_lived_struct | 50005 | 0 | 1 | 1 | 0 | 50003 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| closure_stateless | 50005 | 0 | 1 | 1 | 1 | 50003 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| closure_captured_cell | 50005 | 0 | 1 | 1 | 1 | 0 | 0 | 50003 | 0 | 0 | 0 | 0 | 0 | 0 |
+| field_methods | 100008 | 0 | 1 | 1 | 0 | 100006 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| option_chain | 100008 | 0 | 1 | 1 | 0 | 0 | 0 | 50003 | 0 | 0 | 0 | 0 | 0 | 0 |
+| result_chain | 100008 | 0 | 1 | 1 | 0 | 0 | 0 | 50003 | 0 | 0 | 0 | 0 | 0 | 0 |
+| interface_poly | 50005 | 0 | 50004 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 50003 | 0 | 0 |
+| vec_each | 243755 | 0 | 1 | 193754 | 105 | 0 | 0 | 50000 | 0 | 0 | 0 | 0 | 1 | 50000 |
+| vec_push_pop | 350007 | 0 | 1 | 350006 | 250004 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 50004 | 0 |
+| array_i32_rw | 2 | 0 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| fibonacci | 21892 | 0 | 1 | 21891 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Helper and fixed interface each missed all 5,000 times on a fresh
+actor, then hit 5,000/5,000 warm. The retained capacity snapshot
+explains why a long first invocation can still be slow. In the
+field case even the constructor is absent. The getter/setter pair
+now executes 100,006 substitutions and only two physical entries.
+Havlak had 7,970,882 region successes and 88 misses. JSON made
+2,848,100 Slice calls inside 3,558,000 ordinary Native transitions.
+Richards body 252 (module function 250) has 3,772 bytes of text and
+a 400 B stack bound. Post-lowering CLIF passes root 5 to the resolver,
+then branches to individual direct functions or the original banked
+operation at PC 32. All 6,579,000 lookups avoided the closure bridge.
+The three-receiver interface control still crosses that dispatch
+boundary 50,003 times. Its applied view, Script or Native provider and
+adjusted receiver are not established by a closure body identity.
+Do not generalize the weak-key lookup to a speculative interface cache.
+
+In separate release runs use `/usr/bin/time -l` on the same frozen
+JIT case with no warmups and one then three samples. Divide the
+whole-process difference by two. Sieve fell from about 18.50 to
+2.16 billion retired instructions and 4.34 to .34 billion cycles
+per extra invocation. JSON fell from 38.76 to 10.45 billion instructions
+and 8.69 to 1.99 billion cycles. Startup and preflight variability
+remain in these estimates. No instruction-specific hardware claim.
+After preflight on separate six-call workers, `sample PID 2 1`
+found 121 JSON and 132 Havlak top samples in pending-frame publication,
+79 JSON samples in the ordinary JIT call path and 51 in the installed
+Slice callback. These sample counts include unresolved JIT addresses and do not
+establish percentages of execution. `vmmap -summary` gave physical footprints
+48.2 and 50.1 MiB, peaks 48.2 and 61.2. The VM_ALLOCATE category
+was 336 and 400 KiB virtual, 288 and 352 KiB resident, respectively.
+It includes unrelated mappings. It cannot measure exact executable
+allocator retention.
+
+Refine this with `vmmap -w` on separate checked two-sample VM and
+JIT workers after preflight. Count private VM_ALLOCATE regions with
+current read/execute protection only. JSON had four totaling 288 KiB
+resident vs 256,992 B of generated body text. Richards had three
+totaling 256 KiB vs 224,936 B. Both VM controls had zero such regions.
+The difference includes alignment, possible veneers and page rounding.
+Do not equate total mapping size with body text.
+
+Physical allocation events in the same warm probes. Count normal object
+and string storage and successful leaf reservations separately. Charged
+bytes sum those allocations. Peak is the highest live heap charge at
+an instrumented allocation or collection. The counts exclude independent
+backing-store growth and Rust/Cranelift memory. Do not interpret Peak
+as process RSS or all retained program data.
+
+| Case | Ordinary | Reserved | GC | Charged B | Peak B |
+|---|---:|---:|---:|---:|---:|
+| sieve | 3000 | 0 | 58 | 15024000 | 260416 |
+| mandelbrot | 0 | 0 | 0 | 0 | 0 |
+| nbody | 0 | 7 | 0 | 384 | 768 |
+| queens | 40004 | 1 | 5 | 1280112 | 262176 |
+| permute | 1001 | 1 | 0 | 32048 | 64096 |
+| list | 387 | 46114 | 6 | 1488016 | 262160 |
+| towers | 73 | 8929 | 1 | 288048 | 262144 |
+| bounce | 3392 | 149608 | 33 | 8436000 | 262176 |
+| storage | 88000 | 5374001 | 1500 | 346432016 | 524384 |
+| json | 881080 | 1174220 | 99 | 48121600 | 1275000 |
+| richards | 1436 | 2164 | 1 | 176000 | 262144 |
+| deltablue | 578528 | 262220 | 13 | 27218896 | 10963408 |
+| cd | 219330 | 3117740 | 672 | 117780104 | 575088 |
+| havlak | 3668828 | 2847119 | 51 | 264920648 | 13263032 |
+| forms_field | 0 | 0 | 0 | 0 | 0 |
+| forms_capture_cell | 2 | 0 | 0 | 32 | 64 |
+| forms_interface | 1 | 0 | 0 | 16 | 32 |
+| alloc_short_lived_struct | 0 | 0 | 0 | 0 | 0 |
+| alloc_short_lived_enum | 0 | 0 | 0 | 0 | 0 |
+| enum_construct_match | 204 | 49800 | 3 | 800064 | 262144 |
+| vec_iter | 53 | 6201 | 1 | 200160 | 262144 |
+| vec_each | 55 | 6201 | 1 | 200192 | 262144 |
+| option_chain | 0 | 0 | 0 | 0 | 0 |
+| result_chain | 0 | 0 | 0 | 0 | 0 |
+| interface_poly | 3 | 3 | 0 | 96 | 192 |
+
+### Compile cost and scale
+
+Three fresh official processes per suite. Median per image, then median
+among images within each group. All preparation columns are ms.
+Source includes the frontend, MIR and artifact production. Verify is
+artifact preparation. VM link and JIT preparation are alternative linking
+paths. Do not sum them.
+
+| Image | Source A/Z | Verify A/Z | VM link A/Z | JIT prepare A/Z | Text bytes A/Z |
+|---|---:|---:|---:|---:|---:|
+| Shared forms | 183.44/188.95 | 24.63/25.23 | 4.44/4.26 | 23.50/28.98 | 57788/64724 |
+| Seven original | 324.20/313.84 | 52.56/49.95 | 7.74/7.31 | 50.44/70.41 | 130532/191796 |
+| 46 micro | 360.72/354.81 | 51.40/50.96 | 7.88/7.65 | 51.72/73.98 | 139440/201394 |
+
+A typical micro image grew 44% and preparation 43%. Repeated
+admission, deferred staging and cold branches add text even on
+unexecuted paths. Tiny programs need not earn this back. Use the
+[real tier and ownership experiment](#jv06-tiered-preparation-and-publication)
+for time through first native use and retirement at publication.
+
+Separate diagnostic drivers use the [JV00 scale families](#jv00-preparation-and-replacement)
+twice, with two more generated sets in AZZA order. For ifaces define
+N distinct structs implementing one read method and export one constructor,
+interface conversion and call per type. For fan export a single caller
+summing N distinct checked leaf calls. Use 16 and 128, verify all products,
+link VM and JIT independently and drop the image. This measures compilation only. Times in ms are medians of two fresh process readings.
+Words counts raw KBC. Except for paired native preparation and text, columns
+describe Z. The Rust counting allocator counts requests including realloc,
+their requested bytes and process-wide live peak within native preparation.
+Decimal MB. Drop measures last image release in µs. It includes non-code
+state. Page mappings do not go through that allocator.
+
+For 512 branches on the second Z pass, parser .459 ms, HIR .245,
+type checking 8.301, instance processing including lowering 5.881,
+function verification 5.294, memory pass .361, slot work .719 and
+one inline summary scan .001. For generic 48, instance processing
+took .779 and summary .004. These clocks nest. Maximum RSS over
+the two original-family runs was 62.65 MB A and 60.36 MB Z.
+
+A 256-function chain has 3.49× the old text. Increasing depth from
+32 to 256 grew Z text 8.26× and time 7.61×. Repeated, bounded local
+expansion and backup call paths are expensive. Wide 256 has the
+same number of KBC words but less text than A. Increasing branch count
+fourfold still raised native time 7.15×. Compilation of huge functions
+and deep chains remains a reason to favor selective compilation.
+
+For the shared forms image of 119 bodies, a JV00 probe and the median
+of three Z probes give projection .073/.235 ms, CLIF construction
+1.483/1.477, backend definition 17.149/20.690 and finalization
+.026/.031. The largest native stack bound increased from 256 to
+432 B. Cranelift's nested clocks in Z at ms resolution gave 8 for IR
+verification, 8 for register allocation, 2 for VCode lowering and
+1 for emission. Smaller CFG cleanups round to zero. No e-graph at
+none. Peak RSS in the three diagnostic workers was 75.86–76.20 MB.
+
+| Case | Words | Front | Admit | MIR | Emit | Verify | Link | Native A | Native Z | Text A | Text Z | Alloc N | Total MB | Peak MB | Drop µs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| linear-128 | 136 | 12.292 | 0.014 | 2.491 | 0.153 | 0.093 | 0.033 | 1.311 | 1.272 | 3764 | 3764 | 2297 | 2.09 | 10.29 | 6.29 |
+| linear-512 | 520 | 13.299 | 0.039 | 7.415 | 0.395 | 0.195 | 0.055 | 7.135 | 7.080 | 14508 | 14508 | 6250 | 7.98 | 13.99 | 11.42 |
+| branch-128 | 584 | 13.764 | 0.035 | 6.799 | 0.571 | 0.239 | 0.062 | 3.725 | 3.618 | 8896 | 8896 | 7124 | 6.73 | 13.22 | 9.17 |
+| branch-512 | 2312 | 20.977 | 0.111 | 25.685 | 2.034 | 0.782 | 0.136 | 25.725 | 25.859 | 35008 | 35008 | 25273 | 25.74 | 24.64 | 9.98 |
+| chain-32 | 135 | 20.684 | 0.041 | 3.779 | 0.495 | 0.441 | 0.142 | 1.705 | 4.007 | 4592 | 14068 | 17626 | 6.23 | 10.72 | 15.33 |
+| chain-256 | 1031 | 26.041 | 0.160 | 23.451 | 3.338 | 2.752 | 0.811 | 11.181 | 30.498 | 33264 | 116212 | 137157 | 50.01 | 13.97 | 78.25 |
+| wide-32 | 135 | 12.882 | 0.027 | 3.683 | 0.483 | 0.405 | 0.132 | 2.227 | 2.381 | 6796 | 6404 | 14848 | 4.11 | 11.96 | 16.65 |
+| wide-256 | 1031 | 17.373 | 0.152 | 23.497 | 3.307 | 2.735 | 0.807 | 16.089 | 16.844 | 52492 | 49412 | 112874 | 31.51 | 15.18 | 65.94 |
+| tree-16 | 135 | 20.314 | 0.020 | 2.458 | 0.319 | 0.272 | 0.088 | 1.351 | 3.835 | 3844 | 12452 | 11988 | 5.59 | 13.15 | 12.67 |
+| generic-12 | 125 | 20.110 | 0.025 | 3.115 | 0.393 | 0.341 | 0.131 | 1.890 | 2.280 | 5072 | 5564 | 11331 | 4.02 | 13.20 | 14.04 |
+| generic-48 | 485 | 21.519 | 0.080 | 10.096 | 1.378 | 1.177 | 0.424 | 6.860 | 7.782 | 19904 | 20828 | 43329 | 15.47 | 14.06 | 34.73 |
+| array-64 | 262 | 20.899 | 0.029 | 1.307 | 0.168 | 0.166 | 0.043 | 2.801 | 2.465 | 9020 | 6268 | 5348 | 4.19 | 15.74 | 8.52 |
+| array-128 | 518 | 14.551 | 0.051 | 2.231 | 0.280 | 0.272 | 0.057 | 5.512 | 4.670 | 17708 | 12164 | 9840 | 8.16 | 18.17 | 9.83 |
+| nested-3 | 21 | 19.645 | 0.011 | 3.971 | 0.070 | 0.081 | 0.038 | 0.379 | 0.448 | 796 | 816 | 1317 | 0.59 | 13.70 | 10.98 |
+| nested-6 | 36 | 12.198 | 0.016 | 10.172 | 0.083 | 0.108 | 0.048 | 0.560 | 0.668 | 1372 | 1404 | 1954 | 0.97 | 13.93 | 10.65 |
+| ifaces-16 | 181 | 20.449 | 0.056 | 5.211 | 0.627 | 0.904 | 0.310 | 2.880 | 3.928 | 7936 | 10776 | 19212 | 6.08 | 9.81 | 24.81 |
+| fan-16 | 103 | 20.023 | 0.017 | 2.526 | 0.293 | 0.215 | 0.076 | 1.563 | 1.478 | 3340 | 3192 | 6668 | 2.39 | 10.10 | 11.48 |
+| ifaces-128 | 1413 | 30.265 | 0.375 | 41.516 | 4.398 | 6.872 | 2.089 | 20.837 | 27.809 | 62592 | 82904 | 148197 | 47.24 | 14.72 | 119.04 |
+| fan-128 | 775 | 23.679 | 0.092 | 14.602 | 1.822 | 1.248 | 0.382 | 9.843 | 9.154 | 24856 | 20780 | 44518 | 17.38 | 17.39 | 30.90 |
+
+**Code quality.** Repeat JV00 CLIF, VCode and Mach-O inspection with
+the finalized linked bytes, mapped back to each wire ID. Count static
+instruction lines, branches excluding calls and returns, direct and
+indirect call sites, SP address mentions including saves and staging,
+and CLIF indirect calls before and after code generation. Frame offset
+excludes the additional 128 B budget. SP references are not synonymous
+with spills. The direct and promoted field cases have no stack traffic.
+
+| Kernel | Build | B | FP–SP | Ins | Branches | bl | blr | SP refs | CLIF indirect | Post |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| direct | A | 240 | 0 | 60 | 8 | 0 | 0 | 0 | 0 | 0 |
+| direct | Z | 180 | 0 | 45 | 6 | 0 | 0 | 0 | 0 | 0 |
+| helper | A | 260 | 80 | 65 | 6 | 0 | 1 | 17 | 1 | 1 |
+| helper | Z | 356 | 96 | 89 | 11 | 0 | 1 | 20 | 1 | 1 |
+| interface | A | 396 | 112 | 99 | 9 | 0 | 3 | 28 | 3 | 3 |
+| interface | Z | 396 | 96 | 99 | 12 | 0 | 2 | 19 | 2 | 2 |
+| field | A | 596 | 112 | 149 | 12 | 0 | 4 | 40 | 4 | 4 |
+| field | Z | 184 | 0 | 46 | 6 | 0 | 0 | 0 | 0 | 0 |
+| array_i32_rw | A | 760 | 112 | 190 | 15 | 0 | 6 | 55 | 6 | 6 |
+| array_i32_rw | Z | 1116 | 64 | 279 | 38 | 0 | 6 | 15 | 6 | 6 |
+| run | A | 316 | 80 | 79 | 7 | 0 | 1 | 17 | 1 | 1 |
+| run | Z | 352 | 96 | 88 | 10 | 0 | 1 | 20 | 1 | 1 |
+
+Helper A called `blr x20` at +0x5c with an explicit stack snapshot
+and output. Z retains one cold indirect site at +0x158. The warm loop
+uses the CLIF checked multiply and signed remainder directly.
+
+```asm
+// Helper Z starting at +0x5c
+cmp   x21, x22
+b.ne  0x140
+mov   w0, #3
+smull x0, w15, w0
+cmp   x0, w0, sxtw
+b.ne  0x140
+mov   w1, #7
+adds  w0, w0, w1
+cset  x1, vs
+tst   w1, #0xff
+b.ne  0x140
+mov   w1, #251
+sdiv  w2, w0, w1
+msub  w15, w2, w1, w0
+
+// Packed i32 Z starting at +0x140
+lsr   x0, x0, #32
+cmp   x15, x0
+cset  x0, lo
+and   w0, w1, w0
+tst   w0, #0xff
+b.eq  0x3c0
+add   x0, x10, x15, lsl #2
+sxtw  x1, w6
+str   w1, [x0, #8]
+```
+
+The full index precedes the scaled store. The load uses `ldrsw`
+at +0xdc. The six indirect sites survived but only array creation
+needed Runtime in the warm case. The field loop already in SSA uses
+`smull`, `sdiv` and `msub` at +0x28, +0x54 and +0x58. Guard lifetime,
+admission, dynamic selection and opportunities to prove fresh identity
+belong to Kagari. Instruction selection and register allocation belong
+to the backend. The failure edges still require stack space.
+
+### Final review and remaining scope
+
+Against `c3f7c69a7`, parse both sides of zero-context Rust diffs
+with the repository tree-sitter comment masking rules. Across 90
+changed Rust paths, 7,614 effective lines added and 1,509 removed,
+net 6,105. Of this 1,410 net is in dedicated test paths. Remaining
+net by owner is 2,042 Cranelift, 1,239 Bytecode, 890 Runtime, 334 Exec,
+191 MIR, zero backend trait and minus one SDK. These include inline
+test modules and count moved lines on both sides. The largest touched
+test file has 1,198 effective lines and Runtime code.rs 1,168.
+The final lexical delta is 19 unsafe blocks, 11 unsafe function
+modifiers including function pointer types and three unsafe impls.
+Outside dedicated test paths the deltas are nine blocks, nine function
+modifiers and one impl. One additional test macro token is excluded.
+The critical responsibilities are immutable literal sharing, reading
+bounded byte slices, closure lookup, allocation, publication of suspended
+native windows and successful result access. Backend-generated memory
+operations also require review even where Rust needs no unsafe syntax.
+
+On this arm64 release target JitVmCtx is 120 B per outer native
+invocation, JitBanks 24 B, JitLink 32 B per pending child, logical frame
+24 B and prepared function 408 B. Projection records are 64 B for
+JitBody, 64 B for a block, 40 B per instruction, 64 B per boxed inline
+site, 120 B per boxed direct candidate, 40 B for allocation and 56 B
+for bank mapping before owned arrays. One scalar step is 16 B, expression
+24 B and target summary 40 B. JitEntry is 24 B and JitImage 40 B.
+These are shallow sizes. Eager compilation drops projections. Retaining
+cold bodies in optional tiers is a real cost. Each tiered lease reserves
+16 additional pairs of machine-word tallies after final review.
+
+[LLVM 20.1.8 and Rust comparisons](compiler-mir-modernization-plan.md#oc03oc04-current-image-substitution)
+inform the worklist, alias and call-graph decisions. The bounded
+substitutions above avoid dependencies spanning installations.
+[ART's PrepareForOsr](https://android.googlesource.com/platform/art/+/master/runtime/jit/jit.cc#360)
+consults the OSR header and stack map at the current dex PC and
+constructs a replacement machine frame.
+[LuaJIT 2.1 snapshot restoration](https://github.com/LuaJIT/LuaJIT/blob/v2.1/src/lj_snap.c#L912-L984)
+maps register and spill values to interpreter state on trace exit.
+These two source branches were inspected on 2026-12-14. Neither
+mechanism is needed to switch tiers only at new admissions. Measure
+one-shot long calls or persistent unstable dispatch before committing
+to either form of state reconstruction.
+
+**Decision.** Keep the interpreter default, eager native preparation
+on explicit request and tiered preparation for repeated entrances.
+Keep the shared Cranelift backend, compact heap and current language
+contracts. No product exception is needed. The benchmarks isolate
+large wins from exposing exact checked operations before code
+generation. Widening inlining, changing the ABI, toggling global
+optimization levels or lending page internals had diminishing or
+negative returns. Remaining costs concentrate in recursive calls,
+polymorphic interfaces, repeated collection operations, short Native
+callbacks and publishing pending callers around real effects. These
+are measured gaps. The data do not justify declaring HotSpot parity,
+adding a second optimizing IR or switching to LLVM. Use a replayable
+host application to measure the mix of small updates, callbacks and
+reload first. For update latency, study incremental frontend checks
+before code sharing across live versions.
+
+**Validation boundary.** Phase entries above record the affected
+tests and repairs. After the final tier change the three targeted
+Runtime and two SDK tests passed, as did the repository structure
+check (1,635 Rust files and 21 documented exceptions), workspace fmt,
+workspace all-target Clippy with warnings denied and diff checks.
+The final standalone `uv run --locked python scripts/check_features.py --jit-only`
+checked source-free JIT graphs and artifact execution with and without
+cancellation. The `aot-load` and `aot-build` SDK configurations each
+passed `cargo check --locked -p kagari --no-default-features --features FEATURE`.
+The normal and build graph of the former excludes frontend, MIR and
+Cranelift. The simulated Runtime mount and native entry tests do not
+establish DLL execution. No known unresolved local build or assertion
+failure. Full workspace tests, exhaustive matrices, Linux and Windows
+native tests and the real x64 Windows MSVC DLL build, mount, calls and
+stack probes remain CI or target-host work. No AOT performance ratio
+can be established on this Mac.

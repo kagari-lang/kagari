@@ -120,6 +120,17 @@ outgoing values in the required order, and observes the call boundary's
 feature-controlled cancellation and code selection rules. Other live code owners, roots and parked
 activations keep their exact contexts.
 
+### Optimized synchronous calls
+
+[Direct calls and substitutions](jit.md#runtime-abi-and-safepoints)
+must respect the same logical frame, slot, committed storage and
+cancellation rules as their original call sites. Bound native stack
+use separately. A failed speculative check can discard only private
+work. Preserve completed effects and the evaluated call arguments.
+Publish the complete pending root and frame chain before collection,
+reentry or failure inspection. A backend choice cannot restart a
+running activation or change the selected version.
+
 ### Semantic origins
 
 Verified executable locations use a word PC. A prefix and its extension words

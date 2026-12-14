@@ -231,6 +231,17 @@ From [performance-baseline.md](performance-baseline.md):
 
 ### 1.3 Cranelift JIT/AOT Structural Flaws
 
+**Status after [JV07](jit-v2-architecture-design.md#jv07-final-evidence).**
+The diagnoses below describe the review revision. In the current JIT,
+bounded calls can be substituted or [linked](architecture/runtime/calls.md#same-image-machine-calls).
+Machine calls can defer publication, and fixed allocations may reserve a
+GC-owned slot. The ordinary adapter remains significant for dynamic
+interfaces, short Native callbacks and growing collections. Returns
+carry their exact PC without a poll. Automatic cancellation controls
+taken loop back edges. The [optimization-level screen](jit-v2-architecture-design.md#jv00-cranelift-settings)
+found no uniform benefit from enabling the e-graph pass. Use the
+[execution contract](spec/execution.md) for current obligations.
+
 1. **No JIT-to-JIT direct calling convention**
    ([`lower/call.rs`](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs#L92-L164),
    [`vm/jit.rs`](../crates/kagari-runtime/src/vm/jit.rs#L123-L218),

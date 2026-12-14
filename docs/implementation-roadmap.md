@@ -404,10 +404,12 @@ deoptimization remain outside `J01`–`J06`. NC remains an independent migration
 
 The [active JIT v2 plan](jit-v2-architecture-design.md) builds on
 [OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
-JV00–JV06 have local controls, shared substitutions, direct managed
-access and calls, linked primitive reads and opt-in background compilation.
-JV07 owns allocation, scaling and final paired performance evidence. The existing native plan retains
-J07 and current AOT acceptance.
+[JV00–JV07 local evidence](jit-v2-architecture-design.md#jv07-final-evidence)
+covers shared substitutions, direct managed access and calls, guarded
+callbacks, opt-in background compilation, allocation and scaling.
+The remaining performance gaps are summarized there. Keep J07 and current
+AOT acceptance with the existing native plan. Linux, Windows native
+execution, the real Windows DLL and full CI remain separate gates.
 
 ### Deferred native execution API boundary review
 

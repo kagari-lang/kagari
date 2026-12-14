@@ -142,6 +142,17 @@ embeds a replaceable body must preserve selection for **old** callers too.
 Updating a global JIT pointer halfway through an activation would violate
 the actor snapshot. The JIT must respect the same activation boundary.
 
+[Background compilation](architecture/runtime.md#background-compilation-and-activation-snapshots)
+adds a separate visibility cutoff. Each job owns its projected inputs
+and a weak reference to one exact lease's compilation state. A late
+result may serve a still-live older installation. It cannot publish to
+the successor, even with identical function indices. A fresh drive
+acquires one generation, including for reentry. New batches become
+visible only in subsequent drives. [Same-image calls](architecture/runtime/calls.md#same-image-machine-calls)
+also require the active installation. Retained code uses ordinary
+selection for its inner calls. No actor pins an old batch merely by
+having once used it.
+
 A [linked scalar substitution](architecture/runtime.md#program-product-installation-and-publication)
 keeps its ordinary slot and exact argument/result coordinates. In A,
 a closure computing `10 + value()` can use the proof for `value() = 1`.

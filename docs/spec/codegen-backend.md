@@ -15,7 +15,12 @@ The SDK `jit` feature projects reachable blocks with typed scalar operations,
 branch destinations, root-bank operations, checked field and array layouts
 and Runtime helper sites from verified bodies in function index order.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
-It has no serialization format.
+It has no serialization format. Custom implementations of
+[`JitPreparation`](../../crates/kagari-runtime/src/compact/jit.rs)
+now accept `&[Option<JitBody>]` after linking. Consume the supplied
+slots directly and preserve empty entries and wire indices. This
+replaces the earlier preparation interface without changing the KBC
+identifier. Rebuild native products against the current context layout.
 `CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
 unsupported indices empty. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
