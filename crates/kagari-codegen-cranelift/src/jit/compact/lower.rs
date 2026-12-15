@@ -35,8 +35,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        CallArgs, JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition,
-        ScalarOperand, ScalarTerminator, ScalarTrap,
+        CallArgs, JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarArguments,
+        ScalarCondition, ScalarOperand, ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -139,6 +139,7 @@ pub(super) fn define_linked(
         pointer,
         runtime,
         calls,
+        arguments: body.arguments.as_deref(),
         effects: None,
         direct_calls,
         copies: &[],
@@ -253,7 +254,8 @@ struct BodyLowering<'a> {
     vmctx: ir::Value,
     pointer: ir::Type,
     runtime: ir::Value,
-    calls: CallLowering<'a>,
+    calls: CallLowering,
+    arguments: Option<&'a ScalarArguments>,
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
     copies: &'a [u32],
@@ -328,7 +330,8 @@ impl<'a> BodyLowering<'a> {
             }
             self.instructions(&block.instructions, body.local_refs, cancel)?;
             self.initialize_to(outgoing)?;
-            self.calls.transfer(&mut self.builder, index, cancel)?;
+            self.calls
+                .transfer(&mut self.builder, self.arguments, index, cancel)?;
             self.terminator(&block.terminator, cancel)?;
         }
         self.builder.switch_to_block(self.error);
@@ -463,10 +466,9 @@ impl<'a> BodyLowering<'a> {
                         count,
                         self_tail,
                     } => {
-                        self.spill_arguments(inputs, count.into(), cancel)?;
                         self.call(
                             site.pc,
-                            inputs.base,
+                            inputs,
                             count as usize,
                             site.scalar_result(),
                             self_tail,

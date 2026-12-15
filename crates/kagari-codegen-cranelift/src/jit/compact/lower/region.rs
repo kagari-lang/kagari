@@ -15,7 +15,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{DirectCall, JitBody, JitSlot, ScalarTerminator},
+    jit::{DirectArgs, DirectCall, JitBody, JitSlot, ScalarTerminator},
 };
 use std::{collections::BTreeMap, mem};
 
@@ -117,7 +117,11 @@ impl<'a> BodyLowering<'a> {
             writes: Vec::new(),
             miss,
         };
-        let (root_args, scalar_args) = site.sources.split_at(usize::from(site.params[0]));
+        let (root_args, scalar_args) = site.bank_sources().split_at(usize::from(site.params[0]));
+        let mut snapshot = match site.args {
+            DirectArgs::Snapshot(inputs) => self.arguments(inputs, site.params[1].into())?,
+            DirectArgs::Banks(_) => 0..0,
+        };
         let (ref_prefix, scalar_prefix) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
@@ -144,6 +148,12 @@ impl<'a> BodyLowering<'a> {
             let var = self.builder.declare_var(scalar_type(ty)?);
             if let Some(&bits) = scalar_prefix.get(index) {
                 let value = self.unpack_scalar(ty, bits)?;
+                self.builder.def_var(var, value);
+            } else if let Some(operand) = snapshot.next() {
+                let (actual, value) = self.argument(operand)?;
+                if actual != ty {
+                    return Err(internal_error("mismatched expanded parameter type"));
+                }
                 self.builder.def_var(var, value);
             } else if let Some(&src) = scalar_args.get(index - scalar_prefix.len()) {
                 let value = self.read_as(src, ty)?;
@@ -174,6 +184,7 @@ impl<'a> BodyLowering<'a> {
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
+        let arguments = mem::replace(&mut self.arguments, body.arguments.as_deref());
         let blocks = mem::replace(&mut self.blocks, blocks);
         self.region_body(body, miss, order, destination, defer_entry, cancel)?;
         self.region = parent;
@@ -181,6 +192,7 @@ impl<'a> BodyLowering<'a> {
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
         self.slots = slots;
+        self.arguments = arguments;
         self.blocks = blocks;
         if let Destination::Root(dst, var) = destination {
             let word = self.builder.use_var(var);

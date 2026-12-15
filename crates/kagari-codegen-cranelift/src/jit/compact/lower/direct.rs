@@ -16,7 +16,7 @@ use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
-    jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
+    jit::{DirectArgs, DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
@@ -63,30 +63,19 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.stage_sources(
-            &site.sources,
-            site.params[0].into(),
-            site.bases,
-            site.snapshot.map(|inputs| inputs.base),
-        )?;
         let result = match site.result {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
-        if let Some(inputs) = site.snapshot {
-            if site.sources.is_empty() {
-                self.spill_arguments(inputs, site.params[1].into(), cancel)?;
+        match &site.args {
+            DirectArgs::Snapshot(inputs) => {
+                let count = usize::from(site.params[1]);
+                self.call(site.pc, *inputs, count, result, false, cancel)
             }
-            self.call(
-                site.pc,
-                inputs.base,
-                usize::from(site.params[1]),
-                result,
-                false,
-                cancel,
-            )
-        } else {
-            self.call_with_banks(site.pc, result)
+            DirectArgs::Banks(sources) => {
+                self.stage_sources(sources, site.params[0].into(), site.bases)?;
+                self.call_with_banks(site.pc, result)
+            }
         }
     }
 
@@ -355,24 +344,17 @@ impl BodyLowering<'_> {
             .iadd_imm_s(roots, i64::from(site.bases[0]) * 8);
         // A register entry reads evaluated arguments directly. A pointer
         // entry needs a contiguous snapshot only on this physical edge.
-        let args = if site.params[1] != 0
-            && site.sources.is_empty()
-            && !(site.snapshot.is_some() && target.words.is_some())
-        {
-            if let Some(inputs) = site.snapshot {
-                self.spill_arguments(inputs, site.params[1].into(), cancel)?;
-                let stack = self.calls.stack(&mut self.builder);
-                let offset = i32::try_from(u64::from(inputs.base) * 8)
-                    .map_err(|_| internal_error("direct snapshot offset"))?;
-                self.builder.ins().stack_addr(self.pointer, stack, offset)
-            } else {
+        let args = match &site.args {
+            DirectArgs::Snapshot(inputs) if target.words.is_none() => self
+                .spill_arguments(*inputs, site.params[1].into(), cancel)?
+                .unwrap_or_else(|| self.scalar_stage()),
+            DirectArgs::Banks(sources) if sources.is_empty() && site.params[1] != 0 => {
                 let bank = self.scalar_bank();
                 self.builder
                     .ins()
                     .iadd_imm_s(bank, i64::from(site.bases[1]) * 8)
             }
-        } else {
-            self.scalar_stage()
+            _ => self.scalar_stage(),
         };
         let (captured_refs, captured_scalars) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
@@ -432,15 +414,8 @@ impl BodyLowering<'_> {
         if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
             return Err(internal_error("invalid direct scalar extent"));
         }
-        let snapshot = if target.words.is_some()
-            && site.sources.is_empty()
-            && let Some(inputs) = site.snapshot
-        {
-            Some(self.arguments(inputs, arity)?)
-        } else {
-            None
-        };
-        let mut sources = site.sources.iter();
+        let deferred = site.bank_sources();
+        let mut sources = deferred.iter();
         for bank in 0..2 {
             let prefix = captures[bank];
             let args = usize::from(site.params[bank]) + prefix.len();
@@ -449,18 +424,22 @@ impl BodyLowering<'_> {
                 return Err(internal_error("invalid direct argument window"));
             }
             let registers = bank == 1 && target.words.is_some();
+            if registers && let DirectArgs::Snapshot(snapshot) = site.args {
+                for operand in self.arguments(snapshot, arity)? {
+                    inputs.push(self.argument_bits(operand)?);
+                }
+                continue;
+            }
             // Already staged parameters need no instructions. Closure
             // arguments follow captures and must come from exact sources.
-            if !prefix.is_empty() && site.sources.is_empty() && args != prefix.len() {
+            if !prefix.is_empty() && deferred.is_empty() && args != prefix.len() {
                 return Err(internal_error("unstaged closure argument"));
             }
-            if registers || !prefix.is_empty() || !site.sources.is_empty() {
+            if registers || !prefix.is_empty() || !deferred.is_empty() {
                 for i in 0..args {
                     let value = if let Some(&capture) = prefix.get(i) {
                         capture
-                    } else if let Some(range) = &snapshot {
-                        self.argument_bits(range.start + i)
-                    } else if site.sources.is_empty() {
+                    } else if deferred.is_empty() {
                         bank_word(&mut self.builder, banks[bank], i as u32)?
                     } else {
                         let src = *sources

@@ -30,8 +30,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, CallSite, CallTarget, InlineArgs, JitInstruction, JitSlot,
-        ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        ArrayBounds, CallArgs, CallSite, CallTarget, DirectArgs, InlineArgs, JitInstruction,
+        JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarValue,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -87,30 +87,52 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
     let mut expanded = 0;
     let mut private = 0;
     let mut ordinary = Vec::new();
-    for op in ops {
+    let args = projected.arguments.unwrap();
+    assert_eq!(args.operands.len(), 2 * 257);
+    // Parameter 1 is unchanged. Each call replaces parameter 0, so its
+    // old value and each preceding result must all have distinct IDs.
+    let mut replaced = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        let inputs = ScalarSnapshot {
+            base: 0,
+            first: 2 * i as u32,
+        };
         match op {
             JitInstruction::Inline(site) => {
                 assert_eq!(site.target, CallTarget::Current(1));
-                assert!(matches!(
-                    site.args,
-                    InlineArgs::Snapshot {
-                        sources: [1, 0, ..],
-                        count: 2
-                    }
-                ));
+                assert_eq!(site.args, InlineArgs::Snapshot { inputs, count: 2 });
                 expanded += 1;
             }
             JitInstruction::Direct(site) => {
                 assert_eq!(site.target, 1);
                 assert_eq!(site.result, JitSlot::Scalar(0));
-                assert_eq!(&*site.sources, &[1, 0]);
+                assert_eq!(site.args, DirectArgs::Snapshot(inputs));
                 private += 1;
             }
-            JitInstruction::Call(site) => ordinary.push(*site),
-            JitInstruction::Stage { .. } => {}
+            JitInstruction::Call(site) => {
+                assert_eq!(
+                    site.args,
+                    CallArgs::Snapshot {
+                        inputs,
+                        count: 2,
+                        self_tail: false
+                    }
+                );
+                ordinary.push(*site);
+            }
             _ => panic!("unexpected call sequence {op:?}"),
         }
+        let left = args.operands[2 * i];
+        let right = args.operands[2 * i + 1];
+        assert_eq!(args.values[left as usize], ScalarValue::Local(1));
+        assert_eq!(args.values[right as usize], ScalarValue::Local(0));
+        assert_eq!(left, args.operands[0]);
+        replaced.push(right);
     }
+    replaced.sort_unstable();
+    replaced.dedup();
+    assert_eq!(replaced.len(), 257);
+    assert_eq!(args.values.len(), 258);
     assert!(expanded > 0 && expanded < 256);
     if !EXECUTION_CANCELLATION && cfg!(all(target_pointer_width = "64", target_endian = "little")) {
         assert_eq!(expanded + private, 256);
@@ -124,7 +146,7 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
             args: CallArgs::Snapshot {
                 inputs: ScalarSnapshot {
                     base: 0,
-                    first: 2 * (ordinary.len() as u32 - 1)
+                    first: 2 * 256
                 },
                 count: 2,
                 self_tail: false
@@ -172,14 +194,15 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
+    let args = body.arguments.unwrap();
+    assert_eq!(args.operands, [0, 1]);
+    assert_eq!(
+        args.values,
+        [ScalarValue::Local(0), ScalarValue::Captured(ValueType::I32)]
+    );
     assert_eq!(
         body.blocks[0].instructions,
         [
-            JitInstruction::Stage {
-                pc: 0,
-                value: 0,
-                src: 0
-            },
             JitInstruction::Call(CallSite {
                 pc: 1,
                 target: CallTarget::Native(0),
@@ -445,6 +468,18 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
                 import: 0,
             },
         ),
+        // This local use receives its ID before the preceding join is
+        // resolved, but must still occupy the second operand position.
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 }),
+        (
+            Opcode::CallNative,
+            Operands::CallNative {
+                ref_base: 0,
+                scalar_base: 1,
+                result: ResultSlot::Scalar(0),
+                import: 0,
+            },
+        ),
         (Opcode::ReturnScalar, Operands::A { a: 0 }),
     ] {
         body.emit(opcode, operands);
@@ -477,13 +512,28 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         body.blocks[select.target].instructions.as_slice(),
         [
             JitInstruction::Constant { bits: 99, .. },
-            JitInstruction::Call(_)
+            JitInstruction::Call(CallSite {
+                args: CallArgs::Snapshot {
+                    inputs: ScalarSnapshot { first: 0, .. },
+                    ..
+                },
+                ..
+            }),
+            JitInstruction::Call(CallSite {
+                args: CallArgs::Snapshot {
+                    inputs: ScalarSnapshot { first: 1, .. },
+                    ..
+                },
+                ..
+            })
         ]
     ));
-    let [input] = args.operands[..] else {
-        panic!("one input")
+    let [input, result] = args.operands[..] else {
+        panic!("expected the staged input followed by the local result")
     };
-    assert_eq!(args.types[input], ValueType::I32);
+    assert_eq!(args.values[result as usize], ScalarValue::Local(0));
+    let input = input as usize;
+    assert_eq!(args.values[input], ScalarValue::Captured(ValueType::I32));
     let ScalarTerminator::Switch { cases, default, .. } = &body.blocks[select.default].terminator
     else {
         panic!("expected residual switch");

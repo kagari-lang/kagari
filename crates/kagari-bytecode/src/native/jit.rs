@@ -291,7 +291,7 @@ impl Projection<'_> {
             let range = self.flow.operations(block);
             let edges = self.flow.successors(block);
             let end = range.end - 1;
-            self.arguments.block = block;
+            self.arguments.enter(block);
             let explicit = self.terminator(self.code[end], edges, &mut starts)?;
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
@@ -301,13 +301,19 @@ impl Projection<'_> {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
+                    let adjacent = self.arguments.call(
+                        self.flow,
+                        index,
+                        call.args,
+                        &mut instructions,
+                        self.cancel,
+                    )?;
                     let (op, deferred) = match self.calls {
                         CallPolicy::Canonical => (projected, 0),
                         CallPolicy::Inline => {
-                            self.plan_call(index, call, &instructions, &mut budget)
+                            self.plan_call(index, call, &instructions, adjacent, &mut budget)
                         }
                     };
-                    self.arguments.call(index, call.args, deferred);
                     instructions.truncate(instructions.len() - deferred);
                     instructions.push(op);
                 } else {
@@ -319,6 +325,8 @@ impl Projection<'_> {
                         instructions.push(binding);
                     }
                 }
+                self.arguments
+                    .written(self.flow.operands.operations[index].write);
             }
             let terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
                 target: starts.include(edges[0] as usize),
@@ -716,7 +724,7 @@ impl Projection<'_> {
             CallArgs::Snapshot {
                 inputs: ScalarSnapshot {
                     base: inputs.first().copied().and_then(Slot::scalar).unwrap_or(0),
-                    first: self.arguments.operands,
+                    first: self.arguments.first(),
                 },
                 count: inputs.len() as u16,
                 self_tail,

@@ -328,7 +328,7 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
     let mut left = budget.checked_sub(body.slots.len())?;
     if let Some(args) = &body.arguments {
         left = left
-            .checked_sub(args.types.len())?
+            .checked_sub(args.values.len())?
             .checked_sub(args.transfers.len())?
             .checked_sub(args.operands.len())?;
     }

@@ -226,12 +226,15 @@ Neither proof permits assuming an ordinary field or an enum tag is fixed.
 
 A scalar-only argument captures its value at the original move, even if
 a later operand overwrites the source. Preserve the selected value
-through joins. A private register entry can take it directly. A pointer
+through joins. All scalar call plans use the same ordered definition
+IDs. A complete group of adjacent moves may use the passing locals
+directly. A private register entry can take the values directly. A pointer
 entry needs contiguous words. The Runtime path receives the original
 call-site word PC and a native-stack scalar snapshot, including when
 private admission fails. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages the roots and
-scalar operands before Runtime consumes the call. Runtime resolves the target and checks the shared logical call windows
+scalar operands before Runtime consumes the call. Runtime resolves the
+target and checks the shared logical call windows
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.
 

@@ -680,12 +680,7 @@ impl BodyLowering<'_> {
         };
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(
-                inputs.sources(),
-                inputs.refs.into(),
-                [receiver, index],
-                None,
-            )?;
+            this.stage_sources(inputs.sources(), inputs.refs.into(), [receiver, index])?;
             this.call_with_banks(pc, scalar)
         })
     }

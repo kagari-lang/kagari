@@ -33,22 +33,42 @@ pub struct JitBody {
     /// consuming operation retires this suffix, including unused arguments.
     pub outgoing_refs: usize,
     pub outgoing_scalars: usize,
-    /// Evaluated scalar inputs needed across operations or CFG edges.
+    /// Evaluated scalar call inputs, including inputs to private expansions.
     pub arguments: Option<Box<ScalarArguments>>,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
 }
 
-/// Values for the surviving scalar calls in one body. Value IDs index
-/// `types`. Moves carry their definition and calls index `operands` directly.
+/// Values for the scalar calls in one body. Value IDs index
+/// `values`. Moves carry their definition and calls index `operands` directly.
 /// Physical window offsets belong to the call's recovery adapter.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScalarArguments {
-    pub types: Vec<ValueType>,
-    /// Value IDs in declaration order for each surviving snapshot.
-    pub operands: Vec<usize>,
+    pub values: Vec<ScalarValue>,
+    /// Value IDs in declaration order for each snapshot.
+    pub operands: Vec<u32>,
     /// (projected predecessor, input ID, successor parameter ID).
     pub transfers: Vec<(usize, usize, usize)>,
+}
+
+impl ScalarArguments {
+    /// Return the current local only when it still holds this exact input.
+    pub fn local(&self, operand: usize) -> Option<u32> {
+        match self.values.get(*self.operands.get(operand)? as usize)? {
+            ScalarValue::Local(slot) => Some(u32::from(*slot)),
+            ScalarValue::Captured(_) => None,
+        }
+    }
+}
+
+/// How to read one definition in its owning body. Different definitions
+/// of the same local have distinct IDs even when they reuse a register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarValue {
+    /// Every use has the same reaching definition in this typed local.
+    Local(u16),
+    /// An evaluated move or block parameter independent of current locals.
+    Captured(ValueType),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -317,8 +337,7 @@ pub enum CallTarget {
 /// Evaluated inputs and the independent storage required for recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScalarSnapshot {
-    /// Start in the body's ordered operands when using evaluated values.
-    /// A deferred source list supplies the complete input instead.
+    /// Start in the body's ordered operands, independent of expansion.
     pub first: u32,
     /// Relative offset in the outgoing scalar window for physical adapters.
     pub base: u32,
@@ -364,10 +383,7 @@ pub struct DirectCall {
     pub pc: usize,
     pub target: usize,
     pub result: JitSlot,
-    /// None selects both prepared banks of the current frame.
-    pub snapshot: Option<ScalarSnapshot>,
-    /// Complete adjacent argument copies, roots first, otherwise empty.
-    pub sources: Box<[u32]>,
+    pub args: DirectArgs,
     pub bases: [u32; 2],
     pub params: [u16; 2],
     pub ends: [u32; 2],
@@ -379,6 +395,22 @@ pub struct DirectCall {
 impl DirectCall {
     /// The pending scalar stage is fixed. References already live in admitted Scratch.
     pub const SCALAR_STAGE: usize = 32;
+
+    /// Deferred bank copies only. Scalar snapshots use the body's value IDs.
+    pub fn bank_sources(&self) -> &[u32] {
+        match &self.args {
+            DirectArgs::Banks(sources) => sources,
+            DirectArgs::Snapshot(_) => &[],
+        }
+    }
+}
+
+/// Inputs to a synchronous private call, shared with its recovery path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectArgs {
+    Snapshot(ScalarSnapshot),
+    /// Complete deferred copies, roots first, or empty for prepared banks.
+    Banks(Box<[u32]>),
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.
@@ -453,10 +485,7 @@ pub enum Transfer {
 /// representation can be reconstructed on a miss.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineArgs {
-    Snapshot {
-        sources: [u16; InlineCall::MAX_ARGS],
-        count: u8,
-    },
+    Snapshot { inputs: ScalarSnapshot, count: u16 },
     Banks(Box<BankArgs>),
 }
 

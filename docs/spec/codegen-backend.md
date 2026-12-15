@@ -33,15 +33,16 @@ to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
-It has no serialization format. Scalar-only argument moves keep their
-original word PCs. The same definition graph resolves the
-[arguments](../../crates/kagari-bytecode/src/native/ssa/arguments.rs)
-of surviving snapshots in declaration order. The projection supplies
-the typed values and transfers for actual predecessor edges after
-branch folding. A move names its value directly. A scalar snapshot's
-first operand is independent of its outgoing base for physical replay.
-Neither lookup depends on a PC. Expansion and private calls share one
-check for complete adjacent copies in any order. These records belong to their body until compilation
+It has no serialization format. Each scalar-only call names an ordered
+[operand range](../../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+shared by expansion, private calls and recovery. The first operand
+is independent of the outgoing base. A value ID can name the current
+definition of a typed local for a complete adjacent group, even when
+the moves occur in another order. Overwriting that local ends this
+definition. A retained argument move keeps its original word PC and
+defines a separate typed capture. Actual predecessor edges supply
+joined values after branch folding. Neither lookup depends on the PC.
+These records belong to their body until compilation
 or disposal of a queued input. The tiered worker counts scalar
 definitions, arguments and transfers against its existing work budget.
 Custom implementations of
