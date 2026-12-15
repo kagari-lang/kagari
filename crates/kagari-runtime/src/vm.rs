@@ -86,7 +86,7 @@ impl Default for RuntimeLimits {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub(super) enum Fault {
     #[error("compact execution cancelled")]
     Cancelled,
@@ -240,7 +240,7 @@ pub(super) enum Fault {
 }
 
 /// A Compact execution or actor-access failure, distinct from a returned `Err`.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 #[error("{}", .fault)]
 pub struct ExecutionError {
     pub(super) fault: Fault,

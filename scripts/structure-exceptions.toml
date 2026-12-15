@@ -273,7 +273,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::compact::{ BindError, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, SharedHost, StructField, StructMethod, StructRoot, TypeMetadata, UniqueHost, Watchdog, };"
+declaration = "pub use kagari_runtime::compact::{ BindError, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, SharedHost, StringRoot, StructField, StructMethod, StructRoot, TypeMetadata, UniqueHost, Watchdog, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 

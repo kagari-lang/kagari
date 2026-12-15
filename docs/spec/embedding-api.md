@@ -578,8 +578,34 @@ not run script on the producer thread or grant access to actor-local objects.
 
 ## Typed async calls, scheduling and native waits
 
-`bind_async` verifies the async output type. An actor can create a cold Future,
-submit a task or start an entry, then use `drive_ready()`. It drains the ready FIFO
+`bind_async` checks the exact Future declaration and matches its single
+output argument against the installed result codec. Ordinary and async
+bindings accept the same typed inputs. The actor prepares the inputs once
+for the factory call. No argument bank or borrowed Rust value is saved in
+the suspended frame. A host can retain the resulting cold Future, submit it
+or admit it through a scope.
+
+`actor.call_async(function, inputs).await` submits once and drives until
+that call has an outcome, even when another invocation is still waiting.
+`call_async_with_cancel` takes a trailing token reference and forwards
+cancellation throughout the wait. Dropping a pending call requests
+cancellation. Subsequent driving performs cleanup. `actor.drive_async().await`
+waits for idle. Dropping this wait releases its wake registration
+and leaves task ownership unchanged.
+
+Both convenience futures borrow the actor exclusively. For concurrent
+admission, keep one actor owner, use `submit` and inspect `Task::outcome`.
+The token passed to `submit_with_cancel` covers factory execution and
+admission. Use `Task::cancel` after admission. `Outcome::result` remains
+available for direct carriers without borrowing the actor. Use
+`actor.read_outcome(&outcome)` or `read_outcome_with_cancel` to decode
+an owned reply. Only the owning actor can read a reference result.
+The outcome retains its raw root, so each read can make an independent
+copy of the current value. An execution failure keeps its original location.
+Decoding a business `Result::Err` succeeds with that value. Explicit host
+signatures can use `kagari::advanced::{FutureRoot, StringRoot, Outcome}`.
+
+`drive_ready()` drains the ready FIFO
 until all remaining work is waiting or finished; `drive_observed(observer)` uses
 the same policy with pre-instruction observation. Calls and loops do not yield
 automatically, and awaiting an already-ready result continues inline. There is

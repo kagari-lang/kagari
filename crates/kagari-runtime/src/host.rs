@@ -219,7 +219,7 @@ pub(super) enum HostBorrow {
     Unique,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum HostFault {
     #[error("invalid external Host schema")]
     InvalidSchema,

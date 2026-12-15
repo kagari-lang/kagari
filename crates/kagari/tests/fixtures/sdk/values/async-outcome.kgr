@@ -1,0 +1,18 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
+use game::Wallet;
+
+pub async fn buy(wallet: Wallet, price: Future<i32>) -> Result<Wallet, String> {
+    val amount = price.await;
+    if amount > wallet.coins {
+        return Err("insufficient funds");
+    }
+    wallet.coins -= amount;
+    Ok(wallet)
+}

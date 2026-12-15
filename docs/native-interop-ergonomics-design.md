@@ -412,8 +412,8 @@ owned DTO may be consumed on its first conversion.
 | Drive until idle | — | `actor.drive_async().await` |
 
 [Executable::bind_async](../crates/kagari/src/program.rs) and
-[Runtime::submit](../crates/kagari-runtime/src/api/runtime.rs) currently require
-`Parameters` and `ValueType`. NI02 must extend binding and admission to reuse
+[Runtime::submit](../crates/kagari-runtime/src/api/runtime.rs) accept
+`CallParameters` and `CallResult` through the same
 [typed call conversion](../crates/kagari-runtime/src/api/runtime/conversion.rs).
 Prepare inputs once before suspension, keep the raw outcome rooted, then
 decode an owned result on the actor. Preserve low-level direct and rooted
@@ -852,11 +852,34 @@ leaves and pins a transport failure to `input.await`. Structure, formatting,
 workspace Clippy and whitespace checks passed. Full workspace tests and
 platform coverage remain with CI.
 
-The next step extends typed admission and actor-side outcome conversion.
-The current static `ValueType` path cannot resolve registered DTOs against
-an installed image. The transport must reject actor-local roots recursively,
-including those reachable through an owned DTO. Generic conversion, both
-registration routes, driving and the actor workload remain open.
+[Async binding and driving](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)
+now resolve registered DTOs against the installed image. A task returning
+`Result<Wallet, String>` keeps the raw outcome rooted. A host can release the
+task, drive a second purchase and decode the first result on its owning actor.
+Reading a cached failure copies its typed cause and location, preserving
+other observers' leases. This avoids consuming shared task state to return an
+owned error from `call_async`.
+
+[Rust 1.100 Future::poll](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/future/future.rs#L38-L70)
+requires the latest waker to receive subsequent readiness notifications.
+Kagari has one exclusive actor driver, so `poll_fn` can reuse the scheduler's
+one-shot wake slot and readiness recheck. Releasing a previous waker can
+complete a producer. Drop it outside the queue lock. A pending call owns its
+task and forwards token cancellation while parked. Dropping a full drive
+only releases its wake registration.
+
+Six Runtime and seven SDK cases passed, including immediate completion,
+completion during wake registration, parked cancellation at the original
+await, late replies, independent tasks, cross-actor rejection, debugger
+inspection and source and stripped wallet results. The `host_objects` example
+with `source,stdlib` also exercised inherent factories across publication.
+The wake race now asserts both the new and the replaced waker counts after
+Clippy flagged the empty old callback. The focused rerun and all four local
+checks passed. The full workspace and feature matrix remain with CI.
+
+Worker transport must still reject actor-local roots recursively, including
+those reachable through an owned DTO. Rich completion conversion, both
+registration routes and the long-running actor workload remain open.
 
 - Replace `ScalarCompletion` and `StringCompletion` with `Completion<T>`.
   Replace `pending_scalar` and `pending_string` with `pending::<T>` on both

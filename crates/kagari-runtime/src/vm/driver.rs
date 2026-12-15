@@ -597,6 +597,12 @@ impl Vm {
         }
     }
 
+    pub(crate) fn clear_task_waker(&mut self) {
+        if let Some(tasks) = &self.tasks {
+            tasks.ready.clear_waker();
+        }
+    }
+
     pub(crate) fn drive_watched(&mut self, watch: Option<&Watch>) -> Result<DriveStatus, Fault> {
         self.drive(None, watch)
     }

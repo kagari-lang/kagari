@@ -1,4 +1,4 @@
-//! Sealed argument preparation for synchronous calls. Ordinary roots and
+//! Sealed argument preparation for calls and Future factories. Ordinary roots and
 //! scalars keep their exact direct representation, even in a mixed tuple.
 
 use std::{
@@ -19,6 +19,7 @@ use crate::{
     native::{binding::host::HostDeclaration, managed::NativeIdentity},
     vm::{
         Argument, ExecutionError, Fault, TypedRoot, Value, Vm,
+        driver::future_output,
         dto::{
             DtoValue,
             derive::DtoDefinition,
@@ -51,13 +52,14 @@ pub trait CallArgument: for<'a> Input<Arg<'a> = Self::Given<'a>> {
     type Given<'a>;
 }
 
-/// A synchronous tuple of directly carried, owned or borrowed arguments.
+/// A tuple of directly carried, owned or borrowed arguments. The argument
+/// bank is scoped to the call, including when the call creates a Future.
 #[allow(private_bounds, reason = "execution and argument banks stay private")]
 pub trait CallParameters: for<'a> Invoke<Args<'a> = Self::Arguments<'a>> {
     type Arguments<'a>;
 }
 
-/// A directly carried or converted synchronous result.
+/// A directly carried or converted result of a call or Future.
 #[allow(private_bounds, reason = "only Runtime can decode script values")]
 pub trait CallResult: Output + Sized + 'static {}
 
@@ -199,9 +201,50 @@ macro_rules! direct {
 direct_input!(TaskScopeRoot);
 direct!(
     (), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, StringRoot,
-    ArrayRoot<T> [T: ValueType], FutureRoot<T> [T: ValueType], DtoRoot<T> [T: DtoReference],
+    ArrayRoot<T> [T: ValueType], DtoRoot<T> [T: DtoReference],
     HostRoot<T> [T: HostDeclaration],
 );
+
+// Only the output type needs the image's codec. The Future itself crosses
+// the factory boundary as a direct root, without polling or decoding it.
+impl<R: CallResult> CallArgument for FutureRoot<R> {
+    type Given<'a> = &'a Self;
+}
+
+impl<R: CallResult> Input for FutureRoot<R> {
+    type Arg<'a> = &'a Self;
+
+    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+        Self::accepts_result(ty, image)
+    }
+
+    #[inline]
+    fn prepare<'a>(
+        input: Self::Arg<'a>,
+        _: &mut Vm,
+        _: &CancellationToken,
+        _: usize,
+    ) -> Result<Prepared<'a>, Fault> {
+        Ok(Prepared::Direct(Argument::Ref(&input.root)))
+    }
+}
+
+impl<R: CallResult> CallResult for FutureRoot<R> {}
+
+impl<R: CallResult> Output for FutureRoot<R> {
+    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+        future_output(ty).is_some_and(|output| R::accepts_result(output, image))
+    }
+
+    #[inline]
+    fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+        let Value::Ref(root) = value else {
+            return Err(Fault::InvalidEntry);
+        };
+        debug_assert!(future_output(root.ty()).is_some());
+        Ok(Self::new(root))
+    }
+}
 
 // Static low-level Parameter carriers require an exact target. The SDK
 // can also bind a module-relative payload against this particular image.

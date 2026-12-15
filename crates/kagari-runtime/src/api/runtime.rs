@@ -2,6 +2,7 @@ pub(crate) mod completion;
 pub(crate) mod conversion;
 mod debug;
 pub(crate) mod diagnostics;
+mod driving;
 pub(crate) mod dynamic;
 pub(crate) mod entry;
 mod host;
@@ -17,7 +18,8 @@ use crate::{
     compact::jit::BackendCounts,
     heap::{page::PagePool, storage::StringBuilder},
     vm::{
-        ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Vm, check_execution_cancel,
+        ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Value, Vm,
+        check_execution_cancel,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
         dto::types::{ConversionLimits, DtoDecode, DtoEncode, DtoReference},
         poll_heap,
@@ -29,7 +31,7 @@ use crate::{
 use self::conversion::{CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{DtoRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+    value::{DtoRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueType},
 };
 
 const STRING_COPY_BYTES: usize = 4096;
@@ -191,20 +193,20 @@ impl Runtime {
 
     /// Select and run the factory now, then reserve its cold Future for the
     /// scheduler. A later publication cannot replace the selected resume body.
-    pub fn submit<A: Parameters, R: ValueType>(
+    pub fn submit<A: CallParameters, R: CallResult>(
         &mut self,
         function: AsyncFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
     ) -> Result<Task<R>, ExecutionError> {
         self.submit_with_cancel(function, inputs, &CancellationToken::default())
     }
 
     /// Cancel factory evaluation and admission with `cancel`. After admission
     /// use `Task::cancel` to stop the task.
-    pub fn submit_with_cancel<A: Parameters, R: ValueType>(
+    pub fn submit_with_cancel<A: CallParameters, R: CallResult>(
         &mut self,
         function: AsyncFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_future(function, inputs, cancel)?;
@@ -214,13 +216,40 @@ impl Runtime {
 
     /// Evaluate the factory once in the current image, without claiming or
     /// queueing its result. Scopes admit this value, not a deferred factory.
-    pub fn create_future<A: Parameters, R: ValueType>(
+    pub fn create_future<A: CallParameters, R: CallResult>(
         &mut self,
         function: AsyncFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<FutureRoot<R>, ExecutionError> {
         self.call_with_cancel(function.0, inputs, cancel)
+    }
+
+    /// Decode a task outcome on this actor. The cached result stays rooted
+    /// for other observers. Each read of an owned value makes a fresh copy.
+    pub fn read_outcome<R: CallResult>(
+        &mut self,
+        outcome: &Outcome<R>,
+    ) -> Result<R, ExecutionError> {
+        self.read_outcome_with_cancel(outcome, &CancellationToken::default())
+    }
+
+    /// Check cancellation before decoding an outcome. A cached execution
+    /// failure keeps its original cause and location even if this read is
+    /// cancelled. Only the owning actor can decode reference results.
+    pub fn read_outcome_with_cancel<R: CallResult>(
+        &mut self,
+        outcome: &Outcome<R>,
+        cancel: &CancellationToken,
+    ) -> Result<R, ExecutionError> {
+        let value = outcome.outcome.as_ref().clone()?;
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.admit(cancel)?;
+            if let Value::Ref(root) = &value {
+                vm.heap.root_slot(root.root()).map_err(Fault::from)?;
+            }
+            Ok(R::finish(value, vm, cancel)?)
+        })
     }
 
     /// Open a task scope owned by this actor. Dropping it requests cancellation.
@@ -330,7 +359,7 @@ impl TaskScope {
 
     /// Claim an already evaluated Future without executing its body. A failed
     /// admission leaves the Future available to any legitimate alias.
-    pub fn spawn<R: ValueType>(
+    pub fn spawn<R: CallResult>(
         &self,
         actor: &mut Runtime,
         future: &FutureRoot<R>,
@@ -351,7 +380,7 @@ pub struct Task<R> {
     result: PhantomData<fn() -> R>,
 }
 
-impl<R: ValueType> Task<R> {
+impl<R> Task<R> {
     fn new(handle: TaskHandle) -> Self {
         Self {
             handle,

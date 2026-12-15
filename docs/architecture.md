@@ -2193,9 +2193,11 @@ Completion publication follows cleanup. `Task::outcome()` and
 `EntryTask::outcome()` inspect results without driving script; `Task::cancel`
 requests retirement, while `scope.close(&mut runtime)` retires that scope's work
 on its owning actor. `set_task_waker` arms a one-shot host notification and
-rechecks queued readiness. There is no borrowed driving Call or result-ticket
-poll API. The scheduler retires admission records and buffers bounded failure
-events automatically. J07 enables existing synchronous JIT entries during an
+rechecks queued readiness. The [Rust Future adapter](../crates/kagari-runtime/src/api/runtime/driving.rs)
+borrows the actor exclusively. It reuses the scheduler's queue and cancellation
+subscription. A call waits for its own task while a full drive waits for idle.
+The scheduler retires admission records and buffers bounded failure events
+automatically. J07 enables existing synchronous JIT entries during an
 unobserved drive of a JIT installation; async resumes remain interpreted. Observed
 drives withhold native capability from all tasks, branches and synchronous reentry.
 AOT scheduling remains interpreted. Neither IP14 nor J07 adds `yield_now` or

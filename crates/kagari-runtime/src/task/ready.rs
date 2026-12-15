@@ -107,6 +107,12 @@ impl ReadyQueue {
         notify_host(ready);
     }
 
+    pub(crate) fn clear_waker(&self) {
+        // Dropping the host's last waker can itself notify this queue.
+        let previous = lock(&self.0).host.take();
+        drop(previous);
+    }
+
     pub(crate) fn close(&self) {
         let host = {
             let mut queue = lock(&self.0);

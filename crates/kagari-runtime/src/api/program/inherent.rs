@@ -8,7 +8,7 @@ use thiserror::Error;
 use crate::{
     api::{
         runtime::conversion::{CallParameters, CallResult},
-        value::{FutureRoot, Parameters, ValueType},
+        value::FutureRoot,
     },
     code::{
         StagedProgram,
@@ -59,7 +59,7 @@ impl Program {
     }
 
     /// Bind an instance member whose existing body returns the exact Future.
-    pub fn bind_async_method<A: Parameters, R: ValueType>(
+    pub fn bind_async_method<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -96,7 +96,7 @@ impl Program {
     }
 
     /// Bind an associated Script function that returns the exact Future.
-    pub fn bind_async_associated_function<A: Parameters, R: ValueType>(
+    pub fn bind_async_associated_function<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -135,7 +135,7 @@ impl SharedProgram {
     }
 
     /// Bind an instance Future factory from the current committed image.
-    pub fn bind_async_method<A: Parameters, R: ValueType>(
+    pub fn bind_async_method<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],
@@ -172,7 +172,7 @@ impl SharedProgram {
     }
 
     /// Bind an associated Future factory from the current committed image.
-    pub fn bind_async_associated_function<A: Parameters, R: ValueType>(
+    pub fn bind_async_associated_function<A: CallParameters, R: CallResult>(
         &self,
         type_path: &str,
         type_arguments: &[Ty],

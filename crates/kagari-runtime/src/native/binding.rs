@@ -69,7 +69,7 @@ use super::{
 };
 
 /// A typed Native adapter failed before producing a script value.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub enum NativeFault {
     #[error("native call failed: {0}")]

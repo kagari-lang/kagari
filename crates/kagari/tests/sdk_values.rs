@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use kagari::advanced::BindError;
 #[cfg(feature = "derive")]
-use kagari::advanced::{LinkError, NativeRoot};
+use kagari::advanced::{FutureRoot, LinkError, NativeRoot};
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
@@ -65,6 +65,68 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
         other.call(reuse, (&root,)).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari::Result<()> {
+    #[derive(Debug, PartialEq, KagariValue)]
+    struct Wallet {
+        player: String,
+        coins: i32,
+    }
+
+    type Inputs = (Wallet, FutureRoot<i32>);
+    let engine = Engine::builder()
+        .module("game", ModuleBuilder::value_type::<Wallet>)?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/async-outcome.kgr");
+    let compiled = engine.compile(source)?;
+    assert!(matches!(
+        compiled.bind_async::<Inputs, Result<Wallet, i32>>("buy"),
+        Err(Error::Bind(BindError::Signature))
+    ));
+    let bytes = engine.export_bytes(source)?;
+    for program in [compiled, engine.load_bytes(&bytes)?] {
+        let buy = program.bind_async::<Inputs, Result<Wallet, String>>("buy")?;
+        let submit = |actor: &mut Runtime, player: &str| -> kagari::Result<_> {
+            let wallet = Wallet {
+                player: player.into(),
+                coins: 10,
+            };
+            let (price, reply) = actor.pending::<i32>()?;
+            let task = actor.submit(buy, (wallet, &price))?;
+            Ok((task, reply))
+        };
+        let mut actor = program.actor();
+        let (first, offer) = submit(&mut actor, "Mira")?;
+        let (second, expensive) = submit(&mut actor, "Eli")?;
+        assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+        assert!(first.outcome().is_none() && second.outcome().is_none());
+        assert!(offer.complete(3)?);
+        assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+        let outcome = first.outcome().expect("first purchase completed");
+        drop(first);
+        assert!(second.outcome().is_none());
+        assert!(expensive.complete(12)?);
+        assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+        assert_eq!(
+            actor.read_outcome(&second.outcome().unwrap())?,
+            Err("insufficient funds".into())
+        );
+        assert_eq!(
+            program.actor().read_outcome(&outcome).unwrap_err().kind(),
+            RuntimeErrorKind::StaleHandle
+        );
+        assert_eq!(
+            actor.read_outcome_with_cancel(&outcome, &CancellationToken::default())?,
+            Ok(Wallet {
+                player: "Mira".into(),
+                coins: 7
+            })
+        );
+    }
     Ok(())
 }
 

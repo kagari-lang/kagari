@@ -39,7 +39,7 @@ pub(crate) mod serde;
 mod tests;
 pub(crate) mod types;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum DtoMember {
     Field(String),
     Element(usize),
