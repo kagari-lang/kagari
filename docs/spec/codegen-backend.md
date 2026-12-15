@@ -45,6 +45,18 @@ joined values after branch folding. Neither lookup depends on the PC.
 These records belong to their body until compilation
 or disposal of a queued input. The tiered worker counts scalar
 definitions, arguments and transfers against its existing work budget.
+
+Canonical and optimizing projections preserve surviving synchronous
+current calls as direct candidates, including their original recovery
+PC, inputs, result and complete window demands. A known closure can
+carry the receiver and capture prefix when all user inputs can be
+replayed. Certified scalar restarts keep their own call operand.
+Candidate identity is independent of the build host, expansion credit,
+packed capacity and physical staging. The target planner chooses the
+entry. An absent target, an unlinked object or an admission miss uses
+the original Runtime operation. Reconstruct any deferred arguments in
+verified bank order before that transfer.
+
 Custom implementations of
 [`JitPreparation`](../../crates/kagari-runtime/src/compact/jit.rs)
 now accept `&[Option<JitBody>]` after linking. Consume the supplied

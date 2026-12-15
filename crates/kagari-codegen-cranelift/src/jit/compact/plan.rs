@@ -7,6 +7,7 @@ use super::{
     column::Tables,
 };
 use crate::internal_error;
+use cranelift_codegen::ir::Endianness;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
@@ -281,6 +282,9 @@ pub(super) fn prepare(
         }
         plans[i].scan(module, body, &mut tables, cancel)?;
     }
+    if module.isa().pointer_bytes() != 8 || module.isa().endianness() != Endianness::Little {
+        return Ok((plans, tables));
+    }
     // A machine edge can target an earlier, later or recursive declaration.
     // Its entry obligations must be fixed before selecting any such edge.
     for (i, body) in bodies.iter().enumerate() {
@@ -310,11 +314,18 @@ pub(super) fn prepare(
                 let Some(Some(child)) = bodies.get(site.target) else {
                     continue;
                 };
+                // Pending children still need the full fixed publication stage.
+                if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
+                    continue;
+                }
                 // Reject the whole candidate without spending any of the
                 // caller's remaining budget, including on capacity overflow.
                 let mut budget = remaining;
-                let route = if let Some(demand) =
-                    qualify(bodies, body, site, MAX_LEVELS, true, &mut budget, None)
+                // Runtime grants no private machine credit with cancellation.
+                // An expansion takes no machine credit and would skip its poll.
+                let route = if !EXECUTION_CANCELLATION
+                    && let Some(demand) =
+                        qualify(bodies, body, site, MAX_LEVELS, true, &mut budget, None)
                     && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
                 {
                     remaining = budget;
@@ -615,7 +626,10 @@ fn qualify(
     budget: &mut usize,
     path: Option<&Path>,
 ) -> Option<Demand> {
-    if levels == 0 || usize::from(site.extents[0]) > ROOT_VARIABLES {
+    if levels == 0
+        || usize::from(site.extents[0]) > ROOT_VARIABLES
+        || usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE
+    {
         return None;
     }
     let available = match &site.args {

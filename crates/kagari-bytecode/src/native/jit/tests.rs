@@ -22,7 +22,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
-    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
+    abi::representation::ValueType,
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
@@ -30,8 +30,9 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, CallSite, CallTarget, DirectArgs, InlineArgs, JitInstruction,
-        JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarValue,
+        ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, DirectArgs, DirectCall,
+        InlineArgs, JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        ScalarValue,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -45,7 +46,7 @@ use kagari_types::{
 };
 
 #[test]
-fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() {
+fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits() {
     let mut fixture = Fixture::new();
     let ty = Ty::builtin(I32);
     let mut body = |name| {
@@ -56,10 +57,10 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
     let mut caller = body("caller");
     let small = body("small");
     let mut large = body("large");
-    large.max_out_scalars = 64;
+    large.max_out_scalars = 32768;
     caller.max_out_scalars = 2;
     // Exhaust substitution on the same leaf, then call a body whose cold
-    // outgoing window does not fit the current physical scalar stage.
+    // outgoing window exceeds both staging and packed admission capacity.
     for target in (0..256).map(|_| 1).chain([2]) {
         // Both planners must use declaration order, not move order.
         caller.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
@@ -80,80 +81,57 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
     }
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
-        .unwrap()
-        .unwrap();
-    let ops = &projected.blocks[0].instructions;
-    let mut expanded = 0;
-    let mut private = 0;
-    let mut ordinary = Vec::new();
-    let args = projected.arguments.unwrap();
-    assert_eq!(args.operands.len(), 2 * 257);
-    // Parameter 1 is unchanged. Each call replaces parameter 0, so its
-    // old value and each preceding result must all have distinct IDs.
-    let mut replaced = Vec::new();
-    for (i, op) in ops.iter().enumerate() {
-        let inputs = ScalarSnapshot {
-            base: 0,
-            first: 2 * i as u32,
-        };
-        match op {
-            JitInstruction::Inline(site) => {
-                assert_eq!(site.target, CallTarget::Current(1));
-                assert_eq!(site.args, InlineArgs::Snapshot { inputs, count: 2 });
-                expanded += 1;
+    for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
+        let projected = project(&sealed, FunctionRef::new(0), policy, &cancel)
+            .unwrap()
+            .unwrap();
+        let ops = &projected.blocks[0].instructions;
+        let mut expanded = 0;
+        let mut private = 0;
+        let args = projected.arguments.unwrap();
+        assert_eq!(args.operands.len(), 2 * 257);
+        // Parameter 1 is unchanged. Each call replaces parameter 0, so its
+        // old value and each preceding result must all have distinct IDs.
+        let mut replaced = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            let inputs = ScalarSnapshot {
+                base: 0,
+                first: 2 * i as u32,
+            };
+            match op {
+                JitInstruction::Inline(site) => {
+                    assert_eq!(site.target, CallTarget::Current(1));
+                    assert_eq!(site.args, InlineArgs::Snapshot { inputs, count: 2 });
+                    expanded += 1;
+                }
+                JitInstruction::Direct(site) => {
+                    assert_eq!(site.target, if i == 256 { 2 } else { 1 });
+                    assert_eq!(site.pc, i * 4 + 2);
+                    assert_eq!(site.params, [0, 2]);
+                    assert_eq!(site.ends, [0, if i == 256 { 32770 } else { 2 }]);
+                    assert_eq!(site.result, JitSlot::Scalar(0));
+                    assert_eq!(site.args, DirectArgs::Snapshot(inputs));
+                    private += 1;
+                }
+                _ => panic!("unexpected call sequence {op:?}"),
             }
-            JitInstruction::Direct(site) => {
-                assert_eq!(site.target, 1);
-                assert_eq!(site.result, JitSlot::Scalar(0));
-                assert_eq!(site.args, DirectArgs::Snapshot(inputs));
-                private += 1;
-            }
-            JitInstruction::Call(site) => {
-                assert_eq!(
-                    site.args,
-                    CallArgs::Snapshot {
-                        inputs,
-                        count: 2,
-                        self_tail: false
-                    }
-                );
-                ordinary.push(*site);
-            }
-            _ => panic!("unexpected call sequence {op:?}"),
+            let left = args.operands[2 * i];
+            let right = args.operands[2 * i + 1];
+            assert_eq!(args.values[left as usize], ScalarValue::Local(1));
+            assert_eq!(args.values[right as usize], ScalarValue::Local(0));
+            assert_eq!(left, args.operands[0]);
+            replaced.push(right);
         }
-        let left = args.operands[2 * i];
-        let right = args.operands[2 * i + 1];
-        assert_eq!(args.values[left as usize], ScalarValue::Local(1));
-        assert_eq!(args.values[right as usize], ScalarValue::Local(0));
-        assert_eq!(left, args.operands[0]);
-        replaced.push(right);
+        replaced.sort_unstable();
+        replaced.dedup();
+        assert_eq!(replaced.len(), 257);
+        assert_eq!(args.values.len(), 258);
+        match policy {
+            CallPolicy::Canonical => assert_eq!(expanded, 0),
+            CallPolicy::Inline => assert!(expanded > 0 && expanded < 256),
+        }
+        assert_eq!(expanded + private, 257);
     }
-    replaced.sort_unstable();
-    replaced.dedup();
-    assert_eq!(replaced.len(), 257);
-    assert_eq!(args.values.len(), 258);
-    assert!(expanded > 0 && expanded < 256);
-    if !EXECUTION_CANCELLATION && cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-        assert_eq!(expanded + private, 256);
-    }
-    assert_eq!(expanded + private + ordinary.len(), 257);
-    assert_eq!(
-        ordinary.last(),
-        Some(&CallSite {
-            pc: 256 * 4 + 2,
-            target: CallTarget::Current(2),
-            args: CallArgs::Snapshot {
-                inputs: ScalarSnapshot {
-                    base: 0,
-                    first: 2 * 256
-                },
-                count: 2,
-                self_tail: false
-            },
-            result: JitSlot::Scalar(0),
-        })
-    );
 }
 
 #[test]
@@ -375,16 +353,23 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 pc: 5,
                 requires_host_check: true,
             },
-            JitInstruction::StageBank { dst: 2, src: 1 },
-            JitInstruction::Call(CallSite {
+            JitInstruction::Direct(Box::new(DirectCall {
                 pc: 8,
-                target: CallTarget::Closure(1),
-                args: CallArgs::Banks {
-                    refs: 0,
-                    scalars: 2
-                },
-                result: JitSlot::Scalar(1)
-            }),
+                target: 1,
+                captures: Some(ClosureInputs {
+                    receiver: 1,
+                    refs: 1,
+                    scalars: 1,
+                    dispatch_tag: 0,
+                }),
+                bases: [2, 2],
+                params: [0, 1],
+                args: DirectArgs::Banks(Box::new([1])),
+                ends: [1, 2],
+                consumed: [1, 2],
+                extents: [1, 2],
+                result: JitSlot::Scalar(1),
+            })),
         ]
     );
     let closure = project(&sealed, FunctionRef::new(1), CallPolicy::Canonical, &cancel)

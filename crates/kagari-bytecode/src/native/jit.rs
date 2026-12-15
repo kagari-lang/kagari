@@ -50,7 +50,7 @@ use std::{
 /// Select the call contract of the consuming backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPolicy {
-    /// Preserve every call for AOT, instruction-level consumers and probes.
+    /// Keep exact candidates and ordinary calls without expanding their bodies.
     Canonical,
     /// Emit guarded substitutions with the original call on failure.
     Inline,
@@ -308,12 +308,8 @@ impl Projection<'_> {
                         &mut instructions,
                         self.cancel,
                     )?;
-                    let (op, deferred) = match self.calls {
-                        CallPolicy::Canonical => (projected, 0),
-                        CallPolicy::Inline => {
-                            self.plan_call(index, call, &instructions, adjacent, &mut budget)
-                        }
-                    };
+                    let (op, deferred) =
+                        self.plan_call(index, call, &instructions, adjacent, &mut budget);
                     instructions.truncate(instructions.len() - deferred);
                     instructions.push(op);
                 } else {

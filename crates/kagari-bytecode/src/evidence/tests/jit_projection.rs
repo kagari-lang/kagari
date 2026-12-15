@@ -28,8 +28,8 @@ use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
-        ScalarSnapshot, ScalarTerminator, ScalarValue,
+        CallArgs, CallSite, CallTarget, DirectArgs, JitInstruction, JitSlot, ScalarCondition,
+        ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarValue,
     },
     numeric_exec::{
         NumericConversion,
@@ -228,16 +228,10 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     };
     assert!(matches!(
         call.instructions.as_slice(),
-        [JitInstruction::Call(CallSite {
-            pc: 0,
-            target: CallTarget::Current(2),
-            args: CallArgs::Snapshot {
-                inputs: ScalarSnapshot { base: 0, first: 0 },
-                count: 0,
-                self_tail: false
-            },
-            result: JitSlot::Empty
-        })]
+        [JitInstruction::Direct(site)]
+        if site.pc == 0 && site.target == 2 && site.captures.is_none()
+            && site.params == [0, 0] && site.result == JitSlot::Empty
+            && site.args == DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 })
     ));
     assert!(matches!(
         call.terminator,
@@ -389,16 +383,7 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
     assert!(matches!(
         block.instructions.as_slice(),
         [
-            JitInstruction::Call(CallSite {
-                pc: 0,
-                target: CallTarget::Current(1),
-                args: CallArgs::Snapshot {
-                    inputs: ScalarSnapshot { base: 0, first: 0 },
-                    count: 0,
-                    self_tail: false
-                },
-                result: JitSlot::Scalar(0)
-            }),
+            JitInstruction::Direct(site),
             JitInstruction::Call(CallSite {
                 pc: 4,
                 target: CallTarget::Helper(2),
@@ -410,6 +395,9 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
                 result: JitSlot::Scalar(1)
             }),
         ]
+        if site.pc == 0 && site.target == 1 && site.captures.is_none()
+            && site.params == [0, 0] && site.result == JitSlot::Scalar(0)
+            && site.args == DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 })
     ));
     assert!(matches!(
         block.terminator,
@@ -576,15 +564,10 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     };
     assert!(matches!(
         recursive.instructions.last(),
-        Some(JitInstruction::Call(CallSite {
-            pc: 3,
-            target: CallTarget::Current(0),
-            args: CallArgs::Snapshot {
-                self_tail: false,
-                ..
-            },
-            ..
-        }))
+        Some(JitInstruction::Direct(site))
+            if site.pc == 3 && site.target == 0 && site.captures.is_none()
+                && site.params == [0, 2] && site.result == JitSlot::Scalar(1)
+                && site.args == DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 })
     ));
     assert!(matches!(
         recursive.terminator,
@@ -1001,16 +984,10 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     ));
     assert!(matches!(
         exit.instructions.as_slice(),
-        [JitInstruction::Call(CallSite {
-            pc: 6,
-            target: CallTarget::Current(1),
-            args: CallArgs::Snapshot {
-                inputs: ScalarSnapshot { base: 0, first: 0 },
-                count: 0,
-                self_tail: false
-            },
-            result: JitSlot::Empty
-        })]
+        [JitInstruction::Direct(site)]
+        if site.pc == 6 && site.target == 1 && site.captures.is_none()
+            && site.params == [0, 0] && site.result == JitSlot::Empty
+            && site.args == DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 })
     ));
     assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));
 }

@@ -1,6 +1,6 @@
 //! Map product-local summaries to the checked caller windows. The
 //! original call remains the only fallback, including for a getter miss.
-use super::{DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
+use super::{CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
 use crate::{
     program::{CompactTarget, CompactVTable, SlotBank},
     verify::{ReferenceFact, inline::terminal_store},
@@ -12,8 +12,8 @@ use kagari_exec::{
     inline::ScalarExpr,
     jit::{
         BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, DirectArgs, DirectCall,
-        FieldLayout, FieldShape, InlineArgs, InlineBody, InlineCall, JitCapacity, JitInstruction,
-        Prefix, Transfer,
+        FieldLayout, FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction, Prefix,
+        Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -65,7 +65,9 @@ impl Projection<'_> {
             block,
             adjacent,
         };
-        if let Some(site) = self.inline_call(site, &mut budget.expansion) {
+        if self.calls == CallPolicy::Inline
+            && let Some(site) = self.inline_call(site, &mut budget.expansion)
+        {
             let deferred = match &site.args {
                 InlineArgs::Snapshot { .. } => 0,
                 InlineArgs::Banks(args) => args.sources.len(),
@@ -123,11 +125,6 @@ impl Projection<'_> {
         let Site {
             index, call, block, ..
         } = site;
-        if EXECUTION_CANCELLATION
-            || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
-        {
-            return None;
-        }
         let (ref_base, scalar_base, snapshot) = match call.args {
             CallArgs::Banks { refs, scalars } => (refs, scalars, None),
             CallArgs::Snapshot {
@@ -171,7 +168,7 @@ impl Projection<'_> {
         // selection charge the actual projected work at their own boundaries.
         let ref_count = callee.refs.len() + usize::from(callee.max_out_refs);
         let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
-        if callee.is_async || scalar_count > DirectCall::SCALAR_STAGE {
+        if callee.is_async {
             return None;
         }
         let first_out = caller.refs.len() as u32;
@@ -183,7 +180,6 @@ impl Projection<'_> {
             self.slots.len() as u32,
             scalar_count as u32,
         )?;
-        JitCapacity::demand(1, 1, [rend, send])?;
         let bases = [r, s];
         let args = match snapshot {
             Some(inputs) => DirectArgs::Snapshot(inputs),

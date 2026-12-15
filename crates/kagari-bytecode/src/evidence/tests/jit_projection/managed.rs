@@ -174,24 +174,15 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
         ]
     );
-    assert_eq!(
-        recursive.instructions,
-        [
-            JitInstruction::CopyRoot { dst: 5, src: 4 },
-            JitInstruction::StageBank { dst: 4, src: 0 },
-            JitInstruction::CopyRoot { dst: 6, src: 1 },
-            JitInstruction::StageBank { dst: 5, src: 1 },
-            JitInstruction::Call(CallSite {
-                pc: 17,
-                target: CallTarget::Current(0),
-                args: CallArgs::Banks {
-                    refs: 5,
-                    scalars: 4
-                },
-                result: JitSlot::Root(4)
-            }),
-        ]
-    );
+    let [JitInstruction::Direct(site)] = recursive.instructions.as_slice() else {
+        panic!("expected the exact recursive target and its bank inputs");
+    };
+    assert_eq!((site.pc, site.target, site.captures), (17, 0, None));
+    assert_eq!(site.result, JitSlot::Root(4));
+    assert_eq!(site.bases, [5, 4]);
+    assert_eq!(site.params, [2, 2]);
+    // Interleaved moves supply both roots first, then both scalar words.
+    assert_eq!(site.bank_sources(), [4, 1, 0, 1]);
     assert_eq!(
         recursive.terminator,
         ScalarTerminator::Return {
