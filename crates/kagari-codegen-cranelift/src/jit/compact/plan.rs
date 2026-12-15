@@ -322,7 +322,12 @@ pub(super) fn prepare(
                     Call::Expand {
                         defer_entry: effects.prefix != 0,
                     }
-                } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
+                } else {
+                    let demand = match plans[site.target].exposure {
+                        FrameExposure::Never => JitCapacity::demand(0, 1, [0, 0]),
+                        FrameExposure::DuringCall => JitCapacity::demand(1, 1, site.ends),
+                    };
+                    let Some(need) = demand else { continue };
                     if !dynamic && !EXECUTION_CANCELLATION {
                         let candidate = (plans[i].calls.len(), site);
                         if child.blocks.len() == 1 {
@@ -338,8 +343,6 @@ pub(super) fn prepare(
                         need,
                         None,
                     )
-                } else {
-                    continue;
                 };
                 // Preserve an argument across the call guard, including
                 // partial expansions selected after this pass.

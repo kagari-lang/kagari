@@ -136,11 +136,11 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
             unexpected_call,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(1, 1, [0, count.into()]);
+        ctx.capacity = JitCapacity::available(0, 1, [0, 0]);
         ctx.finish = Some(finish);
         let mut out = UNWRITTEN;
-        // SAFETY: both entries share this readable prefix. The sole child has
-        // its full scalar window and one PC, and neither body touches roots.
+        // SAFETY: both entries share this readable prefix. The leaf has
+        // machine space only. Neither body accesses any root or spare slot.
         let status = unsafe { entry.invoke(&mut ctx, storage.as_ptr(), &mut out) };
         assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, expected));
         assert_eq!(ctx.direct_entries, counted_private(children));

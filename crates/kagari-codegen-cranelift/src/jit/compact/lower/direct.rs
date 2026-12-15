@@ -1,5 +1,5 @@
-//! Same-image direct calls overlap the caller's outgoing area with the
-//! child's Scratch frame. The result stays in registers until publication.
+//! Same-image calls use machine arguments. Only a child that can expose
+//! its frame borrows the caller's outgoing Scratch area.
 use super::{BodyLowering, call::capacity, check_cancel};
 use crate::{
     internal_error,
@@ -12,11 +12,13 @@ use crate::{
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
+use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
-    jit::{COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
+    jit::{
+        COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitSlot, JitTrapOrigin, JitVmCtx,
+    },
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
@@ -50,10 +52,9 @@ impl<'a> DirectCalls<'a> {
     }
 }
 
-/// A child that can publish may invalidate both root addresses.
+/// Only a pending child must restore the parent root base on success.
 struct Child {
-    roots: ir::Value,
-    top: ir::Value,
+    parent_roots: Option<ir::Value>,
     inputs: Vec<ir::Value>,
 }
 
@@ -171,7 +172,7 @@ impl BodyLowering<'_> {
         };
         if let Call::Machine(_, _, Some(partial)) = route {
             let slow = self.miss_block();
-            self.require_current(miss);
+            self.require_current(miss)?;
             self.expand(site, slow, Some(partial), false, cancel)?;
             self.recover(slow, call)?;
         } else {
@@ -190,10 +191,9 @@ impl BodyLowering<'_> {
         miss: ir::Block,
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
-        let available = self.calls.credit;
         let (target, demand) = match *route {
             Call::Expand { defer_entry } => {
-                self.require_current(miss);
+                self.require_current(miss)?;
                 self.expand(site, miss, None, defer_entry, cancel)?;
                 return Ok(None);
             }
@@ -201,8 +201,7 @@ impl BodyLowering<'_> {
         };
         let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();
-        let cost = JitCapacity::demand(1, 1, site.consumed)
-            .ok_or_else(|| internal_error("invalid child displacement"))?;
+        let available = self.calls.credit()?;
         let ready = capacity(&mut self.builder, available, demand);
         // A literal-free intermediate can cross modules without switching
         // tables. Compare with the actual outer table even for local calls.
@@ -220,11 +219,14 @@ impl BodyLowering<'_> {
             self.require(same, miss);
         }
         self.require(ready, miss);
-        let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
+        let credit = if target.framed() {
+            let cost = JitCapacity::demand(1, 1, site.consumed)
+                .ok_or_else(|| internal_error("invalid child displacement"))?;
+            Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))
+        } else {
+            None
+        };
         let frame = self.child_inputs(site, credit, cancel)?;
-        if target.exposure == FrameExposure::DuringCall {
-            self.push_child(site, frame.top);
-        }
         let call = self.builder.ins().call(function, &frame.inputs);
         let [bits, terminal] = *self
             .builder
@@ -234,20 +236,22 @@ impl BodyLowering<'_> {
         if COUNT_PRIVATE_ENTRIES {
             self.count_child();
         }
-        if target.exposure == FrameExposure::DuringCall {
-            return Ok(Some([bits, terminal, frame.roots]));
+        if let Some(roots) = frame.parent_roots {
+            return Ok(Some([bits, terminal, roots]));
         }
 
-        // The child cannot observe or change the pending chain. On a
-        // terminal fault its admitted PC word is still free. Materialize
-        // it before Runtime inspects this arm's exact child and origin.
+        // A leaf can fail only with a scalar trap. Preserve the actual
+        // parent for publication and send the child's origin on this exit.
         let failed = abi::status(&mut self.builder, terminal);
         let fault = self.miss_block();
         let done = self.builder.create_block();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
         self.builder.switch_to_block(fault);
-        self.push_child(site, frame.top);
-        self.finish_child(terminal, bits)?;
+        self.prepare_outgoing()?;
+        let origin = JitTrapOrigin::encode(site.target, site.pc)
+            .ok_or_else(|| internal_error("invalid private trap origin"))?;
+        let origin = self.builder.ins().iconst(types::I64, origin as i64);
+        self.finish_child(terminal, origin)?;
         self.builder.ins().jump(done, &[]);
         self.builder.switch_to_block(done);
         if let JitSlot::Scalar(dst) = site.result {
@@ -321,18 +325,9 @@ impl BodyLowering<'_> {
     fn child_inputs(
         &mut self,
         site: &DirectCall,
-        credit: ir::Value,
+        credit: Option<ir::Value>,
         cancel: &CancellationToken,
     ) -> Result<Child, BackendCompileError> {
-        // Keep the caller's rooted receiver current for fault recovery.
-        self.publish_copies()?;
-        let roots = self.roots();
-        // Both complete ends were admitted. Each empty user window
-        // starts at its caller's outgoing base, even with captures.
-        let top = self
-            .builder
-            .ins()
-            .iadd_imm_s(roots, i64::from(site.args.ref_base) * 8);
         let (captured_refs, captured_scalars) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
@@ -342,18 +337,36 @@ impl BodyLowering<'_> {
             .get(site.target)
             .and_then(Option::as_ref)
             .ok_or_else(|| internal_error("unknown direct target"))?;
-        let root_count = if EXECUTION_CANCELLATION {
-            usize::from(site.extents[0])
+        let parent_roots = if credit.is_some() {
+            self.publish_copies()?;
+            let roots = self.roots();
+            let top = self
+                .builder
+                .ins()
+                .iadd_imm_s(roots, i64::from(site.args.ref_base) * 8);
+            let root_count = if EXECUTION_CANCELLATION {
+                usize::from(site.extents[0])
+            } else {
+                body.refs.len()
+            };
+            self.populate_roots(site, top, root_count, &captured_refs, cancel)?;
+            self.push_child(site, top);
+            Some(roots)
         } else {
-            body.refs.len()
+            if site.args.roots != 0 || !captured_refs.is_empty() {
+                return Err(internal_error("roots passed to unframed leaf"));
+            }
+            None
         };
-        self.populate_roots(site, top, root_count, &captured_refs, cancel)?;
         let mut inputs = abi::inputs(body, self.vmctx, credit);
         self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
             inputs.push(value);
             Ok(())
         })?;
-        Ok(Child { roots, top, inputs })
+        Ok(Child {
+            parent_roots,
+            inputs,
+        })
     }
 
     fn push_child(&mut self, site: &DirectCall, top: ir::Value) {
@@ -422,7 +435,7 @@ impl BodyLowering<'_> {
     fn finish_child(
         &mut self,
         terminal: ir::Value,
-        scalar: ir::Value,
+        payload: ir::Value,
     ) -> Result<(), BackendCompileError> {
         let signature = *self.direct_calls.finish.get_or_insert_with(|| {
             abi::import_callback(
@@ -433,7 +446,7 @@ impl BodyLowering<'_> {
             )
         });
         let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, finish));
-        let status = self.invoke(signature, function, &[self.runtime, terminal, scalar]);
+        let status = self.invoke(signature, function, &[self.runtime, terminal, payload]);
         self.resume(status)
     }
 }

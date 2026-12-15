@@ -165,9 +165,9 @@ to the original caller.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
-area with the child's roots. Separately check private permission,
-a spare physical frame for publication, both complete bank extents
-and machine stack headroom before entering the child. A pending
+area with the child's roots. Check private permission and machine
+stack headroom before entering the child. When the child can publish,
+also require a spare frame and both complete bank extents. A pending
 child may reuse the published caller's outgoing scalar storage
 for the current transfer. Preserve partially staged arguments across any
 non-consuming operation. Retain the precise parent PC and all live bank
@@ -198,13 +198,13 @@ establish which edge ran in a different build.
 Backend observation selects the ordinary route. Use it to check
 coverage independently of unobserved execution and timing.
 
-An installed child without roots, shared staging, polls or stateful
-transfers can expose its frame only on terminal failure. Admission still
-reserves its resources. Keep the parent PC available at the call site.
-Successful execution leaves the pending chain and root base untouched.
-On failure append that PC after all pending ancestors before entering
-Runtime. Check this obligation for each selected dispatch arm. A
-stateless scalar helper can satisfy it even if arithmetic can trap.
+An installed scalar leaf without roots, shared staging, polls or stateful
+transfers needs no Scratch frame or bank space. Its machine call leaves
+the pending chain and root base untouched. On a terminal trap, publish
+any pending ancestors, preserve the parent's call PC and identify the
+fault by the selected child's image-local body and faulting word.
+Check this obligation for each selected dispatch arm. A stateless
+scalar helper can satisfy it even if arithmetic can trap.
 
 A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
 when every operation and return is proved total. Check private permission,

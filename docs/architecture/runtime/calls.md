@@ -185,8 +185,9 @@ The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 adds a private signature and a C adapter for surviving machine targets
 and callers expanding a loop. This keeps the external result pointer
 out of the expanded loop. Other bodies need only a C entry.
-For `inc(5)` this lets a generated caller pass context, remaining
-capacity and the value 5 directly. The child returns one value word
+For a scalar leaf `inc(5)` this lets a generated caller pass context
+and the value 5 directly. A child that can expose its frame also
+receives remaining capacity. The child returns one value word
 and one control word. A return PC occupies the low 32 control bits
 on success. A nonzero status occupies the high 32 bits on failure.
 The value word can hold scalar bits, a copy of a still rooted
@@ -206,14 +207,14 @@ the deepest inline probe, which can touch beyond the allocated frame.
 Limit direct nesting
 by the largest final entry bound in this image. This conservatively
 counts the adapter even on an internal edge. Scratch supplies the spare
-physical frame slots and the reference and scalar bank capacities. Each
-private machine child reserves one slot for its pending PC and eventual
-publication as a complete frame, even if only a trap can expose it.
-At each taken call, [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+physical frame slots and the reference and scalar bank capacities.
+A private child that can expose its frame reserves one slot for its
+pending PC and eventual publication as a complete frame. On these
+edges [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
 checks both full bank ends before subtracting the displacement to the
 child's outgoing starts. A shortfall follows the original call, which
-can grow Scratch, report a fault or enter another backend. No direct
-machine call starts before all four checks pass.
+can grow Scratch, report a fault or enter another backend. A scalar
+leaf that cannot publish needs only permission and machine headroom.
 
 An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
 or expanded region uses the caller's values. Its private temporaries
@@ -239,13 +240,13 @@ body, an excluded activation or one with a sticky reentry failure.
 flowchart LR
     I[Pinned image and admitted Scratch] --> E[C entry or adapter]
     E --> W[Current caller windows and credit]
-    W --> A{Private route allowed and publication slot, machine stack and both bank ends fit}
+    W --> A{Private route allowed and required storage fits}
     A -->|No| B[Original call and PC]
     A -->|Yes| F[Initialize child locals and pass scalar arguments]
     F -->|Can expose state| P[Append parent PC to spare frame storage]
-    F -->|Only on failure| L[Private scalar entry]
+    F -->|No publication| L[Private scalar entry]
     L -->|Success| R
-    L -->|Fault| X[Append parent PC after pending ancestors]
+    L -->|Fault| X[Pass child origin and parent PC]
     X --> M
     P --> C[Private entry with remaining credit]
     C -->|Unpublished success| R[Protect result and retire outgoing roots]
@@ -402,9 +403,10 @@ belongs to the selected compiled body. Consider a checked add reached
 through two private calls. The middle frame can transfer to Runtime.
 Its PC is already pending. The arithmetic child accepts only scalar
 inputs and returns a value or a terminal status. On success the parent
-retains its pending count and banks. On overflow the caller appends
-the child's call site before reporting the child's exact failing PC.
-The original admission reserved that word. An enabled loop poll or a
+retains its pending count and banks. On overflow the status carries
+the exact fault and word. The otherwise unused result identifies the
+child body and the parent's call site. Only the pending ancestors need
+publication. An enabled loop poll or a
 call with a stateful miss requires exposure from entry.
 
 The first observable Runtime transition
@@ -441,8 +443,8 @@ At a dynamic call, candidates share the original PC, user argument
 window and result destination. Each arm loads its own captures and
 checks its target's capacity and constant table. All pre-call misses
 share the same ordinary call. Machine arms that entered with a pending
-frame share a completion block. Expanded arms and scalar arms with
-exposure only on failure handle their own results. No return or failure
+frame share a completion block. Expanded arms and unframed scalar
+arms handle their own results. No return or failure
 of an actual child can retry the call.
 
 When that shared block sees nonzero pending depth on success, no collecting
@@ -459,15 +461,17 @@ from Runtime's non-collecting return and caller-window restoration.
 The completion test checks status and the pending count independently.
 Only an unpublished success decrements the count.
 
-On publication or failure the completion callback
-receives the control word and only a scalar result, zero otherwise.
+The completion callback receives the control word. Its second payload
+is scalar bits on scalar success, a [trap origin](../../../crates/kagari-exec/src/jit.rs)
+for an unframed leaf failure, or zero otherwise.
 Runtime resolves the actual return word once in the selected body's
 [instruction index](../../../crates/kagari-runtime/src/code/control.rs).
 An in-range start with the expected return opcode already has a
 mandatory verified origin. Publish that ordinal and read any reference
 from its original root in Scratch. A numerical
-trap instead publishes pending frames and advances
-to the failing instruction. Earlier writes are final. Each invocation
+trap publishes pending frames and records the failing instruction in
+the physical frame or the invocation's fault origin. Earlier writes
+are final. Each invocation
 contains failures inside Rust callbacks. A stopped chain unwinds with
 status alone and its first failure wins.
 

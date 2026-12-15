@@ -41,14 +41,14 @@ pub unsafe trait CompactJitCompiler {
     ) -> Result<JitImage, BackendCompileError>;
 }
 
-/// Earliest point at which an installed body can expose its logical frame.
+/// Whether an installed body needs a physical Runtime frame on private entry.
 /// Accumulate over every reachable operation, including cold continuations,
 /// before choosing expansions. Valid only for this compilation and binding.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FrameExposure {
-    /// Only a terminal failure needs the caller's origin. No roots,
-    /// shared staging or stateful transfers occur during execution.
-    OnFailure,
+    /// Only the machine frame is live. A terminal scalar trap carries
+    /// its own origin. No roots, polls or stateful transfers are possible.
+    Never,
     /// The frame must be recoverable throughout the call.
     #[default]
     DuringCall,
@@ -58,7 +58,7 @@ impl FrameExposure {
     /// Start with the body's required root storage, including unused slots.
     pub fn for_layout(body: &JitBody) -> Self {
         if !body.banked() {
-            Self::OnFailure
+            Self::Never
         } else {
             Self::DuringCall
         }

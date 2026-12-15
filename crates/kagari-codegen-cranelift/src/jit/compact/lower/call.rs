@@ -28,7 +28,7 @@ use std::mem::{offset_of, size_of};
 const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
-    pub(super) credit: ir::Value,
+    credit: Option<ir::Value>,
     banked: bool,
     restarted: Variable,
     signature: Option<ir::SigRef>,
@@ -39,9 +39,14 @@ pub(super) struct CallLowering {
 }
 
 impl CallLowering {
+    pub(super) fn credit(&self) -> Result<ir::Value, BackendCompileError> {
+        self.credit
+            .ok_or_else(|| internal_error("call in an unframed scalar leaf"))
+    }
+
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
-        credit: ir::Value,
+        credit: Option<ir::Value>,
         body: &JitBody,
     ) -> Result<Self, BackendCompileError> {
         if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
@@ -165,9 +170,10 @@ impl BodyLowering<'_> {
 
     /// A substitution uses only caller values. Only the current activation
     /// may bypass Runtime, even when no physical storage is available.
-    pub(super) fn require_current(&mut self, miss: ir::Block) {
-        let current = fits(&mut self.builder, self.calls.credit);
+    pub(super) fn require_current(&mut self, miss: ir::Block) -> Result<(), BackendCompileError> {
+        let current = fits(&mut self.builder, self.calls.credit()?);
         self.require(current, miss);
+        Ok(())
     }
 
     /// A miss stages the original snapshot before any result is published.
@@ -190,7 +196,7 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         if self.region.is_none() {
-            self.require_current(miss);
+            self.require_current(miss)?;
         }
         match &site.args {
             InlineArgs::Snapshot(inputs) => {
