@@ -249,7 +249,7 @@ fn forward_loads(
         work.charge(1)?;
         let legality = instruction.legality();
         if !matches!(legality.reuse, Reuse::Checked | Reuse::Read) {
-            invalidate(instruction, layouts, available);
+            record_effect(instruction, layouts, available);
             continue;
         }
         // Successful execution is a stronger premise than deadness. Neither
@@ -320,39 +320,41 @@ fn expression(
     })
 }
 
-fn invalidate(instruction: &Instruction, layouts: &Layouts<'_>, available: &mut Available) {
-    if let Instruction::WriteAggregateField { base, field, value } = instruction
-        && let Some((location, layout)) = layouts.field(field)
-        && layout.mutable
-    {
-        // On normal continuation the checked store committed this exact SSA
-        // value. Kill every alias first. Only a reread through the identical
-        // receiver can use that value until the next invalidation.
-        let reads = available.entry(location).or_default();
-        if reads.len() <= 1 {
-            reads.clear();
-        } else {
-            *reads = HashMap::new();
+fn record_effect(instruction: &Instruction, layouts: &Layouts<'_>, available: &mut Available) {
+    let (location, inputs, value) = match *instruction {
+        Instruction::WriteAggregateField {
+            base,
+            ref field,
+            value,
+        } => {
+            let Some((location, _)) = layouts.field(field).filter(|(_, layout)| layout.mutable)
+            else {
+                *available = Available::new();
+                return;
+            };
+            (location, (base.temp, None), value)
         }
-        reads.insert((base.temp, None), *value);
-        return;
-    }
-    if available.is_empty() {
-        return;
-    }
-    let location = match instruction {
-        Instruction::WriteAggregateIndex { .. } => Some(Location::Elements),
-        Instruction::WriteCell { .. } => Some(Location::Cells),
-        // Even a static load may enter an initializer. Never forward it or
-        // keep memory facts through it, a callback, or a suspension point.
-        _ if memory_barrier(instruction) => None,
-        _ => return,
+        Instruction::WriteAggregateIndex { base, index, value } => {
+            (Location::Elements, (base.temp, Some(index.temp)), value)
+        }
+        Instruction::WriteCell { cell, value } => (Location::Cells, (cell.temp, None), value),
+        _ => {
+            // Even a static read can run an initializer.
+            if !available.is_empty() && memory_barrier(instruction) {
+                *available = Available::new();
+            }
+            return;
+        }
     };
-    if let Some(location) = location {
-        available.remove(&location);
+    // Only normal continuation sees the committed value. Discard all
+    // aliases first, then seed the same key used by an exact reread.
+    let reads = available.entry(location).or_default();
+    if reads.len() <= 1 {
+        reads.clear();
     } else {
-        *available = Available::new();
+        *reads = HashMap::new();
     }
+    reads.insert(inputs, value);
 }
 
 fn same_type(semantic: &SemanticSlots, a: MirValue, b: MirValue) -> bool {

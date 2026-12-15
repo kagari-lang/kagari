@@ -2543,6 +2543,44 @@ Fixed a missing import and the structure check's qualified iterator
 path. Structure, fmt, workspace Clippy, links and diff checks passed.
 Exhaustive and Windows execution remain in CI.
 
+### NA01 committed store values
+
+**From scratch.** Yes to retaining the checked value where its identity
+is first known. In `a[k] = (a[k] + i) & 255` followed by `sum += a[k]`,
+[MIR](../crates/kagari-mir/src/passes/memory.rs) discarded the value at
+the store. KBC emitted another get at PC 20. CLIF rebuilt the address
+and arm64 loaded again. [LLVM 18.1.8 EarlyCSE](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/llvm/lib/Transforms/Scalar/EarlyCSE.cpp#L1601-L1631)
+advances the memory generation and makes a matching store available to
+later loads. Kagari can share the existing field rule with cells and
+elements. Keep the checked store, invalidate its entire alias class,
+then on normal continuation remember the exact SSA receiver, index if
+present, and value. Require the same semantic type. Keep call, module,
+Host and suspension barriers. No backend alias inference is required.
+
+**Evidence.** On the NA00 machine, rebuild the two
+[repeat controls](#na01-full-width-array-bounds) with release checked
+overflow. Hold the release JIT worker at 711e065f8. Four alternating
+fresh pairs, two warmups and five resident 10 ms batches each, gave
+median times of 403.95 to 310.77 us for equal lengths and 405.17 to
+310.68 us for unequal. All three frames ran in JIT. The kernel fell
+from 380 to 348 bytes and the loop from 19 to 14 instructions, one
+load and one store. Hand CLIF Speed with a direct data pointer emitted
+92 bytes with either an explicit reload or its SSA value. It already
+forwarded the store. Four fresh processes, two warmups and five batches
+of 32 pairs of 250,003 iterations gave 381.32 and 381.57 us respectively.
+It retains a general second overflow test where Kagari proves the
+addends nonnegative. This isolates the reload on the successful path.
+It does not compare managed allocation, recovery or overall performance.
+
+**Checks.** Two strengthened MIR assertions failed before the change.
+Six MIR cases passed after correcting shifted test positions for the
+different-receiver witness and separating the alias cases when the
+owner reached 1,218 effective lines. Eight SDK cases cover aliases, traps,
+pending roots, collections and once-only effects. Stripped VM and JIT
+preserved both results and the late bounds failure in main at PC 11.
+Structure, formatting, workspace Clippy, links and diff checks passed.
+Exhaustive and Windows checks remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
