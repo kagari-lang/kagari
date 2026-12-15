@@ -535,6 +535,13 @@ impl SourceDeclarations {
         Some(id)
     }
 
+    pub(super) fn origin(&self, key: impl Into<SourceKey>) -> Option<FileSpan> {
+        self.records
+            .targets
+            .get(&key.into())
+            .map(|record| record.origin)
+    }
+
     pub fn key(&self, id: &SourceDeclarationId) -> Option<SourceKey> {
         self.records.identities.get(id).copied()
     }

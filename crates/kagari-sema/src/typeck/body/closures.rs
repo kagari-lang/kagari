@@ -3,7 +3,7 @@
 use crate::{
     typeck::{
         BodyTypeEnv, asynchronous as async_types,
-        body::BodyChecker,
+        body::{BodyChecker, ClosureReturn},
         completion,
         ty::{TypeContext, resolve_type_in},
     },
@@ -108,6 +108,7 @@ impl BodyChecker<'_> {
         let old_loop_results = mem::take(&mut self.loop_results);
         let old_name = mem::replace(&mut self.function_name, name);
         self.closure_returns.push(Vec::new());
+        let mut next_report = self.diagnostics.len();
         let body_result = self.infer_expr_with_coercion(body, &mut closure_env, expected_result);
         let returns = self.closure_returns.pop().expect("closure return context");
         let completes = match completion::expr_can_complete(
@@ -125,14 +126,16 @@ impl BodyChecker<'_> {
                 false
             }
         };
-        let mut result = if completes {
-            body_result
+        let (mut result, mut established) = if completes {
+            (body_result, Some(self.value_span(body)))
+        } else if let Some(expected) =
+            expected_result.filter(|ty| !matches!(ty.kind(), TyKind::Unknown))
+        {
+            (expected.clone(), None)
+        } else if let Some(first) = returns.first() {
+            (first.ty.clone(), Some(first.span))
         } else {
-            expected_result
-                .filter(|ty| !matches!((ty).kind(), TyKind::Unknown))
-                .cloned()
-                .or_else(|| returns.first().cloned())
-                .unwrap_or_else(|| self.inference_variable(expr_id, 2))
+            (self.inference_variable(expr_id, 2), None)
         };
         if !completes && returns.is_empty() {
             self.inference.defer_never(&result);
@@ -140,18 +143,50 @@ impl BodyChecker<'_> {
                 result = Ty::builtin(BuiltinType::Never);
             }
         }
-        for returned in returns {
+        for ClosureReturn {
+            ty: returned,
+            span,
+            reported,
+        } in returns
+        {
             if result.conflicts_with(&returned) {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
-                        function_name: name.into(),
-                        expected: self.declarations.display_type(&result),
-                        found: self.declarations.display_type(&returned),
-                    })
-                    .with_span(self.lowered.module.expr_span(body)),
-                );
+                // Contextual checking may already have reported this exact
+                // conflict. Enrich that report in its original order. Traverse
+                // in return order since constructor refinement can remove earlier
+                // inference diagnostics and invalidate saved vector indices.
+                if reported.as_ref() == Some(&result) {
+                    if let Some(related) = established
+                        && let Some((index, prior)) = self
+                            .diagnostics
+                            .iter_mut()
+                            .enumerate()
+                            .skip(next_report)
+                            .find(|(_, d)| {
+                                d.span == Some(span)
+                                    && matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. })
+                            })
+                    {
+                        *prior = prior.clone().with_related(related);
+                        next_report = index + 1;
+                    }
+                    continue;
+                }
+                let mut diagnostic = Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
+                    function_name: name.into(),
+                    expected: self.declarations.display_type(&result),
+                    found: self.declarations.display_type(&returned),
+                })
+                .with_span(span);
+                if let Some(related) = established {
+                    diagnostic = diagnostic.with_related(related);
+                }
+                self.diagnostics.push(diagnostic);
             } else {
+                let partial = result.has_unknown() || result.has_error();
                 result.recover_from(&returned);
+                if partial || established.is_none() {
+                    established = (returned == result).then_some(span);
+                }
             }
         }
         self.async_body = old_async;

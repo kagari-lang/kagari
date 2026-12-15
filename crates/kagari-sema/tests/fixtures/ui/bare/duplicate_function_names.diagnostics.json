@@ -4,11 +4,20 @@
     "labels": [
       {
         "style": "primary",
-        "message": "",
+        "message": "declared again here",
         "span": {
-          "end": 24,
+          "end": 19,
           "path": "test.kg",
-          "start": 13
+          "start": 16
+        }
+      },
+      {
+        "style": "secondary",
+        "message": "first declared here",
+        "span": {
+          "end": 7,
+          "path": "test.kg",
+          "start": 4
         }
       }
     ],
@@ -17,9 +26,9 @@
     "helps": [],
     "suggestions": [],
     "primary": {
-      "end": 24,
+      "end": 19,
       "path": "test.kg",
-      "start": 13
+      "start": 16
     },
     "severity": "error"
   }

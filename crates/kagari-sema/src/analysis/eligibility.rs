@@ -16,7 +16,7 @@ mod tests {
         db::SemanticDb,
         typeck::diagnostics::{BodyAnchor, ItemAnchor},
     };
-    use kagari_hir::hir::{ids::BodyOwner, item::Item};
+    use kagari_hir::hir::{ids::BodyOwner, nodes::BodySourceKind};
     use kagari_source::{
         diagnostic::DiagnosticKind,
         source_database::{SourceDatabase, SourceLayer},
@@ -73,20 +73,26 @@ mod tests {
                             matches!(error.kind, DiagnosticKind::ReturnTypeMismatch { .. })
                         })
                         .unwrap();
-                    assert_eq!(error.anchor, BodyAnchor::OwnerHeader);
                     assert_eq!(
-                        error
-                            .project(
-                                &facts.lowered.module,
-                                BodyOwner::Function(broken_function.id)
-                            )
-                            .span,
+                        error.anchor,
+                        BodyAnchor::Node {
+                            kind: BodySourceKind::Expr,
+                            slot: 0
+                        }
+                    );
+                    let projected = error.project(
+                        &facts.lowered.module,
+                        BodyOwner::Function(broken_function.id),
+                    );
+                    let value = projected.span.unwrap();
+                    assert_eq!(&broken[value.start..value.end], "true");
+                    assert_eq!(
+                        projected.related(),
                         Some(
                             facts
                                 .lowered
                                 .module
-                                .item_site(Item::Function(broken_function.id))
-                                .full
+                                .type_ref_span(broken_function.return_type.unwrap())
                         )
                     );
                 } else {

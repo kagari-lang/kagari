@@ -4,11 +4,20 @@
     "labels": [
       {
         "style": "primary",
-        "message": "",
+        "message": "expected `i32`, found `bool`",
         "span": {
-          "end": 46,
+          "end": 44,
           "path": "test.kg",
-          "start": 37
+          "start": 39
+        }
+      },
+      {
+        "style": "secondary",
+        "message": "this branch has type `i32`",
+        "span": {
+          "end": 29,
+          "path": "test.kg",
+          "start": 28
         }
       }
     ],
@@ -17,9 +26,9 @@
     "helps": [],
     "suggestions": [],
     "primary": {
-      "end": 46,
+      "end": 44,
       "path": "test.kg",
-      "start": 37
+      "start": 39
     },
     "severity": "error"
   }

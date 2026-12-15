@@ -35,7 +35,10 @@ use kagari_types::{
     ty::{Ty, TyKind, access::supports_array_repetition},
 };
 
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use smallvec::SmallVec;
 
@@ -70,6 +73,13 @@ enum LoopResult {
 struct LoopValue {
     expected: Option<Ty>,
     found: Option<Ty>,
+}
+
+struct ClosureReturn {
+    ty: Ty,
+    span: Span,
+    /// Expected type already reported for this explicit return during traversal.
+    reported: Option<Ty>,
 }
 
 /// Per-function/constant semantic traversal state borrowing prepared catalogs.
@@ -110,7 +120,7 @@ pub(crate) struct BodyChecker<'a> {
     /// Expression-inference recursion depth, limited before nested inference proceeds.
     inference_depth: usize,
     /// Nested closure return observations, separate from the enclosing function.
-    closure_returns: Vec<Vec<Ty>>,
+    closure_returns: Vec<Vec<ClosureReturn>>,
     /// Body-local variables and constraints, never a reusable signature object.
     inference: InferenceTable,
     mode: CheckingMode,
@@ -424,14 +434,17 @@ impl<'a> BodyChecker<'a> {
                 })
                 .unwrap_or_else(|| {
                     let name = path.names(&self.lowered.module.nodes).to_string();
-                    self.diagnostics.push(
+                    let mut diagnostic =
                         Diagnostic::error(if self.names.expr_resolution(expr_id).is_some() {
                             DiagnosticKind::InvalidValueTarget { name }
                         } else {
                             DiagnosticKind::UnknownName { name }
                         })
-                        .with_span(self.lowered.module.expr_span(expr_id)),
-                    );
+                        .with_span(self.lowered.module.expr_span(expr_id));
+                    if let Some(replacement) = self.names.spellings.get(&expr_id) {
+                        diagnostic = diagnostic.with_spelling(replacement.clone());
+                    }
+                    self.diagnostics.push(diagnostic);
                     Ty::error()
                 }),
             ExprKind::Literal(literal)
@@ -646,7 +659,7 @@ impl<'a> BodyChecker<'a> {
                 else_branch,
             } => self.infer_if_type(condition, *then_branch, *else_branch, env, expected),
             ExprKind::Match { scrutinee, arms } => {
-                self.infer_match_type(*scrutinee, *arms, env, expected)
+                self.infer_match_type(expr_id, *scrutinee, *arms, env, expected)
             }
             ExprKind::StructInit {
                 path, fields, base, ..

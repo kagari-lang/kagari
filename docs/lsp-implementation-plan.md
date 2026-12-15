@@ -411,7 +411,7 @@ Owned files: `crates/kagari-analyzer/src/workspace/disk_project.rs`, `crates/kag
 Owned files: `crates/kagari-lint/src/{lib.rs,policy.rs}`,
 `crates/kagari-format/src/lib.rs` and its range/layout helpers, and analyzer
 `Cargo.toml`, `main_loop/publication.rs`, `diagnostics.rs` and `handlers/formatting.rs`.
-1. **`kagari_lint::lint_files(snapshot, files, policy, cancel)`:**
+1. **`kagari_lint::lint_files(snapshot, files, cancel)` and `LintEvidence::replay(&policy, cancel)`**
    - Analyzes and lints **only** the requested authored files' bodies (never
      running whole-package body checking during Lane 2 typing), while still
      reading **ancestor module declaration policies** (e.g., parent

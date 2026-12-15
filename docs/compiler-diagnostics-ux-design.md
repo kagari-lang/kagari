@@ -660,9 +660,42 @@ interpolation witness to include the standard Display implementation.
 Structure, formatting, workspace Clippy and whitespace checks passed.
 Full workspace tests and platform coverage remain with CI.
 
-Next extend evidence to the remaining first-wave producers. The richer human
-renderer, short output, summary and exit behavior, editor publication and
-actions, and lint replay acceptance remain open.
+The remaining first-wave conflicts carry [typed evidence](spec/error-reporting.md#source-tool-diagnostics).
+For example, `fn f() -> i32 { true }` identifies `true` and links it to
+`i32`. A return inside a closure uses the closure's own contract. A divergent
+branch cannot establish the type for a later branch. Declaration conflicts
+preserve both binding sites where available, including named variant fields.
+A module identity conflict with no authored binding has no synthetic range.
+The body cache validates both anchors before replay. Field evidence uses the
+current declaration inventory. Record and enum member checks now live in
+[fields](../crates/kagari-sema/src/typeck/check/fields.rs) to keep the
+signature driver within the structural limit.
+
+The [spelling search](../crates/kagari-sema/src/spelling.rs) considers at
+most 256 names of up to 64 bytes per occurrence. It skips short queries,
+checks cancellation, and discards ties and partial searches. Only a matching
+editable token receives an edit. For missing enum cases the checker offers
+a final wildcard template when it can prove a safe insertion in a bounded
+suffix. Tests complete the template and recheck guarded and partial matches.
+
+[Lint capture](../crates/kagari-lint/src/lib.rs) retains suppressed findings
+and the effective source override without retaining the analysis graph.
+Replaying a policy after dropping the view preserves the finding's rule
+and revision. Check and lint totals reflect final severities separately
+from root outcomes. This is in-memory evidence for one selection. Persistent
+replay belongs to the incremental plan.
+
+Focused HIR and semantic tests exercised binding order, branch and closure
+conflicts, warm diagnostic projection, the semantic UI suite and bounded
+spelling with editable and read-only documents. Lint tests checked policy
+changes after dropping analysis, source inheritance and cancellation. CLI
+process and strict wire cases checked allow, warn and deny totals alongside
+SDK reload and analyzer publication and action regressions. Structure,
+formatting, workspace Clippy and whitespace checks passed after replacing
+a redundant clone in a test. Full workspace and platform coverage stay in CI.
+
+The richer human renderer, short output, status-only exit path, editor
+publication and actions remain open.
 
 1. Extend the detached record and bind primary, related and edit locations at
    the producer handoff. Implement the first-wave cases in §3.2.

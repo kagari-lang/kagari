@@ -110,7 +110,9 @@ fn analyze(
             if let Some(policy) = policy
                 && !cancelled
             {
-                match lint(analysis.snapshot(), analysis.root(), policy, cancel) {
+                match lint(analysis.snapshot(), analysis.root(), cancel)
+                    .and_then(|evidence| evidence.replay(policy, cancel))
+                {
                     Ok(diagnostics) => {
                         for diagnostic in diagnostics {
                             failed |= diagnostic.severity == Severity::Error;

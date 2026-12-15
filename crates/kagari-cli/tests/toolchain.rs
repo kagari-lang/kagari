@@ -574,19 +574,25 @@ fn lint_cli_policy_required_errors_and_rule_help() {
         "script.kgr",
         include_str!("fixtures/ui/lint/unused-binding.kgr"),
     );
-    assert!(
-        project
-            .run(&[
-                "lint",
-                "script.kgr",
-                "-A",
-                "unused_binding",
-                "-D",
-                "warnings"
-            ])
-            .status
-            .success()
-    );
+    let allowed = project.run(&[
+        "lint",
+        "script.kgr",
+        "-A",
+        "unused_binding",
+        "-D",
+        "warnings",
+        "--message-format",
+        "json",
+    ]);
+    assert!(allowed.status.success());
+    let output = records(&allowed);
+    let [summary] = output.as_slice() else {
+        panic!("{output:?}")
+    };
+    assert_eq!(summary["type"], "summary");
+    assert_eq!(summary["succeeded"], 1);
+    assert_eq!(summary["errors"], 0);
+    assert_eq!(summary["warnings"], 0);
 }
 
 #[test]

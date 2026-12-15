@@ -4,7 +4,16 @@
     "labels": [
       {
         "style": "primary",
-        "message": "",
+        "message": "expected `i32`, found `bool`",
+        "span": {
+          "end": 42,
+          "path": "test.kg",
+          "start": 38
+        }
+      },
+      {
+        "style": "secondary",
+        "message": "`i32` required here",
         "span": {
           "end": 35,
           "path": "test.kg",
@@ -17,9 +26,9 @@
     "helps": [],
     "suggestions": [],
     "primary": {
-      "end": 35,
+      "end": 42,
       "path": "test.kg",
-      "start": 34
+      "start": 38
     },
     "severity": "error"
   }

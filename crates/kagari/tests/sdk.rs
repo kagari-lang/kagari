@@ -256,7 +256,13 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     assert!(Path::new(source.name()).ends_with("src/b.kgr"));
     assert_eq!(source.origin_id(), span.file);
     assert_eq!(source.revision(), span.revision);
-    assert_eq!(report.excerpt(span), Some(invalid));
+    assert_eq!(source.text(), invalid);
+    assert_eq!(report.excerpt(span), Some("false"));
+    let [primary, secondary] = diagnostic.labels.as_slice() else {
+        panic!("{diagnostic:?}")
+    };
+    assert_eq!(primary.span, span);
+    assert_eq!(report.excerpt(secondary.span), Some("i32"));
     for unavailable in [
         FileSpan {
             file: FileId::fresh(),

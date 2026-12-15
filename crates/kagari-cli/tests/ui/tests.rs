@@ -64,7 +64,7 @@ enum Fault {
 ))]
 #[case::positional_summary_record(Fault::PositionalRecord(
     1,
-    &["type", "command", "succeeded", "failed", "incomplete", "exit_code"]
+    &["type", "command", "succeeded", "failed", "incomplete", "errors", "warnings", "exit_code"]
 ))]
 fn rejects_invalid_expectations(#[case] fault: Fault) {
     let project = Project::new();

@@ -135,6 +135,8 @@ enum Record {
         succeeded: usize,
         failed: usize,
         incomplete: usize,
+        errors: usize,
+        warnings: usize,
         exit_code: u8,
     },
 }
@@ -159,7 +161,11 @@ fn decode(bytes: &[u8]) -> Result<Vec<Record>, String> {
 fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {
     let Some((
         Record::Summary {
-            command, exit_code, ..
+            command,
+            exit_code,
+            errors,
+            warnings,
+            ..
         },
         diagnostics,
     )) = records.split_last()
@@ -169,6 +175,7 @@ fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {
     if command != "lint" || i32::from(*exit_code) != exit || diagnostics.is_empty() {
         return Err("wrong command, summary exit or missing diagnostic".into());
     }
+    let mut error_count = 0;
     let source = SourceFile::new("script.kgr", source);
     let check = |location: &Location| -> Result<(), String> {
         if location.path != "$FIXTURE/script.kgr" || location.revision != 1 {
@@ -198,6 +205,7 @@ fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {
         let Record::Diagnostic(diagnostic) = record else {
             return Err("summary before the final record".into());
         };
+        error_count += usize::from(diagnostic.severity == "error");
         if diagnostic.context != "script.kgr"
             || diagnostic.code.is_empty()
             || !matches!(diagnostic.severity.as_str(), "error" | "warning")
@@ -223,6 +231,9 @@ fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {
                 check(&edit.location)?;
             }
         }
+    }
+    if *errors != error_count || *warnings != diagnostics.len() - error_count {
+        return Err("summary severity totals disagree with emitted diagnostics".into());
     }
     Ok(())
 }

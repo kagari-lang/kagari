@@ -96,7 +96,8 @@ impl BodyChecker<'_> {
                                 expected: self.declarations.display_type(&then_ty),
                                 found: self.declarations.display_type(&else_ty),
                             })
-                            .with_span(self.lowered.module.expr_span(else_expr)),
+                            .with_span(self.value_span(else_expr))
+                            .with_related(self.block_value_span(then_branch)),
                         );
                     } else if else_completes {
                         // Unify unresolved constructor payloads without converting values.
@@ -118,6 +119,7 @@ impl BodyChecker<'_> {
 
     pub(super) fn infer_match_type(
         &mut self,
+        expression: ExprId,
         scrutinee: ExprId,
         arms: MatchArms<'_>,
         env: &mut BodyTypeEnv,
@@ -185,22 +187,30 @@ impl BodyChecker<'_> {
             completing.push((arm.expr, found, arm_env));
         }
         if !self.mode.is_solving() && self.diagnostics.len() == before_arms {
-            self.check_enum_coverage(scrutinee, &scrutinee_ty, arms);
+            self.check_enum_coverage(expression, scrutinee, &scrutinee_ty, arms);
         }
         let Some(result) = hint else {
             return Ty::builtin(BuiltinType::Unit);
         };
 
+        let mut established = None;
         for (expr, found, mut arm_env) in completing {
             if found.conflicts_with(&result) {
-                self.diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::MatchArmTypeMismatch {
-                        expected: self.declarations.display_type(&result),
-                        found: self.declarations.display_type(&found),
-                    })
-                    .with_span(self.lowered.module.expr_span(expr)),
-                );
+                let mut diagnostic = Diagnostic::error(DiagnosticKind::MatchArmTypeMismatch {
+                    expected: self.declarations.display_type(&result),
+                    found: self.declarations.display_type(&found),
+                })
+                .with_span(self.value_span(expr));
+                if let Some(previous) = established {
+                    diagnostic = diagnostic.with_related(self.value_span(previous));
+                }
+                self.diagnostics.push(diagnostic);
             } else {
+                // Recovery can assemble a result from several partial arms. Only
+                // attribute it to an earlier arm that supplied the complete type.
+                if established.is_none() && found == result {
+                    established = Some(expr);
+                }
                 self.constrain_types(&found, &result);
                 if !result.is_unresolved() {
                     self.refine_standard_tail(expr, &result, &mut arm_env);

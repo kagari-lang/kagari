@@ -1,0 +1,17 @@
+struct Player {
+    val health: i32,
+    val score: i32,
+    val scope: i32,
+}
+
+fn load(person: Plyaer) {}
+
+fn inspect(player: Player, amount: i32) {
+    val balance = amonut;
+    player.healht;
+    player.scose;
+    balnace;
+    laod(player);
+    futrue;
+    val future = 1;
+}

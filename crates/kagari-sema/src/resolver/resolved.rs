@@ -169,6 +169,8 @@ pub struct ResolvedNames {
     arena: LoweringId,
     bodies: HashMap<BodyOwner, Arc<BodyNameFacts>>,
     qualified_members: HashMap<ExprId, QualifiedMember>,
+    /// Only misspelled identifiers need a snapshot of the best in-scope alternative.
+    pub(crate) spellings: HashMap<ExprId, String>,
     pub(crate) struct_patterns: HashSet<PatternId>,
     pub(crate) pattern_variants: HashMap<PatternId, ResolvedName>,
 }
@@ -212,6 +214,7 @@ impl ResolvedNames {
             arena,
             bodies: HashMap::default(),
             qualified_members: HashMap::default(),
+            spellings: HashMap::default(),
             struct_patterns: HashSet::default(),
             pattern_variants: HashMap::default(),
         }

@@ -4,11 +4,20 @@
     "labels": [
       {
         "style": "primary",
-        "message": "",
+        "message": "expected `i32`, found `bool`",
         "span": {
-          "end": 24,
+          "end": 22,
           "path": "test.kg",
-          "start": 0
+          "start": 18
+        }
+      },
+      {
+        "style": "secondary",
+        "message": "return type `i32` established here",
+        "span": {
+          "end": 15,
+          "path": "test.kg",
+          "start": 12
         }
       }
     ],
@@ -17,9 +26,9 @@
     "helps": [],
     "suggestions": [],
     "primary": {
-      "end": 24,
+      "end": 22,
       "path": "test.kg",
-      "start": 0
+      "start": 18
     },
     "severity": "error"
   }

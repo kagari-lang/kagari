@@ -245,7 +245,8 @@ fn fixes(
         .iter()
         .any(|diagnostic| diagnostic.source.as_deref() == Some("kagari-lint"))
     {
-        let lints = lint_files(view, [input.id()], &Policy::default(), cancel)
+        let lints = lint_files(view, [input.id()], cancel)
+            .and_then(|evidence| evidence.replay(&Policy::default(), cancel))
             .map_err(|error| error.to_string())?;
         for record in lints {
             poll(cancel)?;

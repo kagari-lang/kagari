@@ -340,7 +340,9 @@ fn lint_for(
     let mut by_file = BTreeMap::<_, Vec<_>>::new();
     if enabled && let Analysis::View(view) = analysis {
         let ids = files.iter().map(|(file, _)| file.id());
-        match lint_files(view, ids, &Policy::default(), cancel) {
+        match lint_files(view, ids, cancel)
+            .and_then(|evidence| evidence.replay(&Policy::default(), cancel))
+        {
             Ok(records) => {
                 for record in records {
                     if let Some(span) = record.span {

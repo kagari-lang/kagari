@@ -153,12 +153,14 @@ fn diagnostic_geometry(
     hash.text(text);
     hash.number(facts.diagnostics().len());
     for diagnostic in facts.diagnostics() {
-        let site = diagnostic.body_site(&lowered.module, owner)?;
-        if site.start < header.start || site.end > header.end {
-            return None;
+        for anchor in diagnostic.body_sites() {
+            let site = anchor.site(&lowered.module, owner)?;
+            if site.start < header.start || site.end > header.end {
+                return None;
+            }
+            hash.number(site.start - header.start);
+            hash.number(site.end - header.start);
         }
-        hash.number(site.start - header.start);
-        hash.number(site.end - header.start);
     }
     Some(hash.finish_digest())
 }

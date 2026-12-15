@@ -93,7 +93,24 @@ pub(crate) struct Summary {
     pub succeeded: usize,
     pub failed: usize,
     pub incomplete: usize,
+    errors: usize,
+    warnings: usize,
     pub exit_code: u8,
+}
+
+impl Summary {
+    fn observe(&mut self, severity: Severity) -> &'static str {
+        match severity {
+            Severity::Error => {
+                self.errors += 1;
+                "error"
+            }
+            Severity::Warning => {
+                self.warnings += 1;
+                "warning"
+            }
+        }
+    }
 }
 
 pub(crate) struct Report {
@@ -111,6 +128,8 @@ impl Report {
                 succeeded: 0,
                 failed: 0,
                 incomplete: 0,
+                errors: 0,
+                warnings: 0,
                 exit_code: 0,
             },
         }
@@ -191,10 +210,7 @@ impl Report {
             context: context.into(),
             code: diagnostic.code,
             slug: diagnostic.slug,
-            severity: match diagnostic.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-            },
+            severity: self.summary.observe(diagnostic.severity),
             message: diagnostic.message,
             location: primary,
             labels,
@@ -210,7 +226,7 @@ impl Report {
             context: context.into(),
             code: code.into(),
             slug: None,
-            severity: "error",
+            severity: self.summary.observe(Severity::Error),
             message: message.into(),
             location: None,
             labels: Vec::new(),
@@ -248,6 +264,16 @@ impl Report {
                     let mut output = stderr.lock();
                     for record in &self.records {
                         writeln!(output, "{}", human(record))?;
+                    }
+                    if self.summary.command != "fmt" {
+                        let errors = self.summary.errors;
+                        let warnings = self.summary.warnings;
+                        writeln!(
+                            output,
+                            "{errors} error{}, {warnings} warning{}",
+                            if errors == 1 { "" } else { "s" },
+                            if warnings == 1 { "" } else { "s" },
+                        )?;
                     }
                     let suffix = if self.summary.exit_code == 0 {
                         hint.as_str()

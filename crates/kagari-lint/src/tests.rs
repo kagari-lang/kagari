@@ -1,5 +1,8 @@
 use super::*;
-use crate::{policy::Level, registry::RULES, usage::binding_usage};
+use crate::{
+    registry::{LintId, RULES},
+    usage::binding_usage,
+};
 
 use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
 use kagari_sema::db::{ProjectView, SemanticDb};
@@ -72,6 +75,14 @@ fn codes(records: &[DiagnosticRecord], code: &str) -> usize {
     records.iter().filter(|record| record.code == code).count()
 }
 
+fn default_records(snapshot: &ProjectView, root: FileId) -> Vec<DiagnosticRecord> {
+    let cancel = CancellationToken::default();
+    lint(snapshot, root, &cancel)
+        .unwrap()
+        .replay(&Policy::default(), &cancel)
+        .unwrap()
+}
+
 #[test]
 fn static_partial_facts_exclude_broken_initializers() {
     let (_, _, snapshot, root) = analyze(
@@ -82,7 +93,7 @@ fn static_partial_facts_exclude_broken_initializers() {
         0,
     );
     assert!(snapshot.check_program(root, &Default::default()).is_err());
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
     let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
     assert_eq!(usage.len(), 2, "{usage:?}");
@@ -117,7 +128,7 @@ fn partial_facts_and_truncation_do_not_authorize_semantic_rules(
     let text = format!("{broken} fn healthy()->i32{{val unused=1;42}} struct bad_type {{}}");
     let (_, _, snapshot, root) = analyze(&[("root", &text)], limit);
     assert!(snapshot.check_program(root, &Default::default()).is_err());
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
     assert_eq!(codes(&records, "unused_binding"), expected, "{records:?}");
     assert_eq!(
         codes(&records, "non_upper_camel_case"),
@@ -137,10 +148,7 @@ fn invalid_child_facts_do_not_authorize_semantic_rules() {
     );
     assert!(snapshot.check_program(root, &Default::default()).is_err());
     assert_eq!(
-        codes(
-            &lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap(),
-            "unused_binding"
-        ),
+        codes(&default_records(&snapshot, root), "unused_binding"),
         0
     );
 }
@@ -161,10 +169,15 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
         100,
     );
     let child = sources.file_id("child.kgr").unwrap();
-    let scoped = lint_files(&snapshot, [child], &Policy::default(), &Default::default()).unwrap();
+    let cancel = CancellationToken::default();
+    let scoped = lint_files(&snapshot, [child], &cancel)
+        .unwrap()
+        .replay(&Policy::default(), &cancel)
+        .unwrap();
     // Ordinary language checking treats tool metadata as opaque.
     snapshot.check_program(root, &Default::default()).unwrap();
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let evidence = lint(&snapshot, root, &cancel).unwrap();
+    let records = evidence.replay(&Policy::default(), &cancel).unwrap();
     assert_eq!(codes(&records, "unused_parameter"), 2, "{records:?}");
     assert_eq!(codes(&records, "KG_LINT_POLICY"), 1, "{records:?}");
     assert_eq!(
@@ -175,16 +188,29 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
             .cloned()
             .collect::<Vec<_>>()
     );
-    let mut policy = Policy {
-        deny_warnings: true,
-        ..Default::default()
-    };
+    let mut policy = Policy::default();
+    policy
+        .configured
+        .insert(LintId::UnusedParameter, Level::Deny);
+    assert_eq!(evidence.replay(&policy, &cancel).unwrap(), records);
+    policy.deny_warnings = true;
     policy
         .overrides
         .insert(LintId::UnusedParameter, Level::Allow);
-    let records = lint(&snapshot, root, &policy, &Default::default()).unwrap();
+    let records = evidence.replay(&policy, &cancel).unwrap();
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].severity, Severity::Error);
+    assert_eq!(records[0].code, "KG_LINT_POLICY");
+    policy
+        .overrides
+        .insert(LintId::UnusedParameter, Level::Warn);
+    let forced = evidence.replay(&policy, &cancel).unwrap();
+    assert_eq!(codes(&forced, "unused_parameter"), 5);
+    assert!(
+        forced
+            .iter()
+            .all(|record| record.severity == Severity::Error)
+    );
 }
 
 #[test]
@@ -192,7 +218,7 @@ fn recovered_policy_payload_is_rejected_without_suppressing_findings() {
     let source = include_str!("../tests/fixtures/recovered-policy.kgr");
     let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
     assert!(snapshot.check_program(root, &Default::default()).is_err());
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
     assert_eq!(codes(&records, "non_upper_camel_case"), 1, "{records:?}");
     let errors = records
         .iter()
@@ -222,24 +248,32 @@ fn changing_lint_levels_does_not_suppress_language_errors() {
     for rule in RULES {
         assert!(error_codes::lookup(rule.name).is_none(), "{}", rule.name);
     }
+    let cancel = CancellationToken::default();
+    let evidence = lint(&snapshot, root, &cancel).unwrap();
+    assert!(snapshot.check_program(root, &cancel).is_err());
+    drop(snapshot);
+
     let mut policy = Policy::default();
-    let warn = lint(&snapshot, root, &policy, &Default::default()).unwrap();
+    policy
+        .configured
+        .insert(LintId::UnusedBinding, Level::Allow);
+    assert!(evidence.replay(&policy, &cancel).unwrap().is_empty());
+    policy.configured.insert(LintId::UnusedBinding, Level::Warn);
+    let warn = evidence.replay(&policy, &cancel).unwrap();
     assert_eq!(warn.len(), 1);
     assert_eq!(warn[0].severity, Severity::Warning);
-    policy.deny_warnings = true;
-    let denied = lint(&snapshot, root, &policy, &Default::default()).unwrap();
+    policy.configured.insert(LintId::UnusedBinding, Level::Deny);
+    let denied = evidence.replay(&policy, &cancel).unwrap();
     assert_eq!(denied.len(), 1);
     assert_eq!(denied[0].severity, Severity::Error);
     assert_eq!(denied[0].code, "unused_binding");
     assert_eq!(warn[0].code, denied[0].code);
     assert_eq!(denied[0].slug, None);
+    assert_eq!(denied[0].span, warn[0].span);
+    assert_eq!(evidence.replay(&Policy::default(), &cancel).unwrap(), warn);
+    policy.deny_warnings = true;
     policy.overrides.insert(LintId::UnusedBinding, Level::Allow);
-    assert!(
-        lint(&snapshot, root, &policy, &Default::default())
-            .unwrap()
-            .is_empty()
-    );
-    assert!(snapshot.check_program(root, &Default::default()).is_err());
+    assert!(evidence.replay(&policy, &cancel).unwrap().is_empty());
 }
 
 #[test]
@@ -255,7 +289,12 @@ fn pre_cancelled_lint_returns_no_findings() {
     let cancel = CancellationToken::default();
     cancel.cancel();
     assert!(matches!(
-        lint(&snapshot, root, &Policy::default(), &cancel),
+        lint(&snapshot, root, &cancel),
+        Err(LintError::Cancelled)
+    ));
+    let evidence = lint(&snapshot, root, &Default::default()).unwrap();
+    assert!(matches!(
+        evidence.replay(&Policy::default(), &cancel),
         Err(LintError::Cancelled)
     ));
 }
@@ -267,7 +306,7 @@ fn external_module_policy_reports_unrepresentable_child(#[case] name: &str, #[ca
     let path = "x".repeat(MAX_IDENTITY_PATH_BYTES);
     let source = format!(r#"#[{name}("non_upper_camel_case")] mod child; struct bad_type {{}}"#);
     let (_, _, snapshot, root) = analyze(&[(&path, &source)], 100);
-    let result = lint(&snapshot, root, &Policy::default(), &Default::default());
+    let result = lint(&snapshot, root, &Default::default());
     if policy {
         assert!(matches!(
             result,
@@ -276,7 +315,10 @@ fn external_module_policy_reports_unrepresentable_child(#[case] name: &str, #[ca
             ))
         ));
     } else {
-        let records = result.unwrap();
+        let records = result
+            .unwrap()
+            .replay(&Policy::default(), &Default::default())
+            .unwrap();
         let [finding] = records.as_slice() else {
             panic!("expected only the independent naming finding: {records:?}");
         };
@@ -289,7 +331,7 @@ fn patterns_and_struct_update_capture_preserve_usage() {
     let source = include_str!("../tests/fixtures/rules/patterns-and-struct-update-capture.kgr");
     let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
     snapshot.check_program(root, &Default::default()).unwrap();
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
     assert_eq!(codes(&records, "unused_binding"), 1, "{records:?}");
     assert_eq!(codes(&records, "unnecessary_var"), 1, "{records:?}");
     let usage = binding_usage(&snapshot.module(root).unwrap(), &Default::default()).unwrap();
@@ -333,7 +375,7 @@ fn declaration_naming_and_trait_contracts() {
     let source = include_str!("../tests/fixtures/rules/declaration-naming-and-trait-contracts.kgr");
     let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
     snapshot.check_program(root, &Default::default()).unwrap();
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
     let mut names: Vec<_> = records
         .iter()
         .filter(|record| record.code == "non_upper_camel_case")
@@ -380,7 +422,7 @@ fn ordinary_rules(
 ) {
     let (_, _, snapshot, root) = analyze_with(&[("root", source)], 100, prepare);
     snapshot.check_program(root, &Default::default()).unwrap();
-    let records = lint(&snapshot, root, &Policy::default(), &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
     for &(code, count) in expected {
         assert_eq!(codes(&records, code), count, "{records:?}");
     }

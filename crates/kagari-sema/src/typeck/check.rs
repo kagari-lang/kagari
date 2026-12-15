@@ -70,6 +70,7 @@ mod body_bounds;
 mod body_memo;
 pub(crate) mod callable_contracts;
 mod constants;
+mod fields;
 mod initializer_diagnostics;
 mod statics;
 mod trait_surface;
@@ -179,98 +180,13 @@ pub(crate) fn check_signatures(
         );
     }
 
-    for (name, generic_params, fields) in lowered
-        .module
-        .headers
-        .structs
-        .iter()
-        .map(|item| (&item.name, &item.generic_params, &item.fields))
-        .chain(
-            lowered
-                .module
-                .headers
-                .native_types
-                .iter()
-                .map(|item| (&item.name, &item.generic_params, &item.fields)),
-        )
-    {
-        let mut field_names = HashSet::default();
-        for field in fields {
-            cancel.check()?;
-            if !field_names.insert(&field.name) {
-                diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::DuplicateField {
-                        struct_name: name.clone(),
-                        name: field.name.clone(),
-                    })
-                    .with_span(lowered.module.field_site(field.id).name_or_full()),
-                );
-            }
-            let ty = resolve_type_in(
-                &lowered.module,
-                field.ty,
-                TypeContext {
-                    declarations,
-                    generics: generic_params,
-                    self_type: None,
-                    implementation: None,
-                },
-                &mut type_table,
-                cancel,
-            );
-            if ty.is_unresolved() {
-                diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                        type_name: display_type(&lowered.module, field.ty),
-                    })
-                    .with_span(lowered.module.type_ref_span(field.ty)),
-                );
-            }
-            type_table.insert_field_type(field.id, ty);
-        }
-    }
-
-    for enumeration in &lowered.module.headers.enums {
-        for variant in &enumeration.variants {
-            if let Some(labels) = variant.shape.labels() {
-                let mut seen = HashSet::default();
-                for label in labels {
-                    if !seen.insert(label) {
-                        diagnostics.push(
-                            Diagnostic::error(DiagnosticKind::DuplicateField {
-                                struct_name: format!("{}::{}", enumeration.name, variant.name),
-                                name: label.clone(),
-                            })
-                            .with_span(lowered.module.variant_site(variant.id).full),
-                        );
-                    }
-                }
-            }
-            for payload in &variant.payload {
-                cancel.check()?;
-                let ty = resolve_type_in(
-                    &lowered.module,
-                    *payload,
-                    TypeContext {
-                        declarations,
-                        generics: &enumeration.generic_params,
-                        self_type: None,
-                        implementation: None,
-                    },
-                    &mut type_table,
-                    cancel,
-                );
-                if ty.is_unresolved() {
-                    diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
-                            type_name: display_type(&lowered.module, *payload),
-                        })
-                        .with_span(lowered.module.type_ref_span(*payload)),
-                    );
-                }
-            }
-        }
-    }
+    fields::check(
+        &lowered.module,
+        declarations,
+        &mut type_table,
+        &mut diagnostics,
+        cancel,
+    )?;
 
     for implementation in &lowered.module.headers.impls {
         if let Some(ty) = implementation.for_type {
@@ -351,14 +267,16 @@ pub(crate) fn check_signatures(
                 resolve_type_in(&lowered.module, param.ty, context, &mut type_table, cancel)
             };
             if param_type.is_unresolved() {
-                diagnostics.push(
-                    Diagnostic::error(DiagnosticKind::UnknownType {
+                diagnostics.push(context.unknown_type(
+                    &lowered.module,
+                    param.ty,
+                    DiagnosticKind::UnknownType {
                         type_name: param_ty_name,
                         function_name: function_name.clone(),
                         position: TypePosition::Parameter,
-                    })
-                    .with_span(lowered.module.type_ref_span(param.ty)),
-                );
+                    },
+                    cancel,
+                ));
             }
 
             params.push(TypedParameter {
@@ -383,14 +301,16 @@ pub(crate) fn check_signatures(
                     resolve_type_in(&lowered.module, *ty_ref, context, &mut type_table, cancel)
                 };
                 if ty.is_unresolved() {
-                    diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::UnknownType {
+                    diagnostics.push(context.unknown_type(
+                        &lowered.module,
+                        *ty_ref,
+                        DiagnosticKind::UnknownType {
                             type_name: display_type(&lowered.module, *ty_ref),
                             function_name: function_name.clone(),
                             position: TypePosition::Return,
-                        })
-                        .with_span(lowered.module.type_ref_span(*ty_ref)),
-                    );
+                        },
+                        cancel,
+                    ));
                 }
                 ty
             }
@@ -945,14 +865,21 @@ pub(crate) fn check_bodies_controlled(
                     break;
                 };
                 if completes && body_ty.conflicts_with(&body_output) {
-                    diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
-                            function_name: typed_function.name.clone(),
-                            expected: declarations.display_type(&body_output),
-                            found: declarations.display_type(&body_ty),
-                        })
-                        .with_span(lowered.module.item_site(Item::Function(function.id)).full),
-                    );
+                    let span = lowered
+                        .module
+                        .block(body)
+                        .tail_expr()
+                        .map_or(body_span, |tail| lowered.module.expr_span(tail));
+                    let mut diagnostic = Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
+                        function_name: typed_function.name.clone(),
+                        expected: declarations.display_type(&body_output),
+                        found: declarations.display_type(&body_ty),
+                    })
+                    .with_span(span);
+                    if let Some(ty) = function.return_type {
+                        diagnostic = diagnostic.with_related(lowered.module.type_ref_span(ty));
+                    }
+                    diagnostics.push(diagnostic);
                 }
                 if let Some(owner) = lowered.module.static_initializer_for_function(function.id)
                     && diagnostics[diagnostic_start..]

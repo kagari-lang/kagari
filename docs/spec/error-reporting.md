@@ -160,6 +160,19 @@ a `MaybeIncorrect` edit on an editable caller. The user decides whether to use
 it. Each suggestion is an independent alternative whose edits belong together.
 Validate all affected documents and revisions again before applying one.
 
+For assignments and returns, the rejected value is primary. The target or
+return annotation supplies a secondary location when known. A branch
+conflict points back to a contributing value. Duplicate declarations and
+imports can point back to the first binding. Replaying a checked body
+projects both local sites from that body's current source map. A field
+in another module is looked up by its selected definition.
+
+A spelling suggestion requires a visible, unambiguous candidate and exact
+agreement with the current token. It is always `MaybeIncorrect`. An incomplete
+enum match can offer a final wildcard arm with `HasPlaceholders` when the
+insertion point is known. The user must supply the arm expression. Generated
+or read-only documents receive no executable edits.
+
 Each language diagnostic selects a registered rule from its typed cause.
 The [registry](../../crates/kagari-source/src/error_codes.rs) supplies the
 short code, slug, category and title. For example, a function argument of
@@ -175,3 +188,11 @@ and JSON positions, ordering, envelopes and summaries. Source-tool JSON uses
 zero-based UTF-8 byte columns; Compact runtime locations expose byte spans.
 Lint severity/suppression applies only to optional findings. Required language and
 input diagnostics never enter that policy.
+
+`kagari_lint::lint` and `lint_files` collect `LintEvidence` for the selected
+snapshot. Each optional finding retains the effective source override, if
+present. `replay(&policy, &cancel)` applies external configuration, explicit
+overrides and warning promotion to that same evidence. For example, a CLI
+override can reveal a suppressed finding without rerunning analysis.
+Invalid source policy remains an error on every replay. Recapture on changes
+to the selection, source revisions or analysis inputs.

@@ -5,11 +5,15 @@
 use crate::{
     aggregates::FieldSignature,
     resolver::resolved::ResolvedName,
+    spelling::Search,
     typeck::{BodyTypeEnv, body::BodyChecker, completion, scalar::ScalarValue},
     typed_imports::types::aliases::resolved_alias,
-    types::{TyExt, TypeSubstitution},
+    types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::{
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    span::Span,
+};
 use kagari_hir::hir::{
     expr::ExprKind,
     ids::{ExprId, PlaceId},
@@ -23,6 +27,12 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
 };
 use std::sync::LazyLock;
+
+struct ReceiverFields<'a> {
+    arguments: &'a [Ty],
+    generic_params: &'a [NamedGenericParam],
+    fields: &'a [FieldSignature],
+}
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn resolve_assignment_target_type(
@@ -341,17 +351,40 @@ impl<'a> BodyChecker<'a> {
             return field.ty;
         }
         if !matches!((receiver).kind(), TyKind::Unknown | TyKind::Error) {
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::UnknownName {
-                    name: name.to_owned(),
-                })
-                .with_span(self.lowered.module.expr_span(site)),
-            );
+            let site = self.lowered.module.expr_span(site);
+            let mut diagnostic = Diagnostic::error(DiagnosticKind::UnknownName {
+                name: name.to_owned(),
+            })
+            .with_span(site);
+            if let Some(start) = site.end.checked_sub(name.len())
+                && start >= site.start
+                && self.lowered.source.text().get(start..site.end) == Some(name)
+                && let Some(replacement) = self.field_spelling(receiver, name)
+            {
+                diagnostic = diagnostic
+                    .with_span(Span::new(start, site.end))
+                    .with_spelling(replacement);
+            }
+            self.diagnostics.push(diagnostic);
         }
         Ty::error()
     }
 
-    pub(super) fn resolve_field(&self, receiver: &Ty, field_name: &str) -> Option<FieldSignature> {
+    fn field_spelling(&self, receiver: &Ty, name: &str) -> Option<String> {
+        let mut search = Search::new(name, self.cancel)?;
+        for field in self.receiver_fields(receiver)?.fields {
+            search.consider(&field.name, || self.visible_field(field))?;
+        }
+        search.finish()
+    }
+
+    fn visible_field(&self, field: &FieldSignature) -> bool {
+        field
+            .visibility
+            .allows(field.owner.module(), self.lowered.source.module_identity())
+    }
+
+    fn receiver_fields<'b>(&'b self, receiver: &'b Ty) -> Option<ReceiverFields<'b>> {
         let (arguments, generic_params, fields) = match receiver.kind() {
             TyKind::Struct(id) => {
                 let owner = self.aggregates.structure(&id.declaration)?;
@@ -375,9 +408,19 @@ impl<'a> BodyChecker<'a> {
             }
             _ => return None,
         };
-        if generic_params.len() != arguments.len() {
-            return None;
-        }
+        (generic_params.len() == arguments.len()).then_some(ReceiverFields {
+            arguments,
+            generic_params,
+            fields,
+        })
+    }
+
+    pub(super) fn resolve_field(&self, receiver: &Ty, field_name: &str) -> Option<FieldSignature> {
+        let ReceiverFields {
+            arguments,
+            generic_params,
+            fields,
+        } = self.receiver_fields(receiver)?;
         let substitution = generic_params
             .iter()
             .cloned()
@@ -385,12 +428,7 @@ impl<'a> BodyChecker<'a> {
             .collect();
         let mut field = fields
             .iter()
-            .find(|field| {
-                field.name == field_name
-                    && field
-                        .visibility
-                        .allows(field.owner.module(), self.lowered.source.module_identity())
-            })?
+            .find(|field| field.name == field_name && self.visible_field(field))?
             .clone();
         field.ty = self.normalize_header(&field.ty.substitute(&substitution));
         Some(field)

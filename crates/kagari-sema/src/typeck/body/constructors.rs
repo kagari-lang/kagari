@@ -640,7 +640,8 @@ impl<'a> BodyChecker<'a> {
                         expected: self.declarations.display_type(&expected),
                         found: self.declarations.display_type(value_ty),
                     })
-                    .with_span(self.lowered.module.expr_span(*value_expr)),
+                    .with_span(self.value_span(*value_expr))
+                    .with_field(field.clone()),
                 );
             }
         }

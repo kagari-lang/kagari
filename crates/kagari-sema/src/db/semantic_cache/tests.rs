@@ -597,10 +597,18 @@ fn diagnostic_projection_checks_geometry_and_module_budget() {
     let collect_kind = |diagnostics: &[Diagnostic]| {
         diagnostics
             .iter()
-            .map(|item| (item.kind.clone(), item.span.unwrap()))
+            .map(|item| (item.kind.clone(), item.span.unwrap(), item.related()))
             .collect::<Vec<_>>()
     };
     let expected = collect_kind(old_diagnostics);
+    let result = old_diagnostics
+        .iter()
+        .find(|d| matches!(d.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
+        .unwrap();
+    let expression = result.span.unwrap();
+    let annotation = result.related().expect("return type annotation");
+    assert_eq!(&GEOMETRY[expression.start..expression.end], "false");
+    assert_eq!(&GEOMETRY[annotation.start..annotation.end], "i32");
     let checked = module.signatures(&cancel).unwrap();
     assert!(
         checked
@@ -613,11 +621,6 @@ fn diagnostic_projection_checks_geometry_and_module_budget() {
             .diagnostics()
             .iter()
             .any(|d| matches!(d.anchor, ItemAnchor::Variant(_)))
-    );
-    assert!(
-        old_diagnostics
-            .iter()
-            .any(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::ReturnTypeMismatch { .. }))
     );
 
     let shifted = format!("\n{GEOMETRY}");
@@ -632,7 +635,10 @@ fn diagnostic_projection_checks_geometry_and_module_budget() {
         collect_kind(shifted_diagnostics),
         expected
             .iter()
-            .map(|(kind, span)| (kind.clone(), Span::new(span.start + 1, span.end + 1)))
+            .map(|(kind, span, related)| {
+                let shift = |span: Span| Span::new(span.start + 1, span.end + 1);
+                (kind.clone(), shift(*span), related.map(shift))
+            })
             .collect::<Vec<_>>()
     );
     let hits = db.semantic_cache.hits();

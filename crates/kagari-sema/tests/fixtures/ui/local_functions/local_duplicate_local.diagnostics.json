@@ -4,11 +4,20 @@
     "labels": [
       {
         "style": "primary",
-        "message": "",
+        "message": "declared again here",
         "span": {
-          "end": 40,
+          "end": 35,
           "path": "locals.kgr",
-          "start": 27
+          "start": 30
+        }
+      },
+      {
+        "style": "secondary",
+        "message": "first declared here",
+        "span": {
+          "end": 21,
+          "path": "locals.kgr",
+          "start": 16
         }
       }
     ],
@@ -17,9 +26,9 @@
     "helps": [],
     "suggestions": [],
     "primary": {
-      "end": 40,
+      "end": 35,
       "path": "locals.kgr",
-      "start": 27
+      "start": 30
     },
     "severity": "error"
   }

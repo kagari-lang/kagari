@@ -309,11 +309,54 @@ pub enum TypePosition {
     Return,
 }
 
+/// Additional producer facts. Local ranges are relative to the same logical
+/// module as the diagnostic. Selected fields have their own defining module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Evidence<S = Span> {
+    Related(S),
+    Field(DefinitionId),
+    Spelling(String),
+    /// Insertion after the final arm or the opening brace of an empty match.
+    MatchFallback {
+        insertion: S,
+        needs_comma: bool,
+    },
+}
+
+impl<S: Copy> Evidence<S> {
+    /// Project only local positions. Symbols and spellings are source-independent.
+    pub fn map_site<T>(&self, map: impl FnOnce(S) -> Option<T>) -> Option<Evidence<T>> {
+        Some(match self {
+            Self::Related(site) => Evidence::Related(map(*site)?),
+            Self::MatchFallback {
+                insertion,
+                needs_comma,
+            } => Evidence::MatchFallback {
+                insertion: map(*insertion)?,
+                needs_comma: *needs_comma,
+            },
+            Self::Field(field) => Evidence::Field(field.clone()),
+            Self::Spelling(replacement) => Evidence::Spelling(replacement.clone()),
+        })
+    }
+
+    pub fn local_site(&self) -> Option<S> {
+        match self {
+            Self::Related(site)
+            | Self::MatchFallback {
+                insertion: site, ..
+            } => Some(*site),
+            Self::Field(_) | Self::Spelling(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub kind: DiagnosticKind,
     pub span: Option<Span>,
+    pub evidence: Option<Box<Evidence>>,
 }
 
 impl Diagnostic {
@@ -322,11 +365,37 @@ impl Diagnostic {
             severity: Severity::Error,
             kind,
             span: None,
+            evidence: None,
         }
     }
 
     pub fn with_span(mut self, span: Span) -> Self {
         self.span = Some(span);
+        self
+    }
+
+    /// Attach the other site of a local conflict, such as a first declaration.
+    pub fn with_related(mut self, span: Span) -> Self {
+        self.evidence = Some(Box::new(Evidence::Related(span)));
+        self
+    }
+
+    pub fn related(&self) -> Option<Span> {
+        match self.evidence.as_deref()? {
+            Evidence::Related(span) => Some(*span),
+            _ => None,
+        }
+    }
+
+    /// Record the checked field independently of the declaration's current revision.
+    pub fn with_field(mut self, field: DefinitionId) -> Self {
+        self.evidence = Some(Box::new(Evidence::Field(field)));
+        self
+    }
+
+    /// Replace the spelling named by this diagnostic at its primary location.
+    pub fn with_spelling(mut self, replacement: String) -> Self {
+        self.evidence = Some(Box::new(Evidence::Spelling(replacement)));
         self
     }
 }

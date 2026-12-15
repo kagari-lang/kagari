@@ -1,7 +1,7 @@
 //! Rule predicates use syntax spelling and HIR-owned identity/validity facts.
 
 use crate::{
-    Finding, LintError,
+    Finding, FindingKind, LintError,
     registry::LintId,
     usage::{self, BindingKind},
 };
@@ -79,7 +79,7 @@ pub(crate) fn collect(
             _ => continue,
         };
         if let Some(location) = file.source().span(span) {
-            naming(file, id, name.source_text(), location, out);
+            naming(id, name.source_text(), location, out);
         }
     }
 
@@ -89,13 +89,13 @@ pub(crate) fn collect(
         let Some(location) = binding.declaration.source_location() else {
             continue;
         };
-        naming(file, LintId::NonSnakeCase, name, location, out);
+        naming(LintId::NonSnakeCase, name, location, out);
         if binding.reads == 0 && !name.starts_with('_') && name != "self" {
             let id = match binding.kind {
                 BindingKind::Local => LintId::UnusedBinding,
                 BindingKind::Parameter => LintId::UnusedParameter,
             };
-            push(file, id, location, format!("`{name}` is never read"), out);
+            push(id, location, format!("`{name}` is never read"), out);
         }
         if binding.kind == BindingKind::Local
             && binding.mutable
@@ -104,7 +104,6 @@ pub(crate) fn collect(
             && !binding.captured
         {
             push(
-                file,
                 LintId::UnnecessaryVar,
                 location,
                 format!("`{name}` is never rebound; use `val`"),
@@ -124,24 +123,12 @@ fn declaration_parameters(
         if let Some(name) = parameter.name()
             && let Some(location) = file.source().span(name.body_span())
         {
-            naming(
-                file,
-                LintId::NonSnakeCase,
-                name.source_text(),
-                location,
-                out,
-            );
+            naming(LintId::NonSnakeCase, name.source_text(), location, out);
         }
     }
 }
 
-fn naming(
-    file: &ModuleView<'_>,
-    id: LintId,
-    name: &str,
-    location: FileSpan,
-    out: &mut Vec<Finding>,
-) {
+fn naming(id: LintId, name: &str, location: FileSpan, out: &mut Vec<Finding>) {
     let spelling = name.trim_start_matches('_');
     if spelling.is_empty() {
         return;
@@ -156,7 +143,6 @@ fn naming(
     };
     if !valid {
         push(
-            file,
             id,
             location,
             format!(
@@ -168,18 +154,13 @@ fn naming(
     }
 }
 
-fn push(
-    file: &ModuleView<'_>,
-    id: LintId,
-    span: FileSpan,
-    message: String,
-    out: &mut Vec<Finding>,
-) {
+fn push(id: LintId, span: FileSpan, message: String, out: &mut Vec<Finding>) {
     out.push(Finding {
-        id,
-        span,
-        module: file.source().module_identity().clone(),
+        kind: FindingKind::Rule {
+            rule: id.rule(),
+            source_level: None,
+        },
+        span: Some(span),
         message,
-        notes: vec![id.rule().limitation.into()],
     });
 }

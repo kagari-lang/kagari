@@ -331,14 +331,17 @@ produces a null location with a note, never an excerpt from unrelated source.
 
 Records sort by display path, byte offset, severity, code, root context and message.
 Root-dependent diagnostics remain separate. Spanless IO/cancellation errors use the
-same envelope. Summary counts selected roots for check/lint and captured files for
+same envelope. `errors` and `warnings` count diagnostic records after applying the
+requested lint policy. One root can have several diagnostics. A denied warning
+counts once as an error and an allowed finding contributes to neither total.
+The summary counts selected roots for check/lint and captured files for
 fmt; incomplete formatting operations/discovery are separate from the file count,
 not a census of unknown children. Configuration failures may have no selected root.
 Messages and excerpts are human text; codes and structured positions identify the
 machine-readable finding. For a successful standalone check:
 
 ```json
-{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"exit_code":0}
+{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"errors":0,"warnings":0,"exit_code":0}
 ```
 
 The summary's `exit_code` matches the process result. Argument parsing errors occur

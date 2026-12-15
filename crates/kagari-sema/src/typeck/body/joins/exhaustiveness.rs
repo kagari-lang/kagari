@@ -22,8 +22,8 @@ use kagari_types::{
 };
 use std::iter;
 
-use kagari_base::identity::definition::DefinitionId;
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Evidence};
 
 // Pattern matrices can encode exponential searches. Exhaustion is a limit
 // diagnostic, never evidence that the match covers (or misses) a value.
@@ -70,7 +70,13 @@ struct Coverage<'a, 'db> {
 }
 
 impl BodyChecker<'_> {
-    pub(super) fn check_enum_coverage(&mut self, site: ExprId, ty: &Ty, arms: MatchArms<'_>) {
+    pub(super) fn check_enum_coverage(
+        &mut self,
+        expression: ExprId,
+        site: ExprId,
+        ty: &Ty,
+        arms: MatchArms<'_>,
+    ) {
         let TyKind::Enum(owner) = ty.kind() else {
             return;
         };
@@ -96,8 +102,54 @@ impl BodyChecker<'_> {
                 limit: WORK_LIMIT,
             },
         };
-        self.diagnostics
-            .push(Diagnostic::error(kind).with_span(self.lowered.module.expr_span(site)));
+        let mut diagnostic = Diagnostic::error(kind).with_span(self.lowered.module.expr_span(site));
+        if matches!(
+            diagnostic.kind,
+            DiagnosticKind::NonExhaustiveEnumMatch { .. }
+        ) {
+            diagnostic.evidence = self.fallback_site(expression, site, arms).map(Box::new);
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    // Insert after the last expression. A trailing comma will still follow the
+    // new arm. Omit the edit on recovered delimiters or uncertain trivia.
+    fn fallback_site(
+        &self,
+        expression: ExprId,
+        scrutinee: ExprId,
+        arms: MatchArms<'_>,
+    ) -> Option<Evidence> {
+        let module = &self.lowered.module;
+        let end = module.expr_span(expression).end;
+        let last = arms.iter().next_back();
+        let start = module
+            .expr_span(last.as_ref().map_or(scrutinee, |arm| arm.expr))
+            .end;
+        if end.checked_sub(start)? > 512 {
+            return None;
+        }
+        let tail = self
+            .lowered
+            .source
+            .text()
+            .get(start..end)?
+            .strip_suffix('}')?;
+        let offset = if last.is_some() {
+            if !matches!(tail.trim(), "" | ",") {
+                return None;
+            }
+            start
+        } else {
+            if tail.trim() != "{" {
+                return None;
+            }
+            start + tail.find('{')? + 1
+        };
+        Some(Evidence::MatchFallback {
+            insertion: Span::new(offset, offset),
+            needs_comma: last.is_some(),
+        })
     }
 }
 

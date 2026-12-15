@@ -6,7 +6,7 @@ use crate::{
     callable::AppliedCallSignature,
     typeck::{
         BodyTypeEnv,
-        body::BodyChecker,
+        body::{BodyChecker, ClosureReturn},
         completion, generic_match,
         table::{
             CallTarget, ResolvedCall,
@@ -285,7 +285,11 @@ impl BodyChecker<'_> {
         self.type_table.insert_propagation(site, fact);
         let returned = self.propagation_return_context(&target, &output_id);
         if let Some(returns) = self.closure_returns.last_mut() {
-            returns.push(returned);
+            returns.push(ClosureReturn {
+                ty: returned,
+                span: self.lowered.module.expr_span(site),
+                reported: None,
+            });
         }
         output
     }

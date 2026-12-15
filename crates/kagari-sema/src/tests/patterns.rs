@@ -1,4 +1,5 @@
 use crate::{AnalysisResult, AnalyzedModule, db::SemanticDb, tests::with_standard_sources};
+use kagari_base::span::Span;
 use kagari_hir::hir::ids::BodyOwner;
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
@@ -378,11 +379,29 @@ fn named_variant_field_lists_require_declared_labels_and_shape() {
         "{header} fn f(e: E) {{ match e {{ E::Hit {{ y: true, .. }} | E::Tuple(_) | E::End => () }} }}"
     ));
     assert!(missing.iter().any(|d| matches!(&d.kind, DiagnosticKind::NonExhaustiveEnumMatch {uncovered_variants, ..} if uncovered_variants == &["Hit"])));
-    let duplicate = check_source("enum E { Hit { x: i32, x: bool } }");
-    assert!(
-        duplicate
-            .iter()
-            .any(|d| matches!(&d.kind, DiagnosticKind::DuplicateField {name, ..} if name == "x"))
+    let repeated = "enum E { First { x: bool }, Hit { x: i32, x: bool, x: i64 } }";
+    let diagnostics = check_source(repeated);
+    let duplicates = diagnostics
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DiagnosticKind::DuplicateField { struct_name, name }
+                if struct_name == "E::Hit" && name == "x" =>
+            {
+                Some((d.span.unwrap(), d.related().unwrap()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut fields = repeated
+        .match_indices("x:")
+        .map(|(index, _)| Span::new(index, index + 1));
+    let first = fields.nth(1).unwrap();
+    assert_eq!(
+        duplicates,
+        [
+            (fields.next().unwrap(), first),
+            (fields.next().unwrap(), first)
+        ]
     );
 }
 

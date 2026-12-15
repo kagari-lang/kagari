@@ -421,7 +421,7 @@ fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
     assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
     assert_eq!(
         error.range,
-        Range::new(Position::new(0, 0), Position::new(2, 1))
+        Range::new(Position::new(1, 4), Position::new(1, 24))
     );
     client.shutdown();
 }

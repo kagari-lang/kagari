@@ -5,7 +5,7 @@
 use crate::{
     typeck::{
         BodyTypeEnv, applications,
-        body::{BodyChecker, LoopResult},
+        body::{BodyChecker, ClosureReturn, LoopResult},
         completion, interfaces,
         ty::{TypeContext, display_type, resolve_type_in},
     },
@@ -16,8 +16,8 @@ use kagari_base::{
     span::Span,
 };
 use kagari_hir::hir::{
-    expr::{Condition, ops::BinaryOp},
-    ids::{BlockId, StmtId},
+    expr::{Condition, ExprKind, ops::BinaryOp},
+    ids::{BlockId, BodyOwner, ExprId, HirOwner, StmtId},
     stmt::StmtKind,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -25,6 +25,22 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::mem;
 
 impl<'a> BodyChecker<'a> {
+    pub(super) fn block_value_span(&self, block: BlockId) -> Span {
+        let module = &self.lowered.module;
+        module
+            .block(block)
+            .tail_expr()
+            .map_or_else(|| module.block_span(block), |tail| module.expr_span(tail))
+    }
+
+    pub(super) fn value_span(&self, expr: ExprId) -> Span {
+        let module = &self.lowered.module;
+        match module.expr(expr).kind {
+            ExprKind::Block(block) => self.block_value_span(block),
+            _ => module.expr_span(expr),
+        }
+    }
+
     pub(super) fn check_stmt(&mut self, stmt_id: StmtId, env: &mut BodyTypeEnv) {
         if !self.checkpoint() {
             return;
@@ -41,15 +57,16 @@ impl<'a> BodyChecker<'a> {
             } => {
                 let annotation = ty.map(|ty| {
                     self.prepare_annotation_holes(ty);
+                    let context = TypeContext {
+                        declarations: self.declarations,
+                        generics: &env.generics,
+                        self_type: None,
+                        implementation: None,
+                    };
                     let resolved = resolve_type_in(
                         &self.lowered.module,
                         ty,
-                        TypeContext {
-                            declarations: self.declarations,
-                            generics: &env.generics,
-                            self_type: None,
-                            implementation: None,
-                        },
+                        context,
                         self.type_table,
                         self.cancel,
                     );
@@ -69,12 +86,14 @@ impl<'a> BodyChecker<'a> {
                     }
                     let resolved = self.normalize_header(&resolved);
                     if resolved.is_unresolved() {
-                        self.diagnostics.push(
-                            Diagnostic::error(DiagnosticKind::UnknownTypeAnnotation {
+                        self.diagnostics.push(context.unknown_type(
+                            &self.lowered.module,
+                            ty,
+                            DiagnosticKind::UnknownTypeAnnotation {
                                 type_name: display_type(&self.lowered.module, ty),
-                            })
-                            .with_span(self.lowered.module.type_ref_span(ty)),
-                        );
+                            },
+                            self.cancel,
+                        ));
                     }
                     resolved
                 });
@@ -116,13 +135,17 @@ impl<'a> BodyChecker<'a> {
                     return;
                 };
                 if completes && local_ty.conflicts_with(&initializer_ty) {
-                    self.diagnostics.push(
+                    let mut diagnostic =
                         Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
                             expected: self.declarations.display_type(&local_ty),
                             found: self.declarations.display_type(&initializer_ty),
                         })
-                        .with_span(self.lowered.module.expr_span(*initializer)),
-                    );
+                        .with_span(self.value_span(*initializer));
+                    if let Some(annotation) = ty {
+                        diagnostic =
+                            diagnostic.with_related(self.lowered.module.type_ref_span(*annotation));
+                    }
+                    self.diagnostics.push(diagnostic);
                 }
                 if let Some(block) = else_block {
                     let reachable = completes
@@ -203,7 +226,8 @@ impl<'a> BodyChecker<'a> {
                                 expected: self.declarations.display_type(&expected),
                                 found: self.declarations.display_type(&value_ty),
                             })
-                            .with_span(self.lowered.module.place_span(*target)),
+                            .with_span(self.value_span(*value))
+                            .with_related(self.lowered.module.place_span(*target)),
                         )
                     }
                     None => {
@@ -235,18 +259,34 @@ impl<'a> BodyChecker<'a> {
                         return;
                     }
                 }
-                if let Some(returns) = self.closure_returns.last_mut() {
-                    returns.push(found.clone());
+                let span = expr.map_or_else(
+                    || self.lowered.module.stmt_span(stmt_id),
+                    |value| self.value_span(value),
+                );
+                let mismatch = found.conflicts_with(&self.expected_return);
+                if mismatch {
+                    let mut diagnostic = Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
+                        function_name: self.function_name.to_string(),
+                        expected: self.declarations.display_type(&self.expected_return),
+                        found: self.declarations.display_type(&found),
+                    })
+                    .with_span(span);
+                    // Closures share the enclosing HIR owner but have a separate result contract.
+                    if self.closure_returns.is_empty()
+                        && let HirOwner::Body(BodyOwner::Function(id)) = stmt_id.owner()
+                        && let Some(ty) =
+                            self.lowered.module.headers.functions[id.index()].return_type
+                    {
+                        diagnostic = diagnostic.with_related(self.lowered.module.type_ref_span(ty));
+                    }
+                    self.diagnostics.push(diagnostic);
                 }
-                if found.conflicts_with(&self.expected_return) {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::ReturnTypeMismatch {
-                            function_name: self.function_name.to_string(),
-                            expected: self.declarations.display_type(&self.expected_return),
-                            found: self.declarations.display_type(&found),
-                        })
-                        .with_span(self.lowered.module.stmt_span(stmt_id)),
-                    );
+                if let Some(returns) = self.closure_returns.last_mut() {
+                    returns.push(ClosureReturn {
+                        ty: found,
+                        span,
+                        reported: mismatch.then(|| self.expected_return.clone()),
+                    });
                 }
             }
             StmtKind::While { condition, body } => {
