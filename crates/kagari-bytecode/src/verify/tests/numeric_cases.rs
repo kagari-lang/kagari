@@ -33,8 +33,8 @@ fn numeric_escape_verifies_exact_types_and_shift_reads_before_publishing_result(
             .copy_from_slice(encode(Opcode::NumericBinary, operands).unwrap().as_words());
         assert_eq!(check(&changed), Err(VerifyError::InvalidProduct(reason)));
     }
-    // A count outside the shift width traps during execution. A negative
-    // byte cannot represent an unsigned operand even before the operation.
+    // Masking happens at execution. A negative immediate still cannot
+    // represent an unsigned operand.
     for (ty, imm, valid) in [(U16, 127, true), (U16, -1, false), (F32, 1, false)] {
         let mut changed = product.clone();
         let operands = Operands::NumericImm {

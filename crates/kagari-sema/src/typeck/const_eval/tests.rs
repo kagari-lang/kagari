@@ -110,8 +110,14 @@ fn checked_constants_share_integer_semantics_at_every_width() {
         let (bits, signed) = ty.layout();
         assert_eq!(
             binary(BinaryOp::Shl, scalar(1), scalar(i128::from(bits))),
-            Some(Err(ConstEvalError::Scalar(ScalarError::ShiftOutOfRange)))
+            Some(Ok(scalar(1)))
         );
+        if signed {
+            assert_eq!(
+                binary(BinaryOp::Shr, scalar(1), scalar(-1)),
+                Some(Err(ConstEvalError::Scalar(ScalarError::ShiftOutOfRange)))
+            );
+        }
         assert_eq!(
             integer_value(IntegerOp::BitNot, 0, 0, ty),
             Ok(scalar(if signed { -1 } else { max }))

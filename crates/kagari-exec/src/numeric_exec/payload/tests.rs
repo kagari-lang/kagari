@@ -84,12 +84,6 @@ fn prepared_integer_operations_keep_domains_and_failures() {
                 0,
                 ArithmeticError::RemainderByZero.into(),
             ),
-            (
-                IntegerOp::Shl,
-                1,
-                i128::from(bits),
-                ScalarError::ShiftOutOfRange,
-            ),
         ] {
             assert_eq!(
                 ScalarOperation::integer(op, ty, Some(ty))
@@ -145,7 +139,14 @@ fn prepared_integer_operations_keep_domains_and_failures() {
             let (_, rhs_max) = rhs_ty.integer_bounds().unwrap();
             for op in [IntegerOp::Shl, IntegerOp::Shr] {
                 let operation = ScalarOperation::integer(op, ty, Some(rhs_ty)).unwrap();
-                for rhs in [0, 1, i128::from(bits - 1), i128::from(bits), rhs_max] {
+                for rhs in [
+                    0,
+                    1,
+                    i128::from(bits - 1),
+                    i128::from(bits),
+                    i128::from(bits + 1),
+                    rhs_max,
+                ] {
                     let expected =
                         integer::integer_operation(op, max, rhs, bits, signed).map(|v| v as u64);
                     assert_eq!(
@@ -176,15 +177,18 @@ fn prepared_integer_operations_keep_domains_and_failures() {
             .evaluate(128, 0, Checked),
         invalid
     );
-    // A valid u64 count may still be out of range even if its low word is zero.
+    // The high bit of an unsigned count does not indicate a negative shift.
     let shift =
         ScalarOperation::integer(IntegerOp::Shr, BuiltinType::I16, Some(BuiltinType::U64)).unwrap();
     assert_eq!(
         shift.evaluate((-7_i16) as u64, 1, Checked),
         Ok((-4_i16) as u64)
     );
+    assert_eq!(shift.evaluate(1, 1 << 63, Checked), Ok(1));
+    let signed =
+        ScalarOperation::integer(IntegerOp::Shl, BuiltinType::U8, Some(BuiltinType::I64)).unwrap();
     assert_eq!(
-        shift.evaluate(1, 1 << 32, Checked),
+        signed.evaluate(1, 1 << 63, Wrapping),
         Err(ScalarError::ShiftOutOfRange)
     );
     assert_eq!(shift.evaluate(0xffff, 1 << 32, Checked), invalid);

@@ -4,6 +4,7 @@
 use super::operation::ShiftKind;
 use kagari_types::{
     arithmetic::{self, IntegerBinaryOp, OverflowPolicy},
+    integer::shift_count,
     scalar::{IntegerType, error::ScalarError},
 };
 
@@ -72,11 +73,14 @@ pub(super) fn shift(
     validate(domain, lhs)?;
     validate(count_domain, rhs)?;
     let (width, signed) = domain.layout();
-    // Negative counts also exceed the width when read as u64. Reject high
-    // bits here before narrowing the count to the machine shift operand.
-    if rhs >= u64::from(width) {
-        return Err(ScalarError::ShiftOutOfRange);
-    }
+    // Canonical signed slots are sign extended. A u64 with its high bit
+    // set is still a nonnegative count.
+    let count = if count_domain.layout().1 {
+        i128::from(rhs as i64)
+    } else {
+        i128::from(rhs)
+    };
+    let rhs = shift_count(count, width)?;
     Ok(match kind {
         ShiftKind::Left(_) => extend(domain, lhs << rhs),
         ShiftKind::Right(_) if signed => ((lhs as i64) >> rhs) as u64,

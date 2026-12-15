@@ -89,6 +89,12 @@ pub fn unsigned_shift(value: u64, count: u64) -> u64 {
     value >> count
 }
 
+pub fn shift_update(count: i64) -> u8 {
+    var value = 1u8;
+    value <<= count;
+    value
+}
+
 pub fn narrow(value: u64) -> i8 {
     value as i8
 }
